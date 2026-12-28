@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use serde_json::Value;
 use tokio::{
     sync::watch,
     time::{Instant, sleep, sleep_until},
@@ -109,11 +110,30 @@ struct Running {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Spot {
-    /// 1 comes next. Titles don't count, because they are short and go along with a prompt.
-    Waiting(usize),
+    Waiting(InLine),
     Turn,
     /// It was a title, and its session's prompt left.
     Gone,
+}
+
+/// Where a request waits. Without a place, it doesn't.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct InLine {
+    /// 1 comes next. Titles don't count, because they are short and go along with a prompt.
+    pub place: usize,
+    /// Whether only its owner's own limits hold it back, because there would be room for it.
+    pub limited: bool,
+}
+
+impl InLine {
+    /// Older pages, plugins and daemons only know the place.
+    pub fn add_to(self, mut entry: Value, place: &str) -> Value {
+        entry[place] = self.place.into();
+        if self.limited {
+            entry["limited"] = true.into();
+        }
+        entry
+    }
 }
 
 /// Somebody's request in the line or at the model server. Dropping it makes room for others.
@@ -140,7 +160,7 @@ impl Turns {
         {
             return None;
         }
-        let (says, spot) = watch::channel(Spot::Waiting(line.waiting.len() + 1));
+        let (says, mut spot) = watch::channel(Spot::Waiting(InLine::default()));
         let title = asker.title;
         line.set_most(asker.person, asker.model, most);
         line.waiting.push(Waiting {
@@ -152,6 +172,8 @@ impl Turns {
         });
         line.settle();
         drop(all);
+        // Whoever asks hears this one without waiting for a change.
+        spot.mark_unchanged();
         Some(Place {
             turns: self.clone(),
             server,
@@ -284,9 +306,7 @@ impl Line {
     /// Fills the free places, and tells everyone else where they are now.
     fn settle(&mut self) {
         self.began.retain(|(at, ..)| at.elapsed() < MINUTE);
-        while self.running.len() < self.most
-            && let Some(index) = self.next()
-        {
+        while let Some(index) = self.next() {
             let next = self.waiting.remove(index);
             let Asker { person, model, .. } = next.asker;
             let mut running = self.running.iter_mut();
@@ -310,7 +330,9 @@ impl Line {
         }
         let mut place = 1;
         for index in self.order() {
-            let spot = Spot::Waiting(place);
+            let one = &self.waiting[index];
+            let limited = self.has_room(one.asker.model) && self.is_held(one);
+            let spot = Spot::Waiting(InLine { place, limited });
             place += usize::from(!self.waiting[index].asker.title);
             self.waiting[index].says.send_if_modified(|old| {
                 let changed = *old != spot;
@@ -322,18 +344,20 @@ impl Line {
 
     fn next(&self) -> Option<usize> {
         let may_run = |one: &&(usize, &Waiting)| {
-            let model = one.1.asker.model;
-            let running = self.running.iter().filter(|one| one.asker.model == model);
-            let has_room = self
-                .most_of
-                .get(&model)
-                .is_none_or(|most| running.count() < *most);
-            has_room && !self.is_held(one.1) && !self.waits_for_prompt(one.1)
+            self.has_room(one.1.asker.model)
+                && !self.is_held(one.1)
+                && !self.waits_for_prompt(one.1)
         };
         let waiting: Vec<_> = self.waiting.iter().enumerate().collect();
         let next = waiting.iter().filter(may_run);
         let next = next.min_by_key(|(_, one)| self.rank(one, &self.last_turns));
         next.map(|(index, _)| *index)
+    }
+
+    fn has_room(&self, model: Uuid) -> bool {
+        let running = self.running.iter().filter(|one| one.asker.model == model);
+        let most = self.most_of.get(&model);
+        self.running.len() < self.most && most.is_none_or(|most| running.count() < *most)
     }
 
     /// Whether its owner's own limits don't let it begin yet.
@@ -447,7 +471,21 @@ mod tests {
         places.map(Place::spot)
     }
 
-    use Spot::{Gone, Turn, Waiting as In};
+    use Spot::{Gone, Turn};
+
+    fn at(place: usize) -> Spot {
+        Spot::Waiting(InLine {
+            place,
+            limited: false,
+        })
+    }
+
+    fn limited(place: usize) -> Spot {
+        Spot::Waiting(InLine {
+            place,
+            limited: true,
+        })
+    }
 
     #[tokio::test(start_paused = true)]
     async fn people_take_turns_however_much_they_ask() {
@@ -455,23 +493,23 @@ mod tests {
         let running = test.ask(ALEX);
         let alex = [test.ask(ALEX), test.ask(ALEX), test.ask(ALEX)];
         let [a, b, c] = alex;
-        assert_eq!(spots([&running, &a, &b, &c]), [Turn, In(1), In(2), In(3)]);
+        assert_eq!(spots([&running, &a, &b, &c]), [Turn, at(1), at(2), at(3)]);
         // Someone new comes next, and then they take turns.
         let (d, e) = (test.ask(RILEY), test.ask(RILEY));
         assert_eq!(
             spots([&d, &a, &e, &b, &c]),
-            [In(1), In(2), In(3), In(4), In(5)]
+            [at(1), at(2), at(3), at(4), at(5)]
         );
         drop(running);
         assert_eq!(
             spots([&d, &a, &e, &b, &c]),
-            [Turn, In(1), In(2), In(3), In(4)]
+            [Turn, at(1), at(2), at(3), at(4)]
         );
         drop(d);
-        assert_eq!(spots([&a, &e, &b, &c]), [Turn, In(1), In(2), In(3)]);
+        assert_eq!(spots([&a, &e, &b, &c]), [Turn, at(1), at(2), at(3)]);
         // Leaving the line costs nobody else their turn.
         drop(e);
-        assert_eq!(spots([&a, &b, &c]), [Turn, In(1), In(2)]);
+        assert_eq!(spots([&a, &b, &c]), [Turn, at(1), at(2)]);
         drop((a, b, c));
         assert!(test.turns.lock().lines.is_empty());
     }
@@ -486,7 +524,7 @@ mod tests {
             test.ask(ALEX),
         ];
         let [a, b, c, d] = &places;
-        assert_eq!(spots([a, b, c, d]), [Turn, Turn, Turn, In(1)]);
+        assert_eq!(spots([a, b, c, d]), [Turn, Turn, Turn, at(1)]);
         // Running ones finish when there is less room.
         let none = Limits::default();
         let most = Most {
@@ -497,14 +535,14 @@ mod tests {
         test.turns.set_most(SERVER, ALEX, MODEL, most);
         let [a, b, c, d] = places;
         drop((a, b));
-        assert_eq!(spots([&c, &d]), [Turn, In(1)]);
+        assert_eq!(spots([&c, &d]), [Turn, at(1)]);
         let most = Most {
             server: 5,
             model: Some(1),
             person: none,
         };
         test.turns.set_most(SERVER, ALEX, MODEL, most);
-        assert_eq!(d.spot(), In(1));
+        assert_eq!(d.spot(), at(1));
         // Another model of the same server isn't held up by that.
         let other = Asker {
             person: ALEX,
@@ -535,12 +573,24 @@ mod tests {
         // Alex waits although Riley came later, and says so.
         assert_eq!(
             spots([&a, &b, &c, &d, &e]),
-            [Turn, In(2), Turn, Turn, In(1)]
+            [Turn, at(2), Turn, Turn, at(1)]
         );
         drop(c);
-        assert_eq!(spots([&b, &e]), [In(1), Turn]);
+        assert_eq!(spots([&b, &e]), [at(1), Turn]);
+        // Only now it's just the limit, and no longer once the model is full again.
         drop(d);
-        assert_eq!(b.spot(), In(1));
+        assert_eq!(b.spot(), limited(1));
+        let f = test.ask(RILEY);
+        assert_eq!(spots([&b, &f]), [at(1), Turn]);
+        drop(f);
+        let most = Most {
+            model: Some(2),
+            ..test.most
+        };
+        test.turns.set_most(SERVER, RILEY, MODEL, most);
+        assert_eq!(b.spot(), at(1));
+        test.turns.set_most(SERVER, RILEY, MODEL, test.most);
+        assert_eq!(b.spot(), limited(1));
         // Without it, everything is as usual.
         test.turns.set_most(SERVER, ALEX, MODEL, test.most);
         assert_eq!(b.spot(), Turn);
@@ -548,7 +598,7 @@ mod tests {
         test.turns.set_most(SERVER, ALEX, MODEL, test.most);
         let next = test.ask(ALEX);
         drop(a);
-        assert_eq!(next.spot(), In(1));
+        assert_eq!(next.spot(), limited(1));
         drop(b);
         assert_eq!(next.spot(), Turn);
     }
@@ -567,7 +617,7 @@ mod tests {
         drop((prompt, title));
         // It counts too if nothing runs any more.
         let [mut third, mut fourth] = [test.ask(ALEX), test.ask(ALEX)];
-        assert_eq!(spots([&third, &fourth]), [In(1), In(2)]);
+        assert_eq!(spots([&third, &fourth]), [limited(1), limited(2)]);
         third.changed().await;
         assert_eq!((third.spot(), start.elapsed()), (Turn, MINUTE));
         drop(third);
@@ -588,23 +638,23 @@ mod tests {
         let test = Test::new(1);
         // OpenCode often asks for the title first.
         let title = test.ask_for(ALEX, "one", true);
-        assert_eq!(title.spot(), In(1));
+        assert_eq!(title.spot(), at(1));
         let prompt = test.ask_for(ALEX, "one", false);
         assert_eq!(prompt.spot(), Turn);
         let riley = test.ask(RILEY);
-        assert_eq!(spots([&title, &riley]), [In(1), In(1)]);
+        assert_eq!(spots([&title, &riley]), [at(1), at(1)]);
         // The next step comes before Riley's second one, as if there was no title.
         drop(prompt);
         let step = test.ask_for(ALEX, "one", false);
         let more = test.ask(RILEY);
         assert_eq!(
             spots([&title, &riley, &step, &more]),
-            [Turn, In(1), In(2), In(3)]
+            [Turn, at(1), at(2), at(3)]
         );
         // The turn was only good for one.
         let another = test.ask_for(ALEX, "one", true);
         drop(title);
-        assert_eq!(spots([&riley, &step]), [Turn, In(1)]);
+        assert_eq!(spots([&riley, &step]), [Turn, at(1)]);
         // Without its prompt, it goes too.
         drop(step);
         assert_eq!(another.spot(), Gone);
@@ -616,7 +666,7 @@ mod tests {
         let first = test.ask_for(ALEX, "one", false);
         let _titles = ["one", "two", "three"].map(|session| test.ask_for(ALEX, session, true));
         let [second, third] = ["two", "three"].map(|session| test.ask_for(ALEX, session, false));
-        assert_eq!(spots([&first, &second, &third]), [Turn, In(1), In(2)]);
+        assert_eq!(spots([&first, &second, &third]), [Turn, at(1), at(2)]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -625,9 +675,9 @@ mod tests {
         let mut title = test.ask_for(ALEX, "one", true);
         // Not someone else's prompt.
         let other = test.ask_for(RILEY, "one", false);
-        assert_eq!(spots([&title, &other]), [In(1), Turn]);
+        assert_eq!(spots([&title, &other]), [at(1), Turn]);
         drop(other);
-        assert_eq!(title.spot(), In(1));
+        assert_eq!(title.spot(), at(1));
         let start = Instant::now();
         title.changed().await;
         assert_eq!(title.spot(), Turn);
@@ -652,6 +702,6 @@ mod tests {
             title: false,
         };
         assert!(test.turns.join(SERVER, asker, test.most).is_none());
-        assert_eq!(test.ask(RILEY).spot(), In(1));
+        assert_eq!(test.ask(RILEY).spot(), at(1));
     }
 }

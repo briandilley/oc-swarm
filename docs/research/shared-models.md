@@ -370,8 +370,8 @@ does the server change something in a request: the value of `model`.
   line, its title goes too, because OpenCode doesn't end that by itself. A title may only take 30
   seconds at the model, so that nobody gains much by calling everything a title. This only holds for the plugin
   and the daemon. Requests from sandboxes can't say it.
-- Someone over their limit per minute waits in line. A person can have 32 requests waiting, and more
-  are refused.
+- Someone over their own limits waits in line, and everyone else goes ahead of them. A person can
+  have 32 requests waiting, and more are refused.
 - A place is free again when the answer ends, whoever asked leaves, or takes nothing for a minute.
 - After a restart of the server, running requests end and their sessions pause. Requests that were
   still waiting can be sent again by the plugin and the daemon, because nothing had happened yet.
@@ -398,13 +398,14 @@ circles.
 ### What people see
 
 - **Page "Shared models":** the servers with what they offer, a form for models entered by hand,
-  publishing, who may use a model, limits, and who is waiting. It warns if a context is below 64,000
+  publishing, who may use a model, and limits for people. It warns if a context is below 64,000
   tokens, if an address is unencrypted, and if a model really runs at ollama.com. For Ollama it
   suggests Ollama's own API.
 - **On a host's page:** "Model servers that this host reaches", with the addresses and the published
   models that need them. Adding one says that everyone who may add model servers can then use it, and
   removing one says which models stop working. The right to add servers says the same on its page.
-- **OpenCode:** "Shared local models" in `/models`. While waiting: "Waiting for a free place (2nd)".
+- **OpenCode:** "Shared local models" in `/models`. While waiting: "Waiting for a free place (2nd)",
+  or "Waiting because of your limit for this model" while there is room.
   Offline: "The server of this model doesn't answer. Try again, or choose another model." The session
   keeps its work, and nothing goes on by itself.
 

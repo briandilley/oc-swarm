@@ -493,7 +493,7 @@ A daemon that just started takes such a prompt once it knows that connection. On
 nobody can choose it. The server then names the machine, because people don't hear which host it is on.
 
 While a session waits for a model, `live.rs` keeps its place in line and tells everyone who follows the
-session. It isn't in the database, because the line isn't either. In OpenCode, the plugin's server part
+session, also whether only the person's own limit is why. It isn't in the database, because the line isn't either. In OpenCode, the plugin's server part
 hears the place of each session on that computer, and its other part asks for it to show it above the prompt.
 
 In OpenCode, `plugin/src/shared-models.ts` adds the provider `swarm-models` with the models that the

@@ -147,7 +147,7 @@ pub fn body(from: mpsc::Receiver<Part>) -> Body {
     let parts = stream::unfold(Some(from), async |from| {
         let mut from = from?;
         let part = match from.recv().await {
-            Some(Part::Waiting(turns)) => line(json!({ "waiting": turns })),
+            Some(Part::Waiting(at)) => line(at.add_to(json!({}), "waiting")),
             Some(Part::Start { status, kind }) => line(json!({ "status": status, "type": kind })),
             Some(Part::Text(text)) => text,
             Some(Part::End) => return None,

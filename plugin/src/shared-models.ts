@@ -181,7 +181,7 @@ class Shared {
         return askModel(account, path, body, headers, signal)
       }
       const passes = (error: unknown) => !(error instanceof Problem) || error.passes
-      const answer = await answerOf({ ask, passes, left: signal, at: (place) => line?.at(place), over })
+      const answer = await answerOf({ ask, passes, left: signal, at: (...at) => line?.at(...at), over })
       // Someone may have taken the model away.
       if ([403, 404].includes(answer.status)) this.next = 0
       return answer

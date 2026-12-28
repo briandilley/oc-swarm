@@ -1874,7 +1874,7 @@ test("a long conversation arrives in parts", () => {
     text: `${n} ${"x".repeat(990)}`,
     writing: false,
   }))
-  const all = { items, working: false, ready: true, place: 0 }
+  const all = { items, working: false, ready: true, place: 0, limited: false }
   const last = excerpt(all)
   assert.match(last, /\[30\] Agent: 29 x/)
   assert.ok(last.length < 9_000)

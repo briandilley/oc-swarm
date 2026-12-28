@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use crate::{history::LONGEST_ID, redact::Keys};
+use crate::{history::LONGEST_ID, redact::Keys, turns::InLine};
 
 /// How far a page may fall behind before it has to load the rest again.
 const MOST_WAITING: usize = 1024;
@@ -34,8 +34,8 @@ struct Session {
     pages: broadcast::Sender<Update>,
     /// What the agent hasn't finished writing.
     texts: Vec<Text>,
-    /// Its requests to shared models, each with its place in line, or 0 once it has its turn.
-    requests: HashMap<Uuid, usize>,
+    /// Its requests to shared models, each with its place in line, or none once it has its turn.
+    requests: HashMap<Uuid, InLine>,
 }
 
 impl Default for Session {
@@ -56,12 +56,14 @@ impl Session {
             .collect();
         Update {
             number: None,
-            entry: json!({ "type": "writing", "texts": texts, "place": self.place() }),
+            entry: self
+                .place()
+                .add_to(json!({ "type": "writing", "texts": texts }), "place"),
         }
     }
 
-    /// Where the agent waits for a shared model, or 0 if any of its requests doesn't have to.
-    fn place(&self) -> usize {
+    /// Where the agent waits for a shared model. Nowhere if any of its requests doesn't have to.
+    fn place(&self) -> InLine {
         self.requests.values().copied().min().unwrap_or_default()
     }
 
@@ -145,13 +147,13 @@ impl Live {
         }
     }
 
-    fn change_requests(&self, session: Uuid, change: impl FnOnce(&mut HashMap<Uuid, usize>)) {
+    fn change_requests(&self, session: Uuid, change: impl FnOnce(&mut HashMap<Uuid, InLine>)) {
         let mut all = self.lock();
         let live = all.entry(session).or_default();
         let before = live.place();
         change(&mut live.requests);
         let place = live.place();
-        let entry = json!({ "type": "line", "place": place });
+        let entry = place.add_to(json!({ "type": "line" }), "place");
         let is_new = place != before;
         // Nobody may be there to hear it.
         if is_new {
@@ -220,10 +222,9 @@ pub struct Request {
 }
 
 impl Request {
-    /// 1 comes next, and 0 has its turn.
-    pub fn is_at(&self, place: usize) {
+    pub fn is_at(&self, at: InLine) {
         self.live.change_requests(self.session, |all| {
-            all.insert(self.id, place);
+            all.insert(self.id, at);
         });
     }
 }
@@ -251,24 +252,43 @@ mod tests {
                 .ok()
                 .map(|one| one.entry["place"].clone())
         };
+        let at = |place| InLine {
+            place,
+            limited: false,
+        };
         let first = live.request(session);
-        first.is_at(3);
+        first.is_at(at(3));
         assert_eq!(place(), Some(json!(3)));
-        first.is_at(3);
+        first.is_at(at(3));
         assert_eq!(place(), None);
         // Whoever comes later hears it at once.
         assert_eq!(live.watch(session).0.entry["place"], 3);
         let second = live.request(session);
-        second.is_at(2);
+        second.is_at(at(2));
         assert_eq!(place(), Some(json!(2)));
-        second.is_at(0);
+        second.is_at(at(0));
         assert_eq!(place(), Some(json!(0)));
         drop(second);
         assert_eq!(place(), Some(json!(3)));
         drop(first);
         assert_eq!(place(), Some(json!(0)));
+        // The other one waits for the model, so that is what counts.
+        let limited = InLine {
+            place: 2,
+            limited: true,
+        };
+        let [first, second] = [live.request(session), live.request(session)];
+        first.is_at(limited);
+        let entry = live.watch(session).0.entry;
+        assert_eq!(
+            (&entry["place"], &entry["limited"]),
+            (&json!(2), &json!(true))
+        );
+        second.is_at(at(1));
+        assert_eq!(live.watch(session).0.entry["limited"], Value::Null);
+        drop((first, second));
         drop(updates);
-        live.request(session).is_at(1);
+        live.request(session).is_at(at(1));
         assert!(live.lock().is_empty());
     }
 }

@@ -47,6 +47,15 @@ test("a session shows its place in line until it has its turn", () => {
   // Older servers don't say it, and nobody waits after the end.
   assert.deepEqual(places({ type: "writing", texts: [], place: 3 }, { type: "writing", texts: [] }), [3, 0])
   assert.deepEqual(places(line(1), { type: "ended", number: 4 }), [1, 0])
-  const said = [1, 2, 3, 4, 11, 12, 13, 21, 111].map((place) => inLineAt(place).match(/\((.*)\)/)![1])
+  // The server says so while there is room, and not much longer.
+  const whys: Entry[] = [{ ...line(1), limited: true } as Entry, line(1), { type: "writing", texts: [], place: 2, limited: true }, line(0)]
+  let all = EMPTY
+  const shown = whys.map((entry) => {
+    all = add(all, [entry])
+    return all.place ? inLineAt(all.place, all.limited) : ""
+  })
+  const why = "Waiting because of your limit for this model"
+  assert.deepEqual(shown, [why, "Waiting for a free place (1st)", why, ""])
+  const said = [1, 2, 3, 4, 11, 12, 13, 21, 111].map((place) => inLineAt(place, false).match(/\((.*)\)/)![1])
   assert.deepEqual(said, ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "111th"])
 })

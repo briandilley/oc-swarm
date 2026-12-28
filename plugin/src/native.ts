@@ -961,7 +961,7 @@ class Native {
       if (over.signal.aborted || (number && number <= last)) return
       last = Math.max(last, number)
       conversation = add(conversation, [entry])
-      line.at(conversation.place)
+      line.at(conversation.place, conversation.limited)
       // The local session has this already.
       if (number && number <= seen) {
         if (entry.type === "prompt" && entry.id === prompt.entry) begun = true

@@ -44,7 +44,7 @@ export default Plugin.define({
           const plan = await tools.updates.of((input as { chat: string }).chat)
           return (plan ? { plan } : {}) as never
         },
-        place: async (input) => ({ place: placeIn((input as { session: string }).session) }),
+        place: async (input) => placeIn((input as { session: string }).session),
       })
     await answer().catch((error) => console.error("swarm: rpc", error))
     const timer = setInterval(async () => {

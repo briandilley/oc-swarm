@@ -23,7 +23,7 @@ use crate::{
     model_request::{self, Refusal},
     model_server::{At, Protocol},
     models::Models,
-    turns::{Asker, Limits, Most, Place, Spot},
+    turns::{Asker, InLine, Limits, Most, Place, Spot},
 };
 
 /// How often someone who waits hears that. Proxies end connections that stay quiet.
@@ -124,8 +124,8 @@ impl Room {
 
 /// An answer, one part after the other.
 pub enum Part {
-    /// How many turns it still takes, or none while the model server works.
-    Waiting(usize),
+    /// Has no place while the model server works.
+    Waiting(InLine),
     /// Comes once, before the first part of the answer itself.
     Start {
         status: u16,
@@ -437,18 +437,18 @@ impl Models {
         shown: Option<&live::Request>,
         answer: &mut Answer,
     ) -> Result<(), End> {
-        let show = |place| {
+        let show = |at| {
             if let Some(shown) = shown {
-                shown.is_at(place);
+                shown.is_at(at);
             }
         };
         loop {
             match place.spot() {
-                Spot::Turn => break show(0),
+                Spot::Turn => break show(InLine::default()),
                 Spot::Gone => return Err(End::Left),
-                Spot::Waiting(turns) => {
-                    show(turns);
-                    answer.send(Part::Waiting(turns)).await?;
+                Spot::Waiting(at) => {
+                    show(at);
+                    answer.send(Part::Waiting(at)).await?;
                 }
             }
             let _ = timeout(STILL_WAITING, place.changed()).await;
@@ -478,7 +478,7 @@ impl Models {
                     if since.elapsed() > SAYS_NOTHING {
                         return Err(no_answer().into());
                     }
-                    answer.send(Part::Waiting(0)).await?;
+                    answer.send(Part::Waiting(InLine::default())).await?;
                 }
             }
         };

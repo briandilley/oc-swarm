@@ -178,7 +178,8 @@ export const State = Rpc.define({
         additionalProperties: false,
       },
     },
-    /** Where a session is in line for a shared model, or 0 if it doesn't wait. */
+    /** Where a session is in line for a shared model, or 0 if it doesn't wait, and whether only its
+     * owner's own limit is why. */
     place: {
       input: {
         type: "object",
@@ -188,8 +189,8 @@ export const State = Rpc.define({
       },
       output: {
         type: "object",
-        properties: { place: { type: "number" } },
-        required: ["place"],
+        properties: { place: { type: "number" }, limited: { type: "boolean" } },
+        required: ["place", "limited"],
         additionalProperties: false,
       },
     },

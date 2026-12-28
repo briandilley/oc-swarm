@@ -4,7 +4,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises"
 
-type Line = { waiting: number } | { status: number; type: string }
+type Line = { waiting: number; limited?: boolean } | { status: number; type: string }
 
 /** How long to try again after the swarm was heard last, in milliseconds. It may be updating. */
 const LONGEST_AWAY = 60_000
@@ -17,8 +17,8 @@ type Asking = {
   /** Whether the same may work later. */
   passes: (error: unknown) => boolean
   left: AbortSignal
-  /** Hears one's place in line, or 0 once it's one's turn. */
-  at?: (place: number) => void
+  /** Hears one's place in line, or 0 once it's one's turn, and whether only one's own limit is why. */
+  at?: (place: number, limited: boolean) => void
   /** Called once the last part of the answer was read, or nobody wants more of it. */
   over: () => void
 }
@@ -47,7 +47,7 @@ export async function answerOf({ ask, passes, left, at, over }: Asking) {
         if ("status" in line)
           return new Response(rest(some, reader, over), { status: line.status, headers: { "content-type": line.type } })
         inLine = line.waiting > 0
-        at?.(line.waiting)
+        at?.(line.waiting, line.limited === true)
         heard = Date.now()
       }
     } catch (error) {

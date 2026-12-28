@@ -35,9 +35,10 @@ export type Entry = { number?: number } & (
   /** Answered, or the agent doesn't wait for it any more. */
   | { type: "settled"; id: string; answer: Answer | "none"; reason?: string }
   /** All texts that are still being written, as far as they are. */
-  | { type: "writing"; texts: { id: string; text: string }[]; place?: number }
-  /** The agent waits until a shared model has a free place, or 0 for no longer. 1 comes next. */
-  | { type: "line"; place: number }
+  | { type: "writing"; texts: { id: string; text: string }[]; place?: number; limited?: boolean }
+  /** The agent waits until a shared model has a free place, or 0 for no longer. 1 comes next. It
+   * is limited if there is room, and only the owner's own limit holds it back. */
+  | { type: "line"; place: number; limited?: boolean }
   /** The next part of one of them. */
   | { type: "more"; id: string; text: string }
   /** Everything from before has arrived. */
@@ -197,9 +198,11 @@ export type Conversation = {
   ready: boolean
   /** Where the agent waits for a shared model. 1 comes next, and 0 means that it doesn't wait. */
   place: number
+  /** Whether only the owner's own limit holds it back there. */
+  limited: boolean
 }
 
-export const EMPTY: Conversation = { items: [], working: false, ready: false, place: 0 }
+export const EMPTY: Conversation = { items: [], working: false, ready: false, place: 0, limited: false }
 /** The server answers at once, and then says something at least every 15 seconds. */
 const OPENING = 10_000
 const SILENCE = 40_000
@@ -302,13 +305,14 @@ export async function follow(
   }
 }
 
-const withoutWriting = (all: Conversation) => ({ ...all, place: 0, items: all.items.filter((item) => !isWriting(item)) })
+const withoutWriting = (all: Conversation) => ({ ...all, place: 0, limited: false, items: all.items.filter((item) => !isWriting(item)) })
 
 const placeOf = (place: unknown) => (typeof place === "number" && place > 0 ? Math.trunc(place) : 0)
 
 const TENS = ["th", "st", "nd", "rd"]
 /** What to say instead of that the agent works. */
-export const inLineAt = (place: number) => {
+export const inLineAt = (place: number, limited: boolean) => {
+  if (limited) return "Waiting because of your limit for this model"
   const end = place % 100 > 10 && place % 100 < 14 ? "th" : (TENS[place % 10] ?? "th")
   return `Waiting for a free place (${place}${end})`
 }
@@ -330,7 +334,7 @@ export function newest(all: Conversation, most: number, open = ""): Conversation
 
 export function add(before: Conversation, entries: Entry[]): Conversation {
   const items = [...before.items]
-  let { working, ready, place } = before
+  let { working, ready, place, limited } = before
   const find = (id: string) => items.findLastIndex((item) => item.id === id)
   const changeTool = (id: string, more: Partial<Tool>) => {
     const index = find(id)
@@ -347,7 +351,10 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
       ready = true
       continue
     }
-    if (entry.type === "line" || entry.type === "writing") place = placeOf(entry.place)
+    if (entry.type === "line" || entry.type === "writing") {
+      place = placeOf(entry.place)
+      limited = place > 0 && entry.limited === true
+    }
     if (entry.type === "line") continue
     if (entry.type === "writing") {
       const texts = new Map(entry.texts.map(({ id, text }) => [id, text]))
@@ -380,6 +387,7 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
       case "ended": {
         working = false
         place = 0
+        limited = false
         // Nothing comes after this, such as the rest of a text or a result.
         for (const [index, item] of items.entries()) {
           if (isWriting(item)) items[index] = { ...item, writing: false }
@@ -466,7 +474,7 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         break
     }
   }
-  return { ...before, items, working, ready, place }
+  return { ...before, items, working, ready, place, limited }
 }
 
 /** Says what became of the pictures that came since the agent last did something. */

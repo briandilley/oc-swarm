@@ -384,7 +384,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
                 <text fg={context.theme.text.muted}>
                   {busy()
                     ? talk.place
-                      ? inLineAt(talk.place)
+                      ? inLineAt(talk.place, talk.limited)
                       : (background() ?? "Working…")
                     : current.value?.state === "cloning"
                       ? "Cloning the repository…"

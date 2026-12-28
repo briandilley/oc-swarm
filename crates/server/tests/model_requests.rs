@@ -612,8 +612,17 @@ async fn a_limit_holds_one_person_back_and_nobody_else() {
     done(limit(json!(1), Value::Null).await).await;
     let mut first = shared.laptop.ask("go on").await;
     assert_eq!(first.start().await.0, 200);
+    // Whoever only knows the place still finds it there.
+    let limited = json!({ "waiting": 1, "limited": true });
     let mut second = shared.laptop.ask("go on").await;
-    assert_eq!(second.line().await, json!({ "waiting": 1 }));
+    assert_eq!(second.line().await, limited);
+    // Once the model is full, the limit isn't why.
+    for (places, line) in [(1, &json!({ "waiting": 1 })), (9, &limited)] {
+        let places =
+            json!({ "name": "Tower", "address": shared.models.url(), "mostRequests": places });
+        done(shared.alex.patch(&shared.tower, places).await).await;
+        assert_eq!(second.line().await, *line);
+    }
     // There is room, and Alex has no limit.
     let alex = Device::new(&shared.alex, "tower").await;
     let mut third = alex.ask("go on").await;
@@ -631,7 +640,7 @@ async fn a_limit_holds_one_person_back_and_nobody_else() {
     assert_eq!(one.start().await.0, 200);
     one.rest().await;
     let mut next = shared.laptop.ask("answer").await;
-    assert_eq!(next.line().await, json!({ "waiting": 1 }));
+    assert_eq!(next.line().await, limited);
     done(shared.alex.delete(&limits).await).await;
     assert_eq!(next.start().await.0, 200);
 }

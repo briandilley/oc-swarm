@@ -625,7 +625,7 @@ export function SessionPage() {
 }
 
 function Talk({ session }: { session: OpenSession }) {
-  const { items, working, ready, place, connected } = useConversation(session.id)
+  const { items, working, ready, place, limited, connected } = useConversation(session.id)
   const waiting = session.waiting.filter(({ id }) => !items.some((item) => item.id === id))
   const questions = items.filter((item): item is Question => item.kind === "question" && !item.settled)
   // What the server knows about the session changed along with this.
@@ -744,7 +744,7 @@ function Talk({ session }: { session: OpenSession }) {
               <Text size="sm" style={{ overflowWrap: "anywhere" }}>
                 {busy
                   ? place
-                    ? inLineAt(place)
+                    ? inLineAt(place, limited)
                     : background || "Working"
                   : session.state === "cloning"
                     ? "Cloning the repository"

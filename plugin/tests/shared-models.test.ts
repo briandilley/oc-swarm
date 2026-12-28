@@ -253,6 +253,7 @@ test("OpenCode says that a session is in line, and how far", async () => {
   await placesAtOnce(1)
   const leave = await takePlace(0)
   const before = await session(0)
+  const limits = `${tower}/models/${shared[0]!.id}/limits/${riley}`
   try {
     await before.send("only answer before")
     await sleep(500)
@@ -267,11 +268,19 @@ test("OpenCode says that a session is in line, and how far", async () => {
     await terminal.capture("shared-model-in-line")
     await before.stop()
     await terminal.shows("Waiting for a free place (1st)")
+    // With room for both, only the person's own limit is why.
+    await browser("PUT", limits, { atOnce: 1, perMinute: null })
+    await placesAtOnce(2)
+    await terminal.shows("Waiting because of your limit for this model")
+    await terminal.capture("shared-model-limited")
+    await placesAtOnce(1)
+    await terminal.shows("Waiting for a free place (1st)")
     leave()
     await terminal.shows("All done")
     await terminal.hides("Waiting for a free place")
   } finally {
     leave()
+    await browser("DELETE", limits)
     await before.stop()
     await laptop.closeAll()
   }

@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use ed25519_dalek::SigningKey;
+use reqwest::Method;
 
 use super::{comeback::so_far, models::choose, shared::Laptop, *};
 use support::{
@@ -564,6 +565,28 @@ async fn a_session_shows_its_place_in_line() {
     // Whoever opens it later hears it too, and the first one doesn't wait.
     until(&place, &second, 0, |all| has_place(all, 1)).await;
     until(&place, &first, 0, |all| has_place(all, 0)).await;
+
+    // With room for both, only Riley's own limit is why. Older pages still have the place.
+    let alex = &place.home.alex;
+    let riley = person(alex, "riley").await;
+    let limits = format!(
+        "{}/limits/{}",
+        coder.path,
+        riley.replace("/people/", "person-")
+    );
+    let one = json!({ "atOnce": 1, "perMinute": null });
+    done(alex.send(Method::PUT, &limits, one).await).await;
+    let is_limited = |entries: &[Value]| {
+        let last = entries.iter().rfind(|one| one["place"].is_number());
+        last.is_some_and(|one| one["place"] == 1 && one["limited"] == true)
+    };
+    place.places_at_once(&tower, 2).await;
+    until(&place, &second, 0, is_limited).await;
+    place.places_at_once(&tower, 1).await;
+    until(&place, &second, 0, |all| {
+        has_place(all, 1) && !is_limited(all)
+    })
+    .await;
 
     place.asked.hold(false);
     let entries = turn(&place, &second, 0).await;

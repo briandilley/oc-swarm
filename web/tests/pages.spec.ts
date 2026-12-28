@@ -1414,6 +1414,35 @@ test("Riley's agent works with a shared model", async () => {
   // Also for someone who opens the page only now.
   await riley.reload()
   await expect(talk.getByText("Waiting for a free place (1st)")).toBeVisible()
+  // With room for both, only Riley's own limit is why.
+  const change = (atOnce: number | null, places: number) =>
+    alex.evaluate(
+      async ({ atOnce, places }) => {
+        const send = async (method: string, path: string, body?: object) => {
+          const headers = { "content-type": "application/json" }
+          const answer = await fetch(`/api${path}`, { method, headers, body: body && JSON.stringify(body) })
+          if (!answer.ok) throw new Error(await answer.text())
+          return method === "GET" ? answer.json() : undefined
+        }
+        const server = (await send("GET", "/model-servers")).find(({ name }: { name: string }) => name === "Tower")
+        const path = `/model-servers/${server.id}`
+        const model = server.models.find(({ name }: { name: string }) => name === "Coder")
+        const riley = (await send("GET", "/people")).find(({ username }: { username: string }) => username === "riley")
+        const limits = `${path}/models/${model.id}/limits/person-${riley.id}`
+        // In this order, there is never room for the second one in between.
+        if (atOnce) await send("PUT", limits, { atOnce, perMinute: null })
+        await send("PATCH", `${path}/models/${model.id}`, { ...model, mostRequests: places })
+        await send("PATCH", path, { ...server, mostRequests: Math.max(places, server.mostRequests) })
+        if (!atOnce) await send("DELETE", limits)
+      },
+      { atOnce, places },
+    )
+  await change(1, 2)
+  await expect(talk.getByText("Waiting because of your limit for this model")).toBeVisible()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-limited.png" })
+  await change(null, 1)
+  await expect(talk.getByText("Waiting for a free place (1st)")).toBeVisible()
   models.asked.at(-1)!.finish()
   await expect(replies).toHaveText("All done", { timeout: 20_000 })
   await expect(talk.getByText("Waiting for a free place")).toBeHidden()
