@@ -1404,6 +1404,10 @@ test("two computers and a browser show the same session, and any of them can con
       assert.equal(terminal.count(`From the ${from}`), 2, terminal.text())
     }
     assert.deepEqual(readBy(remote).filter((line) => line.startsWith("From")), ["From the desktop", "From the laptop", "From the browser"])
+    // Closing one changes nothing for the other.
+    await terminal.close()
+    await session.send("Still here")
+    await session.ends("Agent: Still here")
   } finally {
     await desktop.stop()
   }
@@ -2225,6 +2229,63 @@ test("news of one session doesn't have another one ask again and again", async (
   }
 })
 
+test("what is on its way when an agent stops or loses its AI connection has a true end", async () => {
+  const lost = await connectAi(alex, "Lost too")
+  await onMachine()
+  const model = modelOf("test-model", lost)
+  await api("POST", `/rpc/oc-swarm/offer${inFolder()}`, { input: { model } })
+  const session = await onMachine({ model: { providerID: "swarm", id: model } })
+  await session.send("$ echo stopped")
+  const { id } = await session.form()
+  const remote = await session.remote()
+
+  // The agent stops while an answer gets lost. Nobody is asked again.
+  cable.silence()
+  await api("POST", `${session.at}/form/${id}/reply`, { answer: { answer: "once" } })
+  await sleep(1_000)
+  await alex("POST", `/sessions/${remote}/stop`)
+  await becomes(remote, "idle")
+  cable.change()
+  // The old connection only counts as dead after a while.
+  await until("the end", async () => (await api("GET", `${session.at}/message`)).body.data[0]?.type === "idle")
+  await sleep(5_000)
+  assert.deepEqual((await api("GET", `${session.at}/form`)).body.data, [])
+  const answers = `SELECT count(*) FROM session_entries WHERE session_id = '${remote}' AND entry->>'answer' = 'once'`
+  assert.equal(swarm.database(answers), "0")
+
+  // The AI connection goes while a prompt gets lost. Nothing sends it later.
+  cable.silence()
+  await session.send("Hello penguins")
+  await sleep(1_000)
+  await alex("DELETE", `/ai-connections/${lost}`)
+  cable.change()
+  await session.ends(/^Problem: .*(wasn't sent|before this was sent|disconnected)/)
+  await sleep(5_000)
+  assert.equal(promptsIn(remote), 1)
+  assert.deepEqual(readBy(remote), ["$ echo stopped"])
+})
+
+test("a session says when its machine is offline while the agent works, and then what became of that", async () => {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await session.send("Penguins live ... in the south.")
+  await half()
+  await terminal.shows(/Penguins live(?! \.| in)/)
+  await swarm.stopWorker()
+  try {
+    await terminal.shows("This machine is offline")
+    assert.doesNotMatch(terminal.line(), /connection to the server/)
+    await terminal.capture("native-offline-working")
+  } finally {
+    swarm.startWorker()
+  }
+  await terminal.hides("This machine is offline")
+  // Its worker started again, which always stops an agent that was at work.
+  const lines = await session.ends(/^Problem: .*Nothing it was doing goes on by itself\. Send a prompt to continue\./)
+  assert.equal(lines.filter((line) => line.startsWith("Problem")).length, 1, lines.join("\n"))
+  await terminal.close()
+})
+
 test("another model goes on with a session, from here and from another device", async () => {
   const session = await onMachine()
   await session.send("One")
@@ -2806,6 +2867,14 @@ test("a lost connection sends a file and its prompt once or not at all", async (
   assert.match(lines.at(-1)!, /This wasn't sent, because it was stopped before: Stopped too/)
   assert.equal(promptsIn(remote), 4)
 
+  // The server is away for a moment, such as while it restarts. This goes on by itself, and arrives once.
+  await cable.unplug()
+  await session.send("Waited", { files })
+  await sleep(3_000)
+  await cable.plugIn()
+  await session.ends(/Agent: .*Waited$/)
+  assert.equal(promptsIn(remote), 5)
+
   // OpenCode ends while it is on its way.
   cable.silence()
   await session.send("Closed", { files })
@@ -2813,10 +2882,10 @@ test("a lost connection sends a file and its prompt once or not at all", async (
   laptop.run("service", "restart")
   cable.change()
   await sleep(6_000)
-  assert.equal(promptsIn(remote), 4)
+  assert.equal(promptsIn(remote), 5)
   await session.send("Afterward")
   await session.ends(/Agent: .*Afterward$/)
-  assert.equal(promptsIn(remote), 5)
+  assert.equal(promptsIn(remote), 6)
   assert.deepEqual(await copiesOf(contents), [])
 })
 
