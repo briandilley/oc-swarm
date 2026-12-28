@@ -180,6 +180,45 @@ test("Alex joins a host and adds machines", async () => {
   await expect(alex.getByText("People can keep theirs running for up to 8 hours.")).toBeVisible()
 })
 
+test("Alex sees which OpenCode each host runs", async () => {
+  await go(alex, "Hosts")
+  await alex.getByRole("link", { name: "OpenCode", exact: true }).click()
+  await heading(alex, "OpenCode on your hosts")
+  // This server has none.
+  await expect(alex.getByText("This server came without OpenCode")).toBeVisible()
+  await expect(alex.getByRole("link", { name: "Home server" })).toBeVisible()
+
+  const host = (name: string, state: string | null, more = {}) => ({ id: name, name, online: true, openCode: "2.6.4", state, percent: 0, problem: "", ...more })
+  const hosts = [
+    host("attic", "current", { openCode: "2.6.7" }),
+    host("basement", "fetching", { percent: 40 }),
+    host("cellar", "failed", { problem: "answer a prompt" }),
+    host("garage", "waiting", { online: false }),
+    host("kitchen", "waiting", { problem: "There is too little space on the disk." }),
+    host("office", "ready"),
+    host("old-laptop", "tooOld", { openCode: null }),
+    host("safe", "refuses", { online: false }),
+    host("shed", null),
+  ]
+  await alex.route("**/api/programs", (route) => route.fulfill({ json: { openCode: "2.6.7", hosts } }))
+  await alex.reload()
+  await expect(alex.getByText("This server came with OpenCode 2.6.7.")).toBeVisible()
+  for (const [name, text] of [
+    ["attic", "OpenCode 2.6.7 Up to date"],
+    ["basement", "OpenCode 2.6.4 Fetching it: 40%"],
+    ["cellar", "agents keep the one that they have. answer a prompt"],
+    ["garage", "Offline. It goes on once the host is back."],
+    ["kitchen", "Waits, and tries again by itself. There is too little space on the disk."],
+    ["office", "Ready."],
+    ["old-laptop", "Unknown Update the worker on this host once."],
+    ["safe", "Update it by hand, together with its worker."],
+    ["shed", "The host hasn't said yet."],
+  ] as const)
+    await expect(alex.getByRole("row", { name: new RegExp(`^${name} .*${text.replaceAll(".", "\\.")}`) })).toBeVisible()
+  await alex.screenshot({ path: "test-results/opencode-on-hosts.png", fullPage: true })
+  await alex.unroute("**/api/programs")
+})
+
 test("Alex invites Riley and gives a group access", async () => {
   await go(alex, "People")
   await press(alex, "Add person")
@@ -3307,7 +3346,7 @@ test("everyone can read what happens with their data, also before they sign in",
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/usage", "/hosts", "/shared-models", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
+  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/usage", "/hosts", "/hosts/opencode", "/shared-models", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
   let on = "/hosts"
   for (const name of ["Home server", "Tower", "Coder"]) {
     if (name === "Tower") on = "/shared-models"

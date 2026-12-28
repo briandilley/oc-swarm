@@ -51,6 +51,7 @@ import { ModelServerPage, ModelServers, SharedModelPage } from "./pages/models"
 import { GroupPage, People, PersonPage } from "./pages/people"
 import { AgentPlanPage, AgentPlans } from "./pages/plans"
 import { AddPhone, PhoneLink } from "./pages/phones"
+import { Programs } from "./pages/programs"
 import { SignInProviderPage } from "./pages/provider"
 import { ChatgptPrivacy } from "./pages/privacy"
 import { SandboxPage } from "./pages/sandbox"
@@ -124,6 +125,7 @@ export function App() {
         {user.administrator && (
           <>
             <Route path="/hosts" element={<Hosts />} />
+            <Route path="/hosts/opencode" element={<Programs />} />
             <Route path="/hosts/:id" element={<HostPage />} />
             <Route path="/hosts/:host/machines/:id" element={<MachineSettingsPage />} />
             <Route path="/people" element={<People />} />

@@ -127,7 +127,14 @@ export function Hosts() {
     <Page
       title="Hosts"
       about="A host is a computer that runs our worker. It offers machines for people to use."
-      action={<Button onClick={add}>Add host</Button>}
+      action={
+        <Group gap="xs">
+          <Button component={Link} to="/hosts/opencode" variant="default">
+            OpenCode
+          </Button>
+          <Button onClick={add}>Add host</Button>
+        </Group>
+      }
     >
       <Loaded query={hosts}>
         {(all) =>

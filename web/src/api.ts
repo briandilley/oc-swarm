@@ -201,6 +201,20 @@ export type Host = {
   AgentSize &
   SleepTimes
 /** When unused sandboxes on a host go to sleep, and how long people can keep them running anyway. */
+/** The program of this server that agents run in, with OpenCode, and how far each host is with it. */
+export type HostPrograms = { openCode: string | null; hosts: ProgramOnHost[] }
+
+export type ProgramOnHost = {
+  id: string
+  name: string
+  online: boolean
+  /** What its agents run. */
+  openCode: string | null
+  state: "refuses" | "tooOld" | "current" | "waiting" | "fetching" | "checking" | "ready" | "failed" | null
+  percent: number
+  problem: string
+}
+
 export type SleepTimes = { idleMinutes: number; mostAwakeHours: number }
 export type Usage = {
   processors: number
