@@ -347,7 +347,12 @@ export class Swarm {
     // A failed test may leave sandboxes behind.
     const list = ["ps", "-aq", "--filter", `label=swarm.host=${this.host}`]
     const left = this.host ? execFileSync("docker", list, { encoding: "utf8" }).split("\n").filter(Boolean) : []
-    if (left.length) execFileSync("docker", ["rm", "-f", ...left])
+    try {
+      if (left.length) execFileSync("docker", ["rm", "-f", ...left])
+    } catch (error) {
+      // The host was just removing one, and Docker still removes the others.
+      if (!String(error).includes("is already in progress")) throw error
+    }
     await rm(this.folder, { recursive: true, force: true })
   }
 }

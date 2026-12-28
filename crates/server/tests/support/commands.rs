@@ -68,6 +68,8 @@ impl Running {
             match self.next().await {
                 Some((kind, Value::String(text))) if kind == "stdout" => output += &text,
                 Some((kind, Value::String(text))) if kind == "stderr" => errors += &text,
+                // Says that it still goes on, if nothing came for a while.
+                Some((kind, _)) if kind == "running" => {}
                 Some((kind, code)) if kind == "exit" => return (output, errors, code),
                 other => panic!("{other:?}"),
             }
