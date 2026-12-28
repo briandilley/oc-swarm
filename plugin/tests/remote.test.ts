@@ -2320,6 +2320,126 @@ test("a lost connection starts one remote agent or none", async () => {
   assert.deepEqual(readBy(await other.remote()), ["Now"])
 })
 
+test("nobody sees a short interruption, and local work doesn't notice a long one", async () => {
+  const lost = "The connection to the server was lost."
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await session.send("Once upon ... a time")
+  const finish = await half()
+  await terminal.shows(/Once upon(?! \.| a)/)
+  const remote = await session.remote()
+  // Such as while the server restarts.
+  const restart = async () => {
+    await cable.unplug()
+    await sleep(2_500)
+    await cable.plugIn()
+    await sleep(3_000)
+  }
+  await terminal.neverShows(lost, restart())
+
+  // Nothing arrives any more, and no connection ends.
+  cable.silence()
+  await terminal.shows(`${lost} Trying again. Agents keep working.`)
+  await terminal.capture("native-connection-lost")
+  await terminal.command("/new")
+  await terminal.shows("Ask anything")
+  finish()
+  await becomes(remote, "idle")
+  await alex("POST", `/sessions/${remote}/prompts`, { text: "$ echo missed\nAll of it is here" })
+  await becomes(remote, "asking")
+  await terminal.type("half a thought")
+  await sleep(3_000)
+  assert.doesNotMatch(terminal.line(), /connection|needs your answer/)
+  await terminal.type("\x15")
+  await terminal.command("/swarm")
+  await terminal.shows("Can't reach")
+  await terminal.enter()
+  await terminal.hides("Can't reach")
+
+  // The laptop has another network now, and its old connections stay silent.
+  cable.change()
+  await terminal.shows("A remote agent needs your answer", 60_000)
+  // Alex looks at this window, so no other one has to say it.
+  assert.deepEqual(terminal.notifications(), [])
+  await terminal.control("y")
+  await terminal.shows(/echo missed .*Allow once/, 60_000)
+  await terminal.answer("\r")
+  const lines = await session.ends(/All of it is here$/)
+  assert.equal(lines.filter((line) => line.startsWith("Agent")).join().replaceAll(",Agent: ", "").split("Once upon a time").length, 2, lines.join("\n"))
+  assert.equal(times(lines, "Alex: $ echo missed\nAll of it is here"), 1, lines.join("\n"))
+  await terminal.close()
+})
+
+test("only a deliberate answer counts on the page for a long question, and only the first one", async () => {
+  const lines = Array.from({ length: 40 }, (_, at) => `echo line-${at}`)
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  const read = async () => {
+    await terminal.shows("Read all of it")
+    await terminal.answer("\r")
+    await terminal.shows(/more lines? below/)
+    await terminal.type("\x1b[F")
+    await terminal.shows("This is the end")
+  }
+  await session.send(`$ ${lines.join("⏎")}`)
+  await read()
+  const remote = await session.remote()
+  const answers = () => {
+    const given = `SELECT string_agg(concat(entry->>'answer', ' ', entry->>'reason'), ', ' ORDER BY number) FROM session_entries WHERE session_id = '${remote}' AND entry->>'type' = 'settled'`
+    return swarm.database(given)
+  }
+  // Someone who goes on typing isn't answering.
+  await terminal.type("w")
+  for (let key = 0; key < 6; key += 1) await terminal.type("a")
+  await sleep(1_500)
+  // Leaving the button before letting go changes one's mind.
+  const button = terminal.find("Allow once")
+  await terminal.mouse("press", button)
+  await terminal.mouse("drag", { x: button.x + 1, y: button.y })
+  await terminal.mouse("drag", { x: button.x + 1, y: button.y - 4 })
+  await terminal.mouse("release", { x: button.x + 1, y: button.y - 4 })
+  // Neither does an answer hide in a word that someone writes after a pause.
+  await terminal.type("w")
+  await terminal.type("a")
+  await sleep(1_000)
+  assert.equal(await state(remote), "asking")
+  assert.equal(answers(), "")
+
+  // A refusal on its way can't become a permission.
+  const toAnswer = `POST /api/device/sessions/${remote}/questions`
+  let held = cable.hold(toAnswer)
+  await terminal.type("r")
+  await terminal.shows("Reason")
+  await terminal.type("Not that")
+  await terminal.enter()
+  await terminal.shows("Sending your answer")
+  let letGo = await held
+  await terminal.escape()
+  await read()
+  await sleep(1_000)
+  await terminal.type("a")
+  await terminal.shows("Your earlier answer is still on its way.")
+  assert.equal(answers(), "")
+  letGo()
+  await session.ends(/Nothing left$/)
+  assert.equal(answers(), "refuse Not that")
+
+  // Someone refuses it in the browser while a yes is on its way.
+  await session.send(`$ ${lines.join("⏎")}`)
+  await read()
+  await sleep(1_500)
+  held = cable.hold(toAnswer)
+  await terminal.type("a")
+  letGo = await held
+  const [asked] = (await questions(JSON.parse(await readFile(laptop.account, "utf8")))).filter(({ sessionId }) => sessionId === remote)
+  await alex("POST", `/sessions/${remote}/questions/${encodeURIComponent(asked!.id)}`, { answer: "refuse", reason: "Never that" })
+  letGo()
+  const all = await session.ends(/Nothing left$/)
+  assert.equal(answers(), "refuse Not that, refuse Never that")
+  assert.ok(!all.some((line) => line.includes("line-39\n]")), all.join("\n"))
+  await terminal.close()
+})
+
 test("another model goes on with a session, from here and from another device", async () => {
   const session = await onMachine()
   await session.send("One")

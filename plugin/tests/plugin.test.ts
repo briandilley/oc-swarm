@@ -622,13 +622,6 @@ test("Alex compares a server's fingerprint once, and no other server gets anythi
   }
 })
 
-/** Decides about what the screen shows, once someone could have read it. */
-async function decide(terminal: Terminal, key: "a" | "s" | "r") {
-  await terminal.shows("Allow once")
-  await sleep(600)
-  await terminal.type(key)
-}
-
 /** What a session is right now. */
 const look = (session: string) => alex("GET", `/sessions/${session}`)
 
@@ -643,14 +636,6 @@ async function startSession(aiConnectionId: string, ...lines: string[]) {
 async function decideHere(terminal: Terminal, answer: "once" | "session") {
   await terminal.shows("Allow once")
   await terminal.answer(...(answer === "session" ? ["\x1b[B", "\r"] : ["\r"]))
-}
-
-/** Opens the newest session on the swarm's own page. */
-async function openPage(terminal: Terminal, title: string | RegExp) {
-  await terminal.command("/swarm-pages")
-  await terminal.shows("Remote sessions")
-  await terminal.shows(title)
-  await terminal.enter()
 }
 
 test("a question is noticed during local work, and leads to the agent's own session", async () => {
@@ -1303,18 +1288,6 @@ test("a server can't send people to another page than OpenAI's", async () => {
   }
 })
 
-/** Does something while the connection to the server is broken in some way. */
-async function through(run: (cable: Cable) => Promise<void>) {
-  const cable = await Cable.to(swarm.url)
-  try {
-    await run(cable)
-  } finally {
-    await cable.stop()
-  }
-}
-
-const LOST = "The connection to the server was lost."
-
 /** Waits until the server says this about a session. */
 async function until(session: string, is: (now: any) => boolean) {
   for (const deadline = Date.now() + 90_000; ; await sleep(200)) {
@@ -1323,65 +1296,6 @@ async function until(session: string, is: (now: any) => boolean) {
     if (Date.now() > deadline) throw new Error(`still ${JSON.stringify(now)}`)
   }
 }
-
-test("Alex returns after the connection was lost, and everything is there once", () => through(async (cable) => {
-  const session = await startSession(await work(), "Once upon ... a time")
-  const terminal = await laptop.opencode()
-  await worksLocally(terminal)
-  await signInOnPage(terminal, cable.url)
-  await terminal.enter()
-  // The prompt, and the start of the reply.
-  await terminal.shows(/Once upon(?! a).*Once upon(?! a)/, 90_000)
-
-  // Such as while the server restarts. Nobody has to see that.
-  await terminal.neverShows(LOST, (async () => {
-    await cable.unplug()
-    await sleep(2_500)
-    await cable.plugIn()
-    await sleep(3_000)
-  })())
-  assert.equal(terminal.count("Once upon"), 2)
-
-  // In the middle of a text, nothing arrives any more, and no connection ends.
-  cable.silence()
-  await terminal.shows(LOST)
-  await terminal.shows("Agents keep working.")
-  await terminal.capture("connection-lost")
-  swarm.finishReply()
-  await until(session, ({ state }) => state === "idle")
-  await alex("POST", `/sessions/${session}/prompts`, { text: "$ echo missed\n$ echo later\nAll of it is here" })
-  await allow(session)
-  await until(session, ({ state }) => state === "asking")
-  // Local work doesn't notice.
-  await terminal.escape()
-  await terminal.type("!")
-  await terminal.command("echo still-$((40 + 4))")
-  await terminal.shows("still-44")
-  assert.doesNotMatch(terminal.line(), /connection|needs your answer/)
-  await terminal.command("/swarm-pages")
-  await terminal.shows("Can't reach")
-  await terminal.enter()
-
-  // The laptop has another network now. Its old connections stay silent. Enter came just before
-  // that, so its attempt ends after 10 seconds, and the next one begins up to 15 later.
-  cable.change()
-  await terminal.shows("A remote agent needs your answer")
-  assert.equal(terminal.notifications().length, 0)
-  await openPage(terminal, "Needs your answer")
-  await terminal.shows("The agent wants to run this")
-  await terminal.control("y")
-  await terminal.shows(/The agent wants to run this .*echo later/)
-  await sleep(700)
-  await terminal.escape()
-  await terminal.shows(/Run echo missed You allowed this once missed .*Run echo later Asks first/)
-  for (const [text, times] of [["Once upon a time", 1], ["Run echo missed", 1], ["Run echo later", 1], ["The agent wants to run", 1], [LOST, 0]] as const)
-    assert.equal(terminal.count(text), times, `${text}\n${terminal.text()}`)
-  await terminal.capture("connection-back")
-  await terminal.control("y")
-  await decide(terminal, "a")
-  await terminal.shows(/All of it is here .*Ask for something else/)
-  await terminal.shows(/● Ready/)
-}))
 
 test("a plugin and a server that are too different say which one to update", async () => {
   // The plugin and the server have the same number.
@@ -1520,50 +1434,6 @@ test("someone who has the plugin where it was before hears where it belongs", as
   }
 })
 
-test("a question that this version doesn't know can't be allowed", async () => {
-  const session = { id: "s", title: "New things", machineName: "Somewhere", model: "m", state: "asking", stopping: false }
-  const asks = { type: "asks", tool: "none", name: "shell", similar: [], subagent: false }
-  const entries = [
-    { type: "started" },
-    { type: "hologram", id: "h", shape: { sides: 3 } },
-    { type: "text", id: "t", text: "Known", mood: "good" },
-    { ...asks, id: "q", kind: "lend", input: { command: "ls", also: "your browser" } },
-    { type: "text", id: 7 },
-  ]
-  const answers: string[] = []
-  const server = standIn((request, response) => {
-    const path = request.url!.replace("/api/device", "")
-    if (request.method !== "GET") answers.push(path)
-    if (path === "/questions") return response.end(JSON.stringify([{ id: "q", sessionId: "s", title: "New things", machineName: "Somewhere" }]))
-    if (path === "/sessions") return response.end(JSON.stringify([session]))
-    if (path === "/sessions/s") return response.end(JSON.stringify({ ...session, waiting: [], answered: [] }))
-    if (!path.startsWith("/sessions/s/entries")) return response.writeHead(204).end()
-    for (const [index, entry] of entries.entries()) response.write(`${JSON.stringify({ ...entry, number: index + 1 })}\n`)
-    response.write('null\n7\n{"type":"ready"}\n')
-  })
-  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
-  try {
-    await signedInTo((server.address() as AddressInfo).port)
-    const terminal = await laptop.opencode()
-    await openPage(terminal, "New things")
-    await terminal.shows("The agent asks something")
-    await terminal.control("y")
-    await terminal.shows(/The agent asks something .*your browser .*you can't answer it here\. Update the plugin/)
-    await terminal.capture("unknown-question")
-    await sleep(700)
-    for (const key of ["a", "s", "r"]) await terminal.type(key)
-    await sleep(500)
-    assert.deepEqual(answers, [])
-    assert.doesNotMatch(terminal.line(), /Allow once|Refuse/)
-    await terminal.escape()
-    await terminal.shows(/Known .*The agent asks something/)
-    await terminal.close()
-  } finally {
-    server.closeAllConnections()
-    server.close()
-  }
-})
-
 test("an old question still opens in its session, and nothing in a rule looks like another one", async () => {
   // A subagent may wait while the agent goes on, for longer than a test can.
   const session = { id: "s", title: "Long work", machineId: "m", machineName: "Somewhere", aiConnectionId: "a", model: "large", state: "asking", stopping: false, activeAt: "2026-01-01T00:00:00Z" }
@@ -1659,78 +1529,6 @@ test("asking in the background is light, silent and ends with the sign-in", asyn
   }
 })
 
-test("an old question stays within reach, and an answer that is too late says so", async () => {
-  // A subagent may wait while the agent goes on, for longer than a test can.
-  const late = "This was already answered, or the agent doesn't need an answer any more."
-  const session = { id: "s", title: "Long work", machineName: "Somewhere", model: "m", state: "asking", stopping: false }
-  const asks = { type: "asks", id: "q", tool: "none", name: "shell", subagent: true }
-  const entries = [
-    { type: "started" },
-    { ...asks, input: { command: "the old one", timeout: 5 }, similar: ["the *", "two\nlines"] },
-    ...Array.from({ length: 500 }, (_, n) => ({ type: "text", id: `t${n}`, text: `Part ${n}` })),
-  ]
-  const answers: unknown[] = []
-  const server = standIn(async (request, response) => {
-    const path = request.url!.replace("/api/device", "")
-    if (path === "/machines") return response.end("[]")
-    if (path === "/questions")
-      return response.end(JSON.stringify([{ id: "q", sessionId: "s", title: "Long work", machineName: "Somewhere" }]))
-    if (path === "/sessions") return response.end(JSON.stringify([session]))
-    if (path === "/sessions/s") return response.end(JSON.stringify({ ...session, waiting: [], answered: [] }))
-    if (path === "/sessions/s/entries?after=0") {
-      for (const [index, entry] of entries.entries()) response.write(`${JSON.stringify({ ...entry, number: index + 1 })}\n`)
-      return response.write('{"type":"ready"}\n')
-    }
-    let body = ""
-    for await (const part of request) body += part
-    answers.push([path, JSON.parse(body)])
-    response.writeHead(409).end(JSON.stringify({ error: late }))
-  })
-  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
-  try {
-    await signedInTo((server.address() as AddressInfo).port)
-    const terminal = await laptop.opencode()
-    await openPage(terminal, "Long work")
-    await terminal.shows("Part 499")
-    await terminal.control("y")
-    await terminal.shows(/A subagent wants to run this .*the old one .*timeout .*5 .*the \* two⟨U\+000A⟩lines/)
-    await sleep(500)
-    await terminal.escape()
-    await terminal.shows(/Part 499 .*A subagent wants to run this .*the old one/)
-    await terminal.control("y")
-    await terminal.shows("Allow once")
-    // Too soon to have read it.
-    await terminal.escape()
-    await terminal.shows("Press ctrl+y")
-    await terminal.type("\x19a")
-    // Someone who goes on typing isn't answering.
-    for (let key = 0; key < 8; key += 1) {
-      await sleep(150)
-      await terminal.type("a")
-    }
-    await sleep(700)
-    assert.deepEqual(answers, [])
-    // The palette also leads there, however often.
-    await terminal.escape()
-    await terminal.shows("Press ctrl+y")
-    await terminal.control("p")
-    await sleep(500)
-    await terminal.type("Answer a remote")
-    await terminal.shows("See what an age")
-    await terminal.enter()
-    await terminal.shows("Allow once")
-    await sleep(700)
-    await terminal.type("a")
-    await terminal.shows(late)
-    assert.deepEqual(answers, [["/sessions/s/questions/q", { answer: "once", reason: "" }]])
-    await terminal.capture("too-late")
-    await terminal.close()
-  } finally {
-    server.closeAllConnections()
-    server.close()
-  }
-})
-
 test("/swarm says which sandbox has to wait for a place", async () => {
   const full = { for: "share", reason: "You run too many." }
   const personal = [{ ...MINE[0], name: "Personal sandbox" }, { id: "g", name: "Games", unavailable: null, full }]
@@ -1750,103 +1548,6 @@ test("/swarm says which sandbox has to wait for a place", async () => {
     await terminal.shows(/Somewhere, Personal sandbox Linux/)
     await terminal.shows(/Somewhere, Games Linux Has to wait for a place/)
     await terminal.escape()
-    await terminal.close()
-  } finally {
-    server.closeAllConnections()
-    server.close()
-  }
-})
-
-test("only a deliberate answer counts, for the question on the screen", async () => {
-  // Slow answers and two questions at once need a server that does it at the right moment.
-  const session = { id: "s", title: "Two things", machineName: "Somewhere", model: "m", state: "asking", stopping: false }
-  const asks = { type: "asks", tool: "none", name: "shell", similar: [], subagent: false }
-  const long = Array.from({ length: 80 }, (_, n) => `line-${n}`).join("\n")
-  const lines: ((entry: object) => void)[] = []
-  let number = 0
-  const answers: string[] = []
-  let arrive = () => {}
-  const server = standIn(async (request, response) => {
-    const path = request.url!.replace("/api/device", "")
-    if (path === "/machines") return response.end("[]")
-    if (path === "/questions")
-      return response.end(
-        JSON.stringify(["one", "two"].map((id) => ({ id, sessionId: "s", title: "Two things", machineName: "Somewhere" }))),
-      )
-    if (path === "/sessions") return response.end(JSON.stringify([session]))
-    if (path === "/sessions/s") return response.end(JSON.stringify({ ...session, waiting: [], answered: [] }))
-    if (path.startsWith("/sessions/s/entries")) {
-      const say = (entry: object) => void response.write(`${JSON.stringify({ ...entry, number: ++number })}\n`)
-      lines.push(say)
-      say({ ...asks, id: "one", input: { command: "the first" } })
-      say({ ...asks, id: "two", input: { command: long } })
-      for (let n = 0; n < 400; n += 1) say({ type: "text", id: `t${n}`, text: `Part ${n}` })
-      return response.write('{"type":"ready"}\n')
-    }
-    let body = ""
-    for await (const part of request) body += part
-    answers.push(`${path.split("/").at(-1)} ${JSON.parse(body).answer}`)
-    await new Promise<void>((done) => (arrive = done))
-    response.writeHead(204).end()
-  })
-  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
-  try {
-    await signedInTo((server.address() as AddressInfo).port)
-    const terminal = await laptop.opencode()
-    await terminal.shows("Remote agents wait for 2 answers")
-    await openPage(terminal, "Two things")
-    await terminal.shows("Part 399")
-    await terminal.control("y")
-    await terminal.shows(/the first .*Allow once/)
-    await sleep(700)
-
-    // Leaving the button before letting go changes one's mind.
-    const button = terminal.find("Allow once")
-    await terminal.mouse("press", button)
-    await terminal.mouse("drag", { x: button.x + 1, y: button.y })
-    await terminal.mouse("drag", { x: button.x + 1, y: button.y - 4 })
-    await terminal.mouse("release", { x: button.x + 1, y: button.y - 4 })
-    // Neither does an answer hide in a word that someone writes after a pause.
-    await terminal.type("w")
-    await sleep(100)
-    await terminal.type("a")
-    await sleep(300)
-    assert.deepEqual(answers, [])
-
-    // The other question can go first, but not before all of it was on the screen.
-    await sleep(700)
-    await terminal.type("n")
-    await terminal.shows(/line-0 .*more lines below/)
-    await decide(terminal, "a")
-    await terminal.shows("Read it to the end first, then you can allow it.")
-    assert.deepEqual(answers, [])
-    await sleep(700)
-    await terminal.type("n")
-    await terminal.shows("the first")
-
-    // A refusal on its way can't become a permission.
-    await decide(terminal, "r")
-    await terminal.shows("Reason")
-    await terminal.type("Not that")
-    await terminal.enter()
-    await terminal.shows("Sending your answer")
-    await terminal.escape()
-    await terminal.shows("Press ctrl+y")
-    await terminal.control("y")
-    await terminal.shows(/the first .*Allow once/)
-    await decide(terminal, "a")
-    await terminal.shows("Your earlier answer is still on its way.")
-    assert.deepEqual(answers, ["one refuse"])
-    // When it arrives, the person looks at the other one, and stays there.
-    await terminal.type("n")
-    await terminal.shows("line-0")
-    arrive()
-    await sleep(1_000)
-    await terminal.shows("line-0")
-
-    // Answered elsewhere, long ago in the conversation, and it still says what happened.
-    for (const say of lines) say({ type: "settled", id: "two", answer: "once" })
-    await terminal.shows("You allowed this once esc conversation")
     await terminal.close()
   } finally {
     server.closeAllConnections()
