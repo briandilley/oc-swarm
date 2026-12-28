@@ -66,7 +66,8 @@ has to do this:
    plans too. Leave out those whose `machines` don't include the session's, and those with a
    `signInAt`, which a client only gets if it asks for them. The models of each are at
    `/ai-connections/{id}/models`. Offer nothing while the session's ChatGPT plan is `limited` in
-   `/chatgpt-plans`, and never suggest a change because of a limit.
+   `/chatgpt-plans`, and never suggest a change because of a limit. At a limit of a Claude plan, the
+   server refuses every other Claude plan, and says so.
 3. **Say what gets lost, before the change.** From any other service to a Claude plan: the agent
    won't know what the model before it thought. It keeps prompts, replies, results and pictures. For
    every change: if the conversation is too long for the new model, OpenCode sums up its older part.
@@ -98,6 +99,7 @@ it was.
   there still needs it.
 - At a limit of a ChatGPT plan, the server refuses a change, as
   [ADR 0033](0033-chatgpt-plans-are-each-persons-own-decision.md) says. Someone could still change
-  before they reach it. We can't tell why they do that.
+  before they reach it. We can't tell why they do that. At a limit of a Claude plan, it only
+  refuses other Claude plans. See [ADR 0049](0049-each-claude-plan-has-a-folder-of-its-own.md).
 - Usage counts each answer for the model and the connection that gave it, because the daemon
   reports both for each answer.

@@ -13,7 +13,7 @@ You need the current version of the server and the worker, and a machine that is
 
 1. Open **AI connections** in the menu with your name, then **Sign in to Claude**.
    *You see "Before you sign in" and your machines.*
-2. Choose a machine and press **Continue**.
+2. Choose a machine, keep or change the name, and press **Continue**.
    *The first time on a computer, you see how much of Claude Code has arrived. How long that
    takes depends on its connection. Then it says "Claude Code is ready".*
 3. Open **Other ways**, choose the Console account, and cancel the question.
@@ -34,7 +34,7 @@ You need the current version of the server and the worker, and a machine that is
 
 ## On an iPhone
 
-Sign out of Claude on the page of AI connections first, and wait until the plan is gone.
+Sign out of the plan on the page of AI connections first, and wait until it is gone.
 
 1. Open the same address in Safari and do steps 1 to 4.
    *Nothing is cut off at the side. The field for the code is below the terminal.*
@@ -44,6 +44,26 @@ Sign out of Claude on the page of AI connections first, and wait until the plan 
    *It connects again within some seconds, and still asks for the code.*
 4. Press long on the field, paste, and press **Send**.
    *"Signed in", as on the computer.*
+
+## With two plans
+
+This needs two Claude plans, such as a private one and one from work. Only real accounts can show
+this, because the stand-in has no server at Anthropic.
+
+1. Sign in to the first plan as above and call it "Private".
+2. Press **Sign in to Claude** again. Choose the same machine, call this one "Work", and sign in with
+   the other account.
+   *Your browser may still be signed in to the first account at Anthropic. Look at the account on its
+   page before you approve.*
+3. Start a session with each on that machine, and send a prompt in both.
+   *Both answer. At Anthropic, each account shows only its own use.*
+4. Sign out of "Work".
+   *It is gone from the list soon. The session with "Private" still answers.*
+5. Sign in to the first account a second time, under another name, and sign out of that again.
+   *"Private" still answers. If it says that its login has ended, then Anthropic ends both, and people
+   have to know that before they sign out. Please write it down.*
+6. If one of the plans reaches its limit, look at its session.
+   *It says until when, and offers no other Claude plan. Sessions with the other plan go on.*
 
 ## Also worth a look
 

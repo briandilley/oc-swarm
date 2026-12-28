@@ -342,8 +342,11 @@ the [research with the design](research/shared-models.md).
   Preserve its built-in authentication choices.
 - Claude Code runs only in the person's agent daemon on that host, and only answers. OpenCode
   runs the agent, its tools and its approvals.
-- Keep a login for each person and host, that only their agent daemon there can read. Show
-  whether they are signed in. When a login ends, they sign in again.
+- Keep each login only in the person's agent daemon on that host. Show whether they are signed in.
+  When a login ends, they sign in again.
+- Let people have several plans, also on one host, each with a name they choose. A session uses
+  exactly the one that its owner chose, and so do its subagents. A limit, an ended login or
+  signing out of one changes nothing about the others.
 - Leave the login under Claude Code's control. Never collect, copy, synchronize or proxy it.
   Keep it out of sandboxes, the server, history, logs and agent context. Whatever shows
   Claude Code's sign-in must not record it.
@@ -356,11 +359,13 @@ the [research with the design](research/shared-models.md).
   that this takes a moment, and what to do if it fails.
 - Ask Anthropic before this is offered to others in a public release.
 - Never fall back to API billing or another account when a login ends or a plan hits its
-  limit. The session says so and waits for its owner.
+  limit. The session says so and waits for its owner. At a limit, it can't change to another Claude
+  plan, only to an API key or a ChatGPT plan.
 - Delete a login when its owner signs out or loses access to the host's machines.
 
-See [ADR 0023](adr/0023-claude-plans-stay-in-the-agent-daemon.md) and
-[ADR 0037](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md).
+See [ADR 0023](adr/0023-claude-plans-stay-in-the-agent-daemon.md),
+[ADR 0037](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md) and
+[ADR 0049](adr/0049-each-claude-plan-has-a-folder-of-its-own.md).
 
 #### ChatGPT plans
 

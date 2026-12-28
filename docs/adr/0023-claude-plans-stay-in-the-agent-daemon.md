@@ -42,14 +42,16 @@ through the server would break Anthropic's rules.
 - OpenCode cancels an answer only once its next part arrives. Our plugin ends it as soon as
   the agent is stopped, so that Claude Code doesn't work on.
 - A login belongs to one person on one host. Someone who works on two hosts signs in twice.
+  People can also have several plans on one host, each with a login of its own. See
+  [ADR 0049](0049-each-claude-plan-has-a-folder-of-its-own.md).
   The daemon's container and its files stay as long as the login does, also without sessions.
 - Nothing switches to another connection, another account or paid use by itself. At a limit,
   or without a login, the session says so and waits. Extra usage that someone turned on at
   Anthropic is their own choice there. We can't see it.
 - Someone who signs in to Claude Code with an account that pays for each use can't use it
   here, because they chose a plan.
-- Signing out, or losing the last machine on a host, deletes the folder with everything that
-  Claude Code wrote. If the host is offline, that happens once it is back.
+- Signing out, or losing the last machine on a host, deletes the folder of the plan with everything
+  that Claude Code wrote. If the host is offline, that happens once it is back.
 - A daemon can only reach Anthropic for a plan while its owner has a login there, or signs in
   or out. Nothing about this depends on the internet access of a machine, which is only for
   sandboxes.

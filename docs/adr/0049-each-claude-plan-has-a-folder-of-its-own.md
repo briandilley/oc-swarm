@@ -1,0 +1,71 @@
+# Each Claude plan has a folder of its own
+
+People can have several Claude plans on one host, such as a private one and one from work. They
+name each, sign in to each, and choose one for each session, as with
+[ChatGPT accounts](0033-chatgpt-plans-are-each-persons-own-decision.md). Everything that
+[ADR 0023](0023-claude-plans-stay-in-the-agent-daemon.md) says about a Claude plan counts for each.
+
+Claude Code keeps one login in one folder. So the agent daemon has a folder for each plan, called
+`claude-plans/<ID of the plan>`, with Claude Code's settings, a home folder, a folder to work in and
+one for temporary files. In OpenCode, each plan is an AI provider of its own. Its login, models,
+limit, problems, conversations and running programs belong only to that.
+
+**Nothing moves from one plan to another by itself.** OpenCode can use several Claude accounts
+too, but goes on with the next one when one reaches its limit. We don't use that part.
+
+## The plan from before stays where it is
+
+Until now there was one folder, `claude`, and one provider, `claude-agent`. Whoever has a login there
+keeps it: the same folder, the same provider and the same messages between server and daemon. In
+the database, `own_folder` is false for it. Moving it would be tidier, but one mistake would cost
+people their login. Once they sign out, the folder is gone, and the next plan gets one with an ID.
+
+## Limits never lead to another plan
+
+At a limit, the session says until when, and waits. Its owner can choose an API key or a ChatGPT plan
+for it, but no other Claude plan, not even by hand. The server refuses that, and the page doesn't
+offer it. Without a limit, people can change the plan of a session as they like, as
+[ADR 0041](0041-a-new-model-waits-for-the-next-prompt.md) says. Someone could change to an API key
+first and to another plan after that, or start a new session. We can't tell why they do that.
+
+## What Claude Code writes elsewhere
+
+We ran the real Claude Code 2.1.301 once, without a network and without a login. Outside its folder it
+only wrote to the one for temporary files, which is `/tmp` unless `TMPDIR` says something else. So
+each plan has its own. The path of that has to stay short, because Claude Code puts a socket there,
+and Linux allows 107 characters for one. In the home folder it only looks for files.
+
+## What OpenCode needs for this
+
+These parts of OpenCode aren't documented, so an update can break them. The tests of the daemon use
+the real OpenCode and Anthropic's real package, and notice each of these:
+
+- **The provider and its models have to say that they stand for `claude-agent`.** Otherwise
+  everything seems to work, but Claude Code never hears how hard it should think.
+- **All hooks have to exist before the first plan.** A plan can arrive while a sandbox is open. If
+  its hooks came only then, OpenCode's own would be first, and try to install a package for a
+  provider that it doesn't know.
+- **Copies are made in a thread,** because Anthropic's package only finds the folder through
+  the environment, which is the same for a whole process.
+
+## Consequences
+
+- A host has to have a worker with protocol 39 for a second plan. An older one would sign in over
+  the login that is there, so the server refuses before anything starts. One plan still works there.
+  If someone goes back to an older worker, plans with an ID wait until it is updated again, also to
+  be signed out.
+- Names can't be the same any more, also not as the name of a key. All plans were called "Your Claude
+  plan". That stays for people with one. For others, the update adds the name of the host, and a
+  number if that is taken.
+- Someone can sign in to the same account twice. The two logins know nothing of each other here, and
+  signing out deletes one. We don't tell people that they did this, because we would need
+  their address from Claude Code for that. Whether Anthropic ends both when one signs out, only a
+  real account can show.
+- A daemon that starts asks each plan's Claude Code about its login, one after the other, because each
+  needs memory. One that hangs holds up the others for five seconds at most.
+- Another plan needs less than half a megabyte in the daemon. Claude Code runs for each session at
+  work, and not for each plan.
+- After a restore, the daemon says which logins it has. Those of plans that are newer than the backup
+  are ended, as before.
+- Claude Code may tell its model which folder it works in, and that has the ID of the plan in it. The
+  ID is random and opens nothing.

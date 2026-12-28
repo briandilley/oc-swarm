@@ -512,7 +512,7 @@ that you don't trust, choose **A new sandbox** when you start the session. Nobod
 your sandboxes.
 
 **Remove** on that page deletes your sandbox, after it shows what goes with it. If no other machine
-that you set up needs your Claude login there, it also offers to sign you out.
+that you set up needs your Claude logins there, it also offers to sign you out.
 If you added more sandboxes on that machine, **Delete** is next to each instead, and the last one
 is removed like this.
 
@@ -616,14 +616,18 @@ in, know that:
 - Everything that an agent reads for its work goes to Anthropic
 - You sign in once for each host. Your login stays in your own container there
 
+If you have several plans, such as a private one and one from work, sign in to each, also on the
+same host. You name them, and choose one for each session.
+
 The first time someone does this on a host, it downloads Claude Code from Anthropic. That takes
 about 260 MB on the host's disk, and as much again for each person who uses a plan there. Claude
 Code isn't part of this project.
 
-If your Claude plan reaches its limit or its login ends, the session says so and waits. It
-never goes on with another connection, or one that costs more, unless you choose that. **AI
-connections** shows where you are signed in, and lets you sign out. This stops your agents that
-use the plan there, and deletes your login with everything that Claude Code kept.
+If a Claude plan reaches its limit or its login ends, the session says so and waits. It never goes
+on with another connection, or one that costs more, unless you choose that. At a limit, you can
+choose an API key or a ChatGPT plan, but no other Claude plan. **AI connections** shows where you are
+signed in, and lets you sign out. This stops your agents that use the plan there, and deletes its
+login with everything that Claude Code kept. Your other plans stay signed in.
 
 You can use your own ChatGPT plan too, on every machine that you may use. Run `/swarm-chatgpt` in
 [OpenCode](#connect-opencode) to sign in. Nobody has tried this with a real plan yet, only with a

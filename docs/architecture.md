@@ -351,25 +351,25 @@ them. Only the host's administrator could read that.
 flowchart LR
   subgraph daemon["Riley's agent daemon"]
     opencode["OpenCode + our plugin"] <-->|asks and answers| claude["Claude Code, unmodified"]
-    claude --- login[("Riley's login")]
+    claude --- login[("Riley's logins, one per plan")]
   end
   opencode -->|tools| sandbox["Riley's sandbox"]
   claude -->|through the proxy| anthropic["Anthropic"]
 ```
 
-1. Riley wants to sign in on a machine, which `POST /api/claude-plans` starts. Riley's daemon
-   starts. If the host doesn't have them yet, its worker downloads fixed versions of Claude Code
+1. Riley chooses a machine and a name for the plan, and `POST /api/claude-plans` adds it. Riley's
+   daemon starts. If the host doesn't have them yet, its worker downloads fixed versions of Claude Code
    and Anthropic's package for it, and checks both. It copies them into the daemons of people
    who use a plan there. `GET /api/claude-plans` says how much has arrived, what went wrong, and
    when Riley can sign in.
 2. Riley signs in with `claude auth login` of Claude Code itself, in a terminal on the page. The
    helper in the daemon's container keeps it, as in a sandbox, but the worker decides what runs
-   there, and that is only this. It starts through the daemon's program, which knows the right
-   folder for the login. See [ADR 0037](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md).
+   there, and that is only this. It starts through the daemon's program with the ID of the plan,
+   and that has a folder for each. See [ADR 0037](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md).
 3. The daemon notices the login and asks Claude Code whether it is a plan and which models it
    has. It tells the server only that, and the plan then appears next to the AI connections.
 4. A prompt goes to the daemon as with any AI connection. OpenCode starts a Claude Code for
-   the session without any tools of its own. What it wants to do comes back to OpenCode, which
+   the session with the folder of the plan that Riley chose, and without any tools of its own. What it wants to do comes back to OpenCode, which
    asks the owner and works in the sandbox.
 5. The daemon says when a login ended or a limit is reached. The server shows it and holds
    prompts back while there is no login. Prompts with other AI connections don't wait. While
@@ -385,7 +385,11 @@ because it is only for sandboxes.
 When a daemon ends for any reason, the worker ends every Claude Code it left. To sign out, the
 server first stops the work that uses the plan, and ends a sign-in that still goes on. Then the
 daemon runs `claude auth logout` and deletes the folder, and only after that the server forgets
-the plan.
+the plan. Riley's other plans there go on.
+
+Each plan is an AI provider of its own in OpenCode, with its own models, limit and problems. A login
+from before people could have several stays in the folder where it was. See
+[ADR 0049](adr/0049-each-claude-plan-has-a-folder-of-its-own.md).
 
 ## How an agent uses a ChatGPT plan
 
@@ -771,6 +775,7 @@ Claude, npm or `gh` from the page, which says so before anything opens there.
 - [Terminals stay in the sandbox helper](adr/0027-terminals-stay-in-the-sandbox-helper.md)
 - [Previews have an address of their own](adr/0038-previews-have-an-address-of-their-own.md)
 - [Previews with a domain need a second one](adr/0047-previews-with-a-domain-need-a-second-one.md)
+- [Each Claude plan has a folder of its own](adr/0049-each-claude-plan-has-a-folder-of-its-own.md)
 - [Devices forward ports as raw bytes](adr/0046-devices-forward-ports-as-raw-bytes.md)
 - [A sign-in provider only says who someone is](adr/0053-a-sign-in-provider-only-says-who-someone-is.md)
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
