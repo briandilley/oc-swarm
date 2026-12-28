@@ -38,7 +38,7 @@ import { FileIcon } from "./prompt-files"
 export const ItemView = memo(function ItemView({ item }: { item: Item }) {
   switch (item.kind) {
     case "prompt":
-      return <Prompt text={item.text} files={item.files} note={item.dropped} />
+      return <Prompt text={item.text} from={item.from} files={item.files} note={item.dropped} />
     case "text":
       return <Reply text={item.text} />
     case "thinking":
@@ -104,11 +104,17 @@ function Answered({ settled, about }: { settled: Settled; about?: unknown }) {
   )
 }
 
-export function Prompt({ text, files, note }: { text: string; files: PromptFile[]; note: string | undefined }) {
+export function Prompt(prompt: { text: string; from?: string | undefined; files: PromptFile[]; note: string | undefined }) {
+  const { text, from, files, note } = prompt
   return (
-    <Stack component="article" aria-label="Your prompt" align="flex-end" gap={4}>
-      <Paper bg="var(--mantine-primary-color-light)" px="md" py="sm" maw="85%">
-        <Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{text}</Text>
+    <Stack component="article" aria-label={from ? "Message from another agent" : "Your prompt"} align="flex-end" gap={4}>
+      {from && (
+        <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+          From the agent for “{inLine(from)}”
+        </Text>
+      )}
+      <Paper bg={from ? "var(--mantine-color-default-hover)" : "var(--mantine-primary-color-light)"} px="md" py="sm" maw="85%">
+        <Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{from ? visible(text) : text}</Text>
         {files.length > 0 && (
           <Stack gap={6} mt="sm" role="list" aria-label="Files">
             {files.map(({ name, bytes, picture }, index) => (

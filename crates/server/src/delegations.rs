@@ -17,7 +17,7 @@ use serde::Serialize;
 use sqlx::{PgConnection, PgExecutor, PgPool};
 use time::OffsetDateTime;
 use tokio::{
-    sync::Notify,
+    sync::{Notify, mpsc},
     time::{Instant, sleep, sleep_until},
 };
 use uuid::Uuid;
@@ -31,8 +31,10 @@ use crate::{
     repositories::Repository,
     sandboxes::Denied,
     session::{Row as SessionRow, SESSION, Session},
-    sessions::{NewPrompt, NewSession, Sessions, take_back},
-    stops::{stop_one, stopped_with_plan},
+    sessions::{Author, NewPrompt, NewSession, Sender, Sessions, take_back},
+    sharing::Returned,
+    stops::{Because, note_reason, stop_one},
+    team,
 };
 
 pub const MOST_TASKS: usize = 8;
@@ -59,6 +61,9 @@ const NO_MACHINE: &str = "You can't use this machine any more.";
 const NO_CONNECTION: &str = "This AI connection was disconnected.";
 const NO_MODEL: &str = "You can't use this shared model any more.";
 const NO_SANDBOX: &str = "Your sandbox on this machine was reset or deleted.";
+const NO_PLAN: &str = "You aren't part of a plan any more, so there is no other agent to write to.";
+const NOT_IN_PLAN: &str = "There is no other agent with that number in your plan, so nothing was sent. \
+    Use team_list to see who there is.";
 const OFFLINE: &str = "This machine is offline. The task starts by itself once it is back.";
 
 /// What a local agent wants its person to approve.
@@ -217,6 +222,43 @@ pub struct Task {
 struct Tool {
     device: String,
     name: String,
+}
+
+impl Task {
+    /// What it does, for another agent of its plan.
+    fn for_others(&self) -> &'static str {
+        match (&self.session, self.state) {
+            (Some(session), _) => session.for_others(),
+            (None, State::Waiting) => "not started yet",
+            (None, State::Started) => "gone for good",
+            (None, State::Failed) => "not going to start",
+        }
+    }
+}
+
+impl Delegation {
+    /// What one of its agents hears about the others.
+    fn for_agent(&self, me: usize) -> String {
+        let mut lines = vec![format!(
+            "You are agent {} of this plan, with the task \"{}\". The others:",
+            me + 1,
+            team::title(&self.tasks[me].title)
+        )];
+        for (index, task) in self
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != me)
+        {
+            let (title, state) = (team::title(&task.title), task.for_others());
+            lines.push(format!("- Agent {}, \"{title}\": {state}", index + 1));
+        }
+        let left = (self.messages - self.messages_sent).max(0);
+        lines.push(format!(
+            "All agents of this plan together can send {left} more messages."
+        ));
+        lines.join("\n")
+    }
 }
 
 const DELEGATION: &str = "SELECT d.id, chat, v.version, v.device, v.id AS version_id,
@@ -608,7 +650,7 @@ impl Delegations {
         let mut dropped = Vec::new();
         for (session, _) in &sessions {
             if lock_session(&mut change, *session).await? {
-                stopped_with_plan(&mut change, *session).await?;
+                note_reason(&mut change, *session, Because::Plan).await?;
                 let updates = take_back(&mut change, *session, NOT_CLONED, NOT_READ, &keys).await?;
                 stop_one(&mut change, *session).await?;
                 dropped.push((*session, updates));
@@ -663,6 +705,106 @@ impl Delegations {
         }
     }
 
+    /// Answers what agents ask about the others of their plan, for as long as the server runs.
+    pub async fn answer_agents(self, mut requests: mpsc::Receiver<team::Request>) {
+        while let Some(request) = requests.recv().await {
+            let this = self.clone();
+            // Each agent only has a few at once.
+            tokio::spawn(async move {
+                let returned = match this.for_agent(&request).await {
+                    Ok(Ok(text)) => Returned::text(text),
+                    Ok(Err(problem)) => Returned::problem(problem),
+                    Err(error) => {
+                        tracing::warn!(%error, "can't answer an agent of a plan");
+                        Returned::problem("The swarm's server had a problem. Try again later.")
+                    }
+                };
+                // Its agent may be gone.
+                let _ = request.answer.send(returned);
+            });
+        }
+    }
+
+    async fn for_agent(&self, request: &team::Request) -> sqlx::Result<Result<String, String>> {
+        let found: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+            "SELECT delegation_id, owner_id, username
+             FROM running_tasks t JOIN users u ON u.id = owner_id WHERE session_id = $1",
+        )
+        .bind(request.from)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((plan, owner, username)) = found else {
+            return Ok(Err(NO_PLAN.into()));
+        };
+        let owner = on_behalf_of(owner, username);
+        let Some(plan) = self.get(&owner, plan).await? else {
+            return Ok(Err(NO_PLAN.into()));
+        };
+        let itself = |task: &Task| task.session_id == Some(request.from);
+        let Some(me) = plan.tasks.iter().position(itself) else {
+            return Ok(Err(NO_PLAN.into()));
+        };
+        match request.tool.as_str() {
+            team::LIST => Ok(Ok(plan.for_agent(me))),
+            team::SEND => self.send(&owner, &plan, me, request).await,
+            _ => Ok(Err("There is no such tool.".into())),
+        }
+    }
+
+    /// Sends a message of one agent of a plan to another. Says why not in words for the agent.
+    async fn send(
+        &self,
+        owner: &SignedIn,
+        plan: &Delegation,
+        me: usize,
+        request: &team::Request,
+    ) -> sqlx::Result<Result<String, String>> {
+        let text = request.input["message"].as_str().unwrap_or_default();
+        if text.trim().is_empty() || text.contains('\0') {
+            return Ok(Err("Nothing was sent, because the message is empty.".into()));
+        }
+        if text.chars().count() > team::LONGEST_MESSAGE {
+            let most = team::LONGEST_MESSAGE;
+            let why = format!("Nothing was sent. A message can have {most} characters at most.");
+            return Ok(Err(why));
+        }
+        // The same answer for whatever isn't in this plan.
+        let number = request.input["agent"].as_u64().unwrap_or_default();
+        let index = usize::try_from(number).ok().and_then(|n| n.checked_sub(1));
+        let task = index.filter(|index| *index != me);
+        let Some(task) = task.and_then(|index| plan.tasks.get(index)) else {
+            return Ok(Err(NOT_IN_PLAN.into()));
+        };
+        let Some(to) = task.session.as_ref().map(Session::id) else {
+            let why = task.for_others();
+            return Ok(Err(format!("Nothing was sent. Agent {number} is {why}.")));
+        };
+        let prompt = NewPrompt {
+            id: None,
+            text: text.into(),
+            files: Vec::new(),
+            author: Author::Agent(Sender {
+                session: request.from,
+                title: team::title(&plan.tasks[me].title),
+            }),
+        };
+        Ok(match self.sessions.prompt(owner, to, &prompt).await? {
+            Ok(()) => Ok(
+                "Sent. If the other agent answers, that comes to you as a message. So go \
+                          on with your task, or end your turn if there is nothing left to do."
+                    .into(),
+            ),
+            Err(Denied::Missing) => Err(NOT_IN_PLAN.into()),
+            Err(Denied::Unavailable(why)) => Err(format!(
+                "Nothing was sent to agent {number}. The reason: {why}"
+            )),
+            Err(Denied::Full(full)) => Err(format!(
+                "Nothing was sent to agent {number}. The reason: {}",
+                full.reason
+            )),
+        })
+    }
+
     async fn forget_old(&self) -> sqlx::Result<()> {
         if !self.sessions.sandboxes.hosts.are_closed().await? {
             sqlx::query("DELETE FROM delegations WHERE ended_at < now() - interval '30 days'")
@@ -704,14 +846,7 @@ impl Delegations {
             if stuck.contains(&user_id) {
                 continue;
             }
-            // They approved it, maybe in a browser that is signed out by now.
-            let owner = SignedIn {
-                id: Uuid::nil(),
-                user_id,
-                username,
-                administrator: false,
-                may_add_models: false,
-            };
+            let owner = on_behalf_of(user_id, username);
             if let Err(error) = self.start(&owner, task).await {
                 tracing::warn!(%task, error = format!("{error:#}"), "can't start a task");
                 stuck.insert(user_id);
@@ -755,7 +890,7 @@ impl Delegations {
                 id: None,
                 text: task.brief,
                 files: Vec::new(),
-                by_agent: false,
+                author: Author::Owner,
             },
             repository: task.repository.map(|address| Repository {
                 address,
@@ -782,6 +917,17 @@ impl Delegations {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+}
+
+/// For what a person approved, maybe in a browser that is signed out by now.
+fn on_behalf_of(user_id: Uuid, username: String) -> SignedIn {
+    SignedIn {
+        id: Uuid::nil(),
+        user_id,
+        username,
+        administrator: false,
+        may_add_models: false,
     }
 }
 
@@ -880,9 +1026,21 @@ pub async fn started(change: &mut PgConnection, task: Uuid, session: Uuid) -> sq
     Ok(started.rows_affected() == 1)
 }
 
+/// Whether an agent may send another message.
+pub enum Counted {
+    /// There is no plan that counts it.
+    Free,
+    Allowed,
+    TooMany,
+    /// The plan of the session has ended, and with it what the local agent may do there.
+    Over,
+    /// These two aren't in the same plan, or it is over.
+    NotTogether,
+}
+
 /// Counts a prompt that a local agent sends to an agent of a plan, if the session belongs to one
-/// that runs. Comes first in a change. Returns whether the plan allows another one.
-pub async fn count_message(change: &mut PgConnection, session: Uuid) -> sqlx::Result<bool> {
+/// that runs. Comes first in a change.
+pub async fn count_message(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Counted> {
     let counted: Option<bool> = sqlx::query_scalar(
         "UPDATE delegations SET messages_sent = messages_sent + 1
          WHERE id = (SELECT delegation_id FROM running_tasks WHERE session_id = $1)
@@ -890,9 +1048,59 @@ pub async fn count_message(change: &mut PgConnection, session: Uuid) -> sqlx::Re
          RETURNING messages_sent <= messages",
     )
     .bind(session)
+    .fetch_optional(&mut *change)
+    .await?;
+    if let Some(allowed) = counted {
+        return Ok(match allowed {
+            true => Counted::Allowed,
+            false => Counted::TooMany,
+        });
+    }
+    // On its own, so that it sees a plan that ended while the other one waited for it.
+    let of_plan = sqlx::query("SELECT 1 FROM delegation_tasks WHERE session_id = $1")
+        .bind(session)
+        .fetch_optional(change)
+        .await?;
+    Ok(match of_plan {
+        Some(_) => Counted::Over,
+        None => Counted::Free,
+    })
+}
+
+/// The same for a message from the agent of one session to another's, which locks their plan. An
+/// agent that has to stop sends nothing more.
+pub async fn count_message_from(
+    change: &mut PgConnection,
+    from: Uuid,
+    to: Uuid,
+) -> sqlx::Result<Counted> {
+    let counted: Option<bool> = sqlx::query_scalar(
+        "UPDATE delegations SET messages_sent = messages_sent + 1
+         WHERE id = (SELECT f.delegation_id FROM running_tasks f JOIN running_tasks t
+                 ON t.delegation_id = f.delegation_id AND t.id <> f.id
+                 WHERE f.session_id = $1 AND t.session_id = $2)
+             AND ended_at IS NULL
+         RETURNING messages_sent <= messages",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_optional(&mut *change)
+    .await?;
+    let Some(allowed) = counted else {
+        return Ok(Counted::NotTogether);
+    };
+    let goes_on = sqlx::query(
+        "SELECT 1 FROM sessions WHERE id = $1 AND NOT stopping AND NOT lost
+             AND stopped_by IS NULL AND stopped_because IS NULL",
+    )
+    .bind(from)
     .fetch_optional(change)
     .await?;
-    Ok(counted.unwrap_or(true))
+    Ok(match (goes_on, allowed) {
+        (None, _) => Counted::NotTogether,
+        (_, true) => Counted::Allowed,
+        (_, false) => Counted::TooMany,
+    })
 }
 
 /// Whether a session may use a shared MCP server. Only a plan that runs says no.

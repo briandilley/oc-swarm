@@ -36,7 +36,11 @@ const tool = (name: string, description = "Opens a page") => ({
   tool: "open",
 })
 
-test("OpenCode only loads the tools again if they are others than before", async () => {
+/** Runs this with a stand-in for OpenCode in one place, which says how often it loaded and what. */
+async function loading(
+  location: { workspaceID: string; directory?: string },
+  check: (loadsAfter: (tools: object[]) => Effect.Effect<number>, names: () => string[]) => Effect.Effect<void>,
+) {
   const shared = new Shared()
   let loads = 0
   let names: string[] = []
@@ -48,22 +52,29 @@ test("OpenCode only loads the tools again if they are others than before", async
       transform({ add: ({ name }) => names.push(name) })
     })
   const context = {
-    location: { workspaceID: "wrk_1" },
+    location,
     tool: { transform: (given: typeof transform) => Effect.sync(() => void (transform = given)), reload },
   } as unknown as Parameters<Plugin["effect"]>[0]
 
   const work = Effect.gen(function* () {
     yield* shared.plugin.effect(context)
-    const loadsAfter = Effect.fnUntraced(function* (tools: ReturnType<typeof tool>[]) {
-      yield* shared.set(tools)
+    const loadsAfter = Effect.fnUntraced(function* (tools: object[]) {
+      yield* shared.set(tools as Parameters<typeof shared.set>[0])
       return loads
     })
+    yield* check(loadsAfter, () => names)
+  })
+  await Effect.runPromise(Effect.scoped(work))
+}
+
+test("OpenCode only loads the tools again if they are others than before", () =>
+  loading({ workspaceID: "wrk_1" }, Effect.fnUntraced(function* (loadsAfter, names) {
     // Nobody shares anything, however often the server says so.
     assert.equal(yield* loadsAfter([]), 0)
     assert.equal(yield* loadsAfter([]), 0)
 
     assert.equal(yield* loadsAfter([tool("shared_browser_open")]), 1)
-    assert.deepEqual(names, ["shared_browser_open"])
+    assert.deepEqual(names(), ["shared_browser_open"])
     assert.equal(yield* loadsAfter([tool("shared_browser_open")]), 1)
     assert.equal(yield* loadsAfter([tool("shared_browser_open", "Does something else")]), 2)
     // The same for agents, but the calls go to another device.
@@ -71,8 +82,26 @@ test("OpenCode only loads the tools again if they are others than before", async
     assert.equal(yield* loadsAfter([elsewhere]), 3)
 
     assert.equal(yield* loadsAfter([]), 4)
-    assert.deepEqual(names, [])
+    assert.deepEqual(names(), [])
     assert.equal(yield* loadsAfter([]), 4)
-  })
-  await Effect.runPromise(Effect.scoped(work))
+  })))
+
+test("only sessions of a plan get the tools for writing to its other agents", async () => {
+  const [one, other] = ["1f0c9a52-6f0e-4c0b-9a53-0c1c5f2f7a11", "2a7d3b64-7a1f-4d1c-8b64-1d2d6a3a8b22"]
+  const places = [
+    { sandbox: "1", folder: one },
+    { sandbox: "2", folder: null },
+  ]
+  const tools = [tool("shared_browser_open"), { ...tool("team_send"), places }]
+  for (const [workspaceID, directory, has] of [
+    ["wrk_1", `/workspace/${one}`, true],
+    ["wrk_1", `/workspace/${other}`, false],
+    ["wrk_1", "/workspace", false],
+    ["wrk_2", "/workspace", true],
+    ["wrk_3", "/workspace", false],
+  ] as const)
+    await loading({ workspaceID, directory }, Effect.fnUntraced(function* (loadsAfter, names) {
+      assert.equal(yield* loadsAfter(tools), 1)
+      assert.deepEqual(names(), has ? ["shared_browser_open", "team_send"] : ["shared_browser_open"])
+    }))
 })

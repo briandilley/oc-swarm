@@ -59,6 +59,7 @@ mod sign_in_provider;
 mod site;
 mod sleep;
 mod stops;
+mod team;
 mod terminals;
 mod token;
 mod totals;
@@ -236,10 +237,11 @@ async fn main() -> anyhow::Result<()> {
     };
     let keep_up = git.clone().keep_up();
     let app = web::router(database.clone(), identity, hosts, ai, git, vault, address)?;
-    let delegations = app.delegations;
+    let (delegations, asked_by_agents) = (app.delegations, app.asked_by_agents);
     let prepared = tokio::spawn(async move {
         prepare.await?;
         tokio::spawn(keep_up);
+        tokio::spawn(delegations.clone().answer_agents(asked_by_agents));
         tokio::spawn(delegations.look_after());
         anyhow::Ok(())
     });

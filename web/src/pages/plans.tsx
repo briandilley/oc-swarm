@@ -6,7 +6,7 @@ import { inLine, visible } from "../../../plugin/src/text"
 import { type AgentPlan, type Machine, type OpenAgentPlan, type PlanTask, request, useApi, useChange } from "../api"
 import { describeNetwork } from "../network"
 import { confirm, Empty, Facts, List, Loaded, Page, Section, When } from "../parts"
-import { SessionState } from "./sessions"
+import { SessionNote, SessionState } from "./sessions"
 
 /** How long a changed plan has to be on the screen before someone can approve it. */
 const TIME_TO_NOTICE = 3_000
@@ -200,11 +200,7 @@ function Task({ plan, task, machine }: { plan: AgentPlan; task: PlanTask; machin
             <Text size="sm">{inLine(problem)}</Text>
           </Alert>
         )}
-        {!problem && session?.sandboxNote && !session.stoppedBecause && (
-          <Text size="sm" c="dimmed" role="note">
-            {[session.sandboxNote, session.endedPrograms].filter(Boolean).join(" ")}
-          </Text>
-        )}
+        {!problem && session && <SessionNote session={session} />}
         <Facts facts={facts} />
         <Text size="sm" fw={500}>
           What it should do

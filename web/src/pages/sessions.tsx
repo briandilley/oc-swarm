@@ -37,7 +37,7 @@ import {
   useApi,
   useChange,
 } from "../api"
-import { isTold, missed, type PromptFile } from "../../../plugin/src/conversation"
+import { isTold, missed, type PromptFile, wordsOf } from "../../../plugin/src/conversation"
 import { inLine } from "../../../plugin/src/text"
 import { inWords, tokensOf } from "../../../plugin/src/used"
 import { type Question, useConversation } from "../conversation"
@@ -91,7 +91,7 @@ export function SessionState({ session }: { session: Session }) {
       ? { label: "Asleep", color: "gray" }
       : session.stopping
         ? { label: "Stopping", color: "gray" }
-        : session.stoppedBecause && session.state === "idle"
+        : (session.stoppedBecause || session.stoppedNote) && session.state === "idle"
           ? { label: "Stopped", color: "gray" }
           : STATES[session.state]
   const moves = (session.stopping && !sleeps) || ["starting", "cloning", "working"].includes(session.state)
@@ -99,6 +99,17 @@ export function SessionState({ session }: { session: Session }) {
     <Badge variant="light" color={color} leftSection={moves && <Loader size={10} color={color} />}>
       {label}
     </Badge>
+  )
+}
+
+/** What is good to know about a session, and no problem. */
+export function SessionNote({ session }: { session: Session }) {
+  const notes = [session.stoppedNote, session.sandboxNote, session.endedPrograms].filter(Boolean)
+  if (notes.length === 0 || session.stoppedBecause) return null
+  return (
+    <Text size="sm" c="dimmed" role="note" style={{ overflowWrap: "anywhere" }}>
+      {notes.join(" ")}
+    </Text>
   )
 }
 
@@ -695,8 +706,8 @@ function Talk({ session }: { session: OpenSession }) {
         {items.map((item) => (
           <ItemView key={item.id} item={item} />
         ))}
-        {waiting.map(({ id, text, files }) => (
-          <Prompt key={id} text={text} files={files} note="Not delivered yet" />
+        {waiting.map(({ id, files, ...prompt }) => (
+          <Prompt key={id} {...wordsOf(prompt)} files={files} note="Not delivered yet" />
         ))}
         {/* Last, so that nobody has to look for them. */}
         {questions.map((question) => (
@@ -709,7 +720,7 @@ function Talk({ session }: { session: OpenSession }) {
         ))}
         {ready && <Missed session={session} />}
         {session.state === "notCloned" ? (
-          <NotCloned session={session} prompt={waiting[0] ?? items.find((item) => item.kind === "prompt")} />
+          <NotCloned session={session} prompt={waiting.find(({ message }) => !message) ?? items.filter((item) => item.kind === "prompt").find(({ from }) => !from)} />
         ) : session.offline ? null : problem ? (
           <Alert color="yellow">
             <Stack gap="sm">
@@ -732,11 +743,7 @@ function Talk({ session }: { session: OpenSession }) {
             </Group>
           )
         )}
-        {session.state === "idle" && session.sandboxNote && !session.stoppedBecause && (
-          <Text size="sm" c="dimmed" role="note" style={{ overflowWrap: "anywhere" }}>
-            {[session.sandboxNote, session.endedPrograms].filter(Boolean).join(" ")}
-          </Text>
-        )}
+        {session.state === "idle" && <SessionNote session={session} />}
         {session.stoppedBecause && (
           <Alert color="yellow" title="The agent isn't working">
             {session.stoppedBecause}

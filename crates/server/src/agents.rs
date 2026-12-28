@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use swarm_protocol::v1::{self, end_terminals::Which, sandbox::Wanted};
 use tokio::{
-    sync::{Notify, watch},
+    sync::{Notify, mpsc, oneshot, watch},
     time::{Instant, interval, sleep, sleep_until, timeout},
 };
 use uuid::Uuid;
@@ -40,8 +40,10 @@ use crate::{
     providers::Service,
     redact::Keys,
     shared_calls::{self, SharedCalls, Wanted as WantedCall},
-    sharing::{Returned, Sharing},
-    stops, usage,
+    sharing::{Returned, Sharing, is_for_team},
+    stops,
+    team::{self, Place},
+    usage,
 };
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -104,9 +106,14 @@ struct Inner {
     live: Arc<Live>,
     sharing: Sharing,
     shared_calls: SharedCalls,
+    /// For what agents ask about others of their plan.
+    team: mpsc::Sender<team::Request>,
     /// Changes when one is done or waits for its owner, so that another can go to work.
     done: watch::Sender<()>,
 }
+
+/// The version of the tools that a daemon has, and which of its sessions can write to others.
+type Offered = ((usize, u64), Vec<Place>);
 
 #[derive(Default)]
 struct Followed {
@@ -271,7 +278,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Agents {
-    pub fn new(pool: PgPool, hosts: Hosts, ai: AiConnections, files: PromptFiles) -> Self {
+    pub fn new(
+        pool: PgPool,
+        hosts: Hosts,
+        ai: AiConnections,
+        files: PromptFiles,
+        team: mpsc::Sender<team::Request>,
+    ) -> Self {
         let live = Arc::<Live>::default();
         let sharing = Sharing::default();
         let shared_calls =
@@ -280,6 +293,7 @@ impl Agents {
             live,
             sharing,
             shared_calls,
+            team,
             folders: Folders::new(pool.clone(), hosts.clone()),
             pool,
             hosts,
@@ -776,7 +790,7 @@ impl Inner {
     async fn offer_tools(
         &self,
         agent: &Agent,
-        offered: &mut Option<(usize, u64)>,
+        offered: &mut Option<Offered>,
     ) -> anyhow::Result<()> {
         let owner = agent.owner_id;
         let devices = self.sharing.devices(owner);
@@ -793,15 +807,22 @@ impl Inner {
             }
         }
         let version = self.sharing.version(owner);
-        if *offered == Some(version) {
+        let places = match self.hosts.knows_teams(agent.host_id) {
+            true => team::places(&self.pool, agent.id).await?,
+            false => Vec::new(),
+        };
+        let now = Some((version, places));
+        if *offered == now {
             return Ok(());
         }
-        let body = json!({ "tools": self.sharing.offers(owner) });
+        let mut tools = self.sharing.offers(owner);
+        tools.extend(now.iter().flat_map(|(_, places)| team::offers(places)));
+        let body = json!({ "tools": tools });
         let answer = self.ask(agent, "tools", &body).await?;
         if !answer.status().is_success() {
             bail!("it refused the shared tools");
         }
-        *offered = Some(version);
+        *offered = now;
         Ok(())
     }
 
@@ -817,7 +838,10 @@ impl Inner {
         }
         let (inner, agent) = (self.clone(), agent.clone());
         tokio::spawn(async move {
-            let returned = inner.shared_calls.run(whose, session, wanted).await;
+            let returned = match is_for_team(wanted.device) {
+                true => inner.ask_team(session, wanted).await,
+                false => inner.shared_calls.run(whose, session, wanted).await,
+            };
             let mut away_since = None;
             // Tries again for as long as the agent waits.
             while inner.shared_calls.is_going(agent.id, call)
@@ -834,6 +858,21 @@ impl Inner {
             }
             inner.shared_calls.finish(agent.id, call);
         });
+    }
+
+    /// Has a tool do something that needs no device, see `team.rs`.
+    async fn ask_team(&self, from: Uuid, WantedCall { tool, input, .. }: WantedCall) -> Returned {
+        let (answer, answered) = oneshot::channel();
+        let request = team::Request {
+            from,
+            tool,
+            input,
+            answer,
+        };
+        let sent = self.team.send(request).await.is_ok();
+        let returned = if sent { answered.await.ok() } else { None };
+        let problem = || Returned::problem("The swarm's server had a problem. Try again later.");
+        returned.unwrap_or_else(problem)
     }
 
     /// Hands over what a shared tool returned. Returns whether the daemon has it.
@@ -1198,6 +1237,8 @@ impl Inner {
             first: bool,
             /// Whether the agent may have it already.
             sent: bool,
+            /// The task of the agent that wrote it, if one did.
+            sender: Option<String>,
             /// Whether some of its files aren't in the sandbox yet.
             waits_for_files: bool,
         }
@@ -1222,8 +1263,8 @@ impl Inner {
         self.answer_lost_calls(agent, followed).await?;
         self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
-            "SELECT p.id, p.session_id, p.text, p.sent, s.sandbox_id, s.folder, s.ai_connection_id, s.model,
-                 c.provider = 'claude-plan' AND NOT own_folder AS plan, u.id IS NOT NULL AS uses_plan,
+            "SELECT p.id, p.session_id, p.text, p.sent, p.sender, s.sandbox_id, s.folder, s.ai_connection_id,
+                 s.model, c.provider = 'claude-plan' AND NOT own_folder AS plan, u.id IS NOT NULL AS uses_plan,
                  NOT EXISTS (SELECT 1 FROM session_entries e
                      WHERE e.session_id = s.id AND source IS NOT NULL) AS first,
                  EXISTS (SELECT 1 FROM prompt_files f
@@ -1301,9 +1342,11 @@ impl Inner {
                 true => None,
                 false => Some(self.files.saved(&prompt.id).await?),
             };
+            let (text, message) = team::from_row(&prompt.id, prompt.text, prompt.sender);
             let body = json!({
                 "id": prompt.id,
-                "text": prompt.text,
+                "text": text,
+                "message": message,
                 "files": files,
                 "sandbox": prompt.sandbox_id,
                 "folder": prompt.folder,

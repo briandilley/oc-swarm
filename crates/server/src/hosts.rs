@@ -282,6 +282,9 @@ const AGENT_MODELS_SINCE: u32 = 38;
 /// over the login that is there.
 const CLAUDE_PLANS_SINCE: u32 = 39;
 
+/// The first one whose agent daemons only offer a tool to some of their sessions.
+const TEAMS_SINCE: u32 = 41;
+
 pub const NEEDS_UPDATE: &str = "This host needs an update first. Its worker is too old for the \
      normal network.";
 const TOO_OLD_TO_SIGN_IN: &str = "This host needs an update first. Its worker is too old to sign \
@@ -1315,6 +1318,14 @@ impl Hosts {
         let connected = self.connected.lock();
         let connection = connected.get(&id);
         connection.is_some_and(|connection| connection.protocol_version < PORTS_SINCE)
+    }
+
+    /// Whether agents there can write to others of their plan. Older daemons would offer that to
+    /// all sessions.
+    pub fn knows_teams(&self, id: Uuid) -> bool {
+        let connected = self.connected.lock();
+        let connection = connected.get(&id);
+        connection.is_some_and(|connection| connection.protocol_version >= TEAMS_SINCE)
     }
 
     /// Confirms that a connected host still belongs to the swarm, and returns its

@@ -13,16 +13,16 @@ use crate::support::{
 const LOOKS_AGAIN: Duration = Duration::from_secs(13);
 
 /// Another host of Alex's, with a machine that Riley may use.
-struct Second {
+pub(super) struct Second {
     host: String,
     settings: String,
-    machine: String,
+    pub(super) machine: String,
     files: TestHost,
     worker: Child,
 }
 
 impl Second {
-    async fn new(place: &Place) -> Self {
+    pub(super) async fn new(place: &Place) -> Self {
         let Home { server, alex, .. } = &place.home;
         let settings = place.home.worker_files.settings.clone();
         let settings: Vec<_> = settings.iter().map(|(a, b)| (&**a, &**b)).collect();
@@ -40,12 +40,12 @@ impl Second {
         second
     }
 
-    async fn let_in(&self, place: &Place, granted: bool) {
+    pub(super) async fn let_in(&self, place: &Place, granted: bool) {
         let riley = person(&place.home.alex, "riley").await;
         set_access(&place.home.alex, &self.settings, &riley, granted).await;
     }
 
-    async fn go_offline(&mut self, place: &Place) {
+    pub(super) async fn go_offline(&mut self, place: &Place) {
         self.worker.kill().await.unwrap();
         place.home.alex.wait_until_online(&self.host, false).await;
     }
@@ -65,14 +65,14 @@ impl Drop for Second {
 }
 
 /// Changes parts of something, such as a task.
-fn with(mut whole: Value, parts: Value) -> Value {
+pub(super) fn with(mut whole: Value, parts: Value) -> Value {
     let parts = parts.as_object().unwrap().clone();
     whole.as_object_mut().unwrap().extend(parts);
     whole
 }
 
 impl Place {
-    fn task(&self, title: &str, brief: &str) -> Value {
+    pub(super) fn task(&self, title: &str, brief: &str) -> Value {
         json!({
             "title": title, "brief": brief, "machineId": id(&self.home.machine),
             "aiConnectionId": self.connection, "model": "test-model"
@@ -80,7 +80,7 @@ impl Place {
     }
 
     /// Returns the path of the plan.
-    async fn propose(&self, laptop: &Laptop, tasks: Value) -> String {
+    pub(super) async fn propose(&self, laptop: &Laptop, tasks: Value) -> String {
         let new = json!({ "id": Uuid::new_v4(), "chat": "ses_local", "tasks": tasks });
         let proposed = done(laptop.post("/delegations", new).await).await;
         assert_eq!(proposed["version"], 1);
@@ -94,7 +94,7 @@ impl Place {
     }
 
     /// Waits until this many tasks have started, and returns the paths of their sessions.
-    async fn started(&self, plan: &str, count: usize) -> Vec<String> {
+    pub(super) async fn started(&self, plan: &str, count: usize) -> Vec<String> {
         let sessions = |plan: &Value| -> Vec<String> {
             let tasks = plan["tasks"].as_array().unwrap().iter();
             let sessions = tasks.filter_map(|task| task["session"]["id"].as_str());
@@ -128,7 +128,7 @@ impl Place {
     }
 }
 
-fn texts(entries: &[Value]) -> Vec<&str> {
+pub(super) fn texts(entries: &[Value]) -> Vec<&str> {
     let texts = of(entries, "text").into_iter();
     texts.map(|entry| entry["text"].as_str().unwrap()).collect()
 }
@@ -737,9 +737,17 @@ async fn a_plan_limits_messages_of_the_local_agent_but_not_its_owners() {
     done(laptop.post(&path, json!({ "text": "say: Three" })).await).await;
     place.end(&plan).await;
     place.wait_until_quiet().await;
+    // What the local agent may do there ends with the plan, also once Riley goes on.
+    let is_over = async || {
+        let late = laptop.post(&path, by_agent("say: Never")).await;
+        let reason = refused(late, StatusCode::CONFLICT).await;
+        assert!(reason.contains("has ended"), "{reason}");
+    };
+    is_over().await;
     let before = latest_in(&place, &session).await;
-    done(laptop.post(&path, by_agent("say: Four")).await).await;
+    place.prompt(&session, "say: Four").await;
     assert_eq!(texts(&turn(&place, &session, before).await), ["Four"]);
+    is_over().await;
 }
 
 #[tokio::test]
@@ -871,4 +879,128 @@ async fn a_task_that_is_stuck_holds_up_no_other_plan() {
     };
     tokio::join!(place.home.database.run(&hold), go_on);
     riley.wait_for(&stuck, started(4)).await;
+}
+
+/// Has the local agent write to a session.
+async fn says(laptop: &Laptop, session: &str, text: &str) -> reqwest::Response {
+    let prompt = json!({ "id": Uuid::new_v4(), "text": text, "byAgent": true });
+    laptop.post(&format!("{session}/prompts"), prompt).await
+}
+
+/// Stops an agent, and waits until it has.
+async fn stops(place: &Place, session: &str, by_agent: bool) {
+    let who = json!({ "byAgent": by_agent });
+    done(place.home.riley.post(&format!("{session}/stop"), who).await).await;
+    let has_stopped = |session: &Value| session["stopping"] == false && session["state"] == "idle";
+    place.home.riley.wait_for(session, has_stopped).await;
+}
+
+#[tokio::test]
+async fn an_agent_that_its_owner_stopped_waits_for_them() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let plan = place
+        .propose(
+            &laptop,
+            json!([
+                place.task("Stopped", "shell: sleep 4242"),
+                place.task("Other", "shell: sleep 4243")
+            ]),
+        )
+        .await;
+    place.approve(&plan).await;
+    let sessions = place.started(&plan, 2).await;
+    for session in &sessions {
+        asks(&place, session, 0).await;
+    }
+    let session = &sessions[0];
+    let note = async || riley.json(session).await["stoppedNote"].clone();
+    let is_refused = async || {
+        let answer = says(&laptop, session, "say: Never").await;
+        let why = refused(answer, StatusCode::CONFLICT).await;
+        assert!(why.contains("Only the person you work for"), "{why}");
+        assert!(why.contains("in its session"), "{why}");
+    };
+
+    // The local agent may go on with what it stopped itself.
+    assert_eq!(note().await, Value::Null);
+    stops(&place, session, true).await;
+    let shown = note().await;
+    assert!(
+        shown.as_str().unwrap().contains("in your OpenCode"),
+        "{shown}"
+    );
+    let after = latest_in(&place, session).await;
+    done(says(&laptop, session, "shell: sleep 4244").await).await;
+    asks(&place, session, after).await;
+    assert_eq!(note().await, Value::Null);
+
+    // But not once Riley stopped it too, in whichever order. That is no problem, and nothing
+    // that was refused counts.
+    for by_agent in [[true, false], [false, true]] {
+        for one in by_agent {
+            stops(&place, session, one).await;
+        }
+        let shown = riley.json(session).await;
+        let why = "You stopped this agent. It goes on once you write to it.";
+        assert_eq!(shown["stoppedNote"], why);
+        assert_eq!(
+            [&shown["problem"], &shown["stoppedBecause"]],
+            [&Value::Null; 2]
+        );
+        is_refused().await;
+        let shown = riley.json(&plan).await;
+        assert_eq!(shown["messagesSent"], 1);
+        assert_eq!(shown["endedAt"], Value::Null);
+        assert_eq!(shown["tasks"][0]["session"]["stoppedNote"], why);
+        assert_eq!(shown["tasks"][1]["session"]["state"], "asking");
+        // Riley's own prompt continues it.
+        let after = latest_in(&place, session).await;
+        place.prompt(session, "shell: sleep 4245").await;
+        asks(&place, session, after).await;
+        assert_eq!(note().await, Value::Null);
+    }
+
+    // After the end of the plan, the local agent can't continue anything of it either.
+    place.end(&plan).await;
+    let why = stopped_because(&place, &sessions[1]).await;
+    assert!(why.contains("plan ended"), "{why}");
+    let answer = says(&laptop, &sessions[1], "say: Never").await;
+    refused(answer, StatusCode::CONFLICT).await;
+
+    // Also outside of a plan, and only if there was something to stop.
+    let alone = place.start("say: Done").await;
+    let after = last_number(&turn(&place, &alone, 0).await);
+    stops(&place, &alone, false).await;
+    assert_eq!(riley.json(&alone).await["stoppedNote"], Value::Null);
+    done(says(&laptop, &alone, "shell: sleep 4246").await).await;
+    asks(&place, &alone, after).await;
+    stops(&place, &alone, false).await;
+    let answer = says(&laptop, &alone, "say: Never").await;
+    refused(answer, StatusCode::CONFLICT).await;
+}
+
+#[tokio::test]
+async fn a_local_agent_continues_nothing_that_was_interrupted() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let session = place.start("shell: sleep 4242").await;
+    asks(&place, &session, 0).await;
+    place.disconnect(&place.connection).await;
+    stopped_because(&place, &session).await;
+
+    // Choosing another one isn't enough.
+    let another = place.connect("Another").await;
+    done(choose(&laptop, &session, &another, "test-model", 0).await).await;
+    let shown = riley.json(&session).await;
+    let why = shown["stoppedBecause"].as_str().unwrap();
+    assert!(why.contains("disconnected or signed out"), "{why}");
+    let answer = says(&laptop, &session, "say: Never").await;
+    refused(answer, StatusCode::CONFLICT).await;
+    let after = latest_in(&place, &session).await;
+    place.prompt(&session, "say: Again").await;
+    assert_eq!(texts(&turn(&place, &session, after).await), ["Again"]);
+    assert_eq!(riley.json(&session).await["stoppedBecause"], Value::Null);
 }

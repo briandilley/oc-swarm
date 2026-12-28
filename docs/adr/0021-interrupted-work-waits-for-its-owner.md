@@ -16,7 +16,19 @@ the daemon. The end of a command would then look to the agent like any other res
 would take another step. So before each request, the daemon opens a connection to the sandbox. The
 worker refuses that from the moment it stops one, before anything in there ends.
 
+**"Stop" holds too.** An agent that its owner stopped only goes on once they write to it. Neither
+their local agent nor another agent of the same plan ([ADR 0051](0051-the-server-starts-the-agents-of-a-plan.md))
+can wake it, or it would start again seconds later. The same is so after every interruption above. If
+the local agent stopped it with its own tool, the local agent may also continue it, unless the owner
+pressed "Stop" as well. An agent that had nothing to do when someone pressed "Stop" is just done, and
+anyone may go on with it.
+
 ## Consequences
+
+- The session says that its owner stopped it, and that writing to it continues it. That is a note
+  and no problem. An agent that tries to write to it hears that it can't, and nothing is kept.
+- The server learns from the device whether a person or the local agent does something. This keeps
+  a local agent from going on against its owner's will, but not a program that leaves that out.
 
 - The session says why its agent stopped. What the agent did until then stays, and commands
   without a result are marked as interrupted.

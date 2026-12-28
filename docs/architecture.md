@@ -302,6 +302,9 @@ the server keeps them encrypted. See
 - The session says why it stopped and waits for a prompt. Without an AI connection, its
   owner chooses another one first. Someone who lost a machine only learns that they can't
   use it.
+- Only its owner continues an agent that they stopped or that was interrupted. `stopped_by` and
+  `stopped_because` keep that, and `only_owner_continues` in `stops.rs` checks it for every prompt
+  that a person didn't write.
 - While a daemon still ends what was interrupted in a session, or copies the files that a new
   one starts with, it refuses prompts for it at once. The server sends them again later, in
   their order, and goes on with the person's other sessions in the meantime.
@@ -597,6 +600,9 @@ sequenceDiagram
   something changes on a host, and every ten seconds, but at most once a second. A task that has to wait says why.
 - A task's session is like any other, and links to its plan. While that runs, the session keeps its
   model and only uses the shared tools in the plan.
+- Its agents can write to each other. `team.rs` has the two tools, which travel like shared ones: the
+  daemon only offers them to sessions of the plan, and passes each call to the server. That finds the
+  plan by the session that asks, counts the message and adds it as a prompt, all in one change.
 - When the plan ends, all of its agents stop. Changes to a plan lock the person, then the plan, then
   hosts and everything after that. See
   [ADR 0051](adr/0051-the-server-starts-the-agents-of-a-plan.md).

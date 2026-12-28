@@ -12,10 +12,11 @@ use uuid::Uuid;
 use crate::{
     access::usable_machine,
     agents::{Agents, Changes, KeyHolder, delete_unneeded},
-    delegations, folders,
+    delegations::{self, Counted},
+    folders,
     follower::Follower,
     git,
-    history::{drop_prompts, lock_session},
+    history::{Unread, drop_prompts, lock_session},
     hosts::lock_host_of_machine,
     identity::SignedIn,
     limits::AgentSize,
@@ -30,11 +31,18 @@ use crate::{
     sandboxes::{Denied, New, Sandboxes, Work, delete_in},
     session::{NO_CONNECTION, Row, SESSION, Session},
     shared_calls,
-    stops::stop_one,
+    stops::{Because, StoppedBy, note_reason, note_who, only_owner_continues, stop_one},
+    team::{self, MOST_UNREAD, Message},
     usage,
 };
 
 const MOST_LISTED: i64 = 200;
+/// What an agent hears that writes to such a session, so that it can tell the person.
+const ONLY_OWNER: &str = "This agent was stopped. Only the person you work for can continue it, by \
+    writing to it in its session, on the web page or in OpenCode.";
+const PLAN_OVER: &str = "The plan of this agent has ended. Only the person you work for can continue \
+    it, by writing to it in its session, or by approving a new plan.";
+const UNREAD: &str = "That agent has unread messages already. Write again once it has read them.";
 
 #[derive(Clone)]
 pub struct Sessions {
@@ -65,15 +73,30 @@ pub struct NewPrompt {
     pub text: String,
     /// Those that arrived before it.
     pub files: Vec<Uuid>,
-    /// Whether the person's local agent wrote it, as their device says.
-    pub by_agent: bool,
+    pub author: Author,
+}
+
+/// Who wrote a prompt.
+pub enum Author {
+    Owner,
+    /// Their local agent, as their device says.
+    LocalAgent,
+    /// Another agent of the same plan.
+    Agent(Sender),
+}
+
+pub struct Sender {
+    pub session: Uuid,
+    pub title: String,
 }
 
 /// A prompt that hasn't reached the agent yet.
-#[derive(sqlx::FromRow, serde::Serialize)]
+#[derive(serde::Serialize)]
 pub struct Waiting {
     id: String,
     text: String,
+    /// The same for people, if another agent wrote it.
+    message: Option<Message>,
     files: Json<Vec<Listed>>,
 }
 
@@ -151,13 +174,22 @@ impl Sessions {
     pub async fn get(&self, of: &SignedIn, id: Uuid) -> sqlx::Result<Option<Shown>> {
         // First, so that a prompt which arrives in between isn't missing from both.
         let query = format!(
-            "SELECT id, text, {LISTED} FROM session_prompts WHERE session_id = $1
+            "SELECT id, text, sender, {LISTED} FROM session_prompts WHERE session_id = $1
              ORDER BY created_at, id"
         );
-        let waiting = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        let waiting: Vec<Unread> = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(id)
             .fetch_all(&self.pool)
             .await?;
+        let waiting = waiting.into_iter().map(|one| {
+            let (text, message) = team::from_row(&one.id, one.text, one.sender);
+            Waiting {
+                id: one.id,
+                text,
+                message,
+                files: one.files,
+            }
+        });
         let answered = sqlx::query_as(
             "SELECT id, answer FROM session_questions WHERE session_id = $1 AND answer IS NOT NULL",
         )
@@ -170,7 +202,7 @@ impl Sessions {
         Ok(Some(Shown {
             session: row.describe(&self.sandboxes.hosts, &self.agents),
             used: own_usage::of_session(&self.pool, id).await?,
-            waiting,
+            waiting: waiting.collect(),
             answered,
         }))
     }
@@ -400,17 +432,34 @@ impl Sessions {
             return Ok(Err(Denied::Missing));
         };
         let mut change = self.pool.begin().await?;
-        if new.is_some_and(|new| new.by_agent)
-            && !delegations::count_message(&mut change, id).await?
-        {
+        let author = new.map_or(&Author::Owner, |new| &new.author);
+        let counted = match author {
+            Author::Owner => Counted::Free,
+            Author::LocalAgent => delegations::count_message(&mut change, id).await?,
+            Author::Agent(from) => {
+                delegations::count_message_from(&mut change, from.session, id).await?
+            }
+        };
+        if matches!(counted, Counted::NotTogether) {
+            return Ok(Err(Denied::Missing));
+        }
+        if matches!(counted, Counted::Over) {
+            return Ok(Denied::unavailable(PLAN_OVER));
+        }
+        if matches!(counted, Counted::TooMany) {
             // It may have arrived twice at the same time, and the other one was the last.
             change.rollback().await?;
             if self.with_prompt(by, new.and_then(|new| new.id)).await? == Some(id) {
                 return Ok(Ok(()));
             }
             return Ok(Denied::unavailable(
-                "The plan of this session allows no more messages. Its owner can still write here.",
+                "The plan allows no more messages. Only the person you work for can still write here.",
             ));
+        }
+        // First, because nothing else that is wrong matters to an agent then. Again below, once
+        // nobody can stop it in between.
+        if only_owner_continues(&mut change, id, author).await? {
+            return Ok(Denied::unavailable(ONLY_OWNER));
         }
         let Some(host) = lock_host_of_machine(&mut change, machine).await? else {
             return Ok(Err(Denied::Missing));
@@ -451,6 +500,17 @@ impl Sessions {
         // Disconnecting it holds this row too, so nothing starts after that. What was chosen for
         // it is only certain once that is over, so it takes a query of its own.
         lock_session(&mut change, id).await?;
+        if only_owner_continues(&mut change, id, author).await? {
+            // It may have arrived twice at the same time, and was stopped after the other one.
+            change.rollback().await?;
+            if self.with_prompt(by, new.and_then(|new| new.id)).await? == Some(id) {
+                return Ok(Ok(()));
+            }
+            return Ok(Denied::unavailable(ONLY_OWNER));
+        }
+        if matches!(author, Author::Agent(_)) && has_unread(&mut change, id).await? {
+            return Ok(Denied::unavailable(UNREAD));
+        }
         let connected: Option<(Option<Uuid>, String)> = sqlx::query_as(
             "SELECT coalesce(n.ai_connection_id, s.ai_connection_id), coalesce(n.model, s.model)
              FROM sessions s LEFT JOIN next_models n ON n.session_id = s.id WHERE s.id = $1",
@@ -567,8 +627,13 @@ impl Sessions {
     }
 
     /// Ends what the agent does in one of the person's own sessions, and takes back the
-    /// prompts it hasn't read. The session can go on with a new one.
-    pub async fn stop(&self, by: &SignedIn, id: Uuid) -> anyhow::Result<Result<(), Denied>> {
+    /// prompts it hasn't read. The session can go on with a new one of whoever may continue it.
+    pub async fn stop(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        who: StoppedBy,
+    ) -> anyhow::Result<Result<(), Denied>> {
         let row = match self.find_open(by, id).await? {
             Ok(row) => row,
             Err(denied) => return Ok(Err(denied)),
@@ -576,6 +641,7 @@ impl Sessions {
         let keys = self.agents.keys(by.user_id).await?;
         let mut change = self.pool.begin().await?;
         lock_session(&mut change, id).await?;
+        note_who(&mut change, id, who).await?;
         let dropped = stop_in(&mut change, id, STOPPED, &keys).await?;
         change.commit().await?;
         self.clones.stop(id);
@@ -987,6 +1053,7 @@ pub async fn stop_using(
     delegations::fail_using(change, connection).await?;
     let mut dropped = next_model::forget(change, connection, keys).await?;
     for id in &using {
+        note_reason(change, *id, Because::Connection).await?;
         dropped.push((*id, stop_in(change, *id, not_cloned, keys).await?));
     }
     Ok((using, dropped))
@@ -1045,6 +1112,24 @@ pub async fn take_back(
     Ok(dropped)
 }
 
+/// Whether as many messages of other agents wait in a session, which is locked, as it can have.
+async fn has_unread(change: &mut sqlx::PgConnection, session: Uuid) -> sqlx::Result<bool> {
+    // An agent at work has got them, but only reads them at its next step.
+    let unread: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM session_prompts WHERE session_id = $1 AND sender IS NOT NULL)
+             + (SELECT count(*) FROM session_entries
+                WHERE session_id = $1 AND entry->>'type' = 'prompt' AND entry ? 'message'
+                    AND number > coalesce((SELECT number FROM session_entries
+                        WHERE session_id = $1
+                            AND entry->>'type' IN ('started', 'tool', 'text', 'thinking')
+                        ORDER BY number DESC LIMIT 1), 0))",
+    )
+    .bind(session)
+    .fetch_one(change)
+    .await?;
+    Ok(unread >= MOST_UNREAD)
+}
+
 /// What became of a prompt. Roll back unless it is new.
 enum Added {
     New,
@@ -1074,16 +1159,26 @@ async fn add_prompt(
             return Ok(Added::Before);
         }
     }
-    sqlx::query("UPDATE sessions SET active_at = now(), stopped_because = NULL WHERE id = $1")
-        .bind(session)
-        .execute(&mut *change)
-        .await?;
-    sqlx::query("INSERT INTO session_prompts (id, session_id, text) VALUES ($1, $2, $3)")
-        .bind(&message)
-        .bind(session)
-        .bind(&new.text)
-        .execute(&mut *change)
-        .await?;
+    sqlx::query(
+        "UPDATE sessions SET active_at = now(), stopped_because = NULL, stopped_by = NULL
+         WHERE id = $1",
+    )
+    .bind(session)
+    .execute(&mut *change)
+    .await?;
+    let sender = match &new.author {
+        Author::Agent(from) => Some(&from.title),
+        Author::Owner | Author::LocalAgent => None,
+    };
+    sqlx::query(
+        "INSERT INTO session_prompts (id, session_id, text, sender) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(&message)
+    .bind(session)
+    .bind(&new.text)
+    .bind(sender)
+    .execute(&mut *change)
+    .await?;
     let claimed = prompt_files::claim(change, by.user_id, &message, &new.files).await?;
     Ok(match claimed {
         Ok(()) => Added::New,

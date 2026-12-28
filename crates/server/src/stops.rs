@@ -7,15 +7,17 @@
 //! - Losing access doesn't replace a reason that is there already.
 //! - A daemon that started again only counts if nothing else stopped the agent.
 //! - Owners know that they stopped it themselves, so that adds no reason and keeps an old one.
-//!   Stopping its sandbox does add one, because its other sessions stop with it.
+//!   Stopping its sandbox does add one, because its other sessions stop with it. `stopped_by` says
+//!   who stopped it, see [`StoppedBy`].
 //! - A session without its machine has ended, which says more than any of these.
 //!
-//! A new prompt takes the reason away, because the agent goes on.
+//! A new prompt takes both away, because the agent goes on. [`only_owner_continues`] says who may
+//! write one.
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::{delegations::fail_without_access, plans::sign_out_without_access};
+use crate::{delegations::fail_without_access, plans::sign_out_without_access, sessions::Author};
 
 /// Why the swarm stopped an agent or a sandbox, if its owner didn't.
 #[derive(Clone, Copy, sqlx::Type)]
@@ -47,6 +49,18 @@ pub enum Because {
     Plan,
     /// A command that it waited for ran for too long. The same, and `ended_commands` has it.
     Command,
+    /// Its AI connection was disconnected or signed out. The same.
+    Connection,
+}
+
+/// Who stopped an agent, unless the swarm did.
+#[derive(Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum StoppedBy {
+    /// Nothing but a prompt of theirs continues it.
+    Owner,
+    /// Their local agent, which may continue it too.
+    Agent,
 }
 
 /// Stops the sandboxes of everyone who may no longer use the machine they are on, and the
@@ -206,19 +220,68 @@ pub async fn stop_in_sandboxes(
     Ok(())
 }
 
-/// Notes why an agent stops, if its plan ends while it has something to do. Its session is locked,
-/// and [`stop_one`] stops it.
-pub async fn stopped_with_plan(change: &mut PgConnection, session: Uuid) -> sqlx::Result<()> {
+/// Notes why an agent stops, if it has something to do. Its session is locked, and [`stop_one`]
+/// stops it.
+pub async fn note_reason(
+    change: &mut PgConnection,
+    session: Uuid,
+    because: Because,
+) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE sessions s SET stopped_because = coalesce(stopped_because, $2)
          WHERE id = $1 AND (working OR helping
              OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))",
     )
     .bind(session)
-    .bind(Because::Plan)
+    .bind(because)
     .execute(change)
     .await?;
     Ok(())
+}
+
+/// Notes who stops an agent, if it has something to do. Otherwise it is just done, and anyone may
+/// go on with it. Its session is locked, and this comes before its prompts are taken back.
+pub async fn note_who(
+    change: &mut PgConnection,
+    session: Uuid,
+    who: StoppedBy,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sessions s SET stopped_by = CASE WHEN stopped_by = 'owner' THEN 'owner' ELSE $2 END
+         WHERE id = $1 AND (stopped_by IS NOT NULL OR waits_since IS NOT NULL OR clone = 'waiting'
+             OR id IN (SELECT id FROM working_sessions)
+             OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
+             OR EXISTS (SELECT 1 FROM session_questions q
+                 WHERE q.session_id = s.id AND answer IS NULL))",
+    )
+    .bind(session)
+    .bind(who)
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
+/// Whether an agent has to leave a session to its owner. That is so after they
+/// stopped it, and after any interruption. What their local agent stopped, it may continue itself.
+pub async fn only_owner_continues(
+    change: &mut PgConnection,
+    session: Uuid,
+    author: &Author,
+) -> sqlx::Result<bool> {
+    let its_own = match author {
+        Author::Owner => return Ok(false),
+        Author::LocalAgent => Some(StoppedBy::Agent),
+        Author::Agent(_) => None,
+    };
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sessions
+             WHERE id = $1 AND (stopped_because IS NOT NULL
+                 OR stopped_by IS NOT NULL AND stopped_by IS DISTINCT FROM $2))",
+    )
+    .bind(session)
+    .bind(its_own)
+    .fetch_one(change)
+    .await
 }
 
 /// For the owner of a session, which is locked. Does nothing if its agent daemon can't be

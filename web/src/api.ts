@@ -1,7 +1,7 @@
 import { notifications } from "@mantine/notifications"
 import { QueryClient, useMutation, useQuery } from "@tanstack/react-query"
 
-import type { Answer, PromptFile } from "../../plugin/src/conversation"
+import type { Answer, Message, PromptFile } from "../../plugin/src/conversation"
 import type { SessionUsed, Used } from "../../plugin/src/used"
 
 export type { Answer }
@@ -439,6 +439,8 @@ export type Session = {
   waits: { for: WaitsFor; since: string } | null
   /** Why the agent stopped or can't work, unless its owner stopped it, and how to go on. */
   stoppedBecause: string | null
+  /** That its owner or their local agent stopped it, and how to go on. No problem. */
+  stoppedNote: string | null
   /** Whether its owner can choose another AI connection to go on. */
   needsConnection: boolean
   /** Whether that is because of a shared model that its owner lost. Another one may do. */
@@ -506,7 +508,8 @@ export type OpenAgentPlan = AgentPlan & { mostHours: number; mostMessages: numbe
 /** With the prompts and answers that haven't reached the agent yet. */
 export type OpenSession = Session & {
   used: SessionUsed
-  waiting: { id: string; text: string; files: PromptFile[] }[]
+  /** Prompts that the agent hasn't got yet. */
+  waiting: { id: string; text: string; message: Message | null; files: PromptFile[] }[]
   answered: { id: string; answer: Answer }[]
 }
 /** What a device shares with the agents of its person. */

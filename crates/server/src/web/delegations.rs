@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::{
     App, Problem,
     request::{Body, Ids},
-    sessions::{LONGEST_BODY, model},
+    sessions::{LONGEST_BODY, Who, model},
 };
 use crate::{
     delegations::{
@@ -222,22 +222,14 @@ async fn approve(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Ending {
-    /// Whether the local agent does it, and not the person.
-    #[serde(default)]
-    by_agent: bool,
-}
-
 /// Also refuses one that waits for approval.
 async fn end(
     State(delegations): State<Delegations>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
-    ending: Option<Body<Ending>>,
+    who: Option<Body<Who>>,
 ) -> Result<StatusCode, Problem> {
-    let Ending { by_agent } = ending.map(|Body(ending)| ending).unwrap_or_default();
+    let Who { by_agent } = who.map(|Body(who)| who).unwrap_or_default();
     delegations.end(&by, id, by_agent).await??;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -20,6 +20,8 @@ use tokio::{
 use url::{Host, Url};
 use uuid::Uuid;
 
+use crate::team;
+
 /// How long a device waits for something to do before it asks again.
 const LONGEST_POLL: Duration = Duration::from_secs(20);
 /// A device that didn't ask for this long is away, and its calls are lost.
@@ -87,6 +89,37 @@ pub struct Offer {
     device: Uuid,
     server: Uuid,
     tool: String,
+    /// The sessions that have it, or empty for all of their owner's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    places: Vec<team::Place>,
+}
+
+/// Instead of a device, for the tools in `team.rs` that the server has itself.
+const TEAM: Uuid = Uuid::nil();
+
+impl Offer {
+    pub fn for_team(
+        name: &str,
+        description: &str,
+        input: Value,
+        tool: &str,
+        places: &[team::Place],
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            input,
+            device: TEAM,
+            server: TEAM,
+            tool: tool.into(),
+            places: places.to_vec(),
+        }
+    }
+}
+
+/// Whether a call with this device is for the server itself.
+pub fn is_for_team(device: Uuid) -> bool {
+    device == TEAM
 }
 
 /// What a call needs to know about its tool.
@@ -161,9 +194,16 @@ impl Room {
 impl Returned {
     /// Says why there is no result, in words for the agent.
     pub fn problem(text: impl Into<String>) -> Self {
-        let text = text.into();
         Self {
             failed: true,
+            ..Self::text(text)
+        }
+    }
+
+    pub fn text(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            failed: false,
             content: vec![Part::Text { text }],
             room: None,
         }
@@ -658,6 +698,7 @@ impl Sharing {
                         device: *device,
                         server: server.is.id,
                         tool: tool.name.clone(),
+                        places: Vec::new(),
                     });
                 }
             }

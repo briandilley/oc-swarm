@@ -13,7 +13,7 @@ import { PROVIDER as CLAUDE } from "./claude-context"
 import type { ClaudePlans } from "./claude-plans"
 import { Background, type Commands, isOfCommand, isQuiet, type Notice, type Running } from "./commands"
 import { type Connections, connectionOf, model, name } from "./connections"
-import { type Entry, type Problem, type Question, type Settled, toEntry } from "./entries"
+import { type Entry, type Message, type Problem, type Question, type Settled, toEntry } from "./entries"
 import type { Attached, Files, PromptFile } from "./files"
 import type { Guidances } from "./guidance"
 import { folderOf, idOf, isOurs, type Place, sandboxOf, sessionID, workspaceID } from "./ids"
@@ -30,6 +30,8 @@ import { type Writes, Writing } from "./writing"
 export type Prompt = Place & {
   id: string
   text: string
+  /** What another agent of its plan wrote, and the task of that. `text` has more around it. */
+  message?: Message | null
   /** Missing until they are all in the sandbox. */
   files: PromptFile[] | null
   connection: string
@@ -349,7 +351,7 @@ export class Sessions {
         text: prompt.text,
         files,
         // Agents never see this.
-        ...(entries.length ? { metadata: { files: entries } } : {}),
+        ...((entries.length > 0 || prompt.message) && { metadata: { files: entries, message: prompt.message } }),
       })
       this.interrupted.gotPrompt(id)
       this.follower?.follow(id)

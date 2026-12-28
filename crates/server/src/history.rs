@@ -8,7 +8,7 @@ use crate::{
     live::Update,
     prompt_files::{LISTED, Listed},
     redact::Keys,
-    shared_calls, usage,
+    shared_calls, team, usage,
 };
 
 pub const LONGEST_ID: usize = 200;
@@ -212,6 +212,16 @@ pub async fn add_entry(
     }))
 }
 
+/// A row of `session_prompts`, with [`LISTED`].
+#[derive(sqlx::FromRow)]
+pub struct Unread {
+    pub id: String,
+    pub text: String,
+    /// The task of the agent that wrote it, if one did.
+    pub sender: Option<String>,
+    pub files: Json<Vec<Listed>>,
+}
+
 /// Takes back prompts of a session that is locked, but keeps showing them. `problem` is empty if
 /// their owner knows why.
 pub async fn drop_prompts(
@@ -223,19 +233,23 @@ pub async fn drop_prompts(
 ) -> sqlx::Result<Vec<Update>> {
     let query = format!(
         "DELETE FROM session_prompts WHERE session_id = $1 AND id = ANY($2)
-         RETURNING id, text, {LISTED}"
+         RETURNING id, text, sender, {LISTED}"
     );
-    let mut dropped: Vec<(String, String, Json<Vec<Listed>>)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(query))
-            .bind(session)
-            .bind(ids)
-            .fetch_all(&mut *change)
-            .await?;
+    let mut dropped: Vec<Unread> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .bind(session)
+        .bind(ids)
+        .fetch_all(&mut *change)
+        .await?;
     // They sort by time.
-    dropped.sort_by(|(one, ..), (other, ..)| one.cmp(other));
+    dropped.sort_by(|one, other| one.id.cmp(&other.id));
     let mut added = Vec::new();
-    for (id, text, files) in dropped {
-        let mut prompt = json!({ "type": "prompt", "id": id, "text": keys.remove(&text) });
+    for one in dropped {
+        let (id, files) = (one.id, one.files);
+        let (text, message) = team::from_row(&id, keys.remove(&one.text), one.sender);
+        let mut prompt = json!({ "type": "prompt", "id": id, "text": text });
+        if let Some(message) = message {
+            prompt["message"] = json!(message);
+        }
         if !files.is_empty() {
             prompt["files"] = json!(files);
         }

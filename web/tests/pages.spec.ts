@@ -1268,7 +1268,8 @@ test("Riley works with an agent", async () => {
   await press(riley, "Stop")
   await expect(talk.getByText("Stopped", { exact: true })).toBeVisible({ timeout: 20_000 })
   await expect(talk.getByText("The agent stopped before it read this")).toBeVisible()
-  await expect(riley.getByText("Ready", { exact: true })).toBeVisible()
+  await expect(talk.getByRole("note")).toHaveText("You stopped this agent. It goes on once you write to it.")
+  await expect(riley.getByText("Stopped", { exact: true })).toHaveCount(2)
   await expect(riley.getByRole("button", { name: "Stop", exact: true })).toBeHidden()
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/session-stopped.png" })
@@ -1753,9 +1754,35 @@ test("Riley approves a plan for two agents, and ends it", async () => {
   await expect(tests.getByRole("note")).toHaveCount(0)
   await expect(tests.getByText("This machine is full right now.")).toHaveCount(0)
 
-  // A session leads back to it.
+  // A session leads back to it. One that Riley stops says so there, and the plan goes on.
   await tests.getByRole("link", { name: "Open its session" }).click()
+  await press(riley, "Stop")
+  await expect(riley.getByRole("note")).toHaveText("You stopped this agent. It goes on once you write to it.", { timeout: 20_000 })
+  // What another agent of the plan wrote doesn't look like Riley's.
+  const session = riley.url().split("/").at(-1)
+  const message = JSON.stringify({
+    type: "prompt",
+    id: "msg_from_another",
+    text: "[Message 1 from another agent.]",
+    message: { from: "Fix the parser", text: "Use 1f3a, it has the fix." },
+  })
+  swarm.database(
+    `INSERT INTO session_entries (session_id, number, entry)
+     SELECT session_id, max(number) + 1, '${message}' FROM session_entries WHERE session_id = '${session}' GROUP BY session_id`,
+  )
+  await riley.reload()
+  const arrived = riley.getByRole("article", { name: "Message from another agent" })
+  await expect(arrived).toContainText("From the agent for “Fix the parser”")
+  await expect(arrived).toContainText("Use 1f3a, it has the fix.")
+  await expect(riley.getByRole("article", { name: "Your prompt" })).toHaveCount(1)
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/plan-message.png", fullPage: true })
   await riley.getByRole("link", { name: "Part of a plan for agents" }).click()
+  await expect(tests.getByRole("note")).toHaveText("You stopped this agent. It goes on once you write to it.")
+  await expect(tests.getByRole("alert")).toHaveCount(0)
+  await expect(runs).toBeVisible()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/plan-stopped.png", fullPage: true })
   await press(riley, "End the plan")
   await choose(dialog(riley), "End the plan")
   await expect(riley.getByRole("region", { name: "This plan has ended" })).toContainText("You ended it.")
@@ -2320,6 +2347,7 @@ test("Riley disconnects an AI connection while agents use it", async () => {
   await riley.screenshot({ path: "test-results/session-disconnected-phone.png" })
   await riley.setViewportSize({ width: 1280, height: 720 })
   await another.getByRole("button", { name: "Use this one" }).click()
+  await expect(talk.getByRole("alert")).toContainText("Send a prompt to continue.")
   await riley.getByRole("textbox", { name: "Prompt" }).fill("$ cat kept.txt\nIt is still here.")
   await press(riley, "Send")
   await choose(talk.getByRole("region", { name: "The agent asks" }), "Allow once")

@@ -26,6 +26,8 @@ mod shared_models;
 #[path = "sessions/sleeping.rs"]
 mod sleeping;
 mod support;
+#[path = "sessions/team.rs"]
+mod team;
 #[path = "sessions/usage.rs"]
 mod usage;
 #[path = "sessions/waiting.rs"]
@@ -214,7 +216,9 @@ async fn answer(
             let (path, content) = rest.split_once(' ').unwrap();
             json!({ "path": path, "content": content })
         }
-        shared if shared.starts_with("shared_") => serde_json::from_str(rest).unwrap(),
+        other if other.starts_with("shared_") || other.starts_with("team_") => {
+            serde_json::from_str(rest).unwrap()
+        }
         _ => Value::Null,
     };
     // Whether each of them waits while replies are held.

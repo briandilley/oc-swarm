@@ -6,8 +6,12 @@ import type { ExperimentalSessionLogOutput } from "@opencode/client/effect/api"
 import type { FileEntry } from "./files"
 import { WITHOUT } from "./refusals"
 
+/** From another agent of the same plan, whose task is `from`. */
+export type Message = { from: string; text: string }
+
 export type Entry =
-  | { type: "prompt"; id: string; text: string; files?: FileEntry[] }
+  /** With `message` if another agent wrote it. The text says so too, for those who don't know that. */
+  | { type: "prompt"; id: string; text: string; message?: Message; files?: FileEntry[] }
   | { type: "title"; title: string }
   | { type: "started" }
   | { type: "ended"; problem?: string; stopped?: true }
@@ -115,8 +119,10 @@ export function toEntry(
     case "session.inbox.enqueued": {
       const { inboxID, item } = event.data
       if (item.type !== "user") return undefined
-      const files = item.payload.metadata?.files as FileEntry[] | undefined
-      return { type: "prompt", id: inboxID, text: cut(item.payload.text), ...(files ? { files } : {}) }
+      const { files, message } = (item.payload.metadata ?? {}) as { files?: FileEntry[]; message?: Message | null }
+      const text = cut(item.payload.text)
+      const shown = message && { from: cut(message.from), text: cut(message.text) }
+      return { type: "prompt", id: inboxID, text, ...(shown && { message: shown }), ...(files?.length && { files }) }
     }
     case "session.inbox.cancelled":
       return { type: "dropped", id: event.data.inboxID }

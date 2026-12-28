@@ -5,7 +5,7 @@ import { createSignal, For, type JSX, Match, onCleanup, Show, Switch } from "sol
 import { answerOf, type Item, NO_PICTURES, PICTURES, type PromptFile, type Settled, type Tool } from "./conversation.ts"
 import { Notice, useTone } from "./parts.tsx"
 import type { Tone } from "./state.ts"
-import { inLine, size } from "./text.ts"
+import { inLine, size, visible } from "./text.ts"
 
 const FEW_LINES = 8
 /** Drawing more would slow OpenCode down. */
@@ -21,7 +21,7 @@ export function ItemView(props: { item: Item; style: SyntaxStyle }) {
     <Switch>
       <Match when={is("prompt")}>
         {(item) => (
-          <Prompt text={item().text} files={item().files} note={item().dropped} />
+          <Prompt text={item().text} from={item().from} files={item().files} note={item().dropped} />
         )}
       </Match>
       <Match when={is("text")}>
@@ -99,18 +99,27 @@ export function Answered(props: { settled: Settled; about?: string }) {
 }
 
 /** What the person asked for. */
-export function Prompt(props: { text: string; files?: PromptFile[] | undefined; note?: string | undefined }) {
+/** With `from`, another agent of the same plan wrote it. */
+export function Prompt(props: {
+  text: string
+  from?: string | undefined
+  files?: PromptFile[] | undefined
+  note?: string | undefined
+}) {
   const context = usePlugin()
   return (
     <box
       border={["left"]}
-      borderColor={context.theme.text.feedback.info.base}
+      borderColor={props.from ? context.theme.text.muted : context.theme.text.feedback.info.base}
       backgroundColor={context.theme.background.raised.base}
       paddingX={1}
       flexDirection="column"
       flexShrink={0}
     >
-      <text fg={context.theme.text.base}>{props.text}</text>
+      <Show when={props.from}>
+        {(from) => <text fg={context.theme.text.muted}>From the agent for “{inLine(from())}”, not from you</text>}
+      </Show>
+      <text fg={context.theme.text.base}>{props.from ? visible(props.text) : props.text}</text>
       <For each={props.files}>
         {({ name, bytes, picture }) => (
           <text fg={context.theme.text.muted}>

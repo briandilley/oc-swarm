@@ -42,6 +42,7 @@ use axum::{
     routing::get,
 };
 use swarm_protocol::{WORKER_PATH, address::is_this_computer};
+use tokio::sync::mpsc;
 use url::Url;
 
 use crate::{
@@ -72,6 +73,7 @@ use crate::{
     sessions::Sessions,
     sharing::Sharing,
     sign_in_provider::SignInProvider,
+    team,
     terminals::{Terminals, Views},
     vault::Vault,
     worker,
@@ -128,6 +130,7 @@ pub struct Apps {
     pub swarm: Router,
     /// Needs someone to look after them.
     pub delegations: Delegations,
+    pub asked_by_agents: mpsc::Receiver<team::Request>,
     pub previews: Vec<Router>,
 }
 
@@ -143,11 +146,13 @@ pub fn router(
     let prompt_files = PromptFiles::new(database.pool.clone(), vault.clone());
     let access = Access::new(database.pool.clone(), hosts.clone());
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
+    let (team, asked_by_agents) = team::requests();
     let agents = Agents::new(
         database.pool.clone(),
         hosts.clone(),
         ai.clone(),
         prompt_files.clone(),
+        team,
     );
     let clones = Clones::new(
         database.pool.clone(),
@@ -260,6 +265,7 @@ pub fn router(
         return Ok(Apps {
             swarm: previews::by_host(swarm, &previews, second),
             delegations,
+            asked_by_agents,
             previews: Vec::new(),
         });
     }
@@ -267,6 +273,7 @@ pub fn router(
     Ok(Apps {
         swarm,
         delegations,
+        asked_by_agents,
         previews: places
             .map(|n| previews::place(previews.clone(), n))
             .collect(),

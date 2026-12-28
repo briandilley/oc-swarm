@@ -24,7 +24,8 @@ use crate::{
     next_model::Choice,
     repositories::Repository,
     session::Session,
-    sessions::{Answer, Asking, NewPrompt, NewSession, Sessions, Shown},
+    sessions::{Answer, Asking, Author, NewPrompt, NewSession, Sessions, Shown},
+    stops::StoppedBy,
 };
 
 const LONGEST_MODEL: usize = 200;
@@ -132,7 +133,7 @@ pub async fn create(
             id: new.prompt_id,
             text: checked(new.text)?,
             files: new.files,
-            by_agent: false,
+            author: Author::Owner,
         },
         repository: Repository::parse(&new.repository, &new.branch).map_err(Problem::mistake)?,
         task: None,
@@ -203,7 +204,10 @@ pub async fn prompt(
         id: prompt.id,
         text: checked(prompt.text)?,
         files: prompt.files,
-        by_agent: prompt.by_agent,
+        author: match prompt.by_agent {
+            true => Author::LocalAgent,
+            false => Author::Owner,
+        },
     };
     sessions.prompt(&by, id, &prompt).await??;
     Ok(StatusCode::NO_CONTENT)
@@ -280,12 +284,26 @@ pub async fn clone_again(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Who ends something.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Who {
+    /// Whether the local agent does it, and not the person.
+    #[serde(default)]
+    pub by_agent: bool,
+}
+
 pub async fn stop(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
+    who: Option<Body<Who>>,
 ) -> Result<StatusCode, Problem> {
-    sessions.stop(&by, id).await??;
+    let who = match who {
+        Some(Body(Who { by_agent: true })) => StoppedBy::Agent,
+        _ => StoppedBy::Owner,
+    };
+    sessions.stop(&by, id, who).await??;
     Ok(StatusCode::NO_CONTENT)
 }
 

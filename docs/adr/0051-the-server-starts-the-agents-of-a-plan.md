@@ -45,6 +45,31 @@ If a host is offline or a machine is full, the task waits, and the plan says why
 connection, shared model or sandbox is gone, the task fails for good. It doesn't start if Alex gets access back
 later, since nobody would expect that any more.
 
+## Messages between agents
+
+Agents of a plan can write to each other, for example which commit to use. Each has two tools,
+`team_list` and `team_send`. A message arrives as a prompt, so an agent at work reads it at its next
+step, and one that is done wakes up for it.
+
+- **Only within the plan.** Agents name each other by their number in the plan. The server knows which
+  session asks, and looks up the rest itself. Whatever else an agent names gets the same answer,
+  whether it exists or not. Sessions outside of a plan don't have the tools, and the server refuses
+  them even if a daemon offers them.
+- **A message allows nothing.** What an agent may do belongs to its session, so an agent that obeys
+  a message still can't use a shared tool that isn't in the plan, and still asks for the others. The
+  server writes around each message which agent sent it, that no person did, and where it ends. That
+  helps a careful AI and enforces nothing.
+- **It ends.** Messages count toward the number that Alex approved, together with those of the local
+  agent. An agent has 5 at most that it hasn't read. So two agents that keep answering each other stop.
+- **Nothing waits for a host that is offline.** The sender hears that, and nothing is kept.
+- **It wakes nobody whom Alex stopped**, and nobody who was interrupted.
+
+An agent that believes a message can still do everything that its own sandbox and Git login allow.
+Agents that share a personal sandbox can also see each other's files, see
+[ADR 0024](0024-one-personal-sandbox-per-machine.md).
+
+Hosts need the newest worker for this. Agents on others get messages, but can't send any.
+
 ## Sleeping
 
 A personal sandbox where all agents are done can fall asleep in the middle of a plan, see
@@ -60,7 +85,10 @@ day, it is over too.
 Then all of its agents stop, and tasks that wait never start. What they did stays. Each session says
 why its agent stopped, and Alex can go on with it like with any other.
 
-Losing one machine only stops the agents there. The others go on.
+Losing one machine only stops the agents there. The others go on. So they do if Alex stops one agent,
+which then waits for Alex, see [ADR 0021](0021-interrupted-work-waits-for-its-owner.md). The local agent
+can't continue any agent after the end of its plan, whoever ended that, because its permission came
+from the plan. Alex can, or approves a new plan.
 
 **Whatever starts or ends something in a plan locks the plan first**, right after the person and before
 hosts, sandboxes and sessions. So a task either has its session when the plan ends, and stops with it,

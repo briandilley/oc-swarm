@@ -7,9 +7,16 @@ import { inLine } from "./text.ts"
 /** What the person decided about something the agent asked. */
 export type Answer = "once" | "session" | "refuse"
 
+/** What another agent of the same plan wrote, and the task of that agent. */
+export type Message = { from: string; text: string }
+
+/** What a prompt says to people, without what the server writes around a message for the agent. */
+export const wordsOf = ({ text, message }: { text: string; message?: Message | null }) =>
+  message ? { text: message.text, from: message.from } : { text }
+
 /** What happened in a session, in order. The server keeps those with a number. */
 export type Entry = { number?: number } & (
-  | { type: "prompt"; id: string; text: string; files?: PromptFile[] }
+  | { type: "prompt"; id: string; text: string; message?: Message; files?: PromptFile[] }
   | { type: "title"; title: string }
   | { type: "started" }
   | { type: "ended"; problem?: string; stopped?: true }
@@ -172,8 +179,8 @@ export type Tool = {
   asked?: "waiting" | Settled | undefined
 }
 export type Item =
-  /** `dropped` says why the agent never read it. */
-  | { kind: "prompt"; id: string; text: string; files: PromptFile[]; dropped?: string }
+  /** `dropped` says why the agent never read it, and `from` which other agent of its plan wrote it. */
+  | { kind: "prompt"; id: string; text: string; from?: string; files: PromptFile[]; dropped?: string }
   | { kind: "text" | "thinking"; id: string; text: string; writing: boolean }
   | Tool
   | Question
@@ -348,7 +355,7 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         // After a restore, the server first thought that the agent never read it.
         const before = find(entry.id)
         if (before >= 0) items.splice(before, 1)
-        items.push({ kind: "prompt", id: entry.id, text: entry.text, files: filesOf(entry.files) })
+        items.push({ kind: "prompt", id: entry.id, ...wordsOf(entry), files: filesOf(entry.files) })
         break
       }
       case "started":

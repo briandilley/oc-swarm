@@ -5,8 +5,14 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    agent_models, agents::Agents, background::on_one_line, hosts::Hosts, line::Waits,
-    plans::Usable, sleep::explain_ended, stops::Because,
+    agent_models,
+    agents::Agents,
+    background::on_one_line,
+    hosts::Hosts,
+    line::Waits,
+    plans::Usable,
+    sleep::explain_ended,
+    stops::{Because, StoppedBy},
 };
 
 pub const NO_CONNECTION: &str =
@@ -49,6 +55,8 @@ pub struct Session {
     waits: Option<Waiting>,
     /// Why the agent stopped or can't work, unless its owner stopped it, and how to go on.
     stopped_because: Option<String>,
+    /// The same if its owner or their local agent did, which isn't a problem.
+    stopped_note: Option<&'static str>,
     /// Whether its owner can choose another AI connection to go on.
     needs_connection: bool,
     /// Whether that is because of a shared model that they lost. Another one may do.
@@ -94,7 +102,7 @@ struct Next {
     model_name: String,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 enum State {
     /// A prompt waits for its machine.
@@ -142,6 +150,7 @@ pub struct Row {
     stopping: bool,
     stopped_because: Option<Because>,
     ended_commands: Option<Vec<String>>,
+    stopped_by: Option<StoppedBy>,
     waits_since: Option<OffsetDateTime>,
     waits_for: Option<Waits>,
     /// After a restore, nobody knows yet whether the agent has read its prompt.
@@ -205,6 +214,32 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         LEFT JOIN next_models n ON n.session_id = s.id
         -- What counts is whether the next prompt can use it.
         LEFT JOIN usable_plans u ON u.id = coalesce(n.ai_connection_id, s.ai_connection_id)";
+
+impl Session {
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    /// What it does, for another agent of its plan.
+    pub fn for_others(&self) -> &'static str {
+        if self.ended_because.is_some() {
+            return "gone for good";
+        }
+        if self.stopped_because.is_some() || self.stopped_note.is_some() {
+            return "stopped, and only the person you work for can continue it";
+        }
+        if self.offline {
+            return "out of reach, because its machine is offline";
+        }
+        match self.state {
+            State::Starting | State::Cloning => "starting",
+            State::NotCloned => "unable to start, because it has no repository to work on",
+            State::Working => "at work",
+            State::Asking => "waiting for an answer of the person you work for",
+            State::Idle => "done for now, and a message wakes it up",
+        }
+    }
+}
 
 impl Row {
     pub fn ended_because(&self) -> Option<&'static str> {
@@ -347,7 +382,11 @@ impl Row {
             ),
             Because::Plan => (
                 "The agent stopped because the plan ended that it was part of.",
-                "Send a prompt to continue. Its session is like any other now.",
+                "Send a prompt to continue.",
+            ),
+            Because::Connection => (
+                "The agent stopped because its AI connection was disconnected or signed out.",
+                "Send a prompt to continue.",
             ),
             Because::Command => (
                 "A command ran for a day without an end, so it was ended.",
@@ -440,7 +479,9 @@ impl Row {
                 _ => State::Starting,
             },
             // It has to stop, so it doesn't work or wait for an answer any more.
-            _ if stopped_because.is_some() && row.stopping => State::Idle,
+            _ if (stopped_because.is_some() || row.stopped_by.is_some()) && row.stopping => {
+                State::Idle
+            }
             _ if row.asking => State::Asking,
             (_, true) => State::Working,
             (true, false) => State::Starting,
@@ -479,6 +520,18 @@ impl Row {
                 )
             }
             _ => plan_problem,
+        };
+        let stopped_note = match (state, row.stopped_by) {
+            (State::Idle, Some(who)) if ended_because.is_none() && stopped_because.is_none() => {
+                Some(match who {
+                    StoppedBy::Owner => "You stopped this agent. It goes on once you write to it.",
+                    StoppedBy::Agent => {
+                        "The agent in your OpenCode stopped this one. It goes on once you or that \
+                         agent write to it."
+                    }
+                })
+            }
+            _ => None,
         };
         let next_model = row.next_model.zip(row.next_model_name);
         let next = row.next_connection_id.zip(next_model);
@@ -526,6 +579,7 @@ impl Row {
                 .filter(|_| row.usable && has_connection && !row.unheard)
                 .map(|(since, r#for)| Waiting { since, r#for }),
             stopped_because,
+            stopped_note,
             needs_connection: ended_because.is_none() && needs_connection,
             model_gone: ended_because.is_none() && row.model_gone,
             ended_because,

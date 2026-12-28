@@ -198,6 +198,7 @@ impl Row {
             | Because::Unanswered
             | Because::Silent
             | Because::Plan
+            | Because::Connection
             | Because::Command => {
                 "It was stopped because its machine lost contact with the server or restarted."
             }

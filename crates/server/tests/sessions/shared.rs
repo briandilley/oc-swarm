@@ -143,7 +143,7 @@ fn text(text: &str) -> Value {
     json!([{ "type": "text", "text": text }])
 }
 
-fn results(entries: &[Value]) -> Vec<String> {
+pub(super) fn results(entries: &[Value]) -> Vec<String> {
     let results = of(entries, "result").into_iter();
     results
         .map(|one| one["text"].as_str().unwrap().into())

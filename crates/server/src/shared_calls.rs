@@ -56,14 +56,14 @@ const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 pub struct Wanted {
     /// Chosen by the daemon.
     pub id: Uuid,
-    device: Uuid,
+    pub device: Uuid,
     server: Uuid,
-    tool: String,
+    pub tool: String,
     /// The same in the session's entries.
     call: String,
     /// What the agent calls the tool.
     name: String,
-    input: Value,
+    pub input: Value,
     subagent: bool,
 }
 

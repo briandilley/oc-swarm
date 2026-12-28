@@ -1,5 +1,6 @@
 // Tools that people share from their own devices. An agent's call goes to the server, which
 // asks the person and passes it on. Nothing in the sandbox can reach them, only the tools here.
+// Those for writing to other agents of the same plan go the same way, and the server is their end.
 //
 // This never repeats a call. If the server doesn't know one any more, it says so, because
 // nobody can tell whether the tool did something already.
@@ -11,7 +12,7 @@ import { randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 
 import { toolID } from "./entries"
-import { idOf, sandboxOf } from "./ids"
+import { folderOf, idOf, type Place, sandboxOf } from "./ids"
 import { rootOf } from "./questions"
 
 /** OpenCode doesn't ask about these, because the server does. */
@@ -28,6 +29,8 @@ type SharedTool = {
   device: string
   server: string
   tool: string
+  /** The sessions that have it. Without this, all do. */
+  places?: Place[]
 }
 
 type Part = { type: "text"; text: string } | { type: "image"; mime: string; data: string }
@@ -114,9 +117,14 @@ export class Shared {
     id: "swarm-shared",
     effect: (context) =>
       Effect.gen({ self: this }, function* () {
-        if (!sandboxOf(context.location.workspaceID)) return
+        const { directory, workspaceID } = context.location
+        const sandbox = sandboxOf(workspaceID)
+        if (!sandbox) return
+        // Every session has a folder of its own, and its subagents work there too.
+        const isHere = (place: Place) => place.sandbox === sandbox && place.folder === folderOf(directory)
         yield* context.tool.transform((editor) => {
-          for (const tool of this.tools)
+          for (const tool of this.tools) {
+            if (tool.places && !tool.places.some(isHere)) continue
             editor.add({
               name: tool.name,
               description: tool.description,
@@ -124,6 +132,7 @@ export class Shared {
               options: { codemode: false, permission: SHARED },
               execute: (input, context) => this.use(tool, input, context),
             })
+          }
         })
         const reload = () => context.tool.reload()
         this.reloads.add(reload)
