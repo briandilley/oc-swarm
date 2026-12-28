@@ -2364,32 +2364,6 @@ test("answers become plain text, and what an agent does stays exact", () => {
 })
 
 // The last one, because nobody's browser here is signed in afterwards.
-test("OpenCode follows a server on the same computer to HTTPS", async () => {
-  let terminal = await laptop.opencode()
-  await signIn(terminal)
-  await terminal.close()
-  await swarm.restart({ SWARM_URL: swarm.url.replace("http:", "https:") })
-  const plain = await fetch(`${swarm.url}/api/device/machines`, { redirect: "manual" })
-  assert.equal(plain.status, 303)
-
-  terminal = await laptop.opencode()
-  await terminal.command("/swarm")
-  await terminal.shows("Remote sessions")
-  await terminal.escape()
-  await terminal.hides("Remote sessions")
-  await terminal.command("/swarm-sign-out")
-  await terminal.shows("Sign out of the swarm?")
-  await terminal.enter()
-  await terminal.shows("Signed out of the swarm.")
-
-  // Connecting with the old address needs no comparison, because it never leaves the computer.
-  await terminal.command("/swarm")
-  await terminal.shows("Enter the address of the server.")
-  await terminal.command(swarm.url)
-  await terminal.shows(`Open ${swarm.url.replace("http:", "https:")}/device`)
-  await terminal.close()
-})
-
 /** Everything that happened in a session until now. */
 async function entriesOf(session: string) {
   const { body } = await alex.send("GET", `/sessions/${session}/entries?after=0`)
@@ -2667,4 +2641,31 @@ test("only what Alex chose is shared, and stopping it or closing the laptop ends
     for (const pid of (await readFile(log, "utf8")).split("\n").map((line) => parseInt(line)))
       if (pid && isRunning(pid)) process.kill(pid, "SIGKILL")
   }
+})
+
+// The swarm has another address and its own certificate after this, so it has to be the last one.
+test("OpenCode follows a server on the same computer to HTTPS", async () => {
+  let terminal = await laptop.opencode()
+  await signIn(terminal)
+  await terminal.close()
+  await swarm.restart({ SWARM_URL: swarm.url.replace("http:", "https:") })
+  const plain = await fetch(`${swarm.url}/api/device/machines`, { redirect: "manual" })
+  assert.equal(plain.status, 303)
+
+  terminal = await laptop.opencode()
+  await terminal.command("/swarm")
+  await terminal.shows("Remote sessions")
+  await terminal.escape()
+  await terminal.hides("Remote sessions")
+  await terminal.command("/swarm-sign-out")
+  await terminal.shows("Sign out of the swarm?")
+  await terminal.enter()
+  await terminal.shows("Signed out of the swarm.")
+
+  // Connecting with the old address needs no comparison, because it never leaves the computer.
+  await terminal.command("/swarm")
+  await terminal.shows("Enter the address of the server.")
+  await terminal.command(swarm.url)
+  await terminal.shows(`Open ${swarm.url.replace("http:", "https:")}/device`)
+  await terminal.close()
 })
