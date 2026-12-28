@@ -2145,6 +2145,53 @@ async fn subagents_go_on_with_the_new_ai_connection() {
     assert_eq!(place.keys_since(asked), [format!("Bearer {NEW_KEY}")]);
 }
 
+/// The daemon loses the connection of a session that does nothing for a while.
+#[tokio::test]
+async fn a_prompt_waits_until_its_agent_has_the_ai_connection_again() {
+    let place = Place::new().await;
+    let session = place.start("say: One").await;
+    let first = until(&place, &session, 0, |all| {
+        !of(all, "ended").is_empty() && !of(all, "title").is_empty()
+    });
+    let after = last_number(&first.await);
+    let idle = "UPDATE sessions SET active_at = now() - interval '20 minutes'";
+    place.home.database.run(idle).await;
+    // This one keeps the daemon, with another connection.
+    let mut other = place.new_session("say: Two");
+    other["aiConnectionId"] = place.connect("Second").await.into();
+    let other = done(place.home.riley.post("/sessions", other).await).await;
+    let other = format!("/sessions/{}", other["id"].as_str().unwrap());
+    turn(&place, &other, 0).await;
+
+    // The server reads this table when it looks for prompts, right after it gave the daemon its
+    // connections. So the prompt comes in between.
+    let hold = "DO $$ BEGIN
+        LOCK TABLE prompt_files IN ACCESS EXCLUSIVE MODE;
+        FOR i IN 1..300 LOOP
+            EXIT WHEN EXISTS (SELECT 1 FROM session_prompts);
+            PERFORM pg_sleep(0.1);
+        END LOOP;
+    END $$";
+    let prompt = async {
+        let looks = "SELECT count(*)::text FROM pg_locks WHERE relation = 'prompt_files'::regclass
+            AND mode = 'AccessShareLock' AND NOT granted";
+        let waits = async {
+            while place.home.database.text(looks).await == "0" {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(Duration::from_secs(20), waits).await.unwrap();
+        place.prompt(&session, "say: Three").await;
+    };
+    tokio::join!(place.home.database.run(hold), prompt);
+    let entries = turn(&place, &session, after).await;
+    let said: Vec<_> = of(&entries, "text")
+        .iter()
+        .map(|one| &one["text"])
+        .collect();
+    assert_eq!(said, ["Three"], "{entries:?}");
+}
+
 /// Everyone who changes sessions takes the person first, then hosts, AI connections and
 /// sessions. In another order, two of them can wait for each other, and one fails.
 #[tokio::test]

@@ -215,6 +215,17 @@ struct Given {
     plans: Vec<(Uuid, String)>,
 }
 
+impl Given {
+    /// Whether the daemon can use this AI connection, or this plan, with this model.
+    fn has(&self, id: Uuid, model: &str, is_plan: bool) -> bool {
+        if is_plan {
+            return self.plans.iter().any(|(plan, _)| *plan == id);
+        }
+        let mut needed = self.needed.iter();
+        needed.any(|(one, models)| *one == id && models.iter().any(|one| one == model))
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -1050,6 +1061,8 @@ impl Inner {
             ai_connection_id: Uuid,
             model: String,
             plan: bool,
+            /// Whether it uses a plan of any AI service, instead of a connection with a key.
+            uses_plan: bool,
             first: bool,
             /// Whether some of its files aren't in the sandbox yet.
             waits_for_files: bool,
@@ -1066,7 +1079,7 @@ impl Inner {
         self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
             "SELECT p.id, p.session_id, p.text, s.sandbox_id, s.folder, s.ai_connection_id, s.model,
-                 c.provider = 'claude-plan' AS plan,
+                 c.provider = 'claude-plan' AS plan, u.id IS NOT NULL AS uses_plan,
                  NOT EXISTS (SELECT 1 FROM session_entries e
                      WHERE e.session_id = s.id AND source IS NOT NULL) AS first,
                  EXISTS (SELECT 1 FROM prompt_files f
@@ -1090,6 +1103,15 @@ impl Inner {
         let mut later = HashSet::new();
         for prompt in waiting {
             if later.contains(&prompt.session_id) {
+                continue;
+            }
+            // The daemon loses the connections of sessions that do nothing for a while. If this
+            // prompt came after the connections were given above, its own may still be missing, and
+            // the agent would fail. Whoever added the prompt has this look again.
+            let has =
+                |given: &Given| given.has(prompt.ai_connection_id, &prompt.model, prompt.uses_plan);
+            if !sent.as_ref().is_some_and(has) {
+                later.insert(prompt.session_id);
                 continue;
             }
             if let Some(problem) = self.files.problem(&prompt.id) {
