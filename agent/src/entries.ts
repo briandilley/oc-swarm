@@ -13,7 +13,8 @@ export type Entry =
   /** With `message` if another agent wrote it. The text says so too, for those who don't know that. */
   | { type: "prompt"; id: string; text: string; message?: Message; files?: FileEntry[] }
   | { type: "title"; title: string }
-  | { type: "started" }
+  /** With `after` if commands in the background ended, and that woke the agent. */
+  | { type: "started"; after?: string[] }
   | { type: "ended"; problem?: string; stopped?: true }
   /** The service failed, and the agent will ask it again. With `pictures`, without those. */
   | { type: "retry"; problem: string; pictures?: true }

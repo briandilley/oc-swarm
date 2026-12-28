@@ -9,6 +9,7 @@ use axum::{
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
@@ -298,13 +299,14 @@ pub async fn stop(
     by: SignedIn,
     Ids(id): Ids<Uuid>,
     who: Option<Body<Who>>,
-) -> Result<StatusCode, Problem> {
+) -> Result<Json<Value>, Problem> {
     let who = match who {
         Some(Body(Who { by_agent: true })) => StoppedBy::Agent,
         _ => StoppedBy::Owner,
     };
-    sessions.stop(&by, id, who).await??;
-    Ok(StatusCode::NO_CONTENT)
+    // Commands in the background, also those that nobody waits for.
+    let ends = sessions.stop(&by, id, who).await??;
+    Ok(Json(json!({ "ends": ends })))
 }
 
 async fn delete(

@@ -1135,6 +1135,100 @@ test("what an agent does without a new prompt appears by itself, once, and asks 
   assert.deepEqual(await session.ends("Agent: Two"), [...all, "Alex: Two", "Agent: Two"])
 })
 
+test("what follows a command in the background appears by itself, and /swarm-stop ends one that stays", async () => {
+  const session = await onMachine()
+  await session.send("& sleep 25\nBuilding")
+  await allow(session)
+  await session.ends(/Building$/)
+  const remote = await session.remote()
+  const runs = () => alex("GET", `/sessions/${remote}`).then(({ background }) => background as string | null)
+  await until("the command", async () => (await runs()) === "Still runs in the background: sleep 25")
+  const before = [ai.seen.length, promptsIn(remote)]
+  // Its agent reads how the command ended, and this one repeats it.
+  await session.ends(/^Agent: .*background-result/)
+  const notes = async () =>
+    ((await api("GET", `${session.at}/message`)).body.data as { type: string; description?: string }[])
+      .filter(({ type }) => type === "synthetic")
+      .map(({ description }) => description)
+  assert.deepEqual(await notes(), ["sleep 25 ended, and the agent goes on"])
+  assert.deepEqual([ai.seen.length, promptsIn(remote)], before)
+
+  await session.send("& sleep 98765\nServing")
+  await allow(session)
+  await session.ends(/Serving$/)
+  await until("the other one", async () => (await runs()) === "Still runs in the background: sleep 98765")
+  // What a phone does too.
+  const stops = () => api("POST", `${session.at}/command`, { name: "swarm-stop", text: "" })
+  assert.ok((await stops()).status < 300)
+  await session.ends(
+    "Agent: The agent was done already. This ran in the background and ended now: sleep 98765. Nothing of it runs any more.",
+  )
+  assert.equal(await runs(), null)
+  await stops()
+  await session.ends("Agent: Nothing to stop. The agent is done, and no command of it runs in the background.")
+  await sleep(5_000)
+  assert.deepEqual([ai.seen.length, promptsIn(remote)], [before[0], before[1]! + 1])
+  await session.send("Two")
+  await session.ends("Agent: Two")
+
+  // An agent at work stops like with Esc, and nobody has to guess what became of its server.
+  await session.send("& sleep 98764\nServing again")
+  await allow(session)
+  await session.ends(/Serving again$/)
+  await until("the server", async () => (await runs()) === "Still runs in the background: sleep 98764")
+  await session.send("Half ... rest")
+  await half()
+  await stops()
+  await session.ends(
+    "Agent: You stopped the agent. This ran in the background and ended too: sleep 98764. Nothing of it runs any more.",
+  )
+  const stopped = await alex("GET", `/sessions/${remote}`)
+  assert.match(stopped.stoppedNote, /^You stopped this agent\./)
+  assert.deepEqual([stopped.stopping, stopped.background], [false, null])
+  await session.send("Other half ... rest")
+  await half()
+  await stops()
+  await session.ends("Agent: You stopped the agent. It had no command running in the background.")
+  await session.send("Going on")
+  await session.ends("Agent: Going on")
+})
+
+test("/swarm-stop in a local session says that there is nothing to stop, and leaves the local agent alone", async () => {
+  const local = await chat()
+  await local.use("remote_list", {})
+  const asked = await local.asks()
+  const seen = ai.seen.length
+  const { status, body } = await api("POST", `/session/${local.id}/command`, { name: "swarm-stop", text: "" })
+  assert.ok(status >= 400)
+  const says = "This session isn't on a machine, so there is no remote agent to stop here."
+  assert.ok(JSON.stringify(body).includes(says), JSON.stringify(body))
+  // It still waits for the same answer, and goes on after that.
+  assert.equal((await local.asks()).id, asked.id)
+  assert.equal(ai.seen.length, seen)
+  await local.answer(asked.id, "once")
+  await local.done()
+
+  const terminal = await laptop.opencode("project", "--session", local.id)
+  await terminal.shows("ctrl+p commands")
+  const before = ai.seen.length
+  await terminal.command("/swarm-stop")
+  // For commands of its server, OpenCode first only completes the name.
+  await terminal.enter()
+  await terminal.shows(/there is no remote agent/)
+  await terminal.capture("local-swarm-stop")
+  await sleep(2_000)
+  assert.equal(ai.seen.length, before)
+  await terminal.close()
+})
+
+test("/swarm-stop in a session without an agent says so, and the session still starts", async () => {
+  const session = await onMachine()
+  await api("POST", `${session.at}/command`, { name: "swarm-stop", text: "" })
+  await session.ends("Problem: Nothing to stop. This session has no agent on the machine yet.")
+  await session.send("One")
+  await session.ends("Agent: One")
+})
+
 test("an answer that waits for a place still comes, and a session shows a prompt before its agent reads it", async () => {
   const session = await onMachine()
   await session.send("One")
@@ -1279,7 +1373,8 @@ test("nothing on this computer runs for a session on a machine, whatever the set
   await session.ends("Agent: After the command")
   await until("our commands", async () =>
     (await api("GET", `/command${at}`)).body.data.every(
-      ({ description }: { description: string }) => description === "Not in a remote session",
+      ({ name, description }: { name: string; description: string }) =>
+        name === "swarm-stop" || description === "Not in a remote session",
     ),
   )
   await api("POST", `${session.at}/command`, { name: "look", text: "" })
@@ -2100,6 +2195,17 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   await terminal.capture("native-awaits-command")
   swarm.database(`DELETE FROM session_commands WHERE session_id = '${remote}'`)
   await terminal.hides("Waits for a command to end")
+  swarm.database(`INSERT INTO session_commands (session_id, id, command, on_purpose)
+    VALUES ('${remote}', 'sh_2', 'npm run dev', true)`)
+  await terminal.shows("Still runs in the background: npm run dev. Run /swarm-stop to end this.")
+  await terminal.capture("native-left-running")
+  await terminal.command("/swarm-stop")
+  // For commands of its server, OpenCode first only completes the name.
+  await terminal.enter()
+  await terminal.shows("This ran in the background and ended now: npm run dev.")
+  await terminal.capture("native-stopped")
+  swarm.database(`DELETE FROM session_commands WHERE session_id = '${remote}'`)
+  await terminal.hides("Still runs in the background")
   swarm.database(`UPDATE sessions SET ended_commands = '{npm run dev}', ended_by = 'outage' WHERE id = '${remote}'`)
   await terminal.shows("These ended when the machine lost contact with the server or restarted: npm run dev.")
   swarm.database(`UPDATE sessions SET ended_commands = NULL WHERE id = '${remote}'`)

@@ -134,8 +134,7 @@ export class Background {
     rootOf(this.opencode, owner).pipe(
       Effect.map((root) => {
         const session = idOf(root)
-        // Cutting it first could leave a part of a key, which nothing recognizes any more.
-        const command = this.redact(whole).slice(0, LONGEST_COMMAND)
+        const command = shortened(whole, this.redact)
         this.running.set(id, { id, command, onPurpose: this.wanted.has(id), session, owner, whole })
         this.tell(session, this.of(session))
       }),
@@ -240,6 +239,16 @@ export const atMost = (milliseconds: number, work: Effect.Effect<unknown, unknow
     const timer = setTimeout(over, milliseconds, "it takes too long")
     void Effect.runPromiseExit(work).then((exit) => over(Exit.isFailure(exit) ? exit.cause : undefined))
   })
+
+/** Cutting it first could leave a part of a key, which nothing recognizes any more. */
+const shortened = (whole: string, redact: (text: string) => string) => redact(whole).slice(0, LONGEST_COMMAND)
+
+/** The command of something that wakes an agent because that ended. */
+export function wakesFor(item: { type: string }, redact: (text: string) => string) {
+  if (!isOfCommand(item) || isQuiet(item)) return undefined
+  const { description } = (item as { payload?: Partial<Notice> }).payload ?? {}
+  return description ? shortened(description, redact) : undefined
+}
 
 /** Whether something that waits for an agent says how a command ended. */
 export const isOfCommand = <T extends { type: string }>(item: T): item is Extract<T, { type: "synthetic" }> =>

@@ -5,7 +5,7 @@ use std::convert::Infallible;
 
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tokio::time::sleep;
 use uuid::Uuid;
 
@@ -235,6 +235,21 @@ impl Sessions {
         }
         Ok(())
     }
+}
+
+/// What ends if someone stops a session right now, in words. Those on purpose come first, because
+/// nobody expects them to end with an agent at work.
+pub async fn ends_with(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Option<String>> {
+    let commands: Option<Vec<String>> = sqlx::query_scalar(
+        "SELECT array_agg(command ORDER BY NOT on_purpose, c.id)
+         FROM session_commands c JOIN sessions s ON s.id = c.session_id
+             JOIN agents a ON a.id = s.agent_id
+         WHERE s.id = $1 AND NOT (on_purpose AND a.reported IS NOT DISTINCT FROM 'stopped')",
+    )
+    .bind(session)
+    .fetch_one(change)
+    .await?;
+    Ok(commands.map(|all| name(&all)))
 }
 
 /// Names the first command, which is the oldest, and says how many more there are.

@@ -29,6 +29,9 @@ differ.
 - People see the beginning of a command. The daemon removes keys before it cuts the rest off,
   because nobody recognizes half a key.
 
+- When a command ends and that wakes the agent, the daemon says which one at the start of the turn. Nobody wrote a
+  prompt there, so in OpenCode, this is the only thing that explains why the agent goes on.
+
 ## Owners hear which command was ended
 
 An agent that only waits for a command isn't at work. So if its daemon or its host restarts, its memory runs

@@ -426,7 +426,9 @@ export const questions = (access: Access, signal?: AbortSignal) =>
   ask<Asking[]>(access, "GET", "/questions", { signal })
 export const answer = (access: Access, id: string, question: string, answer: Answer, reason: string) =>
   ask<void>(access, "POST", `${at(id)}/questions/${encodeURIComponent(question)}`, { body: { answer, reason } })
-export const stop = (access: Access, id: string, who?: Who) => ask<void>(access, "POST", `${at(id)}/stop`, { body: who })
+/** Returns which commands in the background end with the agent, in words. Older servers don't say. */
+export const stop = (access: Access, id: string, who?: Who) =>
+  ask<{ ends: string | null } | undefined>(access, "POST", `${at(id)}/stop`, { body: who })
 /** Tries to clone its repository again. */
 export const clone = (access: Access, id: string) => ask<void>(access, "POST", `${at(id)}/clone`)
 export const changes = (access: Access, id: string) =>

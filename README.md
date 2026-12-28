@@ -857,6 +857,11 @@ If nobody uses your sandbox for a while, it [goes to sleep](#unused-sandboxes-sl
 the programs that ended. Your next prompt wakes it up, and the answer starts by saying that, also in OpenCode's other
 apps.
 
+An agent can leave a command running in the background, such as a long build or a development server. The line above the
+prompt names it, and once it ends, what the agent does next appears by itself. Esc only stops an agent at work. It then
+also ends what runs in the background, but doesn't say so. `/swarm-stop` works in both cases and says what ended, also in
+OpenCode on your phone.
+
 Remote agents can't see your other local files, and nothing in such a session runs on your computer. So `!` commands and your
 own commands are refused there, and OpenCode says so. An `@` is refused too, because it names something on your
 computer. To name a file on the machine, write its path without the `@`. `/diff` shows what the remote

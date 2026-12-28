@@ -30,7 +30,9 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
     // It goes on by itself, or else the answer ends and says why.
     if (works() && problem) return `${problem.replace(TAKE_BACK, "")} ${waiting.length ? "Esc twice takes your prompt back." : "Esc twice stops the agent."}`
     if (works() || stoppedBecause) return ""
-    return [sandboxNote, endedPrograms, background].filter(Boolean).join(" ")
+    // Esc does nothing while no answer is open.
+    const runs = background && `${background}. Run /swarm-stop to end this.`
+    return [sandboxNote, endedPrograms, runs].filter(Boolean).join(" ")
   }
   return (
     <Show when={note()}>

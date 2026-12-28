@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::{
     access::usable_machine,
     agents::{Agents, Changes, KeyHolder, delete_unneeded},
+    background,
     delegations::{self, Counted},
     folders,
     follower::Follower,
@@ -628,12 +629,13 @@ impl Sessions {
 
     /// Ends what the agent does in one of the person's own sessions, and takes back the
     /// prompts it hasn't read. The session can go on with a new one of whoever may continue it.
+    /// Returns the commands in the background that end with it.
     pub async fn stop(
         &self,
         by: &SignedIn,
         id: Uuid,
         who: StoppedBy,
-    ) -> anyhow::Result<Result<(), Denied>> {
+    ) -> anyhow::Result<Result<Option<String>, Denied>> {
         let row = match self.find_open(by, id).await? {
             Ok(row) => row,
             Err(denied) => return Ok(Err(denied)),
@@ -642,13 +644,14 @@ impl Sessions {
         let mut change = self.pool.begin().await?;
         lock_session(&mut change, id).await?;
         note_who(&mut change, id, who).await?;
+        let ends = background::ends_with(&mut change, id).await?;
         let dropped = stop_in(&mut change, id, STOPPED, &keys).await?;
         change.commit().await?;
         self.clones.stop(id);
         self.agents.check_shared_calls(id);
         self.agents.live().tell(id, dropped);
         self.look(&row).await?;
-        Ok(Ok(()))
+        Ok(Ok(ends))
     }
 
     /// Has a session go on with another of the person's own AI connections, or with another

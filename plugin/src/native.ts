@@ -43,7 +43,7 @@ import {
 } from "./native-session.ts"
 import { beginningOf, whileRead } from "./reading.ts"
 import { all, ask, begin, connectionsFor, look, places, reach, send, SIGN_IN, upload } from "./remote.ts"
-import { answer, arrived, entries, entryOf, modelOf, models, Problem, type Session, stop } from "./server.ts"
+import { answer, arrived, entries, entryOf, modelOf, models, Problem, type Session, session as sessionOf, stop } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine, visible } from "./text.ts"
 
@@ -57,6 +57,8 @@ const NOT_HERE =
   "This version of OpenCode can't show remote sessions as its own, so the swarm uses its own pages. Your agents aren't affected. An update of the swarm's plugin may help."
 const NOT_LOCAL = "This session works on another machine, so nothing in it runs on this computer."
 const NO_COMMANDS = "Not in a remote session"
+/** The only command that does something there. Every app of OpenCode offers it, also on a phone. */
+const STOP = { name: "swarm-stop", description: "Stop the remote agent and what it left running in the background" }
 /** What a refused shell command writes. A prompt with this in it comes from such a command. */
 const NOT_RUN = "Not run. This session works on another machine, and this would run on your own computer."
 const [SESSION, KIND] = ["x-swarm-session", "x-swarm-kind"]
@@ -66,6 +68,8 @@ const NEVER_FULL = 1_000_000_000
 /** How often to look for what other devices did, and whether an agent can still work, in milliseconds. */
 const OFTEN = 3_000
 const SOON = 2_000
+/** How long to wait for an agent to stop before saying that it takes longer, in milliseconds. */
+const LONGEST_STOP = 30_000
 /** How long an agent may wait before its answer says why, in milliseconds. */
 const A_WHILE = 20_000
 /** How often to look whether there are other models to choose from. */
@@ -77,8 +81,9 @@ const LONGEST_REST = 20_000
  * here if it is from before OpenCode started. With `refused`, it never left, and this says why. */
 type Sent = { id: string; text?: string; entry?: string; refused?: string }
 /** What the plugin notes at a prompt: why it can't be sent, its entry if it came from elsewhere, or its files. With
- * `goesOn`, it isn't a prompt, and only has this session show what the agent does by itself. */
-type Note = { why?: string; entry?: string; files?: string[]; goesOn?: true }
+ * `goesOn`, it isn't a prompt, and only has this session show what the agent does by itself, or what the plugin
+ * `says`, together with the last prompt that this comes `after`. */
+type Note = { why?: string; entry?: string; files?: string[]; goesOn?: true; says?: string; after?: string }
 type Prompted = { id: string; text: string; metadata?: Record<string, unknown> }
 type Message = Prompted & { type?: string }
 const noteOf = ({ metadata }: Prompted) => (metadata?.swarm ?? {}) as Note
@@ -93,6 +98,12 @@ function earlierThan(last: string, messages: readonly Message[]) {
   )
   return ownIn(before.slice(before.findLastIndex(({ type }) => type === "assistant") + 1))
 }
+/** The first of these commands, and how many more there are. */
+const firstOf = ([first = "", ...more]: string[]) => {
+  const command = inLine(first)
+  const short = command.length > LONGEST_NAME ? `${command.slice(0, LONGEST_NAME)}…` : command
+  return more.length ? `${short} and ${more.length} more` : short
+}
 /** Whether a session has to show this, and not only know it. */
 const isShown = (entry: Entry) =>
   ["started", "text", "thinking", "tool", "asks", "retry", "dropped"].includes(entry.type) ||
@@ -100,6 +111,8 @@ const isShown = (entry: Entry) =>
 type Drop = { session: string; pasted: string; prompt: string }
 /** They go one after the other, by the ID of their message here. */
 type Line = { stop: AbortController; prompts: Map<string, Promise<unknown>> }
+/** How much of a command to show in one line. */
+const LONGEST_NAME = 60
 /** How many to remember of each session. Only the last few can still be on their way. */
 const MOST_SENT = 20
 
@@ -179,7 +192,7 @@ const shut = ({ session, permission }: Context) =>
  * For every folder that isn't a machine's. A remote session can end up here, such as with /cd. What
  * a remote agent wrote must not reach agents that work on this computer, or services that they use.
  */
-async function keepOut({ session, permission }: Context) {
+async function keepOut({ session, permission, command }: Context) {
   // Only those. Any other one can go to a machine and come back with what an agent wrote there.
   const known = new Set<string>()
   const isRemote = async (sessionID: string) => {
@@ -195,6 +208,14 @@ async function keepOut({ session, permission }: Context) {
         "This session belongs to a machine. Run /swarm and choose it there, or /new to work on this computer.",
       )
   }
+  // Otherwise the terminal would send it to the local agent as a prompt. This protects nothing, so it may fail.
+  const execute = async (event: { sessionID: string }) => {
+    await refuse(event)
+    throw refusal("This session isn't on a machine, so there is no remote agent to stop here.")
+  }
+  await command
+    .transform(careful((editor) => editor.add({ ...STOP, execute })))
+    .catch((error) => console.error("swarm: command", error))
   await each(
     () => session.hook("context", refuse),
     () => session.hook("compaction", refuse),
@@ -361,6 +382,8 @@ class Native {
                 await session.prompt({ sessionID, text: `/${name}`, metadata: { swarm } })
               },
             })
+          // Last, so that nobody else has this name.
+          editor.add({ ...STOP, execute: ({ sessionID }) => this.stopAll(sessionID) })
         }),
       )
     const others = async () => {
@@ -374,8 +397,61 @@ class Native {
   /** Commands that could still run here, such as one that the person added a moment ago. */
   private localCommands = async () =>
     (await this.context.command.list()).data.flatMap(({ name, description }) =>
-      description === NO_COMMANDS ? [] : [name],
+      description === NO_COMMANDS || (name === STOP.name && description === STOP.description) ? [] : [name],
     )
+
+  /** Esc only stops an agent at work. This also ends what one that is done left running, and says what ended. */
+  private async stopAll(local: string) {
+    const { session } = this.context
+    const sessionID = local as never
+    const refuse = (why: string) => session.prompt({ sessionID, text: `/${STOP.name}`, metadata: { swarm: { why } } })
+    const bound = await this.bound(local)
+    const answers = this.answering.has(local)
+    if (!bound) {
+      if (answers) await session.interrupt({ sessionID })
+      else await refuse("Nothing to stop. This session has no agent on the machine yet.")
+      return
+    }
+    try {
+      const messages = (await session.context({ sessionID })) as Message[]
+      const last = messages.findLast(({ type }) => type === "user")
+      const before = await ask((access) => sessionOf(access, bound.remote))
+      const worked = answers || before.state !== "idle" || before.waiting.length > 0
+      let says = "Nothing to stop. The agent is done, and no command of it runs in the background."
+      if (worked || before.background || before.stopping) {
+        // First, because Esc stops the agent once more, and by then nothing may be left to name.
+        const halted = this.halt(local, bound)
+        // If it fails, that is dealt with below.
+        halted.catch(() => {})
+        if (answers) await session.interrupt({ sessionID })
+        says = await this.whatStopped(bound.remote, worked, await halted)
+        if (answers && (await this.isUnsent(local, bound, last))) says += " Your last prompt wasn't sent."
+      }
+      const swarm: Note = { goesOn: true, says, ...(last && { after: last.id }) }
+      await session.synthetic({ sessionID, text: says, description: `/${STOP.name}`, metadata: { swarm }, resume: true })
+    } catch (error) {
+      await refuse(`The agent may not have stopped. ${error instanceof Problem ? error.message : "Try it again."}`)
+    }
+  }
+
+  /** Says it only once it is true, because a machine can be away or slow. `ends` is missing if the server is too old. */
+  private async whatStopped(remote: string, worked: boolean, ends: string | null | undefined) {
+    const until = Date.now() + LONGEST_STOP
+    let now = await look(remote)
+    while (now.stopping && !now.offline && Date.now() < until && !this.left.aborted) {
+      await sleep(500)
+      now = await look(remote)
+    }
+    const command = ends && inLine(ends)
+    if (now.stopping) {
+      const what = command ? `the agent and what runs in the background: ${command}` : "the agent and all that it started"
+      return `${now.offline ? "The machine is offline. Once it is back, this stops there" : "This is still being stopped"}: ${what}.`
+    }
+    const agent = worked ? "You stopped the agent." : "The agent was done already."
+    if (ends === undefined) return `${agent} What it left in the background ended too.`
+    if (!command) return `${agent} It had no command running in the background.`
+    return `${agent} This ran in the background and ended ${worked ? "too" : "now"}: ${command}. Nothing of it runs any more.`
+  }
 
   /** Registers something again whenever others come after it, because the last one counts. */
   private async keepLast(
@@ -669,14 +745,14 @@ class Native {
   private async halt(local: string, bound: Bound) {
     this.halting.add(local)
     try {
-      await this.halted(local, bound)
+      return await this.halted(local, bound)
     } finally {
       this.halting.delete(local)
     }
   }
 
   private async halted(local: string, { remote }: Bound) {
-    await ask((access) => stop(access, remote))
+    const stopped = await ask((access) => stop(access, remote))
     for (let now = await look(remote); now.state !== "idle" && !this.left.aborted; now = await look(remote))
       await sleep(500)
     const last = (await this.after(remote, 0)).findLast(({ number }) => number !== undefined)
@@ -687,6 +763,7 @@ class Native {
         seen: last.number,
         ...(bound.prompt && { prompt: { ...bound.prompt, done: true } }),
       })
+    return stopped?.ends
   }
 
   /** Follows a session from now on that the person opened here, also before anyone writes something in it. */
@@ -754,12 +831,14 @@ class Native {
     // This is about something that an answer here has shown meanwhile.
     if ((await this.bound(local))?.seen !== bound.seen) return void this.looked.delete(local)
     const last = found.at(-1)?.number ?? bound.seen
+    const woken = found.find((entry) => entry.type === "started" && entry.after?.length)
+    const goesOn = woken?.type === "started" ? `${firstOf(woken.after!)} ended, and the agent goes on` : "The agent goes on"
     await this.context.session.synthetic({
       sessionID: local as never,
       // The same one counts once.
       id: messageId(`${local}/${last}/${now.activeAt}/${now.state}`) as never,
       text: "The remote agent goes on.",
-      description: now.state === "asking" ? "The agent needs your answer" : "The agent goes on",
+      description: now.state === "asking" ? "The agent needs your answer" : goesOn,
       metadata: { swarm: { goesOn: true } },
       resume: true,
     })
@@ -910,7 +989,12 @@ class Native {
     const lastAt = messages.findLastIndex((one) => one === last)
     // One that had its turn was sent then, or the person heard why not. It never goes later, without them.
     const hadTurn = messages.slice(lastAt + 1, Math.max(at, 0)).some(({ type }) => type === "idle")
+    const { says, after } = bound && at > lastAt ? noteOf(messages[at] as Prompted) : {}
+    if (says) say(emit, says)
+    // The same if someone stopped it.
+    if (says && last?.id === after) return
     if (bound && at > lastAt && (hadTurn || !(await this.isUnsent(local, bound, last)))) {
+      if (says) return
       const earlier = messages.slice(0, at) as Message[]
       return this.showMore(local, bound, messages[at]!.id, earlier, signal, emit)
     }

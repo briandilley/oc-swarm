@@ -134,6 +134,8 @@ async fn an_agent_hears_of_a_command_that_took_long() {
     place.home.inside(&sandbox, "touch /workspace/go").await;
     let entries = turn(&place, &session, after).await;
     assert_eq!(said(&entries), ["Went on"]);
+    let command = "until [ -e go ]; do sleep 0.1; done; rm go; cat word";
+    assert_eq!(of(&entries, "started")[0]["after"], json!([command]));
     let after = last_number(&entries);
 
     // Nobody does anything for longer than a daemon stays without work.
@@ -306,9 +308,10 @@ async fn an_agent_hears_that_its_owner_ended_commands() {
     let waits = "Waits for commands to end: sleep 4246 and 1 more";
     place.shows_commands(&session, "working", waits).await;
     // The second time, it hasn't read about the first yet.
-    for _ in 0..2 {
-        place.stop(&session).await;
-    }
+    let stop = format!("{session}/stop");
+    let stopped = done(place.home.riley.post(&stop, json!({})).await).await;
+    assert_eq!(stopped["ends"], "sleep 4246 and 1 more");
+    place.stop(&session).await;
     place.wait_for_commands(0).await;
     let shown = place.wait_for_state(&session, "idle").await;
     assert_eq!(shown["stoppedBecause"], Value::Null);

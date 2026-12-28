@@ -11,7 +11,7 @@ import { type Changes, Starts } from "./changes"
 import type { ChatGPT } from "./chatgpt"
 import { PROVIDER as CLAUDE } from "./claude-context"
 import type { ClaudePlans } from "./claude-plans"
-import { Background, type Commands, isOfCommand, isQuiet, type Notice, type Running } from "./commands"
+import { Background, type Commands, isOfCommand, isQuiet, type Notice, type Running, wakesFor } from "./commands"
 import { type Connections, connectionOf, model, name } from "./connections"
 import { type Entry, type Message, type Problem, type Question, type Settled, toEntry } from "./entries"
 import type { Attached, Files, PromptFile } from "./files"
@@ -580,10 +580,14 @@ export class Sessions {
       const tells = Effect.forever(Effect.flatMap(Queue.take(told), send))
       const log = (id: string) => {
         let unsummed: Problem | undefined
+        /** The commands that ended since the last turn. */
+        let ended: string[] = []
         return Stream.runForEach(
           experimental.session.log({ sessionID: sessionID(id), after: after[id] as never, follow: true }),
           (event) => {
             if (event.type === "session.execution.started") unsummed = undefined
+            const command = event.type === "session.inbox.enqueued" && wakesFor(event.data.item, this.redact)
+            if (command) ended.push(command)
             if (event.type === "session.compaction.failed") unsummed = event.data.error
             if (event.type === "log.synced")
               // Only then can the server know whether the agent went on after a command.
@@ -593,7 +597,11 @@ export class Sessions {
                 Effect.andThen(Effect.suspend(() => (this.interrupted.hasEnded(id) ? send({ session: id, type: "restarted", outOfMemory: memory.endedLast }) : Effect.void))),
               )
             const entry = "durable" in event && toEntry(event, this.redact, unsummed)
-            return entry ? send({ session: id, n: event.durable.seq, ...entry }) : Effect.void
+            if (!entry) return Effect.void
+            const says = entry.type === "started" && ended.length ? { ...entry, after: ended } : entry
+            // An agent at work reads of those that end meanwhile, so they don't wake it.
+            if (entry.type === "started" || entry.type === "ended") ended = []
+            return send({ session: id, n: event.durable.seq, ...says })
           },
         )
       }

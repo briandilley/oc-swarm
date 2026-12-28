@@ -76,7 +76,7 @@ begin one:
 
 - **A prompt from elsewhere** goes into the local session as a prompt, also while the agent hasn't read it yet.
 - **An agent that goes on by itself** gets a notice there, "The agent goes on", such as after a wait, a lost connection or
-  a command in the background. OpenCode then asks our own model for an answer. Nothing goes to the remote agent or to an
+  a command in the background, which the notice names. OpenCode then asks our own model for an answer. Nothing goes to the remote agent or to an
   AI service, and no agent of this computer runs.
 
 Both have an ID that comes from what they stand for, so each is there once, also after a restart of OpenCode.
@@ -101,6 +101,13 @@ seconds. It ends with a problem only if somebody has to do something first.
 A command from Alex's settings can run something here before there is any prompt, and no hook sees that. So the plugin
 takes the names of all commands in a machine's folder, also of those that Alex adds later, and refuses them. As long as
 there is one that it hasn't taken yet, it sends nothing.
+
+The plugin adds one command of its own, `/swarm-stop`. Esc does nothing in a session whose agent is done, but that agent
+may have [left a command running](0050-agents-wait-for-commands-in-the-background.md). `/swarm-stop` ends both. It belongs
+to OpenCode's server and not to its terminal, so every app offers it, also on a phone. The answer comes from the plugin
+itself, and no AI service is asked. It names what ran in the background, because a stop also ends a development server, and
+only says that something ended once it did. In a session on this computer, the command only fails and says why, and the
+local agent goes on.
 
 ### Files
 

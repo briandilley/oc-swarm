@@ -18,7 +18,8 @@ export const wordsOf = ({ text, message }: { text: string; message?: Message | n
 export type Entry = { number?: number } & (
   | { type: "prompt"; id: string; text: string; message?: Message; files?: PromptFile[] }
   | { type: "title"; title: string }
-  | { type: "started" }
+  /** With `after` if commands in the background ended, and that woke the agent. Older daemons don't say. */
+  | { type: "started"; after?: string[] }
   | { type: "ended"; problem?: string; stopped?: true }
   /** With `pictures`, the service refused some, and the agent asked again without them. */
   | { type: "retry"; problem: string; pictures?: true }

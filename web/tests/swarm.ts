@@ -240,8 +240,8 @@ export class Swarm {
     this.worker!.child = this.run("swarm-worker", ["run"], { ...this.worker!.env, ...more })
   }
 
-  /** An AI service that does what the prompt says. Each line is a command, something for
-   * another agent to do, a shared tool with its input, or a reply. Commands have ⏎ where they
+  /** An AI service that does what the prompt says. Each line is a command, one with & for the
+   * background, something for another agent to do, a shared tool with its input, or a reply. Commands have ⏎ where they
    * go on in another line. */
   private async startService() {
     this.service = createWebServer(async (request, response) => {
@@ -269,7 +269,7 @@ export class Swarm {
       const { content } = messages[last]
       const all: string[] = (typeof content === "string" ? content : content[0].text).split("\n")
       // OpenCode writes something above what another agent should do.
-      const lines = all.slice(Math.max(0, all.findIndex((line) => /^[$@] /.test(line))))
+      const lines = all.slice(Math.max(0, all.findIndex((line) => /^[$&@] /.test(line))))
       const line: string = tools ? (lines[done] ?? "Nothing left") : this.title
       const send = (delta: object, finish_reason: string | null = null) => {
         const chunk = { id: "x", created: 1, model: "test", object: "chat.completion.chunk" }
@@ -278,12 +278,14 @@ export class Swarm {
       }
       response.writeHead(200, { "content-type": "text/event-stream" })
       const shared = /^(shared_\w+): (.*)$/.exec(line)
-      if (tools && (shared || /^[$@] /.test(line))) {
+      if (tools && (shared || /^[$&@] /.test(line))) {
         const rest = line.slice(2)
         const [name, input] = shared
           ? [shared[1], JSON.parse(shared[2]!)]
           : line.startsWith("$")
             ? ["shell", { command: rest.replaceAll("⏎", "\n") }]
+            : line.startsWith("&")
+              ? ["shell", { command: rest, background: true }]
             : ["subagent", { agent: "general", description: "Helps", prompt: rest }]
         const call = { name, arguments: JSON.stringify(input) }
         send({ tool_calls: [{ index: 0, id: `call-${done}`, type: "function", function: call }] })
