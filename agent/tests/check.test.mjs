@@ -65,6 +65,7 @@ test("a program says what it is", () => {
   assert.equal(label.openCode, JSON.parse(readFileSync(here("../package.json"), "utf8")).dependencies["@opencode/core"])
   assert.match(readFileSync(here("../../crates/protocol/src/lib.rs"), "utf8"), new RegExp(`PROTOCOL_VERSION: u32 = ${label.protocol};`))
   assert.equal(label.oldestWorker, label.protocol)
+  assert.match(label.source, /^[0-9a-f]{64}$/)
   // `older/back.test.mjs` goes back to these.
   assert.equal(goesBackTo.length, 1)
   const { claude, claudePackage } = label

@@ -28,9 +28,10 @@ before(async () => {
   // The same source and the same build, but with the packages in this folder.
   for (const part of ["agent/src", "agent/build.mjs", "agent/label.mjs", "agent/threads.mjs", "agent/tsconfig.json", "plugin/src"])
     cpSync(join(repository, part), join(top, part), { recursive: true })
+  cpSync(join(repository, "agent/older/package-lock.json"), join(top, "agent/package-lock.json"))
   symlinkSync(join(repository, "crates"), join(top, "crates"))
   symlinkSync(join(repository, "agent/older/node_modules"), join(top, "agent/node_modules"))
-  for (const [program, ...words] of [["node_modules/.bin/tsc"], [process.execPath, "build.mjs"]])
+  for (const [program, ...words] of [["node_modules/.bin/tsc"], [process.execPath, "build.mjs", "--without-older"]])
     execFileSync(program, words, { cwd: join(top, "agent"), stdio: "inherit" })
   await riley.open()
 })
@@ -95,6 +96,7 @@ async function work(name) {
 test("the label names exactly the version that this goes back to", () => {
   const [older, newer] = [labelOf(OLDER), labelOf(NEWER)]
   assert.notEqual(older.openCode, newer.openCode)
+  assert.notEqual(older.source, newer.source)
   assert.deepEqual(newer.goesBackTo, [older.openCode])
   // Nobody tried any for that one.
   assert.deepEqual(older.goesBackTo, [])

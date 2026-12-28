@@ -21,6 +21,9 @@ export const settings = {
   logLevel: "error",
 }
 
+/** The files that got into threads so far, as esbuild names them. */
+export const inThreads = new Set()
+
 export const threads = {
   name: "threads",
   setup(on) {
@@ -42,8 +45,10 @@ export const threads = {
         banner: {
           js: 'import{createRequire as __cr}from"node:module";const require=__cr(import.meta.url),__dirname=import.meta.dirname;',
         },
+        metafile: true,
         write: false,
       })
+      for (const file of Object.keys(thread.metafile.inputs)) inThreads.add(file)
       return { contents: thread.outputFiles[0].contents, loader: "text" }
     })
   },

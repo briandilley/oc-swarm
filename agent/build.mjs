@@ -1,16 +1,27 @@
 // Puts the agent daemon in one file, which the worker copies next to a plain Node.
 import { build } from "esbuild"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { dirname } from "node:path"
 
 import { labelLine } from "./label.mjs"
-import { alias, settings, threads } from "./threads.mjs"
+import { alias, inThreads, settings, threads } from "./threads.mjs"
 
-await build({
+const { metafile, outputFiles } = await build({
   ...settings,
   entryPoints: ["src/main.ts"],
   outfile: "../target/sandbox/agent-daemon.mjs",
   format: "esm",
   loader: { ".proto": "text", ".node": "copy" },
   alias,
-  banner: { js: `${labelLine()}import{createRequire as __cr}from"node:module";const require=__cr(import.meta.url);` },
+  banner: { js: 'import{createRequire as __cr}from"node:module";const require=__cr(import.meta.url);' },
   plugins: [threads],
+  metafile: true,
+  write: false,
 })
+// Those of threads have a name of ours instead of a path.
+const files = new Set([...Object.keys(metafile.inputs), ...inThreads].filter((file) => !/node_modules\/|^threads:/.test(file)))
+const label = labelLine([...files], !process.argv.includes("--without-older"))
+for (const { path, contents } of outputFiles) {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, path.endsWith(".mjs") ? Buffer.concat([Buffer.from(label), contents]) : contents)
+}
