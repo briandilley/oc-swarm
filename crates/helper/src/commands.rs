@@ -416,7 +416,9 @@ fn supervisors(groups: &[String]) -> Vec<Pid> {
                 !group.is_empty() && groups.iter().any(|one| one.as_bytes() == group)
             })
     };
-    processes::all().filter(is_one).collect()
+    // The cheap question first.
+    let all = processes::all().filter(is_one);
+    all.filter(|process| processes::is_ours(*process)).collect()
 }
 
 /// Ends a command that lost its supervisor, before anyone hears that it ended. Gives up on one

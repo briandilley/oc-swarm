@@ -43,6 +43,11 @@ pub fn all() -> impl Iterator<Item = Pid> {
     all.unwrap_or_default().into_iter()
 }
 
+/// Always, because `all` leaves out those of others.
+pub fn is_ours(_: Pid) -> bool {
+    true
+}
+
 /// What it was started with. The name of the program comes first. Empty if it has ended.
 pub fn arguments(process: Pid) -> Vec<Vec<u8>> {
     let started = libproc::started_with(process);

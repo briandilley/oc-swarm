@@ -7,7 +7,7 @@ use std::{
     process::Command,
 };
 
-use rustix::process::{Pid, getpid, set_child_subreaper};
+use rustix::process::{Pid, geteuid, getpid, set_child_subreaper};
 
 /// This program itself, also after a newer file replaced its own.
 pub fn own_file() -> io::Result<PathBuf> {
@@ -17,6 +17,16 @@ pub fn own_file() -> io::Result<PathBuf> {
 pub fn all() -> impl Iterator<Item = Pid> {
     let all = fs::read_dir("/proc").into_iter().flatten().flatten();
     all.filter_map(|process| Pid::from_raw(process.file_name().to_str()?.parse().ok()?))
+}
+
+/// Whether it runs as the same user. Others on the computer can call theirs whatever they like.
+pub fn is_ours(process: Pid) -> bool {
+    let status = fs::read(format!("/proc/{}/status", number(process))).unwrap_or_default();
+    let status = String::from_utf8_lossy(&status);
+    let mut users = status.lines().filter_map(|line| line.strip_prefix("Uid:"));
+    // The second one is what counts for its rights.
+    let user = users.next().and_then(|all| all.split_whitespace().nth(1));
+    user.is_some_and(|user| user.parse() == Ok(geteuid().as_raw()))
 }
 
 /// What it was started with. The name of the program comes first. Empty if it has ended.
@@ -142,6 +152,8 @@ fn parent_and_group(process: Pid) -> Option<(i32, i32)> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::MetadataExt;
+
     use super::*;
 
     #[test]
@@ -161,6 +173,16 @@ mod tests {
         nap.kill().unwrap();
         nap.wait().unwrap();
         assert_eq!(found, Some(program));
+    }
+
+    #[test]
+    fn knows_whose_a_process_is() {
+        assert!(is_ours(getpid()));
+        // Usually root's, but tests may run as root too.
+        let first = Pid::from_raw(1).unwrap();
+        let owner = fs::metadata("/proc/1").unwrap().uid();
+        assert_eq!(is_ours(first), owner == geteuid().as_raw());
+        assert!(!is_ours(Pid::from_raw(i32::MAX).unwrap()));
     }
 
     #[test]
