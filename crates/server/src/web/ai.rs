@@ -14,8 +14,10 @@ use super::{
     request::{Body, Ids},
 };
 use crate::{
+    agent_models::Offered,
     ai::{AiConnection, AiConnections},
     identity::SignedIn,
+    models::Models,
     name::Name,
     plans::Plans,
     providers::{Checked, Model, Provider, Service, key_problem},
@@ -29,6 +31,7 @@ pub fn router() -> Router<App> {
         .route("/ai-connections/{id}", patch(rename).delete(disconnect))
         .route("/ai-connections/{id}/check", post(check))
         .route("/ai-connections/{id}/models", get(models))
+        .route("/agent-models", get(shared))
 }
 
 async fn list(
@@ -121,13 +124,25 @@ async fn check(
     Ok(Json(checked.ok_or(Problem::NOT_FOUND)?))
 }
 
+/// Nothing if the person has no shared model that agents can use.
+async fn shared(
+    State(models): State<Models>,
+    by: SignedIn,
+) -> Result<Json<Option<Offered>>, Problem> {
+    Ok(Json(models.offered(&by).await?))
+}
+
 pub async fn models(
     State(connections): State<AiConnections>,
     State(plans): State<Plans>,
+    State(shared): State<Models>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
 ) -> Result<Json<Vec<Model>>, Problem> {
     if let Some(models) = plans.models(&by, id).await? {
+        return Ok(Json(models));
+    }
+    if let Some(models) = shared.choices(&by, id).await? {
         return Ok(Json(models));
     }
     let models = connections.models(&by, id).await?;

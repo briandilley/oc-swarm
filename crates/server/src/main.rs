@@ -1,4 +1,5 @@
 mod access;
+mod agent_models;
 mod agents;
 mod ai;
 mod audit;

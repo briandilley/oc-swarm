@@ -753,7 +753,13 @@ async fn an_update_lets_people_use_their_plans_everywhere() {
         .home
         .database
         .run(
-            "DROP VIEW usable_plans;
+            "DELETE FROM ai_connections WHERE provider = 'shared';
+             DROP FUNCTION connect_shared_models, keep_model_name, shown_model CASCADE;
+             DROP TABLE shared_model_names;
+             DROP VIEW agent_models;
+             DROP INDEX ai_connections_shared;
+             ALTER TABLE hosts DROP COLUMN agents_use_models;
+             DROP VIEW usable_plans;
              DROP TABLE unconfirmed_sign_outs;
              ALTER TABLE plans DROP COLUMN limited;
              ALTER TABLE plans RENAME TO claude_plans;
@@ -765,7 +771,7 @@ async fn an_update_lets_people_use_their_plans_everywhere() {
              ALTER TABLE hosts DROP COLUMN claude_percent,
                  ADD COLUMN claude_plans boolean NOT NULL DEFAULT false;
              CREATE VIEW usable_plans AS SELECT * FROM claude_plans;
-             DELETE FROM _sqlx_migrations WHERE version IN (32, 37);
+             DELETE FROM _sqlx_migrations WHERE version IN (32, 37, 62);
              INSERT INTO audit_events (action, actor, subject, detail) VALUES
                  ('host.claude_plans_allowed', 'alex', 'Tower', ''),
                  ('host.claude_plans_stopped', 'alex', 'Tower', '')",

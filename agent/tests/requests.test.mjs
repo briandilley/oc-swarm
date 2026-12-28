@@ -70,11 +70,12 @@ before(async () => {
   tls.setDefaultCACertificates([readFileSync(openai.certificate, "utf8")])
 
   const options = { bundle: true, splitting: true, packages: "external", platform: "node", format: "esm", loader: { ".proto": "text" } }
-  const entryPoints = ["chatgpt", "chosen", "connections", "refusals"].map((name) => fileURLToPath(new URL(`../src/${name}.ts`, import.meta.url)))
+  const entryPoints = ["chatgpt", "chosen", "connections", "refusals", "shared-models"].map((name) => fileURLToPath(new URL(`../src/${name}.ts`, import.meta.url)))
   await build({ ...options, entryPoints, outdir: built, outExtension: { ".js": ".mjs" } })
   const { ChatGPT } = await import(join(built, "chatgpt.mjs"))
   const { Connections, model: modelOf } = await import(join(built, "connections.mjs"))
   const { onlyChosen } = await import(join(built, "chosen.mjs"))
+  const { SharedModels } = await import(join(built, "shared-models.mjs"))
   const { Refusals } = await import(join(built, "refusals.mjs"))
   model = modelOf
   chatgpt = new ChatGPT((message) => (log += `${chatgpt.redact(message)}\n`))
@@ -85,7 +86,7 @@ before(async () => {
     events: { persist: true },
     models: { fetch: false },
     // Without the one that tells agents earlier, because this has to hold by itself.
-    plugins: [onlyChosen, chatgpt.plugin, connections.plugin, new Refusals().plugin],
+    plugins: [onlyChosen(new SharedModels()), chatgpt.plugin, connections.plugin, new Refusals().plugin],
     config: {
       directory: join(home, "config"),
       claude: false,

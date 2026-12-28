@@ -59,6 +59,7 @@ import {
 import { stateOf } from "./state.ts"
 import { chooseShared } from "./share.ts"
 import { accountOf, type Kept, Sharing } from "./sharing.ts"
+import { isSharedId } from "./speaks.ts"
 import { inFours, plain, titleOf } from "./text.ts"
 
 export const ID = "oc-swarm"
@@ -109,6 +110,8 @@ export type Draft = {
   sandbox: string
   connection: Choice
   model: string
+  /** As people know it. */
+  modelName: string
   repository: Repository | undefined
   /** The repository that they work in here. */
   local: Local | undefined
@@ -124,6 +127,8 @@ type Waiting = Started & Server & {
 type Sending = { text: string; done: Promise<void> }
 
 export class Swarm {
+  /** Of the models that this offered. */
+  private readonly modelNames = new Map<string, string>()
   private readonly context: Context
   /** The connection to the server, and whether it was lost for longer than a moment. */
   readonly link: Link
@@ -423,7 +428,8 @@ export class Swarm {
     const local = await this.patiently(looking, LOOKING)
     const repository = local?.repository ? await this.chooseRepository(local) : EMPTY_FOLDER
     if (!repository) return
-    this.setDraft({ ...place, connection, model, local, repository: repository.address ? repository : undefined })
+    const modelName = (isSharedId(model) && this.modelNames.get(model)) || model
+    this.setDraft({ ...place, connection, model, modelName, local, repository: repository.address ? repository : undefined })
     this.show("new")
   }
 
@@ -485,7 +491,9 @@ export class Swarm {
     this.signedInFirst(async () => {
       const earlier = await this.patiently(this.ask(sessions))
       const before = await this.patiently(this.ask((access) => session(access, id)))
-      const connection = await this.chooseConnection(earlier, before.machineId, { except: before.aiConnectionId })
+      const connection = await this.chooseConnection(earlier, before.machineId, {
+        except: before.modelGone ? null : before.aiConnectionId,
+      })
       const model = connection && (await this.chooseModel(connection, earlier))
       if (!model) return
       try {
@@ -494,8 +502,10 @@ export class Swarm {
           choiceIn(id),
           async (access) => (await reconnect(access, id, connection.id, model), connection.id),
           async (access) => {
-            const { aiConnectionId } = await session(access, id)
-            return aiConnectionId && aiConnectionId !== before.aiConnectionId ? aiConnectionId : undefined
+            const { aiConnectionId, modelGone } = await session(access, id)
+            // All shared models have the same connection.
+            const isNew = aiConnectionId !== before.aiConnectionId || (before.modelGone && !modelGone)
+            return aiConnectionId && isNew ? aiConnectionId : undefined
           },
           "The connection was lost before your choice arrived, so nothing changed.",
         )
@@ -1074,13 +1084,20 @@ export class Swarm {
     machine: string | null,
     { preferred, except }: { preferred?: Choice; except?: string | null } = {},
   ): Promise<Choice | undefined> {
-    const here = (await this.patiently(this.ask(connectionChoices))).filter(
+    const everywhere = await this.patiently(this.ask(connectionChoices))
+    // Not chosen, but shown, or people would wonder where they are.
+    const outdated = everywhere.flatMap((connection) =>
+      (connection.outdated ?? [])
+        .filter((one) => one.machine === machine)
+        .map(({ host, why }) => ({ title: connection.name, value: { ...connection, why }, footer: `Host "${host}" needs an update` })),
+    )
+    const here = everywhere.filter(
       ({ machines }) => !machines || (machine && machines.includes(machine)),
     )
     const all = here.filter(({ id, signInAt }) => !signInAt && id !== except)
     // Also the one that this session has, because signing in again is a way to go on.
     const signIns = here.filter(({ signInAt }) => signInAt)
-    if (!all.length && !signIns.length) {
+    if (!all.length && !signIns.length && !outdated.length) {
       const copy = await this.context.ui.dialog.confirm({
         title: except ? "No other AI connection" : "No AI connections yet",
         message:
@@ -1090,17 +1107,22 @@ export class Swarm {
       })
       return copy ? this.copyKey() : undefined
     }
-    const chosen = await this.context.ui.dialog.select({
+    const chosen = await this.context.ui.dialog.select<Choice & { why?: string }>({
       title: "Which AI connection should it use?",
       placeholder: "Search AI connections",
       current: all.find(({ id }) => id === (preferred ?? { id: earlier[0]?.aiConnectionId }).id),
       options: [
         ...all.map((connection) => ({ title: connection.name, value: connection })),
         ...signIns.map((connection) => ({ title: connection.name, value: connection, footer: "Sign in first" })),
+        ...outdated,
         ...(all.length ? [] : [{ title: "Copy an API key from OpenCode", value: NEW_KEY }]),
       ],
     })
     if (chosen === NEW_KEY) return this.copyKey()
+    if (chosen?.why) {
+      await this.tell("This host needs an update", chosen.why)
+      return this.chooseConnection(earlier, machine, { preferred, except })
+    }
     if (!chosen?.signInAt) return chosen
     // Never what the server says, because that could lead to another site.
     await this.openPage(`/ai/claude/${encodeURIComponent(chosen.id)}`, {
@@ -1124,13 +1146,14 @@ export class Swarm {
       if (!(error instanceof Problem) || isSignedOut(error)) throw error
       return type(`${error.message} You can still type a model's name.`)
     }
+    for (const { id, name } of all) this.modelNames.set(id, name)
     if (!all.length) return type("The service doesn't list any. You can still type a model's name.")
     let typing = false
     const chosen = await dialog.select({
       title: `Model for ${connection.name}`,
       placeholder: "Search models",
       current: last,
-      options: all.map(({ id, name }) => ({ title: name, value: id, description: name === id ? undefined : id })),
+      options: all.map(({ id, name }) => ({ title: name, value: id, description: name === id || isSharedId(id) ? undefined : id })),
       actions: [
         {
           bind: "ctrl+t",

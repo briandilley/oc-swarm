@@ -32,6 +32,7 @@ const SERVICES: Record<string, string> = {
   openai: "OpenAI",
   openrouter: "OpenRouter",
   ...PLANS,
+  shared: "Shared local models",
   other: "Other service",
 }
 const serviceLabel = (service: string) => SERVICES[service] ?? "Not known"

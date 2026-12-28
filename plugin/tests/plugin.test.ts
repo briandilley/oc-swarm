@@ -2295,6 +2295,41 @@ test("someone without any machine set up learns what to do, also without a brows
   }
 })
 
+test("shared models say which host needs an update before anyone chooses one", async () => {
+  const why = 'Shared models don\'t work here yet, because the host "Tower" needs an update.'
+  const outdated = [{ machine: "m", host: "Tower", why }]
+  const answers: Record<string, unknown> = {
+    "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
+    "/ai-connections?withSignIns=true": [{ id: "s", name: "Shared local models", machines: [], outdated }],
+  }
+  const asked: string[] = []
+  const server = standIn((request, response) => {
+    const path = request.url!.replace("/api/device", "")
+    asked.push(path)
+    response.end(JSON.stringify(answers[path] ?? []))
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  const { port } = server.address() as AddressInfo
+  try {
+    await signedInTo(port)
+    const terminal = await laptop.opencode()
+    await terminal.command("/swarm-new")
+    await terminal.shows("Somewhere")
+    await terminal.enter()
+    await terminal.shows(/Shared local models.*Host "Tower" needs an update/)
+    await terminal.capture("shared-models-old-host")
+    await terminal.enter()
+    await terminal.shows("This host needs an update")
+    await terminal.enter()
+    await terminal.shows("Which AI connection should it use?")
+    assert.ok(!asked.some((path) => path.endsWith("/models")))
+    await terminal.close()
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test("signing in first only ever opens a page of the server itself", async () => {
   const answers: Record<string, unknown> = {
     "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],

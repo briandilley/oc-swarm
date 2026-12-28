@@ -10,6 +10,7 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
+    agent_models,
     history::lock_session,
     people::lock_owner,
     plans::{CLAUDE, is_plan},
@@ -409,8 +410,9 @@ async fn add_used(
         connections.push(connection);
         services.push(provider);
         names.push(model(&one.model));
-        // OpenCode has 0 for models without a price. Plans aren't billed like that.
-        let is_free = provider.is_some_and(is_plan);
+        // OpenCode has 0 for models without a price. Plans aren't billed like that, and nobody
+        // bills for shared models.
+        let is_free = provider.is_some_and(|one| is_plan(one) || one == agent_models::PROVIDER);
         let cost = (one.cost > 0.0 && !is_free).then_some(one.cost);
         let has_tokens = one.tokens().iter().any(|count| *count > 0);
         costs.push(cost);

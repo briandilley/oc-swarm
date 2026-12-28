@@ -2,6 +2,7 @@
 //! where host workers connect.
 
 mod account;
+pub mod agent_requests;
 mod ai;
 mod app;
 mod chatgpt;

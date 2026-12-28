@@ -6,7 +6,7 @@ use axum::{
     Router,
     body::{Body, Bytes},
     extract::{Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{MethodRouter, get, post},
 };
@@ -48,8 +48,8 @@ pub fn device_router() -> Router<App> {
 
 fn asks(protocol: Protocol) -> MethodRouter<App> {
     post(
-        move |State(models), State(identity), by, headers, request| async move {
-            ask(protocol, models, identity, by, headers, request).await
+        move |State(models), State(identity), by, request| async move {
+            ask(protocol, models, identity, by, request).await
         },
     )
 }
@@ -59,22 +59,32 @@ async fn ask(
     models: Models,
     identity: Identity,
     by: SignedIn,
-    headers: HeaderMap,
     request: Request,
 ) -> Result<Response, Problem> {
-    let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-    let session = text(SESSION).filter(|session| session.len() <= LONGEST_SESSION);
-    let request = model_use::Request {
-        protocol,
-        session: session.map(Into::into),
-        title: text(TITLE).is_some(),
-        body: receive(&models, by.user_id, request).await?,
-    };
+    let request = from_opencode(protocol, &models, by.user_id, request).await?;
     let by = By {
         person: by.user_id,
         through: Through::Device(identity, by.id),
     };
     Ok(framed(models.ask(by, request)))
+}
+
+/// Takes a request that says which session in OpenCode it belongs to.
+pub async fn from_opencode(
+    protocol: Protocol,
+    models: &Models,
+    person: Uuid,
+    request: Request,
+) -> Result<model_use::Request, Problem> {
+    let headers = request.headers();
+    let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let session = text(SESSION).filter(|session| session.len() <= LONGEST_SESSION);
+    Ok(model_use::Request {
+        protocol,
+        session: session.map(Into::into),
+        title: text(TITLE).is_some(),
+        body: receive(models, person, request).await?,
+    })
 }
 
 /// Takes a whole request, if there is room for it.
@@ -123,7 +133,7 @@ pub async fn receive(models: &Models, person: Uuid, request: Request) -> Result<
 /// Begins at once, so that nothing on the way gives up while someone waits for their turn: with a
 /// line of JSON for each change and now and then, then one with the status, then the answer itself
 /// as it is.
-fn framed(from: mpsc::Receiver<Part>) -> Response {
+pub fn framed(from: mpsc::Receiver<Part>) -> Response {
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream"),
         // Asks proxies such as nginx to pass each part on at once.

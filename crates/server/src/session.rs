@@ -5,7 +5,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    agents::Agents, hosts::Hosts, line::Waits, plans::Usable, sleep::explain_ended, stops::Because,
+    agent_models, agents::Agents, hosts::Hosts, line::Waits, plans::Usable, sleep::explain_ended,
+    stops::Because,
 };
 
 pub const NO_CONNECTION: &str =
@@ -26,6 +27,8 @@ pub struct Session {
     folder: String,
     ai_connection_id: Option<Uuid>,
     model: String,
+    /// What to call it, which differs for a shared model.
+    model_name: String,
     /// What its next prompt uses instead, if its owner chose something else.
     next: Option<Next>,
     /// How often they did so. They can choose again by saying this number.
@@ -48,6 +51,8 @@ pub struct Session {
     stopped_because: Option<String>,
     /// Whether its owner can choose another AI connection to go on.
     needs_connection: bool,
+    /// Whether that is because of a shared model that they lost. Another one may do.
+    model_gone: bool,
     /// Why it can never continue, if so.
     ended_because: Option<&'static str>,
     /// Its machine is, so nothing new arrives.
@@ -86,6 +91,7 @@ struct Next {
     /// The name of that.
     connection: String,
     model: String,
+    model_name: String,
 }
 
 #[derive(serde::Serialize)]
@@ -115,9 +121,14 @@ pub struct Row {
     pub folder: Option<String>,
     ai_connection_id: Option<Uuid>,
     model: String,
+    /// What to call it, which differs for a shared model.
+    model_name: String,
     next_connection_id: Option<Uuid>,
     next_connection: Option<String>,
     next_model: Option<String>,
+    next_model_name: Option<String>,
+    /// Whether its next prompt would use a shared model that its owner lost.
+    pub model_gone: bool,
     choices: i32,
     repository: Option<String>,
     branch: Option<String>,
@@ -171,6 +182,11 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         EXISTS (SELECT 1 FROM session_entries e
             WHERE e.session_id = s.id AND source IS NOT NULL) AS begun,
         n.ai_connection_id AS next_connection_id, n.model AS next_model,
+        shown_model(s.model) AS model_name, shown_model(n.model) AS next_model_name,
+        EXISTS (SELECT 1 FROM ai_connections c
+            WHERE c.id = coalesce(n.ai_connection_id, s.ai_connection_id) AND c.provider = 'shared'
+                AND NOT EXISTS (SELECT 1 FROM agent_models g WHERE g.user_id = s.owner_id
+                    AND g.model = coalesce(n.model, s.model))) AS model_gone,
         (SELECT name FROM ai_connections c WHERE c.id = n.ai_connection_id) AS next_connection,
         u.id AS plan_id, coalesce(signed_in, false) AS signed_in,
         coalesce(signing_out, false) AS signing_out, limited_until,
@@ -394,7 +410,7 @@ impl Row {
         });
         let plan_problem = row.plan_problem();
         let has_connection = row.has_connection();
-        let needs_connection = !has_connection || row.unusable_plan().is_some();
+        let needs_connection = !has_connection || row.unusable_plan().is_some() || row.model_gone;
         let clone = row.clone.as_deref();
         let state = match (row.waiting, row.working || row.helping) {
             _ if ended_because.is_some() || !row.usable => State::Idle,
@@ -412,6 +428,9 @@ impl Row {
         };
         let failed = |reported: &Option<String>| reported.as_deref() == Some("failed");
         let problem = match state {
+            State::Idle if row.model_gone && row.usable && ended_because.is_none() => {
+                Some(agent_models::GONE.into())
+            }
             State::Idle => None,
             State::NotCloned => Some(row.clone_problem),
             _ if !online => {
@@ -441,11 +460,12 @@ impl Row {
             }
             _ => plan_problem,
         };
-        let next = row.next_connection_id.zip(row.next_model);
+        let next_model = row.next_model.zip(row.next_model_name);
+        let next = row.next_connection_id.zip(next_model);
         // Once the one from before is gone, only what comes next is left to show.
-        let (ai_connection_id, model, next) = match (row.ai_connection_id, next) {
+        let (ai_connection_id, (model, model_name), next) = match (row.ai_connection_id, next) {
             (None, Some((connection, model))) => (Some(connection), model, None),
-            (current, next) => (current, row.model, next),
+            (current, next) => (current, (row.model, row.model_name), next),
         };
         Session {
             id: row.id,
@@ -464,10 +484,12 @@ impl Row {
             },
             ai_connection_id,
             model,
-            next: next.map(|(ai_connection_id, model)| Next {
+            model_name,
+            next: next.map(|(ai_connection_id, (model, model_name))| Next {
                 ai_connection_id,
                 connection: row.next_connection.unwrap_or_default(),
                 model,
+                model_name,
             }),
             choices: row.choices,
             repository: row.repository,
@@ -485,6 +507,7 @@ impl Row {
                 .map(|(since, r#for)| Waiting { since, r#for }),
             stopped_because,
             needs_connection: ended_because.is_none() && needs_connection,
+            model_gone: ended_because.is_none() && row.model_gone,
             ended_because,
             offline: !online && ended_because.is_none() && row.usable,
             behind: behind && row.usable,

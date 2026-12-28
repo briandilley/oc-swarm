@@ -596,6 +596,16 @@ machine restarts or loses contact with the server for too long, when you lose ac
 machine, or when you disconnect its AI connection. Nothing goes on or runs again by itself.
 Send a prompt to continue.
 
+If someone in the swarm shares models with you, choose "Shared local models" as the AI connection, and
+then a model. You need no key, and everyone has this connection. It only has models that can use
+tools. The agent's requests go through the swarm to that model, and so do the files that it reads and the output of
+its commands. Whoever runs the swarm's server or the model's server could technically read all of that.
+If others use the model too, the agent waits for its turn. Its subagents use the same model.
+
+If the model can't be reached, or nobody shares it with you any more, the session says so and keeps its
+work. Send a prompt to try again, or choose another model. The agent never does that for you. If a
+machine's host is too old for shared models, the page and OpenCode name the host that needs an update.
+
 You can use your own Claude plan, such as Pro or Max, instead of an API key, on every machine
 that you may use. Nobody has to allow that. Open **AI connections**, then **Sign in to Claude**.
 Claude Code itself asks you there, also on a phone: you open its link, approve, and paste the code

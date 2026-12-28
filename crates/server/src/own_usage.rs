@@ -16,7 +16,8 @@ const HOUR: i64 = 60 * 60 * 1000;
 /// own, because no model or connection belongs to them.
 const MINE: &str = "
     WITH parts AS (
-        SELECT day, session_id, true AS answered, connection_id, provider, model, answers,
+        SELECT day, session_id, true AS answered, connection_id, provider,
+            shown_model(model) AS model, answers,
             unfinished, input, output, reasoning, cache_read, cache_write, cost, unpriced,
             0 AS worked, 0 AS waited, 0 AS tools_ran, 0 AS tools_failed, 0 AS tools_refused
         FROM usage WHERE user_id = $1

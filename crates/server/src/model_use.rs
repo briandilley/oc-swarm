@@ -37,6 +37,7 @@ pub const LARGEST: usize = 32 * 1024 * 1024;
 const MOST_OF_ONE: usize = 3 * LARGEST;
 const MOST_OF_ALL: usize = 8 * LARGEST;
 const LONGEST_PROBLEM: usize = 64 * 1024;
+const NOT_CHOSEN: &str = "No session here uses this shared model any more.";
 pub const NOT_RUNNING: &str = "This sandbox isn't running any more.";
 const TOO_MANY: &str = "Too many of your requests are waiting for this model already. Wait until \
     some are done.";
@@ -52,6 +53,8 @@ pub enum Through {
     Device(Identity, Uuid),
     /// The person's own.
     Sandbox { id: Uuid, host: Uuid },
+    /// The person's agent daemon there, for a session that has this model.
+    Agent { id: Uuid, host: Uuid },
 }
 
 /// What someone asks a model.
@@ -291,6 +294,13 @@ impl Models {
             let text = format!("This model needs requests to {}.", model.protocol.path());
             return Err(Refusal::new(400, text).into());
         }
+        // Before the model could hear of it. Below, this only ends what was allowed.
+        if let Through::Agent { id, host } = &by.through {
+            let chosen = self.is_chosen(*host, *id, model.id).await;
+            if !chosen.map_err(failed)? {
+                return Err(Refusal::new(403, NOT_CHOSEN).into());
+            }
+        }
         checked.fits(protocol, model.context.unsigned_abs().into())?;
         let body = Text {
             text: checked.with_model(&body.text, &model.model),
@@ -306,7 +316,7 @@ impl Models {
         let place = place.ok_or_else(|| Refusal::new(429, TOO_MANY))?;
         let why = tokio::select! {
             biased;
-            why = self.ended(&by.through) => why,
+            why = self.ended(&by.through, model.id) => why,
             why = self.lost(by.person, model.id) => why,
             done = self.answer(&model, body, place, answer) => return done,
         };
@@ -326,8 +336,8 @@ impl Models {
             .await
     }
 
-    /// Returns once they can't ask from there any more, and says why.
-    async fn ended(&self, through: &Through) -> Refusal {
+    /// Returns once they can't ask this from there any more, and says why.
+    async fn ended(&self, through: &Through, model: Uuid) -> Refusal {
         match through {
             Through::Device(identity, sign_in) => {
                 identity.ended(*sign_in).await;
@@ -340,6 +350,16 @@ impl Models {
                 });
                 match gone.await {
                     Some(()) => Refusal::new(403, NOT_RUNNING),
+                    None => unknown(),
+                }
+            }
+            Through::Agent { id, host } => {
+                let gone = lost(self.hosts.changes(), || async {
+                    let chosen = self.is_chosen(*host, *id, model).await?;
+                    Ok((!chosen).then_some(()))
+                });
+                match gone.await {
+                    Some(()) => Refusal::new(403, NOT_CHOSEN),
                     None => unknown(),
                 }
             }

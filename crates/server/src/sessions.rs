@@ -24,7 +24,6 @@ use crate::{
     next_model::{self, Choice},
     own_usage::{self, SessionUsage},
     people::lock_owner,
-    plans,
     prompt_files::{self, LISTED, Listed},
     redact::Keys,
     repositories::{Clones, DISCONNECTED, Repository, STOPPED},
@@ -279,7 +278,11 @@ impl Sessions {
         if connection.is_none() {
             return Ok(Err(Denied::Missing));
         }
-        if let Some(reason) = plans::why_not(&mut change, new.ai_connection, host).await? {
+        let chosen = Choice {
+            connection: new.ai_connection,
+            model: &new.model,
+        };
+        if let Some(reason) = next_model::why_not(&mut change, chosen, host).await? {
             return Ok(Err(Denied::Unavailable(reason)));
         }
         let agent = needs_agent(&mut change, host, by.user_id).await?;
@@ -448,20 +451,22 @@ impl Sessions {
         // Disconnecting it holds this row too, so nothing starts after that. What was chosen for
         // it is only certain once that is over, so it takes a query of its own.
         lock_session(&mut change, id).await?;
-        let connected: Option<Option<Uuid>> = sqlx::query_scalar(
-            "SELECT coalesce(n.ai_connection_id, s.ai_connection_id)
+        let connected: Option<(Option<Uuid>, String)> = sqlx::query_as(
+            "SELECT coalesce(n.ai_connection_id, s.ai_connection_id), coalesce(n.model, s.model)
              FROM sessions s LEFT JOIN next_models n ON n.session_id = s.id WHERE s.id = $1",
         )
         .bind(id)
         .fetch_optional(&mut *change)
         .await?;
         match connected {
-            Some(Some(connection)) => {
-                if let Some(reason) = plans::why_not(&mut change, connection, host).await? {
+            Some((Some(connection), model)) => {
+                let model = &*model;
+                let chosen = Choice { connection, model };
+                if let Some(reason) = next_model::why_not(&mut change, chosen, host).await? {
                     return Ok(Err(Denied::Unavailable(reason)));
                 }
             }
-            Some(None) => return Ok(Denied::unavailable(NO_CONNECTION)),
+            Some((None, _)) => return Ok(Denied::unavailable(NO_CONNECTION)),
             None => return Ok(Err(Denied::Missing)),
         }
         // It keeps its place in the line, if it waited already.
@@ -604,7 +609,7 @@ impl Sessions {
             return Ok(Err(Denied::Missing));
         }
         if let Some(host) = row.host_id
-            && let Some(reason) = plans::why_not(&mut change, chosen.connection, host).await?
+            && let Some(reason) = next_model::why_not(&mut change, chosen, host).await?
         {
             return Ok(Err(Denied::Unavailable(reason)));
         }
@@ -643,7 +648,7 @@ impl Sessions {
         .await?;
         // Before the sessions, so that none starts with it in the meantime.
         let found = sqlx::query(
-            "SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 AND agent_id IS NULL
+            "SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 AND api_key IS NOT NULL
                  FOR UPDATE",
         )
         .bind(connection)

@@ -24,6 +24,7 @@ import { Refusals } from "./refusals"
 import { providers } from "./sandbox"
 import { type Count, type Line, type Positions, type Prompt, type Remove, Sessions, type Stop } from "./sessions"
 import { type Returned, Shared, SHARED } from "./shared"
+import { type Given, SharedModels } from "./shared-models"
 import { Usage } from "./usage"
 
 /** Everything else is refused, including tools that newer versions add. */
@@ -52,6 +53,7 @@ const claude = new Claude(say, refusals.byClaude)
 const chatgpt = new ChatGPT(say)
 const usage = new Usage()
 const shared = new Shared()
+const sharedModels = new SharedModels()
 
 const opencode = OpenCode.create({
   database: { path: join(data, "opencode.db") },
@@ -59,9 +61,10 @@ const opencode = OpenCode.create({
   models: { fetch: false },
   plugins: [
     // Has to stay first, see there.
-    onlyChosen,
-    // Before the next one, which removes what OpenCode knows.
+    onlyChosen(sharedModels),
+    // These two before the next one, which removes what OpenCode knows, and refuses what it doesn't.
     chatgpt.plugin,
+    sharedModels.plugin,
     connections.plugin,
     claude.plugin,
     guidances.plugin,
@@ -71,7 +74,7 @@ const opencode = OpenCode.create({
     refusals.plugin,
     shared.plugin,
     borders,
-    subagents,
+    subagents(sharedModels),
   ],
   workspaceProviders: providers,
   // Nothing from a project may change how the daemon works. What it may tell agents
@@ -114,8 +117,14 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
   // As if it had stopped already. The server asks the next daemon again.
   if (isEnding) return void response.destroy()
   if (kind === "connections") {
-    const { services, plan, chatgpt: plans } = body as { services: Connection[]; plan: boolean; chatgpt?: string[] }
+    const { services, plan, chatgpt: plans, shared } = body as {
+      services: Connection[]
+      plan: boolean
+      chatgpt?: string[]
+      shared?: Given | null
+    }
     await Effect.runPromise(connections.set(services))
+    await Effect.runPromise(sharedModels.set(shared))
     await claude.allow(plan)
     await chatgpt.allow(plans ?? [])
     response.writeHead(204).end()
@@ -229,7 +238,7 @@ Effect.runPromiseExit(started.plugin.list({ location: { directory: data } })).th
 const files = new Files(say)
 const starts = join(data, "starts")
 const sessions = new Sessions(
-  started, starts, guidances, interrupted, connections, claude, chatgpt, usage, files, shared, redact, say,
+  started, starts, guidances, interrupted, connections, sharedModels, claude, chatgpt, usage, files, shared, redact, say,
 )
 Effect.runPromiseExit(sessions.watch()).then((exit) => {
   // Agents would wait for answers forever. The worker starts this again.

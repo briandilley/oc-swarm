@@ -670,3 +670,57 @@ async fn work_since_the_backup_stops() {
     assert!(!json!(history).to_string().contains("Half an answer"));
     assert_eq!(place.asked.all().len(), asked);
 }
+
+#[tokio::test]
+async fn sessions_with_shared_models_come_back_with_what_their_owner_may_use() {
+    let mut place = Place::new().await;
+    let tower = place.model_server(&place.service).await;
+    let coder = place.publish(&tower, "Coder", true).await;
+    let private = place.publish(&tower, "Private", false).await;
+    let backup = place.back_up().await;
+    place.home.start_server_again().await;
+    let Home { alex, host, .. } = &place.home;
+    alex.wait_until_online(host, true).await;
+    place.let_riley_use(&private, true).await;
+    let later = place.publish(&tower, "Later", true).await;
+    let mut sessions = Vec::new();
+    for model in [&coder, &private, &later] {
+        let session = place.start_on(model, "say: Hello").await;
+        turn(&place, &session, 0).await;
+        sessions.push(session);
+    }
+
+    place.restore(backup).await;
+    let asked = place.asked.all().len();
+    place.home.open().await;
+    let riley = &place.home.riley;
+    let three = |all: &Value| all.as_array().is_some_and(|all| all.len() == 3);
+    riley.wait_within(90, "/sessions", three).await;
+    place.all_is_back().await;
+    assert_eq!(place.asked.all().len(), asked);
+    let shared = place.shared().await;
+    // Nobody here knows the last one any more. Its owner chooses another one.
+    let expected = [
+        (json!(shared), "Coder", false),
+        (Value::Null, "Private", true),
+        (Value::Null, "unknown", true),
+    ];
+    for (session, (connection, name, needs)) in sessions.iter().zip(expected) {
+        let shown = riley.json(session).await;
+        assert_eq!(shown["aiConnectionId"], connection, "{shown}");
+        assert_eq!(shown["modelName"], name, "{shown}");
+        assert_eq!(shown["needsConnection"], needs, "{shown}");
+    }
+
+    let chosen = json!({ "aiConnectionId": shared, "model": coder.id() });
+    let path = format!("{}/ai-connection", sessions[2]);
+    done(riley.post(&path, chosen).await).await;
+    for session in [&sessions[0], &sessions[2]] {
+        let after = last_number(&so_far(&place, session).await);
+        place.prompt(session, "say: Goes on").await;
+        let next = turn(&place, session, after).await;
+        assert_eq!(texts(&next, "text"), ["Goes on"]);
+        let last = place.asked.by_agents().pop().unwrap();
+        assert_eq!(last.1, "real-coder");
+    }
+}

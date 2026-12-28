@@ -22,6 +22,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef,
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
 
 import {
+  type AgentModels,
   type AiConnection,
   type ChatgptPlan,
   type ClaudePlan,
@@ -36,7 +37,7 @@ import {
   useApi,
   useChange,
 } from "../api"
-import { missed, type PromptFile } from "../../../plugin/src/conversation"
+import { isTold, missed, type PromptFile } from "../../../plugin/src/conversation"
 import { inLine } from "../../../plugin/src/text"
 import { inWords, tokensOf } from "../../../plugin/src/used"
 import { type Question, useConversation } from "../conversation"
@@ -143,7 +144,7 @@ export function Sessions() {
                       {titleOf(session)}
                     </Anchor>
                     <Text size="xs" c="dimmed">
-                      {session.model}
+                      {session.modelName}
                     </Text>
                   </Table.Td>
                   <Table.Td>
@@ -191,28 +192,42 @@ export function NewSession() {
   )
 }
 
-/** The person's Claude plan or one of their ChatGPT accounts, on one host. */
-type Plan = Pick<ClaudePlan, "id" | "machines" | "usable" | "problem"> & { name: string }
+/** The person's Claude plan or one of their ChatGPT accounts, on one host. Or the shared models that
+ * they may use, which only some hosts can. */
+type Plan = Pick<ClaudePlan, "id" | "usable" | "problem"> & { name: string; machines: { id: string }[]; shared?: boolean }
 
-/** All of the person's plans. */
+/** All of the person's plans, and shared models. */
 function usePlans() {
   const claude = useApi<ClaudePlan[]>("/claude-plans", 30)
   const chatgpt = useApi<ChatgptPlan[]>("/chatgpt-plans", 30)
+  const shared = useApi<AgentModels | null>("/agent-models", 30)
   if (!claude.data) return claude as UseQueryResult<Plan[], Error>
-  if (!chatgpt.data) return chatgpt
+  if (!chatgpt.data) return chatgpt as UseQueryResult<Plan[], Error>
+  if (shared.data === undefined) return shared as unknown as UseQueryResult<Plan[], Error>
   const name = "Your Claude plan"
   // Problems of ChatGPT accounts already name them.
   const named = claude.data.map((plan) => ({ ...plan, name, problem: plan.problem && `${name}: ${plan.problem}` }))
-  return { ...chatgpt, data: [...named, ...chatgpt.data] } as UseQueryResult<Plan[], Error>
+  const { id = "", machines = [], outdated = [] } = shared.data ?? {}
+  const models = { id, name: "Shared local models", shared: true }
+  const works = { ...models, machines: machines.map((id) => ({ id })), usable: true, problem: null }
+  const needUpdate = outdated.map(({ machine, why }) => ({ ...models, machines: [{ id: machine }], usable: false, problem: why }))
+  return { ...chatgpt, data: [...named, ...chatgpt.data, ...(shared.data ? [works, ...needUpdate] : [])] } as UseQueryResult<Plan[], Error>
 }
 
 /** What a session on a machine can use. A plan only works where the person is signed in. */
-const choicesOn = (machine: string | null | undefined, connections: AiConnection[], plans: Plan[]) => [
-  ...plans
-    .filter(({ usable, machines }) => usable && machines.some(({ id }) => id === machine))
-    .map(({ id, name }) => ({ id, name })),
-  ...connections,
-]
+const choicesOn = (machine: string | null | undefined, connections: AiConnection[], plans: Plan[]): Connection[] => {
+  const here = plans.filter(({ usable, machines }) => usable && machines.some(({ id }) => id === machine))
+  return [...here.filter(({ shared }) => !shared), ...connections, ...here.filter(({ shared }) => shared)]
+}
+
+/** Why some on a machine are missing, or won't answer yet. */
+const problemsOn = (machine: string | null | undefined, plans: Plan[]) =>
+  plans
+    .filter(({ machines, problem }) => problem && machines.some(({ id }) => id === machine))
+    .map(({ problem }) => problem)
+    .join(" ")
+
+type Connection = { id: string; name: string; shared?: boolean }
 
 /** From a session that couldn't start, to change something and try another one. */
 type Again = {
@@ -275,11 +290,6 @@ function StartForm(props: {
   const place = chosenOne?.id
   const full = chosenOne?.full
   const connections = choicesOn(machine, props.connections, plans)
-  // Why some on this machine are missing, or won't answer yet.
-  const noPlan = plans
-    .filter(({ machines, problem }) => problem && machines.some(({ id }) => id === machine))
-    .map(({ problem }) => problem)
-    .join(" ")
   const connection = pick(connections, chosenConnection, earlier[0]?.aiConnectionId)?.id
   const model = chosenModel ?? lastModel(earlier, connection)
 
@@ -398,7 +408,7 @@ function StartForm(props: {
           </Alert>
         )}
         <ConnectionFields
-          description={noPlan || null}
+          description={problemsOn(machine, plans) || null}
           placeholder="None that works on this machine"
           connections={connections}
           connection={connection}
@@ -493,7 +503,7 @@ const lastModel = (sessions: Session[] | undefined, connection: string | undefin
 function ConnectionFields(props: {
   description?: string | null
   placeholder?: string
-  connections: { id: string; name: string }[]
+  connections: Connection[]
   connection: string | undefined
   model: string
   change: (connection: string, model?: string) => void
@@ -511,20 +521,40 @@ function ConnectionFields(props: {
         allowDeselect={false}
       />
       {connection && (
-        <ModelField key={connection} connection={connection} value={model} change={(model) => change(connection, model)} />
+        <ModelField
+          key={connection}
+          connection={connection}
+          shared={connections.some(({ id, shared }) => id === connection && shared)}
+          value={model}
+          change={(model) => change(connection, model)}
+        />
       )}
     </>
   )
 }
 
-/** Suggests what the service offers. Any other name can be typed. */
-function ModelField(props: { connection: string; value: string; change: (model: string) => void }) {
+/** Suggests what the service offers. Any other name can be typed, except for shared models. */
+function ModelField(props: { connection: string; shared: boolean; value: string; change: (model: string) => void }) {
   const models = useQuery<Model[], Error>({
     queryKey: [`/ai-connections/${props.connection}/models`],
     staleTime: 10 * 60 * 1000,
     retry: false,
   })
   const names = new Map(models.data?.map(({ id, name }) => [id, name]))
+  if (props.shared)
+    return (
+      <Select
+        label="Model"
+        placeholder="Choose one"
+        description={models.error?.message}
+        data={[...names].map(([value, label]) => ({ value, label }))}
+        value={names.has(props.value) ? props.value : null}
+        onChange={(id) => id && props.change(id)}
+        rightSection={models.isFetching && <Loader size="xs" aria-label="Loading models" />}
+        allowDeselect={false}
+        required
+      />
+    )
   return (
     <Autocomplete
       label="Model"
@@ -590,6 +620,7 @@ function Talk({ session }: { session: OpenSession }) {
   const end = useFollowedEnd([items, waiting.length, ready, session.stoppedBecause])
   // Subagents may work longer than the agent itself.
   const stopped = session.endedBecause || session.stoppedBecause
+  const problem = session.problem && !isTold(session.problem, items) ? session.problem : null
   const busy = (working || session.state === "working") && !stopped
   return (
     <Page
@@ -618,7 +649,7 @@ function Talk({ session }: { session: OpenSession }) {
       }
       about={
         <>
-          {session.model} on {session.machineName}
+          {session.modelName} on {session.machineName}
           {session.repository && (
             <span style={{ overflowWrap: "anywhere" }}>
               {" · "}
@@ -648,7 +679,7 @@ function Talk({ session }: { session: OpenSession }) {
           )}
           {session.next && (
             <div style={{ overflowWrap: "anywhere" }}>
-              From the next prompt on: {session.next.model} from “{inLine(session.next.connection)}”
+              From the next prompt on: {session.next.modelName} from “{inLine(session.next.connection)}”
             </div>
           )}
           {tokensOf(session.used) > 0 && <div>Used so far: {inWords(session.used)}.</div>}
@@ -675,10 +706,10 @@ function Talk({ session }: { session: OpenSession }) {
         {ready && <Missed session={session} />}
         {session.state === "notCloned" ? (
           <NotCloned session={session} prompt={waiting[0] ?? items.find((item) => item.kind === "prompt")} />
-        ) : session.offline ? null : session.problem ? (
+        ) : session.offline ? null : problem ? (
           <Alert color="yellow">
             <Stack gap="sm">
-              <Text size="sm">{session.problem}</Text>
+              <Text size="sm">{problem}</Text>
               {session.waits?.for === "share" && session.machineId && <InTheWay machine={session.machineId} />}
             </Stack>
           </Alert>
@@ -719,7 +750,8 @@ function Talk({ session }: { session: OpenSession }) {
         {session.endedBecause ? (
           <Ended session={session} />
         ) : (
-          session.aiConnectionId && (
+          // Else its owner chooses something else first.
+          session.aiConnectionId && !session.modelGone && (
             <Composer
               session={session}
               busy={session.state !== "notCloned" && (busy || waiting.length > 0 || questions.length > 0)}
@@ -797,7 +829,7 @@ function NotCloned({ session, prompt }: { session: Session; prompt: { text: stri
         </Text>
         <Group gap="xs">
           {/* Without an AI connection, its owner chooses another one first. */}
-          {session.aiConnectionId && (
+          {session.aiConnectionId && !session.modelGone && (
             <Button size="xs" onClick={() => clone.mutate()} loading={clone.isPending}>
               Try again
             </Button>
@@ -829,8 +861,11 @@ function Reconnect({ session }: { session: Session }) {
   const all = useApi<AiConnection[]>("/ai-connections", 30)
   const plans = usePlans()
   const connections = choicesOn(session.machineId, all.data ?? [], plans.data ?? []).filter(
-    ({ id }) => id !== session.aiConnectionId,
+    ({ id }) => id !== session.aiConnectionId || session.modelGone,
   )
+  // The session itself says what is wrong with its own.
+  const others = (plans.data ?? []).filter(({ id }) => id !== session.aiConnectionId)
+  const missing = problemsOn(session.machineId, others)
   const sessions = useApi<Session[]>("/sessions", 30)
   const [chosen, setChosen] = useState<string | null>(null)
   const [typed, setModel] = useState<string>()
@@ -843,7 +878,7 @@ function Reconnect({ session }: { session: Session }) {
   if (all.data && plans.data && connections.length === 0)
     return (
       <Missing to="/ai" action="Add an AI connection">
-        You have no other AI connection yet.
+        You have no other AI connection yet. {missing}
       </Missing>
     )
   return (
@@ -864,7 +899,7 @@ function Reconnect({ session }: { session: Session }) {
           </Alert>
         )}
         <ConnectionFields
-          description="It gets the whole conversation with your next prompt."
+          description={`It gets the whole conversation with your next prompt. ${missing}`.trim()}
           connections={connections}
           connection={connection}
           model={model}

@@ -4,7 +4,10 @@
     "lib": ["ES2024", "ESNext.Disposable", "DOM"],
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
     "types": ["node"],
+    // For the files that the plugin and the daemon share, whose own packages may not be there.
+    "paths": { "@ai-sdk/provider": ["./node_modules/@ai-sdk/provider"] },
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,

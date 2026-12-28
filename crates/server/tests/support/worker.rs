@@ -259,11 +259,17 @@ impl FakeWorker {
 
     /// Sends the server's models a request, and claims that it comes from this sandbox.
     pub async fn ask_models(self, sandbox: &str, request: &str) -> String {
+        self.ask_models_as(sandbox, false, request).await
+    }
+
+    /// The same, or from this agent daemon.
+    pub async fn ask_models_as(self, sandbox: &str, agent: bool, request: &str) -> String {
         let ask = async |opener: Opener| {
             let mut stream = opener.open().await.unwrap();
             let from = FromSandbox {
                 sandbox_id: sandbox.into(),
-                models: true,
+                models: !agent,
+                agent,
             };
             streams::write(&mut stream, &from).await.unwrap();
             stream.write_all(request.as_bytes()).await.unwrap();

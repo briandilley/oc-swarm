@@ -9,6 +9,7 @@ import type { Changes } from "./changes.ts"
 import type { Finished } from "./chatgpt.ts"
 import type { Answer, PromptFile } from "./conversation.ts"
 import type { Tool } from "./mcp.ts"
+import type { SharedModel } from "./speaks.ts"
 import { safe } from "./text.ts"
 import type { SessionUsed } from "./used.ts"
 
@@ -85,6 +86,8 @@ export type Choice = {
   machines?: string[]
   /** Set if the person has to sign in first, on the page of that plan. */
   signInAt?: string
+  /** Machines where it doesn't work before their host has an update. */
+  outdated?: { machine: string; host: string; why: string }[]
 }
 /** One of the person's own ChatGPT accounts, on one host. */
 export type ChatgptPlan = {
@@ -110,8 +113,10 @@ export type Session = {
   sandboxId: string | null
   aiConnectionId: string | null
   model: string
+  /** What to call it. Older servers only have the other one. */
+  modelName?: string
   /** What the next prompt uses instead, if someone chose that. Older servers don't say. */
-  next?: { aiConnectionId: string; connection: string; model: string } | null
+  next?: { aiConnectionId: string; connection: string; model: string; modelName?: string } | null
   /** What its sandbox clones before the agent starts. */
   repository: string | null
   branch: string | null
@@ -125,6 +130,8 @@ export type Session = {
   stoppedBecause: string | null
   /** Whether the person can choose another AI connection to go on. Older servers don't say. */
   needsConnection?: boolean
+  /** Whether that is because of a shared model that the person lost. Another one may do. */
+  modelGone?: boolean
   /** Why it can never continue, if so. */
   endedBecause: string | null
   /** Its machine is, so nothing new arrives. */
@@ -250,17 +257,6 @@ export const models = (access: Access, connection: string) =>
     patience: PATIENCE_FOR_MODELS,
   })
 
-/** A model that someone shares with the person. */
-export type SharedModel = {
-  id: string
-  name: string
-  protocol: string
-  /** In tokens, as the next one. */
-  context: number
-  longestAnswer: number
-  tools: boolean
-  pictures: boolean
-}
 export const sharedModels = (access: Access, signal: AbortSignal) =>
   ask<SharedModel[]>(access, "GET", "/shared-models", { signal })
 /** Passes a request on as it is. The answer has the form that `frame.ts` reads. */
@@ -312,6 +308,9 @@ const whereabouts = (access: Access, prompt: string) =>
       throw error
     },
   )
+
+/** The model as people know it. */
+export const modelNameOf = ({ model, modelName }: { model: string; modelName?: string }) => modelName ?? model
 
 /** The AI connection and the model for the next prompt, unless the connection is gone. */
 export function modelOf({ aiConnectionId, model, next }: Session) {

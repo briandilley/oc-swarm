@@ -112,7 +112,7 @@ impl Audience {
 }
 
 /// As people see it who may use it. Has nothing of its server.
-#[derive(sqlx::FromRow, serde::Serialize)]
+#[derive(PartialEq, sqlx::FromRow, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsableModel {
     id: Uuid,

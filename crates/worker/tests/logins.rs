@@ -12,7 +12,8 @@ use std::{
 
 use support::{Elsewhere, Helper, TestDocker, no_agents, spec};
 use swarm_protocol::{
-    HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS, SANDBOX_MODEL_REQUESTS,
+    HOST_AGENT_REQUESTS, HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS,
+    SANDBOX_MODEL_REQUESTS,
     streams::{self, End, Stream},
     v1::{
         self, Author, FromSandbox, Login, LoginRequest, Machine, NetworkKind, Sandbox, Sandboxes,
@@ -101,7 +102,7 @@ impl Home {
                 streams::write(&mut stream, &login).await.unwrap();
             }
         };
-        let asked = HOST_QUESTIONS + HOST_MODEL_REQUESTS;
+        let asked = HOST_QUESTIONS + HOST_MODEL_REQUESTS + HOST_AGENT_REQUESTS;
         let near = End::Near(HOST_REQUESTS, asked);
         let far = End::Far(HOST_REQUESTS, asked);
         let (_, answering) = streams::connect(server, near, answer);

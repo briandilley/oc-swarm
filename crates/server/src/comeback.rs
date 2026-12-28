@@ -257,7 +257,11 @@ async fn add(
         "INSERT INTO sessions (id, owner_id, agent_id, machine_id, machine_name, sandbox_id, folder,
              ai_connection_id, model, created_at, active_at, stopping, stopped_because)
          SELECT new.id, u.id, $1, b.machine_id, coalesce(b.machine_name, $12), b.id, new.folder,
-             c.id, new.model, greatest(new.created, u.created_at),
+             c.id,
+             -- Without its name, a shared model has nothing that says which one it was.
+             CASE WHEN c.id IS NULL AND new.model ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                     AND NOT EXISTS (SELECT 1 FROM shared_model_names k WHERE k.model = new.model)
+                 THEN $14 ELSE new.model END, greatest(new.created, u.created_at),
              -- Older than what counts as active, so that its agent gets no key for this.
              least(new.updated, now() - interval '15 minutes'), true, $13
          FROM unnest($4::uuid[], $5::uuid[], $6::text[], $7::uuid[], $8::boolean[], $9::text[],
@@ -276,6 +280,9 @@ async fn add(
                  AND CASE WHEN new.plan THEN c.provider = 'claude-plan' ELSE c.id = new.connection END
                  AND (c.agent_id IS NULL OR c.agent_id = $1)
                  AND NOT EXISTS (SELECT 1 FROM plans p WHERE p.id = c.id AND signing_out)
+                 -- One that was shared after the backup isn't here any more.
+                 AND (c.provider <> 'shared' OR EXISTS (SELECT 1 FROM agent_models g
+                     WHERE g.user_id = $2 AND g.model = new.model))
          ON CONFLICT DO NOTHING",
     )
     .bind(agent)
@@ -291,6 +298,7 @@ async fn add(
     .bind(updated)
     .bind(UNKNOWN_MACHINE)
     .bind(Because::Restored)
+    .bind(UNKNOWN_MODEL)
     .execute(change)
     .await?;
     Ok(added.rows_affected())

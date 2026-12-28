@@ -119,6 +119,12 @@ export function missed(session: { offline: boolean; behind: boolean; endedBecaus
   return behind ? { text: "The newest part of this conversation is still on its way." } : undefined
 }
 
+/** Whether the conversation ends with the problem that the session still has, so nobody reads it twice. */
+export function isTold(problem: string, items: Item[]) {
+  const last = items.at(-1)
+  return last?.kind === "ended" && Boolean(last.problem?.includes(problem))
+}
+
 /** Everything a tool was asked to do, each with its name. */
 export const inputs = (input: Record<string, unknown>) =>
   Object.entries(input).map(([name, value]): [name: string, text: string] => [

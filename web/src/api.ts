@@ -277,6 +277,13 @@ export type AiConnection = {
   device: string | null
   createdAt: string
 }
+/** The person's AI connection to all shared models that agents can use. */
+export type AgentModels = {
+  id: string
+  machines: string[]
+  /** Those where agents can't use them before their host has an update. */
+  outdated: { machine: string; why: string }[]
+}
 /** The person's own Claude login on one host. It can be used like an AI connection. */
 export type ClaudePlan = {
   id: string
@@ -412,8 +419,10 @@ export type Session = {
   folder: string
   aiConnectionId: string | null
   model: string
+  /** What to call it. */
+  modelName: string
   /** What its next prompt uses instead, if its owner chose something else in OpenCode. */
-  next: { aiConnectionId: string; connection: string; model: string } | null
+  next: { aiConnectionId: string; connection: string; model: string; modelName: string } | null
   /** What it started from, unless that was an empty folder. */
   repository: string | null
   branch: string | null
@@ -430,6 +439,8 @@ export type Session = {
   stoppedBecause: string | null
   /** Whether its owner can choose another AI connection to go on. */
   needsConnection: boolean
+  /** Whether that is because of a shared model that its owner lost. Another one may do. */
+  modelGone: boolean
   /** Why it can never continue, if so. */
   endedBecause: string | null
   /** Its machine is, so nothing new arrives. */

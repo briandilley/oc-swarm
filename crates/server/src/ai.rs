@@ -54,11 +54,12 @@ impl AiConnections {
         })
     }
 
-    /// Those with a key. Plans are in [`crate::plans`].
+    /// Those with a key. Plans are in [`crate::plans`], and shared models in
+    /// [`crate::agent_models`].
     pub async fn list(&self, of: &SignedIn) -> sqlx::Result<Vec<AiConnection>> {
         sqlx::query_as(
             "SELECT id, name, provider, address, device, created_at FROM ai_connections
-             WHERE owner_id = $1 AND agent_id IS NULL ORDER BY lower(name)",
+             WHERE owner_id = $1 AND api_key IS NOT NULL ORDER BY lower(name)",
         )
         .bind(of.user_id)
         .fetch_all(&self.pool)
@@ -151,7 +152,7 @@ impl AiConnections {
     pub async fn rename(&self, by: &SignedIn, id: Uuid, name: &Name) -> sqlx::Result<Saved> {
         let renamed = sqlx::query(
             "UPDATE ai_connections SET name = $3
-                 WHERE id = $1 AND owner_id = $2 AND provider <> 'claude-plan'",
+                 WHERE id = $1 AND owner_id = $2 AND provider NOT IN ('claude-plan', 'shared')",
         )
         .bind(id)
         .bind(by.user_id)

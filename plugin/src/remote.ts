@@ -17,6 +17,7 @@ import {
   entries,
   type Machine,
   machines,
+  modelNameOf,
   type NewFile,
   type NewSession,
   type OpenSession,
@@ -279,4 +280,4 @@ export function marked(text: string) {
 export const nameOf = (name: string) => `“${inLine(name)}”`
 
 export const about = (one: Session) =>
-  `${nameOf(titleOf(one))} on ${nameOf(one.machineName)}, model ${inLine(one.model)}, id ${one.id}: ${visible(stateOf(one))}`
+  `${nameOf(titleOf(one))} on ${nameOf(one.machineName)}, model ${inLine(modelNameOf(one))}, id ${one.id}: ${visible(stateOf(one))}`

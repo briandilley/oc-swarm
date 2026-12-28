@@ -19,6 +19,8 @@ mod personal;
 mod private;
 #[path = "sessions/shared.rs"]
 mod shared;
+#[path = "sessions/shared_models.rs"]
+mod shared_models;
 #[path = "sessions/sleeping.rs"]
 mod sleeping;
 mod support;
@@ -43,6 +45,7 @@ use support::{
     },
     git::{self, GitHost},
     home::{Home, docker, id, shares},
+    models::SETTING,
     worker::{create_code, signal},
 };
 use tokio::{
@@ -53,6 +56,8 @@ use tokio::{
 };
 
 const IMAGE: &str = "alpine:3.20";
+/// Nothing answers there.
+const NOBODY: &str = "127.0.0.1:1";
 const KEY: &str = "sk-planted-0123456789";
 /// Of a connection that no session uses, so the agent daemon doesn't know it. No random ID
 /// has a part of it.
@@ -276,6 +281,8 @@ struct Place {
     home: Home,
     asked: Asked,
     connection: String,
+    /// The address of the AI service.
+    service: String,
     _service: JoinSet<()>,
 }
 
@@ -317,19 +324,24 @@ impl Place {
 
         let stand_in = format!("model.test={address},openrouter.ai={address}{others}");
         let settings = [&[("SWARM_TEST_SERVICE", &*stand_in)], settings].concat();
-        let home = Home::with_both(&settings, server).await;
+        // It can also be someone's own model server.
+        let own = format!("{address},{NOBODY}");
+        let server = [&[(SETTING, &*own)], server].concat();
+        let home = Home::with_both(&settings, &server).await;
         home.use_image(IMAGE).await;
         let new = json!({
             "name": "Work", "provider": "compatible", "address": "https://model.test/v1", "key": KEY
         });
         let added = done(home.riley.post("/ai-connections", new).await).await;
         // The stand-in has no certificate.
-        let change = "UPDATE ai_connections SET address = 'http://model.test/v1'";
+        let change = "UPDATE ai_connections SET address = 'http://model.test/v1'
+             WHERE address IS NOT NULL";
         home.database.run(change).await;
         Self {
             home,
             asked,
             connection: added["id"].as_str().unwrap().into(),
+            service: address.to_string(),
             _service: service,
         }
     }
@@ -1930,7 +1942,8 @@ impl Place {
             "name": name, "provider": "compatible", "address": "https://model.test/v1", "key": NEW_KEY
         });
         let added = done(self.home.riley.post("/ai-connections", new).await).await;
-        let change = "UPDATE ai_connections SET address = 'http://model.test/v1'";
+        let change = "UPDATE ai_connections SET address = 'http://model.test/v1'
+             WHERE address IS NOT NULL";
         self.home.database.run(change).await;
         added["id"].as_str().unwrap().into()
     }
@@ -2315,7 +2328,7 @@ async fn disconnecting_waits_for_a_removal() {
         };
         let ((), status) = tokio::join!(place.home.database.run(&remove), disconnect);
         assert!(!status.is_server_error(), "{table}: {status}");
-        let left = "SELECT (SELECT count(*) FROM ai_connections)::text";
+        let left = "SELECT (SELECT count(*) FROM ai_connections WHERE api_key IS NOT NULL)::text";
         assert_eq!(place.home.database.text(left).await, "0", "{table}");
     }
 }

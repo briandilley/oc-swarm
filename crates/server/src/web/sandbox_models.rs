@@ -80,6 +80,11 @@ pub async fn serve(
         .method_not_allowed_fallback(nothing)
         .layer(middleware::from_fn(guard))
         .with_state(from);
+    answer_one(router, stream).await;
+}
+
+/// Answers a single request that came through a worker.
+pub async fn answer_one(router: Router, stream: Stream) {
     // Only one, so that each is checked anew and nothing stays open afterwards. This also ends once
     // the program or the sandbox is gone, and the request to the model with it.
     let _ = http1::Builder::new()
@@ -199,11 +204,11 @@ impl From {
     }
 }
 
-fn told(problem: &Problem) -> Refusal {
+pub fn told(problem: &Problem) -> Refusal {
     Refusal::new(problem.status().as_u16(), problem.text())
 }
 
-fn refusal(why: &Refusal, protocol: Protocol) -> Response {
+pub fn refusal(why: &Refusal, protocol: Protocol) -> Response {
     let status = StatusCode::from_u16(why.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
     (status, Json(why.body(protocol))).into_response()
 }

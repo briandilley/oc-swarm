@@ -55,7 +55,10 @@ async fn a_new_model_counts_from_the_next_prompt() {
     assert_eq!(shown["aiConnectionId"], place.connection.as_str());
     assert_eq!(
         shown["next"],
-        json!({ "aiConnectionId": second, "connection": "Second", "model": "other-model" })
+        json!({
+            "aiConnectionId": second, "connection": "Second",
+            "model": "other-model", "modelName": "other-model",
+        })
     );
 
     // The agent isn't done, so this waits, also while the server restarts.

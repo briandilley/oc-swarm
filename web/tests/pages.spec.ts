@@ -4,6 +4,7 @@ import { type AddressInfo, connect, createServer, type Socket } from "node:net"
 
 import { type Browser, type BrowserContextOptions, expect, type FileChooser, type Locator, type Page, test } from "@playwright/test"
 
+import { Models } from "../../plugin/tests/model-server.ts"
 import { Swarm } from "./swarm"
 
 const PASSWORD = "correct horse battery"
@@ -1080,6 +1081,9 @@ test("Alex shares models of their own server", async () => {
   await expect(alex.getByText("Published", { exact: true })).toBeVisible()
   // Nobody who only uses it learns where it is.
   expect(await usable()).not.toMatch(/127\.0\.0\.1|qwen3|Tower/)
+  // Until Riley's agents work with it.
+  await press(alex, "Hide")
+  await expect(alex.getByText("Hidden", { exact: true })).toBeVisible()
   await alex.goto(before)
 })
 
@@ -1304,6 +1308,75 @@ test("Riley works with an agent", async () => {
   await riley.getByRole("link", { name: "Checking the kernel" }).click()
   await expect(riley.getByText("Its sandbox was deleted, so this session can't continue.")).toBeVisible()
   await expect(replies).toHaveCount(3)
+})
+
+test("Riley's agent works with a shared model", async () => {
+  const models = new Models()
+  swarm.askModel = models.ask
+  const before = alex.url()
+  await go(alex, "Shared models")
+  await alex.getByRole("link", { name: "Tower" }).click()
+  await alex.getByRole("link", { name: "Coder" }).click()
+  await press(alex, "Publish")
+  await expect(alex.getByText("Published", { exact: true })).toBeVisible()
+
+  // An older host says so before anyone chooses a model.
+  const useModels = (may: boolean) => swarm.database(`UPDATE hosts SET agents_use_models = ${may}`)
+  useModels(false)
+  await riley.goto("/sessions/new")
+  await expect(riley.getByText(/the host "[^"]+" needs an update/)).toBeVisible()
+  await riley.getByRole("combobox", { name: "AI connection" }).click()
+  await expect(riley.getByRole("option", { name: "Shared local models" })).toHaveCount(0)
+  await riley.keyboard.press("Escape")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/new-session-old-host.png" })
+  useModels(true)
+  await riley.reload()
+  await riley.getByRole("combobox", { name: "AI connection" }).click()
+  await riley.getByRole("option", { name: "Shared local models" }).click()
+  await riley.getByRole("combobox", { name: "Model" }).click()
+  await expect(riley.getByRole("option")).toHaveText(["Coder"])
+  await riley.getByRole("option", { name: "Coder" }).click()
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("take long")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/new-session-shared-model.png" })
+  await press(riley, "Start")
+  const talk = riley.getByRole("log", { name: "Conversation" })
+  const replies = talk.getByRole("article", { name: "Reply" })
+  await expect(replies).toHaveText("All", { timeout: 60_000 })
+  await expect(riley.getByText("Coder on Linux containers")).toBeVisible()
+  models.asked.at(-1)!.finish()
+  await expect(replies).toHaveText("All done")
+  await expect(riley.getByText("Ready", { exact: true })).toBeVisible()
+  await riley.screenshot({ path: "test-results/session-shared-model.png" })
+
+  // Alex takes it away in the middle of an answer. The session keeps what it has.
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("take long")
+  await press(riley, "Send")
+  await expect(replies).toHaveCount(2, { timeout: 20_000 })
+  await press(alex, "Hide")
+  const gone = "You can't use this shared model any more. Choose another model."
+  await expect(talk.getByText(gone)).toBeVisible({ timeout: 20_000 })
+  await expect.poll(() => models.asked.some(({ running }) => running)).toBe(false)
+  const another = riley.getByRole("form", { name: "Choose another AI connection" })
+  await another.getByRole("combobox", { name: "AI connection" }).click()
+  await expect(riley.getByRole("option")).toHaveText(["Work"])
+  await expect(riley.getByRole("textbox", { name: "Prompt" })).toBeHidden()
+  await riley.getByRole("option", { name: "Work" }).click()
+  await another.getByRole("combobox", { name: "Model" }).fill("test-model")
+  await riley.keyboard.press("Escape")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-model-gone.png" })
+  await another.getByRole("button", { name: "Use this one" }).click()
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("On with another one.")
+  await press(riley, "Send")
+  await expect(replies.last()).toHaveText("On with another one.", { timeout: 60_000 })
+  await expect(talk.getByText("From here on with test-model from “Work”")).toBeVisible()
+
+  await press(riley, "Delete")
+  await dialog(riley).getByRole("button", { name: "Delete" }).click()
+  await heading(riley, "Sessions")
+  await alex.goto(before)
 })
 
 test("Riley adds files to prompts", async () => {
@@ -2630,8 +2703,10 @@ test("the page for connecting a device waits until Riley signs in", async ({ bro
 })
 
 test("Riley sees exactly what administrators see about their usage", async () => {
+  // Shared models would add rows of their own.
   swarm.database(
-    `INSERT INTO usage (user_id, day, connection_id, provider, model, answers, unfinished, input, output, reasoning,
+    `DELETE FROM usage WHERE provider = 'shared';
+     INSERT INTO usage (user_id, day, connection_id, provider, model, answers, unfinished, input, output, reasoning,
          cache_read, cache_write, cost, unpriced)
      SELECT id, (now() AT TIME ZONE 'Etc/GMT+12')::date - ago, gen_random_uuid(), provider, model, 1, 0, 40000 * (ago % 7), 900, 100, 2000, 0, cost, cost IS NULL
      FROM users, generate_series(0, 40) ago, (VALUES ('openrouter', 'anthropic/claude-sonnet-4.5', 0.25),

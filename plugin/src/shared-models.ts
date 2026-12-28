@@ -11,7 +11,8 @@ import { answerOf } from "./frame.ts"
 import { machineAt } from "./native-session.ts"
 import { ollama } from "./ollama.ts"
 import { SIGN_IN } from "./remote.ts"
-import { askModel, Problem, type SharedModel, sharedModels } from "./server.ts"
+import { askModel, Problem, sharedModels } from "./server.ts"
+import { isKnown, isPath, providerOf, refusal, type SharedModel } from "./speaks.ts"
 import { inLine } from "./text.ts"
 
 type Context = Plugin.Context
@@ -21,15 +22,8 @@ type Kept = { of: string; models: SharedModel[] }
 /** Not the one of remote agents, whose answers never reach local ones. */
 export const PROVIDER = "swarm-models"
 const ADDRESS = "https://models.swarm.invalid"
-const COMPATIBLE = "@opencode/ai/providers/openai-compatible"
 /** Never the name of a package, because OpenCode would get that from npm without our hook. */
 const OLLAMA = new URL("./no-hook.ts", import.meta.url).href
-const SPEAKS: Record<string, { path: string; package: string }> = {
-  "chat-completions": { path: "/v1/chat/completions", package: COMPATIBLE },
-  messages: { path: "/v1/messages", package: "@opencode/ai/providers/anthropic-compatible" },
-  responses: { path: "/v1/responses", package: `${COMPATIBLE}/responses` },
-  ollama: { path: "/api/chat", package: `aisdk:${OLLAMA}` },
-}
 /** How often to look whether the person signed in or out, in milliseconds. */
 const OFTEN = 3_000
 /** How long to wait before asking for the list again, and if the swarm didn't answer. */
@@ -82,27 +76,8 @@ class Shared {
     })
     await provider.transform(
       careful((editor) => {
-        const models = this.kept.models.flatMap(asModel)
-        if (!models.length) return
-        editor.add({
-          info: {
-            id: PROVIDER,
-            name: "Shared local models",
-            activation: "enabled",
-            package: COMPATIBLE,
-            settings: {
-              baseURL: `${ADDRESS}/v1`,
-              apiKey: "none",
-              // Only this way passes through the hook above.
-              transport: "http",
-              // Others may be first, or the model may have to load. The swarm says when it's over.
-              timeout: false,
-              headerTimeout: false,
-              chunkTimeout: false,
-            },
-          },
-          models,
-        } as never)
+        const models = this.kept.models.map((one) => ({ ...one, name: inLine(one.name) }))
+        if (models.length) editor.add(providerOf(PROVIDER, ADDRESS, models, OLLAMA) as never)
       }),
     )
     void this.listen()
@@ -131,7 +106,7 @@ class Shared {
     let models = of === this.kept.of ? this.kept.models : []
     if (account)
       try {
-        models = (await sharedModels(account, this.left)).filter(({ protocol }) => protocol in SPEAKS)
+        models = (await sharedModels(account, this.left)).filter(isKnown)
       } catch (error) {
         // Older servers have none. Otherwise, this may pass, and a session keeps its model until then.
         if (error instanceof Problem && [401, 404].includes(error.status)) models = []
@@ -140,8 +115,12 @@ class Shared {
     const kept = { of, models }
     if (JSON.stringify(kept) === JSON.stringify(this.kept)) return
     this.kept = kept
-    await this.context.storage.set(KEPT, kept)
-    await this.context.provider.reload()
+    try {
+      await this.context.storage.set(KEPT, kept)
+    } finally {
+      // Also if that failed, because the next look finds nothing new.
+      await this.context.provider.reload()
+    }
   }
 
   /** OpenCode doesn't tell a hook that works in this way when someone stops the session. */
@@ -175,7 +154,7 @@ class Shared {
       if (all?.size === 0 && this.running.get(sessionID) === all) this.running.delete(sessionID)
     }
     try {
-      if (!Object.values(SPEAKS).some((one) => one.path === path)) throw new Problem("OpenCode asked for something unknown.", 400)
+      if (!isPath(path)) throw new Problem("OpenCode asked for something unknown.", 400)
       const body = new Uint8Array(await request.arrayBuffer())
       const headers = { "swarm-session": sessionID, ...(kind === "title" && { "swarm-title": "true" }) }
       const ask = async () => {
@@ -200,30 +179,3 @@ class Shared {
 }
 
 const nameOf = (account: Account | undefined) => (account ? `${account.username} ${account.server}` : "")
-
-const asModel = ({ id, name, protocol, context, longestAnswer, tools, pictures }: SharedModel) =>
-  protocol in SPEAKS
-    ? [
-        {
-          id,
-          modelID: id,
-          providerID: PROVIDER,
-          name: inLine(name),
-          package: SPEAKS[protocol]!.package,
-          capabilities: { tools, input: pictures ? ["text", "image"] : ["text"], output: ["text"] },
-          variants: [],
-          time: { released: 0 },
-          cost: [],
-          status: "active",
-          enabled: true,
-          limit: { context, output: longestAnswer },
-        },
-      ]
-    : []
-
-/** As the service would say it that OpenCode believes to ask. */
-function refusal(path: string, status: number, message: string) {
-  const error = { type: status < 500 ? "invalid_request_error" : "api_error", message }
-  const body = path === "/api/chat" ? { error: message } : path === "/v1/messages" ? { type: "error", error } : { error }
-  return Response.json(body, { status })
-}

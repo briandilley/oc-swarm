@@ -170,7 +170,8 @@ async fn the_server_needs_its_own_encryption_key() {
         .await;
 
     fails(with_key(&other), "--replace-encryption-key").await;
-    assert_eq!(database.count("ai_connections").await, "1");
+    let with_key_there = "ai_connections WHERE api_key IS NOT NULL";
+    assert_eq!(database.count(with_key_there).await, "1");
     // The original key still works after someone tried another.
     let server = Server::run(with_key(&good)).await;
     server.wait_for_ready(200).await;
@@ -183,7 +184,10 @@ async fn the_server_needs_its_own_encryption_key() {
         .await
         .unwrap();
     assert!(replaced.status.success(), "{replaced:?}");
-    assert_eq!(database.count("ai_connections").await, "0");
+    assert_eq!(database.count(with_key_there).await, "0");
+    // The one for shared models has no key, so nothing is wrong with it.
+    let shared = "ai_connections WHERE provider = 'shared'";
+    assert_eq!(database.count(shared).await, "1");
     assert_eq!(database.count("ended_ai_keys").await, "0");
     assert_eq!(database.count("git_connections").await, "0");
     let without_key = "model_servers WHERE api_key IS NULL";

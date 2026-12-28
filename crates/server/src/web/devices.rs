@@ -20,11 +20,13 @@ use super::{
 };
 use crate::{
     access::Access,
+    agent_models::{self, Outdated},
     ai::{Added, AiConnections},
     claude,
     devices::{CODE_WORKS_FOR_SECONDS, Code, DeviceName, Devices, Entered, Progress},
     hosts::Hosts,
     identity::{Identity, SignedIn},
+    models::Models,
     plans::Plans,
     providers::{Provider, Service},
     sandboxes::Sandboxes,
@@ -228,6 +230,9 @@ struct Choice {
     /// The page where its person has to sign in first. No session can start with it until then.
     #[serde(skip_serializing_if = "Option::is_none")]
     sign_in_at: Option<String>,
+    /// Machines where it doesn't work before their host has an update.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    outdated: Vec<Outdated>,
 }
 
 #[derive(Deserialize)]
@@ -241,6 +246,7 @@ struct Wanted {
 async fn ai_connections(
     State(connections): State<AiConnections>,
     State(plans): State<Plans>,
+    State(models): State<Models>,
     by: SignedIn,
     Query(wanted): Query<Wanted>,
 ) -> Result<Json<Vec<Choice>>, Problem> {
@@ -251,6 +257,7 @@ async fn ai_connections(
         name: claude::NAME.into(),
         machines: Some(plan.machine_ids()),
         sign_in_at: (!plan.usable).then(|| format!("/ai/claude/{}", plan.id)),
+        outdated: Vec::new(),
     });
     let chatgpt = plans.chatgpt(&by).await?.into_iter();
     let chatgpt = chatgpt.filter(|plan| plan.usable).map(|plan| Choice {
@@ -258,6 +265,7 @@ async fn ai_connections(
         name: plan.name,
         machines: Some(plan.machines.iter().map(|machine| machine.id).collect()),
         sign_in_at: None,
+        outdated: Vec::new(),
     });
     let all = connections.list(&by).await?.into_iter();
     let choices = all.map(|one| Choice {
@@ -265,8 +273,17 @@ async fn ai_connections(
         name: one.name,
         machines: None,
         sign_in_at: None,
+        outdated: Vec::new(),
     });
-    Ok(Json(choices.chain(claude).chain(chatgpt).collect()))
+    let shared = models.offered(&by).await?.map(|one| Choice {
+        id: one.id,
+        name: agent_models::NAME.into(),
+        machines: Some(one.machines),
+        sign_in_at: None,
+        outdated: one.outdated,
+    });
+    let all = choices.chain(claude).chain(chatgpt).chain(shared);
+    Ok(Json(all.collect()))
 }
 
 #[derive(Deserialize)]

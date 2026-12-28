@@ -275,6 +275,8 @@ const MODELS_SINCE: u32 = 33;
 
 /// The first one whose agent daemons can say which sessions they have.
 const SESSIONS_SINCE: u32 = 35;
+/// The first one whose agents can use shared models.
+const AGENT_MODELS_SINCE: u32 = 38;
 
 pub const NEEDS_UPDATE: &str = "This host needs an update first. Its worker is too old for the \
      normal network.";
@@ -1667,7 +1669,7 @@ async fn admit_known(
              may_work_until = now() + make_interval(secs => outage_limit_seconds),
              needs_update = CASE WHEN $5 THEN 'worker' END, backends = $4, tells_networks = $6,
              reaches_models = $7,
-             tells_sessions = $8
+             tells_sessions = $8, agents_use_models = $9
          WHERE id = $1 RETURNING outage_limit_seconds",
     )
     .bind(id)
@@ -1678,6 +1680,7 @@ async fn admit_known(
     .bind(hello.protocol_version >= NETWORKS_SINCE)
     .bind(hello.protocol_version >= MODELS_SINCE)
     .bind(hello.protocol_version >= SESSIONS_SINCE)
+    .bind(hello.protocol_version >= AGENT_MODELS_SINCE)
     .fetch_one(&mut *change)
     .await?;
     sqlx::query("UPDATE agents SET missing_since = now() WHERE host_id = $1")

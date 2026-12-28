@@ -30,7 +30,7 @@ test("the page says that a sandbox is still starting", async ({ browser }) => {
     const service = { provider: "compatible", address: "https://model.test/v1", key: "sk-secret" }
     const { id: connection } = await send("POST", "/ai-connections", { name: "Work", ...service })
     // The stand-in has no certificate.
-    swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1'")
+    swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1' WHERE address IS NOT NULL")
 
     const held = swarm.holdNextVirtualMachine()
     const { id } = await send("POST", "/sessions", {

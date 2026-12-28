@@ -186,7 +186,7 @@ _Avoid_: Plan alone, since a **Claude plan** and a **ChatGPT plan** are somethin
 
 **Model server**: A self-hosted service that loads models and runs inference, such as vLLM or Ollama. An **Administrator**, or a **User** whom one allows to, adds it to the installation.
 
-**Shared local model**: A model that whoever manages its **Model server** published for certain **Users**. Until then, nobody else sees it.
+**Shared local model**: A model that whoever manages its **Model server** published for certain **Users**. Until then, nobody else sees it. Every **User** has one built-in **AI connection** for all of theirs, which nobody can rename or disconnect.
 
 **Model grant**: Permission for a **User**, a **Group**, or everyone in the installation to use a particular **Shared local model**.
 

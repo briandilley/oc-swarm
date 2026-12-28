@@ -640,7 +640,8 @@ async fn results_that_stand_still_are_in_nobodys_way() {
         "name": "Work", "provider": "compatible", "address": "https://model.test/v1", "key": "sk-of-alex"
     });
     let connection = done(alex.post("/ai-connections", connection).await).await;
-    let change = "UPDATE ai_connections SET address = 'http://model.test/v1'";
+    let change = "UPDATE ai_connections SET address = 'http://model.test/v1'
+             WHERE address IS NOT NULL";
     place.home.database.run(change).await;
     let mut new = place.new_session(open);
     new["aiConnectionId"] = connection["id"].clone();

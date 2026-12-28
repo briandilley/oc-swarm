@@ -3,11 +3,11 @@ import { usePlugin } from "@opencode/plugin/tui"
 import { createEffect, createSignal, For, on, onCleanup, Show, untrack } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 
-import { ANSWERS, type Conversation, EMPTY, follow, missed, newest, type Question, wanted } from "./conversation.ts"
+import { ANSWERS, type Conversation, EMPTY, follow, isTold, missed, newest, type Question, wanted } from "./conversation.ts"
 import { ItemView, Prompt, useReplyStyle } from "./items.tsx"
 import { Composer, Keys, Lost, Notice, reasonOf, useCurrent, useTone } from "./parts.tsx"
 import { QuestionView } from "./question.tsx"
-import { clone, entries, Problem, session as load, stop } from "./server.ts"
+import { clone, entries, modelNameOf, Problem, session as load, stop } from "./server.ts"
 import { stateOf } from "./state.ts"
 import { choiceIn, type Draft, placeOf, type Swarm } from "./swarm.ts"
 import { inLine, titleOf } from "./text.ts"
@@ -50,7 +50,7 @@ export function NewSessionPage(props: { swarm: Swarm }) {
                 AI connection <span style={{ fg: context.theme.text.base }}>{draft().connection.name}</span>
               </text>
               <text fg={context.theme.text.muted}>
-                Model <span style={{ fg: context.theme.text.base }}>{draft().model}</span>
+                Model <span style={{ fg: context.theme.text.base }}>{draft().modelName}</span>
               </text>
               <StartsWith draft={draft()} />
               <text fg={context.theme.text.muted} marginTop={1}>
@@ -193,9 +193,14 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
     }),
   )
   // Subagents may work longer than the agent itself.
+  const problem = () => {
+    const problem = current.value?.problem
+    return problem && !isTold(problem, talk.items) ? problem : undefined
+  }
   const stopped = () => current.value?.endedBecause ?? current.value?.stoppedBecause
   const busy = () => (talk.working || current.value?.state === "working") && !stopped()
-  const disconnected = () => Boolean(current.value && !current.value.endedBecause && !current.value.aiConnectionId)
+  const disconnected = () =>
+    Boolean(current.value && !current.value.endedBecause && (!current.value.aiConnectionId || current.value.modelGone))
   // Someone whose plan can't be used right now may also wait until it can.
   const needsConnection = () => disconnected() || Boolean(current.value?.needsConnection)
   const choosing = () => swarm.unsure().has(choiceIn(id))
@@ -312,8 +317,8 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
           {(session) => (
             <text fg={context.theme.text.muted} wrapMode="none" truncate height={1}>
               <span style={{ fg: tone(stateOf(session()).tone) }}>● {stateOf(session()).label}</span> · Remote on{" "}
-              {session().machineName} · {session().model}
-              {session().next ? `, then ${session().next!.model}` : ""}
+              {session().machineName} · {modelNameOf(session())}
+              {session().next ? `, then ${modelNameOf(session().next!)}` : ""}
               {session().repository ? ` · ${placeOf({ address: session().repository!, branch: session().branch ?? "" })}` : ""}
             </text>
           )}
@@ -371,7 +376,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             )}
           </Show>
           <Show
-            when={!current.value?.offline && current.value?.problem}
+            when={!current.value?.offline && problem()}
             fallback={
               <Show when={(busy() || (waiting().length > 0 && !stopped())) && questions().length === 0 && !current.value?.offline}>
                 <text fg={context.theme.text.muted}>

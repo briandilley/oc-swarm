@@ -11,6 +11,8 @@ message FromSandbox {
   string sandbox_id = 1;
   // What follows is one HTTP request to a shared model, and not a `LoginRequest`.
   bool models = 2;
+  // The same from the agent daemon with this ID, which isn't a sandbox of anyone.
+  bool agent = 3;
 }
 
 message LoginRequest {

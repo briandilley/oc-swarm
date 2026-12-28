@@ -9,8 +9,10 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::{
+    agent_models,
     history::{add_entry, lock_session},
     live::Update,
+    plans,
     redact::Keys,
     repositories::DISCONNECTED as NOT_CLONED,
     sandboxes::Denied,
@@ -32,6 +34,18 @@ const DISCONNECTED: &str = "The AI connection that you chose for this was discon
 pub struct Choice<'a> {
     pub connection: Uuid,
     pub model: &'a str,
+}
+
+/// Why no session on this host can go on with it, if that is known.
+pub async fn why_not(
+    change: &mut PgConnection,
+    of: Choice<'_>,
+    host: Uuid,
+) -> sqlx::Result<Option<String>> {
+    if let Some(reason) = plans::why_not(change, of.connection, host).await? {
+        return Ok(Some(reason));
+    }
+    agent_models::why_not(change, of.connection, of.model, host).await
 }
 
 #[derive(sqlx::FromRow)]
@@ -85,7 +99,8 @@ pub async fn choose(
     };
     let latest = now.latest();
     let unusable = session.unusable_plan();
-    let is_stuck = latest.is_none_or(|latest| unusable == Some(latest.connection));
+    let is_stuck =
+        session.model_gone || latest.is_none_or(|latest| unusable == Some(latest.connection));
     match seen {
         // Its answer got lost, or it arrived twice.
         Some(seen) if seen.checked_add(1) == Some(now.choices) && latest == Some(chosen) => {
@@ -210,7 +225,7 @@ async fn change_now(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Ve
          UPDATE sessions s SET ai_connection_id = c.id, model = next.model
          FROM next JOIN ai_connections c ON c.id = next.ai_connection_id
          WHERE s.id = $1
-         RETURNING s.model, c.name, EXISTS (SELECT 1 FROM session_entries e
+         RETURNING shown_model(s.model), c.name, EXISTS (SELECT 1 FROM session_entries e
              WHERE e.session_id = s.id AND source IS NOT NULL)",
     )
     .bind(session)

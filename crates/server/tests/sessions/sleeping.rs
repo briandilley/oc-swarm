@@ -376,6 +376,26 @@ async fn an_unused_sandbox_sleeps_until_the_next_prompt() {
     place.stays(&sandbox, "running").await;
 }
 
+#[tokio::test]
+async fn a_prompt_with_a_shared_model_wakes_its_sandbox() {
+    let place = Place::sleepy().await;
+    let tower = place.model_server(&place.service).await;
+    let coder = place.publish(&tower, "Coder", true).await;
+    let sandbox = place.home.set_up_machine().await;
+    let model = json!({ "aiConnectionId": place.shared().await, "model": coder.id() });
+    let session = place.start_in(&sandbox, "say: One", model).await;
+    let entries = turn(&place, &session, 0).await;
+    assert_eq!(said(&entries), ["One"]);
+    place.falls_asleep(&sandbox).await;
+    place.home.wait_until_ended(&sandbox).await;
+    // Its daemon stopped long before that, as nobody had anything to do.
+    place.puts_daemon_to_sleep().await;
+    place.prompt(&session, "say: Two").await;
+    let entries = turn(&place, &session, last_number(&entries)).await;
+    assert_eq!(said(&entries), ["Two"]);
+    assert_eq!(place.home.riley.json(&sandbox).await["state"], "running");
+}
+
 /// Whichever is first, the prompt is answered exactly once.
 #[tokio::test]
 async fn a_prompt_can_come_just_when_a_sandbox_falls_asleep() {

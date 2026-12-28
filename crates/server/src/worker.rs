@@ -17,7 +17,8 @@ use axum::{
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use prost::Message;
 use swarm_protocol::{
-    HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS, LARGEST_MESSAGE, PROTOCOL_VERSION,
+    HOST_AGENT_REQUESTS, HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS, LARGEST_MESSAGE,
+    PROTOCOL_VERSION,
     streams::{self, End, Tunnel},
     v1::{
         Authorized, Backends, Challenge, ClaudeCode, FromSandbox, Rejected, SandboxReports,
@@ -38,7 +39,7 @@ use crate::{
     plans::Plans,
     sandboxes::Sandboxes,
     sessions::Sessions,
-    web::sandbox_models,
+    web::{agent_requests, sandbox_models},
 };
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -110,7 +111,7 @@ async fn serve(
         io,
         End::Near(
             HOST_REQUESTS + HOST_MODEL_REQUESTS,
-            HOST_QUESTIONS + HOST_MODEL_REQUESTS,
+            HOST_QUESTIONS + HOST_MODEL_REQUESTS + HOST_AGENT_REQUESTS,
         ),
         {
             let sandboxes = sandboxes.clone();
@@ -268,7 +269,7 @@ async fn serve(
     }
 }
 
-/// Answers a program in a sandbox. Hosts ask nothing else this way.
+/// Answers a program in a sandbox, or an agent daemon. Hosts ask nothing else this way.
 async fn answer(
     host: Uuid,
     mut stream: streams::Stream,
@@ -283,7 +284,9 @@ async fn answer(
     let Ok(sandbox) = Uuid::parse_str(&from.sandbox_id) else {
         return;
     };
-    if from.models {
+    if from.agent {
+        agent_requests::serve(models, host, sandbox, stream).await;
+    } else if from.models {
         sandbox_models::serve(models, sandboxes, host, sandbox, stream).await;
     } else {
         git.answer(host, sandbox, stream).await;

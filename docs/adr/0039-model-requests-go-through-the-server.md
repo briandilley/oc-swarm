@@ -51,6 +51,20 @@ So every program there can use up its owner's turns, also one that the owner doe
 can't use more than that. A web page that a browser in the sandbox shows can't use it: requests that
 name another site as their origin are refused.
 
+## Agents on a host
+
+An agent daemon gets no key either, and no address. The worker says which daemon asks. The server
+answers only if a session that works in this daemon right now has that model, and if the daemon's person
+may still use it. So someone who takes over a daemon can use the models of the sessions
+that work in it, for as long as they do, and nothing else.
+
+Everyone has one built-in AI connection for all of their shared models, which nobody can rename or
+disconnect. The alternative was one for each model or model server. Those would come and go as
+administrators change something, and sessions would lose their connection each time.
+
+An agent never changes to another model by itself, because that one may cost money or belong to
+someone who shouldn't see the conversation. It needs a model that can use tools, so others aren't offered.
+
 ## Who can add a model server
 
 Administrators, and people whom an administrator allows to. This is a real power: whoever has it

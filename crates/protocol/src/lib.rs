@@ -15,7 +15,7 @@ use std::net::Ipv4Addr;
 /// Raise it with every change to the messages between the server and workers, or to what the
 /// server and agent daemons say to each other. Daemons and helpers come with the worker, so this
 /// one number says what all of them know.
-pub const PROTOCOL_VERSION: u32 = 37;
+pub const PROTOCOL_VERSION: u32 = 38;
 
 /// Workers from this version on are let in, so that hosts can be updated after their server.
 ///
@@ -50,6 +50,10 @@ pub const SANDBOX_QUESTIONS: usize = 4;
 /// [`HOST_REQUESTS`].
 pub const HOST_MODEL_REQUESTS: usize = 128;
 pub const SANDBOX_MODEL_REQUESTS: usize = 16;
+/// The same for the agents of all people on one host, and of one person there. Programs in
+/// sandboxes can't take these.
+pub const HOST_AGENT_REQUESTS: usize = 128;
+pub const AGENT_REQUESTS: usize = 32;
 
 /// Every request to a model server has this. The swarm's own server refuses it, whichever name
 /// or proxy it came through, so nobody can send it to itself.

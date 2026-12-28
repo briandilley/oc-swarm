@@ -338,6 +338,35 @@ test("a prompt waits until a daemon that started again has what it needs", async
   assert.deepEqual(await answers(), [gone, gone])
 })
 
+test("a prompt with a shared model waits only until a new daemon knows the connection", async () => {
+  await daemon.kill()
+  await daemon.start()
+  const [shared, other] = ["66666666-6666-4666-8666-666666666666", "77777777-7777-4777-8777-777777777777"]
+  const session = "55555555-5555-4555-8555-555555555555"
+  const model = { id: "coder", name: "Coder", protocol: "chat-completions", context: 65536, longestAnswer: 8192, tools: true, pictures: false }
+  const prompt = async () => {
+    const more = { sandbox: session, connection: shared, model: model.id, plan: false, first: false }
+    return (await daemon.ask(`sessions/${session}/prompts`, { id: "msg_1", text: "Hello", files: [], ...more })).status
+  }
+  const give = (shared) => daemon.ask("connections", { services: [], plan: false, chatgpt: [], shared })
+  const later = 425
+  // It knows no such session, and says so once nothing else is missing.
+  const gone = 410
+  assert.equal(await prompt(), later)
+  await give(null)
+  assert.equal(await prompt(), later)
+  await give({ id: other, models: [model] })
+  assert.equal(await prompt(), later)
+  await give({ id: shared, models: [model] })
+  assert.equal(await prompt(), gone)
+
+  // Nobody gives a lost model to the next daemon. The server's answer to the agent says why.
+  await daemon.kill()
+  await daemon.start()
+  await give({ id: shared, models: [] })
+  assert.equal(await prompt(), gone)
+})
+
 test("a daemon that is about to stop finishes a renewal, and begins no other", async () => {
   openai.lifetime = 0
   await daemon.signIn(HOME_PLAN, RILEY)

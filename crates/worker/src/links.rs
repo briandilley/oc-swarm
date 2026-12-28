@@ -10,8 +10,8 @@ use std::{
 
 use anyhow::Context;
 use swarm_protocol::{
-    GIT_AUTHOR, HOST_MODEL_REQUESTS, LOGINS, MODELS, SANDBOX_CONNECTIONS, SANDBOX_MODEL_REQUESTS,
-    SANDBOX_QUESTIONS, SANDBOX_REQUESTS,
+    AGENT_REQUESTS, GIT_AUTHOR, HOST_AGENT_REQUESTS, HOST_MODEL_REQUESTS, LOGINS, MODELS,
+    SANDBOX_CONNECTIONS, SANDBOX_MODEL_REQUESTS, SANDBOX_QUESTIONS, SANDBOX_REQUESTS,
     streams::{self, CantOpen, End, Opener, Stream},
     v1::{Author, FromSandbox, NetworkKind},
 };
@@ -39,6 +39,9 @@ const TOO_MANY_HERE: &str = "Too many programs in this sandbox use shared models
 const TOO_MANY: &str = "Too many programs on this machine use shared models at once. Try again \
     shortly.";
 
+const TOO_MANY_AGENTS: &str = "Too many agents on this machine use shared models at once. Send your \
+    prompt again shortly.";
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub struct Links {
@@ -51,6 +54,8 @@ pub struct Links {
     server: Mutex<Option<Opener>>,
     /// Shared by all sandboxes, for their requests to shared models.
     models: Arc<Semaphore>,
+    /// The same for all agent daemons.
+    agent_models: Arc<Semaphore>,
     /// Whose name each sandbox got for commits.
     authors: Mutex<HashMap<String, Option<Author>>>,
     /// Which network each sandbox should have.
@@ -89,6 +94,14 @@ struct Link {
     _work: JoinSet<()>,
 }
 
+/// All that anything on this host can ask the server.
+#[derive(Clone, Copy, PartialEq)]
+enum Asks {
+    Login,
+    Model,
+    ModelForAgent,
+}
+
 impl Links {
     pub fn new(network: Arc<Network>, running: watch::Receiver<HashMap<String, Running>>) -> Self {
         Self {
@@ -98,6 +111,7 @@ impl Links {
             problems: Problems::default(),
             server: Mutex::default(),
             models: Arc::new(Semaphore::new(HOST_MODEL_REQUESTS)),
+            agent_models: Arc::new(Semaphore::new(HOST_AGENT_REQUESTS)),
             authors: Mutex::default(),
             chosen: Mutex::default(),
         }
@@ -108,16 +122,19 @@ impl Links {
         *server = Some(opener);
     }
 
-    /// Lets a program in a sandbox ask the server for a login, or a shared model something. These
-    /// are the only things that sandboxes can ask it, and the server decides.
-    async fn ask_server(&self, id: &str, models: bool) -> Result<Stream, String> {
+    /// Lets a program in a sandbox, or an agent daemon, ask the server for something. The server
+    /// decides.
+    async fn ask_server(&self, id: &str, asks: Asks) -> Result<Stream, String> {
         let server = {
             let server = self.server.lock().unwrap_or_else(PoisonError::into_inner);
             server.clone().ok_or(NO_SERVER)?
         };
         let mut stream = server.open().await.map_err(|_| NO_SERVER)?;
-        let sandbox_id = id.to_owned();
-        let from = FromSandbox { sandbox_id, models };
+        let from = FromSandbox {
+            sandbox_id: id.to_owned(),
+            models: asks == Asks::Model,
+            agent: asks == Asks::ModelForAgent,
+        };
         let sent = streams::write(&mut stream, &from).await;
         sent.map(|()| stream).map_err(|_| NO_SERVER.into())
     }
@@ -239,7 +256,12 @@ impl Links {
         };
         let places = Arc::new(Semaphore::new(SANDBOX_CONNECTIONS));
         let questions = Arc::new(Semaphore::new(SANDBOX_QUESTIONS));
-        let models = Arc::new(Semaphore::new(SANDBOX_MODEL_REQUESTS));
+        let (places_here, asks) = if agent {
+            (AGENT_REQUESTS, Asks::ModelForAgent)
+        } else {
+            (SANDBOX_MODEL_REQUESTS, Asks::Model)
+        };
+        let models = Arc::new(Semaphore::new(places_here));
         let (network, id) = (self.network.clone(), Arc::<str>::from(id));
         // Weak, because this connection belongs to them.
         let links = Arc::downgrade(self);
@@ -249,7 +271,7 @@ impl Links {
             let (owner, from) = (owner.clone(), id.clone());
             let (questions, models) = (questions.clone(), models.clone());
             let inside: Inside = Box::new(move |name: &str| {
-                if agent {
+                if agent && name != MODELS {
                     let id = name.strip_suffix(agents::SUFFIX)?;
                     let opening = links.upgrade()?.open_for(id.into(), owner);
                     return Some(Box::pin(async { opening.await.map(Within::Sandbox) }));
@@ -258,10 +280,15 @@ impl Links {
                     let links = links.upgrade()?;
                     return Some(Box::pin(async move {
                         // Nobody waits here, because that could take all connections of the sandbox.
-                        let own = models.try_acquire_owned().map_err(|_| TOO_MANY_HERE)?;
-                        let shared = links.models.clone().try_acquire_owned();
-                        let shared = shared.map_err(|_| TOO_MANY)?;
-                        let mut stream = links.ask_server(&from, true).await?;
+                        let (all, full, too_many) = match asks {
+                            Asks::ModelForAgent => {
+                                (&links.agent_models, TOO_MANY_AGENTS, TOO_MANY_AGENTS)
+                            }
+                            _ => (&links.models, TOO_MANY_HERE, TOO_MANY),
+                        };
+                        let own = models.try_acquire_owned().map_err(|_| full)?;
+                        let shared = all.clone().try_acquire_owned().map_err(|_| too_many)?;
+                        let mut stream = links.ask_server(&from, asks).await?;
                         stream.hold(own);
                         stream.hold(shared);
                         Ok(Within::Server(stream))
@@ -276,7 +303,7 @@ impl Links {
                 let links = links.upgrade()?;
                 Some(Box::pin(async move {
                     let place = questions.acquire_owned().await;
-                    let mut stream = links.ask_server(&from, false).await?;
+                    let mut stream = links.ask_server(&from, Asks::Login).await?;
                     stream.hold(place.map_err(|_| NO_SERVER)?);
                     Ok(Within::Server(stream))
                 }))
@@ -380,7 +407,7 @@ mod tests {
     }
 
     /// What the worker answers a helper that wants to connect to these, one after the other.
-    async fn answers(kind: NetworkKind, wanted: &[&str]) -> Vec<String> {
+    async fn answers(kind: NetworkKind, agent: bool, wanted: &[&str]) -> Vec<String> {
         let network = Arc::new(Network::with_rule(10, |_| true));
         network.set_policies(&Sandboxes {
             sandboxes: vec![Sandbox {
@@ -403,7 +430,7 @@ mod tests {
         let running = Running {
             owner: "riley".into(),
             backend: Arc::new(Hostile(Mutex::new(Some(theirs)))),
-            agent: false,
+            agent,
             author: None,
             network: kind,
         };
@@ -414,7 +441,12 @@ mod tests {
         let (server, worker) = duplex(64 * 1024);
         let answer = |mut stream: Stream| async move {
             let from: FromSandbox = streams::read(&mut stream).await.unwrap();
-            let what = if from.models { "models" } else { "a login" };
+            let what = match (from.models, from.agent) {
+                (false, false) => "a login",
+                (true, false) => "models",
+                (false, true) => "models of an agent",
+                _ => unreachable!(),
+            };
             let said = format!("{what} for {}", from.sandbox_id);
             stream.write_all(said.as_bytes()).await.unwrap();
         };
@@ -465,7 +497,7 @@ mod tests {
             &*models,
         ];
 
-        let said = answers(NetworkKind::Proxy, &wanted).await;
+        let said = answers(NetworkKind::Proxy, false, &wanted).await;
         assert!(said[0].ends_with("a login for one"), "{said:?}");
         assert!(said[1].ends_with("reached") && said[2].ends_with("reached"));
         assert!(!said[3].contains("a login") && !said[4].contains(NO_PROXY_HERE));
@@ -474,7 +506,7 @@ mod tests {
 
         // Without a look at whether there is such a name, or the last two would say so.
         for kind in [NetworkKind::Normal, NetworkKind::Unspecified] {
-            let said = answers(kind, &wanted).await;
+            let said = answers(kind, false, &wanted).await;
             assert!(said[0].ends_with("a login for one"), "{said:?}");
             assert!(said[5].ends_with("models for one"), "{said:?}");
             for refused in &said[1..5] {
@@ -483,6 +515,15 @@ mod tests {
             }
             assert_eq!(*reached.lock().unwrap(), 0);
         }
+    }
+
+    #[tokio::test]
+    async fn agent_daemons_ask_for_models_but_not_for_logins() {
+        let wanted = [format!("{MODELS}:80"), format!("{LOGINS}:80")];
+        let wanted: Vec<_> = wanted.iter().map(String::as_str).collect();
+        let said = answers(NetworkKind::Proxy, true, &wanted).await;
+        assert!(said[0].ends_with("models of an agent for one"), "{said:?}");
+        assert!(!said[1].contains("a login"), "{said:?}");
     }
 
     #[test]

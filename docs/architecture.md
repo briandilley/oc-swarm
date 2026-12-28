@@ -473,7 +473,18 @@ Programs in a sandbox use the models of its owner at `http://127.0.0.1:3129`, wh
 and passes each request to the worker, which adds the sandbox's ID and has places of its own for this,
 so that `git` never waits for a model. `web/sandbox_models.rs` finds the owner, and answers with the
 plain protocol, without lines about waiting. It also answers the lists, `GET /v1/models` and
-`GET /api/tags`. Any other path is refused there. Remote agents don't use shared models yet.
+`GET /api/tags`. Any other path is refused there.
+
+Remote agents use the models of their session's owner. Everyone has one AI connection of the kind
+`shared` for that, without an address or a key, so a session has such a model like any other. The server
+tells an agent daemon only the names and limits of the models that its person may use, and `shared-models.ts` in
+`agent/src` offers them to OpenCode. It sends each request through the worker's proxy to `models.swarm`,
+with the session's ID. The worker adds which daemon asks, in places of their own. `web/agent_requests.rs`
+answers only while a session that works there has exactly that model. The daemon also keeps subagents
+to the model of their own session. What agents ask counts as their owner's when people take turns. If a model is gone or doesn't answer, the
+turn ends with the reason. The next prompt goes on from there, and only the person changes the model.
+A daemon that just started takes such a prompt once it knows that connection. On a host that is too old,
+nobody can choose it, and the server names the host that needs an update.
 
 In OpenCode, `plugin/src/shared-models.ts` adds the provider `swarm-models` with the models that the
 person may use, for every folder that isn't a machine's. OpenCode only knows an address that doesn't exist, and

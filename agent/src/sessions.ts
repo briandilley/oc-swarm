@@ -10,7 +10,7 @@ import { join } from "node:path"
 import { type Changes, Starts } from "./changes"
 import type { ChatGPT } from "./chatgpt"
 import { type Claude, PROVIDER as CLAUDE } from "./claude"
-import { type Connections, connectionOf, model } from "./connections"
+import { type Connections, connectionOf, model, name } from "./connections"
 import { type Entry, type Problem, type Question, type Settled, toEntry } from "./entries"
 import type { Attached, Files, PromptFile } from "./files"
 import type { Guidances } from "./guidance"
@@ -21,6 +21,7 @@ import { Questions, type Reply, rootOf } from "./questions"
 import { directoryOf, foldersOf } from "./helper"
 import { endLeftovers, providerOf } from "./sandbox"
 import type { Call, Shared } from "./shared"
+import type { SharedModels } from "./shared-models"
 import type { Counted, Portion, Usage } from "./usage"
 import { type Writes, Writing } from "./writing"
 
@@ -140,6 +141,7 @@ export class Sessions {
     private readonly guidances: Guidances,
     private readonly interrupted: Interrupted,
     private readonly connections: Connections,
+    private readonly sharedModels: SharedModels,
     private readonly claude: Claude,
     private readonly chatgpt: ChatGPT,
     private readonly used: Usage,
@@ -255,7 +257,9 @@ export class Sessions {
       // It may be meant for the daemon before this one, which had it. The server only gives it to
       // this one once it notices, and until then the agent would fail.
       const isPlan = prompt.plan || this.chatgpt.has(prompt.connection)
-      if (!isPlan && !this.connections.has(prompt.connection, prompt.model)) return "later"
+      // If only the model is missing, its owner lost it, and the server's answer says so.
+      const isShared = this.sharedModels.has(name(prompt.connection))
+      if (!isPlan && !isShared && !this.connections.has(prompt.connection, prompt.model)) return "later"
       if (!(yield* this.find(sessionID(id)))) {
         if (!prompt.first) return "gone"
         if (!(yield* Effect.promise(() => this.starts.has(id)))) {

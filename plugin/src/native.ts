@@ -39,6 +39,7 @@ import {
 } from "./native-session.ts"
 import { all, ask, begin, connectionsFor, look, places, reach, send, SIGN_IN, upload } from "./remote.ts"
 import { answer, arrived, entries, entryOf, modelOf, models, Problem, reconnect, type Session, stop } from "./server.ts"
+import { isSharedId } from "./speaks.ts"
 import { inLine, visible } from "./text.ts"
 
 type Context = Plugin.Context
@@ -360,7 +361,10 @@ class Native {
   /** Adds a model that `/swarm` is about to use, because people can type one that the service doesn't list. */
   async offer(id: string) {
     if (this.offered.models.some((one) => one.id === id)) return
-    this.offered = { ...this.offered, models: [...this.offered.models, { id, name: id.split("/").slice(1).join("/") }] }
+    const model = id.split("/").slice(1).join("/")
+    // Its own name comes with the next list.
+    const name = isSharedId(model) ? "Shared local model" : model
+    this.offered = { ...this.offered, models: [...this.offered.models, { id, name }] }
     await this.context.storage.set(`machine/${this.name}`, this.offered)
     await this.context.provider.reload()
     await this.context.agent.reload()

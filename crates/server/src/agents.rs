@@ -25,6 +25,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    agent_models,
     ai::AiConnections,
     chatgpt, claude,
     claude_sign_in::{Daemon, which},
@@ -250,6 +251,7 @@ struct Given {
     needed: Needed,
     /// The plans of its owner that it may use, each with its AI service.
     plans: Vec<(Uuid, String)>,
+    shared: Option<agent_models::Given>,
 }
 
 impl Given {
@@ -1188,6 +1190,8 @@ impl Inner {
             /// Whether it uses a plan of any AI service, instead of a connection with a key.
             uses_plan: bool,
             first: bool,
+            /// Whether the agent may have it already.
+            sent: bool,
             /// Whether some of its files aren't in the sandbox yet.
             waits_for_files: bool,
         }
@@ -1212,7 +1216,7 @@ impl Inner {
         self.answer_lost_calls(agent, followed).await?;
         self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
-            "SELECT p.id, p.session_id, p.text, s.sandbox_id, s.folder, s.ai_connection_id, s.model,
+            "SELECT p.id, p.session_id, p.text, p.sent, s.sandbox_id, s.folder, s.ai_connection_id, s.model,
                  c.provider = 'claude-plan' AS plan, u.id IS NOT NULL AS uses_plan,
                  NOT EXISTS (SELECT 1 FROM session_entries e
                      WHERE e.session_id = s.id AND source IS NOT NULL) AS first,
@@ -1255,6 +1259,12 @@ impl Inner {
             let connection = prompt.ai_connection_id;
             if self.ai.is_unreadable(agent.owner_id, connection).await? {
                 self.drop_prompt(&prompt.id, prompt.session_id, UNREADABLE_KEY, keys)
+                    .await?;
+                continue;
+            }
+            // Once the agent has it, the server's answer to its request says so.
+            if !prompt.sent && agent_models::is_gone(&self.pool, connection, &prompt.model).await? {
+                self.drop_prompt(&prompt.id, prompt.session_id, agent_models::GONE, keys)
                     .await?;
                 continue;
             }
@@ -1502,7 +1512,12 @@ impl Inner {
         .await?;
         let ids: Vec<Uuid> = needed.iter().map(|(id, _)| *id).collect();
         let held = Some(ids.iter().copied().collect());
-        let given = Given { needed, plans };
+        let shared = agent_models::given(&self.pool, agent.owner_id, &needed).await?;
+        let given = Given {
+            needed,
+            plans,
+            shared,
+        };
         if sent.as_ref() == Some(&given) {
             *lock(&followed.held) = held;
             return Ok(());
@@ -1527,7 +1542,9 @@ impl Inner {
         };
         let chatgpt: Vec<Uuid> = of(plans::CHATGPT).map(|(id, _)| *id).collect();
         let claude = of(plans::CLAUDE).next().is_some();
-        let body = json!({ "services": services, "plan": claude, "chatgpt": chatgpt });
+        let body = json!({
+            "services": services, "plan": claude, "chatgpt": chatgpt, "shared": given.shared,
+        });
         let answer = self.ask(agent, "connections", &body).await?;
         if !answer.status().is_success() {
             bail!("it refused the AI connections");
@@ -1663,7 +1680,7 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
              LEFT JOIN next_models n ON n.session_id = s.id
              -- Also what comes next, so that the host knows it before the agent needs it.
              JOIN ai_connections c ON c.id IN (s.ai_connection_id, n.ai_connection_id)
-         WHERE host_id = $1 AND c.agent_id IS NULL",
+         WHERE host_id = $1 AND c.api_key IS NOT NULL",
     )
     .bind(host)
     .fetch_all(pool)
