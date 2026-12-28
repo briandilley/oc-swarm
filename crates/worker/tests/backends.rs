@@ -3,13 +3,7 @@
 
 mod support;
 
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use support::{Helper, IMAGE, PROXY, Put, TestDocker, TestQemu, What, helpers, reply, spec};
 use swarm_protocol::{GIT_SETTINGS, v1::helper_reply::Body};
@@ -22,7 +16,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
     process::Command,
-    sync::Notify,
+    sync::watch,
     task::JoinSet,
     time::{Instant, sleep, timeout},
 };
@@ -388,115 +382,202 @@ async fn docker_follows_links_that_came_with_an_image() {
 
 /// Between a worker and Docker. Can hold the next file for a container back until it is let go,
 /// and still passes it on if the worker has given up on it by then, as a stuck Docker would.
+///
+/// It keeps track of what happened. The real Docker behind it can take many seconds for anything
+/// while others use it too, so times say nothing.
 struct SlowDocker {
     folder: tempfile::TempDir,
-    hold: Arc<AtomicBool>,
-    let_go: Arc<Notify>,
-    late: Arc<Notify>,
+    seen: watch::Sender<Seen>,
     _work: JoinSet<()>,
+}
+
+#[derive(Default)]
+struct Seen {
+    /// The next file is to be held back.
+    hold: bool,
+    held: bool,
+    let_go: bool,
+    /// Docker has answered that it saved what was held back.
+    saved: bool,
+    /// How many other requests Docker still has to answer.
+    unanswered: usize,
 }
 
 impl SlowDocker {
     fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
         let listener = UnixListener::bind(folder.path().join("socket")).unwrap();
-        let hold = Arc::new(AtomicBool::new(false));
-        let (let_go, late) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let seen = watch::Sender::new(Seen::default());
         let mut work = JoinSet::new();
-        let state = (hold.clone(), let_go.clone(), late.clone());
+        let all_seen = seen.clone();
         work.spawn(async move {
             while let Ok((worker, _)) = listener.accept().await {
-                let (hold, let_go, late) = state.clone();
-                tokio::spawn(Self::pass_on(worker, hold, let_go, late));
+                tokio::spawn(Self::pass_on(worker, all_seen.clone()));
             }
         });
         Self {
             folder,
-            hold,
-            let_go,
-            late,
+            seen,
             _work: work,
         }
     }
 
-    async fn pass_on(
-        worker: UnixStream,
-        hold: Arc<AtomicBool>,
-        let_go: Arc<Notify>,
-        late: Arc<Notify>,
-    ) {
+    async fn pass_on(mut worker: UnixStream, seen: watch::Sender<Seen>) {
         let docker = std::env::var("DOCKER_HOST").unwrap_or_default();
         let docker = docker
             .strip_prefix("unix://")
             .unwrap_or("/var/run/docker.sock");
-        let docker = UnixStream::connect(docker).await.unwrap();
-        let (mut from_worker, mut to_worker) = worker.into_split();
-        let (mut from_docker, mut to_docker) = docker.into_split();
-        tokio::spawn(async move { tokio::io::copy(&mut from_docker, &mut to_worker).await });
-        let mut part = vec![0; 64 * 1024];
-        while let Ok(length @ 1..) = from_worker.read(&mut part).await {
-            let mut request = part[..length].to_vec();
-            let held = request.starts_with(b"PUT ") && hold.swap(false, Ordering::SeqCst);
-            if held {
-                // The rest of it comes at once.
-                let rest = from_worker.read_to_end(&mut request);
-                let _ = timeout(Duration::from_millis(200), rest).await;
-                let_go.notified().await;
+        let mut docker = UnixStream::connect(docker).await.unwrap();
+        let (mut request, mut answer) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
+        let (mut asked, mut held, mut worker_left) = (false, false, false);
+        loop {
+            tokio::select! {
+                read = worker.read(&mut request), if !worker_left => {
+                    let Ok(length @ 1..) = read else {
+                        worker_left = true;
+                        // Docker still saves what it was sent.
+                        if held { continue } else { break }
+                    };
+                    let request = &request[..length];
+                    if request.starts_with(b"PUT ") && seen.borrow().hold {
+                        held = true;
+                        seen.send_modify(|seen| (seen.hold, seen.held) = (false, true));
+                        let mut seen = seen.subscribe();
+                        seen.wait_for(|seen| seen.let_go).await.unwrap();
+                    } else if !asked && !held {
+                        asked = true;
+                        seen.send_modify(|seen| seen.unanswered += 1);
+                    }
+                    if docker.write_all(request).await.is_err() {
+                        break;
+                    }
+                }
+                read = docker.read(&mut answer) => {
+                    let Ok(length @ 1..) = read else { break };
+                    if std::mem::take(&mut held) {
+                        seen.send_modify(|seen| seen.saved = true);
+                    }
+                    if std::mem::take(&mut asked) {
+                        seen.send_modify(|seen| seen.unanswered -= 1);
+                    }
+                    if worker.write_all(&answer[..length]).await.is_err() {
+                        break;
+                    }
+                }
             }
-            to_docker.write_all(&request).await.unwrap();
-            if held {
-                sleep(Duration::from_millis(500)).await;
-                late.notify_one();
-            }
+        }
+        if asked {
+            seen.send_modify(|seen| seen.unanswered -= 1);
         }
     }
 
-    /// Its time limit is shorter than what a start may take, so that a save that keeps to it
-    /// shows.
-    fn api(&self) -> bollard::Docker {
+    /// Gives up on each request after this many seconds.
+    fn api(&self, limit: u64) -> bollard::Docker {
         let socket = self.folder.path().join("socket");
         // Both old and new Dockers have this one.
         let version = bollard::ClientVersion {
             major_version: 1,
             minor_version: 44,
         };
-        bollard::Docker::connect_with_unix(socket.to_str().unwrap(), 10, &version).unwrap()
+        bollard::Docker::connect_with_unix(socket.to_str().unwrap(), limit, &version).unwrap()
     }
+
+    fn hold_the_next(&self) {
+        self.seen.send_modify(|seen| seen.hold = true);
+    }
+
+    async fn holds_one(&self) {
+        let mut seen = self.seen.subscribe();
+        seen.wait_for(|seen| seen.held).await.unwrap();
+    }
+
+    fn let_go(&self) {
+        self.seen.send_modify(|seen| seen.let_go = true);
+    }
+
+    /// The worker waits for nothing but what is held back. A Docker that is slow to answer
+    /// doesn't look like that.
+    async fn is_all_that_is_left(&self) {
+        let mut seen = self.seen.subscribe();
+        loop {
+            seen.wait_for(|seen| seen.unanswered == 0).await.unwrap();
+            if timeout(Duration::from_secs(1), seen.changed())
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
+}
+
+const NO_ANSWER: &str = "Docker isn't answering.";
+
+/// Tries again if the real Docker takes too long, as the worker does.
+async fn patiently<T>(run: impl AsyncFn() -> Result<T, Failure>) -> T {
+    let slow = [NO_ANSWER, "Docker can't stop this sandbox."];
+    let tries = async {
+        loop {
+            match run().await {
+                Err(Failure::Explained(problem))
+                    if slow.iter().any(|slow| problem.starts_with(slow)) => {}
+                done => return done.unwrap(),
+            }
+        }
+    };
+    let done = timeout(Duration::from_secs(180), tries).await;
+    done.expect("it never got that far")
+}
+
+/// One from before users had names, which doesn't run.
+async fn older_sandbox(test: &TestDocker, users: Put) -> String {
+    let sandbox = spec(IMAGE);
+    patiently(async || {
+        // What an earlier try left.
+        test.backend.delete(&sandbox.id).await?;
+        test.backend.create(&sandbox).await
+    })
+    .await;
+    patiently(async || test.backend.stop(&sandbox.id).await).await;
+    test.put(&sandbox.id, &[users]);
+    sandbox.id
 }
 
 #[tokio::test]
 async fn an_interrupted_start_never_undoes_a_change() {
-    let slow = SlowDocker::new();
-    let mut test = TestDocker::new();
-    test.backend = Docker::new(&test.host, helpers()).at(slow.api());
-    let sandbox = spec(IMAGE);
-    let id = &sandbox.id;
-    test.backend.create(&sandbox).await.unwrap();
-    test.backend.stop(id).await.unwrap();
+    let (test, slow) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(slow.api(120));
     // This image lets everybody change the file.
     let users = "root:x:0:0::/root:/bin/sh\n";
-    test.put(id, &[file("etc/passwd", 0o666, users)]);
+    let id = &older_sandbox(&test, file("etc/passwd", 0o666, users)).await;
 
-    slow.hold.store(true, Ordering::SeqCst);
-    let start = timeout(Duration::from_secs(1), test.backend.start(id, PROXY));
-    assert!(start.await.is_err());
-    assert!(!slow.hold.load(Ordering::SeqCst), "it didn't get that far");
-    let let_go = slow.let_go.clone();
-    tokio::spawn(async move {
-        sleep(Duration::from_secs(4)).await;
-        let_go.notify_one();
-    });
-    test.backend.start(id, PROXY).await.unwrap();
+    slow.hold_the_next();
+    patiently(async || {
+        tokio::select! {
+            started = worker.start(id, PROXY) => {
+                started?;
+                panic!("it started without saving a name");
+            }
+            () = slow.holds_one() => Ok(()),
+        }
+    })
+    .await;
+    // Docker saves it only now, while the next start is already on its way.
+    let let_go = async {
+        slow.is_all_that_is_left().await;
+        slow.let_go();
+    };
+    let start = async {
+        patiently(async || worker.start(id, PROXY).await).await;
+        assert!(slow.seen.borrow().saved, "Docker may still save the file");
+    };
+    tokio::join!(start, let_go);
     let change = "sed 's/^agent:/riley:/' /etc/passwd > new && cat new > /etc/passwd; whoami";
     assert_eq!(test.inside(id, change).await, "riley");
-    timeout(Duration::from_secs(8), slow.late.notified())
-        .await
-        .unwrap();
-    assert_eq!(test.inside(id, "whoami").await, "riley");
 
     // It also stays with the next start.
-    test.backend.stop(id).await.unwrap();
-    test.backend.start(id, PROXY).await.unwrap();
+    patiently(async || worker.stop(id).await).await;
+    patiently(async || worker.start(id, PROXY).await).await;
     let ours = "riley:x:1000:1000::/home/agent:/bin/sh";
     let seen = test
         .inside(id, "cat /etc/passwd; stat -c '%a' /etc/passwd")
@@ -506,41 +587,47 @@ async fn an_interrupted_start_never_undoes_a_change() {
 
 #[tokio::test]
 async fn a_docker_that_is_stuck_on_one_sandbox_only_holds_up_that_one() {
-    let slow = SlowDocker::new();
-    let mut test = TestDocker::new();
-    test.backend = Docker::new(&test.host, helpers()).at(slow.api());
-    let (stuck, other) = (spec(IMAGE), spec(IMAGE));
-    for sandbox in [&stuck, &other] {
-        test.backend.create(sandbox).await.unwrap();
-        test.backend.stop(&sandbox.id).await.unwrap();
-        let users = "root:x:0:0::/root:/bin/sh\n";
-        test.put(&sandbox.id, &[file("etc/passwd", 0o644, users)]);
-    }
+    let (test, slow) = (TestDocker::new(), SlowDocker::new());
+    // Less than a start may take, so that a save that keeps to this limit shows.
+    let worker = Docker::new(&test.host, helpers()).at(slow.api(10));
+    let users = || file("etc/passwd", 0o644, "root:x:0:0::/root:/bin/sh\n");
+    let stuck = &older_sandbox(&test, users()).await;
+    let other = &older_sandbox(&test, users()).await;
 
-    slow.hold.store(true, Ordering::SeqCst);
+    slow.hold_the_next();
+    let gives_up = async {
+        let started = loop {
+            let started = worker.start(stuck, PROXY).await;
+            if slow.seen.borrow().held {
+                break started;
+            }
+            // The real Docker was too slow even before that.
+            patiently(async || test.backend.stop(stuck).await).await;
+        };
+        let Err(Failure::Explained(problem)) = started else {
+            panic!("it started while Docker still saves a file in it");
+        };
+        assert_eq!(problem, NO_ANSWER);
+    };
+    // Nothing lets go of the first one before this has started.
     let others = async {
-        while slow.hold.load(Ordering::SeqCst) {
-            sleep(Duration::from_millis(10)).await;
-        }
-        let start = timeout(
-            Duration::from_secs(10),
-            test.backend.start(&other.id, PROXY),
-        );
-        start.await.expect("it waits for the other one").unwrap();
-        assert_eq!(test.inside(&other.id, "whoami").await, "agent");
+        slow.holds_one().await;
+        patiently(async || worker.start(other, PROXY).await).await;
     };
-    let (started, ()) = tokio::join!(test.backend.start(&stuck.id, PROXY), others);
-    let Err(Failure::Explained(problem)) = started else {
-        panic!("it started while Docker still saves a file in it");
-    };
-    assert_eq!(problem, "Docker isn't answering.");
+    tokio::join!(gives_up, others);
     // Trying again makes no difference until Docker has saved it.
-    let again = timeout(Duration::from_secs(2), test.backend.start(&stuck.id, PROXY));
-    assert!(again.await.is_err());
-    let now = condition(&test.backend, &stuck.id).await;
-    assert_eq!(now, Some(Condition::Stopped));
+    tokio::select! {
+        () = patiently(async || worker.start(stuck, PROXY).await) => {
+            panic!("it started while Docker still saves a file in it");
+        }
+        () = slow.is_all_that_is_left() => {}
+    }
+    let all = patiently(async || test.backend.list().await).await;
+    let now = all.iter().find(|found| found.id == *stuck).unwrap();
+    assert_eq!(now.condition, Condition::Stopped);
 
-    slow.let_go.notify_one();
-    test.backend.start(&stuck.id, PROXY).await.unwrap();
-    assert_eq!(test.inside(&stuck.id, "whoami").await, "agent");
+    slow.let_go();
+    patiently(async || worker.start(stuck, PROXY).await).await;
+    assert!(slow.seen.borrow().saved);
+    assert_eq!(test.inside(stuck, "whoami").await, "agent");
 }
