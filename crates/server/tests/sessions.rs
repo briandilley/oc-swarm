@@ -91,11 +91,13 @@ async fn answer(
         Value::String(text) => text.clone(),
         parts => parts[0]["text"].as_str().unwrap_or_default().to_owned(),
     };
-    // OpenCode adds the pictures of a tool as if they came from the person.
-    let is_prompt = |message: &Value| {
-        message["role"] == "user" && !message["content"].to_string().contains("image_url")
+    // Pictures that a tool returned come right after its result, as if the person had sent them.
+    let is_prompt = |&at: &usize| {
+        let of_tool = at > 0 && messages[at - 1]["role"] == "tool";
+        let has_picture = messages[at]["content"].to_string().contains("image_url");
+        messages[at]["role"] == "user" && !(of_tool && has_picture)
     };
-    let last = messages.iter().rposition(is_prompt).unwrap();
+    let last = (0..messages.len()).rfind(is_prompt).unwrap();
     let text = text(&messages[last]);
     let done = messages[last..].iter();
     let done = done.filter(|message| message["role"] == "tool").count();

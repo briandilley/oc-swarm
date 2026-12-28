@@ -1,6 +1,6 @@
 //! What agents get of the files that people add to prompts.
 
-use std::io::Write;
+use std::{collections::HashSet, io::Write};
 
 use super::*;
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -21,7 +21,7 @@ impl Place {
         format!("/sessions/{}", added["id"].as_str().unwrap())
     }
 
-    async fn prompt_with(&self, session: &str, text: &str, files: &[Uuid]) {
+    pub(super) async fn prompt_with(&self, session: &str, text: &str, files: &[Uuid]) {
         let prompt = json!({ "text": text, "files": files });
         let path = format!("{session}/prompts");
         done(self.home.riley.post(&path, prompt).await).await;
@@ -255,7 +255,7 @@ async fn a_prompt_whose_files_dont_fit_says_so() {
 }
 
 /// A gray picture, which differs by its shade.
-fn png(width: u32, height: u32, shade: u8) -> Vec<u8> {
+pub(super) fn png(width: u32, height: u32, shade: u8) -> Vec<u8> {
     let mut row = vec![shade; width as usize + 1];
     row[0] = 0;
     let mut pixels = ZlibEncoder::new(Vec::new(), Compression::fast());
@@ -286,12 +286,27 @@ fn png(width: u32, height: u32, shade: u8) -> Vec<u8> {
 }
 
 /// The pictures in what the AI service heard last, as they arrived there.
-fn pictures(place: &Place) -> Vec<Vec<u8>> {
+pub(super) fn pictures(place: &Place) -> Vec<Vec<u8>> {
     let asked = place.last_question();
     let parts = asked.split(";base64,").skip(1);
     let data = parts.map(|part| part.split('"').next().unwrap());
     data.map(|data| BASE64_STANDARD.decode(data).unwrap())
         .collect()
+}
+
+/// How many different pictures the AI service got in all, and how many at most in one question.
+pub(super) fn arrived(place: &Place) -> (usize, usize) {
+    let mut different = HashSet::new();
+    let mut most = 0;
+    for (_, question) in place.asked.all() {
+        let question = question.to_string();
+        let parts = question.split(";base64,").skip(1);
+        let data = parts.map(|part| part.split('"').next().unwrap().to_owned());
+        let shown: Vec<_> = data.collect();
+        most = most.max(shown.len());
+        different.extend(shown);
+    }
+    (different.len(), most)
 }
 
 #[tokio::test]
@@ -444,17 +459,17 @@ async fn large_pictures_take_turns() {
     assert!(events.contains("oom_kill 0"), "{events}");
     assert_eq!(docker(&started).await, before);
     for (number, entries) in turns.iter().enumerate() {
+        assert_eq!(of(entries, "text")[0]["text"], "Done", "{entries:?}");
         if number == 0 {
-            // The stand-in finds nothing to do in a picture that a tool returned.
-            assert_eq!(of(entries, "text")[0]["text"], "Nothing left");
             let read = of(entries, "result")[0]["text"].as_str().unwrap();
             assert!(!read.contains("omitted"), "{read}");
         } else {
-            assert_eq!(of(entries, "text")[0]["text"], "Done", "{entries:?}");
             let file = &of(entries, "prompt")[0]["files"][0];
             assert_eq!(file["picture"], "shown");
         }
     }
+    // The agent that read one had it in its prompt too.
+    assert_eq!(arrived(&place), (3, 2));
 }
 
 /// OpenCode sends all pictures of a session in each turn, so one of them could end it for good.
