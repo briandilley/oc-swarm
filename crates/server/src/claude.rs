@@ -186,7 +186,10 @@ impl Plans {
             Ok(ready) => ready,
             Err(denied) => return Ok(Err(denied)),
         };
-        let own_folder = !self.hosts.is_too_old_for_claude_plans(host);
+        let too_old = self
+            .hosts
+            .is_too_old_for_claude_plans(&mut *change, host, by.user_id);
+        let own_folder = !too_old.await?;
         if !own_folder {
             let leaving: Option<bool> = sqlx::query_scalar(
                 "SELECT signing_out FROM usable_plans
@@ -252,10 +255,14 @@ impl Plans {
         .bind(agent)
         .fetch_optional(&mut *change)
         .await?;
+        let too_old = self
+            .hosts
+            .is_too_old_for_claude_plans(&mut *change, host, by.user_id);
+        let too_old = too_old.await?;
         match found {
             None => return Ok(Err(Denied::Missing)),
             Some((true, _)) => return Ok(Denied::unavailable(LEAVING)),
-            Some((_, true)) if self.hosts.is_too_old_for_claude_plans(host) => {
+            Some((_, true)) if too_old => {
                 return Ok(Denied::unavailable(TOO_OLD_FOR_THIS));
             }
             Some(_) => {}
@@ -310,6 +317,16 @@ impl Plans {
         .bind(by.user_id)
         .fetch_optional(&self.pool)
         .await?;
+        let too_old = match &row {
+            Some(row) => {
+                let host = row.daemon.host_id;
+                let hosts = &self.hosts;
+                hosts
+                    .is_too_old_for_claude_plans(&self.pool, host, by.user_id)
+                    .await?
+            }
+            None => false,
+        };
         Ok(match row {
             None => Err(Denied::Missing),
             Some(row) if !row.has_access => {
@@ -322,11 +339,7 @@ impl Plans {
                 Denied::unavailable("This sign-in is over. Start again.")
             }
             // It would sign in over the login of another one.
-            Some(row)
-                if row.own_folder && self.hosts.is_too_old_for_claude_plans(row.daemon.host_id) =>
-            {
-                Denied::unavailable(TOO_OLD_FOR_THIS)
-            }
+            Some(row) if row.own_folder && too_old => Denied::unavailable(TOO_OLD_FOR_THIS),
             Some(row) => Ok(SigningIn {
                 daemon: row.daemon,
                 own_folder: row.own_folder,

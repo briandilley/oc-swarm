@@ -45,6 +45,7 @@ mod picture;
 mod plans;
 mod ports;
 mod previews;
+mod programs;
 mod prompt_files;
 mod providers;
 mod redact;

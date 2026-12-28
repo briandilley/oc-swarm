@@ -608,7 +608,7 @@ async fn an_older_host_needs_an_update_for_shared_models() {
     let place = Place::new().await;
     let tower = place.model_server(&place.service).await;
     let coder = place.publish(&tower, "Coder", true).await;
-    let older = "UPDATE hosts SET agents_use_models = false";
+    let older = "UPDATE hosts SET protocol = 37";
     place.home.database.run(older).await;
     let offered = place.home.riley.json("/agent-models").await;
     assert_eq!(offered["machines"], json!([]));
@@ -627,7 +627,7 @@ async fn an_older_host_needs_an_update_for_shared_models() {
     place
         .home
         .database
-        .run("UPDATE hosts SET agents_use_models = true")
+        .run("UPDATE hosts SET protocol = 38")
         .await;
     let offered = place.home.riley.json("/agent-models").await;
     assert_eq!(offered["outdated"], json!([]));

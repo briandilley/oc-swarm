@@ -869,7 +869,7 @@ async fn an_update_lets_people_use_their_plans_everywhere() {
              DROP TABLE known_models;
              DROP VIEW agent_models;
              DROP INDEX ai_connections_shared;
-             ALTER TABLE hosts DROP COLUMN agents_use_models;
+             ALTER TABLE hosts DROP COLUMN IF EXISTS agents_use_models;
              DROP VIEW usable_plans;
              DROP TABLE unconfirmed_sign_outs;
              ALTER TABLE plans DROP COLUMN limited;

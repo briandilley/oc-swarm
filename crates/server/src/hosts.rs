@@ -25,6 +25,7 @@ use crate::{
     identity::SignedIn,
     limits::{AgentSize, AgentSizeChange, Limits, LimitsChange, Share, Shares, SharesChange},
     name::{Name, name_taken},
+    programs::{PROGRAMS_SINCE, daemon_knows},
     sleep::SleepTimes,
     stops::{Because, stop_all_on, stop_on_machine, stop_without_access},
     token::Token,
@@ -278,9 +279,9 @@ const PORTS_SINCE: u32 = 31;
 const MODELS_SINCE: u32 = 33;
 
 /// The first one whose agent daemons can say which sessions they have.
-const SESSIONS_SINCE: u32 = 35;
+pub const SESSIONS_SINCE: u32 = 35;
 /// The first one whose agents can use shared models.
-const AGENT_MODELS_SINCE: u32 = 38;
+pub const AGENT_MODELS_SINCE: u32 = 38;
 
 /// The first one whose agent daemons can have more than one Claude plan. An older one would sign in
 /// over the login that is there.
@@ -1317,11 +1318,23 @@ impl Hosts {
         (version < SIGN_INS_SINCE).then(|| TOO_OLD_TO_SIGN_IN.into())
     }
 
-    /// Whether the agent daemons of a connected host know only one Claude plan, without its ID.
-    pub fn is_too_old_for_claude_plans(&self, host: Uuid) -> bool {
-        let connected = self.connected.lock();
-        let connection = connected.get(&host);
-        connection.is_some_and(|connection| connection.protocol_version < CLAUDE_PLANS_SINCE)
+    /// Whether a person's agent daemon there knows only one Claude plan, without its ID, or the
+    /// worker does, which starts signing in to them.
+    pub async fn is_too_old_for_claude_plans(
+        &self,
+        db: impl PgExecutor<'_>,
+        host: Uuid,
+        person: Uuid,
+    ) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT coalesce(least(protocol, daemon_protocol(id, $2)) < $3, false)
+             FROM hosts WHERE id = $1",
+        )
+        .bind(host)
+        .bind(person)
+        .bind(CLAUDE_PLANS_SINCE.cast_signed())
+        .fetch_one(db)
+        .await
     }
 
     /// Whether the worker of a connected host is too old for ports of sandboxes. Then nobody asks
@@ -1332,12 +1345,11 @@ impl Hosts {
         connection.is_some_and(|connection| connection.protocol_version < PORTS_SINCE)
     }
 
-    /// Whether agents there can write to others of their plan. Older daemons would offer that to
-    /// all sessions.
-    pub fn knows_teams(&self, id: Uuid) -> bool {
-        let connected = self.connected.lock();
-        let connection = connected.get(&id);
-        connection.is_some_and(|connection| connection.protocol_version >= TEAMS_SINCE)
+    /// Whether a person's agents there can write to others of their plan. Older daemons would offer
+    /// that to all sessions.
+    pub async fn knows_teams(&self, host: Uuid, person: Uuid) -> sqlx::Result<bool> {
+        let knows = daemon_knows(&self.pool, host, person, TEAMS_SINCE).await?;
+        Ok(knows == Some(true))
     }
 
     /// Confirms that a connected host still belongs to the swarm, and returns its
@@ -1702,8 +1714,9 @@ async fn admit_known(
         "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
              may_work_until = now() + make_interval(secs => outage_limit_seconds),
              needs_update = CASE WHEN $5 THEN 'worker' END, backends = $4, tells_networks = $6,
-             reaches_models = $7,
-             tells_sessions = $8, agents_use_models = $9
+             reaches_models = $7, protocol = $8,
+             -- It says so again right after this, unless it is older than programs from here.
+             tells_programs = false
          WHERE id = $1 RETURNING outage_limit_seconds",
     )
     .bind(id)
@@ -1713,14 +1726,19 @@ async fn admit_known(
     .bind(hello.protocol_version < PROTOCOL_VERSION)
     .bind(hello.protocol_version >= NETWORKS_SINCE)
     .bind(hello.protocol_version >= MODELS_SINCE)
-    .bind(hello.protocol_version >= SESSIONS_SINCE)
-    .bind(hello.protocol_version >= AGENT_MODELS_SINCE)
+    .bind(hello.protocol_version.cast_signed())
     .fetch_one(&mut *change)
     .await?;
-    sqlx::query("UPDATE agents SET missing_since = now() WHERE host_id = $1")
-        .bind(id)
-        .execute(change)
-        .await?;
+    sqlx::query(
+        "UPDATE agents SET missing_since = now(),
+             -- Older workers only run their own, and don't say so.
+             program = CASE WHEN $2 THEN program END
+         WHERE host_id = $1",
+    )
+    .bind(id)
+    .bind(hello.protocol_version >= PROGRAMS_SINCE)
+    .execute(change)
+    .await?;
     Ok(Ok(Admission::Welcome {
         id,
         name,

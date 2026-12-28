@@ -396,7 +396,7 @@ async fn sessions_wait_for_a_host_that_is_offline_or_too_old() {
 
     // As if the worker was too old for this every time that it connects.
     let too_old = "CREATE FUNCTION too_old() RETURNS trigger LANGUAGE plpgsql AS
-             $$ BEGIN NEW.tells_sessions = false; RETURN NEW; END $$;
+             $$ BEGIN NEW.protocol = 34; RETURN NEW; END $$;
          CREATE TRIGGER too_old BEFORE UPDATE ON hosts FOR EACH ROW EXECUTE FUNCTION too_old();";
     place.home.database.run(too_old).await;
     place.home.start_worker_again().await;

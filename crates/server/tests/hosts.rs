@@ -338,7 +338,7 @@ async fn incompatible_versions_are_explained() {
         .await;
         // Older daemons can't say which sessions are newer than a restored backup.
         let tells = database
-            .text("SELECT tells_sessions::text FROM hosts")
+            .text("SELECT (daemon_protocol(id, NULL) >= 35)::text FROM hosts")
             .await;
         if [OLDEST_WORKER, PROTOCOL_VERSION].contains(&version) {
             assert_eq!(tells, (version == PROTOCOL_VERSION).to_string());

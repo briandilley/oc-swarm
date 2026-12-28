@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    hosts::{Hosts, lock_host},
+    hosts::{Hosts, SESSIONS_SINCE, lock_host},
     people::lock_owner,
     stops::Because,
 };
@@ -338,7 +338,7 @@ pub async fn is_over(
 /// Why some of a person's sessions may still be missing, for each host.
 pub async fn missing(pool: &PgPool, hosts: &Hosts, owner: Uuid) -> sqlx::Result<Vec<String>> {
     let waiting: Vec<(Uuid, bool, Needs, bool, Vec<String>)> = sqlx::query_as(
-        "SELECT h.id, tells_sessions, after_restore,
+        "SELECT h.id, daemon_protocol(h.id, $1) >= $2 IS TRUE, after_restore,
              missing_since < now() - interval '1 minute', array_agg(m.name ORDER BY m.name)
          FROM agents a JOIN hosts h ON h.id = host_id JOIN machines m ON m.host_id = h.id
          WHERE a.owner_id = $1 AND after_restore IS NOT NULL AND EXISTS (
@@ -346,6 +346,7 @@ pub async fn missing(pool: &PgPool, hosts: &Hosts, owner: Uuid) -> sqlx::Result<
          GROUP BY h.id, a.id ORDER BY min(m.name), h.id",
     )
     .bind(owner)
+    .bind(SESSIONS_SINCE.cast_signed())
     .fetch_all(pool)
     .await?;
     let why = |(host, tells, needs, long, machines): (Uuid, bool, Needs, bool, Vec<String>)| {

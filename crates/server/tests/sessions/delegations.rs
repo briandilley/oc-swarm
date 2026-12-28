@@ -654,7 +654,7 @@ async fn a_plan_has_shared_models_only_while_its_owner_may_use_them() {
         "{reasons:?}"
     );
     assert_eq!(reasons[0], reasons[1]);
-    let hosts = |may: bool| format!("UPDATE hosts SET agents_use_models = {may}");
+    let hosts = |may: bool| format!("UPDATE hosts SET protocol = {}", 37 + i32::from(may));
     place.home.database.run(&hosts(false)).await;
     let new = json!({ "id": Uuid::new_v4(), "tasks": [uses("Look", "say: Never", coder.id())] });
     let reason = refused(laptop.post("/delegations", new).await, StatusCode::CONFLICT).await;

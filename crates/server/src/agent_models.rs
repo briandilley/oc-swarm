@@ -6,6 +6,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::{
+    hosts::AGENT_MODELS_SINCE,
     identity::SignedIn,
     models::{Models, UsableModel},
     providers::Model,
@@ -63,11 +64,12 @@ impl Models {
             return Ok(None);
         };
         let all: Vec<(Uuid, String, bool)> = sqlx::query_as(
-            "SELECT m.id, m.name, agents_use_models IS TRUE
+            "SELECT m.id, m.name, daemon_protocol(h.id, $1) >= $2 IS TRUE
              FROM machines m JOIN hosts h ON h.id = host_id JOIN runners r ON r.machine_id = m.id
              WHERE r.user_id = $1 ORDER BY m.id",
         )
         .bind(to.user_id)
+        .bind(AGENT_MODELS_SINCE.cast_signed())
         .fetch_all(&self.pool)
         .await?;
         let mut offered = Offered {
@@ -192,8 +194,8 @@ pub async fn why_not(
     machine: Uuid,
 ) -> sqlx::Result<Option<String>> {
     let found: Option<(String, bool, bool)> = sqlx::query_as(
-        "SELECT m.name, agents_use_models IS TRUE, EXISTS (SELECT 1 FROM agent_models a
-             WHERE user_id = c.owner_id AND a.model = $2)
+        "SELECT m.name, daemon_protocol(h.id, c.owner_id) >= $5 IS TRUE,
+             EXISTS (SELECT 1 FROM agent_models a WHERE user_id = c.owner_id AND a.model = $2)
          FROM ai_connections c, machines m JOIN hosts h ON h.id = host_id
          WHERE c.id = $1 AND provider = $3 AND m.id = $4",
     )
@@ -201,6 +203,7 @@ pub async fn why_not(
     .bind(model)
     .bind(PROVIDER)
     .bind(machine)
+    .bind(AGENT_MODELS_SINCE.cast_signed())
     .fetch_optional(change)
     .await?;
     Ok(match found {

@@ -861,7 +861,7 @@ impl Inner {
             }
         }
         let version = self.sharing.version(owner);
-        let places = match self.hosts.knows_teams(agent.host_id) {
+        let places = match self.hosts.knows_teams(agent.host_id, owner).await? {
             true => team::places(&self.pool, agent.id).await?,
             false => Vec::new(),
         };
