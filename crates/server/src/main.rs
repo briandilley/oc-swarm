@@ -94,6 +94,7 @@ use git::GitConnections;
 use hosts::Hosts;
 use identity::{Identity, parse_username, passkeys::Passkeys};
 use listen::Listener;
+use phones::keeper::Keeper;
 use previews::Addresses;
 use settings::Settings;
 use socket2::{SockRef, TcpKeepalive};
@@ -236,15 +237,18 @@ async fn main() -> anyhow::Result<()> {
         url: settings.url,
         fingerprint,
         previews: preview_addresses,
+        phones: settings.phones.map(Keeper::new),
     };
     let keep_up = git.clone().keep_up();
     let app = web::router(database.clone(), identity, hosts, ai, git, vault, address)?;
     let (delegations, asked_by_agents) = (app.delegations, app.asked_by_agents);
+    let phones = app.phones;
     let prepared = tokio::spawn(async move {
         prepare.await?;
         tokio::spawn(keep_up);
         tokio::spawn(delegations.clone().answer_agents(asked_by_agents));
         tokio::spawn(delegations.look_after());
+        phones.map(tokio::spawn);
         anyhow::Ok(())
     });
     let mut all = vec![(listener, tls, app.swarm)];

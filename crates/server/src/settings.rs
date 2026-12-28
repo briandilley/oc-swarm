@@ -56,6 +56,11 @@ pub struct Settings {
     #[arg(long, env = "SWARM_PREVIEW_NAME")]
     pub preview_name: Option<String>,
 
+    /// Socket of the container that serves OpenCode Mobile on people's phones. Without it, nobody can
+    /// add a phone
+    #[arg(long, env = "SWARM_PHONES")]
+    pub phones: Option<PathBuf>,
+
     /// File containing the key that protects saved secrets, as 64 hexadecimal digits
     #[arg(long, env = "SWARM_ENCRYPTION_KEY_FILE")]
     pub encryption_key_file: Option<PathBuf>,

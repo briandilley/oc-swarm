@@ -31,6 +31,7 @@ use crate::{
     },
     name::Name,
     password::Password,
+    phones::Phones,
     sharing::Sharing,
     sign_in_provider::SignInProvider,
     terminals::Terminals,
@@ -72,6 +73,9 @@ struct Status {
     passkeys_at: Option<String>,
     /// Where people can sign in instead of here, if an administrator connected one.
     sign_in_provider: Option<Offered>,
+    /// Whether people can add phones. Left out if not, because most installations don't have that.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    phones: bool,
     /// Whether only administrators can sign in, because the server was restored.
     closed: bool,
     /// When that backup was made. Only administrators need to know.
@@ -100,11 +104,13 @@ async fn status(
     State(address): State<Address>,
     State(database): State<Database>,
     State(provider): State<SignInProvider>,
+    State(phones): State<Option<Phones>>,
     signed_in: Result<SignedIn, Problem>,
 ) -> Result<Json<Status>, Problem> {
     let closed_for = backup::closed_for(&database.pool).await?;
     let administrator = signed_in.as_ref().is_ok_and(|by| by.administrator);
     Ok(Json(Status {
+        phones: phones.is_some(),
         closed: closed_for.is_some(),
         backup_made_at: closed_for.filter(|_| administrator),
         set_up: identity.is_set_up().await?,

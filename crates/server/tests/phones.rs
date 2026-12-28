@@ -1,0 +1,729 @@
+//! OpenCode Mobile on people's phones. A stand-in for the container starts a stock OpenCode or writes
+//! down what would reach one, and this plays the app, whose requests are known from its source.
+
+mod support;
+
+#[path = "phones/keeper.rs"]
+mod keeper;
+#[path = "phones/routes.rs"]
+mod routes;
+
+use std::{collections::BTreeSet, time::Duration};
+
+use keeper::{Keeper, OpenCode, PASSWORD as INNER, VERSION, about};
+use reqwest::{Client, Method, Response, StatusCode};
+use serde_json::{Value, json};
+use support::{
+    PATIENCE, Server, TestDatabase,
+    browser::{
+        Browser, PASSWORD, add_machine, audit, done, invite, person, refused, set_access, set_up,
+        set_up_with, sign_in_device,
+    },
+    worker::add_host,
+};
+use swarm_phones::Why;
+use tokio::{
+    io::AsyncReadExt,
+    time::{Instant, sleep, timeout},
+};
+use uuid::Uuid;
+
+/// A swarm with the container for phones, and two people who may use the same machines.
+struct Swarm {
+    database: TestDatabase,
+    server: Server,
+    keeper: Keeper,
+    alex: Browser,
+    riley: Browser,
+}
+
+const MACHINES: [&str; 2] = ["Linux containers", "Windows VMs"];
+
+impl Swarm {
+    async fn new() -> Self {
+        let keeper = Keeper::start();
+        let socket = keeper.socket();
+        let (database, server, alex) = set_up_with(&[("SWARM_PHONES", &socket)]).await;
+        let (riley_path, riley) = invite(&server, &alex, "riley").await;
+        let host = add_host(&alex, "Tower").await;
+        for (name, system) in MACHINES.into_iter().zip(["linux", "windows"]) {
+            let machine = add_machine(&alex, &host, name, system).await;
+            set_access(&alex, &machine, &riley_path, true).await;
+            set_access(&alex, &machine, &person(&alex, "alex").await, true).await;
+        }
+        Self {
+            database,
+            server,
+            keeper,
+            alex,
+            riley,
+        }
+    }
+
+    async fn id_of(&self, name: &str) -> Uuid {
+        let path = person(&self.alex, name).await;
+        path.rsplit('/').next().unwrap().parse().unwrap()
+    }
+
+    /// With a stock OpenCode that has these sessions of the person, on their first machine.
+    async fn open_code_of(&self, name: &str, titles: &[&str]) -> OpenCode {
+        let id = self.id_of(name).await;
+        let open_code = self.keeper.start_open_code(id, &MACHINES).await;
+        let folder = self.keeper.folder(id, MACHINES[0]);
+        for (n, title) in titles.iter().enumerate() {
+            let session = format!("ses_{name}{n:020}");
+            open_code.import(&session, &folder, title, None).await;
+        }
+        open_code
+    }
+}
+
+/// The app on one phone.
+#[derive(Clone)]
+struct Phone {
+    client: Client,
+    url: String,
+    token: String,
+}
+
+impl Phone {
+    fn new(server: &Server) -> Self {
+        // As the app on an iPhone calls itself.
+        let agent = "OpenCode/1 CFNetwork/3860 Darwin/25.6.0";
+        Self {
+            client: Client::builder().user_agent(agent).build().unwrap(),
+            url: server.url.clone(),
+            token: String::new(),
+        }
+    }
+
+    /// One that this person has added, with the button on the phone itself.
+    async fn added(server: &Server, by: &Browser) -> Self {
+        let mut phone = Self::new(server);
+        let code = code(by, true).await;
+        let given = done(phone.connect(&code).await).await;
+        phone.token = given["token"].as_str().unwrap().to_owned();
+        phone
+    }
+
+    async fn connect(&self, code: &Value) -> Response {
+        let code = code["code"].as_str().unwrap();
+        let request = self.client.get(format!("{}/auth/connect/{code}", self.url));
+        let request = request.header("accept", "application/json");
+        request.send().await.unwrap()
+    }
+
+    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        let request = self.client.request(method, format!("{}{path}", self.url));
+        let request = request.header("accept", "application/json");
+        request.basic_auth("opencode", Some(&self.token))
+    }
+
+    async fn get(&self, path: &str) -> Response {
+        self.request(Method::GET, path).send().await.unwrap()
+    }
+
+    async fn json(&self, path: &str) -> Value {
+        done(self.get(path).await).await
+    }
+
+    async fn send(&self, method: Method, path: &str, body: &Value) -> Response {
+        let request = self.request(method, path).json(body);
+        request.send().await.unwrap()
+    }
+
+    async fn status(&self) -> StatusCode {
+        self.get("/api/session").await.status()
+    }
+
+    async fn titles(&self) -> Vec<String> {
+        let list = "/api/session?parentID=null&archived=false&order=desc&limit=50";
+        let all = self.json(list).await;
+        let all = all["data"].as_array().unwrap().iter();
+        all.map(|one| one["title"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+async fn code(by: &Browser, on_this_phone: bool) -> Value {
+    let wanted = json!({ "onThisPhone": on_this_phone });
+    done(by.post("/phones/code", wanted).await).await
+}
+
+async fn answer(by: &Browser, code: &Value, yes: bool, name: &str) -> Response {
+    let body = json!({ "id": code["id"], "yes": yes, "name": name });
+    by.post("/phones/code/answer", body).await
+}
+
+async fn wait_until_asked(by: &Browser) {
+    let asks = |shown: &Value| shown["state"] == "asking";
+    by.wait_for("/phones/code", asks).await;
+}
+
+#[tokio::test]
+async fn a_phone_gets_in_with_a_code_once_its_person_agrees() {
+    let swarm = Swarm::new().await;
+    let (alex, server) = (&swarm.alex, &swarm.server);
+    assert!(alex.json("/phones/code").await.is_null());
+    let made = code(alex, false).await;
+    assert_eq!(made["name"], "Swarm (alex)");
+    // The app refuses an address with a path.
+    assert_eq!(made["urls"], json!(["http://localhost:8080"]));
+    assert_eq!(alex.json("/phones/code").await["state"], "unused");
+
+    // A browser that opens the link, or something that shows what is behind it, uses nothing up.
+    let link = format!(
+        "{}/auth/connect/{}",
+        server.url,
+        made["code"].as_str().unwrap()
+    );
+    let page = Client::new().get(&link).header("accept", "text/html,*/*");
+    let page = page.send().await.unwrap();
+    assert_eq!(page.headers()["content-type"], "text/html");
+    assert_eq!(alex.json("/phones/code").await["state"], "unused");
+
+    let phone = Phone::new(server);
+    let asks = tokio::spawn({
+        let (phone, made) = (phone.clone(), made.clone());
+        async move { phone.connect(&made).await }
+    });
+    wait_until_asked(alex).await;
+    // Neither someone else nor another browser of Alex can say so.
+    let gone = StatusCode::CONFLICT;
+    let nobodys = json!({ "id": Uuid::new_v4() });
+    let mut told = Vec::new();
+    for code in [&made, &nobodys] {
+        let answer = answer(&swarm.riley, code, true, "").await;
+        assert_eq!(answer.status(), gone);
+        told.push(answer.text().await.unwrap());
+    }
+    assert_eq!(
+        told[0], told[1],
+        "this tells Riley that Alex has such a code"
+    );
+    let other = Browser::new(server, "Alex's other browser");
+    done(other.sign_in("alex", PASSWORD).await).await;
+    refused(answer(&other, &made, true, "").await, gone).await;
+    assert!(other.json("/phones/code").await.is_null());
+    // Nobody else gets in with the code meanwhile.
+    assert_eq!(
+        phone.connect(&made).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    done(answer(alex, &made, true, "Alex's \u{202e}iPhone").await).await;
+    let given = done(asks.await.unwrap()).await;
+    let token = given["token"].as_str().unwrap();
+    // The app takes only one like this for that of a paired phone.
+    let (digits, rest) = token.split_once('.').unwrap();
+    assert!(digits.len() >= 10 && digits.bytes().all(|c| c.is_ascii_digit()));
+    assert!(rest.len() >= 20, "{rest}");
+
+    assert_eq!(alex.json("/phones/code").await["state"], "used");
+    refused(answer(alex, &made, true, "").await, gone).await;
+    assert_eq!(
+        phone.connect(&made).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let sign_ins = alex.json("/sign-ins").await;
+    let phones = sign_ins.as_array().unwrap().iter();
+    let phones: Vec<_> = phones.filter(|one| one["phone"] == true).collect();
+    assert_eq!(phones.len(), 1);
+    assert_eq!(phones[0]["device"], "Alex's iPhone");
+    let noted = audit(alex).await;
+    assert_eq!(noted.last().unwrap()[..2], ["alex", "Added a phone"]);
+    let phone = Phone {
+        token: token.to_owned(),
+        ..phone
+    };
+    assert_eq!(phone.status().await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_phone_that_nobody_agrees_to_stays_out() {
+    let swarm = Swarm::new().await;
+    let phone = Phone::new(&swarm.server);
+    let ask = |code: &Value| {
+        let (phone, code) = (phone.clone(), code.clone());
+        tokio::spawn(async move { phone.connect(&code).await.status() })
+    };
+    let made = code(&swarm.alex, false).await;
+    let asks = ask(&made);
+    wait_until_asked(&swarm.alex).await;
+    done(answer(&swarm.alex, &made, false, "").await).await;
+    assert_eq!(asks.await.unwrap(), StatusCode::UNAUTHORIZED);
+
+    // A new code ends the last one, also if a phone waits with it.
+    let made = code(&swarm.alex, false).await;
+    let asks = ask(&made);
+    wait_until_asked(&swarm.alex).await;
+    let newer = code(&swarm.alex, false).await;
+    assert_eq!(asks.await.unwrap(), StatusCode::UNAUTHORIZED);
+
+    // The app itself gives up after 15 seconds, and nobody may get in after that.
+    let start = Instant::now();
+    let asks = ask(&newer);
+    assert_eq!(asks.await.unwrap(), StatusCode::UNAUTHORIZED);
+    assert!((11..15).contains(&start.elapsed().as_secs()));
+    let late = answer(&swarm.alex, &newer, true, "").await;
+    refused(late, StatusCode::CONFLICT).await;
+
+    // The browser that shows it signs out while the code still works.
+    let made = code(&swarm.alex, true).await;
+    done(swarm.alex.post("/sign-out", Value::Null).await).await;
+    assert_eq!(ask(&made).await.unwrap(), StatusCode::UNAUTHORIZED);
+    let phones = "sign_ins WHERE phone";
+    assert_eq!(swarm.database.count(phones).await, "0");
+}
+
+#[tokio::test]
+async fn a_code_lets_one_phone_in_also_if_four_come_at_once() {
+    let swarm = Swarm::new().await;
+    let made = code(&swarm.alex, true).await;
+    let phone = Phone::new(&swarm.server);
+    let all = [0; 4].map(|_| phone.connect(&made));
+    let all = futures_util::future::join_all(all).await;
+    let in_ = all.iter().filter(|one| one.status() == StatusCode::OK);
+    assert_eq!(in_.count(), 1);
+    assert_eq!(swarm.database.count("sign_ins WHERE phone").await, "1");
+}
+
+/// Nobody notices anything of phones unless the installation has the container.
+#[tokio::test]
+async fn without_the_container_there_are_no_phones() {
+    let (_database, server, alex) = set_up().await;
+    assert_eq!(alex.json("/status").await.get("phones"), None);
+    let wanted = json!({ "onThisPhone": true });
+    let missing = alex.post("/phones/code", wanted).await;
+    refused(missing, StatusCode::NOT_FOUND).await;
+    let mut phone = Phone::new(&server);
+    phone.token = "9999999999.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into();
+    // As if it had sent nothing.
+    assert_eq!(phone.status().await, StatusCode::NOT_FOUND);
+    let machines = phone.get("/api/machines").await;
+    refused(machines, StatusCode::UNAUTHORIZED).await;
+
+    let swarm = Swarm::new().await;
+    assert_eq!(swarm.alex.json("/status").await["phones"], true);
+}
+
+#[tokio::test]
+async fn an_access_only_works_for_what_it_was_given_to() {
+    let swarm = Swarm::new().await;
+    let phone = Phone::added(&swarm.server, &swarm.alex).await;
+    let laptop = sign_in_device(&swarm.alex, "laptop").await;
+    let client = Client::new();
+    let ask = async |path: &str, token: &str| {
+        let request = client.get(format!("{}{path}", swarm.server.url));
+        request.bearer_auth(token).send().await.unwrap().status()
+    };
+    let device = "/api/device/machines";
+    assert_eq!(ask(device, &laptop).await, StatusCode::OK);
+    assert_eq!(ask(device, &phone.token).await, StatusCode::UNAUTHORIZED);
+    let cookie = format!("sign-in={}", phone.token);
+    let request = client.get(format!("{}/api/machines", swarm.server.url));
+    let answer = request.header("cookie", cookie).send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+
+    // With another one, or a cookie, a phone's request has nobody.
+    let mut other = phone.clone();
+    for token in [laptop.as_str(), "", "x", INNER] {
+        other.token = token.into();
+        assert_eq!(other.status().await, StatusCode::UNAUTHORIZED, "{token}");
+    }
+    let request = swarm
+        .alex
+        .client
+        .get(format!("{}/api/machines", swarm.server.url));
+    let answer = request.basic_auth("opencode", Some("x")).send().await;
+    assert_eq!(answer.unwrap().status(), StatusCode::UNAUTHORIZED);
+    // And what a phone may use has nothing of the server itself.
+    for path in ["/api/machines", "/api/sign-ins", device, "/", "/live-not"] {
+        let answer = phone.get(path).await;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    assert_eq!(swarm.keeper.heard().len(), 0);
+}
+
+/// Asks for every route that OpenCode has, and looks at what would reach it.
+#[tokio::test]
+async fn every_route_of_open_code_is_let_through_or_refused_by_name() {
+    let swarm = Swarm::new().await;
+    let alex = swarm.id_of("alex").await;
+    let open_code = swarm.keeper.start_open_code(alex, &MACHINES).await;
+    let described = open_code.get("/openapi.json").await.unwrap();
+    assert_eq!(
+        open_code.get("/api/info").await.unwrap()["version"],
+        VERSION
+    );
+    let mut there = BTreeSet::new();
+    for (path, methods) in described["paths"].as_object().unwrap() {
+        // Names of IDs say nothing.
+        let mut plain = String::new();
+        for (n, part) in path.split('{').enumerate() {
+            let rest = part.split_once('}').map(|(_, rest)| rest);
+            plain += &rest.map_or(part.to_owned(), |rest| format!("{{}}{rest}"));
+            assert!(n == 0 || rest.is_some(), "{path}");
+        }
+        for method in methods.as_object().unwrap().keys() {
+            there.insert(format!("{} {plain}", method.to_uppercase()));
+        }
+    }
+    let refused = routes::REFUSED.iter().flat_map(|(_, all)| all.iter());
+    let all = routes::LET_THROUGH.iter().chain(refused);
+    let mut decided = BTreeSet::new();
+    for one in all {
+        assert!(decided.insert((*one).to_owned()), "{one} is there twice");
+    }
+    let new: Vec<_> = there.difference(&decided).collect();
+    let gone: Vec<_> = decided.difference(&there).collect();
+    assert_eq!(
+        (new, gone),
+        (vec![], vec![]),
+        "decide about these in routes.rs"
+    );
+    drop(open_code);
+
+    // From here on, someone who only writes down what arrives.
+    swarm.keeper.answer("/api/project", json!([]));
+    let riley = swarm.id_of("riley").await;
+    let phone = Phone::added(&swarm.server, &swarm.riley).await;
+    let folder = swarm.keeper.folder(riley, MACHINES[0]);
+    let place = json!({ "directory": folder });
+    let bodies = [
+        ("POST /api/session", json!({ "location": place })),
+        ("PATCH /api/session/{}", json!({ "title": "Fish" })),
+        ("POST /api/session/{}/prompt", json!({ "text": "Hi" })),
+        ("POST /api/session/{}/agent", json!({ "agent": "x" })),
+        ("POST /api/session/{}/view", json!({ "idle": 1 })),
+    ];
+    for one in there {
+        let (method, path) = one.split_once(' ').unwrap();
+        let path = path.replace("{}", "ses_1").replace('*', "etc/hosts");
+        let body = bodies.iter().find(|(route, _)| *route == one);
+        let body = body.map_or(json!({}), |(_, body)| body.clone());
+        let method: Method = method.parse().unwrap();
+        let answer = phone.send(method, &path, &body).await;
+        let heard = swarm.keeper.heard();
+        if !routes::LET_THROUGH.contains(&&*one) {
+            assert_eq!(heard, [], "{one}");
+            // With a code that nobody has, instead of "not found".
+            let connects = one == "GET /auth/connect/{}";
+            let status = if connects { 401 } else { 404 };
+            assert_eq!(answer.status().as_u16(), status, "{one}");
+        } else {
+            assert!(answer.status().is_success(), "{one}: {}", answer.status());
+            // The server gives this one itself.
+            let asked = usize::from(one != "GET /api/info");
+            assert_eq!(heard.len(), asked, "{one}");
+            assert!(heard.iter().all(|(whose, _)| *whose == riley));
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_what_the_server_knows_reaches_open_code() {
+    let swarm = Swarm::new().await;
+    let riley = swarm.id_of("riley").await;
+    let phone = Phone::added(&swarm.server, &swarm.riley).await;
+    let own = swarm.keeper.folder(riley, MACHINES[1]);
+    let alexs = swarm.keeper.folder(swarm.id_of("alex").await, MACHINES[0]);
+    let agents = async |folder: &str| {
+        let request = phone.request(Method::GET, &format!("/api/agent{}", about(folder)));
+        let request = request.header("cookie", "a=b").header("x-more", "c");
+        request.send().await.unwrap()
+    };
+    let answer = agents(&own).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    // Nothing of what OpenCode says about itself, and nothing that a browser would act on.
+    let headers = answer.headers();
+    assert_eq!(headers["content-type"], "application/json");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert!(
+        headers["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .starts_with("sandbox;")
+    );
+    for name in ["set-cookie", "access-control-allow-origin"] {
+        assert!(!headers.contains_key(name), "{name}");
+    }
+    let [(whose, request)] = &swarm.keeper.heard()[..] else {
+        panic!("not exactly one request");
+    };
+    assert_eq!(*whose, riley);
+    let request = request.to_lowercase();
+    assert!(!request.contains("cookie") && !request.contains("x-more"));
+    // It gets the password that only the server knows, and not the phone's token.
+    assert!(request.contains("authorization: basic ") && !request.contains("9999999999"));
+
+    let nowhere = format!("{own}/..");
+    let below = format!("{own}/src");
+    for folder in ["/", "/etc", "", "..", &alexs, &nowhere, &below] {
+        let status = agents(folder).await.status();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{folder}");
+        let new = json!({ "location": { "directory": folder } });
+        let answer = phone.send(Method::POST, "/api/session", &new).await;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{folder}");
+    }
+    let file = json!({ "text": "Look", "files": [{ "uri": "file:///etc/hosts" }] });
+    let answer = phone.send(Method::POST, "/api/session/ses_1/prompt", &file);
+    assert_eq!(answer.await.status(), StatusCode::BAD_REQUEST);
+    let given = phone.get("/api/session?auth_token=x").await;
+    assert_eq!(given.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(swarm.keeper.heard(), []);
+}
+
+#[tokio::test]
+async fn two_people_at_the_same_moment_each_see_their_own_sessions() {
+    let swarm = Swarm::new().await;
+    let _alexs = swarm.open_code_of("alex", &["Fish", "Bread"]).await;
+    let _rileys = swarm.open_code_of("riley", &["Boats"]).await;
+    let (alex, riley) = tokio::join!(
+        Phone::added(&swarm.server, &swarm.alex),
+        Phone::added(&swarm.server, &swarm.riley),
+    );
+    // Newest first, as they were put there.
+    assert_eq!(alex.titles().await, ["Bread", "Fish"]);
+    assert_eq!(riley.titles().await, ["Boats"]);
+    let info = riley.json("/api/info").await;
+    assert_eq!(
+        (&info["version"], &info["hostname"]),
+        (&json!(VERSION), &json!("Swarm (riley)"))
+    );
+    let messages = "/api/session/ses_alex00000000000000000000/message";
+    let read = alex.json(messages).await;
+    assert_eq!(read["data"][0]["text"], "Fish, please.");
+    // The session has the same ID for Riley's phone, and isn't there.
+    assert_eq!(riley.get(messages).await.status(), StatusCode::NOT_FOUND);
+    // Only machines, and not the global one that OpenCode always has.
+    let projects = alex.json("/api/project").await;
+    let id = swarm.id_of("alex").await;
+    let all = projects.as_array().unwrap().iter();
+    let all: Vec<_> = all.map(|one| one["canonical"].as_str().unwrap()).collect();
+    assert_eq!(all, [swarm.keeper.folder(id, MACHINES[0])]);
+}
+
+/// OpenCode copied them just now, and would say that all of them are from then.
+#[tokio::test]
+async fn sessions_have_the_time_when_they_were_used() {
+    let swarm = Swarm::new().await;
+    let phone = Phone::added(&swarm.server, &swarm.riley).await;
+    let (own, alexs) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, owner) in [(own, "riley"), (alexs, "alex")] {
+        let sql = format!(
+            "INSERT INTO sessions (id, owner_id, machine_name, model, active_at)
+             VALUES ('{id}', '{}', 'Old machine', 'm', '2026-01-02T03:04:05Z')",
+            swarm.id_of(owner).await
+        );
+        swarm.database.run(&sql).await;
+    }
+    let session = |remote: Value| {
+        json!({ "id": "ses_1", "time": { "created": 1, "updated": 7 },
+            "metadata": { "swarm": { "remote": remote } } })
+    };
+    let all = [json!(own), json!(alexs), json!("x"), Value::Null].map(session);
+    swarm
+        .keeper
+        .answer("/api/session", json!({ "data": all, "cursor": {} }));
+    let one = json!({ "data": session(json!(own)) });
+    swarm.keeper.answer("/api/session/ses_1", one);
+    let listed = phone.json("/api/session").await;
+    let times = listed["data"].as_array().unwrap().iter();
+    let times: Vec<_> = times.map(|one| one["time"]["updated"].as_i64()).collect();
+    let used = 1_767_323_045_000;
+    assert_eq!(times, [Some(used), Some(7), Some(7), Some(7)]);
+    assert!(listed["cursor"].is_object());
+    let one = phone.json("/api/session/ses_1").await;
+    assert_eq!(one["data"]["time"]["updated"], used);
+
+    // A machine that Riley can't use any more still has the folder of that session.
+    let riley = swarm.id_of("riley").await;
+    let folder = swarm.keeper.folder(riley, "Old machine");
+    let answer = phone.get(&format!("/api/agent{}", about(&folder))).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn signing_out_a_phone_ends_all_of_it_at_once() {
+    let swarm = Swarm::new().await;
+    let id = swarm.id_of("alex").await;
+    let first = Phone::added(&swarm.server, &swarm.alex).await;
+    let second = Phone::added(&swarm.server, &swarm.alex).await;
+    let mut one = first.get("/api/event").await;
+    let mut two = second.get("/api/event").await;
+    assert_eq!(one.chunk().await.unwrap().unwrap(), "data: {}\n\n");
+    assert_eq!(two.chunk().await.unwrap().unwrap(), "data: {}\n\n");
+    let mut plugin = swarm.keeper.plugin(id).await;
+
+    // The list has the last one first.
+    let phones = async || {
+        let all = swarm.alex.json("/sign-ins").await;
+        let all = all.as_array().unwrap().iter();
+        let all = all.filter(|one| one["phone"] == true);
+        let mut all: Vec<_> = all.cloned().collect();
+        all.sort_by_key(|one| one["createdAt"].as_str().unwrap().to_owned());
+        all
+    };
+    let sign_out = async |phone: &Value| {
+        let path = format!("/sign-ins/{}", phone["id"].as_str().unwrap());
+        done(swarm.alex.delete(&path).await).await;
+    };
+    let all = phones().await;
+    let start = Instant::now();
+    sign_out(&all[0]).await;
+    let ended = timeout(PATIENCE, one.chunk()).await.unwrap();
+    assert!(
+        ended.is_err(),
+        "it looks as if there was nothing more to say"
+    );
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(first.status().await, StatusCode::UNAUTHORIZED);
+
+    // The other phone goes on, and so does the plugin for it.
+    assert!(timeout(Duration::from_secs(1), two.chunk()).await.is_err());
+    assert_eq!(second.status().await, StatusCode::OK);
+    let (status, _) = swarm.keeper.ask_server(id, "GET", "/sessions").await;
+    assert_eq!(status, 200);
+    let mut byte = [0];
+    let open = timeout(Duration::from_millis(200), plugin.read(&mut byte));
+    assert!(open.await.is_err());
+
+    sign_out(&all[1]).await;
+    assert!(timeout(PATIENCE, two.chunk()).await.unwrap().is_err());
+    let closed = timeout(PATIENCE, plugin.read(&mut byte)).await.unwrap();
+    assert!(matches!(closed, Ok(0) | Err(_)));
+    let (status, _) = swarm.keeper.ask_server(id, "GET", "/sessions").await;
+    assert_eq!(status, 0, "nobody has a phone, so nobody answers");
+}
+
+/// The plugin there needs no token, so this is all that it can do.
+#[tokio::test]
+async fn the_plugin_only_gets_what_sessions_need() {
+    let swarm = Swarm::new().await;
+    let riley = swarm.id_of("riley").await;
+    let _phone = Phone::added(&swarm.server, &swarm.riley).await;
+    let ask = async |method: &str, path: &str| swarm.keeper.ask_server(riley, method, path).await;
+    for path in ["/machines", "/sessions", "/ai-connections", "/questions"] {
+        let (status, answer) = ask("GET", path).await;
+        assert_eq!(status, 200, "{path}");
+        assert!(answer.to_lowercase().contains("swarm-device-version: "));
+    }
+    // One of these OpenCodes can't use up what the server has for everyone.
+    let mut open = Vec::new();
+    for _ in 0..64 {
+        open.push(swarm.keeper.plugin(riley).await);
+    }
+    let (status, _) = ask("GET", "/machines").await;
+    assert_eq!(status, 0);
+    drop(open);
+    let again = async {
+        while ask("GET", "/machines").await.0 != 200 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, again).await.unwrap();
+    let (_, machines) = ask("GET", "/machines").await;
+    assert!(MACHINES.iter().all(|name| machines.contains(name)));
+    let id = Uuid::new_v4();
+    for (method, path) in [
+        ("POST", "/ai-connections".to_owned()),
+        ("POST", "/start".to_owned()),
+        ("POST", "/token".to_owned()),
+        ("POST", "/sign-out".to_owned()),
+        ("GET", "/chatgpt-plans".to_owned()),
+        ("GET", "/delegations".to_owned()),
+        ("POST", "/delegations".to_owned()),
+        ("GET", "/shared-tools".to_owned()),
+        ("GET", "/shared-models".to_owned()),
+        ("POST", "/shared-models/v1/messages".to_owned()),
+        ("POST", format!("/sessions/{id}/clone")),
+        ("POST", format!("/sessions/{id}/changes")),
+        ("GET", format!("/sandboxes/{id}/ports")),
+        ("GET", "/../sign-ins".to_owned()),
+    ] {
+        let (status, _) = ask(method, &path).await;
+        assert_eq!(status, 404, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn a_phone_hears_when_it_has_to_wait() {
+    let swarm = Swarm::new().await;
+    let phone = Phone::added(&swarm.server, &swarm.alex).await;
+    for why in [Why::Full, Why::Broken, Why::Version] {
+        swarm.keeper.refuse(Some(why));
+        let answer = phone.get("/api/session").await;
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // The app then tries again by itself.
+        assert_eq!(answer.headers()["retry-after"], "30");
+        let said = answer.json::<Value>().await.unwrap();
+        let full = said["message"].as_str().unwrap().contains("no room");
+        assert_eq!(full, why == Why::Full);
+    }
+    swarm.keeper.refuse(None);
+    assert_eq!(phone.status().await, StatusCode::OK);
+
+    // While a restored server is closed, nobody is told that their phone was signed out.
+    let close = "UPDATE installation SET closed_for_backup = now()";
+    swarm.database.run(close).await;
+    let answer = phone.get("/api/session").await;
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let made = json!({ "code": "x" });
+    let answer = phone.connect(&made).await;
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let open = "UPDATE installation SET closed_for_backup = NULL";
+    swarm.database.run(open).await;
+    assert_eq!(phone.status().await, StatusCode::OK);
+}
+
+/// The container is believed no more than anyone else, and its passwords are in no log.
+#[tokio::test]
+async fn odd_answers_of_the_container_lead_nowhere() {
+    let swarm = Swarm::new().await;
+    let phone = Phone::added(&swarm.server, &swarm.alex).await;
+    let opened = |more: &str| {
+        format!(r#"{{"answer":"opened","password":"{INNER}","machines":"/people/1"{more}}}"#)
+    };
+    let up = opened("").replace("/people/1", "/people/..");
+    let endless = format!(
+        "{}{}",
+        opened("").trim_end_matches('}'),
+        " ".repeat(1 << 20)
+    );
+    for odd in [
+        "\n".to_owned(),
+        "[]\n".to_owned(),
+        format!("{}\n", opened(r#","more":1"#)),
+        format!("{up}\n"),
+        format!(r#"{{"answer":"{INNER}"}}{}"#, "\n"),
+        format!(
+            r#"{{"answer":"about","openCode":"<b>{INNER}","most":1,"running":[]}}{}"#,
+            "\n"
+        ),
+        endless,
+    ] {
+        swarm.keeper.be_odd(&odd);
+        for path in ["/api/session", "/api/info"] {
+            let start = Instant::now();
+            let answer = phone.get(path).await;
+            assert_eq!(
+                answer.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{odd:.80}"
+            );
+            assert!(!answer.text().await.unwrap().contains(INNER));
+            assert!(start.elapsed() < Duration::from_secs(5), "{odd:.80}");
+        }
+    }
+    // One that stops in the middle of a line.
+    swarm.keeper.be_odd(r#"{"answer":"#);
+    let answer = phone.get("/api/info").await;
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let log = swarm.server.log();
+    assert!(log.contains("the container for phones"), "{log}");
+    assert!(!log.contains(INNER), "{log}");
+    let noted = format!("{:?}", audit(&swarm.alex).await);
+    assert!(!noted.contains(INNER));
+    // Everything else goes on.
+    assert_eq!(swarm.alex.json("/status").await["phones"], true);
+}

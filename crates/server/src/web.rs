@@ -18,6 +18,7 @@ mod model_requests;
 mod models;
 mod passkeys;
 mod people;
+mod phones;
 mod ports;
 mod previews;
 mod problem;
@@ -41,6 +42,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
+use futures_util::{FutureExt, future::BoxFuture};
 use swarm_protocol::{WORKER_PATH, address::is_this_computer};
 use tokio::sync::mpsc;
 use url::Url;
@@ -64,6 +66,7 @@ use crate::{
     models::Models,
     opened::OpenedPorts,
     people::People,
+    phones::{Phones, keeper::Keeper},
     plans::Plans,
     ports::Ports,
     previews::{Addresses, Previews},
@@ -92,6 +95,8 @@ pub struct Address {
     /// What to recognize it by, if it made its certificate itself.
     pub fingerprint: Option<String>,
     pub previews: Addresses,
+    /// The container that serves phones, if there is one.
+    pub phones: Option<Keeper>,
 }
 
 #[derive(Clone, FromRef)]
@@ -114,6 +119,8 @@ struct App {
     lasting: Lasting,
     models: Models,
     people: People,
+    /// Nothing without a container for them. People then see nothing about phones either.
+    phones: Option<Phones>,
     ports: Ports,
     previews: Previews,
     prompt_files: PromptFiles,
@@ -132,6 +139,8 @@ pub struct Apps {
     pub delegations: Delegations,
     pub asked_by_agents: mpsc::Receiver<team::Request>,
     pub previews: Vec<Router>,
+    /// Answers the OpenCodes that serve phones, if there are any.
+    pub phones: Option<BoxFuture<'static, ()>>,
 }
 
 pub fn router(
@@ -216,6 +225,10 @@ pub fn router(
         ),
         devices: Devices::new(database.pool.clone()),
         people: People::new(database.pool.clone(), hosts.clone(), identity.clone()),
+        phones: address
+            .phones
+            .clone()
+            .map(|keeper| Phones::new(database.pool.clone(), keeper)),
         cookies: Cookies {
             secure: address.url.scheme() == "https",
         },
@@ -226,7 +239,11 @@ pub fn router(
         prompt_files,
         address,
     };
+    let keeper = app.address.phones.clone();
+    let open_codes = keeper.map(|keeper| phones::answer_open_codes(app.clone(), keeper).boxed());
+    let phones_api = open_codes.as_ref().map(|_| phones::router());
     let api = Router::new()
+        .merge(phones_api.unwrap_or_default())
         .merge(account::router())
         .merge(ai::router())
         .merge(chatgpt::router())
@@ -260,7 +277,13 @@ pub fn router(
         .route(WORKER_PATH, get(worker::connect))
         .fallback(app::serve)
         .layer(DefaultBodyLimit::max(LONGEST_BODY))
-        .layer(middleware::from_fn_with_state(app.clone(), protect))
+        .layer(middleware::from_fn_with_state(app.clone(), protect));
+    let swarm = if app.phones.is_some() {
+        swarm.layer(middleware::from_fn_with_state(app.clone(), phones::split))
+    } else {
+        swarm
+    };
+    let swarm = swarm
         .route("/live", get(StatusCode::OK))
         .route("/ready", get(ready))
         .with_state(app);
@@ -272,6 +295,7 @@ pub fn router(
             delegations,
             asked_by_agents,
             previews: Vec::new(),
+            phones: open_codes,
         });
     }
     let places = 0..previews.addresses.ports.len();
@@ -282,6 +306,7 @@ pub fn router(
         previews: places
             .map(|n| previews::place(previews.clone(), n))
             .collect(),
+        phones: open_codes,
     };
     #[cfg(debug_assertions)]
     apps.tell_routes()?;

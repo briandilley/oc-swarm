@@ -65,6 +65,8 @@ async fn every_route_is_known_and_asks_who_it_is() {
     let settings = [
         ("SWARM_TEST_ROUTES", file.path().to_str().unwrap()),
         ("SWARM_PREVIEW_PORTS", "0"),
+        // Nothing is there, but the server then has what pages need for phones.
+        ("SWARM_PHONES", "/nowhere/keeper.sock"),
     ];
     let (_database, server, alex) = set_up_with(&settings).await;
     routes::check(&std::fs::read_to_string(file.path()).unwrap());

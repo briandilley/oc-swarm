@@ -1,0 +1,465 @@
+//! What OpenCode Mobile on a phone gets from the server, and where people add their phones.
+//!
+//! Requests of phones arrive at the same address as everything else. They name themselves with their
+//! first header, and from then on nothing else of the server answers them. They never use cookies,
+//! and no answer here is a page. See `rules` for what they may ask that person's OpenCode.
+
+mod open_code;
+
+use std::time::Duration;
+
+use axum::{
+    Json, Router,
+    body::Body as Contents,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use base64::{Engine, prelude::BASE64_STANDARD};
+use futures_util::{StreamExt, stream};
+use http_body_util::{BodyExt, Limited};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::time::timeout;
+use url::Url;
+use uuid::Uuid;
+
+use super::{App, Problem, request::Body, to_this_computer};
+use crate::{
+    backup,
+    devices::DeviceName,
+    identity::{Kind, SignedIn},
+    model_server,
+    phones::{
+        CODE_WORKS_FOR, Phones, Said, Shown, folder_of,
+        keeper::NotOpened,
+        rules::{self, Answer, Refused},
+    },
+    token::Token,
+};
+pub use open_code::answer_open_codes;
+
+/// Where the app takes a code. This and the header are what tells a phone from a browser.
+const CONNECT: &str = "/auth/connect/";
+/// The app always uses this name, and has its token as the password.
+const NAME: &str = "opencode:";
+/// Pictures in a prompt, which are a third longer in there. OpenCode itself takes no more either.
+const LONGEST_BODY: usize = 32 << 20;
+const LONGEST_LIST: usize = 32 << 20;
+const ARRIVES_IN: Duration = Duration::from_secs(60);
+/// How long that OpenCode may take to begin an answer, and for a list also to finish it.
+const ANSWERS_IN: Duration = Duration::from_secs(60);
+/// How soon the app may try again while others use all the room.
+const TRY_AGAIN_IN: &str = "30";
+
+/// For the page where people add phones. Only there if the server knows a container for them.
+pub fn router() -> Router<App> {
+    Router::new()
+        .route("/phones/code", get(shown).post(offer))
+        .route("/phones/code/answer", post(answer))
+}
+
+fn phones(app: &App) -> Result<&Phones, Problem> {
+    app.phones.as_ref().ok_or(Problem::NOT_FOUND)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Wanted {
+    /// The page is open on the phone itself, and leads straight to the app.
+    on_this_phone: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Offered {
+    id: Uuid,
+    code: String,
+    /// Where the app finds the server. It refuses an address with a path.
+    urls: Vec<String>,
+    /// What the app calls this server then.
+    name: String,
+    expires_in_seconds: u64,
+}
+
+async fn shown(State(app): State<App>, by: SignedIn) -> Result<Json<Option<Shown>>, Problem> {
+    Ok(Json(phones(&app)?.shown(&by)))
+}
+
+async fn offer(
+    State(app): State<App>,
+    by: SignedIn,
+    Body(wanted): Body<Wanted>,
+) -> Result<Json<Offered>, Problem> {
+    let (id, code) = phones(&app)?.offer(&by, !wanted.on_this_phone);
+    Ok(Json(Offered {
+        id,
+        code: code.reveal().to_owned(),
+        urls: vec![origin(&app.address.url)],
+        name: name_for(&by),
+        expires_in_seconds: CODE_WORKS_FOR.as_secs(),
+    }))
+}
+
+fn origin(url: &Url) -> String {
+    url.origin().ascii_serialization()
+}
+
+fn name_for(by: &SignedIn) -> String {
+    format!("Swarm ({})", by.username)
+}
+
+#[derive(Deserialize)]
+struct Answered {
+    id: Uuid,
+    yes: bool,
+    /// What the person calls this phone.
+    #[serde(default)]
+    name: String,
+}
+
+async fn answer(
+    State(app): State<App>,
+    by: SignedIn,
+    Body(answered): Body<Answered>,
+) -> Result<StatusCode, Problem> {
+    let named = !answered.name.trim().is_empty();
+    let said = if answered.yes {
+        Said::Yes(named.then(|| DeviceName::parse(&answered.name)))
+    } else {
+        Said::No
+    };
+    if phones(&app)?.answer(&by, answered.id, said) {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Problem::conflict(
+            "The phone doesn't wait any more. Make a new code, and scan it again.",
+        ))
+    }
+}
+
+/// Answers phones, and passes everything else on.
+pub async fn split(State(app): State<App>, request: Request, next: Next) -> Response {
+    let given = given(request.headers());
+    let connects = request.uri().path().starts_with(CONNECT);
+    // A browser, or something that shows what is behind a link, asks for a page. That uses no code up.
+    if given.is_none() && !(connects && wants_json(request.headers())) {
+        return next.run(request).await;
+    }
+    let mut response = match serve(&app, request, given).await {
+        Ok(response) => response,
+        Err(refusal) => refusal.into_response(),
+    };
+    let headers = response.headers_mut();
+    // No browser should ever show any of this, but if one does, it can't do anything.
+    for (name, value) in [
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "sandbox; default-src 'none'; frame-ancestors 'none'",
+        ),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// The token of a phone, if this comes from one.
+fn given(headers: &HeaderMap) -> Option<Token> {
+    let (scheme, given) = headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .split_once(' ')?;
+    let given = scheme.eq_ignore_ascii_case("basic").then_some(given)?;
+    let given = String::from_utf8(BASE64_STANDARD.decode(given.trim()).ok()?).ok()?;
+    given.strip_prefix(NAME).map(Token::received)
+}
+
+fn wants_json(headers: &HeaderMap) -> bool {
+    let accept = headers
+        .get(header::ACCEPT)
+        .and_then(|accept| accept.to_str().ok());
+    accept.is_some_and(|accept| accept.contains("application/json"))
+}
+
+/// In the words and the form of OpenCode, which the app knows.
+struct Refusal {
+    status: StatusCode,
+    tag: &'static str,
+    message: &'static str,
+}
+
+impl Refusal {
+    const fn new(status: StatusCode, tag: &'static str, message: &'static str) -> Self {
+        Self {
+            status,
+            tag,
+            message,
+        }
+    }
+
+    const CODE: Self = Self::new(
+        StatusCode::UNAUTHORIZED,
+        "UnauthorizedError",
+        "This code is too old, already used, or was refused.",
+    );
+    const SIGNED_OUT: Self = Self::new(
+        StatusCode::UNAUTHORIZED,
+        "UnauthorizedError",
+        "This phone is signed out of the swarm. Add it again on the swarm's web page.",
+    );
+    const NOT_HERE: Self = Self::new(
+        StatusCode::NOT_FOUND,
+        "NotFoundError",
+        "The swarm doesn't have this.",
+    );
+    const NOT_ALLOWED: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "InvalidRequestError",
+        "The swarm doesn't allow this.",
+    );
+    const TOO_LARGE: Self = Self::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "InvalidRequestError",
+        "This is too large, or took too long. Leave out some pictures.",
+    );
+    const AWAY: Self = Self::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "ServiceUnavailableError",
+        "The swarm can't do that right now. Try again shortly.",
+    );
+    const FULL: Self = Self::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "ServiceUnavailableError",
+        "Others use the swarm from their phones, and there is no room for one more. Try again shortly.",
+    );
+    const CLOSED: Self = Self::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "ServiceUnavailableError",
+        "The swarm was restored from a backup, and an administrator has to open it first.",
+    );
+    const NEEDS_HTTPS: Self = Self::new(
+        StatusCode::MISDIRECTED_REQUEST,
+        "InvalidRequestError",
+        "Without HTTPS, the swarm only works on the computer it runs on.",
+    );
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        let body = Json(json!({ "_tag": self.tag, "message": self.message }));
+        let mut response = (self.status, body).into_response();
+        if self.status == StatusCode::SERVICE_UNAVAILABLE {
+            let wait = HeaderValue::from_static(TRY_AGAIN_IN);
+            response.headers_mut().insert(header::RETRY_AFTER, wait);
+        }
+        response
+    }
+}
+
+/// Anything unexpected. The details go to the log and not to the phone.
+impl<E: Into<anyhow::Error>> From<E> for Refusal {
+    fn from(error: E) -> Self {
+        tracing::error!(
+            error = format!("{:#}", error.into()),
+            "a phone's request failed"
+        );
+        Self::AWAY
+    }
+}
+
+async fn serve(app: &App, request: Request, given: Option<Token>) -> Result<Response, Refusal> {
+    let phones = app.phones.as_ref().ok_or(Refusal::NOT_HERE)?;
+    if request.headers().contains_key(model_server::MARK) {
+        return Err(Refusal::NOT_HERE);
+    }
+    if !app.cookies.secure && !to_this_computer(&request) {
+        return Err(Refusal::NEEDS_HTTPS);
+    }
+    if backup::closed_for(&app.database.pool).await?.is_some() {
+        return Err(Refusal::CLOSED);
+    }
+    if let Some(code) = request.uri().path().strip_prefix(CONNECT) {
+        if request.method() != Method::GET {
+            return Err(Refusal::NOT_HERE);
+        }
+        let name = DeviceName::parse(kind_of_phone(request.headers()));
+        let token = phones.pair(&Token::received(code), name).await?;
+        let token = token.ok_or(Refusal::CODE)?;
+        return Ok(Json(json!({ "token": token.reveal() })).into_response());
+    }
+    let by = match given {
+        Some(token) => app.identity.signed_in(&token, Kind::Phone).await?,
+        None => None,
+    };
+    let by = by.ok_or(Refusal::SIGNED_OUT)?;
+    // Whatever goes on ends with the phone's sign-in, also what has begun to answer.
+    let ended = app.identity.clone();
+    let id = by.id;
+    let mut ended = Box::pin(async move { ended.ended(id).await });
+    let response = tokio::select! {
+        biased;
+        () = &mut ended => return Err(Refusal::SIGNED_OUT),
+        response = pass_on(app, phones, &by, request) => response?,
+    };
+    Ok(response.map(|body| until(ended, body)))
+}
+
+/// The app sends no name for the phone. This only tells which app it is.
+fn kind_of_phone(headers: &HeaderMap) -> &'static str {
+    let agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|agent| agent.to_str().ok())
+        .unwrap_or_default();
+    if agent.contains("CFNetwork") || agent.contains("iPhone") {
+        "iPhone"
+    } else if agent.contains("okhttp") || agent.contains("Android") {
+        "Android phone"
+    } else {
+        "Phone"
+    }
+}
+
+async fn pass_on(
+    app: &App,
+    phones: &Phones,
+    by: &SignedIn,
+    request: Request,
+) -> Result<Response, Refusal> {
+    let (parts, body) = request.into_parts();
+    let path = parts.uri.path();
+    // Before reading anything of it.
+    if !rules::is_known(&parts.method, path) {
+        tracing::debug!(method = %parts.method, path, "refused to a phone");
+        return Err(Refusal::NOT_HERE);
+    }
+    let body = timeout(ARRIVES_IN, Limited::new(body, LONGEST_BODY).collect()).await;
+    let body = body.ok().and_then(Result::ok).ok_or(Refusal::TOO_LARGE)?;
+    let query = parts.uri.query().unwrap_or_default();
+    let allowed = rules::check(&parts.method, path, query, &body.to_bytes());
+    let allowed = allowed.map_err(|refused| match refused {
+        Refused::Route => Refusal::NOT_HERE,
+        Refused::Part(part) => {
+            tracing::debug!(method = %parts.method, path, part, "refused to a phone");
+            Refusal::NOT_ALLOWED
+        }
+    })?;
+    if allowed.answer == Answer::Info {
+        let version = phones.keeper.version().await.ok_or(Refusal::AWAY)?;
+        return Ok(Json(json!({
+            "version": version,
+            // Nobody's process. The app only shows it.
+            "pid": 1,
+            "hostname": name_for(by),
+            "urls": [origin(&app.address.url)],
+            "paths": { "tmp": "/tmp" },
+            "capabilities": { "persistentPty": false },
+        }))
+        .into_response());
+    }
+    let opened = phones.keeper.open(by.user_id).await;
+    let opened = opened.map_err(|why| match why {
+        NotOpened::Away => Refusal::AWAY,
+        NotOpened::Full => Refusal::FULL,
+    })?;
+    let mut machines = Vec::new();
+    if allowed.answer == Answer::Projects || !allowed.folders.is_empty() {
+        let all = phones.machines(by.user_id).await?.into_iter();
+        machines.extend(all.map(|name| format!("{}/{}", opened.machines, folder_of(&name))));
+    }
+    if !allowed.folders.iter().all(|one| machines.contains(one)) {
+        tracing::debug!(path, "refused a folder to a phone");
+        return Err(Refusal::NOT_ALLOWED);
+    }
+    let what = allowed.answer;
+    let answer = open_code::send(opened, allowed, &parts.headers);
+    let answer = timeout(ANSWERS_IN, answer).await??;
+    let is_whole = matches!(what, Answer::AsItIs | Answer::Info) || !answer.status().is_success();
+    if is_whole {
+        return Ok(for_phone(answer));
+    }
+    let status = answer.status();
+    let body = Limited::new(answer.into_body(), LONGEST_LIST).collect();
+    let body = timeout(ANSWERS_IN, body).await?;
+    let body = body.map_err(|error| anyhow::anyhow!(error))?;
+    // Without the reason, because that could quote someone's session.
+    let mut body: Value = serde_json::from_slice(&body.to_bytes())
+        .map_err(|_| anyhow::anyhow!("an OpenCode for a phone gave a list that isn't one"))?;
+    match what {
+        Answer::Projects => {
+            let is_machine = |one: &Value| {
+                let folder = one["canonical"].as_str().unwrap_or_default();
+                machines.iter().any(|machine| machine == folder)
+            };
+            let all = body.as_array_mut();
+            all.ok_or_else(|| anyhow::anyhow!("projects aren't a list"))?
+                .retain(is_machine);
+        }
+        Answer::Sessions => {
+            let all = body["data"].as_array_mut().map(|all| all.iter_mut());
+            correct_times(phones, by, all.into_iter().flatten().collect()).await?;
+        }
+        Answer::Session => correct_times(phones, by, vec![&mut body["data"]]).await?,
+        Answer::AsItIs | Answer::Info => {}
+    }
+    Ok((status, Json(body)).into_response())
+}
+
+/// That OpenCode copied these sessions at some time, and would say that all of them are from then.
+async fn correct_times(
+    phones: &Phones,
+    by: &SignedIn,
+    mut sessions: Vec<&mut Value>,
+) -> Result<(), Refusal> {
+    let remote =
+        |one: &Value| -> Option<Uuid> { one["metadata"]["swarm"]["remote"].as_str()?.parse().ok() };
+    let ids: Vec<Uuid> = sessions.iter().filter_map(|one| remote(one)).collect();
+    let used = phones.last_used(by.user_id, &ids).await?;
+    for session in &mut sessions {
+        let at = remote(session).and_then(|id| used.get(&id));
+        if let (Some(at), Some(updated)) = (at, session.pointer_mut("/time/updated")) {
+            *updated = json!(at);
+        }
+    }
+    Ok(())
+}
+
+/// Leaves out every header that isn't needed, such as cookies.
+fn for_phone(answer: Response) -> Response {
+    let (mut parts, body) = answer.into_parts();
+    let kind = parts.headers.remove(header::CONTENT_TYPE);
+    parts.headers.clear();
+    if let Some(kind) = kind {
+        parts.headers.insert(header::CONTENT_TYPE, kind);
+    }
+    // Asks proxies such as nginx to pass each part on at once.
+    let at_once = HeaderValue::from_static("no");
+    parts.headers.insert("x-accel-buffering", at_once);
+    parts.extensions.clear();
+    Response::from_parts(parts, body)
+}
+
+/// Breaks off once `ended` returns, so that an answer that isn't complete doesn't look like it.
+fn until(ended: impl Future<Output = ()> + Send + Unpin + 'static, body: Contents) -> Contents {
+    let parts = body.into_data_stream();
+    let parts = stream::unfold(Some((parts, ended)), async |from| {
+        let (mut parts, mut ended) = from?;
+        tokio::select! {
+            biased;
+            () = &mut ended => {
+                let error = std::io::Error::other("this phone was signed out");
+                Some((Err(error), None))
+            }
+            part = parts.next() => {
+                let part = part?.map_err(std::io::Error::other);
+                Some((part, Some((parts, ended))))
+            }
+        }
+    });
+    Contents::from_stream(parts)
+}

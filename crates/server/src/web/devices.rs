@@ -130,6 +130,36 @@ pub fn device_router() -> Router<App> {
         .layer(Extension(FromDevice))
 }
 
+/// What the OpenCode that serves a person's phones can use of that: only what sessions need. It has no
+/// way to share tools, open ports, add keys, sign in to plans or start several agents at once.
+pub fn phones_router() -> Router<App> {
+    Router::new()
+        .route("/machines", get(list_machines))
+        .route("/ai-connections", get(ai_connections))
+        .route("/ai-connections/{id}/models", get(ai::models))
+        .route("/sessions", get(sessions::list).post(sessions::create))
+        .route("/sessions/{id}", get(sessions::show))
+        .route("/sessions/{id}/prompts", post(sessions::prompt))
+        .route("/prompts/{id}", get(sessions::arrived))
+        .route("/sessions/{id}/entries", get(sessions::follow))
+        .route("/questions", get(sessions::asking))
+        .route(
+            "/sessions/{id}/questions/{question}",
+            post(sessions::answer),
+        )
+        .route(
+            "/sessions/{id}/ai-connection",
+            post(sessions::choose_connection),
+        )
+        .route("/sessions/{id}/stop", post(sessions::stop))
+        .layer(DefaultBodyLimit::max(sessions::LONGEST_BODY))
+        .merge(prompt_files::router())
+        .fallback(async || Problem::NOT_FOUND)
+        .method_not_allowed_fallback(async || Problem::NOT_FOUND)
+        .layer(middleware::from_fn(check_version))
+        .layer(Extension(FromDevice))
+}
+
 async fn list_machines(
     access: State<Access>,
     hosts: State<Hosts>,

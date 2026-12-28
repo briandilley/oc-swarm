@@ -1,7 +1,10 @@
 //! Every route of the server, and whose IDs each of them takes. The server itself says which there
 //! are, so a new one fails here until someone has said that.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use reqwest::Method;
 
@@ -61,6 +64,11 @@ pub const OWN: &[&str] = &[
     "POST /api/linked-account/start",
     "GET /api/machines",
     "POST /api/passkeys",
+    // Whose code an answer is about goes by the browser that made it. What phones themselves may do
+    // is in `phones/routes.rs`.
+    "GET /api/phones/code",
+    "POST /api/phones/code",
+    "POST /api/phones/code/answer",
     "POST /api/passkeys/start",
     "PUT /api/password",
     "DELETE /api/password",
@@ -515,6 +523,8 @@ const IDS: &[&str] = &[
     "devices NewConnection.id",
     "files Tapped.attempt",
     "models EnteredServer.host_id",
+    // Only means something while a phone waits, so `tests/phones.rs` tries it.
+    "phones Answered.id",
     "sandboxes Shown.sessions",
     "sessions New.ai_connection_id",
     "sessions New.files",
@@ -537,9 +547,16 @@ const IDS: &[&str] = &[
 /// A route can take one more ID without looking new. So this reads the code for fields that do.
 pub fn check_ids() {
     let mut found = BTreeSet::new();
-    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src/web");
-    for file in std::fs::read_dir(folder).unwrap() {
-        let path = file.unwrap().path();
+    let mut left = vec![PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/web"
+    ))];
+    while let Some(path) = left.pop() {
+        if path.is_dir() {
+            let inside = std::fs::read_dir(path).unwrap();
+            left.extend(inside.map(|file| file.unwrap().path()));
+            continue;
+        }
         let name = path.file_stem().unwrap().to_str().unwrap();
         // Whether what comes next is read from a request, and which type this is.
         let (mut is_read, mut of) = (false, None);
