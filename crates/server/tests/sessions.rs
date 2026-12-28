@@ -7,6 +7,8 @@ mod files;
 mod personal;
 #[path = "sessions/private.rs"]
 mod private;
+#[path = "sessions/shared.rs"]
+mod shared;
 mod support;
 #[path = "sessions/usage.rs"]
 mod usage;
@@ -89,7 +91,10 @@ async fn answer(
         Value::String(text) => text.clone(),
         parts => parts[0]["text"].as_str().unwrap_or_default().to_owned(),
     };
-    let is_prompt = |message: &Value| message["role"] == "user";
+    // OpenCode adds the pictures of a tool as if they came from the person.
+    let is_prompt = |message: &Value| {
+        message["role"] == "user" && !message["content"].to_string().contains("image_url")
+    };
     let last = messages.iter().rposition(is_prompt).unwrap();
     let text = text(&messages[last]);
     let done = messages[last..].iter();
@@ -154,6 +159,7 @@ async fn answer(
             let (path, content) = rest.split_once(' ').unwrap();
             json!({ "path": path, "content": content })
         }
+        shared if shared.starts_with("shared_") => serde_json::from_str(rest).unwrap(),
         _ => Value::Null,
     };
     // Whether each of them waits while replies are held.

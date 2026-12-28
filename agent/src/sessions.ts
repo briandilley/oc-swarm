@@ -17,6 +17,7 @@ import { directoryOf, idOf, type Place, sandboxOf, sessionID, workspaceID } from
 import type { Interrupted } from "./interrupted"
 import { Questions, type Reply, rootOf } from "./questions"
 import { endLeftovers } from "./sandbox"
+import type { Call, Shared } from "./shared"
 import type { Counted, Portion, Usage } from "./usage"
 import { type Writes, Writing } from "./writing"
 
@@ -77,6 +78,10 @@ export type Line =
   | { session: string; type: "helping"; helping: boolean }
   /** This daemon started again while the agent worked, and ended that. */
   | { session: string; type: "restarted" }
+  /** An agent uses a tool that its owner shares from a device. */
+  | ({ session: string } & Call)
+  /** All of those that still wait. The server may have lost some, or still work on others. */
+  | { type: "calling"; ids: string[] }
   /** The server should ask what this session used since. */
   | { session: string; type: "used" }
   /** The next prompt can come now, because this daemon has what it needs for that. */
@@ -117,12 +122,17 @@ export class Sessions {
     private readonly claude: Claude,
     private readonly used: Usage,
     private readonly files: Files,
+    private readonly shared: Shared,
     private readonly redact: (text: string) => string,
     private readonly say: (message: string) => void,
   ) {
     this.starts = new Starts(folder)
     this.writing = new Writing(opencode, (session, writes) => this.follower?.tell({ session, ...writes }))
     this.questions = new Questions(opencode, (session, event) => this.follower?.tell({ session, ...event }), say)
+    shared.start(opencode, (session, call) => {
+      this.follower?.tell({ session, ...call })
+      return this.follower !== undefined
+    })
     interrupted.start({
       opencode,
       find: this.find,
@@ -450,6 +460,8 @@ export class Sessions {
       yield* Effect.acquireRelease(
         Effect.sync(() => {
           this.follower = follower
+          // First, because all that come later are new.
+          tell({ type: "calling", ids: this.shared.calls() })
           for (const session of Object.keys(after)) {
             const questions = this.questions.of(session)
             for (const event of [...this.questions.settledOf(session), ...questions]) tell({ session, ...event })

@@ -21,6 +21,7 @@ import type { Reply } from "./questions"
 import { Refusals } from "./refusals"
 import { sandboxes } from "./sandbox"
 import { type Count, type Line, type Positions, type Prompt, type Remove, Sessions, type Stop } from "./sessions"
+import { type Returned, Shared, SHARED } from "./shared"
 import { Usage } from "./usage"
 
 /** Everything else is refused, including tools that newer versions add. */
@@ -45,6 +46,7 @@ const refusals = new Refusals()
 const say = (message: string) => console.error(connections.redact(message))
 const claude = new Claude(say, refusals.byClaude)
 const usage = new Usage()
+const shared = new Shared()
 
 const opencode = OpenCode.create({
   database: { path: join(data, "opencode.db") },
@@ -59,6 +61,7 @@ const opencode = OpenCode.create({
     interrupted.plugin,
     usage.plugin,
     refusals.plugin,
+    shared.plugin,
     borders,
     subagents,
   ],
@@ -74,6 +77,8 @@ const opencode = OpenCode.create({
       permissions: [
         { action: "*", resource: "*", effect: "deny" },
         ...TOOLS.map((action) => ({ action, resource: "*", effect: "allow" })),
+        // The server asks about these before it passes them on.
+        { action: SHARED, resource: "*", effect: "allow" },
         // The plugin for folders decides when that is needed.
         ...[ASK_FIRST, LEAVE_FOLDER].map((action) => ({ action, resource: "*", effect: "ask" })),
       ],
@@ -97,6 +102,12 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
     response.writeHead(204).end()
   } else if (kind === "plan" && id === "sign-out") {
     response.writeHead((await claude.signOut()) ? TAKEN.taken : TAKEN.later).end()
+  } else if (kind === "tools") {
+    await Effect.runPromise(shared.set((body as { tools: Parameters<typeof shared.set>[0] }).tools))
+    response.writeHead(204).end()
+  } else if (kind === "calls" && id) {
+    shared.give(id, body as Returned)
+    response.writeHead(204).end()
     // The second is for prompts with files. Older daemons don't know it, and would start without them.
   } else if (kind === "sessions" && id && (more === "prompts" || more === "prompts-with-files")) {
     const exit = await Effect.runPromiseExit(sessions.prompt(id, body as Prompt))
@@ -181,7 +192,9 @@ Effect.runPromiseExit(started.plugin.list({ location: { directory: data } })).th
 })
 const files = new Files(say)
 const starts = join(data, "starts")
-const sessions = new Sessions(started, starts, guidances, interrupted, claude, usage, files, connections.redact, say)
+const sessions = new Sessions(
+  started, starts, guidances, interrupted, claude, usage, files, shared, connections.redact, say,
+)
 Effect.runPromiseExit(sessions.watch()).then((exit) => {
   // Agents would wait for answers forever. The worker starts this again.
   say(`stopped hearing questions: ${Exit.isFailure(exit) ? exit.cause : "it ended"}`)

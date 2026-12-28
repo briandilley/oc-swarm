@@ -1,0 +1,133 @@
+// Tools that people share from their own devices. An agent's call goes to the server, which
+// asks the person and passes it on. Nothing in the sandbox can reach them, only the tools here.
+//
+// This never repeats a call. If the server doesn't know one any more, it says so, because
+// nobody can tell whether the tool did something already.
+
+import type { Plugin } from "@opencode/plugin/effect/plugin"
+import { type OpenCode, type Session, Tool } from "@opencode/sdk/effect"
+import { Effect } from "effect"
+import { randomUUID } from "node:crypto"
+
+import { toolID } from "./entries"
+import { idOf, sandboxOf } from "./ids"
+import { rootOf } from "./questions"
+
+/** OpenCode doesn't ask about these, because the server does. */
+export const SHARED = "shared"
+
+type SharedTool = {
+  /** What agents call it. Always different from the daemon's own tools. */
+  name: string
+  description: string
+  input: Record<string, unknown>
+  device: string
+  server: string
+  tool: string
+}
+
+type Part = { type: "text"; text: string } | { type: "image"; mime: string; data: string }
+export type Returned = { failed: boolean; content: Part[] }
+
+export type Call =
+  | {
+      type: "call"
+      id: string
+      device: string
+      server: string
+      tool: string
+      /** The same in the session's entries. */
+      call: string
+      name: string
+      input: unknown
+      subagent: boolean
+    }
+  /** The agent doesn't wait for it any more. */
+  | { type: "call-over"; id: string }
+
+/** Tells the server. Returns whether it is there. */
+type Tell = (session: string, call: Call) => boolean
+
+/** For each session. The server ignores any more. */
+const MOST_CALLS = 4
+const TOO_MANY = "Too many shared tools at once, so nothing happened. Wait for the others first."
+const AWAY = "The swarm's server is away right now, so nothing happened. Try again later."
+
+export class Shared {
+  private tools: SharedTool[] = []
+  /** For each folder where agents work, how to have OpenCode look at the tools again. */
+  private readonly reloads = new Set<() => Effect.Effect<void>>()
+  /** The calls that wait for the server. */
+  private readonly waiting = new Map<string, { session: string; give: (returned: Returned) => void }>()
+  private readonly work = Promise.withResolvers<{ opencode: OpenCode.Interface; tell: Tell }>()
+
+  start = (opencode: OpenCode.Interface, tell: Tell) => this.work.resolve({ opencode, tell })
+
+  /** Replaces all of them. */
+  set = (tools: SharedTool[]) =>
+    Effect.suspend(() => {
+      this.tools = tools
+      return Effect.forEach([...this.reloads], (reload) => reload(), { discard: true })
+    })
+
+  /** Every call that waits for the server. */
+  calls = () => [...this.waiting.keys()]
+
+  /** Does nothing if the agent doesn't wait for it any more. */
+  give = (id: string, returned: Returned) => this.waiting.get(id)?.give(returned)
+
+  private use = ({ name, device, server, tool }: SharedTool, input: unknown, context: Tool.Context) =>
+    Effect.gen({ self: this }, function* () {
+      const { opencode, tell } = yield* Effect.promise(() => this.work.promise)
+      const root = yield* rootOf(opencode, context.sessionID)
+      const session = idOf(root)
+      const id = randomUUID()
+      const call = toolID({ assistantMessageID: context.messageID, id: context.id })
+      const subagent = (root as Session.ID) !== context.sessionID
+      const returned = yield* Effect.callback<Returned>((resume) => {
+        const fail = (text: string) => resume(Effect.succeed({ failed: true, content: [{ type: "text", text }] }))
+        if ([...this.waiting.values()].filter((one) => one.session === session).length >= MOST_CALLS) return fail(TOO_MANY)
+        const isThere = tell(session, { type: "call", id, device, server, tool, call, name, input, subagent })
+        if (!isThere) return fail(AWAY)
+        const give = (returned: Returned) => {
+          this.waiting.delete(id)
+          resume(Effect.succeed(returned))
+        }
+        this.waiting.set(id, { session, give })
+        return Effect.sync(() => {
+          if (this.waiting.delete(id)) tell(session, { type: "call-over", id })
+        })
+      })
+      if (returned.failed) return yield* new Tool.Error({ message: textOf(returned) })
+      return { content: returned.content.map(toContent) }
+    }).pipe(Effect.catchTag("Session.NotFoundError", () => new Tool.Error({ message: "This session is gone." })))
+
+  readonly plugin: Plugin = {
+    id: "swarm-shared",
+    effect: (context) =>
+      Effect.gen({ self: this }, function* () {
+        if (!sandboxOf(context.location.workspaceID)) return
+        yield* context.tool.transform((editor) => {
+          for (const tool of this.tools)
+            editor.add({
+              name: tool.name,
+              description: tool.description,
+              input: tool.input,
+              options: { codemode: false, permission: SHARED },
+              execute: (input, context) => this.use(tool, input, context),
+            })
+        })
+        const reload = () => context.tool.reload()
+        this.reloads.add(reload)
+        yield* Effect.addFinalizer(() => Effect.sync(() => this.reloads.delete(reload)))
+      }),
+  }
+}
+
+const textOf = ({ content }: Returned) =>
+  content.map((part) => (part.type === "text" ? part.text : "[image]")).join("\n") || "The tool failed."
+
+const toContent = (part: Part) =>
+  part.type === "text"
+    ? part
+    : { type: "file" as const, uri: `data:${part.mime};base64,${part.data}`, mime: part.mime, name: "image" }

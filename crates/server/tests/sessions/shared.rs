@@ -1,0 +1,423 @@
+//! Tools that people share from their devices. The device is ours, and does by hand what the
+//! plugin does. Everything else is real.
+
+use reqwest::{Client, Response, StatusCode};
+use serde_json::{Value, json};
+use tokio::time::{Duration, Instant, sleep, timeout};
+use uuid::Uuid;
+
+use super::{
+    Place, allow, asks, id, last_number, of, path,
+    support::{
+        browser::{Browser, audit, done, person, refused, set_access},
+        home::docker,
+    },
+    turn, until,
+};
+
+const AT_ONCE: Duration = Duration::from_secs(3);
+const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+/// OpenCode on someone's computer, which shares an MCP server.
+struct Laptop {
+    client: Client,
+    url: String,
+    token: String,
+    window: Uuid,
+    server: Uuid,
+}
+
+impl Laptop {
+    async fn new(place: &Place, by: &Browser, name: &str) -> Self {
+        let mut laptop = Self {
+            client: Client::new(),
+            url: format!("{}/api/device", place.home.server.url),
+            token: String::new(),
+            window: Uuid::new_v4(),
+            server: Uuid::new_v4(),
+        };
+        let started = done(laptop.post("/start", json!({ "name": name })).await).await;
+        let answer = json!({ "code": started["code"], "approve": true });
+        done(by.post("/device-requests/answer", answer).await).await;
+        let secret = json!({ "secret": started["secret"] });
+        let told = done(laptop.post("/token", secret).await).await;
+        laptop.token = told["token"].as_str().unwrap().into();
+        laptop
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Response {
+        let request = self.client.post(format!("{}{path}", self.url)).json(&body);
+        request.bearer_auth(&self.token).send().await.unwrap()
+    }
+
+    fn servers(&self, description: &str) -> Value {
+        let tool = |name: &str| json!({ "name": name, "description": description, "input": { "type": "object", "properties": {} } });
+        json!([{ "id": self.server, "name": "Browser", "tools": [tool("open"), tool("shot")] }])
+    }
+
+    async fn announce(&self, servers: Value) -> Response {
+        let body = json!({ "window": self.window, "servers": servers });
+        self.post("/sharing", body).await
+    }
+
+    async fn share(&self) {
+        done(self.announce(self.servers("Does it")).await).await;
+    }
+
+    async fn next(&self, running: &[&Value]) -> Value {
+        let body = json!({ "window": self.window, "running": running });
+        done(self.post("/sharing/next", body).await).await
+    }
+
+    /// Waits for a call.
+    async fn call(&self) -> Value {
+        let call = async {
+            loop {
+                let next = self.next(&[]).await;
+                if let Some(call) = next["calls"].get(0) {
+                    return call.clone();
+                }
+            }
+        };
+        timeout(Duration::from_secs(60), call).await.unwrap()
+    }
+
+    /// Waits until the server takes this call back.
+    async fn canceled(&self, call: &Value, within: Duration) {
+        let canceled = async {
+            loop {
+                let next = self.next(&[&call["id"]]).await;
+                if next["cancel"] == json!([call["id"]]) {
+                    return;
+                }
+            }
+        };
+        timeout(within, canceled).await.unwrap();
+        // Whatever it returns now is too late.
+        let late = self.give(call, json!([])).await;
+        assert_eq!(late.status(), StatusCode::NOT_FOUND);
+    }
+
+    async fn give(&self, call: &Value, content: Value) -> Response {
+        let path = format!("/sharing/results/{}", call["id"].as_str().unwrap());
+        self.post(&path, json!({ "content": content })).await
+    }
+
+    async fn answer(&self, session: &str, question: &Value, answer: &str) -> Response {
+        self.post(&path(session, question), json!({ "answer": answer }))
+            .await
+    }
+}
+
+/// Whether the agent had this tool when it asked its AI service last.
+fn offers(place: &Place, tool: &str) -> bool {
+    let asked = place.asked.all();
+    let (_, last) = asked
+        .iter()
+        .rfind(|(_, one)| one["tools"].is_array())
+        .unwrap();
+    let mut tools = last["tools"].as_array().unwrap().iter();
+    tools.any(|one| one["function"]["name"] == tool)
+}
+
+fn text(text: &str) -> Value {
+    json!([{ "type": "text", "text": text }])
+}
+
+fn results(entries: &[Value]) -> Vec<String> {
+    let results = of(entries, "result").into_iter();
+    results
+        .map(|one| one["text"].as_str().unwrap().into())
+        .collect()
+}
+
+#[tokio::test]
+async fn agents_use_tools_that_their_person_shares() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let phone = Laptop::new(&place, riley, "Phone").await;
+    let theirs = Laptop::new(&place, alex, "Alex's laptop").await;
+    laptop.share().await;
+    theirs.share().await;
+
+    let prompt = "shared_browser_open: {\"url\": \"https://example.com\"}\n\
+                  shared_browser_shot: {}\nsay: Seen\n";
+    let session = place.start(prompt).await;
+    let question = asks(&place, &session, 0).await;
+    assert_eq!(question["kind"], "shared", "{question}");
+    let about = ["device", "server", "does", "input"].map(|field| question[field].clone());
+    let input = json!({ "url": "https://example.com" });
+    assert_eq!(
+        about,
+        [
+            json!("Laptop"),
+            json!("Browser"),
+            json!("open"),
+            input.clone()
+        ]
+    );
+    assert_eq!(riley.json(&session).await["state"], "asking");
+    // Only Riley's tools, and only from devices that share some.
+    assert!(offers(&place, "shared_browser_open"));
+    assert!(!place.last_question().contains("Alex's laptop"));
+
+    // Another device can't allow it, whoever has its token. Nor can other people.
+    let other = refused(
+        phone.answer(&session, &question, "once").await,
+        StatusCode::CONFLICT,
+    );
+    assert!(
+        other
+            .await
+            .contains("Only the device that shares this tool")
+    );
+    let missing = theirs.answer(&session, &question, "once").await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // Until then the laptop hears nothing.
+    let quiet = timeout(Duration::from_secs(2), laptop.next(&[])).await;
+    assert!(quiet.is_err(), "{quiet:?}");
+    done(
+        riley
+            .post(&path(&session, &question), json!({ "answer": "session" }))
+            .await,
+    )
+    .await;
+    let first = laptop.call().await;
+    assert_eq!(first["tool"], "open");
+    assert_eq!(first["input"], input);
+    assert_eq!(first["server"], json!(laptop.server));
+    assert_eq!(
+        (&first["question"], &first["onDevice"]),
+        (&question["id"], &json!(false))
+    );
+    done(laptop.give(&first, text("A page about examples")).await).await;
+
+    // The second one doesn't ask again.
+    let second = laptop.call().await;
+    assert_eq!(second["tool"], "shot");
+    let picture = json!([{ "type": "image", "mime": "image/png", "data": PIXEL }]);
+    done(laptop.give(&second, picture).await).await;
+    let entries = turn(&place, &session, 0).await;
+    assert_eq!(of(&entries, "asks").len(), 1);
+    assert_eq!(of(&entries, "settled")[0]["answer"], "session");
+    assert_eq!(results(&entries), ["A page about examples", "[image]"]);
+    assert_eq!(of(&entries, "text")[0]["text"], "Seen");
+    // The agent sees the picture, but the server keeps none of it.
+    assert!(place.last_question().contains(PIXEL));
+    let kept = "session_entries WHERE entry::text LIKE '%iVBORw0KGgo%'";
+    assert_eq!(place.home.database.count(kept).await, "0");
+
+    // Subagents are part of the session. A new one asks again, and the laptop may answer.
+    let helped = "subagent: shared_browser_open: {}; say: Helped\nsay: Done";
+    place.prompt(&session, helped).await;
+    let third = laptop.call().await;
+    done(laptop.give(&third, text("Opened")).await).await;
+    let after = last_number(&entries);
+    let helped = turn(&place, &session, after).await;
+    assert!(of(&helped, "asks").is_empty(), "{helped:?}");
+    let other = place.start("shared_browser_open: {}\nsay: Then not").await;
+    let question = asks(&place, &other, 0).await;
+    done(laptop.answer(&other, &question, "once").await).await;
+    let fourth = laptop.call().await;
+    assert_eq!(
+        (&fourth["question"], &fourth["onDevice"]),
+        (&question["id"], &json!(true))
+    );
+    done(laptop.give(&fourth, text("Opened")).await).await;
+    turn(&place, &other, 0).await;
+
+    // Administrators only learn that something is shared.
+    let log = audit(alex).await;
+    let shared = log.iter().filter(|entry| entry[1].contains("sharing"));
+    let shared: Vec<_> = shared.map(|entry| entry.join("|")).collect();
+    let started = "|Started sharing tools of a device||";
+    assert_eq!(
+        shared,
+        [format!("riley{started}"), format!("alex{started}")]
+    );
+
+    // Riley can look up what their agents did, and nobody else can.
+    let noted = riley.json("/shared-tools/calls").await;
+    let noted: Vec<_> = noted["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| {
+            ["device", "server", "tool", "answer", "outcome"]
+                .map(|field| one[field].as_str().unwrap())
+                .join(" ")
+        })
+        .collect();
+    let did = |tool, answer| format!("Laptop Browser {tool} {answer} done");
+    let expected = [
+        did("open", "once"),
+        did("open", "before"),
+        did("shot", "before"),
+        did("open", "session"),
+    ];
+    assert_eq!(noted, expected);
+    assert_eq!(alex.json("/shared-tools/calls").await["calls"], json!([]));
+    let shares = riley.json("/shared-tools").await;
+    assert_eq!(shares.as_array().unwrap().len(), 1);
+    assert_eq!(
+        shares[0]["servers"],
+        json!([{ "name": "Browser", "tools": ["open", "shot"] }])
+    );
+    assert_eq!(alex.json("/shared-tools").await[0]["name"], "Alex's laptop");
+}
+
+#[tokio::test]
+async fn shared_tools_stop_at_once() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    laptop.share().await;
+    let open = "shared_browser_open: {}\nsay: Never said";
+    let begin = async |session: &str, after: i64| {
+        let question = asks(&place, session, after).await;
+        allow(&place, session, &question).await;
+        laptop.call().await
+    };
+
+    // Its owner stops the session, also while it asks.
+    let session = place.start(open).await;
+    let call = begin(&session, 0).await;
+    done(riley.post(&format!("{session}/stop"), json!({})).await).await;
+    laptop.canceled(&call, AT_ONCE).await;
+    let stopped = turn(&place, &session, 0).await;
+    place.prompt(&session, open).await;
+    let after = last_number(&stopped);
+    let question = asks(&place, &session, after).await;
+    done(riley.post(&format!("{session}/stop"), json!({})).await).await;
+    let settled = until(&place, &session, after, |all| {
+        !of(all, "settled").is_empty()
+    })
+    .await;
+    assert_eq!(of(&settled, "settled")[0]["answer"], "none");
+    let late = riley
+        .post(&path(&session, &question), json!({ "answer": "once" }))
+        .await;
+    assert_eq!(late.status(), StatusCode::CONFLICT);
+
+    // The device stops sharing. The agent hears why, and goes on without the tool.
+    let session = place.start("shared_browser_open: {}\nsay: Without").await;
+    let call = begin(&session, 0).await;
+    done(laptop.announce(json!([])).await).await;
+    let entries = turn(&place, &session, 0).await;
+    assert!(results(&entries)[0].contains("Nobody knows whether this happened"));
+    assert_eq!(of(&entries, "text")[0]["text"], "Without");
+    assert_eq!(
+        laptop.give(&call, json!([])).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    place.prompt(&session, "say: Hello").await;
+    turn(&place, &session, last_number(&entries)).await;
+    assert!(offers(&place, "read") && !offers(&place, "shared_browser_open"));
+
+    // The device is signed out while it waits.
+    laptop.share().await;
+    let session = place.start(open).await;
+    let call = begin(&session, 0).await;
+    let devices = riley.json("/sign-ins").await;
+    let mut devices = devices.as_array().unwrap().iter();
+    let device = devices.find(|one| one["device"] == "Laptop").unwrap();
+    let sign_in = format!("/sign-ins/{}", device["id"].as_str().unwrap());
+    let began = Instant::now();
+    let running = [&call["id"]];
+    let body = json!({ "window": laptop.window, "running": running });
+    let (next, _) = tokio::join!(laptop.post("/sharing/next", body), async {
+        sleep(Duration::from_millis(300)).await;
+        done(riley.delete(&sign_in).await).await
+    });
+    assert_ne!(next.status(), StatusCode::OK);
+    assert!(began.elapsed() < Duration::from_secs(3));
+    assert_eq!(
+        laptop.give(&call, json!([])).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let entries = until(&place, &session, 0, |all| !of(all, "result").is_empty()).await;
+    assert_eq!(of(&entries, "result")[0]["failed"], true);
+
+    // Riley loses the machine.
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    laptop.share().await;
+    let session = place.start(open).await;
+    let question = asks(&place, &session, 0).await;
+    allow(&place, &session, &question).await;
+    let call = laptop.call().await;
+    let theirs = person(&place.home.alex, "riley").await;
+    set_access(&place.home.alex, &place.home.settings, &theirs, false).await;
+    laptop.canceled(&call, AT_ONCE).await;
+}
+
+#[tokio::test]
+async fn no_shared_call_happens_twice() {
+    let mut place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    laptop.share().await;
+    let prompt = "shared_browser_open: {}\nshared_browser_open: {}\nsay: Done";
+    let session = place.start(prompt).await;
+    let question = asks(&place, &session, 0).await;
+    let answer = json!({ "answer": "session" });
+    done(
+        place
+            .home
+            .riley
+            .post(&path(&session, &question), answer)
+            .await,
+    )
+    .await;
+    let call = laptop.call().await;
+
+    // The server restarts and can't know what happened. What it allowed still counts.
+    place.home.restart_server().await;
+    let entries = until(&place, &session, 0, |all| !of(all, "result").is_empty()).await;
+    let lost = results(&entries);
+    assert!(
+        lost[0].contains("Nobody knows whether it happened"),
+        "{lost:?}"
+    );
+    assert_eq!(
+        laptop.give(&call, json!([])).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let body = json!({ "window": laptop.window, "running": [] });
+    let unknown = laptop.post("/sharing/next", body).await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    let first = turn(&place, &session, 0).await;
+    assert_eq!(of(&first, "asks").len(), 1);
+
+    // The daemon restarts, and its call ends with it.
+    laptop.share().await;
+    place
+        .prompt(&session, "shared_browser_open: {}\nsay: Never said")
+        .await;
+    let call = laptop.call().await;
+    docker(&["kill", &place.daemon().await]).await;
+    laptop.canceled(&call, Duration::from_secs(60)).await;
+    let after = last_number(&first);
+    let second = turn(&place, &session, after).await;
+    assert!(of(&second, "text").is_empty());
+
+    // Other tools under the same name have to be allowed again.
+    let changed = laptop.servers("Does something else");
+    done(laptop.announce(changed).await).await;
+    place
+        .prompt(&session, "shared_browser_open: {}\nsay: Done")
+        .await;
+    let question = asks(&place, &session, last_number(&second)).await;
+    let refusal = json!({ "answer": "refuse", "reason": "Not that one." });
+    let riley = &place.home.riley;
+    done(riley.post(&path(&session, &question), refusal).await).await;
+    let third = turn(&place, &session, last_number(&second)).await;
+    assert!(results(&third)[0].contains("Not that one."));
+    let outcomes = "shared_calls WHERE (answer, outcome) = ('refuse', 'refused')";
+    assert_eq!(place.home.database.count(outcomes).await, "1");
+    let unknown = "shared_calls WHERE outcome = 'unknown'";
+    assert_eq!(place.home.database.count(unknown).await, "1");
+    // Nobody else learns that the session exists.
+    let theirs = place.home.alex.get(&session).await;
+    assert_eq!(theirs.status(), StatusCode::NOT_FOUND, "{}", id(&session));
+}
