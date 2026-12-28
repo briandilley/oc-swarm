@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package swarm.v1;
 
+import "swarm/v1/ports.proto";
 import "swarm/v1/terminal.proto";
 
 // Each request to a sandbox has its own stream. The server first tells the worker
@@ -50,6 +51,7 @@ message HelperRequest {
     PackFolder pack_folder = 14;
     Upload upload = 15;
     PromptFile prompt_file = 16;
+    ListPorts list_ports = 17;
   }
 }
 
@@ -72,7 +74,7 @@ message End {
   repeated string groups = 1;
 }
 
-// Connects to a program that listens on 127.0.0.1 in the sandbox. After Done, the
+// Connects to a program that listens on 127.0.0.1 or ::1 in the sandbox. After Done, the
 // stream carries only the bytes of that connection.
 message Connect {
   uint32 port = 1;
@@ -186,6 +188,7 @@ message HelperReply {
     Terminals terminals = 11;
     TerminalBusy terminal_busy = 12;
     TerminalMoved terminal_moved = 13;
+    Ports ports = 19;
   }
 }
 

@@ -13,11 +13,19 @@ mod kept;
 mod logins;
 #[cfg(target_os = "linux")]
 mod network;
+#[cfg(target_os = "linux")]
+mod ports;
 mod reach;
 #[cfg(target_os = "linux")]
 mod terminals;
 
-use std::{ffi::OsString, io, net::Ipv4Addr, process::ExitCode, time::Duration};
+use std::{
+    ffi::OsString,
+    io,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    process::ExitCode,
+    time::Duration,
+};
 
 use rustix::process::{WaitOptions, wait};
 use swarm_protocol::{
@@ -213,6 +221,8 @@ async fn handle(mut stream: Stream) {
         Some(Body::ListTerminals(_)) => Ok(terminals::list()),
         #[cfg(target_os = "linux")]
         Some(Body::EndTerminals(end)) => terminals::end(end).await,
+        #[cfg(target_os = "linux")]
+        Some(Body::ListPorts(_)) => ports::list().await,
         _ => Err(Stop::Problem("This sandbox is too old for that.".into())),
     };
     let last = match result {
@@ -230,7 +240,12 @@ async fn handle(mut stream: Stream) {
 /// Connects whoever asked to a program in the sandbox.
 async fn pass_on(mut stream: Stream, to: Connect) {
     let port = u16::try_from(to.port).unwrap_or_default();
-    let program = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await;
+    // Where `localhost` leads, some development servers only listen on the newer kind of address.
+    let places = [
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+    ];
+    let program = TcpStream::connect(&places[..]).await;
     let body = match &program {
         Ok(_) => DONE,
         Err(_) => helper_reply::Body::Problem(format!("Nothing answers on port {}.", to.port)),
