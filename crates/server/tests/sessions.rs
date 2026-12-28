@@ -45,7 +45,7 @@ use tokio::{
     net::TcpListener,
     sync::watch,
     task::JoinSet,
-    time::{Duration, sleep, timeout},
+    time::{Duration, Instant, sleep, timeout},
 };
 
 const IMAGE: &str = "alpine:3.20";
@@ -3107,10 +3107,20 @@ async fn a_restore_ends_all_work_and_takes_back_what_no_agent_read() {
     let alex = &place.home.alex;
     done(alex.sign_in("alex", PASSWORD).await).await;
     alex.wait_until_online(&place.home.host, true).await;
-    // It still has to say what it did, but not before the server is open.
-    sleep(Duration::from_secs(5)).await;
-    let runs = docker(&["ps", "-q", "--filter", &format!("id={daemon}")]).await;
-    assert_eq!(runs, "");
+    // The worker may have started it again while the server was away, and now has to stop it. It
+    // still has to say what it did, but not before the server is open.
+    let running = format!("id={daemon}");
+    let stays_stopped = async {
+        let mut since = Instant::now();
+        while since.elapsed() < Duration::from_secs(5) {
+            sleep(Duration::from_millis(200)).await;
+            if !docker(&["ps", "-q", "--filter", &running]).await.is_empty() {
+                since = Instant::now();
+            }
+        }
+    };
+    let stopped = timeout(Duration::from_secs(60), stays_stopped).await;
+    stopped.expect("the daemon still runs, although the server is closed");
     place.home.open().await;
 
     for session in [&waiting, &working] {
