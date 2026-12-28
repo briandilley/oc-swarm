@@ -242,11 +242,17 @@ pub async fn pack(request: PackFolder, replies: &mut Replies) -> Result<Body, St
     ended.unwrap_or_else(|_| Err(Stop::Problem("The folder can't be read.".into())))
 }
 
-/// Fails for a folder that isn't on the sandbox's own disk, such as `/proc`.
+/// Fails for a folder that isn't on the sandbox's own disk, such as `/proc`. The one with its
+/// workspace is that disk, also where Linux shows a part of it at more than one place.
 fn open_folder(path: &Path) -> io::Result<OwnedFd> {
     let path = fs::canonicalize(path)?;
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    Ok(openat2(CWD, &path, flags, Mode::empty(), OWN_DISK)?)
+    let links = ResolveFlags::NO_SYMLINKS;
+    let folder = File::from(openat2(CWD, &path, flags, Mode::empty(), links)?);
+    if folder.metadata()?.dev() != fs::metadata(workspace())?.dev() {
+        return Err(Errno::XDEV.into());
+    }
+    Ok(folder.into())
 }
 
 /// Doesn't follow links, not even if one takes the place of a folder on the way just now. Paths
