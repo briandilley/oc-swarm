@@ -327,6 +327,9 @@ test("signing out ends a Claude Code that is stuck, and leaves nothing of its co
   const stuck = ask(session, "claude: HANG")
   await until(() => copies(WORK_PLAN).some((copy) => copy.includes("claude: HANG")), "the prompt")
   await claude.allow(true, [HOME_PLAN])
+  // The server does one thing after another, so everything else would wait along with it.
+  assert.match((await ask(await start(HOME_PLAN), "claude: WHO")).said, /^home heard/)
+  assert.doesNotMatch(log, /didn't stop by itself/)
   await until(() => claude.signOut(WORK_PLAN), "the sign-out")
   assert.ok(!existsSync(folderOf(WORK_PLAN)))
   assert.ok((await stuck).problem)

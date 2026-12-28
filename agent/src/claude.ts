@@ -105,6 +105,8 @@ export class Claude {
   private limits = 0
   private looking: Promise<void> | undefined
   private signingOut: Promise<true> | undefined
+  /** While what used it before still ends. Nothing new starts then, or it would end as well. */
+  private ending: Promise<void> | undefined
   private retryAt = 0
   private told = ""
   private tell: ((plan: Plan) => void) | undefined
@@ -149,7 +151,7 @@ export class Claude {
   }
 
   /** Whether this person may use their plan here. If not, this ends whatever uses it. */
-  allow = async (allowed: boolean) => {
+  allow = (allowed: boolean) => {
     if (this.allowed === allowed) return
     this.allowed = allowed
     if (allowed) return void this.look()
@@ -157,7 +159,12 @@ export class Claude {
     this.seen = undefined
     this.problem = null
     this.told = ""
-    await this.closeSessions()
+    this.ending ??= this.endNow().finally(() => (this.ending = undefined))
+  }
+
+  /** In the background, because one that is stuck takes a while, and other sessions shouldn't wait. */
+  private endNow = async () => {
+    await this.closeSessions().catch((error) => this.say(`OpenCode can't stop using Claude Code: ${error}`))
     await this.folder.endAll()
   }
 
@@ -211,7 +218,7 @@ export class Claude {
   private look = () => (this.looking ??= this.lookNow().finally(() => (this.looking = undefined)))
 
   private lookNow = async () => {
-    if (!this.allowed) return
+    if (!this.allowed || this.ending) return
     if (this.limitedUntil && this.limitedUntil * 1000 < Date.now()) this.limitedUntil = null
     this.installed = await isInstalled()
     const seen = await this.folder.look()
@@ -222,7 +229,7 @@ export class Claude {
   /** Asks Claude Code about its login and models. Costs nothing, but takes some seconds. */
   private ask = async (seen: string) => {
     // It may have been signed out while this waited.
-    if (!this.allowed) return
+    if (!this.allowed || this.ending) return
     await this.folder.prepare()
     const probe = ClaudeProbe.run(ClaudeQueryOptions.base({ executable: PROGRAM, io: this.io }))
     const result = await Effect.runPromise(Effect.result(probe))
@@ -267,6 +274,7 @@ export class Claude {
     this.seen = undefined
     this.refused = undefined
     this.limitedUntil = null
+    await this.ending
     await this.closeSessions()
     if (await isInstalled()) {
       const timeout = new Promise<"late">((resolve) => setTimeout(resolve, LONGEST_SIGN_OUT, "late"))

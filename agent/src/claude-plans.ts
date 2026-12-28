@@ -61,9 +61,9 @@ export class ClaudePlans {
 
   /** Which plans may be used here. All others stay unused, whatever is here of them. */
   allow = async (first: boolean, ids: string[]) => {
-    await this.first.allow(first)
-    for (const [id, plan] of this.others) if (!ids.includes(id)) await plan.allow(false)
-    for (const id of ids) await (await this.add(id)).allow(true)
+    this.first.allow(first)
+    for (const [id, plan] of this.others) if (!ids.includes(id)) plan.allow(false)
+    for (const id of ids) (await this.add(id)).allow(true)
   }
 
   private add = async (id: string) => {
