@@ -4,7 +4,6 @@
 
 #[cfg(target_os = "linux")]
 mod boot;
-#[cfg(target_os = "linux")]
 mod browse;
 mod commands;
 #[cfg(target_os = "linux")]
@@ -314,15 +313,10 @@ async fn handle(mut stream: Stream) {
     let mut replies = Replies(to);
     let result = match request.body {
         Some(Body::Run(run)) => commands::run(run, &mut from, &mut replies).await,
-        #[cfg(target_os = "linux")]
         Some(Body::ReadFile(read)) => browse::read(&read.path, &mut replies).await,
-        #[cfg(target_os = "linux")]
         Some(Body::ListFolder(list)) => browse::list(list, &mut replies).await,
-        #[cfg(target_os = "linux")]
         Some(Body::PackFolder(pack)) => browse::pack(pack, &mut replies).await,
-        #[cfg(target_os = "linux")]
         Some(Body::Upload(upload)) => browse::upload(upload, &mut from).await,
-        #[cfg(target_os = "linux")]
         Some(Body::PromptFile(file)) => browse::prompt_file(file, &mut from).await,
         Some(Body::WriteFile(write)) => files::write(&write.path, &mut from).await,
         Some(Body::ListFiles(list)) => {

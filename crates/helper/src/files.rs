@@ -92,7 +92,6 @@ impl Unfinished {
     }
 }
 
-#[cfg(target_os = "linux")]
 impl Unfinished {
     /// The process that writes a file with this name, and the number it gave it.
     fn parse(name: &[u8]) -> Option<(u32, u64)> {

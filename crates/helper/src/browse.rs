@@ -1,6 +1,14 @@
 //! What people see, download and upload. Like everything in the helper, it can't reach more than
 //! commands can. It never trusts what it finds: files change while they are read, and
-//! names can be anything that Linux allows.
+//! names can be anything that the system allows. How to open only what is really in a folder is in
+//! a file for each system.
+
+#[cfg(target_os = "linux")]
+#[path = "browse/linux.rs"]
+mod system;
+#[cfg(target_os = "macos")]
+#[path = "browse/macos.rs"]
+mod system;
 
 use std::{
     collections::BinaryHeap,
@@ -18,10 +26,7 @@ use std::{
 };
 
 use rustix::{
-    fs::{
-        AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, openat2, readlinkat,
-        renameat_with, statat,
-    },
+    fs::{AtFlags, CWD, Dir, FileType, OFlags, RenameFlags, readlinkat, renameat_with, statat},
     io::Errno,
 };
 use swarm_protocol::{
@@ -247,17 +252,12 @@ pub async fn pack(request: PackFolder, replies: &mut Replies) -> Result<Body, St
 fn open_folder(path: &Path) -> io::Result<OwnedFd> {
     let path = fs::canonicalize(path)?;
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let links = ResolveFlags::NO_SYMLINKS;
-    let folder = File::from(openat2(CWD, &path, flags, Mode::empty(), links)?);
+    let folder = File::from(system::open(&path, flags)?);
     if folder.metadata()?.dev() != fs::metadata(workspace())?.dev() {
         return Err(Errno::XDEV.into());
     }
     Ok(folder.into())
 }
-
-/// Doesn't follow links, not even if one takes the place of a folder on the way just now. Paths
-/// also can't lead to another disk, or to what only looks like one.
-const OWN_DISK: ResolveFlags = ResolveFlags::NO_SYMLINKS.union(ResolveFlags::NO_XDEV);
 
 struct Walk {
     start: OwnedFd,
@@ -318,7 +318,7 @@ impl Walk {
         let path = if path == "" { Path::new(".") } else { path };
         // Without waiting, in case it is a pipe by now.
         let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | more;
-        openat2(&self.start, path, flags, Mode::empty(), OWN_DISK)
+        system::open_within(&self.start, path, flags)
     }
 
     fn folder(&self, path: &Path, open: &OwnedFd) -> Result<(), Stop> {
