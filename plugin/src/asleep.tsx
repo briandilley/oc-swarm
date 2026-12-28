@@ -6,8 +6,8 @@ import { session } from "./server.ts"
 import type { Swarm } from "./swarm.ts"
 import { inLine } from "./text.ts"
 
-/** Says above the prompt of a session on a machine that its sandbox is asleep. While its agent works, the answer
- * says that it wakes up. */
+/** Says above the prompt of a session on a machine that its sandbox is asleep, or which commands its agent left in the
+ * background. While its agent works, the answer says that the sandbox wakes up. */
 export function Asleep(props: { swarm: Swarm }) {
   return (
     <Show when={props.swarm.native()?.remote} keyed>
@@ -22,8 +22,9 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
   const works = createMemo(() => context.data.session.status(local) === "running")
   createEffect(on(works, () => void refresh(), { defer: true }))
   const note = () => {
-    const { sandboxNote, endedPrograms, stoppedBecause } = current.value ?? {}
-    return works() || stoppedBecause || !sandboxNote ? "" : [sandboxNote, endedPrograms].filter(Boolean).join(" ")
+    const { sandboxNote, endedPrograms, background, stoppedBecause } = current.value ?? {}
+    if (works() || stoppedBecause) return ""
+    return [sandboxNote, sandboxNote && endedPrograms, background].filter(Boolean).join(" ")
   }
   return (
     <Show when={note()}>

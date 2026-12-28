@@ -1742,6 +1742,13 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   await terminal.shows("shift+tab agents")
 
   const remote = swarm.database("SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1").trim()
+  // Its daemon would only say otherwise once something changes there.
+  swarm.database(`INSERT INTO session_commands (session_id, id, command, on_purpose)
+    VALUES ('${remote}', 'sh_1', 'npm test', false)`)
+  await terminal.shows("Waits for a command to end: npm test")
+  await terminal.capture("native-awaits-command")
+  swarm.database(`DELETE FROM session_commands WHERE session_id = '${remote}'`)
+  await terminal.hides("Waits for a command to end")
   await fallsAsleep(remote)
   await terminal.shows("Your sandbox is asleep. Its files are safe. Your next prompt wakes it up.")
   await terminal.capture("native-asleep")
