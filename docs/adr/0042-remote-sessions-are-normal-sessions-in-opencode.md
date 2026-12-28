@@ -108,6 +108,10 @@ What wasn't sent stays unsent until Alex sends it again. The reason is part of t
 One refusal also changes the session's model, and after that nothing would be wrong with the prompt any more. So the
 list says first that it was refused, and if that can't be written, the model stays as it is.
 
+The first prompt of a session also waits for the server's machines and AI connections. If the computer sleeps meanwhile,
+the plugin goes on asking after that, but doesn't send the prompt more than two minutes after Alex did. What arrived before
+the computer slept is still found then, so no agent works on without its session here.
+
 A stop also counts for a prompt that is still on its way, such as over a slow connection. The plugin says with the stop
 which prompt it sent last. If the server doesn't have that yet, it notes the ID and refuses the prompt once it arrives.
 Only the server can tell which of the two came first, so the plugin doesn't try to. Esc also works while the first prompt

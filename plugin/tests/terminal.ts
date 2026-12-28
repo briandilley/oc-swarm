@@ -148,6 +148,13 @@ export class Computer {
     }
   }
 
+  /** Stops OpenCode's server as when someone closes the laptop, and returns how to open it again. */
+  async sleeps() {
+    const { pid } = JSON.parse(await readFile(join(this.home, ".local/state/opencode/service.json"), "utf8")) as { pid: number }
+    process.kill(pid, "SIGSTOP")
+    return () => process.kill(pid, "SIGCONT")
+  }
+
   /** Runs Git in a folder, as the person does. */
   git(folder: string, ...args: string[]) {
     const own = ["-c", "user.name=Alex", "-c", "user.email=alex@swarm.test", "-c", "init.defaultBranch=main"]

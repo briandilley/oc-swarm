@@ -44,7 +44,7 @@ import {
   YOU_STOPPED,
 } from "./native-session.ts"
 import { beginningOf, whileRead } from "./reading.ts"
-import { all, ask, begin, connectionsFor, look, places, reach, send, SIGN_IN, untilHeard, upload } from "./remote.ts"
+import { all, ask, begin, connectionsFor, look, places, reach, refuseLate, send, SIGN_IN, untilHeard, upload } from "./remote.ts"
 import { answer, arrived, entries, entryOf, modelOf, models, Problem, questions, type Session, session as sessionOf, stop, stopFirst } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine, visible } from "./text.ts"
@@ -1103,6 +1103,7 @@ class Native {
   }
 
   private async pass(local: string, model: string, prompts: string[], signal: AbortSignal, emit: Emit) {
+    const began = Date.now()
     const messages = await this.context.session.context({ sessionID: local as never })
     const last = messages.findLast((one) => one.type === "user")
     let bound = await this.bound(local)
@@ -1170,6 +1171,8 @@ class Native {
         text: last.text,
         ...(begins.address && { repository: begins.address, branch: begins.branch }),
       }
+      // What this asked until here goes on after the computer slept, but the prompt doesn't.
+      refuseLate(began)
       const files = await this.uploaded(local, promptId, last, signal)
       signal.throwIfAborted()
       this.leaving.set(local, promptId)

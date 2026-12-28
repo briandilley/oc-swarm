@@ -72,6 +72,14 @@ export async function reach<T>(request: (access: Access) => Promise<T>): Promise
   }
 }
 
+const NOT_SENT = "The connection was lost before this was sent, so nothing happened. It can be sent again."
+
+/** Fails if a prompt waited for too long since then, so that it doesn't go without the person, who may have changed
+ * their mind. By the clock, because timers stand still while the computer sleeps. */
+export function refuseLate(since: number) {
+  if (Date.now() - since > LONGEST_DOUBT) throw new Problem(NOT_SENT)
+}
+
 /**
  * Sends something with an ID that the server takes only once. If the connection breaks, this
  * finds out whether it arrived, and never sends it again by itself.
@@ -88,7 +96,9 @@ async function once<T>(
   }
   const pace = new Pace(new Link(() => {}), 0, LONGEST_REST)
   const end = Date.now() + LONGEST_DOUBT
-  while (Date.now() < end) {
+  // The time may be over because the computer slept. What arrived before that would be left alone then, so this still
+  // looks a few times.
+  for (let late = 0; late < MOST_TRIES; late += Date.now() < end ? 0 : 1) {
     await pace.rest(false, left)
     left.throwIfAborted()
     try {
@@ -98,7 +108,7 @@ async function once<T>(
       if (error instanceof Problem && error.passes) continue
       throw error
     }
-    throw new Problem("The connection was lost before this was sent, so nothing happened. It can be sent again.")
+    throw new Problem(NOT_SENT)
   }
   throw new Problem(
     "The connection was lost, and nobody knows yet whether this arrived. Sending exactly the same again is safe: it counts once.",

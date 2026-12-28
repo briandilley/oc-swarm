@@ -2215,6 +2215,63 @@ test("only a choice in the list, within one AI connection, needs no answer", asy
   await alex("DELETE", `/ai-connections/${second}`)
 })
 
+test("a prompt that waited while the laptop was closed doesn't go much later, and nothing is left behind", async () => {
+  const [begun, first, withFile, known] = [await onMachine(), await onMachine(), await onMachine(), await onMachine()]
+  await known.send("Hello")
+  await known.ends("Agent: Hello")
+  await writeFile(join(laptop.home, "project", "late.txt"), "late")
+  const terminal = await laptop.opencode("project", "--session", withFile.id)
+  await terminal.shows(/Linux Containers · test-model/i)
+  await terminal.paste(join(laptop.home, "project", "late.txt"))
+  await terminal.shows(/\[File \d+: late\.txt\]/)
+  await terminal.type("With a file")
+  const all = async () => (await sessions()).length
+  const before = await all()
+
+  // One arrives, and only the answer is lost. The plugin already looks for it when the laptop closes.
+  const starts = cable.hold("POST /api/device/sessions ")
+  await begun.send("Already there")
+  const letGo = await starts
+  cable.loseAnswers()
+  letGo()
+  await until("the session", async () => (await all()) === before + 1)
+  await sleep(12_000)
+  cable.silence()
+  await first.send("The first one")
+  await terminal.enter()
+  await known.send("A later one")
+  await sleep(1_500)
+  terminal.sleeps()
+  const wakes = await laptop.sleeps()
+  try {
+    // Longer than a prompt may wait.
+    await sleep(130_000)
+    cable.change()
+  } finally {
+    wakes()
+    terminal.wakes()
+  }
+
+  for (const one of [first, withFile, known]) await one.ends(/^Problem: The connection was lost before this was sent/)
+  await begun.ends("Agent: Already there")
+  await sleep(5_000)
+  assert.equal(await all(), before + 1)
+  assert.equal(promptsIn(await begun.remote()), 1)
+  assert.equal(promptsIn(await known.remote()), 1)
+
+  // The text and the file are still there, and go once Alex sends them.
+  await terminal.shows("The connection was lost before this was sent")
+  await terminal.capture("native-too-late")
+  await terminal.type("\x1b[A")
+  await until("the prompt", async () => terminal.count("With a file") === 2)
+  await terminal.enter()
+  await withFile.ends(/^Agent: \[File \d+: late\.txt\] With a file$/)
+  assert.equal(await all(), before + 2)
+  const files = `SELECT entry->'files' FROM session_entries WHERE session_id = '${await withFile.remote()}' AND entry->>'type' = 'prompt'`
+  assert.match(swarm.database(files), /late\.txt/)
+  await terminal.close()
+})
+
 test("a choice of a model counts once or not at all", async () => {
   const session = await onMachine()
   await session.send("One")
