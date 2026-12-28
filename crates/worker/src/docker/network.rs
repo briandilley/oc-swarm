@@ -43,7 +43,7 @@ use crate::backend::{Failure, NormalNetwork, Programs};
 /// How the host's names for these networks start.
 const BRIDGE_PREFIX: &str = "swarm";
 /// On the containers that only try something.
-const CHECK: &str = "swarm.check";
+pub const CHECK: &str = "swarm.check";
 const BRIDGE: &str = "com.docker.network.bridge.name";
 /// Docker's names for the bridges of networks that don't choose one, before the network's ID.
 const OTHER_BRIDGE_PREFIX: &str = "br-";

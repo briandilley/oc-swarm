@@ -10,6 +10,15 @@ use swarm_protocol::{
 
 use crate::{backend::Condition, meter::Meter};
 
+/// What the check of a program for agents may use, which is what a daemon has unless somebody
+/// changed that.
+pub const CHECK: Need = Need {
+    cpu_millis: 1000,
+    memory_mb: 1024,
+    new: false,
+    agent: true,
+};
+
 pub struct Budget {
     host: Share,
     machines: HashMap<String, Share>,

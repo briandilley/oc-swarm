@@ -1,10 +1,10 @@
-//! Removes what checks of the normal network leave behind, also those of an earlier worker of
-//! this host. Docker can refuse that or take long, so it goes on in the background until nothing
-//! is left, and no sandbox waits for it.
+//! Removes what checks of the normal network and of programs for agents leave behind, also those
+//! of an earlier worker of this host. Docker can refuse that or take long, so it goes on in the
+//! background until nothing is left, and no sandbox waits for it.
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::Duration,
 };
 
@@ -18,7 +18,7 @@ use bollard::{
     },
 };
 use futures_util::future::join_all;
-use tokio::{sync::Notify, task::JoinSet, time::timeout};
+use tokio::{runtime::Handle, sync::Notify, task::JoinSet, time::timeout};
 
 use super::{
     super::{ANSWER_TIMEOUT, SANDBOX, is_missing},
@@ -38,12 +38,52 @@ pub struct Cleaning {
     wanted: Arc<Notify>,
     /// At most one, which ends along with the network.
     task: Mutex<JoinSet<()>>,
+    /// The check of a program that goes on right now, which can take minutes. Its container stays.
+    running: Mutex<Option<String>>,
+}
+
+/// Its container goes once this is dropped, whatever happened to it.
+pub struct Running {
+    /// What the container has to have as its `CHECK`.
+    pub label: String,
+    network: Arc<Network>,
+    api: Api,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // The next one may have begun, because this can end a little later than it should.
+        let mut running = self.network.cleaning.running();
+        running.take_if(|label| *label == self.label);
+        drop(running);
+        // Without a runtime, the whole worker ends, and the next one looks.
+        if Handle::try_current().is_ok() {
+            self.network.clean_up(&self.api);
+        }
+    }
+}
+
+impl Cleaning {
+    fn running(&self) -> MutexGuard<'_, Option<String>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Network {
+    /// Lets the check of a program have a container for as long as this exists. Only one can.
+    pub fn keep_check(self: &Arc<Self>, api: &Api) -> Running {
+        let label = format!("program {}", super::secret());
+        *self.cleaning.running() = Some(label.clone());
+        Running {
+            label,
+            network: self.clone(),
+            api: api.clone(),
+        }
+    }
+
     /// Returns at once.
     pub fn clean_up(self: &Arc<Self>, api: &Api) {
-        let Cleaning { wanted, task } = &self.cleaning;
+        let Cleaning { wanted, task, .. } = &self.cleaning;
         wanted.notify_one();
         let mut task = task.lock().unwrap_or_else(PoisonError::into_inner);
         if task.is_empty() {
@@ -60,8 +100,8 @@ impl Network {
     /// Tries once. Returns what there was and how that went, so nothing only if nothing is left.
     async fn try_clean_up(&self, api: &Api) -> Vec<String> {
         let (containers, images) = {
-            // No check runs meanwhile, so whatever is there now was left. It has IDs that nothing
-            // new ever gets, so the next check doesn't have to wait until it is gone.
+            // No check of the network runs meanwhile, so whatever is there now was left. It has IDs
+            // that nothing new ever gets, so the next check doesn't have to wait until it is gone.
             let _only = self.work.lock().await;
             match timeout(ANSWER_TIMEOUT, self.find_left(api)).await {
                 Ok(Ok(found)) => found,
@@ -104,7 +144,13 @@ impl Network {
             ..Default::default()
         };
         let containers = api.list_containers(Some(options)).await?;
-        let containers = containers.into_iter().filter(is_check);
+        // Asked after Docker, so one that began meanwhile isn't on the list.
+        let running = self.cleaning.running().clone();
+        let is_left = |one: &ContainerSummary| {
+            let label = one.labels.as_ref().and_then(|labels| labels.get(CHECK));
+            is_check(one) && (running.is_none() || label != running.as_ref())
+        };
+        let containers = containers.into_iter().filter(is_left);
 
         // The next check takes the name away from an image, and older workers gave it no labels.
         let named = image(&self.host);
@@ -202,7 +248,7 @@ where
         let left = look().await;
         if left.is_empty() {
             if told {
-                tracing::info!("removed everything that a check of Docker's network left");
+                tracing::info!("removed everything that a check with Docker left");
             }
             return;
         }
@@ -211,7 +257,7 @@ where
             let left = left.join(", ");
             tracing::warn!(
                 left,
-                "can't remove what a check of Docker's network left, but keeps trying"
+                "can't remove what a check with Docker left, but keeps trying"
             );
         }
         pause = match timeout(pause, wanted.notified()).await {

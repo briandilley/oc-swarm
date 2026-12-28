@@ -2,6 +2,7 @@
 //! the host's files. Its network leads nowhere but to our helper, unless its machine has the
 //! normal one.
 
+mod check;
 mod device;
 mod moves;
 mod network;
@@ -45,7 +46,7 @@ use tokio_util::io::StreamReader;
 
 use crate::backend::{
     About, Activity, Backend, Condition, Failure, Found, HOME, Io, NormalNetwork, Problems,
-    Programs, Readiness, Spec, proxy_variables,
+    Programs, Readiness, Spec, Tried, proxy_variables,
 };
 
 const HOST: &str = "swarm.host";
@@ -96,6 +97,7 @@ pub struct Docker {
     /// Called whenever there is a sandbox with the normal network.
     guard: Box<dyn Fn() + Send + Sync>,
     stop_timeout: Duration,
+    check_timeout: Duration,
 }
 
 impl Docker {
@@ -113,6 +115,7 @@ impl Docker {
             moves: Problems::default(),
             guard: Box::new(|| {}),
             stop_timeout: STOP_TIMEOUT,
+            check_timeout: check::LONGEST,
         }
     }
 
@@ -140,6 +143,12 @@ impl Docker {
     /// For tests of a Docker that is stuck.
     pub fn stopping_within(mut self, time: Duration) -> Self {
         self.stop_timeout = time;
+        self
+    }
+
+    /// For tests of programs that never end.
+    pub fn checking_within(mut self, time: Duration) -> Self {
+        self.check_timeout = time;
         self
     }
 
@@ -709,6 +718,10 @@ impl Backend for Docker {
         let container = self.existing(id).await?;
         let api = self.api().await?;
         Ok(Some(self.devices.connections(api, container).await))
+    }
+
+    async fn try_program(&self, program: &[u8]) -> Result<Tried, Failure> {
+        self.check(program).await
     }
 
     async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {

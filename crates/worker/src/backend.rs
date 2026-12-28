@@ -5,6 +5,7 @@
 use std::{
     collections::HashMap,
     fs,
+    ops::RangeInclusive,
     path::PathBuf,
     sync::{Mutex, PoisonError},
     time::Duration,
@@ -67,6 +68,13 @@ pub trait Backend: Send + Sync {
     /// they only have the proxy.
     async fn connections(&self, _id: &str) -> Result<Option<mpsc::Receiver<Stream>>, Failure> {
         Ok(None)
+    }
+
+    /// Runs a program for agent daemons once, with its own check. It gets a place like a daemon's,
+    /// but an empty one without any network, and nothing of it stays, also if this is dropped. Only
+    /// fails if that says nothing about the program. Only asked of what uses container images.
+    async fn try_program(&self, _program: &[u8]) -> Result<Tried, Failure> {
+        Err(anyhow::anyhow!("this can't run programs for agents").into())
     }
 
     /// What each sandbox is doing, or nothing for those that aren't running.
@@ -149,6 +157,31 @@ impl Programs {
             read(format!("rg-{processor}"))?,
         ])
     }
+}
+
+/// How a program for agent daemons did in its check.
+#[derive(Debug, PartialEq)]
+pub enum Tried {
+    Works,
+    /// The last that it said, which nobody can trust.
+    Fails(String),
+}
+
+const LONGEST_TEXT: usize = 200;
+/// They change the direction of what follows.
+const TURNS: [RangeInclusive<char>; 3] = [
+    '\u{200e}'..='\u{200f}',
+    '\u{202a}'..='\u{202e}',
+    '\u{2066}'..='\u{2069}',
+];
+
+/// For a text that nobody can trust, such as from the server or a program, before people see it.
+/// Leaves out what could change how the text around it looks.
+pub fn clean(text: &str) -> String {
+    let turns = |one: &char| TURNS.iter().any(|all| all.contains(one));
+    let text = text.chars();
+    let text = text.filter(|one| !one.is_control() && !turns(one));
+    text.take(LONGEST_TEXT).collect()
 }
 
 pub trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
