@@ -26,6 +26,7 @@ import { providers } from "./sandbox"
 import { type Count, type Line, type Positions, type Prompt, type Remove, Sessions, type Stop } from "./sessions"
 import { type Returned, Shared, SHARED } from "./shared"
 import { type Given, SharedModels } from "./shared-models"
+import { Titles } from "./titles"
 import { Usage } from "./usage"
 
 /** Everything else is refused, including tools that newer versions add. */
@@ -57,6 +58,7 @@ const chatgpt = new ChatGPT(say)
 const usage = new Usage()
 const shared = new Shared()
 const sharedModels = new SharedModels()
+const titles = new Titles()
 
 const opencode = OpenCode.create({
   database: { path: join(data, "opencode.db") },
@@ -76,6 +78,7 @@ const opencode = OpenCode.create({
     usage.plugin,
     refusals.plugin,
     shared.plugin,
+    titles.plugin,
     borders,
     subagents(sharedModels),
   ],
@@ -248,7 +251,7 @@ Effect.runPromiseExit(started.plugin.list({ location: { directory: data } })).th
 const files = new Files(say)
 const starts = join(data, "starts")
 const sessions = new Sessions(
-  started, starts, guidances, interrupted, connections, sharedModels, claude, chatgpt, usage, files, shared, redact, say,
+  started, starts, guidances, interrupted, connections, sharedModels, claude, chatgpt, usage, files, shared, titles, redact, say,
 )
 Effect.runPromiseExit(sessions.watch()).then((exit) => {
   // Agents would wait for answers forever. The worker starts this again.

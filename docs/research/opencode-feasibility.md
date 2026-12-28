@@ -304,6 +304,11 @@ container with no network. A scripted model on loopback chose the tool calls.
 - **The daemon fits in one file.** `esbuild` made an 11 MB file that ran without
   `node_modules`. The optional Claude Agent SDK had to be replaced with an empty module.
 - **It used about 500 MB of memory**, including the scripted model in the same process.
+- **OpenCode 2.6.7 can drop a title.** `session/title.ts` only saves it if the session's log got no
+  other event since it looked, and else ignores its own `TitleChanged`. Only the next prompt asks
+  again. With 8 sessions at once, it lost 50 and 74 of 200, and none of 400 without that check. The
+  title was answered and counted each time. `agent/src/titles.ts` asks again after the turn, with an
+  empty title in `sessions.update`. That costs one more short request, only for lost titles.
 
 ### Isolation and trust
 

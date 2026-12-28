@@ -24,6 +24,7 @@ import { directoryOf, foldersOf } from "./helper"
 import { endLeftovers, providerOf } from "./sandbox"
 import type { Call, Shared } from "./shared"
 import type { SharedModels } from "./shared-models"
+import type { Titles } from "./titles"
 import type { Counted, Portion, Usage } from "./usage"
 import { type Writes, Writing } from "./writing"
 
@@ -157,6 +158,7 @@ export class Sessions {
     private readonly used: Usage,
     private readonly files: Files,
     private readonly shared: Shared,
+    private readonly titles: Titles,
     private readonly redact: (text: string) => string,
     private readonly say: (message: string) => void,
   ) {
@@ -188,6 +190,7 @@ export class Sessions {
         this.background.watch(),
         this.writing.watch(),
         this.watchUsage(),
+        this.watchTitles(),
       ],
       { concurrency: "unbounded", discard: true },
     )
@@ -241,6 +244,8 @@ export class Sessions {
 
   private watchUsage = () =>
     this.used.watch(this.opencode, (root) => this.follower?.tell({ session: idOf(root), type: "used" }))
+
+  private watchTitles = () => this.titles.watch(this.opencode, (session) => this.removed.has(idOf(session)), this.say)
 
   private addSubagent = (sessionID: Session.ID) =>
     rootOf(this.opencode, sessionID).pipe(
