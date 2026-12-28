@@ -11,7 +11,8 @@ to the remote session, and returns what the agent there writes and does. OpenCod
 The plugin never returns a tool call for OpenCode to run, only ones that the remote agent has run already.
 
 Approvals are forms and not OpenCode's permission questions. OpenCode can be set to allow all of those by itself, and
-only Alex may answer for a remote agent.
+only Alex may answer for a remote agent. "Allow once" comes first, as in OpenCode's own questions. So a new form only
+opens in the terminal once Alex hasn't used the keyboard for a second. Otherwise, an Enter for the prompt could allow it.
 
 ### A folder of its own
 

@@ -183,6 +183,8 @@ export class Swarm {
   private readonly sending = new Set<string>()
   /** Grows when questions were settled here. A list from before that is out of date. */
   private settledTimes = 0
+  /** When the person last used the keyboard. */
+  private typed = 0
   /** Whether the person heard that something needs an update. */
   private toldUpdate = false
   /** The machines that the person set up or was told about, also by an earlier OpenCode. */
@@ -221,12 +223,18 @@ export class Swarm {
   begins() {
     const { renderer } = this.context
     const { hurry } = this
+    const types = () => void (this.typed = Date.now())
     renderer.keyInput.on("keypress", hurry)
+    // Before all others, because OpenCode keeps the keys to itself that do something there, such as Enter.
+    renderer.keyInput.prependListener("keypress", types)
+    renderer.keyInput.prependListener("paste", types)
     const paste = onDrop(this.context, () => this.native()?.local, this.drop)
     renderer.keyInput.on("paste", paste)
     renderer.on("focus", hurry)
     this.stopped.signal.addEventListener("abort", () => {
       renderer.keyInput.off("keypress", hurry)
+      renderer.keyInput.off("keypress", types)
+      renderer.keyInput.off("paste", types)
       renderer.keyInput.off("paste", paste)
       renderer.off("focus", hurry)
     })
@@ -248,6 +256,9 @@ export class Swarm {
   }
 
   private hurry = () => this.link.hurry()
+
+  /** Whether the person used the keyboard a moment ago, in milliseconds. */
+  typedWithin = (moment: number) => Date.now() - this.typed < moment
 
   /** Leaves nothing of ours on the screen. */
   stop = () => {

@@ -856,6 +856,38 @@ test("a session on a machine shows what its agent does, and Alex answers there",
   assert.deepEqual((await api("GET", `${session.at}/form`)).body.data, [])
 })
 
+test("a question of a remote agent only opens in the terminal once Alex stops typing", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await terminal.type("My next")
+  await session.send("$ echo asked")
+  const typing = async (key = ".") => {
+    await terminal.type(key)
+    await sleep(200)
+    assert.doesNotMatch(terminal.text(), /Allow once/)
+  }
+  // It waits for an answer already, which other apps show.
+  await until("form", async () => {
+    await typing()
+    return (await api("GET", `${session.at}/form`)).body.data[0]
+  }).catch(async (error) => {
+    throw new Error(`${error.message}, but:\n${(await session.story()).join("\n")}\n${terminal.text()}`)
+  })
+  for (let i = 0; i < 10; i++) await typing()
+  // Also with keys that OpenCode uses itself, such as to move in the prompt.
+  for (let i = 0; i < 10; i++) await typing(i % 2 ? "\x1b[C" : "\x1b[D")
+  // An Enter for the prompt would have allowed it.
+  assert.equal((await api("GET", `${session.at}/form`)).body.data.length, 1)
+  await terminal.shows("Allow once")
+  await terminal.enter()
+  await session.ends("Agent: [shell asked\n] | Nothing left")
+  // What Alex wrote is still there.
+  await terminal.shows(/My next\.{10}/)
+  await terminal.close()
+})
+
 test("everything arrives once and in order, also from elsewhere and while OpenCode is closed", async () => {
   const session = await onMachine()
   await session.send("One")
