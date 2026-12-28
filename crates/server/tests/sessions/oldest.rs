@@ -101,3 +101,25 @@ async fn the_oldest_agent_daemon_still_works() {
         );
     }
 }
+
+/// Those daemons give every session a title of their own.
+#[tokio::test]
+async fn an_older_daemon_cant_rename_an_agent_of_a_plan() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let stand_in = format!("../protocol/oldest/{OLDEST_WORKER}/agent-daemon.mjs");
+    let stand_in = fs::read_to_string(here.join(stand_in)).unwrap();
+    let daemon = usage::daemon(|_| stand_in);
+    let folder = daemon.path().to_str().unwrap();
+    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let tasks = json!([place.task("Fix the parser", "ls")]);
+    let plan = place.propose(&laptop, tasks).await;
+    let approval = json!({ "version": 1, "hours": 4, "messages": 30 });
+    done(riley.post(&format!("{plan}/approve"), approval).await).await;
+    let session = place.started(&plan, 1).await.remove(0);
+    let entries = until(&place, &session, 0, |all| !of(all, "title").is_empty()).await;
+    // Open pages hear the same.
+    assert_eq!(of(&entries, "title")[0]["title"], "Fix the parser");
+    assert_eq!(riley.json(&session).await["title"], "Fix the parser");
+}

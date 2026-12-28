@@ -45,6 +45,10 @@ If a host is offline or a machine is full, the task waits, and the plan says why
 connection, shared model or sandbox is gone, the task fails for good. It doesn't start if Alex gets access back
 later, since nobody would expect that any more.
 
+A session of a task has the task's title from the start, because Alex knows the agent by what they read in the plan.
+The server decides this and ignores every other title that a daemon reports, so it also holds for hosts with an older worker.
+Those still ask the AI once for a title that nobody sees. Newer ones get the title with the first prompt, and don't ask.
+
 ## Messages between agents
 
 Agents of a plan can write to each other, for example which commit to use. Each has two tools,

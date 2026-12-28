@@ -220,6 +220,75 @@ async fn one_approval_starts_agents_on_two_hosts_and_nothing_else() {
     assert_eq!(place.home.database.count("sessions").await, "2");
 }
 
+/// The person knows them by what they read in the plan.
+#[tokio::test]
+async fn agents_of_a_plan_have_the_titles_of_their_tasks() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let tasks = json!([
+        place.task("Fix the parser", "say: Fixed"),
+        place.task("Test it", "shell: echo tested\nsay: Tested")
+    ]);
+    let plan = place.propose(&laptop, tasks).await;
+    // Before their host has heard of them.
+    signal(&place.home.worker, "-STOP").await;
+    place.approve(&plan).await;
+    let sessions = place.started(&plan, 2).await;
+    let are_named = async || {
+        for (session, title) in sessions.iter().zip(["Fix the parser", "Test it"]) {
+            assert_eq!(riley.json(session).await["title"], title);
+        }
+    };
+    are_named().await;
+    signal(&place.home.worker, "-CONT").await;
+
+    asks(&place, &sessions[1], 0).await;
+    let after = last_number(&turn(&place, &sessions[0], 0).await);
+    let waiting = laptop.json("/questions").await;
+    assert_eq!(waiting[0]["title"], "Test it", "{waiting}");
+    place.prompt(&sessions[0], "say: Fixed again").await;
+    let after = last_number(&turn(&place, &sessions[0], after).await);
+    are_named().await;
+
+    docker(&["kill", &place.daemon().await]).await;
+    stopped_because(&place, &sessions[1]).await;
+    place.prompt(&sessions[0], "say: Still fixed").await;
+    turn(&place, &sessions[0], after).await;
+    // A session without a plan, on the same daemon.
+    let own = place.start("say: On my own").await;
+    let is_named = |session: &Value| session["title"] == "A fitting title";
+    riley.wait_for(&own, is_named).await;
+    are_named().await;
+    let all = place.asked.all();
+    let for_titles = all.iter().filter(|(_, one)| !one["tools"].is_array());
+    let for_titles: Vec<_> = for_titles.map(|(_, one)| one.to_string()).collect();
+    assert_eq!(for_titles.len(), 1, "{for_titles:?}");
+    assert!(for_titles[0].contains("On my own"), "{for_titles:?}");
+}
+
+/// Until the update, the AI gave them titles too.
+#[tokio::test]
+async fn agents_of_an_earlier_plan_get_the_titles_of_their_tasks() {
+    let mut place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let tasks = json!([place.task("Fix the parser", "say: Fixed")]);
+    let plan = place.propose(&laptop, tasks).await;
+    place.approve(&plan).await;
+    let session = place.started(&plan, 1).await.remove(0);
+    turn(&place, &session, 0).await;
+    let own = place.start("say: On my own").await;
+    let has = |title: &'static str| move |session: &Value| session["title"] == title;
+    let from_ai = "A fitting title";
+    place.home.riley.wait_for(&own, has(from_ai)).await;
+    let before = format!("UPDATE sessions SET title = '{from_ai}'");
+    place.home.database.run(&before).await;
+    place.home.restart_server().await;
+    let riley = &place.home.riley;
+    riley.wait_for(&session, has("Fix the parser")).await;
+    assert_eq!(riley.json(&own).await["title"], from_ai);
+}
+
 #[tokio::test]
 async fn two_people_can_choose_the_same_id_for_a_plan() {
     let place = Place::new().await;

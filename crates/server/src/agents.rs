@@ -1273,6 +1273,8 @@ impl Inner {
             sent: bool,
             /// The task of the agent that wrote it, if one did.
             sender: Option<String>,
+            /// The session's, if it belongs to a task of a plan.
+            title: Option<String>,
             /// Whether some of its files aren't in the sandbox yet.
             waits_for_files: bool,
         }
@@ -1301,6 +1303,7 @@ impl Inner {
                  s.model, c.provider = 'claude-plan' AND NOT own_folder AS plan, u.id IS NOT NULL AS uses_plan,
                  NOT EXISTS (SELECT 1 FROM session_entries e
                      WHERE e.session_id = s.id AND source IS NOT NULL) AS first,
+                 (SELECT title FROM delegation_tasks t WHERE t.session_id = s.id) AS title,
                  EXISTS (SELECT 1 FROM prompt_files f
                      WHERE prompt_id = p.id AND saved_as IS NULL) AS waits_for_files
              FROM session_prompts p JOIN sessions s ON s.id = p.session_id
@@ -1388,6 +1391,7 @@ impl Inner {
                 "model": prompt.model,
                 "plan": prompt.plan,
                 "first": prompt.first,
+                "title": prompt.title,
             });
             // An older daemon takes any prompt and says nothing about files that it doesn't know.
             // It has no such address for those with files.

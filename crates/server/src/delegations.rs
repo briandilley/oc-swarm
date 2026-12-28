@@ -684,6 +684,9 @@ impl Delegations {
     pub async fn look_after(self) -> Infallible {
         let mut changes = self.sessions.sandboxes.hosts.changes();
         let mut forgot: Option<Instant> = None;
+        if let Err(error) = self.name_sessions().await {
+            tracing::warn!(%error, "can't give the agents of earlier plans their titles");
+        }
         loop {
             changes.borrow_and_update();
             let next = Instant::now() + LOOK_AT_MOST_EVERY;
@@ -806,6 +809,21 @@ impl Delegations {
                 full.reason
             )),
         })
+    }
+
+    /// Older servers let the AI choose the titles of these sessions, also in a backup of one. This
+    /// changes nothing the next time.
+    async fn name_sessions(&self) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE sessions s SET title = found.title FROM (
+                 SELECT o.id, t.title FROM sessions o JOIN delegation_tasks t ON t.session_id = o.id
+                 WHERE o.title <> t.title ORDER BY o.id FOR UPDATE OF o
+             ) found
+             WHERE s.id = found.id",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     async fn forget_old(&self) -> sqlx::Result<()> {
@@ -1022,6 +1040,15 @@ pub async fn started(change: &mut PgConnection, task: Uuid, session: Uuid) -> sq
     .execute(change)
     .await?;
     Ok(started.rows_affected() == 1)
+}
+
+/// What a session is called because it belongs to a task. Its owner read that in the plan, so no
+/// agent daemon can change it.
+pub async fn title_of(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT title FROM delegation_tasks WHERE session_id = $1")
+        .bind(session)
+        .fetch_optional(change)
+        .await
 }
 
 /// Whether an agent may send another message.

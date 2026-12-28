@@ -153,6 +153,44 @@ async fn sessions_since_the_backup_come_back_to_their_owner() {
     assert_eq!(texts(&next, "text"), ["On I go"]);
 }
 
+#[tokio::test]
+async fn agents_of_a_plan_keep_their_titles_after_a_restore() {
+    let mut place = Place::new().await;
+    let laptop = shared::Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let mut sessions = Vec::new();
+    let mut backup = None;
+    for title in ["Fix the parser", "Test it"] {
+        let plan = place.propose(&laptop, json!([place.task(title, "say: Done")]));
+        let plan = plan.await;
+        let approval = json!({ "version": 1, "hours": 4, "messages": 30 });
+        let approve = format!("{plan}/approve");
+        done(place.home.riley.post(&approve, approval).await).await;
+        let session = place.started(&plan, 1).await.remove(0);
+        turn(&place, &session, 0).await;
+        sessions.push(session);
+        // It only has the first plan.
+        if backup.is_none() {
+            backup = Some(place.back_up().await);
+            place.home.start_server_again().await;
+            let Home { alex, host, .. } = &place.home;
+            alex.wait_until_online(host, true).await;
+        }
+    }
+    place.restore(backup.unwrap()).await;
+    place.home.open().await;
+    let riley = &place.home.riley;
+    let both = |all: &Value| all.as_array().is_some_and(|all| all.len() == 2);
+    riley.wait_within(90, "/sessions", both).await;
+    place.all_is_back().await;
+    for (session, title) in sessions.iter().zip(["Fix the parser", "Test it"]) {
+        assert_eq!(riley.json(session).await["title"], title);
+        let after = last_number(&so_far(&place, session).await);
+        place.prompt(session, "say: Goes on").await;
+        turn(&place, session, after).await;
+        assert_eq!(riley.json(session).await["title"], title);
+    }
+}
+
 /// Everything that an idle session has.
 pub async fn so_far(place: &Place, session: &str) -> Vec<Value> {
     let count = place.history(session).await.len();

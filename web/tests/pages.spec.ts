@@ -1877,6 +1877,13 @@ test("Riley approves a plan for two agents, and ends it", async () => {
 
   // A session leads back to it. One that Riley stops says so there, and the plan goes on.
   await tests.getByRole("link", { name: "Open its session" }).click()
+  // Everywhere with the name from the plan. The stand-in for the AI would call it something else.
+  await heading(riley, "Write the tests")
+  await riley.getByRole("link", { name: "Sessions" }).first().click()
+  await expect(riley.getByRole("link", { name: "Fix the parser", exact: true })).toBeVisible()
+  await riley.screenshot({ path: "test-results/plan-sessions.png", fullPage: true })
+  await riley.getByRole("link", { name: "Write the tests", exact: true }).click()
+  await heading(riley, "Write the tests")
   await press(riley, "Stop")
   await expect(riley.getByRole("note")).toHaveText("You stopped this agent. It goes on once you write to it.", { timeout: 20_000 })
   // What another agent of the plan wrote doesn't look like Riley's.

@@ -41,6 +41,8 @@ export type Prompt = Place & {
   plan: boolean
   /** Whether the server has nothing of this session yet. */
   first: boolean
+  /** What its owner calls the session already. Older servers don't say. */
+  title?: string | null
 }
 
 export type Stop = {
@@ -342,7 +344,12 @@ export class Sessions {
         })
         const directory = AbsolutePath.make(yield* Effect.promise(() => directoryOf(prompt)))
         const location = Location.Ref.make({ directory, workspaceID: attached })
-        yield* sessions.create({ id: session, location, model: chosen })
+        // With a title, OpenCode doesn't ask the AI for one.
+        const { title } = prompt
+        yield* sessions.create({ id: session, location, model: chosen, ...(title && { title }) })
+        // Creating it has the number 0 in its log, and the server only reads what comes after that. If it was restored
+        // from a backup without this session, it knows the title from nowhere else.
+        if (title) yield* sessions.update({ sessionID: session, title })
       } else {
         if (found.model?.id !== chosen.id || found.model.providerID !== chosen.providerID)
           yield* sessions.switchModel({ sessionID: session, model: chosen })

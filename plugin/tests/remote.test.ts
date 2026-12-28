@@ -786,6 +786,47 @@ test("a chat hears once what its plan came to, from two hosts, also after OpenCo
   await terminal.close()
 })
 
+test("an agent of a plan has the title of its task everywhere", async () => {
+  const local = await chat()
+  const tasks = [
+    { ...START, title: "Fix the parser", prompt: "The parser is fixed" },
+    { ...START, title: "Test it", prompt: "$ echo tested\nThe tests are green" },
+  ]
+  const id = idIn((await allowed(local, "remote_plan", { tasks })).returned)
+  const terminal = await laptop.opencode("project", "--session", local.id)
+  await terminal.shows("Plan for 2 agents waits for you")
+  await terminal.leave()
+  await alex("POST", `/delegations/${id}/approve`, { version: 1, hours: 4, messages: 30 })
+  await terminal.shows("A remote agent needs your answer: Test it on Linux containers")
+  assert.deepEqual(terminal.notifications().filter((one) => one.includes("needs your answer")), ["Test it needs your answer"])
+  await terminal.capture("plan-names")
+  await until("the question in the chat", async () => (await local.heard("Test it on Linux containers needs your answer")) === 1)
+  await until("the result in the chat", async () => (await local.heard("Fix the parser on Linux containers is done")) === 1)
+  await terminal.command("/swarm-plan")
+  await terminal.shows(/● Running .*Fix the parser .*Test it/)
+  await terminal.escape()
+  await terminal.hides("● Running")
+
+  // The lists of remote sessions, on our own pages and in OpenCode's dialog.
+  await terminal.command("/swarm-pages")
+  await terminal.shows(/Remote sessions .*Test it/)
+  await terminal.shows(/Fix the parser .*● Ready · Linux containers/)
+  await terminal.escape()
+  await terminal.hides("Remote sessions")
+  await terminal.command("/swarm")
+  await terminal.shows(/Needs you Test it/)
+  // It opens as a session of OpenCode, which has the same title.
+  await terminal.type("Fix the parser")
+  await terminal.enter()
+  await terminal.shows(/The parser is fixed/)
+  const native = async () => (await api("GET", `/session${inFolder()}`)).body.data as { title?: string; metadata?: { swarm?: { remote?: string } } }[]
+  const [fixed] = (await alex("GET", `/delegations/${id}`)).tasks as { session: { id: string } }[]
+  const opened = await until("the session", async () => (await native()).find(({ metadata }) => metadata?.swarm?.remote === fixed!.session.id))
+  assert.equal(opened.title, "Fix the parser")
+  await terminal.close()
+  await alex("POST", `/delegations/${id}/end`)
+})
+
 test("Alex corrects one agent from the panel, and the other one works on", async () => {
   const local = await chat()
   const tasks = [

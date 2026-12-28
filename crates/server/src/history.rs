@@ -5,6 +5,7 @@ use sqlx::{PgConnection, PgPool, types::Json};
 use uuid::Uuid;
 
 use crate::{
+    delegations,
     live::Update,
     prompt_files::{LISTED, Listed},
     redact::Keys,
@@ -84,10 +85,16 @@ pub async fn store(
     pool: &PgPool,
     session: Uuid,
     source: i64,
-    entry: Value,
+    mut entry: Value,
 ) -> sqlx::Result<Vec<Update>> {
-    let text = |field: &str| entry[field].as_str().unwrap_or_default();
     let mut change = pool.begin().await?;
+    // The entry stays, because its number says how far the server has read.
+    if entry["type"] == "title"
+        && let Some(own) = delegations::title_of(&mut change, session).await?
+    {
+        entry["title"] = own.into();
+    }
+    let text = |field: &str| entry[field].as_str().unwrap_or_default();
     let kind = text("type");
     let title = (kind == "title").then(|| text("title").chars().take(LONGEST_TITLE));
     let working = match kind {

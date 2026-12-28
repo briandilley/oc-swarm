@@ -357,10 +357,12 @@ impl Sessions {
                  RETURNING id)
              INSERT INTO sessions (id, owner_id, agent_id, machine_id, machine_name, sandbox_id,
                  folder, ai_connection_id, model, repository, branch, clone, waits_for,
-                 waits_since)
+                 waits_since, title)
              SELECT $11, $2, id, $4, $5, $6, $12, $7, $8, $9, $10,
                  CASE WHEN $9 IS NOT NULL THEN 'waiting' END, $13,
-                 CASE WHEN $13 IS NOT NULL THEN now() END
+                 CASE WHEN $13 IS NOT NULL THEN now() END,
+                 -- Its owner knows it by that. All others get one from the AI later.
+                 coalesce((SELECT title FROM delegation_tasks WHERE id = $14), '')
              FROM agent",
         )
         .bind(host)
@@ -376,6 +378,7 @@ impl Sessions {
         .bind(id)
         .bind(folder)
         .bind(waits)
+        .bind(new.task)
         .execute(&mut *change)
         .await?;
         match add_prompt(&mut change, by, id, &new.prompt).await? {
