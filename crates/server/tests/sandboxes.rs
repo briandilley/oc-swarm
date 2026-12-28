@@ -525,6 +525,8 @@ async fn alex_chooses_where_sandboxes_may_connect() {
         list.contains(&json!(name))
     };
     assert!(listed(&start, "github.com") && listed(&start, "registry.npmjs.org"));
+    // Also for Git over SSH, which doesn't use the ports of the web.
+    assert!(listed(&start, "github.com:22") && !listed(&start, "registry.npmjs.org:22"));
     // Riley can see the rules, but not change them.
     assert!(listed(&home.riley.json(&home.machine).await, "github.com"));
 
