@@ -1395,7 +1395,8 @@ test("Alex returns after the connection was lost, and everything is there once",
   await worksLocally(terminal)
   await signIn(terminal, cable.url)
   await terminal.enter()
-  await terminal.shows(/Once upon(?! a)/, 90_000)
+  // The prompt, and the start of the reply.
+  await terminal.shows(/Once upon(?! a).*Once upon(?! a)/, 90_000)
 
   // Such as while the server restarts. Nobody has to see that.
   await terminal.neverShows(LOST, (async () => {
