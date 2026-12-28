@@ -258,7 +258,8 @@ test("the browser asks each sandbox for its own files", async () => {
   const [first, second] = [await sandbox("Third"), await sandbox("Fourth")]
   for (let n = 0; n < 9; n++) {
     const page = await preview(n % 2 ? second : first)
-    const kept = await page.evaluate(() => (window as unknown as { kept: string }).kept)
+    // Its script comes after the text that the preview shows first.
+    const kept = await page.waitForFunction(() => (window as unknown as { kept?: string }).kept).then((kept) => kept.jsonValue())
     const [, seen] = (await page.evaluate(async () => (await fetch("/seen")).text())).split("=")
     // Each has the name of its sandbox. An old copy would have the other one.
     expect([kept, seen]).toEqual(n % 2 ? ["Fourth", "Fourth"] : ["Third", "Third"])

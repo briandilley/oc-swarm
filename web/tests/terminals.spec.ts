@@ -213,7 +213,7 @@ test("Riley searches, copies and pastes", async () => {
   await expect(box).toHaveValue("")
   const lines = Array.from({ length: 20 }, (_, n) => `line ${n}\n`).join("")
   await riley.evaluate((lines) => navigator.clipboard.writeText(lines), lines)
-  await riley.keyboard.press("Control+v")
+  await riley.keyboard.press("ControlOrMeta+v")
   await expect(dialog(riley)).toContainText("Paste several lines?")
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/terminal-text-box-paste.png" })

@@ -106,7 +106,8 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     await riley.keyboard.press("Enter")
     await expect(pick.getByRole("alert")).toContainText("Can't reach the server.")
     const buildBox = card(riley, "Build box")
-    await expect(buildBox).toContainText(`The image ${MISSING} couldn't be downloaded.`, { timeout: 30_000 })
+    // Docker on a Mac takes 30 seconds to find out that nothing answers there.
+    await expect(buildBox).toContainText(`The image ${MISSING} couldn't be downloaded.`, { timeout: 60_000 })
     await expect(buildBox.getByText("Failed", { exact: true })).toBeVisible()
     await picture("set-up-problems")
     await tabTo(pick.getByRole("button", { name: "Try Linux containers again" }))
