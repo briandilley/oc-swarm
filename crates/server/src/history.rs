@@ -93,10 +93,18 @@ pub async fn store(
         "ended" => Some(false),
         _ => None,
     };
+    // What an agent did before a restore doesn't make it active now, or it would get its key without
+    // its owner. That ends once they go on.
     let exists = sqlx::query(
-        "UPDATE sessions SET active_at = now(), working = coalesce($2, working),
+        "UPDATE sessions s SET active_at = CASE WHEN past THEN active_at ELSE now() END,
+             working = CASE WHEN past AND $2 THEN working ELSE coalesce($2, working) END,
              title = coalesce($3, title)
-         WHERE id = $1",
+         FROM (
+             SELECT o.id, after_restore IS NOT NULL AND NOT working AND NOT helping
+                 AND active_at < now() - interval '15 minutes' AS past
+             FROM sessions o LEFT JOIN agents a ON a.id = agent_id WHERE o.id = $1
+         ) found
+         WHERE s.id = found.id",
     )
     .bind(session)
     .bind(working)
@@ -122,7 +130,19 @@ pub async fn store(
         .execute(&mut *change)
         .await?;
     }
+    let prompt = (kind == "prompt").then(|| text("id").to_owned());
     let added = add_entry(&mut change, session, Some(source), entry).await?;
+    if let (Some(prompt), Some(_)) = (prompt, &added) {
+        // A restore may have taken this one back, although its agent had read it since the backup.
+        sqlx::query(
+            "DELETE FROM session_entries WHERE session_id = $1 AND source IS NULL
+                 AND entry->>'id' = $2 AND entry->>'type' IN ('prompt', 'dropped')",
+        )
+        .bind(session)
+        .bind(prompt)
+        .execute(&mut *change)
+        .await?;
+    }
     change.commit().await?;
     Ok(added.into_iter().collect())
 }

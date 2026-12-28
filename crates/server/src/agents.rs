@@ -28,6 +28,7 @@ use crate::{
     ai::AiConnections,
     chatgpt, claude,
     claude_sign_in::{Daemon, which},
+    comeback,
     folders::Folders,
     history::{self, drop_prompts, lock_session},
     hosts::{Hosts, lock_host},
@@ -68,6 +69,9 @@ const LONGEST_COUNT_PAUSE: Duration = Duration::from_secs(5);
 /// When to try again if counting failed. Each time takes twice as long as the last one.
 const FIRST_RETRY: Duration = Duration::from_secs(5);
 const SLOWEST_RETRY: Duration = Duration::from_secs(5 * 60);
+
+/// For a host to give back the sandboxes of sessions that are newer than a restored backup.
+const LONGEST_COMEBACK: Duration = Duration::from_secs(60);
 
 /// For the rest that a deleted session used, before the next one gets its turn.
 const LONGEST_COUNT_OF_DELETED: Duration = Duration::from_secs(10);
@@ -498,6 +502,13 @@ impl Inner {
             let error = format!("{error:#}");
             tracing::warn!(agent = %agent.id, error, "can't see yet which logins an agent daemon has, trying again");
         }
+        // And before it has any keys, because some may have to stop.
+        let began = Instant::now();
+        let mut found = self.find_sessions(agent, began).await;
+        if let Err(error) = &found {
+            let error = format!("{error:#}");
+            tracing::warn!(agent = %agent.id, error, "can't see yet which sessions an agent daemon has, trying again");
+        }
         let deleting = async {
             loop {
                 sleep(DELIVER_EVERY).await;
@@ -506,6 +517,14 @@ impl Inner {
                 // to it, so this never takes a new login for an unknown one.
                 if !matches!(checked, Ok(true)) {
                     checked = self.check_logins(agent).await;
+                }
+                if !matches!(found, Ok(comeback::Taken { all: true, .. })) {
+                    found = self.find_sessions(agent, began).await;
+                    if matches!(found, Ok(comeback::Taken { added: true, .. })) {
+                        // The next connection follows them too.
+                        self.hosts.sync(agent.host_id);
+                        return;
+                    }
                 }
             }
         };
@@ -609,6 +628,8 @@ impl Inner {
         .fetch_all(&self.pool)
         .await?;
         let mut known: HashSet<Uuid> = positions.iter().map(|(id, _)| *id).collect();
+        let asked: Vec<Uuid> = known.iter().copied().collect();
+        let mut comes_back = comeback::needs(&self.pool, agent.id).await?.is_some();
         let positions: HashMap<Uuid, i64> = positions.into_iter().collect();
         let mut lines = Lines::new(self.ask(agent, "follow", &positions).await?);
         // It may have worked without the server.
@@ -641,6 +662,14 @@ impl Inner {
                 _ = deliver.tick() => {
                     if heard.elapsed() > SILENCE_TIMEOUT {
                         bail!("it stopped answering");
+                    }
+                    if comes_back {
+                        let synced: Vec<Uuid> = lock(&followed.synced).iter().copied().collect();
+                        if comeback::is_over(&self.pool, agent.id, &asked, &synced).await? {
+                            comes_back = false;
+                            // It may have run only for this.
+                            self.hosts.sync(agent.host_id);
+                        }
                     }
                     self.offer_tools(agent, &mut offered).await?;
                     self.deliver(agent, followed, &mut keys, &mut sent).await?;
@@ -1346,6 +1375,29 @@ impl Inner {
         };
         let ended = self.hosts.end_claude_sign_in(daemon, which).await;
         ended.map_err(|error| anyhow!("can't end signing in to Claude: {error}"))
+    }
+
+    /// After a restore, has a daemon say once which sessions it has, and adds those that are
+    /// missing here.
+    async fn find_sessions(
+        &self,
+        agent: &Agent,
+        began: Instant,
+    ) -> anyhow::Result<comeback::Taken> {
+        if comeback::needs(&self.pool, agent.id).await? != Some(comeback::Needs::Sessions) {
+            return Ok(comeback::Taken {
+                all: true,
+                added: false,
+            });
+        }
+        let answer = self.ask(agent, "sessions", &()).await?;
+        if !answer.status().is_success() {
+            bail!("it answered with {}", answer.status());
+        }
+        let answer = timeout(ANSWER_TIMEOUT, read(answer, LONGEST_LINE)).await??;
+        let told = serde_json::from_slice(&answer)?;
+        let waits = began.elapsed() < LONGEST_COMEBACK;
+        Ok(comeback::take(&self.pool, agent.id, told, waits).await?)
     }
 
     /// Has a daemon delete those of its owner's logins that it has to.

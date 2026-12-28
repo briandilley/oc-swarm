@@ -836,8 +836,9 @@ impl Sandboxes {
             let Some(machine) = kept.machine else {
                 sqlx::query(
                     "INSERT INTO agents (id, host_id, owner_id, backend, cpu_millis, memory_mb,
-                         outlived_restore, logins_unchecked)
-                     SELECT $1, h.id, u.id, $4, agent_cpu_millis, agent_memory_mb, true, true
+                         outlived_restore, logins_unchecked, after_restore)
+                     SELECT $1, h.id, u.id, $4, agent_cpu_millis, agent_memory_mb, true, true,
+                         'sessions'
                      FROM hosts h, users u
                      WHERE h.id = $2 AND u.id = $3
                          AND NOT EXISTS (SELECT 1 FROM removed_sandboxes WHERE id = $1)

@@ -334,9 +334,13 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
     const last = items.at(-1)
     if (last?.kind === "retry" && !last.pictures) items.pop()
     switch (entry.type) {
-      case "prompt":
+      case "prompt": {
+        // After a restore, the server first thought that the agent never read it.
+        const before = find(entry.id)
+        if (before >= 0) items.splice(before, 1)
         items.push({ kind: "prompt", id: entry.id, text: entry.text, files: filesOf(entry.files) })
         break
+      }
       case "started":
         working = true
         break

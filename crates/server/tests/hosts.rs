@@ -288,7 +288,7 @@ async fn hosts_report_how_busy_they_are() {
 
 #[tokio::test]
 async fn incompatible_versions_are_explained() {
-    let (_database, server, alex) = set_up().await;
+    let (database, server, alex) = set_up().await;
     let page = add_host(&alex, "Old laptop").await;
     let code = create_code(&alex, &page).await;
     let key = SigningKey::from_bytes(&[1; 32]);
@@ -332,6 +332,11 @@ async fn incompatible_versions_are_explained() {
             host["online"] == true && host["needsUpdate"].as_str() == old
         })
         .await;
+        // Older daemons can't say which sessions are newer than a restored backup.
+        let tells = database
+            .text("SELECT tells_sessions::text FROM hosts")
+            .await;
+        assert_eq!(tells, (version >= 35).to_string());
     }
 }
 

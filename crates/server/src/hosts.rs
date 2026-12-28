@@ -266,9 +266,11 @@ const SIGN_INS_SINCE: u32 = 30;
 
 /// The first version of the protocol whose workers can list ports, and lead to them for long.
 const PORTS_SINCE: u32 = 31;
-
 /// The first version that passes requests on to model servers.
 const MODELS_SINCE: u32 = 33;
+
+/// The first one whose agent daemons can say which sessions they have.
+const SESSIONS_SINCE: u32 = 35;
 
 pub const NEEDS_UPDATE: &str = "This host needs an update first. Its worker is too old for the \
      normal network.";
@@ -1610,7 +1612,8 @@ async fn admit_known(
         "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
              may_work_until = now() + make_interval(secs => outage_limit_seconds),
              needs_update = CASE WHEN $5 THEN 'worker' END, backends = $4, tells_networks = $6,
-             reaches_models = $7
+             reaches_models = $7,
+             tells_sessions = $8
          WHERE id = $1 RETURNING outage_limit_seconds",
     )
     .bind(id)
@@ -1620,6 +1623,7 @@ async fn admit_known(
     .bind(hello.protocol_version < PROTOCOL_VERSION)
     .bind(hello.protocol_version >= NETWORKS_SINCE)
     .bind(hello.protocol_version >= MODELS_SINCE)
+    .bind(hello.protocol_version >= SESSIONS_SINCE)
     .fetch_one(change)
     .await?;
     Ok(Ok(Admission::Welcome {

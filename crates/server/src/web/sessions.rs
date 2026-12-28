@@ -18,6 +18,7 @@ use super::{
 };
 use crate::{
     agents::Changes,
+    comeback,
     identity::SignedIn,
     lasting::Lasting,
     next_model::Choice,
@@ -35,6 +36,7 @@ pub const LONGEST_BODY: usize = 8 * LONGEST_PROMPT;
 pub fn router() -> Router<App> {
     Router::new()
         .route("/sessions", get(list).post(create))
+        .route("/sessions/missing", get(missing))
         .route("/sessions/{id}", get(show).delete(delete))
         .route("/sessions/{id}/prompts", post(prompt))
         .route("/sessions/{id}/ai-connection", post(choose_connection))
@@ -51,6 +53,17 @@ pub async fn list(
     by: SignedIn,
 ) -> Result<Json<Vec<Session>>, Problem> {
     Ok(Json(sessions.list(&by).await?))
+}
+
+/// Why some may still be missing after a restore.
+async fn missing(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+) -> Result<Json<Vec<String>>, Problem> {
+    let hosts = &sessions.sandboxes.hosts;
+    Ok(Json(
+        comeback::missing(&sessions.pool, hosts, by.user_id).await?,
+    ))
 }
 
 /// Small, because devices ask often.
