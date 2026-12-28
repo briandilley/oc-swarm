@@ -994,6 +994,64 @@ test("an Enter for one question of a remote agent never answers the next one", a
   await terminal.close()
 })
 
+test("remote agents still answer after OpenCode loaded its plugins again, and an open question comes back", async () => {
+  const session = await onMachine()
+  const allow = (form: { id: string }) =>
+    api("POST", `${session.at}/form/${form.id}/reply`, { answer: { answer: "once" } })
+  const forms = async () => (await api("GET", `${session.at}/form`)).body.data
+  // Whenever a plugin changes, OpenCode loads all that come after it again.
+  const other = join(laptop.home, "other")
+  const at = `?location[directory]=${encodeURIComponent(folder())}`
+  const loadAgain = async (id: string) => {
+    await mkdir(join(other, id), { recursive: true })
+    await writeFile(join(other, id, "package.json"), JSON.stringify({ name: id, type: "module", main: "index.js" }))
+    await writeFile(join(other, id, "index.js"), `export default { id: "${id}", setup() {} }\n`)
+    await laptop.configure({ ...localAi, plugins: [join(other, id), join(laptop.home, "plugin")] })
+    await until(`the plugin ${id}`, async () => JSON.stringify((await api("GET", `/plugin${at}`)).body).includes(`"${id}"`))
+  }
+  try {
+    // From here on, OpenCode has a model of the plugin that it loaded first.
+    await session.send("$ echo first")
+    await allow(await session.form())
+    await session.ends("Agent: [shell first\n] | Nothing left")
+
+    await loadAgain("one")
+    await sleep(2_000)
+    await session.send("$ echo second")
+    let form = await session.form()
+    // More than once while the same question is open.
+    for (const id of ["two", "three"]) {
+      const before = form.id
+      await loadAgain(id)
+      form = await until("the question again", async () => {
+        const [now, ...more] = await forms()
+        assert.deepEqual(more, [])
+        return now?.id !== before && now
+      })
+      assert.match(form.fields[0].description, /echo second/)
+    }
+    await allow(form)
+    const story = await session.ends(/second\n\] \| Nothing left$/)
+    assert.equal(story.filter((line) => line.includes("[shell second")).length, 1, story.join("\n"))
+    assert.doesNotMatch(story.join("\n"), /abort/)
+
+    // One that got its answer meanwhile doesn't come back.
+    await session.send("$ echo third")
+    await session.form()
+    const remote = await session.remote()
+    const { id } = await until("the question", async () =>
+      (await questions(JSON.parse(await readFile(laptop.account, "utf8")))).find(({ sessionId }) => sessionId === remote),
+    )
+    await loadAgain("four")
+    await alex("POST", `/sessions/${remote}/questions/${encodeURIComponent(id)}`, { answer: "once" })
+    await session.ends(/third\n\] \| Nothing left$/)
+    await sleep(5_000)
+    assert.deepEqual(await forms(), [])
+  } finally {
+    await laptop.configure(localAi)
+  }
+})
+
 test("Alex can only allow a long command once they saw its end", async () => {
   const lines = Array.from({ length: 40 }, (_, at) => `echo line-${at}`)
   const long = `$ ${lines.join("⏎")}`

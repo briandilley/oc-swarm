@@ -7,7 +7,7 @@
 
 import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import type { Plugin } from "@opencode/plugin"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { load } from "./account.ts"
@@ -70,6 +70,8 @@ const NEVER_FULL = 1_000_000_000
 /** How often to look for what other devices did, and whether an agent can still work, in milliseconds. */
 const OFTEN = 3_000
 const SOON = 2_000
+/** For an answer that ends because OpenCode closes this, to load it again or to end. */
+const CLOSED = "OpenCode stopped following the agent here. If the agent has your prompt, this goes on by itself."
 /** Between two questions of a session. The terminal looks for them every second, so it shows that the first is gone. */
 const BETWEEN = 1_500
 /** How long to wait for an agent to stop before saying that it takes longer, in milliseconds. */
@@ -268,6 +270,8 @@ class Native {
   private readonly left: AbortSignal
   /** The machine's name, which is what the agent is called. */
   private readonly name: string
+  /** OpenCode may load this again at any time, such as after an update of any plugin. This tells one from the next. */
+  private readonly loaded = randomUUID()
   private offered: Offered = { machine: "", models: [] }
   /** Local sessions whose remote agent is being followed right now. */
   private readonly working = new Set<string>()
@@ -309,8 +313,9 @@ class Native {
             name: "Swarm",
             activation: "enabled",
             package: `aisdk:${PACKAGE}`,
-            // An agent may think or work for a long time without a word.
-            settings: { timeout: false, headerTimeout: false, chunkTimeout: false },
+            // An agent may think or work for a long time without a word. OpenCode keeps a model for as long as its
+            // settings stay the same, also one from before it loaded this again, which can't answer any more.
+            settings: { timeout: false, headerTimeout: false, chunkTimeout: false, loaded: this.loaded },
           },
           models: this.offered.models.map(({ id, name }) => asModel(id, name)),
         } as never)
@@ -864,11 +869,22 @@ class Native {
   private async isNext(local: string, bound: Bound, messages: Message[]) {
     // What the person undid here has to come first. The next prompt says so.
     if (!this.isFree(local) || (bound.prompt && !messages.some(({ id }) => id === bound.prompt?.message))) return false
-    if ((await this.bound(local))?.seen === bound.seen) return true
-    // This is about something that an answer here has shown meanwhile.
+    // Otherwise this is about something that an answer here has shown meanwhile, or is about to.
+    if (!(await this.isAtWork(local)) && (await this.bound(local))?.seen === bound.seen) return true
     this.looked.delete(local)
     return false
   }
+
+  /** Whether OpenCode isn't done with a local session. After it loaded this again, it takes a few seconds until it asks
+   * for an answer that broke off. Without anyone to say so in time, this looks again later. */
+  private isAtWork = (local: string) =>
+    Promise.race([
+      this.context.session.wait({ sessionID: local as never }).then(
+        () => false,
+        () => false,
+      ),
+      sleep(500, true, { ref: false }),
+    ])
 
   /**
    * Has a local session say why its agent stopped, if no answer there did. An agent that only waits for a command has no
@@ -1021,7 +1037,8 @@ class Native {
           })
           if (!left.signal.aborted) controller.close()
         } catch (error) {
-          if (!left.signal.aborted) controller.error(error)
+          const isClosed = this.left.aborted && (error as Error)?.name === "AbortError"
+          if (!left.signal.aborted) controller.error(isClosed ? refusal(CLOSED) : error)
         } finally {
           this.working.delete(local)
           this.answering.delete(local)

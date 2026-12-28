@@ -90,6 +90,12 @@ or a notice did. What it finds in a session that it never kept this for may be d
 nothing after Alex's own stop. Being without an AI connection or at the limit of a plan isn't a stop either. The server
 says which it is, because that would otherwise appear in sessions that were done long ago.
 
+OpenCode loads our plugin again whenever a plugin before it in the list changes, or ours does, such as after an update.
+That ends an answer that is on its way, and an open question goes with it. A few seconds later, OpenCode asks for that
+answer again, and the question comes back. So the plugin gives no notice while OpenCode is at work in a session. The
+settings of our model name the plugin that was loaded, because OpenCode keeps a model while its settings stay the same.
+It would go on asking the one of the plugin that it closed.
+
 After a restart, OpenCode asks again for each answer that it didn't finish. The plugin then sends the prompt again with
 the ID that comes from the session and the message, and the server takes each ID once. OpenCode also tells its AI to
 continue. That line isn't a prompt of Alex's, so it never leaves.
