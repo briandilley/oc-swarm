@@ -219,7 +219,7 @@ Effect.runPromiseExit(started.plugin.list({ location: { directory: data } })).th
 const files = new Files(say)
 const starts = join(data, "starts")
 const sessions = new Sessions(
-  started, starts, guidances, interrupted, claude, chatgpt, usage, files, shared, redact, say,
+  started, starts, guidances, interrupted, connections, claude, chatgpt, usage, files, shared, redact, say,
 )
 Effect.runPromiseExit(sessions.watch()).then((exit) => {
   // Agents would wait for answers forever. The worker starts this again.

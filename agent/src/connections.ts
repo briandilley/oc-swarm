@@ -48,6 +48,9 @@ export class Connections {
     return shape() === before ? Effect.void : Effect.all([...this.reloads], { discard: true })
   }
 
+  /** Whether agents can use this connection here with this model. */
+  has = (id: string, model: string) => !!this.all.get(name(id))?.models.includes(model)
+
   /** Removes keys from a text, in case a service repeats one in an error. */
   redact = (text: string) => {
     const keys = [...this.all.values()].map(({ key }) => key).filter(({ length }) => length >= SHORTEST_SECRET)

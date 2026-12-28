@@ -305,6 +305,28 @@ test("a login that is lost while it is renewed only ends that one", async () => 
   await daemon.plan(HOME_PLAN, signedIn)
 })
 
+test("a prompt waits until a daemon that started again has what it needs", async () => {
+  await daemon.kill()
+  await daemon.start()
+  const key = "44444444-4444-4444-8444-444444444444"
+  const session = "55555555-5555-4555-8555-555555555555"
+  // This daemon knows no such session, and says so once nothing else is missing.
+  const prompt = (connection, model) =>
+    daemon.ask(`sessions/${session}/prompts`, { id: "msg_1", text: "Hello", files: [], sandbox: session, connection, model, plan: false, first: false })
+  const answers = async () => [(await prompt(key, "small")).status, (await prompt(HOME_PLAN, "gpt-6.2-sol")).status]
+  const later = 425
+  const gone = 410
+  assert.deepEqual(await answers(), [later, later])
+  const service = { id: key, provider: "compatible", address: "http://127.0.0.1:1/v1", key: "sk-of-riley" }
+  const give = (models) => daemon.ask("connections", { services: [{ ...service, models }], plan: false, chatgpt: [HOME_PLAN] })
+  await give(["large"])
+  assert.deepEqual(await answers(), [later, later])
+  await give(["large", "small"])
+  await daemon.signIn(HOME_PLAN, RILEY)
+  await daemon.plan(HOME_PLAN, signedIn)
+  assert.deepEqual(await answers(), [gone, gone])
+})
+
 test("signing out ends one login, here and at OpenAI", async () => {
   // Also if they never got as far as signing in.
   assert.deepEqual(await daemon.signOut(THIRD_PLAN), { status: 200, body: { confirmed: true } })

@@ -1,6 +1,7 @@
 mod support;
 
 use std::{
+    convert::Infallible,
     fs,
     future::pending,
     os::unix::fs::PermissionsExt,
@@ -13,7 +14,9 @@ use std::{
     time::Duration,
 };
 
+use axum::response::IntoResponse;
 use ed25519_dalek::SigningKey;
+use futures_util::stream::unfold;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use support::{
@@ -39,8 +42,8 @@ use tokio::{
     io::{AsyncBufReadExt, BufReader, copy_bidirectional},
     net::{TcpListener, TcpStream},
     process::Command,
-    sync::mpsc,
-    time::{Instant, timeout},
+    sync::{broadcast, mpsc},
+    time::{Instant, sleep, timeout},
 };
 
 fn text(output: &std::process::Output) -> String {
@@ -570,6 +573,123 @@ async fn an_older_worker_is_never_asked_for_ports() {
         assert_eq!(alex.json("/previews").await["open"], json!([]));
         worker.abort();
         alex.wait_until_online(&host, false).await;
+    }
+}
+
+/// A daemon that has everything but never takes a prompt. Counts how often it was asked.
+async fn daemon_that_says_later(asked: Arc<AtomicUsize>) -> u16 {
+    let (new_lines, _) = broadcast::channel::<Value>(64);
+    let daemon = async move |request: axum::extract::Request| {
+        let path = request.uri().path().to_owned();
+        let body = axum::body::to_bytes(request.into_body(), 1 << 20).await;
+        let body: Value = serde_json::from_slice(&body.unwrap()).unwrap_or_default();
+        match path.rsplit('/').next().unwrap() {
+            "follow" => {
+                let lines = unfold(new_lines.subscribe(), async |mut lines| {
+                    let line = timeout(Duration::from_secs(1), lines.recv()).await;
+                    let line = line.map_or(json!({ "type": "alive" }), Result::unwrap);
+                    Some((Ok::<_, Infallible>(format!("{line}\n")), lines))
+                });
+                axum::body::Body::from_stream(lines).into_response()
+            }
+            "logins" => axum::Json(json!({ "claude": false, "chatgpt": [] })).into_response(),
+            // It never read them, and nothing happened.
+            "stop" => axum::Json(json!({ "missing": body["prompts"], "last": 0 })).into_response(),
+            "prompts" => {
+                asked.fetch_add(1, Ordering::Relaxed);
+                // The server hears everything about this session, so it can stop it.
+                let session = path.split('/').nth(2).unwrap();
+                let _ = new_lines.send(json!({ "session": session, "type": "synced" }));
+                StatusCode::TOO_EARLY.into_response()
+            }
+            _ => StatusCode::NO_CONTENT.into_response(),
+        }
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = axum::Router::new().fallback(daemon);
+    tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    port
+}
+
+/// An agent daemon says so until it has the AI connection. If that never comes, the prompt goes,
+/// and its owner reads what to do.
+#[tokio::test]
+async fn no_prompt_waits_forever_for_a_daemon_that_says_later() {
+    let (database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Tower").await;
+    let code = create_code(&alex, &host).await;
+    let mut worker = FakeWorker::connect(&server).await;
+    let mut hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+    hello.backends = vec![Backend {
+        name: "docker".into(),
+        label: "Docker".into(),
+        systems: vec!["linux".into()],
+        containers: true,
+        least_memory_mb: 64,
+        ..Default::default()
+    }];
+    worker.introduce(hello).await.unwrap();
+    let asked = Arc::<AtomicUsize>::default();
+    let port = daemon_that_says_later(asked.clone()).await;
+    let (signs_in, _signs_in) = mpsc::unbounded_channel();
+    tokio::spawn(worker.serve(move |stream| answer(stream, port, signs_in.clone())));
+    let settings = add_machine(&alex, &host, "Linux", "linux").await;
+    let limits = json!({ "backend": "docker", "image": "test", "cpuMillis": 500, "memoryMb": 128 });
+    let network = json!({ "network": "proxy" });
+    // Each session gets a sandbox of its own.
+    let change = json!({ "sandboxes": limits, "network": network, "shares": shares(2, 2) });
+    done(alex.patch(&settings, change).await).await;
+    set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
+    let machine = settings.rsplit('/').next().unwrap();
+
+    for (goes, says) in [
+        ("disconnected", "Choose another one"),
+        ("damaged", "can't read the key of this AI connection"),
+    ] {
+        let service = json!({
+            "name": goes, "provider": "compatible", "address": "https://model.test/v1",
+            "key": "sk-of-alex"
+        });
+        let connection = add(&alex, "/ai-connections", service).await;
+        let connection_id = connection.rsplit('/').next().unwrap();
+        let new = json!({
+            "machineId": machine, "aiConnectionId": connection_id, "model": "small", "text": "Hello"
+        });
+        let session = add(&alex, "/sessions", new).await;
+        let before = asked.load(Ordering::Relaxed);
+        let tried_again = async {
+            while asked.load(Ordering::Relaxed) < before + 2 {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(Duration::from_secs(30), tried_again).await.unwrap();
+        assert_eq!(
+            alex.json(&session).await["waiting"][0]["text"],
+            "Hello",
+            "{goes}"
+        );
+
+        if goes == "damaged" {
+            let damage = "UPDATE ai_connections SET api_key = '\\x00'";
+            database.run(damage).await;
+        } else {
+            done(alex.delete(&connection).await).await;
+        }
+        let is_over = |one: &Value| one["waiting"] == json!([]) && one["state"] == "idle";
+        let shown = alex.wait_for(&session, is_over).await;
+        let dropped = format!(
+            "SELECT string_agg(entry::text, ' ') FROM session_entries WHERE session_id = '{}'",
+            session.rsplit('/').next().unwrap()
+        );
+        let told = format!("{shown} {}", database.text(&dropped).await);
+        assert!(told.contains(says), "{told}");
+        assert!(told.contains("\"dropped\""), "{told}");
+        // Nobody asks the daemon again. One request may still be on its way.
+        sleep(Duration::from_secs(1)).await;
+        let last = asked.load(Ordering::Relaxed);
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(asked.load(Ordering::Relaxed), last, "{goes}");
     }
 }
 
