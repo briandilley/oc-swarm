@@ -4,11 +4,11 @@ People can open a terminal in their own sandboxes on the web pages, also on a ph
 in the sandbox keeps each terminal and its last output. So programs go on when the page closes,
 the phone sleeps or the server restarts, and the next page shows where they are.
 
-**The pages use ordinary requests instead of a WebSocket.** iPhones refuse WebSockets to a server
-whose certificate a person only accepted in a warning, as
-[ADR 0022](0022-the-server-makes-its-own-certificate.md) says. One long answer shows the output, and
-short requests send what is typed. That works everywhere, through the same connection to the host
-as commands.
+**The pages use ordinary requests instead of a WebSocket.** Safari 27.2 on an iPhone opens
+WebSockets to a server whose certificate a person only accepted in a warning, but older versions
+may refuse, as [ADR 0022](0022-the-server-makes-its-own-certificate.md) says. One long answer shows
+the output, and short requests send what is typed. That works everywhere, through the same
+connection to the host as commands.
 
 We could have used `tmux` in the sandbox instead. Images would need it, people who use it
 themselves would have one in another, and we couldn't say when it forgets something.

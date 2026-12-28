@@ -12,7 +12,7 @@ test("Alex sets up a new server on a phone and follows a session", async ({ brow
   const swarm = await Swarm.start(true)
   const context = await browser.newContext({ ...devices["iPhone 15"], baseURL: swarm.url, ignoreHTTPSErrors: true })
   const page = await context.newPage()
-  // As in Safari, which refuses these to such a server.
+  // Older versions of Safari may refuse these to such a server, so no page may need them.
   await page.addInitScript(() => {
     window.WebSocket = class {
       constructor() {

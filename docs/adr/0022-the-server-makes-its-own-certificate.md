@@ -68,9 +68,11 @@ trust only the authorities that the app and the computer know. They would refuse
   those who used that before.
 - A server with its own `SWARM_URL` or certificate works as before. Changing to one later means
   that hosts and OpenCode have to join again.
-- iPhones refuse WebSockets to a server whose certificate a person only accepted in a warning.
-  Our live updates are ordinary requests, which work. A terminal on the web pages has to work
-  without WebSockets too, or need a certificate that the phone trusts.
+- Safari may refuse WebSockets to a server whose certificate a person only accepted in a warning.
+  [WebKit's bug](https://bugs.webkit.org/show_bug.cgi?id=145819) about that is from 2015, someone
+  still met it on mobile devices in 2019, and it isn't closed. Safari 27.2 on an iPhone did open
+  them when we tried it in December 2026. We don't know since which version. Our live updates and
+  terminals are ordinary requests, which work either way.
 - Passkeys need a name and a certificate that the browser trusts, so they need a domain. See
   [ADR 0040](0040-passkeys-belong-to-one-address.md).
 - Whoever gets `deploy/secrets/certificate-key` can pretend to be the server. If that happens,

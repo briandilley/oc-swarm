@@ -1,5 +1,6 @@
-//! Terminals in a person's own sandboxes, and signing in to tools there. Browsers only need ordinary requests for them, because
-//! Safari refuses WebSockets where someone accepted the server's certificate in a warning.
+//! Terminals in a person's own sandboxes, and signing in to tools there. Browsers only need ordinary
+//! requests for them, because older versions of Safari may refuse WebSockets where someone accepted the
+//! server's certificate in a warning.
 
 use axum::{
     Json, Router,
