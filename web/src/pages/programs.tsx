@@ -1,14 +1,15 @@
-import { Alert, Anchor, Button, Progress, Stack, Table, Text } from "@mantine/core"
+import { Alert, Anchor, Badge, Box, Button, Progress, Stack, Table, Text } from "@mantine/core"
 import { Link } from "react-router"
 
 import { type HostPrograms, type ProgramOnHost, request, useApi, useChange } from "../api"
-import { confirm, Empty, Loaded, Page } from "../parts"
-import { NewerVersions } from "./programs-newer"
+import { confirm, Empty, Loaded, Page, When } from "../parts"
+import { GoBackButton, names, NewerVersions, onHosts, PLANS } from "./programs-newer"
 
 /** The next one for all hosts that take it, once it can be of use anywhere. */
 function UpdateAll({ programs: { openCode, program, goesBackTo, mark, hosts } }: { programs: HostPrograms }) {
   const update = useChange(() => request("POST", "/programs/use", { program, mark }), { quiet: true })
-  const waiting = hosts.filter(({ chosen, state }) => !chosen && state !== "current" && state !== "refuses")
+  const isWaiting = ({ chosen, state, untested }: ProgramOnHost) => !chosen && state !== "refuses" && (untested ? untested.missesFixes && untested.canTakeOwn : state !== "current")
+  const waiting = hosts.filter(isWaiting)
   if (!program || waiting.length === 0) return null
   // A newer version of the swarm often has the same OpenCode.
   const same = waiting.filter((host) => host.openCode === openCode).map(({ name }) => name)
@@ -47,17 +48,22 @@ function UpdateAll({ programs: { openCode, program, goesBackTo, mark, hosts } }:
 
 /** To the version from before, on all hosts that can. */
 function GoBack({ programs: { mark, hosts } }: { programs: HostPrograms }) {
-  const back = useChange(() => request("POST", "/programs/back", { mark }), { quiet: true })
-  const able = hosts.filter(({ goesBackTo }) => goesBackTo)
+  // Those with a version that nobody tested have a button of their own, or this would change others too.
+  const able = hosts.filter(({ goesBackTo, untested }) => goesBackTo && !untested)
+  const only = hosts.some(({ untested }) => untested) ? { hosts: able.map(({ id }) => id) } : {}
+  const back = useChange(() => request("POST", "/programs/back", { mark, ...only }), { quiet: true })
   if (able.length === 0) return null
   const versions = [...new Set(able.map(({ goesBackTo }) => goesBackTo))]
   const same = able.filter(({ openCode, goesBackTo }) => openCode === goesBackTo)
   const isSame = same.length === able.length
-  const what = isSame ? "the agent program from before" : versions.length === 1 && same.length === 0 ? `OpenCode ${versions[0]}` : "the versions from before"
+  const version = !isSame && versions.length === 1 && same.length === 0 ? versions[0] : null
+  const what = version ? `OpenCode ${version}` : isSame ? "the agent program from before" : "the versions from before"
+  // While hosts have different versions, nobody could tell which ones this is about.
+  const differ = new Set(hosts.map(({ openCode }) => openCode)).size > 1
   const ask = () =>
     confirm({
       title: `Go back to ${what}?`,
-      text: `${isSame && versions.length === 1 ? `OpenCode stays at ${versions[0]}. ` : ""}All conversations stay, also those from after the update. Agents finish what they do first, and new prompts can wait for up to 10 minutes. This is for: ${able.map(({ name }) => name).join(", ")}.`,
+      text: `${isSame && versions.length === 1 ? `OpenCode stays at ${versions[0]}. ` : ""}All conversations stay, also those from after the update. Agents finish what they do first, and new prompts can wait for up to 10 minutes. This is for: ${names(able)}.`,
       action: "Go back",
       harmless: true,
       run: back.mutate,
@@ -65,9 +71,7 @@ function GoBack({ programs: { mark, hosts } }: { programs: HostPrograms }) {
   return (
     <Stack gap="xs" align="flex-start">
       {back.error && <Alert color="red">{back.error.message}</Alert>}
-      <Button variant="default" onClick={ask} loading={back.isPending}>
-        {`Go back to ${what}`}
-      </Button>
+      <GoBackButton to={differ ? `${version ?? what} on ${onHosts(able)}` : what} ask={ask} loading={back.isPending} />
     </Stack>
   )
 }
@@ -131,8 +135,20 @@ function OnHost({ host, own }: { host: ProgramOnHost; own: string | null }) {
         <Text size="xs" c="dimmed" hiddenFrom="sm">
           {version}
         </Text>
+        {host.untested && (
+          <Box hiddenFrom="sm">
+            <NotTested />
+          </Box>
+        )}
       </Table.Td>
-      <Table.Td visibleFrom="sm">{version}</Table.Td>
+      <Table.Td visibleFrom="sm">
+        {version}
+        {host.untested && (
+          <div>
+            <NotTested />
+          </div>
+        )}
+      </Table.Td>
       <Table.Td>
         <Progressing host={host} own={own} />
       </Table.Td>
@@ -140,9 +156,35 @@ function OnHost({ host, own }: { host: ProgramOnHost; own: string | null }) {
   )
 }
 
+const NotTested = () => (
+  <Badge variant="light" color="yellow" tt="none">
+    Not tested
+  </Badge>
+)
+
+/** On a host that has a version which nobody tested with the swarm. */
+function Trying({ host }: { host: ProgramOnHost }) {
+  const { untested, change, openCode } = host
+  if (!untested) return null
+  const plans = untested.failingPlans.map((plan) => PLANS[plan])
+  return (
+    <>
+      {!change && <Text size="sm">Has the version that you tried.</Text>}
+      {untested.since && (
+        <Text size="sm" c="dimmed">
+          Chosen <When at={untested.since} />
+        </Text>
+      )}
+      {plans.length > 0 && <Text size="sm">{`Agents with a ${plans.join(" or ")} plan don't work here.`}</Text>}
+      {untested.missesFixes && <Text size="sm">{`This host misses the latest fixes of the swarm, because its OpenCode ${openCode} was built before the last update.`}</Text>}
+    </>
+  )
+}
+
 function Progressing({ host, own }: { host: ProgramOnHost; own: string | null }) {
   const retry = useChange(() => request("POST", `/hosts/${host.id}/program/retry`))
   const { change } = host
+  if (host.untested && !change && !host.cantStart && host.state !== "tooOld") return <Trying host={host} />
   if (own === null && !change && !host.cantStart) return null
   const isSame = own !== null && host.openCode === own
   // What an administrator chose for it comes first.
@@ -155,6 +197,7 @@ function Progressing({ host, own }: { host: ProgramOnHost; own: string | null })
   const goesOn = state === null || ["waiting", "fetching", "checking", "changing"].includes(state)
   return (
     <Stack gap={4} align="flex-start" style={{ overflowWrap: "anywhere" }}>
+      <Trying host={host} />
       {change && (
         <Text size="sm">{isSame ? "Changes to the agent program from before, with the same OpenCode." : `Changes to OpenCode ${host.openCode ?? "from its worker"}.`}</Text>
       )}

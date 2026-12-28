@@ -186,6 +186,8 @@ export type Host = {
   tellsNetworks: boolean | null
   /** The same for requests to model servers. */
   reachesModels: boolean | null
+  /** The version of OpenCode that an administrator chose for it, if nobody tested that with the swarm. */
+  untestedOpenCode: string | null
   draining: boolean
   revoked: boolean
   /** Whether an administrator lets sandboxes run directly on it. */
@@ -244,6 +246,8 @@ export type TriedVersion = {
   endedAt: string | null
   /** What to call it when choosing it for hosts. Null if none may have it. */
   program: string | null
+  /** Whether the swarm was updated since. Then it has to be built again first. */
+  outdated: boolean
 }
 
 export type ProgramOnHost = {
@@ -264,6 +268,16 @@ export type ProgramOnHost = {
   canRetry: boolean
   percent: number
   problem: string
+  /** Null if what an administrator chose for it was tested with the swarm. */
+  untested: {
+    /** When an administrator chose it. */
+    since: string | null
+    failingPlans: ("claude" | "chatgpt")[]
+    /** Whether the swarm was updated since it was built. */
+    missesFixes: boolean
+    /** Whether its agents can go on with the version of this server. */
+    canTakeOwn: boolean
+  } | null
 }
 
 /** When unused sandboxes on a host go to sleep, and how long people can keep them running anyway. */

@@ -188,7 +188,7 @@ test("Alex sees which OpenCode each host runs", async () => {
   await expect(alex.getByText("This server came without OpenCode")).toBeVisible()
   await expect(alex.getByRole("link", { name: "Home server" })).toBeVisible()
 
-  const host = (name: string, state: string | null, more = {}) => ({ id: name, name, online: true, openCode: "2.6.4", state, percent: 0, problem: "", cantStart: "", chosen: false, change: null, goesBackTo: null, canRetry: state?.startsWith("failed") ?? false, ...more })
+  const host = (name: string, state: string | null, more = {}) => ({ id: name, name, online: true, openCode: "2.6.4", state, percent: 0, problem: "", cantStart: "", chosen: false, change: null, goesBackTo: null, canRetry: state?.startsWith("failed") ?? false, untested: null, ...more })
   const neither = "It ended before it was ready. Going back didn't work either. This host doesn't have enough free disk space to try it on a copy first."
   const hosts = [
     host("attic", "current", { openCode: "2.6.7" }),
@@ -240,7 +240,7 @@ test("Alex sees which OpenCode each host runs", async () => {
   await alex.screenshot({ path: "test-results/opencode-on-hosts.png", fullPage: true })
   const size = alex.viewportSize()
   await alex.setViewportSize({ width: 375, height: 700 })
-  await expect(alex.getByRole("button", { name: "Go back to OpenCode 2.6.4" })).toBeVisible()
+  await expect(alex.getByRole("button", { name: "Go back to 2.6.4 on den and entrance" })).toBeVisible()
   await alex.waitForTimeout(300)
   expect(await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
   await expect(alex.getByRole("row", { name: /^cellar OpenCode 2\.6\.4 It didn't work/ })).toBeVisible()
@@ -261,7 +261,7 @@ test("Alex sees which OpenCode each host runs", async () => {
   await expect(alex.getByRole("button", { name: "Try again" })).toHaveCount(4)
   await press(alex, "Try again on cellar")
   await expect.poll(() => others).toEqual(["/api/hosts/cellar/program/retry"])
-  await press(alex, "Go back to OpenCode 2.6.4")
+  await press(alex, "Go back to 2.6.4 on den and entrance")
   await expect(dialog(alex).getByText("All conversations stay, also those from after the update.")).toContainText("This is for: den, entrance.")
   await alex.screenshot({ path: "test-results/go-back.png", animations: "disabled" })
   await choose(dialog(alex), "Go back")

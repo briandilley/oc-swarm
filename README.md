@@ -480,6 +480,14 @@ there. They finish what they do first, and conversations stay. New prompts can w
 If something doesn't work with the new version, **Go back** on the same page brings back the one from
 before, also with all conversations. If it failed on a host, **Try again** is next to that host.
 
+OpenCode often has a new release before the swarm comes with it. You can try one under **Newer versions** on
+the same page. The server then downloads about 100 MB from `registry.npmjs.org`, builds it and checks
+it, which takes some minutes. A version that fails reaches no host. If only Claude or ChatGPT plans don't
+work with it, the page says so, and you decide. Use it on one host first, and go back with one click if
+you don't like it. The page says **Not tested** wherever a host has such a version. After an update of the
+swarm, that host keeps it but misses the swarm's latest fixes, and the page offers to build it again.
+The server only looks for new releases when you press the button, or once a day if you turn that on.
+
 Whoever takes over your server could give your hosts a program of their own this way, and with it
 read people's logins to Claude and ChatGPT there. If you don't want that on a host, start its worker
 with `SWARM_ONLY_OWN_AGENT=1`. It then takes no programs from the server, and you always update it by

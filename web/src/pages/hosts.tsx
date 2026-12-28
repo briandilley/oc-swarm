@@ -90,6 +90,11 @@ function HostStatus({ host }: { host: Host }) {
           Update the worker
         </Badge>
       )}
+      {host.untestedOpenCode && (
+        <Badge variant="light" color="yellow" tt="none">
+          {`OpenCode ${host.untestedOpenCode}: Not tested`}
+        </Badge>
+      )}
     </Group>
   )
 }
