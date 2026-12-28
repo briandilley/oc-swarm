@@ -2465,6 +2465,25 @@ test("an answer that got lost on its way is asked for again, and one that arrive
   await terminal.close()
 })
 
+test("nothing that a remote agent writes can control the terminal of a normal session", async () => {
+  const osc = "\x1b]0;owned\x07"
+  const text = `$ printf 'one\\033]0;owned\\007\\033[2Jtwo'\nReply ${osc}\x1b[31m\x9b2Jends \u202ehere`
+  // From elsewhere, so that all of it comes from the server.
+  const remote = await startOf(alex, text)
+  await becomes(remote, "asking")
+  const session = await onMachine({ metadata: { swarm: { remote, machine } } })
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  assert.equal((await api("POST", `/rpc/oc-swarm/follow${inFolder()}`, { input: { session: session.id } })).status, 200)
+  await allow(session)
+  const lines = await session.ends(/Reply (2J)?ends here/)
+  assert.match(lines.at(-1)!, /onetwo/)
+  await terminal.shows(/Reply (2J)?ends here/)
+  await terminal.capture("native-control-characters")
+  for (const sequence of ["owned\x07", "\x1b]0;owned", "\x1b[2Jtwo", "\x9b", "\u202e"])
+    assert.ok(!terminal.raw.includes(sequence), JSON.stringify(sequence))
+  await terminal.close()
+})
+
 test("the terminal says above the prompt what keeps a session from going on, and what helps", async () => {
   const session = await onMachine()
   await session.send("One")
