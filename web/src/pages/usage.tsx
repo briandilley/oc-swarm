@@ -26,12 +26,12 @@ import {
 import { amount as number, dollars, inWords, tokensOf, type Used } from "../../../plugin/src/used"
 import { Empty, List, Loaded, Page, Section } from "../parts"
 
-const PLAN = "claude-plan"
+const PLANS: Record<string, string> = { "claude-plan": "Claude plan", "chatgpt-plan": "ChatGPT plan" }
 const SERVICES: Record<string, string> = {
   anthropic: "Anthropic",
   openai: "OpenAI",
   openrouter: "OpenRouter",
-  [PLAN]: "Claude plan",
+  ...PLANS,
   other: "Other service",
 }
 const serviceLabel = (service: string) => SERVICES[service] ?? "Not known"
@@ -125,7 +125,7 @@ function Bars({ label, days, show }: {
 
 const ABOUT_COSTS =
   "Costs are estimates with the prices of that day. They leave out models that have no known price, and Claude " +
-  "plans, which aren't billed for tokens. Claude plans also report less input than they really used."
+  "and ChatGPT plans, which aren't billed for tokens. Claude plans also report less input than they really used."
 
 /** Adds up what has the same label. */
 function sumBy(days: UsageDay[], label: (day: UsageDay) => string) {
@@ -155,7 +155,7 @@ export function Totals({ totals }: { totals: UsageTotals }) {
   const models = sumBy(days, ({ service, model }) => `${service} ${model}`).sort((a, b) => tokensOf(b) - tokensOf(a))
   return (
     <Stack>
-      <Text>{inWords({ ...add(days), plan: days.some(({ service }) => service === PLAN) })}.</Text>
+      <Text>{inWords({ ...add(days), plan: days.some(({ service }) => service in PLANS) })}.</Text>
       <Bars
         label="Tokens"
         days={daysBetween(from, to).map((day) => ({ day, amount: tokens.get(day) ?? 0 }))}
@@ -332,8 +332,8 @@ function Own({ usage, days }: { usage: OwnUsage; days: string }) {
   const { total, from, to } = usage
   const { label, of, show } = MEASURES[measure]
   const byDay = new Map(usage.days.map((day) => [day.name, of(day)]))
-  const plans = usage.models.some(({ id }) => id === PLAN)
-  const leftOut = [plans && "Claude plans", total.unpriced && "models that have no known price"].filter(Boolean)
+  const plans = usage.models.some(({ id }) => id !== null && id in PLANS)
+  const leftOut = [plans && "AI plans", total.unpriced && "models that have no known price"].filter(Boolean)
   return (
     <>
       <Section title="In total">

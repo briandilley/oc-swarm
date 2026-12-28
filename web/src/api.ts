@@ -234,6 +234,28 @@ export type GitReach = {
 }
 /** Whether earlier logins don't work any more, also copies of them. */
 export type Ended = { ended: boolean }
+/** One of the person's own ChatGPT accounts on one host. It can be used like an AI connection. */
+export type ChatgptPlan = {
+  id: string
+  /** The person chose it, to tell their accounts apart. */
+  name: string
+  /** The person's machines where it works. */
+  machines: { id: string; name: string }[]
+  signedIn: boolean
+  signingOut: boolean
+  /** Whether the agent daemon starts, while the person waits to sign in. */
+  preparing: boolean
+  /** Whether they can get a link to sign in now. */
+  canSignIn: boolean
+  /** Whether sessions can start with it. */
+  usable: boolean
+  /** It can still be asked, and only that shows when the limit is over. */
+  limited: boolean
+  /** Why it can't be used right now, and what to do. */
+  problem: string | null
+}
+/** An account that they signed out of, although OpenAI didn't confirm that. */
+export type UnconfirmedSignOut = { id: string; name: string; at: string }
 /** One that an agent could use. */
 export type Model = { id: string; name: string }
 /** The person's own conversation with an agent. */

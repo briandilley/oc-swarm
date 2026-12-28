@@ -17,12 +17,13 @@ import {
   Textarea,
   TextInput,
 } from "@mantine/core"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, type UseQueryResult } from "@tanstack/react-query"
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
 
 import {
   type AiConnection,
+  type ChatgptPlan,
   type ClaudePlan,
   client,
   type GitConnection,
@@ -141,7 +142,7 @@ export function Sessions() {
 export function NewSession() {
   const machines = useApi<Machine[]>("/machines")
   const connections = useApi<AiConnection[]>("/ai-connections", 30)
-  const plans = useApi<ClaudePlan[]>("/claude-plans", 30)
+  const plans = usePlans()
   const sessions = useApi<Session[]>("/sessions", 30)
   return (
     <Page title="Start a session" about="The agent works in a sandbox on the machine until it is done.">
@@ -166,11 +167,26 @@ export function NewSession() {
   )
 }
 
-/** What a session on a machine can use. A Claude plan only works where the person is signed in. */
-const choicesOn = (machine: string | null | undefined, connections: AiConnection[], plans: ClaudePlan[]) => [
+/** The person's Claude plan or one of their ChatGPT accounts, on one host. */
+type Plan = Pick<ClaudePlan, "id" | "machines" | "usable" | "problem"> & { name: string }
+
+/** All of the person's plans. */
+function usePlans() {
+  const claude = useApi<ClaudePlan[]>("/claude-plans", 30)
+  const chatgpt = useApi<ChatgptPlan[]>("/chatgpt-plans", 30)
+  if (!claude.data) return claude as UseQueryResult<Plan[], Error>
+  if (!chatgpt.data) return chatgpt
+  const name = "Your Claude plan"
+  // Problems of ChatGPT accounts already name them.
+  const named = claude.data.map((plan) => ({ ...plan, name, problem: plan.problem && `${name}: ${plan.problem}` }))
+  return { ...chatgpt, data: [...named, ...chatgpt.data] } as UseQueryResult<Plan[], Error>
+}
+
+/** What a session on a machine can use. A plan only works where the person is signed in. */
+const choicesOn = (machine: string | null | undefined, connections: AiConnection[], plans: Plan[]) => [
   ...plans
     .filter(({ usable, machines }) => usable && machines.some(({ id }) => id === machine))
-    .map(({ id }) => ({ id, name: "Your Claude plan" })),
+    .map(({ id, name }) => ({ id, name })),
   ...connections,
 ]
 
@@ -195,7 +211,7 @@ const NEW = "new"
 function StartForm(props: {
   machines: Machine[]
   connections: AiConnection[]
-  plans: ClaudePlan[]
+  plans: Plan[]
   earlier: Session[]
 }) {
   const { machines, plans, earlier } = props
@@ -233,8 +249,11 @@ function StartForm(props: {
   // Nobody who wants a new one may end up next to their other sessions.
   const place = pick(chosenPlace === NEW ? possible.filter(({ id }) => id === NEW) : possible, chosenPlace)?.id
   const connections = choicesOn(machine, props.connections, plans)
-  // Why the one on this machine is missing.
-  const noPlan = plans.find(({ machines }) => machines.some(({ id }) => id === machine))?.problem
+  // Why some on this machine are missing, or won't answer yet.
+  const noPlan = plans
+    .filter(({ machines, problem }) => problem && machines.some(({ id }) => id === machine))
+    .map(({ problem }) => problem)
+    .join(" ")
   const connection = pick(connections, chosenConnection, earlier[0]?.aiConnectionId)?.id
   const model = chosenModel ?? lastModel(earlier, connection)
 
@@ -340,7 +359,7 @@ function StartForm(props: {
           />
         )}
         <ConnectionFields
-          description={noPlan && `Your Claude plan: ${noPlan}`}
+          description={noPlan || null}
           placeholder="None that works on this machine"
           connections={connections}
           connection={connection}
@@ -746,7 +765,7 @@ function Ended({ session }: { session: Session }) {
 /** Has the person choose another AI connection. Nothing else may, because it can cost money. */
 function Reconnect({ session }: { session: Session }) {
   const all = useApi<AiConnection[]>("/ai-connections", 30)
-  const plans = useApi<ClaudePlan[]>("/claude-plans", 30)
+  const plans = usePlans()
   const connections = choicesOn(session.machineId, all.data ?? [], plans.data ?? []).filter(
     ({ id }) => id !== session.aiConnectionId,
   )

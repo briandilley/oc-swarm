@@ -5,7 +5,18 @@ import { useMutation } from "@tanstack/react-query"
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 
-import { type AiConnection, type ClaudePlan, client, type Provider, request, useApi, useChange } from "../api"
+import { DISCONNECT, RULES, TERMS } from "../../../plugin/src/chatgpt"
+import {
+  type AiConnection,
+  type ChatgptPlan,
+  type ClaudePlan,
+  client,
+  type Provider,
+  request,
+  type UnconfirmedSignOut,
+  useApi,
+  useChange,
+} from "../api"
 import { confirm, Empty, List, Loaded, NameForm, openForm, Page, Section, When } from "../parts"
 
 const PROVIDERS: { value: Provider; label: string; keys?: string }[] = [
@@ -19,6 +30,8 @@ const find = (provider: Provider) => PROVIDERS.find(({ value }) => value === pro
 export function AiConnections() {
   const connections = useApi<AiConnection[]>("/ai-connections", 30)
   const plans = useApi<ClaudePlan[]>("/claude-plans", 5)
+  const accounts = useApi<ChatgptPlan[]>("/chatgpt-plans", 5)
+  const unconfirmed = useApi<UnconfirmedSignOut[]>("/chatgpt-sign-outs", 5)
   const [added, setAdded] = useState<string>()
   return (
     <Page
@@ -40,6 +53,9 @@ export function AiConnections() {
         </Button>
       }
     >
+      {unconfirmed.data?.map((one) => (
+        <Unconfirmed key={one.id} one={one} />
+      ))}
       <Loaded query={connections}>
         {(all) =>
           all.length === 0 ? (
@@ -66,9 +82,146 @@ export function AiConnections() {
           </List>
         </Section>
       )}
+      {accounts.data && accounts.data.length > 0 && (
+        <Section
+          title="Your ChatGPT accounts"
+          about="Where you use your own ChatGPT plans. Your logins stay on those computers, and only your agents there can use them. To add an account, run /swarm-chatgpt in OpenCode."
+        >
+          {accounts.data.some(({ signedIn, signingOut }) => !signedIn && !signingOut) && <BeforeChatgpt />}
+          <List head={["Name", "Machines", "Status", ""]} minWidth={560}>
+            {accounts.data.map((plan) => (
+              <Account key={plan.id} plan={plan} />
+            ))}
+          </List>
+        </Section>
+      )}
     </Page>
   )
 }
+
+/** What people have to know before they sign in to a ChatGPT account anywhere. */
+export function BeforeChatgpt() {
+  return (
+    <Alert color="blue" title="Before you sign in">
+      <MantineList size="sm" spacing="xs">
+        {RULES.map((rule) => (
+          <MantineList.Item key={rule}>{rule}</MantineList.Item>
+        ))}
+        <MantineList.Item>
+          Read{" "}
+          <Anchor href={TERMS} target="_blank" rel="noreferrer" inherit>
+            OpenAI's terms for this
+          </Anchor>
+          .
+        </MantineList.Item>
+      </MantineList>
+    </Alert>
+  )
+}
+
+/** Stays until the person says that they took care of it, because nobody else can. */
+function Unconfirmed({ one }: { one: UnconfirmedSignOut }) {
+  const settle = useChange(() => request("DELETE", `/chatgpt-sign-outs/${one.id}`))
+  return (
+    <Alert color="yellow" title={`OpenAI didn't confirm that you signed out of ${one.name}`} style={{ overflowWrap: "anywhere" }}>
+      <Stack gap="xs" align="flex-start">
+        <Text size="sm">
+          Your login was deleted on its computer (<When at={one.at} />), so no agent can use it any more. But OpenAI
+          couldn't be reached, or didn't accept it, so the login may still count there.
+        </Text>
+        <Text size="sm">To end it there too: {DISCONNECT}</Text>
+        <Button size="xs" variant="default" loading={settle.isPending} onClick={() => settle.mutate()} aria-label={`I ended ${one.name} in ChatGPT`}>
+          I ended it in ChatGPT
+        </Button>
+      </Stack>
+    </Alert>
+  )
+}
+
+function Account({ plan }: { plan: ChatgptPlan }) {
+  const { name } = plan
+  const where = plan.machines.map(({ name }) => name).join(", ")
+  const signOut = useChange(() => request("DELETE", `/chatgpt-plans/${plan.id}`))
+  const [label, color] = plan.signingOut
+    ? ["Signing out", "gray"]
+    : !plan.signedIn
+      ? ["Not signed in", "gray"]
+      : plan.problem
+        ? ["Can't be used", "yellow"]
+        : plan.limited
+          ? ["Limit reached", "yellow"]
+          : ["Signed in", "green"]
+  return (
+    <Table.Tr>
+      <Table.Td style={{ overflowWrap: "anywhere" }}>{name}</Table.Td>
+      <Table.Td style={{ overflowWrap: "anywhere" }}>{where || "None that you can use"}</Table.Td>
+      <Table.Td maw={320}>
+        <Badge variant="light" color={color}>
+          {label}
+        </Badge>
+        <Text size="sm" mt={4}>
+          {plan.signingOut ? (
+            `Your login is still on that computer. It is deleted as soon as the computer is online and has room to do that. If you can't wait: ${DISCONNECT}`
+          ) : !plan.signedIn ? (
+            `${plan.problem ? `${plan.problem} ` : ""}To sign in, run /swarm-chatgpt in OpenCode and choose it there.`
+          ) : plan.problem ? (
+            plan.problem
+          ) : plan.limited ? (
+            <>
+              OpenAI doesn't say until when, but you can look at{" "}
+              <Anchor href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer" inherit>
+                your usage in ChatGPT
+              </Anchor>
+              . You can still send prompts. Once an agent answers one, the limit is over.
+            </>
+          ) : null}
+        </Text>
+      </Table.Td>
+      <Table.Td>
+        <Group gap="xs" justify="flex-end" wrap="nowrap">
+          <Button size="xs" variant="default" aria-label={`Rename ${name}`} onClick={() => rename(plan)}>
+            Rename
+          </Button>
+          {!plan.signingOut && (
+            <Button
+              size="xs"
+              variant="default"
+              aria-label={`${plan.signedIn ? "Sign out of" : "Remove"} ${name}`}
+              loading={signOut.isPending}
+              onClick={() =>
+                plan.signedIn
+                  ? confirm({
+                      title: `Sign out of ${name}?`,
+                      text: "Agents that use this account stop, and what they were doing isn't finished. You can choose another AI connection for their sessions. This ends your login at OpenAI and deletes it on that computer.",
+                      action: "Sign out",
+                      run: () => signOut.mutate(),
+                    })
+                  : signOut.mutate()
+              }
+            >
+              {plan.signedIn ? "Sign out" : "Remove"}
+            </Button>
+          )}
+        </Group>
+      </Table.Td>
+    </Table.Tr>
+  )
+}
+
+const rename = ({ id, name }: { id: string; name: string }) =>
+  openForm(
+    `Rename ${name}`,
+    <NameForm
+      label="Name"
+      button="Save"
+      initial={name}
+      save={async (name) => {
+        await request("PATCH", `/ai-connections/${id}`, { name })
+        modals.closeAll()
+        await client.invalidateQueries()
+      }}
+    />,
+  )
 
 /** What people have to know before they sign in to their Claude plan anywhere. */
 export function BeforeSigningIn() {
@@ -179,20 +332,6 @@ function Connection({ connection, isNew }: { connection: AiConnection; isNew: bo
     checked.current = true
   }, [isNew, check])
 
-  const rename = () =>
-    openForm(
-      `Rename ${name}`,
-      <NameForm
-        label="Name"
-        button="Save"
-        initial={name}
-        save={async (name) => {
-          await request("PATCH", path, { name })
-          modals.closeAll()
-          await client.invalidateQueries()
-        }}
-      />,
-    )
   return (
     <Table.Tr>
       <Table.Td style={{ overflowWrap: "anywhere" }}>{name}</Table.Td>
@@ -226,7 +365,7 @@ function Connection({ connection, isNew }: { connection: AiConnection; isNew: bo
               </Button>
             </Menu.Target>
             <Menu.Dropdown>
-              <Menu.Item onClick={rename}>Rename</Menu.Item>
+              <Menu.Item onClick={() => rename(connection)}>Rename</Menu.Item>
               <Menu.Item
                 color="red"
                 onClick={() =>

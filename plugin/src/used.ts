@@ -14,7 +14,7 @@ export type Used = {
 }
 /** Of one session. */
 export type SessionUsed = Used & {
-  /** Whether a Claude plan is part of it, which has no cost. */
+  /** Whether a Claude or ChatGPT plan is part of it, which has no cost. */
   plan: boolean
 }
 
@@ -35,8 +35,8 @@ export const dollars = (cost: number) => {
 /** All of it in one sentence, which says what the cost leaves out. */
 export function inWords(used: SessionUsed) {
   const tokens = `${amount(tokensOf(used))} tokens`
-  const leftOut = [used.plan && "Claude plans", used.unpriced && "models that have no known price"].filter(Boolean)
+  const leftOut = [used.plan && "AI plans", used.unpriced && "models that have no known price"].filter(Boolean)
   if (used.cost !== null)
     return `${tokens}, an estimated ${dollars(used.cost)}${leftOut.length ? ` without ${leftOut.join(" and ")}` : ""}`
-  return used.plan && !used.unpriced ? `${tokens} of a Claude plan` : `${tokens}. No cost is known`
+  return used.plan && !used.unpriced ? `${tokens} of an AI plan` : `${tokens}. No cost is known`
 }
