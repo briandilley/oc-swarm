@@ -73,6 +73,22 @@ The server only keeps the certificates from the text, and refuses one with a pri
 It is encrypted like AI keys, and only works for this provider. The page only shows that there is one.
 If the encryption key is lost, the secret is deleted and the links stay, so Alex enters a new one.
 
+## Nobody is locked out
+
+A linked account is a way to sign in like the others. Whoever has one may remove their password and
+passkeys, and nobody can remove their last way.
+
+**One administrator always keeps a password or a passkey that works at the server's address.** The
+provider can break, and whoever runs it could sign in as every administrator with a linked account. Then
+someone has to be able to remove it without its help. The server refuses whatever would take the last
+one away: removing a password, a passkey, a person or the administrator role, also if two people do
+it at the same time. If there is none, because the server has another address now, it says so in its
+log. An administrator who comes through the provider can still manage everyone else then, and
+`./deploy/sign-in-link` makes a link as before.
+
+- A server that only has administrators with linked accounts is set up. Nobody gets to do that again.
+- A sign-in link ends everything from before, so also a linked account.
+
 ## Consequences
 
 - If the provider doesn't answer, nobody can change its settings, not even its name. They can still
