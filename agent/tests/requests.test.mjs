@@ -221,17 +221,29 @@ test("two accounts work at the same time, each with its own login", async () => 
 test("subagents can't use another account or key than their session", async () => {
   const home = await start(HOME_PLAN)
   const withKey = await run(opencode.sessions.create({ location: { directory: project }, model: model(WITH_KEY, "small") }))
-  const other = (id, name) => `ai-${id}/${name}`
-  for (const [session, chosen, secret, heard] of [
-    [home, other(WORK_PLAN, MODEL), "Only for work", "riley-at-home heard"],
-    [home, other(WITH_KEY, "small"), "Only for the key", "riley-at-home heard"],
-    [withKey, other(HOME_PLAN, MODEL), "Only for home", "The service heard"],
+  const at = (sub) => () => asked().filter((one) => one.sub === sub).map(({ body }) => body)
+  for (const [session, chosen, heard, others, prompt] of [
+    [home, `ai-${WORK_PLAN}/${MODEL}`, "riley-at-home heard", at(RILEY_AT_WORK.sub), "Not at work"],
+    [home, `ai-${WITH_KEY}/small`, "riley-at-home heard", () => atService, "Not with the key"],
+    [withKey, `ai-${HOME_PLAN}/${MODEL}`, "The service heard", at(RILEY.sub), "Not at home"],
   ]) {
-    const input = { agent: "general", description: "Helps", prompt: `${secret} please`, model: chosen }
-    const { said } = await ask(session, `tool: subagent ${JSON.stringify(input)}`)
-    console.log(said)
+    const input = { agent: "general", description: "Helps", prompt, model: chosen }
+    let { said } = await ask(session, `tool: subagent ${JSON.stringify(input)}`)
+    // The agent hears that by itself, sometimes only after its first answer.
+    const refused = /state=\W*error[^]*This session can only use its own AI connection/
+    if (!refused.test(said)) said = (await ask(session, "Did it help?")).said
+    assert.match(said, refused)
+    assert.ok(said.includes(heard))
+    assert.deepEqual(others().filter((body) => body.includes(prompt)), [])
   }
-  console.log(log.slice(-3000))
+  // Nothing at all, also no title.
+  assert.deepEqual(at(RILEY_AT_WORK.sub)(), [])
+
+  // Another model of the same account is fine.
+  const input = { agent: "general", description: "Helps", prompt: "For you too", model: `ai-${HOME_PLAN}/gpt-6.3-astra` }
+  await ask(home, `tool: subagent ${JSON.stringify(input)}`)
+  const helped = (body) => JSON.parse(body).model === "gpt-6.3-astra" && JSON.stringify(JSON.parse(body).input.at(-1)).includes("For you too")
+  await until(() => at(RILEY.sub)().some(helped))
 })
 
 test("a limit ends the work without another try, and only for its account", async () => {

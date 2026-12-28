@@ -617,6 +617,57 @@ async fn one_person_has_several_accounts_on_a_host() {
         .unwrap();
 }
 
+/// Both accounts are in the same daemon, and agents can name any model for a subagent.
+#[tokio::test]
+async fn an_agent_never_gets_to_another_account() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let (private, _) = place.sign_in(riley, "Private", "riley-private").await;
+    let (work, _) = place.sign_in(riley, "Work", "riley-work").await;
+    let subagent = |plan: &str, model: &str, prompt: &str| {
+        let input = json!({
+            "agent": "general", "description": "Helps",
+            "model": format!("ai-{plan}/{model}"), "prompt": prompt
+        });
+        format!("tool: subagent {input}")
+    };
+    let asked = async |sub: &str| {
+        let seen = place.openai.seen().await["requests"].take();
+        let all = seen.as_array().unwrap().clone().into_iter();
+        let all = all.filter(|one| one["path"] == "/v1/responses" && one["sub"] == sub);
+        all.map(|one| one["body"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let session = place
+        .start(riley, &work, &subagent(&private, MODEL, "Not for you"))
+        .await;
+    place.hears(riley, &session, "its own AI connection").await;
+    let prompt = subagent(&work, "gpt-6.3-astra", "For you too");
+    place.prompt(riley, &session, &prompt).await;
+    let helped = |body: &String| {
+        let body: Value = serde_json::from_str(body).unwrap();
+        body["model"] == "gpt-6.3-astra" && body.to_string().contains("For you too")
+    };
+    let has_helped = async {
+        while !asked("riley-work").await.iter().any(helped) {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let has_helped = timeout(Duration::from_secs(PATIENCE), has_helped).await;
+    assert!(has_helped.is_ok(), "{:?}", asked("riley-work").await);
+    // Not even a title.
+    assert_eq!(asked("riley-private").await, [""; 0]);
+
+    // Also the other way around, while the first one goes on.
+    let other = place
+        .start(riley, &private, &subagent(&work, MODEL, "Neither for you"))
+        .await;
+    place.hears(riley, &other, "its own AI connection").await;
+    for body in asked("riley-work").await {
+        assert!(!body.contains("Neither for you"), "{body}");
+    }
+}
+
 #[tokio::test]
 async fn signing_in_can_fail_and_start_again() {
     let place = Place::new().await;
