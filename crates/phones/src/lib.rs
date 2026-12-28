@@ -6,7 +6,7 @@
 //! and [`Answer::Asked`], the connection carries the bytes of HTTP/1.1, and the keeper doesn't look
 //! at them. After all others, it ends.
 
-use std::io;
+use std::{fmt, io};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -17,11 +17,13 @@ use uuid::Uuid;
 pub const VERSION: u32 = 1;
 
 /// Enough to name several thousand people.
-const LONGEST_LINE: usize = 256 * 1024;
+const LONGEST_ASK: usize = 256 * 1024;
+/// Neither side takes what the other says on trust. Answers are short, and end anything longer.
+const LONGEST_ANSWER: usize = 16 * 1024;
 
 /// What the server wants.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "ask", rename_all = "camelCase")]
+#[serde(tag = "ask", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Ask {
     /// What this container has and does. The answer is [`Answer::About`].
     About,
@@ -43,7 +45,8 @@ pub enum Ask {
 #[serde(
     tag = "answer",
     rename_all = "camelCase",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 pub enum Answer {
     About {
@@ -56,7 +59,7 @@ pub enum Answer {
     Opened {
         /// For `Authorization: Basic`, with the name `opencode`. It changes with every start, and
         /// never reaches a phone.
-        password: String,
+        password: Password,
         /// Where each machine has a folder, as an absolute path.
         machines: String,
     },
@@ -68,6 +71,28 @@ pub enum Answer {
     Refused {
         why: Why,
     },
+}
+
+/// It can't be printed by accident, so it never gets into a log or an error.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Password(String);
+
+impl Password {
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    /// Only for the OpenCode that it belongs to.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("(a password)")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,18 +129,18 @@ pub async fn ask<S: AsyncRead + AsyncWrite + Unpin>(
         ask,
     };
     send(stream, &sent).await?;
-    receive(stream).await
+    receive(stream, LONGEST_ANSWER).await
 }
 
 /// Reads what the server wants. Returns nothing after it refused a server with another version.
 pub async fn asked<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> io::Result<Option<Ask>> {
-    let Received { version, rest } = receive(stream).await?;
+    let Received { version, rest } = receive(stream, LONGEST_ASK).await?;
     if version != VERSION {
         let why = Why::Version;
         answer(stream, &Answer::Refused { why }).await?;
         return Ok(None);
     }
-    Ok(Some(serde_json::from_value(rest)?))
+    Ok(Some(serde_json::from_value(rest).map_err(unclear)?))
 }
 
 pub async fn answer<S: AsyncWrite + Unpin>(stream: &mut S, answer: &Answer) -> io::Result<()> {
@@ -129,13 +154,22 @@ async fn send<S: AsyncWrite + Unpin>(stream: &mut S, what: &impl Serialize) -> i
     stream.flush().await
 }
 
-/// Takes nothing of what comes after the line, because that is for someone else.
-async fn receive<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<T> {
+/// Leaves out the reason, because that can quote what arrived, also a password.
+fn unclear(_: serde_json::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "this line makes no sense")
+}
+
+/// Takes nothing of what comes after the line, because that is for someone else. The caller says how
+/// long this may take.
+async fn receive<T: DeserializeOwned>(
+    stream: &mut (impl AsyncRead + Unpin),
+    longest: usize,
+) -> io::Result<T> {
     let mut line = Vec::new();
     loop {
         match stream.read_u8().await? {
-            b'\n' => return Ok(serde_json::from_slice(&line)?),
-            _ if line.len() == LONGEST_LINE => return Err(io::ErrorKind::InvalidData.into()),
+            b'\n' => return serde_json::from_slice(&line).map_err(unclear),
+            _ if line.len() == longest => return Err(io::ErrorKind::InvalidData.into()),
             byte => line.push(byte),
         }
     }
@@ -153,7 +187,7 @@ mod tests {
         let (mut server, mut keeper) = duplex(1024);
         let person = Uuid::new_v4();
         let opened = Answer::Opened {
-            password: "secret".into(),
+            password: Password::new("secret".into()),
             machines: "/people/1/machines".into(),
         };
         let keep = async {
@@ -181,15 +215,35 @@ mod tests {
         let newer = json!({ "version": VERSION + 1, "ask": "somethingNew" });
         send(&mut server, &newer).await.unwrap();
         assert_eq!(asked(&mut keeper).await.unwrap(), None);
-        let told: Answer = receive(&mut server).await.unwrap();
+        let told: Answer = receive(&mut server, LONGEST_ANSWER).await.unwrap();
         assert_eq!(told, Answer::Refused { why: Why::Version });
     }
 
     #[tokio::test]
     async fn a_line_without_an_end_is_refused() {
-        let endless = vec![b' '; LONGEST_LINE + 1];
-        let read = receive::<Ask>(&mut endless.as_slice()).await;
+        let endless = vec![b' '; LONGEST_ANSWER + 1];
+        let read = receive::<Answer>(&mut endless.as_slice(), LONGEST_ANSWER).await;
         assert_eq!(read.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn no_password_is_ever_printed() {
+        let opened = Answer::Opened {
+            password: Password::new("hush".into()),
+            machines: "/1".into(),
+        };
+        assert!(!format!("{opened:?}").contains("hush"));
+        for line in [
+            r#"{"answer":"opened","password":{"is":"hush"},"machines":"/1"}"#,
+            r#"{"answer":"opened","password":"hush","machines":7}"#,
+            r#"{"answer":"opened","password":"hush","machines":"/1","hush":"more"}"#,
+            r#"{"answer":"hush"}"#,
+        ] {
+            let line = format!("{line}\n");
+            let read = receive::<Answer>(&mut line.as_bytes(), LONGEST_ANSWER).await;
+            let error = read.unwrap_err();
+            assert!(!format!("{error} {error:?}").contains("hush"), "{line}");
+        }
     }
 
     /// Stand-ins in other languages write these by hand.
