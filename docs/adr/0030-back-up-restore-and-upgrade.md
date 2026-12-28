@@ -83,6 +83,31 @@ ticket of its own.
 
 Older workers would still delete what isn't on the list, so `OLDEST_WORKER` starts with this.
 
+## Logins of AI plans
+
+Logins for Claude and ChatGPT are only in the agent daemons, so they don't go back with the
+database. What the daemon has counts, and the page shows it once the server is open:
+
+- **A login that is newer than the backup** keeps working. OpenAI replaces a login each time it is
+  renewed, so the one in use is almost always newer.
+- **An account whose login is gone** comes back, because its owner may have signed out after the
+  backup. The page says that they aren't signed in to it. They sign in again or remove it.
+- **A login whose account isn't in the backup** ends. Nobody could see it or sign out of it any
+  more. After a restore, each daemon says once which logins it has. For those that the server
+  doesn't know, it adds an account that is already signing out, so all goes as if its owner had
+  done that. If OpenAI doesn't confirm it, they hear that too, with the name "From before the
+  restore", because nobody knows the real one.
+
+Each daemon starts once for that after an administrator opens the server, also if nobody works
+there. It waits for room like any other, and no agent goes on. Until then, such a login stays on its
+host, and nothing uses it. A daemon belongs to one person and has only their logins, so nobody gets
+another person's. One that is given back goes to the owner that its host names. One without an owner
+stays stopped, and its logins go with it once an administrator deletes it. Nobody ends those at
+OpenAI, which does that itself after 30 days without use.
+
+The reminder that OpenAI didn't confirm a sign-out is only in the database. So a restore can bring
+back one that its owner has settled, and lose one that is newer than the backup.
+
 ## Closed until an administrator opens it
 
 A backup also brings back what was taken away since: people who left, administrators who aren't any
@@ -139,7 +164,7 @@ could prevent that.
 
 ## Consequences
 
-- Files in sandboxes and Claude logins stay on their hosts, and aren't in a backup.
+- Files in sandboxes and logins of AI plans stay on their hosts, and aren't in a backup.
 - Losing the encryption key costs the saved AI keys. If only a backup is left, every host also has
   to join again, because the certificate's key can't be read either.
 - After a restore, everyone signs in again. A browser or device that was signed out after the

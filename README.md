@@ -83,7 +83,8 @@ This makes a backup while the server runs, best on another disk or computer:
 It checks each backup and keeps the newest 14. One is a single file with people, hosts, access,
 conversations, AI accounts and `deploy/.env`. **Keep it as safe as the server.** Only the AI keys,
 the files of prompts that still wait and the key of the server's certificate are encrypted.
-Everyone's conversations and hashes of their passwords aren't. While it works, it needs about twice the space of the finished file.
+Everyone's conversations and hashes of their passwords aren't. While it works, it needs about twice
+the space of the finished file.
 
 **The encryption key isn't in there, and you need it to restore.** Show it once, and keep it
 apart from the backups, such as in a password manager. It never changes:
@@ -95,8 +96,8 @@ apart from the backups, such as in a password manager. It never changes:
 The server also seals each backup with that key. Without the key, nobody can change a backup
 unnoticed, for example to add an administrator.
 
-Files in sandboxes and people's Claude logins aren't in a backup either. They are on the hosts.
-Neither is a certificate of your own.
+Files in sandboxes aren't in a backup either, and neither are people's logins for Claude and ChatGPT.
+They are on the hosts. A certificate of your own isn't in there either.
 
 To make one every night, put the folder in `deploy/.env` as `SWARM_BACKUP_FOLDER`, and add this
 line with `crontab -e`. Use a user who may run Docker:
@@ -137,6 +138,11 @@ nothing. So if it was the wrong backup, you can still restore another one with `
 server is open, everyone signs in again, and connects OpenCode again. Whoever connected GitHub also
 signs in there again, on the page "Git connections". Stopped sandboxes and agents wait until someone
 starts them.
+
+Logins for Claude and ChatGPT keep working, also if they are newer than the backup. The page "AI
+connections" says if someone has to sign in again. Accounts that people added after the backup are
+gone, and their logins end by themselves once the server is open and the host is connected. People
+add those accounts again.
 
 Sandboxes that are newer than the backup stay on their hosts. Once a host is connected, people find
 theirs again, stopped and with the name "From before the restore". The page of the host says if it

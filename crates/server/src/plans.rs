@@ -2,7 +2,9 @@
 //! host has. This knows whether it is there, but never sees it. What is different for each
 //! service is in a module of its own, such as [`crate::claude`].
 
-use serde::Serialize;
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, types::Json};
 use time::{OffsetDateTime, macros::format_description};
@@ -11,19 +13,22 @@ use uuid::Uuid;
 use crate::{
     access::usable_machine,
     agents::Agents,
-    hosts::{Hosts, Machine, lock_host_of_machine},
+    claude,
+    hosts::{Hosts, Machine, lock_host, lock_host_of_machine},
     identity::SignedIn,
     limits::Capacity,
     people::lock_owner,
     providers::Model,
     repositories::{Clones, SIGNED_OUT as SIGNED_OUT_FIRST},
-    sandboxes::Denied,
+    sandboxes::{Denied, GIVEN_BACK},
     sessions::{AGENT, needs_agent, stop_using},
 };
 
 /// How long the agent daemon runs for someone who signs in.
 pub const SIGN_IN_MINUTES: i32 = 15;
 const MOST_MODELS: usize = 100;
+/// How many unknown logins of one agent daemon this ends.
+const MOST_LOGINS: usize = 100;
 const LONGEST_TEXT: usize = 200;
 pub const LONGEST_PROBLEM: usize = 1000;
 
@@ -139,7 +144,7 @@ impl Usable {
     }
 }
 
-#[derive(serde::Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct PlanMachine {
     pub id: Uuid,
     pub name: String,
@@ -422,6 +427,83 @@ pub async fn forget(pool: &PgPool, agent: Uuid, plan: Uuid, confirmed: bool) -> 
     .bind(agent)
     .execute(&mut *change)
     .await?;
+    change.commit().await
+}
+
+/// What an agent daemon has saved, whether or not that still works.
+#[derive(Deserialize)]
+pub struct Logins {
+    claude: bool,
+    /// The IDs of their plans here.
+    chatgpt: Vec<Uuid>,
+}
+
+/// Has an agent daemon end those logins that are newer than the backup which was restored. Their
+/// plans come back for that, as ones that are signing out. Nobody can use them until they are gone.
+pub async fn end_unknown(pool: &PgPool, agent: Uuid, has: &Logins) -> sqlx::Result<()> {
+    let mut change = pool.begin().await?;
+    let found: Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT owner_id, host_id FROM agents WHERE id = $1")
+            .bind(agent)
+            .fetch_optional(&mut *change)
+            .await?;
+    let Some((owner, host)) = found else {
+        return Ok(());
+    };
+    lock_owner(&mut change, owner).await?;
+    lock_host(&mut change, host).await?;
+    let all: Vec<Uuid> = has.chatgpt.iter().copied().take(MOST_LOGINS).collect();
+    let known: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM ai_connections WHERE id = ANY($1)")
+        .bind(&all)
+        .fetch_all(&mut *change)
+        .await?;
+    let known: HashSet<Uuid> = known.into_iter().collect();
+    let unknown: HashSet<Uuid> = all.into_iter().filter(|id| !known.contains(id)).collect();
+    let mut names = (1..=1000).map(|number| match number {
+        1 => GIVEN_BACK.to_owned(),
+        _ => format!("{GIVEN_BACK} {number}"),
+    });
+    let mut plans = Vec::new();
+    for id in unknown {
+        // Nobody knows what they were called, and names can't be the same.
+        for name in names.by_ref() {
+            let added = sqlx::query(
+                "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
+                 VALUES ($1, $2, $3, 'chatgpt-plan', $4) ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(owner)
+            .bind(name)
+            .bind(agent)
+            .execute(&mut *change)
+            .await?;
+            if added.rows_affected() > 0 {
+                plans.push(id);
+                break;
+            }
+        }
+    }
+    if has.claude {
+        let added: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
+             VALUES ($1, $2, $3, 'claude-plan', $4) ON CONFLICT DO NOTHING RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(owner)
+        .bind(claude::NAME)
+        .bind(agent)
+        .fetch_optional(&mut *change)
+        .await?;
+        plans.extend(added);
+    }
+    sqlx::query("INSERT INTO plans (id, login, signing_out) SELECT unnest($1::uuid[]), true, true")
+        .bind(plans)
+        .execute(&mut *change)
+        .await?;
+    sqlx::query("UPDATE agents SET logins_unchecked = false WHERE id = $1")
+        .bind(agent)
+        .execute(&mut *change)
+        .await?;
     change.commit().await
 }
 

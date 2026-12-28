@@ -94,6 +94,8 @@ export class ChatGPT {
     }
   }
 
+  /** The plans that something is saved for here, also those that the server doesn't want. */
+  saved = () => this.logins.saved()
   begin = (id: string, port?: number | null) => this.logins.begin(id, port)
   finish = (id: string, address: string) => this.logins.finish(id, address)
 

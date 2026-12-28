@@ -9,7 +9,7 @@ use std::process::Stdio;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use support::{
-    browser::{Browser, done, person, refused, set_access},
+    browser::{Browser, PASSWORD, done, person, refused, set_access},
     commands::Running,
     home::{Home, docker, id},
 };
@@ -854,4 +854,100 @@ async fn signing_in_can_fail_and_start_again() {
     let new = json!({ "machineId": id(&place.home.machine), "name": "Mine" });
     let answer = riley.post("/chatgpt-plans", new).await;
     refused(answer, StatusCode::NOT_FOUND).await;
+}
+
+/// Only the daemons have the logins, so those go on while the server goes back.
+#[tokio::test]
+async fn a_restore_keeps_newer_logins_and_ends_those_without_an_account() {
+    let mut place = Place::new().await;
+    let riley = &place.home.riley;
+    // OpenAI replaces this login with each use, also after the backup.
+    place.openai.ask("set", json!({ "lifetime": 60 })).await;
+    let (kept, _) = place.sign_in(riley, "Kept", "riley-kept").await;
+    place.openai.ask("set", json!({ "lifetime": 3600 })).await;
+    let (left, _) = place.sign_in(riley, "Left", "riley-left").await;
+    let session = place.start(riley, &kept, "Before").await;
+    place
+        .hears(riley, &session, "riley-kept heard: Before")
+        .await;
+    place.home.server.process.kill().await.unwrap();
+    let backup = place.home.database.back_up().await;
+    place.home.start_server_again().await;
+
+    let Home {
+        alex, riley, host, ..
+    } = &place.home;
+    alex.wait_until_online(host, true).await;
+    place.prompt(riley, &session, "Since the backup").await;
+    place
+        .hears(riley, &session, "riley-kept heard: Since the backup")
+        .await;
+    done(riley.delete(&format!("/chatgpt-plans/{left}")).await).await;
+    place.names(riley, &["Kept"]).await;
+    place.sign_in(riley, "Newer", "riley-newer").await;
+    // Not even the daemon of this one is in the backup.
+    place.sign_in(alex, "Mine", "alex").await;
+    let all = json!(["alex", "riley-kept", "riley-newer"]);
+    place.openai.wait_for("open", all.clone()).await;
+
+    place.home.server.process.kill().await.unwrap();
+    place.home.database.restore(backup).await;
+    place.home.start_server_again().await;
+    let Home {
+        alex, riley, host, ..
+    } = &place.home;
+    done(alex.sign_in("alex", PASSWORD).await).await;
+    alex.wait_until_online(host, true).await;
+    // It may be the wrong backup.
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(place.openai.seen().await["open"], all);
+
+    // Nobody has to start anything for this.
+    place.home.open().await;
+    place.openai.wait_for("open", json!(["riley-kept"])).await;
+    place.names(riley, &["Kept", "Left"]).await;
+    place.names(alex, &[]).await;
+    let shown = place
+        .plan(riley, &left, |plan| plan["signedIn"] == false)
+        .await;
+    let problem = shown["problem"].as_str().unwrap();
+    let expected = "You aren't signed in to your ChatGPT account \"Left\" on this machine.";
+    assert!(problem.starts_with(expected), "{problem}");
+    place
+        .plan(riley, &kept, |plan| plan["usable"] == true)
+        .await;
+    place.prompt(riley, &session, "After the restore").await;
+    place
+        .hears(riley, &session, "riley-kept heard: After the restore")
+        .await;
+    for person in [alex, riley] {
+        assert_eq!(person.json("/chatgpt-sign-outs").await, json!([]));
+    }
+
+    // Its owner also hears of one that OpenAI doesn't end, although nobody knows its name.
+    let (lost, _) = place.sign_in(riley, "Lost", "riley-lost").await;
+    let trouble = json!({ "trouble": { "/api/accounts/oauth/revoke": 503 } });
+    place.openai.ask("set", trouble).await;
+    place.home.server.process.kill().await.unwrap();
+    let forget = format!(
+        "DELETE FROM ai_connections WHERE id = '{lost}'; UPDATE agents SET logins_unchecked = true"
+    );
+    place.home.database.run(&forget).await;
+    place.home.start_server_again().await;
+    let riley = &place.home.riley;
+    let told = |all: &Value| all.as_array().is_some_and(|all| !all.is_empty());
+    let told = riley
+        .wait_within(PATIENCE, "/chatgpt-sign-outs", told)
+        .await;
+    assert_eq!(
+        [&told[0]["id"], &told[0]["name"]],
+        [&*lost, "From before the restore"]
+    );
+    let files = place
+        .in_daemons("ls /home/agent/.swarm-daemon/chatgpt")
+        .await;
+    assert!(
+        files.iter().all(|files| !files.contains(&lost)),
+        "{files:?}"
+    );
 }

@@ -33,7 +33,7 @@ use crate::{
 /// What personal sandboxes are called.
 const PERSONAL: &str = "Personal sandbox";
 /// And those that only their host still knew. Names aren't stored there.
-const GIVEN_BACK: &str = "From before the restore";
+pub const GIVEN_BACK: &str = "From before the restore";
 
 #[derive(Clone)]
 pub struct Sandboxes {
@@ -645,8 +645,8 @@ impl Sandboxes {
             let Some(machine) = kept.machine else {
                 sqlx::query(
                     "INSERT INTO agents (id, host_id, owner_id, backend, cpu_millis, memory_mb,
-                         outlived_restore)
-                     SELECT $1, $2, id, $4, $5, $6, true FROM users
+                         outlived_restore, logins_unchecked)
+                     SELECT $1, $2, id, $4, $5, $6, true, true FROM users
                      WHERE id = $3 AND NOT EXISTS (SELECT 1 FROM removed_sandboxes WHERE id = $1)
                      -- They may have a newer one here, and can only use one.
                      ON CONFLICT DO NOTHING",

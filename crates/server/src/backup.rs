@@ -215,7 +215,9 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
         "UPDATE git_connections SET access_token = NULL, access_ends_at = NULL,
              renewal_token = NULL, renewed_at = NULL",
         "DELETE FROM git_given",
-        "UPDATE agents SET outlived_restore = true",
+        "UPDATE agents SET outlived_restore = true, logins_unchecked = true",
+        // Nobody waits for these any more. Otherwise the page wouldn't say who isn't signed in.
+        "UPDATE plans SET signing_in_until = NULL",
     ] {
         sqlx::query(query).execute(&mut *change).await?;
     }

@@ -194,6 +194,17 @@ export class Logins {
     return login
   }
 
+  /** The plans that something is saved for here, whether or not the server knows them. */
+  saved = async () => {
+    const files = await readdir(FOLDER).catch((error) => {
+      if (error.code === "ENOENT") return []
+      throw error
+    })
+    // Also what a daemon left that ended while it saved a login.
+    const ids = files.map((name) => name.replace(/\.json(\.new)?$/, "")).filter((name) => ID.test(name))
+    return [...new Set(ids)]
+  }
+
   /** Makes the link where the person signs in, see {@link Login.begin}. */
   begin = async (id: string, port?: number | null) => this.of(id).begin(await this.hostID(), port)
 
@@ -202,9 +213,7 @@ export class Logins {
     const finished = this.last.then(async () => {
       const host = await this.hostID()
       // Also those that nothing used since this daemon started.
-      const files = await readdir(FOLDER)
-      const saved = files.map((name) => name.replace(/\.json$/, "")).filter((name) => ID.test(name))
-      const others = saved.filter((one) => one !== id).map(this.of)
+      const others = (await this.saved()).filter((one) => one !== id).map(this.of)
       for (const one of others) await one.exists()
       return this.of(id).finish(address, host, others)
     })

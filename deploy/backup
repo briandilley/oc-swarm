@@ -92,5 +92,5 @@ echo
 echo "Restoring needs encryption key $number, which isn't in there. Keep that somewhere else,"
 echo "such as in a password manager. To see it: ./deploy/backup --show-key"
 echo
-echo "Also not in there: the files in sandboxes and people's Claude logins, which are on their"
-echo "hosts$([ -z "$(setting SWARM_TLS_CERT)" ] || echo ", and your own certificate with its key")."
+echo "Also not in there: the files in sandboxes and people's logins for Claude and ChatGPT, which"
+echo "are on their hosts$([ -z "$(setting SWARM_TLS_CERT)" ] || echo ", and your own certificate with its key")."

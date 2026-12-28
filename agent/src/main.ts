@@ -107,6 +107,8 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
     await claude.allow(plan)
     await chatgpt.allow(plans ?? [])
     response.writeHead(204).end()
+  } else if (kind === "logins") {
+    send(response, 200, { claude: claude.isSaved(), chatgpt: await chatgpt.saved() })
   } else if (kind === "plan" && id === "sign-out") {
     response.writeHead((await claude.signOut()) ? TAKEN.taken : TAKEN.later).end()
   } else if (kind === "tools") {

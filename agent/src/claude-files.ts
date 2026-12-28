@@ -50,6 +50,9 @@ export const isInstalled = () =>
 
 export const hasLogin = async () => existsSync(LOGIN)
 
+/** Whether anything is left of a plan, also if its login doesn't work any more. */
+export const hasAnything = () => existsSync(OWN)
+
 /** Changes when the programs arrive, and when somebody signs in or out. */
 export async function look() {
   const login = await stat(LOGIN).catch(() => undefined)

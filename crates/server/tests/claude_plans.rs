@@ -1151,6 +1151,39 @@ async fn copies_and_logins_are_deleted() {
     riley.wait_within(PATIENCE, "/claude-plans", gone).await;
 }
 
+/// It is newer than the backup, so nobody could sign out of it any more.
+#[tokio::test]
+async fn a_restore_ends_a_login_without_an_account() {
+    let mut place = Place::new().await;
+    place.home.server.process.kill().await.unwrap();
+    let backup = place.home.database.back_up().await;
+    place.home.start_server_again().await;
+    let (alex, host) = (&place.home.alex, &place.home.host);
+    alex.wait_until_online(host, true).await;
+    place.sign_in("login").await;
+    place.plan(|plan| plan["signedIn"] == true).await;
+    let login = "/claude/config/.credentials.json";
+    assert!(place.files().await.contains(login));
+
+    place.home.server.process.kill().await.unwrap();
+    place.home.database.restore(backup).await;
+    place.home.start_server_again().await;
+    place.home.open().await;
+    let gone = async {
+        while place.files().await.contains("/claude/") {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let gone = timeout(Duration::from_secs(PATIENCE), gone).await;
+    assert!(gone.is_ok(), "{}", place.files().await);
+    let nothing = |all: &Value| *all == json!([]);
+    let riley = &place.home.riley;
+    riley.wait_within(PATIENCE, "/claude-plans", nothing).await;
+    // Riley can sign in again right away.
+    place.sign_in("login").await;
+    place.plan(|plan| plan["signedIn"] == true).await;
+}
+
 #[tokio::test]
 async fn claude_code_hears_of_the_files_of_a_prompt() {
     let place = Place::new().await;

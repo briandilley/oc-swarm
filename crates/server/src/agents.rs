@@ -439,6 +439,11 @@ impl Inner {
     async fn follow(self: &Arc<Self>, agent: &Agent, followed: &Followed) -> anyhow::Result<()> {
         // Before it has any keys, so that nothing goes on in a deleted session.
         self.delete(agent, true).await;
+        // Also before it hears of any plan, so that nobody signs in at the same time.
+        if let Err(error) = self.check_logins(agent).await {
+            let error = format!("{error:#}");
+            tracing::warn!(agent = %agent.id, error, "can't see yet which logins an agent daemon has");
+        }
         let deleting = async {
             loop {
                 sleep(DELIVER_EVERY).await;
@@ -1157,6 +1162,27 @@ impl Inner {
         Ok(())
     }
 
+    /// After a restore, has a daemon end the logins that nobody here knows any more.
+    async fn check_logins(&self, agent: &Agent) -> anyhow::Result<()> {
+        let unchecked: Option<bool> =
+            sqlx::query_scalar("SELECT logins_unchecked FROM agents WHERE id = $1")
+                .bind(agent.id)
+                .fetch_optional(&self.pool)
+                .await?;
+        if unchecked != Some(true) {
+            return Ok(());
+        }
+        let answer = self.ask(agent, "logins", &()).await?;
+        if !answer.status().is_success() {
+            bail!("it answered with {}", answer.status());
+        }
+        let answer = timeout(ANSWER_TIMEOUT, read(answer, LONGEST_LINE)).await??;
+        plans::end_unknown(&self.pool, agent.id, &serde_json::from_slice(&answer)?).await?;
+        // It may have run only for this.
+        self.hosts.sync(agent.host_id);
+        Ok(())
+    }
+
     /// Has a daemon delete those of its owner's logins that it has to.
     async fn sign_out(&self, agent: &Agent) -> anyhow::Result<()> {
         let mut failed = Ok(());
@@ -1376,9 +1402,10 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
         cpu_millis: i32,
         memory_mb: i32,
         active: bool,
+        logins_unchecked: bool,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, owner_id, backend, cpu_millis, memory_mb,
+        "SELECT id, owner_id, backend, cpu_millis, memory_mb, logins_unchecked,
              id IN (SELECT id FROM active_agents) AS active
          FROM agents a WHERE host_id = $1",
     )
@@ -1409,6 +1436,14 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
     .bind(host)
     .fetch_all(pool)
     .await?;
+    // Those that nobody knows any more have to end at their AI service too.
+    for row in rows.iter().filter(|row| row.logins_unchecked) {
+        let both = claude::DESTINATIONS.iter().chain(&chatgpt::DESTINATIONS);
+        destinations
+            .entry(row.id)
+            .or_default()
+            .extend(both.map(|one| String::from(*one)));
+    }
     let mut claude = HashMap::new();
     for (agent, provider, needs_program, asked) in &plans {
         let needed: &[&str] = if provider == plans::CLAUDE {

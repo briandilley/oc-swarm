@@ -36,7 +36,9 @@ const REQUESTS = {
   connections: like({
     services: many(like({ id: text, provider: text, address: maybe(text), key: text, models: many(text) })),
     plan: flag,
+    chatgpt: many(text),
   }),
+  logins: () => true,
   follow: numbers,
   "plan/sign-out": () => true,
   prompts: prompt,
@@ -203,6 +205,8 @@ function serve(url, body, response) {
       return send(session ? session.stop(body) : { missing: body.prompts, last: 0 })
     case "usage":
       return send(session ? session.usage(body) : { counted: {}, used: [], worked: [], tools: [], more: false })
+    case "logins":
+      return send({ claude: false, chatgpt: [] })
     case "changes":
       return send({
         files: [

@@ -138,6 +138,9 @@ export class Claude {
     await files.endAll()
   }
 
+  /** Whether anything is saved for a plan here, also if the server doesn't want one. */
+  isSaved = () => files.hasAnything()
+
   /** Whether prompts can go to it. Otherwise they have to wait. */
   isReady = () => this.allowed && this.isSignedIn()
 
