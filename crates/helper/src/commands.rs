@@ -408,7 +408,7 @@ pub async fn end(groups: &[String]) -> Result<Body, Stop> {
 fn supervisors(groups: &[String]) -> Vec<Pid> {
     let is_one = |process: &Pid| {
         let words = processes::arguments(*process);
-        let mut words = words.iter();
+        let mut words = words.iter().skip(1);
         words
             .next()
             .is_some_and(|word| word == SUPERVISE.as_bytes())

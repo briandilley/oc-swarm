@@ -14,11 +14,10 @@ pub fn all() -> impl Iterator<Item = Pid> {
     all.filter_map(|process| Pid::from_raw(process.file_name().to_str()?.parse().ok()?))
 }
 
-/// What it was started with, after the name of the program. Empty if it has ended.
+/// What it was started with. The name of the program comes first. Empty if it has ended.
 pub fn arguments(process: Pid) -> Vec<Vec<u8>> {
     let line = fs::read(format!("/proc/{}/cmdline", number(process))).unwrap_or_default();
-    let words = line.split(|byte| *byte == 0).skip(1);
-    words.map(<[u8]>::to_vec).collect()
+    line.split(|byte| *byte == 0).map(<[u8]>::to_vec).collect()
 }
 
 /// The file of its program. Nothing for what belongs to Linux itself, and for what has just ended.

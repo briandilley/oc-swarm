@@ -38,7 +38,7 @@ pub fn all() -> impl Iterator<Item = Pid> {
     all.unwrap_or_default().into_iter()
 }
 
-/// What it was started with, after the name of the program. Empty if it has ended.
+/// What it was started with. The name of the program comes first. Empty if it has ended.
 pub fn arguments(process: Pid) -> Vec<Vec<u8>> {
     let started = libproc::started_with(process);
     let started = started.and_then(|all| Started::parse(&all));
@@ -77,7 +77,7 @@ impl Started {
         let rest = &rest[rest.iter().position(|byte| *byte == 0)?..];
         let rest = &rest[rest.iter().position(|byte| *byte != 0)?..];
         let mut words = rest.split(|byte| *byte == 0).map(<[u8]>::to_vec);
-        let arguments = words.by_ref().take(count).skip(1).collect();
+        let arguments = words.by_ref().take(count).collect();
         Some(Self {
             arguments,
             environment: words.collect(),
@@ -242,7 +242,7 @@ mod tests {
         let mut all = 3_i32.to_ne_bytes().to_vec();
         all.extend(b"/opt/bin/node\0\0\0\0node\0\0a b\0HOME=/alex\0SWARM_SUPERVISOR=70\0\0");
         let started = Started::parse(&all).unwrap();
-        assert_eq!(started.arguments, [&b""[..], b"a b"]);
+        assert_eq!(started.arguments, [&b"node"[..], b"", b"a b"]);
         assert_eq!(started.environment[0], b"HOME=/alex");
         assert!(started.environment.contains(&b"SWARM_SUPERVISOR=70".into()));
 
@@ -270,7 +270,7 @@ mod tests {
         nap.wait().unwrap();
         assert_eq!(found.0, Some("/bin/sleep".into()));
         assert_eq!(found.1.as_deref(), Some("sleep"));
-        assert_eq!(found.2, [b"60"]);
+        assert_eq!(found.2, [&b"/bin/sleep"[..], b"60"]);
         assert!(is_there);
         assert!(all().all(|one| one != process));
         // launchd belongs to somebody else, whose arguments are none of our business.
