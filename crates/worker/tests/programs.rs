@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     net::IpAddr,
     sync::{
-        Arc, LazyLock,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -17,7 +17,7 @@ use std::{
 use support::{Helper, OWN, TestQemu, export, helpers, no_agents, spec, tools};
 use swarm_protocol::{
     VM_NETWORK_CONNECTIONS,
-    v1::{Machine, Network as Policy, NetworkKind, Sandbox, Sandboxes, sandbox::Wanted},
+    v1::{Machine, Network as Policy, NetworkKind, Refused, Sandbox, Sandboxes, sandbox::Wanted},
 };
 use swarm_worker::{
     backend::{Backend, Spec},
@@ -53,7 +53,7 @@ const todo = {
   async connect(...places) {
     for (const place of places) {
       const split = place.lastIndexOf(':'), start = performance.now()
-      const how = await failure(() => open(place.slice(0, split), place.slice(split + 1)))
+      const how = await failure(() => open(place.slice(0, split).replace(/[\[\]]/g, ''), place.slice(split + 1)))
       console.log(place, how, Math.round(performance.now() - start))
     }
   },
@@ -98,14 +98,19 @@ static BRIDGE: LazyLock<IpAddr> = LazyLock::new(|| {
 static MOVED: AtomicBool = AtomicBool::new(false);
 
 /// The names of this test. Nothing here asks a real name server.
-fn known(name: &str) -> Option<IpAddr> {
-    match name {
+fn known(name: &str) -> Option<Option<IpAddr>> {
+    LOOKED_UP.lock().unwrap().push(name.into());
+    Some(match name {
         "shop.test" | "other.test" | tools::NAME => Some(OWN.0.into()),
         "moves.test" if !MOVED.load(Ordering::Relaxed) => Some(OWN.0.into()),
         "moves.test" | "metadata.test" => Some("169.254.169.254".parse().unwrap()),
+        "gone.test" => None,
         _ => Some("127.0.0.1".parse().unwrap()),
-    }
+    })
 }
+
+/// Every name that the worker really asked about.
+static LOOKED_UP: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Only this test's own addresses, in place of what is public.
 fn network() -> Network {
@@ -250,15 +255,20 @@ impl Home {
         heard
     }
 
-    /// What the administrator sees, sorted.
-    async fn refused(&self) -> Vec<String> {
+    /// What the administrator sees.
+    async fn listed(&self) -> Vec<Refused> {
         let mut reports = self.keeper.reports();
         // The current look may have started before.
         for _ in 0..2 {
             reports.changed().await.unwrap();
         }
-        let refused = &reports.borrow().reports[0].refused;
-        let mut refused: Vec<_> = refused.iter().map(|one| one.destination.clone()).collect();
+        reports.borrow().reports[0].refused.clone()
+    }
+
+    /// Only the destinations, sorted.
+    async fn refused(&self) -> Vec<String> {
+        let listed = self.listed().await.into_iter();
+        let mut refused: Vec<_> = listed.map(|one| one.destination).collect();
         refused.sort();
         refused
     }
@@ -310,9 +320,21 @@ async fn programs_connect_by_the_same_rules(home: &Home) {
             &format!("moves.test:{ECHOES}"),
             "metadata.test",
             "*.inside.test",
+            "gone.test",
         ],
     );
     assert_eq!(home.run("names").await, "1 true true ENODATA");
+    // Only names that are approved with some port are ever looked up. Programs hear at once if one
+    // of those doesn't exist, and about others when they connect.
+    LOOKED_UP.lock().unwrap().clear();
+    assert_eq!(home.connect(&["gone.test:443"]).await, ["ENOTFOUND"]);
+    assert_eq!(home.connect(&["secret.other.test:443"]).await, [REFUSED]);
+    let looked_up = std::mem::take(&mut *LOOKED_UP.lock().unwrap());
+    assert!(
+        looked_up.iter().all(|name| name == "gone.test"),
+        "{looked_up:?}"
+    );
+    assert!(!looked_up.is_empty());
     // Another name or no name for the same place isn't approved, nor is another port.
     let places = [&*shop, &other, "shop.test:22", "example.com:443"];
     let heard = home.connect(&places).await;
@@ -327,6 +349,7 @@ async fn programs_connect_by_the_same_rules(home: &Home) {
         "example.com",
         "metadata.test",
         &other,
+        "secret.other.test",
         "shop.test:22",
     ];
     assert_eq!(refused, expected);
@@ -366,6 +389,26 @@ async fn programs_connect_by_the_same_rules(home: &Home) {
         let (how, time) = heard.split_once(' ').unwrap();
         assert_eq!(how, REFUSED);
         assert!(time.parse::<u32>().unwrap() < 1000, "{heard}");
+    }
+    let newer = [
+        "[2001:db8::9]:443",
+        "[2606:4700::1111]:8443",
+        "[fd00::1]:80",
+    ];
+    let heard = home.connect(&newer).await;
+    assert_eq!(heard, [REFUSED; 3]);
+    // The administrator sees these too, each once, and why.
+    let listed = home.listed().await;
+    let (udp, newer) = ("not UDP", "IPv6 addresses only work through the proxy");
+    for (place, reason) in [
+        (&*shop, udp),
+        (&format!("203.0.113.9:{ECHOES}"), udp),
+        ("[2001:db8::9]", newer),
+        ("[2606:4700::1111]:8443", newer),
+        ("[fd00::1]", newer),
+    ] {
+        let is = |one: &&Refused| one.destination == place && one.reason.contains(reason);
+        assert_eq!(listed.iter().filter(is).count(), 1, "{place}: {listed:?}");
     }
     // An ordinary user can't change any of that.
     let change = "ip link set net0 down 2>&1; ip addr add 10.9.9.9/32 dev net0 2>&1; \

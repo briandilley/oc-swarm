@@ -1,12 +1,14 @@
-//! Names in a sandbox without a network of its own. Nobody else is asked about them, because
-//! already a question could carry data out. Each name gets an address that only means something
-//! here, and the worker gets the name once a program connects to that.
+//! Names in a sandbox without a network of its own. Each gets an address that only means something
+//! here, and the worker gets the name once a program connects to that. Before, the worker only says
+//! whether an approved name exists. Nobody is asked about others, because already a question could
+//! carry data out.
 
 use std::{
     collections::HashMap,
     hash::{BuildHasher, RandomState},
     net::Ipv4Addr,
     ops::Range,
+    time::{Duration, Instant},
 };
 
 /// 198.18.0.0/15, which is for tests between networks, so nothing on the internet has one of them.
@@ -34,6 +36,27 @@ pub struct Names {
 struct Known {
     name: String,
     used: u64,
+    /// When the worker last said that it exists.
+    exists: Option<Instant>,
+}
+
+/// An answer, unless the name turns out not to exist.
+#[derive(Debug, PartialEq)]
+pub struct Answer {
+    pub packet: Vec<u8>,
+    /// What the worker has to be asked about first.
+    pub unsure: Option<String>,
+    /// Where the question ends.
+    end: usize,
+}
+
+impl Answer {
+    pub fn no_such_name(mut self) -> Vec<u8> {
+        self.packet.truncate(self.end);
+        self.packet[3] = 0b1000_0000 | NO_SUCH_NAME;
+        self.packet[7] = 0;
+        self.packet
+    }
 }
 
 impl Names {
@@ -49,7 +72,7 @@ impl Names {
     }
 
     /// Answers a question in the way that name servers do. Returns nothing if it isn't one.
-    pub fn answer(&mut self, question: &[u8]) -> Option<Vec<u8>> {
+    pub fn answer(&mut self, question: &[u8]) -> Option<Answer> {
         let head = question.first_chunk::<HEAD>()?;
         // An answer, or something else than an ordinary question, or not exactly one.
         if head[2] & 0b1111_1000 != 0 || head[4..6] != [0, 1] {
@@ -68,6 +91,7 @@ impl Names {
             NO_SUCH_NAME
         };
         answer[3] = 0b1000_0000 | result;
+        let unsure = name.clone().filter(|name| !self.surely_exists(name));
         // Anything else than such an address has an empty answer. So programs don't try IPv6.
         if let Some(name) = name.filter(|_| kind == ADDRESS) {
             answer[7] = 1;
@@ -78,7 +102,26 @@ impl Names {
             answer.extend([0, 4]);
             answer.extend(self.address(name).octets());
         }
-        Some(answer)
+        Some(Answer {
+            packet: answer,
+            unsure,
+            end,
+        })
+    }
+
+    fn surely_exists(&self, name: &str) -> bool {
+        let known = self.by_name.get(name);
+        let known = known.and_then(|address| self.by_address.get(address)?.exists);
+        known.is_some_and(|since| since.elapsed() < Duration::from_secs(VALID.into()))
+    }
+
+    /// The worker doesn't have to be asked again for a while.
+    pub fn exists(&mut self, name: &str) {
+        if let Some(address) = self.by_name.get(name)
+            && let Some(known) = self.by_address.get_mut(address)
+        {
+            known.exists = Some(Instant::now());
+        }
     }
 
     fn address(&mut self, name: String) -> Ipv4Addr {
@@ -102,7 +145,12 @@ impl Names {
         };
         self.by_name.insert(name.clone(), address);
         let used = self.now;
-        self.by_address.insert(address, Known { name, used });
+        let known = Known {
+            name,
+            used,
+            exists: None,
+        };
+        self.by_address.insert(address, known);
         address.into()
     }
 
@@ -181,7 +229,7 @@ mod tests {
     }
 
     fn ask(names: &mut Names, name: &str) -> Ipv4Addr {
-        let answer = names.answer(&question(name, 1)).unwrap();
+        let answer = names.answer(&question(name, 1)).unwrap().packet;
         assert_eq!((answer[3] & 15, answer[7]), (NO_ERROR, 1), "{name}");
         Ipv4Addr::from(*answer.last_chunk::<4>().unwrap())
     }
@@ -205,7 +253,7 @@ mod tests {
     fn answers_fit_their_questions() {
         let mut names = Names::new();
         let asked = question("shop.example.com", 1);
-        let answer = names.answer(&asked).unwrap();
+        let answer = names.answer(&asked).unwrap().packet;
         // The same number and question, one answer, and nothing about what was added.
         assert_eq!(answer[..2], asked[..2]);
         assert_eq!(answer[2..HEAD], [0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]);
@@ -214,14 +262,40 @@ mod tests {
         assert_eq!(answer.len(), end + 16);
 
         let newer = names.answer(&question("shop.example.com", NEWER_ADDRESS));
-        assert_eq!(
-            newer.unwrap()[2..HEAD],
-            [0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0]
-        );
+        let newer = newer.unwrap().packet;
+        assert_eq!(newer[2..HEAD], [0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0]);
         for unusable in ["a b.test", "a\0.test", "ä.test", &["a"; 200].join(".")] {
             let answer = names.answer(&question(unusable, 1)).unwrap();
+            assert_eq!(answer.unsure, None);
+            let answer = answer.packet;
             assert_eq!((answer[3] & 15, answer[7]), (NO_SUCH_NAME, 0));
         }
+    }
+
+    #[test]
+    fn the_worker_says_whether_a_name_exists() {
+        let mut names = Names::new();
+        let asked = question("shop.example.com", 1);
+        let answer = names.answer(&asked).unwrap();
+        assert_eq!(answer.unsure.as_deref(), Some("shop.example.com"));
+        let missing = answer.no_such_name();
+        assert_eq!(missing[2..HEAD], [0x81, 0x83, 0, 1, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(missing[HEAD..], asked[HEAD..asked.len() - 11]);
+
+        // Once is enough for both kinds of address, and nothing for other names.
+        names.exists("shop.example.com");
+        names.exists("never.asked.test");
+        for kind in [1, NEWER_ADDRESS] {
+            let answer = names.answer(&question("shop.example.com", kind));
+            assert_eq!(answer.unwrap().unsure, None);
+        }
+        assert!(
+            names
+                .answer(&question("example.com", 1))
+                .unwrap()
+                .unsure
+                .is_some()
+        );
     }
 
     #[test]

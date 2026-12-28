@@ -8,7 +8,7 @@ use std::{
     fs::{self, File},
     future::{pending, poll_fn},
     io::{self, ErrorKind, Read, Write},
-    net::{Ipv4Addr, SocketAddrV4},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4},
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     task::{Context, Poll},
@@ -25,8 +25,9 @@ use smoltcp::{
     socket::tcp::{self, RecvError, State},
     time::Instant,
     wire::{
-        HardwareAddress, Icmpv4DstUnreachable, Icmpv4Packet, Icmpv4Repr, IpAddress, IpCidr,
-        IpEndpoint, IpProtocol, Ipv4Packet, Ipv4Repr, TcpPacket, UdpPacket, UdpRepr,
+        HardwareAddress, Icmpv4DstUnreachable, Icmpv4Packet, Icmpv4Repr, Icmpv6DstUnreachable,
+        Icmpv6Packet, Icmpv6Repr, IpAddress, IpCidr, IpEndpoint, IpProtocol, Ipv4Packet, Ipv4Repr,
+        Ipv6Packet, Ipv6Repr, TcpPacket, UdpPacket, UdpRepr,
     },
 };
 use swarm_protocol::{
@@ -37,7 +38,7 @@ use swarm_protocol::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf, split, unix::AsyncFd},
-    sync::{Notify, mpsc},
+    sync::{Notify, Semaphore, mpsc},
     task::yield_now,
     time::{sleep, timeout},
 };
@@ -50,6 +51,7 @@ use crate::{
 const NAME: &str = "net0";
 /// Neither exists on any real network.
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+const NEWER_ADDRESS: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
 /// The largest there is. So no packet ever has to be split, and few are needed.
 const LARGEST_PACKET: usize = 65_535;
 /// How much each direction of a connection may hold. Memory is only used once it's needed.
@@ -59,6 +61,10 @@ const AT_ONCE: usize = 32;
 /// How many datagrams may wait. More get lost, as on any network.
 const MOST_WAITING: usize = 64;
 const NAME_PORT: u16 = 53;
+/// How many names the worker is asked about at once.
+const MOST_LOOKUPS: usize = 32;
+/// How long it may take. Programs ask again after 5 seconds, or 2.5.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a program that asked for a connection may take to notice that it has one.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often to ask whether a program that has stopped sending is still there. Linux itself
@@ -66,16 +72,25 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 const GONE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Makes the network that programs see, and leads everything there that isn't for the
-/// virtual machine itself.
-pub fn create() -> io::Result<File> {
+/// virtual machine itself. IPv6 only leads there so that `refuse` hears what programs tried.
+pub fn create(refuse_newer: bool) -> io::Result<File> {
     let device = device::open(NAME)?;
-    // There is no way to the internet with IPv6, so programs shouldn't try.
-    fs::write(format!("/proc/sys/net/ipv6/conf/{NAME}/disable_ipv6"), "1")?;
+    let newer = format!("/proc/sys/net/ipv6/conf/{NAME}/disable_ipv6");
+    if !refuse_newer {
+        // There is no way to the internet with IPv6, so programs shouldn't try.
+        fs::write(&newer, "1")?;
+    }
     let index = fs::read_to_string(format!("/sys/class/net/{NAME}/ifindex"))?;
     let index: u32 = index.trim().parse().map_err(io::Error::other)?;
     turn_on(index, Some(LARGEST_PACKET as u32))?;
-    add_address(index)?;
-    add_route(index)?;
+    add_address(index, ADDRESS.into())?;
+    add_route(index, AddressFamily::INET)?;
+    if refuse_newer {
+        // Linux itself refuses these at once if this fails, and only the list lacks them.
+        let _ = fs::write(newer, "0");
+        let _ = add_address(index, NEWER_ADDRESS.into());
+        let _ = add_route(index, AddressFamily::INET6);
+    }
     fs::write("/etc/resolv.conf", format!("nameserver {NAME_SERVER}\n"))?;
     Ok(device)
 }
@@ -138,6 +153,10 @@ pub async fn run(device: File, opener: Opener, mut names: Option<Names>) -> io::
         answers,
         opener: opener.clone(),
     };
+    // What the worker says about names, and what it should list.
+    let (existing, mut exist) = mpsc::channel(MOST_WAITING);
+    let lookups = Arc::new(Semaphore::new(MOST_LOOKUPS));
+    let mut refusals = Refusals::new(opener.clone());
     let mut first = None;
     loop {
         let mut taken = 0;
@@ -156,15 +175,38 @@ pub async fn run(device: File, opener: Opener, mut names: Option<Names>) -> io::
                     Some(Arrived::Datagram(pair, contents)) => match &mut names {
                         None => flows.pass_on(pair, contents),
                         Some(names) => {
-                            let (program, to) = pair;
-                            let reply = if to == SocketAddrV4::new(NAME_SERVER, NAME_PORT) {
-                                let found = names.answer(contents);
-                                found.and_then(|found| answer(to, program, &found))
-                            } else {
-                                refusal(packet)
-                            };
-                            if let Some(reply) = reply {
-                                send(device.get_ref(), &reply);
+                            if pair.1 != SocketAddrV4::new(NAME_SERVER, NAME_PORT) {
+                                if let Some(reply) = refusal(packet) {
+                                    send(device.get_ref(), &reply);
+                                }
+                                if let Ok(to) = place(pair.1, Some(names)) {
+                                    refusals.tell(Dial {
+                                        datagrams: true,
+                                        ..to
+                                    });
+                                }
+                            } else if let Some(found) = names.answer(contents) {
+                                let (opener, answers) = (opener.clone(), flows.answers.clone());
+                                let existing = existing.clone();
+                                let place = lookups.clone().try_acquire_owned();
+                                tokio::spawn(async move {
+                                    // With too many at once, connecting says it later.
+                                    let ask = found.unsure.as_deref().filter(|_| place.is_ok());
+                                    let packet = match ask {
+                                        Some(name) => match exists(&opener, name).await {
+                                            Some(true) => {
+                                                let _ = existing.send(name.to_owned()).await;
+                                                found.packet
+                                            }
+                                            Some(false) => found.no_such_name(),
+                                            None => found.packet,
+                                        },
+                                        None => found.packet,
+                                    };
+                                    if let Some(reply) = answer(pair.1, pair.0, &packet) {
+                                        let _ = answers.send(reply).await;
+                                    }
+                                });
                             }
                         }
                     },
@@ -188,6 +230,12 @@ pub async fn run(device: File, opener: Opener, mut names: Option<Names>) -> io::
                         }
                         let mut device = Taken(Some(packet), device.get_ref(), &mut leaving);
                         interface.poll_ingress_single(now, &mut device, &mut all.sockets);
+                    }
+                    None if names.is_some() => {
+                        if let Some((reply, to)) = newer_refusal(packet) {
+                            send(device.get_ref(), &reply);
+                            refusals.tell(to);
+                        }
                     }
                     None => {}
                 }
@@ -217,6 +265,11 @@ pub async fn run(device: File, opener: Opener, mut names: Option<Names>) -> io::
                 }
             }
             Some(packet) = answered.recv() => send(device.get_ref(), &packet),
+            Some(name) = exist.recv() => {
+                if let Some(names) = &mut names {
+                    names.exists(&name);
+                }
+            }
             () = connections.changed.notified() => {}
             () = wait => {}
         }
@@ -366,7 +419,7 @@ async fn exchange(
         address: other.ip().to_bits(),
         port: other.port().into(),
         datagrams: true,
-        name: String::new(),
+        ..Default::default()
     };
     let (mut from, mut to) = split(dial(&opener, &to).await?);
     let leaving = async {
@@ -458,6 +511,120 @@ fn refusal(packet: &[u8]) -> Option<Vec<u8>> {
     Some(answer)
 }
 
+/// The same for anything with IPv6, and where it should have gone. Returns nothing for what isn't
+/// from a program, or belongs to something that was refused already.
+fn newer_refusal(packet: &[u8]) -> Option<(Vec<u8>, Dial)> {
+    const QUOTED: usize = 8;
+    let packet = Ipv6Packet::new_checked(packet).ok()?;
+    let (from, to) = (packet.src_addr(), packet.dst_addr());
+    let data = packet.payload();
+    let (port, datagrams) = match packet.next_header() {
+        IpProtocol::Udp => (UdpPacket::new_checked(data).ok()?.dst_port(), true),
+        IpProtocol::Tcp => {
+            let part = TcpPacket::new_checked(data).ok()?;
+            (part.dst_port(), false)
+        }
+        _ => return None,
+    };
+    if to.is_multicast() {
+        return None;
+    }
+    let refusal = Icmpv6Repr::DstUnreachable {
+        reason: Icmpv6DstUnreachable::PortUnreachable,
+        header: Ipv6Repr {
+            src_addr: from,
+            dst_addr: to,
+            next_header: packet.next_header(),
+            payload_len: data.len(),
+            hop_limit: packet.hop_limit(),
+        },
+        data: &data[..data.len().min(QUOTED)],
+    };
+    let around = Ipv6Repr {
+        src_addr: to,
+        dst_addr: from,
+        next_header: IpProtocol::Icmpv6,
+        payload_len: refusal.buffer_len(),
+        hop_limit: 64,
+    };
+    let mut answer = vec![0; around.buffer_len() + refusal.buffer_len()];
+    around.emit(&mut Ipv6Packet::new_unchecked(&mut answer));
+    let inside = &mut answer[around.buffer_len()..];
+    let checks = ChecksumCapabilities::default();
+    refusal.emit(
+        &to,
+        &from,
+        &mut Icmpv6Packet::new_unchecked(inside),
+        &checks,
+    );
+    let to = Dial {
+        port: port.into(),
+        datagrams,
+        name: format!("[{to}]"),
+        ..Default::default()
+    };
+    Some((answer, to))
+}
+
+/// Tells the worker what was refused here, for the administrator's list. Not everything, because
+/// programs can try thousands of times a second.
+struct Refusals {
+    told: HashMap<(u32, String, u32, bool), Instant>,
+    waiting: mpsc::Sender<Dial>,
+}
+
+impl Refusals {
+    /// How long until the same is worth telling again.
+    const PAUSE: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(60);
+    /// The worker lists far fewer.
+    const MOST: usize = 256;
+
+    fn new(opener: Opener) -> Self {
+        let (waiting, mut next) = mpsc::channel::<Dial>(MOST_WAITING);
+        // One after the other, so that they take a single place from connections.
+        tokio::spawn(async move {
+            while let Some(to) = next.recv().await {
+                let _ = timeout(LOOKUP_TIMEOUT, dial(&opener, &to)).await;
+            }
+        });
+        Self {
+            told: HashMap::new(),
+            waiting,
+        }
+    }
+
+    fn tell(&mut self, to: Dial) {
+        let now = Instant::now();
+        // The address of a name only means something here.
+        let address = if to.name.is_empty() { to.address } else { 0 };
+        let what = (address, to.name.clone(), to.port, to.datagrams);
+        if self.told.len() >= Self::MOST {
+            self.told.retain(|_, told| *told + Self::PAUSE > now);
+        }
+        let recently = self.told.get(&what);
+        if recently.is_some_and(|told| *told + Self::PAUSE > now) || self.told.len() >= Self::MOST {
+            return;
+        }
+        if self.waiting.try_send(to).is_ok() {
+            self.told.insert(what, now);
+        }
+    }
+}
+
+/// Asks the worker whether there is such a name. Returns nothing if it doesn't say so soon.
+async fn exists(opener: &Opener, name: &str) -> Option<bool> {
+    let ask = Dial {
+        name: name.into(),
+        only_name: true,
+        ..Default::default()
+    };
+    match timeout(LOOKUP_TIMEOUT, dial(opener, &ask)).await.ok()? {
+        Ok(_) => Some(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
 /// Where a program wants to connect, as the worker should hear it.
 fn place(to: SocketAddrV4, names: Option<&mut Names>) -> Result<Dial, Forgotten> {
     let name = match names {
@@ -469,8 +636,8 @@ fn place(to: SocketAddrV4, names: Option<&mut Names>) -> Result<Dial, Forgotten>
     Ok(Dial {
         address: to.ip().to_bits(),
         port: to.port().into(),
-        datagrams: false,
         name: name.unwrap_or_default(),
+        ..Default::default()
     })
 }
 
@@ -484,6 +651,8 @@ async fn dial(opener: &Opener, to: &Dial) -> io::Result<Stream> {
     let answer: Dialed = streams::read(&mut stream).await?;
     if answer.connected {
         Ok(stream)
+    } else if to.only_name {
+        Err(ErrorKind::NotFound.into())
     } else {
         Err(ErrorKind::ConnectionRefused.into())
     }
@@ -688,37 +857,45 @@ pub fn turn_on(index: u32, largest_packet: Option<u32>) -> io::Result<()> {
         body.extend(field.to_ne_bytes());
     }
     if let Some(largest) = largest_packet {
-        add_field(&mut body, LARGEST, largest.to_ne_bytes());
+        add_field(&mut body, LARGEST, &largest.to_ne_bytes());
     }
     ask_linux(NEW_LINK, 0, &body)
 }
 
-fn add_address(index: u32) -> io::Result<()> {
+fn add_address(index: u32, address: IpAddr) -> io::Result<()> {
     const NEW_ADDRESS: u16 = 20;
     const OWN: u16 = 2;
-    let mut body = vec![AddressFamily::INET.as_raw() as u8, 32, 0, 0];
+    let (family, bits) = match address {
+        IpAddr::V4(_) => (AddressFamily::INET, 32),
+        IpAddr::V6(_) => (AddressFamily::INET6, 128),
+    };
+    let mut body = vec![family.as_raw() as u8, bits, 0, 0];
     body.extend(index.to_ne_bytes());
-    add_field(&mut body, OWN, ADDRESS.octets());
+    match address {
+        IpAddr::V4(address) => add_field(&mut body, OWN, &address.octets()),
+        IpAddr::V6(address) => add_field(&mut body, OWN, &address.octets()),
+    }
     ask_linux(NEW_ADDRESS, NEW, &body)
 }
 
 /// For every address that isn't the virtual machine's own.
-fn add_route(index: u32) -> io::Result<()> {
+fn add_route(index: u32, family: AddressFamily) -> io::Result<()> {
     const NEW_ROUTE: u16 = 24;
     const DEVICE: u16 = 4;
     const MAIN_TABLE: u8 = 254;
     const BY_HAND: u8 = 4;
     const DIRECT: u8 = 253;
     const ORDINARY: u8 = 1;
-    let family = AddressFamily::INET.as_raw() as u8;
+    let family = family.as_raw() as u8;
     let mut body = vec![family, 0, 0, 0, MAIN_TABLE, BY_HAND, DIRECT, ORDINARY];
     body.extend([0; 4]);
-    add_field(&mut body, DEVICE, index.to_ne_bytes());
+    add_field(&mut body, DEVICE, &index.to_ne_bytes());
     ask_linux(NEW_ROUTE, NEW, &body)
 }
 
-fn add_field(body: &mut Vec<u8>, kind: u16, value: [u8; 4]) {
-    body.extend(8_u16.to_ne_bytes());
+/// The length of each value is a multiple of 4, as Linux wants it.
+fn add_field(body: &mut Vec<u8>, kind: u16, value: &[u8]) {
+    body.extend((4 + value.len() as u16).to_ne_bytes());
     body.extend(kind.to_ne_bytes());
     body.extend(value);
 }

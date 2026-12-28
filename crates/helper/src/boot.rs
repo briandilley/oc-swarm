@@ -304,8 +304,8 @@ pub async fn virtual_machine(network: Network) -> io::Result<()> {
     let mut child_ended = signal(SignalKind::child())?;
     let (device, problem) = match network {
         Network::None => (None, None),
-        Network::Normal => (Some(network::create()?), None),
-        Network::Proxy => match network::create() {
+        Network::Normal => (Some(network::create(false)?), None),
+        Network::Proxy => match network::create(true) {
             Ok(device) => (Some(device), None),
             Err(error) => (None, Some(error)),
         },

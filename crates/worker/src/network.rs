@@ -43,6 +43,8 @@ const MOST_HEADERS: usize = 100;
 /// For each sandbox, the latest ones.
 const MOST_REFUSED: usize = 20;
 const MAIL: u16 = 25;
+const ONLY_CONNECTIONS: &str = "sandboxes can only use TCP here, not UDP.";
+const ONLY_WITH_PROXY: &str = "IPv6 addresses only work through the proxy. Names always work.";
 /// Each lookup keeps a thread busy, for a while even if nobody waits for it.
 const MOST_LOOKUPS: usize = 128;
 const MOST_LOOKUPS_EACH: usize = 16;
@@ -69,7 +71,7 @@ pub enum Within {
 pub struct Network {
     may_reach: fn(IpAddr) -> bool,
     /// Names that only tests have.
-    known: fn(&str) -> Option<IpAddr>,
+    known: fn(&str) -> Option<Option<IpAddr>>,
     sandboxes: Mutex<HashMap<String, Sandbox>>,
     /// Shared by all sandboxes, on top of what each may have.
     connections: Semaphore,
@@ -116,14 +118,28 @@ impl Policy {
                 Some((name, chosen)) => (name, chosen.parse() == Ok(port)),
                 None => (destination.as_str(), port == 80 || port == 443),
             };
-            let named = match name.strip_prefix("*.") {
-                Some(parent) => host
-                    .strip_suffix(parent)
-                    .is_some_and(|rest| rest.len() > 1 && rest.ends_with('.')),
-                None => host == name,
-            };
-            ports && named
+            ports && is_named(host, name)
         })
+    }
+
+    /// Whether a host is approved with any port.
+    fn names(&self, host: &str) -> bool {
+        let mut destinations = self.destinations.iter();
+        self.public
+            || destinations.any(|destination| {
+                let split = destination.rsplit_once(':');
+                is_named(host, split.map_or(destination, |(name, _)| name))
+            })
+    }
+}
+
+/// Whether an approved name, such as `*.example.com`, means this host.
+fn is_named(host: &str, name: &str) -> bool {
+    match name.strip_prefix("*.") {
+        Some(parent) => host
+            .strip_suffix(parent)
+            .is_some_and(|rest| rest.len() > 1 && rest.ends_with('.')),
+        None => host == name,
     }
 }
 
@@ -152,11 +168,11 @@ impl Network {
         Self::with_names(connections, may_reach, |_| None)
     }
 
-    /// The same with names of their own.
+    /// The same with names of their own, which may also not exist.
     pub fn with_names(
         connections: usize,
         may_reach: fn(IpAddr) -> bool,
-        known: fn(&str) -> Option<IpAddr>,
+        known: fn(&str) -> Option<Option<IpAddr>>,
     ) -> Self {
         Self {
             may_reach,
@@ -306,12 +322,44 @@ impl Network {
         let _ = client.shutdown().await;
     }
 
-    /// Handles one connection that a program in a sandbox made without the proxy. Nothing in it
-    /// is trusted.
+    /// Whether a name can be found. Also says so if it isn't approved, because already looking it
+    /// up could leak data. Programs then hear that when they connect.
+    async fn exists(&self, sandbox: &str, name: &str) -> bool {
+        let Some(to) = Host::parse(name)
+            .ok()
+            .and_then(|host| Destination::new(host, 0))
+        else {
+            return false;
+        };
+        let policy = self
+            .lock()
+            .get(sandbox)
+            .map(|one| one.policy.borrow().clone());
+        let approved = policy.is_some_and(|policy| policy.names(&to.name()));
+        match &to.host {
+            Host::Domain(name) if approved => {
+                let found = timeout(CONNECT_TIMEOUT, self.look_up(sandbox, name, 0)).await;
+                // Too slow doesn't mean that it doesn't exist.
+                !matches!(found, Ok(None))
+            }
+            _ => true,
+        }
+    }
+
+    /// Handles one connection that a program in a sandbox made without the proxy, or a question
+    /// about a name. Nothing in it is trusted.
     pub async fn serve_program(&self, sandbox: &str, mut stream: Stream) -> io::Result<()> {
         let dial: Dial = timeout(HEAD_TIMEOUT, streams::read(&mut stream)).await??;
+        if dial.only_name {
+            let connected = self.exists(sandbox, &dial.name).await;
+            streams::write(&mut stream, &Dialed { connected }).await?;
+            return stream.shutdown().await;
+        }
         let place = self.connections.try_acquire();
         let connected = match Destination::dialed(&dial) {
+            // The helper has refused these already, and only wants them listed.
+            Some(to) if dial.datagrams => Err(to.refused(ONLY_CONNECTIONS)),
+            Some(to) if matches!(to.host, Host::Ipv6(_)) => Err(to.refused(ONLY_WITH_PROXY)),
             Some(to) if place.is_ok() => self.connect(sandbox, &to).await,
             _ => Err(Problem::Unclear),
         };
@@ -360,16 +408,7 @@ impl Network {
 
     async fn connect(&self, sandbox: &str, to: &Destination) -> Result<TcpStream, Problem> {
         let Destination { host, port } = to;
-        let destination = match port {
-            80 | 443 => host.to_string(),
-            _ => format!("{host}:{port}"),
-        };
-        let refused = |reason: &str| {
-            Err(Problem::Refused {
-                destination: destination.clone(),
-                reason: reason.into(),
-            })
-        };
+        let refused = |reason: &str| Err(to.refused(reason));
         let policy = self
             .lock()
             .get(sandbox)
@@ -414,7 +453,7 @@ impl Network {
             }
         }
         if found {
-            Err(Problem::Failed(format!("{destination} isn't answering.")))
+            Err(Problem::Failed(format!("{} isn't answering.", to.shown())))
         } else {
             refused("sandboxes can't reach this host or private networks.")
         }
@@ -423,7 +462,7 @@ impl Network {
     /// Keeps its place until the lookup really ends, even if nobody waits for it.
     async fn look_up(&self, sandbox: &str, name: &str, port: u16) -> Option<Vec<SocketAddr>> {
         if let Some(address) = (self.known)(name) {
-            return Some(vec![(address, port).into()]);
+            return address.map(|address| vec![(address, port).into()]);
         }
         let own = self.lock().get(sandbox)?.lookups.clone();
         let own: OwnedSemaphorePermit = own.acquire_owned().await.ok()?;
@@ -489,9 +528,6 @@ impl Destination {
 
     fn dialed(dial: &Dial) -> Option<Self> {
         let port = u16::try_from(dial.port).ok().filter(|&port| port != 0)?;
-        if dial.datagrams {
-            return None;
-        }
         let host = if dial.name.is_empty() {
             Host::Ipv4(Ipv4Addr::from_bits(dial.address))
         } else {
@@ -504,6 +540,21 @@ impl Destination {
     /// The host as policies have it.
     fn name(&self) -> String {
         self.host.to_string().trim_end_matches('.').to_owned()
+    }
+
+    /// As people see it, without a port that is usual.
+    fn shown(&self) -> String {
+        match self.port {
+            80 | 443 => self.host.to_string(),
+            port => format!("{}:{port}", self.host),
+        }
+    }
+
+    fn refused(&self, reason: &str) -> Problem {
+        Problem::Refused {
+            destination: self.shown(),
+            reason: reason.into(),
+        }
     }
 }
 
@@ -672,6 +723,15 @@ mod tests {
             ("example.net", 443, false),
         ] {
             assert_eq!(policy.allows(host, port), allowed, "{host}:{port}");
+        }
+        // Nobody looks up others, whatever port programs want.
+        for (host, approved) in [
+            ("example.net", true),
+            ("a.example.org", true),
+            ("example.org", false),
+            ("secret.example.com", false),
+        ] {
+            assert_eq!(policy.names(host), approved, "{host}");
         }
         assert!(!Policy::default().allows("example.com", 443));
         let public = Policy {

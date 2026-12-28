@@ -313,8 +313,11 @@ message Dial {
   uint32 port = 2;
   bool datagrams = 3;
   // What the program looked up, instead of an address. Only from sandboxes that don't have
-  // the normal network, because those look names up themselves.
+  // the normal network, because those look names up themselves. An IPv6 address is in brackets.
   string name = 4;
+  // Only asks whether that name exists. The answer is also yes if it isn't approved, because
+  // then nobody looks it up.
+  bool only_name = 5;
 }
 
 message Dialed {
