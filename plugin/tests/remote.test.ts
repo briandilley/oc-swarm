@@ -3129,6 +3129,67 @@ test("a session whose AI connection is gone sends nothing until Alex chose anoth
 const DOT =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 
+test("a session goes on with a service that lists no models, once Alex typed one for a new session", async () => {
+  const [first, second] = [await connectAi(alex, "First"), await connectAi(alex, "Unlisted")]
+  try {
+    await onMachine()
+    const directory = encodeURIComponent(folder())
+    await api("POST", `/rpc/oc-swarm/offer?location[directory]=${directory}`, { input: { model: modelOf("test-model", first) } })
+    const session = await onMachine({ model: { providerID: "swarm", id: modelOf("test-model", first) } })
+    await session.send("Hello")
+    await session.ends("Agent: Hello")
+    const remote = await session.remote()
+    await alex("DELETE", `/ai-connections/${first}`)
+    const terminal = await laptop.opencode("project", "--session", session.id)
+    await terminal.command("/models")
+    await terminal.shows("Search models")
+    await terminal.type("(Unlisted)")
+    await sleep(1_000)
+    assert.doesNotMatch(terminal.text(), /model \(Unlisted\)/)
+    await terminal.escape()
+    await terminal.hides("Search models")
+
+    await terminal.command("/swarm")
+    await terminal.shows("Remote agents")
+    await terminal.command(MACHINE)
+    await terminal.shows("Which AI connection should it use?")
+    await terminal.command("Unlisted")
+    await terminal.shows("You can still type a model's name.")
+    await terminal.type("\x15")
+    await terminal.command("typed-model")
+    await terminal.shows("New session on")
+    await terminal.enter()
+    await terminal.shows(/Linux Containers · typed-model/i)
+    await terminal.close()
+
+    // Without a prompt there, and also after OpenCode started again.
+    laptop.run("service", "restart")
+    const later = await laptop.opencode("project", "--session", session.id)
+    // Until the plugin is there, OpenCode does this alone.
+    await later.type("/swarm-details")
+    await later.shows(/\/swarm-details +\S/)
+    await later.type("\x15")
+    await later.type("/models")
+    await later.shows(/\/models +Switch model/)
+    await later.enter()
+    await later.shows("Search models")
+    await later.type("typed-model")
+    await later.shows("typed-model (Unlisted)")
+    await later.capture("native-typed-model")
+    await later.enter()
+    await later.hides("Search models")
+    await later.command("Going on")
+    await later.shows("Go on with typed-model (Unlisted)?")
+    await later.answer("\r")
+    await session.ends(/Now with typed-model \(Unlisted\)\. \| Going on$/)
+    const { aiConnectionId, model } = await alex("GET", `/sessions/${remote}`)
+    assert.deepEqual([aiConnectionId, model], [second, "typed-model"])
+    await later.close()
+  } finally {
+    await alex("DELETE", `/ai-connections/${second}`)
+  }
+})
+
 test("a session says when the AI service has a problem, and when it refuses a picture", async () => {
   const session = await onMachine()
   swarm.failures = 2

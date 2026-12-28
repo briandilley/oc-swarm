@@ -1148,6 +1148,10 @@ the whole conversation then goes to that service. The same holds for another sha
 list, such as with a key or on your phone, because it can't tell whether you meant to. Until you answer, nothing is sent.
 If the agent is still working, it finishes with the model from before.
 
+Some AI services don't list their models, so `/models` can't either. Then run `/swarm` once, choose the same machine and that
+AI connection, type the model's name and start. No prompt is needed. From then on, `/models` has that model in all your
+sessions on this machine.
+
 If nobody uses your sandbox for a while, it [goes to sleep](#unused-sandboxes-sleep). A line above the prompt says so, and names
 the programs that ended. Your next prompt wakes it up, and the answer starts by saying that, also in OpenCode's other
 apps.
