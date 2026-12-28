@@ -7,8 +7,9 @@ import http from "node:http"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-import { borders, LEAVE_FOLDER } from "./borders"
+import { borders } from "./borders"
 import { ChatGPT, type ChatGPTPlan } from "./chatgpt"
+import { check, checkIn } from "./check"
 import { onlyChosen, subagents } from "./chosen"
 import type { Plan } from "./claude"
 import { addThread, deleteUnfinished, Folder } from "./claude-files"
@@ -23,17 +24,13 @@ import { Interrupted } from "./interrupted"
 import { present } from "./present"
 import type { Reply } from "./questions"
 import { Refusals } from "./refusals"
-import { providers } from "./sandbox"
 import { type Count, type Line, type Positions, type Prompt, type Remove, Sessions, type Stop } from "./sessions"
-import { type Returned, Shared, SHARED } from "./shared"
+import { settings } from "./settings"
+import { type Returned, Shared } from "./shared"
 import { type Given, SharedModels } from "./shared-models"
 import { Titles } from "./titles"
 import { Usage } from "./usage"
 
-/** Everything else is refused, including tools that newer versions add. */
-const TOOLS = ["edit", "glob", "grep", "read", "skill", "subagent", "write"]
-/** Its owner decides each time. Even in a sandbox, commands can send files elsewhere. */
-const ASK_FIRST = "shell"
 const ALIVE_EVERY = 5_000
 /** What the server hears about a prompt. */
 const TAKEN = { taken: 204, gone: 410, later: 425, files: 428 }
@@ -43,6 +40,10 @@ const LONGEST_BODY = 16 * 1024 * 1024
 // person has to see and answer. This runs it where the agents here find the login.
 if (process.argv[2] === "claude") process.exit(await new Folder().signIn(process.argv.slice(3)))
 if (process.argv[2] === "claude-plan") process.exit(await new Folder(process.argv[3] ?? "").signIn(process.argv.slice(4)))
+
+// Whether this program works on a host, before any daemon there gets it.
+if (process.argv[2] === "check") process.exit(await check(process.argv[3] ?? ""))
+if (process.argv[2] === "check-in") await checkIn(process.argv[3] ?? "")
 
 deleteUnfinished()
 addResizer()
@@ -62,54 +63,30 @@ const shared = new Shared()
 const sharedModels = new SharedModels()
 const titles = new Titles()
 
-const opencode = OpenCode.create({
-  database: { path: join(data, "opencode.db") },
-  events: { persist: true },
-  models: { fetch: false },
-  plugins: [
-    // Has to stay first, see there.
-    onlyChosen(sharedModels),
-    // These two before the next one, which removes what OpenCode knows, and refuses what it doesn't.
-    chatgpt.plugin,
-    sharedModels.plugin,
-    connections.plugin,
-    claude.plugin,
-    guidances.plugin,
-    interrupted.plugin,
-    present,
-    usage.plugin,
-    refusals.plugin,
-    shared.plugin,
-    titles.plugin,
-    borders,
-    subagents(sharedModels),
-  ],
-  workspaceProviders: providers,
-  // Nothing from a project may change how the daemon works. What it may tell agents
-  // comes from the plugin above.
-  config: {
-    directory: join(data, "config"),
-    claude: false,
-    project: false,
-    content: JSON.stringify({
-      update: "disable",
-      permissions: [
-        { action: "*", resource: "*", effect: "deny" },
-        ...TOOLS.map((action) => ({ action, resource: "*", effect: "allow" })),
-        // The server asks about these before it passes them on.
-        { action: SHARED, resource: "*", effect: "allow" },
-        // The plugin for folders decides when that is needed.
-        ...[ASK_FIRST, LEAVE_FOLDER].map((action) => ({ action, resource: "*", effect: "ask" })),
-      ],
-    }),
-  },
-  instructions: { claude: false },
-  log: {
-    level: "warn",
-    emit: ({ level, message, attributes, cause }) =>
-      say(`${level} ${message} ${JSON.stringify(attributes ?? {})} ${cause ?? ""}`),
-  },
-})
+const opencode = OpenCode.create(
+  settings(
+    data,
+    [
+      // Has to stay first, see there.
+      onlyChosen(sharedModels),
+      // These two before the next one, which removes what OpenCode knows, and refuses what it doesn't.
+      chatgpt.plugin,
+      sharedModels.plugin,
+      connections.plugin,
+      claude.plugin,
+      guidances.plugin,
+      interrupted.plugin,
+      present,
+      usage.plugin,
+      refusals.plugin,
+      shared.plugin,
+      titles.plugin,
+      borders,
+      subagents(sharedModels),
+    ],
+    say,
+  ),
+)
 
 /** What agents here may use. */
 type Connected = {
