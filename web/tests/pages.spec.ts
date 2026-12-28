@@ -958,7 +958,7 @@ test("Riley's agent uses a tool of their laptop", async () => {
 
   await go(riley, "Sessions")
   await riley.getByRole("link", { name: "Start session" }).click()
-  await riley.getByRole("textbox", { name: "Git repository" }).fill("")
+  await riley.getByRole("combobox", { name: "Git repository" }).fill("")
   const input = JSON.stringify({ url: "https://example.com", note: "x".repeat(2_500) })
   await riley.getByRole("textbox", { name: "Prompt" }).fill(`shared_playwright_open: ${input}\nIt opened.`)
   await press(riley, "Start")
