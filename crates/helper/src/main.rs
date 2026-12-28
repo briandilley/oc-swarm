@@ -40,7 +40,7 @@ use std::{
 
 use rustix::process::{WaitOptions, wait};
 use swarm_protocol::{
-    NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, WORKSPACE, own_port,
+    NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, SHARES_COMPUTER, WORKSPACE,
     streams::{self, End, Opener, Stream},
     v1::{Connect, Done, Folders, HelperReply, HelperRequest, helper_reply, helper_request::Body},
 };
@@ -53,6 +53,23 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     time::sleep,
 };
+
+/// What the helper finds around it.
+#[derive(Clone, Copy, PartialEq)]
+enum Around {
+    /// Nothing but this sandbox. It only reaches what our proxy lets it.
+    OnlyProxy,
+    /// Nothing but this sandbox, which has the normal network.
+    Network,
+    /// A computer that others use at the same time.
+    Others,
+}
+
+static AROUND: OnceLock<Around> = OnceLock::new();
+
+fn around() -> Around {
+    *AROUND.get().unwrap_or(&Around::OnlyProxy)
+}
 
 /// Where relative paths start.
 fn workspace() -> &'static Path {
@@ -95,13 +112,17 @@ async fn main() -> ExitCode {
         Some("init") => init().await,
         Some("serve") => {
             let end = End::Far(SANDBOX_REQUESTS, SANDBOX_CONNECTIONS);
-            let alone = arguments.next().is_some_and(|how| how == NO_PROXY);
-            let handle = move |stream| handle(stream, !alone);
+            let around = *AROUND.get_or_init(|| match arguments.next() {
+                Some(how) if how == NO_PROXY => Around::Network,
+                Some(how) if how == SHARES_COMPUTER => Around::Others,
+                _ => Around::OnlyProxy,
+            });
             let (opener, work) = streams::connect(join(stdin(), stdout()), end, handle);
             tokio::select! {
                 () = work => {}
-                () = proxy(opener.clone()), if !alone => {}
-                () = models(opener.clone()) => {}
+                () = proxy(opener.clone()), if around == Around::OnlyProxy => {}
+                // Anyone on the computer could use this port, and so the owner's models.
+                () = models(opener.clone()), if around != Around::Others => {}
                 () = logins(opener) => {}
             }
             Ok(())
@@ -152,10 +173,14 @@ async fn main() -> ExitCode {
 }
 
 /// What commands get besides what is there already.
+#[cfg(target_os = "linux")]
 fn environment() -> Vec<(OsString, OsString)> {
-    #[cfg(target_os = "linux")]
-    return [logins::environment(), vec![models::address()]].concat();
-    #[cfg(not(target_os = "linux"))]
+    let models = (around() != Around::Others).then(models::address);
+    logins::environment().into_iter().chain(models).collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn environment() -> Vec<(OsString, OsString)> {
     Vec::new()
 }
 
@@ -251,12 +276,12 @@ async fn connect_to_worker(mut program: impl AsyncRead + AsyncWrite + Unpin, ope
 }
 
 /// Answers one request. Fails quietly if whoever asked has left.
-async fn handle(mut stream: Stream, with_proxy: bool) {
+async fn handle(mut stream: Stream) {
     let Ok(request) = streams::read::<HelperRequest>(&mut stream).await else {
         return;
     };
     if let Some(Body::Connect(connect)) = request.body {
-        return pass_on(stream, connect, with_proxy).await;
+        return pass_on(stream, connect).await;
     }
     let (mut from, to) = split(stream);
     let mut replies = Replies(to);
@@ -289,7 +314,7 @@ async fn handle(mut stream: Stream, with_proxy: bool) {
         #[cfg(target_os = "linux")]
         Some(Body::EndTerminals(end)) => terminals::end(end).await,
         #[cfg(target_os = "linux")]
-        Some(Body::ListPorts(_)) => ports::list(with_proxy).await,
+        Some(Body::ListPorts(_)) => ports::list().await,
         _ => Err(Stop::Problem("This sandbox is too old for that.".into())),
     };
     let last = match result {
@@ -305,14 +330,14 @@ async fn handle(mut stream: Stream, with_proxy: bool) {
 }
 
 /// Connects whoever asked to a program in the sandbox.
-async fn pass_on(mut stream: Stream, to: Connect, with_proxy: bool) {
+async fn pass_on(mut stream: Stream, to: Connect) {
     let port = u16::try_from(to.port).unwrap_or_default();
     // Where `localhost` leads, some development servers only listen on the newer kind of address.
     let places = [
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
     ];
-    let program = if let Some(problem) = own_port(port, with_proxy) {
+    let program = if let Some(problem) = own_port(port) {
         Err(problem)
     } else {
         let program = TcpStream::connect(&places[..]).await;
@@ -329,6 +354,14 @@ async fn pass_on(mut stream: Stream, to: Connect, with_proxy: bool) {
     match program {
         Ok(mut program) => drop(copy_bidirectional(&mut stream, &mut program).await),
         Err(_) => drop(stream.shutdown().await),
+    }
+}
+
+/// Why nobody can open this port, if the helper needs it.
+fn own_port(port: u16) -> Option<String> {
+    match around() {
+        Around::Others => None,
+        around => swarm_protocol::own_port(port, around == Around::OnlyProxy),
     }
 }
 

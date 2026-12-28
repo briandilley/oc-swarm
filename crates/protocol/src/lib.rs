@@ -102,6 +102,11 @@ pub fn own_port(port: u16, with_proxy: bool) -> Option<String> {
 /// Tells the helper to leave that out, because the sandbox has the normal network.
 pub const NO_PROXY: &str = "no-proxy";
 
+/// Tells the helper that others use the same computer, so its ports and sockets aren't only for
+/// this sandbox. All that the sandbox has for itself is its user number and its folders. It has the
+/// normal network too.
+pub const SHARES_COMPUTER: &str = "shares-computer";
+
 /// What the helper connects to in the same way as to the internet, to reach the part of the
 /// server that gives out logins. No other name can end like this.
 pub const LOGINS: &str = "logins.swarm";

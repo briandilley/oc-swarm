@@ -7,13 +7,10 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
 
-use swarm_protocol::{
-    own_port,
-    v1::{Port, Ports, helper_reply::Body},
-};
+use swarm_protocol::v1::{Port, Ports, helper_reply::Body};
 use tokio::task::spawn_blocking;
 
-use crate::Stop;
+use crate::{Stop, own_port};
 
 const MOST_PORTS: usize = 200;
 /// In bytes, enough to recognize it.
@@ -22,15 +19,15 @@ const LONGEST_COMMAND: usize = 200;
 const LISTENS: &str = "0A";
 
 /// Leaves out those that the helper itself needs.
-pub async fn list(with_proxy: bool) -> Result<Body, Stop> {
+pub async fn list() -> Result<Body, Stop> {
     // Elsewhere, because there can be many programs and other requests shouldn't wait for it.
-    let found = spawn_blocking(move || find(with_proxy)).await;
+    let found = spawn_blocking(find).await;
     let found = found.unwrap_or_else(|error| Err(error.into()));
     let problem = |error| Stop::Problem(format!("The sandbox's ports can't be listed: {error}."));
     Ok(Body::Ports(found.map_err(problem)?))
 }
 
-fn find(with_proxy: bool) -> io::Result<Ports> {
+fn find() -> io::Result<Ports> {
     // For each port, the first is what a connection reaches.
     let mut sockets = BTreeMap::new();
     for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
@@ -46,7 +43,7 @@ fn find(with_proxy: bool) -> io::Result<Ports> {
             }
         }
     }
-    sockets.retain(|&port, _| own_port(port, with_proxy).is_none());
+    sockets.retain(|&port, _| own_port(port).is_none());
 
     let more = sockets.len() > MOST_PORTS;
     let sockets: Vec<_> = sockets.into_iter().take(MOST_PORTS).collect();
