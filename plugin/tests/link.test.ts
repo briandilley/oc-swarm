@@ -138,6 +138,56 @@ test("someone who waits for an answer gets it, also when it has to be asked for 
   assert.equal(asked, 2)
 })
 
+test("files that had to be sent again don't take their prompt along much later", async (context) => {
+  const pass = clock(context)
+  const swarm = new Swarm({} as ConstructorParameters<typeof Swarm>[0])
+  const access = { server: "https://swarm.example", username: "riley", token: "t" }
+  context.mock.method(swarm, "ask", (request: Parameters<typeof swarm.ask>[0]) => swarm["request"](access, request))
+  /** How long each upload takes, and whether it arrives. */
+  let uploads: [number, boolean][]
+  let isThere = true
+  context.mock.method(globalThis, "fetch", async (_: string, { method }: { method: string }) => {
+    const [takes, arrives] = method === "PUT" ? uploads.shift()! : [0, isThere]
+    if (takes) await new Promise((done) => setTimeout(done, takes))
+    if (!arrives) throw new TypeError("no connection")
+    return Response.json([], { headers: { "swarm-device-version": "1000" } })
+  })
+  const send = (...all: typeof uploads) => {
+    uploads = all
+    swarm.files["setAdded"](new Map([["s", [{ id: "f", name: "a.log", contents: new Uint8Array(5), together: "t" }]]]))
+    return swarm["sendFiles"]("s").then(() => "goes", ({ message }: Error) => message)
+  }
+  const later = "The connection was lost before this was sent. Press enter to send it."
+
+  // A moment without the server, and a large file that takes its time.
+  let result = send([0, false], [0, true])
+  await pass(5_000)
+  assert.equal(await result, "goes")
+  result = send([300_000, true])
+  await pass(301_000)
+  assert.equal(await result, "goes")
+
+  // The laptop slept meanwhile, and finds the server at once.
+  result = send([0, false], [0, true])
+  await pass(200)
+  context.mock.timers.setTime(Date.now() + 10 * 60 * 60_000)
+  await pass(5_000)
+  assert.equal(await result, later)
+  assert.equal(uploads!.length, 1)
+  assert.equal(swarm.files.all("s").length, 1)
+
+  // It stays away. Then the second try takes too long.
+  isThere = false
+  result = send([0, false])
+  await pass(150_000)
+  assert.equal(await result, later)
+  isThere = true
+  result = send([0, false], [130_000, true])
+  await pass(140_000)
+  assert.equal(await result, later)
+  assert.equal(swarm.files.all("s").length, 1)
+})
+
 test("files and prompts don't take a connection from before another network", () => {
   const plugin = join(import.meta.dirname, "..")
   // Has OpenCode run a program instead of itself.

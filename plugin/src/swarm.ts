@@ -68,6 +68,8 @@ const LONGEST_WAIT = 15_000
 /** How often to send a file. If it fails each time although the server answers in between, the
  * connection is too slow for it. */
 const MOST_TRIES = 3
+/** How long after the person sent it a prompt may still go by itself, if a file had to be sent again. */
+const LATEST = 2 * 60_000
 /** How often to look for machines that the person could set up. */
 const MACHINES_EVERY = 60_000
 
@@ -472,21 +474,31 @@ export class Swarm {
   /** Sends the files that go with a prompt, before the prompt itself. Unlike a prompt, a file
    * that arrives twice does no harm, so this goes on by itself after the connection was lost. */
   private async sendFiles(session: string) {
+    const began = Date.now()
+    let again = false
+    // By the clock, because timers stand still while the computer sleeps.
+    const inTime = () => {
+      if (again && Date.now() - began > LATEST) throw new Problem(NOT_SENT, NEVER_ARRIVED)
+    }
     try {
-      return await this.files.send(session, async (request, stop) => {
+      const files = await this.files.send(session, async (request, stop) => {
         for (let tries = 1; ; tries++) {
           try {
             return await this.ask(request)
           } catch (error) {
             if (!(error instanceof Problem) || !error.passes || tries === MOST_TRIES) throw error
           }
+          again = true
           const left = AbortSignal.any([stop, this.stopped.signal])
-          await this.onceReached((access) => questions(access, left), left).catch((error) => {
+          const reached = this.onceReached((access) => questions(access, left), left, inTime).then(inTime)
+          await reached.catch((error) => {
             // The next try says that the person stopped it.
             if (!stop.aborted) throw error
           })
         }
       })
+      inTime()
+      return files
     } catch (error) {
       if (error instanceof Problem && error.status === 0) throw new Problem(NOT_SENT, NEVER_ARRIVED)
       throw error
@@ -538,12 +550,14 @@ export class Swarm {
     }
   }
 
-  /** Asks for something until the server answers, and less often the longer that takes. */
-  private async onceReached<T>(request: (access: Access) => Promise<T>, left: AbortSignal): Promise<T> {
+  /** Asks for something until the server answers, and less often the longer that takes. `check`
+   * throws once it isn't wanted any more. */
+  private async onceReached<T>(request: (access: Access) => Promise<T>, left: AbortSignal, check = nowhere): Promise<T> {
     const pace = new Pace(this.link, 0, LONGEST_WAIT)
     for (;;) {
       await pace.rest(false, left)
       left.throwIfAborted()
+      check()
       try {
         return await this.ask(request)
       } catch (error) {

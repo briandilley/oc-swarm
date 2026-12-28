@@ -571,6 +571,8 @@ the web pages, in `plugin/src/conversation.ts`. So are the words for questions a
   replaces itself, so if the connection breaks, the plugin sends it again once the server
   answers, and then the prompt. If that breaks off three times or the person stops it, the
   prompt isn't sent, and both stay in the prompt box. The next attempt sends the missing ones.
+  The same happens once two minutes have passed by the clock since the person sent it, so that
+  no prompt goes by itself when they open their laptop the next morning.
 - Whatever isn't only read gets a new connection. Older ones may have gone silent.
 
 ## Which versions work together
