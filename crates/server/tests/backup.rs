@@ -456,6 +456,50 @@ async fn a_server_from_when_the_database_had_a_network_goes_on_with_the_socket()
     }
 }
 
+/// That server needs `start` to work once its database has moved.
+#[tokio::test]
+async fn a_server_from_when_the_database_had_a_network_keeps_it_while_a_port_is_taken() {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    let from_before = home.path("stand-in/without-socket");
+    let moved = home.path("stand-in/moved");
+    home.break_docker("case \"$*\" in *'up -d database') : > \"$STAND_IN/moved\" ;; esac");
+    fs::write(&from_before, "").unwrap();
+    home.write("stand-in/ports", "");
+    home.write("stand-in/taken", "28083");
+    let process = home.read("stand-in/process");
+    for script in ["backup", "upgrade"] {
+        let refused = home.run(script, &["backups"]).await;
+        assert!(!refused.worked, "{}", refused.text);
+        for words in ["Port 28083 is taken", "Nothing was changed"] {
+            assert!(refused.text.contains(words), "{}", refused.text);
+        }
+        assert!(!moved.exists() && from_before.exists(), "{script}");
+        assert_eq!(home.read("stand-in/process"), process, "{script}");
+        has_everything(&home, &alex, script).await;
+    }
+    assert!(home.backups().is_empty());
+
+    fs::remove_file(home.path("stand-in/taken")).unwrap();
+    let made = home.run("backup", &["backups"]).await;
+    assert!(made.worked, "{}", made.text);
+    assert!(moved.exists() && !from_before.exists());
+    assert_eq!(home.read("stand-in/ports"), PREVIEWS);
+    has_everything(&home, &alex, "backup").await;
+
+    // An upgrade that didn't get to its end comes first, and `start` doesn't wait for itself.
+    fs::write(&from_before, "").unwrap();
+    home.write(
+        "stand-in/images/oc-swarm-server:before-upgrade",
+        &home.runs(),
+    );
+    home.write("deploy/secrets/going-back", "");
+    let started = home.run("start", &[]).await;
+    assert!(started.worked, "{}", started.text);
+    assert!(!from_before.exists() && !home.path("deploy/secrets/going-back").exists());
+    has_everything(&home, &alex, "start").await;
+}
+
 #[tokio::test]
 async fn an_older_server_doesnt_touch_a_newer_database() {
     let database = support::TestDatabase::new().await;

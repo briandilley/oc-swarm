@@ -88,6 +88,11 @@ swap() {
 }
 
 start_database() {
+  # Before the database gets a new container, because ./start has to work after that. While something
+  # else has to be finished first, ./start would come back here.
+  if [ ! -d secrets/restoring ] && [ ! -f secrets/going-back ] && lacks_socket; then
+    ./start --check || fail "Nothing was changed, and the server still runs."
+  fi
   compose up -d database >/dev/null 2>&1 || fail "The database doesn't start. See: docker compose -p $project logs"
   tries=0
   # While it sets up a new database, its image runs PostgreSQL for a moment from a script.
@@ -101,12 +106,16 @@ start_database() {
   give_server_the_socket
 }
 
-# The database had a network once, and a server that still runs from then has just lost it. The same
-# version goes on with the socket.
-give_server_the_socket() {
+# The database had a network once. Whether a server still runs from then.
+lacks_socket() {
   server=$(compose ps -q server) || fail "Docker doesn't say whether the server runs. Try again."
-  [ -n "$server" ] || return 0
-  ! docker inspect -f '{{.Mounts}}' "$server" | grep -q /run/database || return 0
+  [ -n "$server" ] || return 1
+  ! docker inspect -f '{{.Mounts}}' "$server" | grep -q /run/database
+}
+
+# Such a server has just lost its database. The same version goes on with the socket.
+give_server_the_socket() {
+  lacks_socket || return 0
   ./start >/dev/null || fail "The server doesn't start again, as it says above. Its data is unchanged."
 }
 
