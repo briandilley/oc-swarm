@@ -2,7 +2,8 @@
 // conversation. This is the only proof for `goesBackTo` in the label of the program.
 //
 // The older program is this daemon with the older OpenCode in this folder, whose packages nothing
-// else uses. When the daemon gets a newer OpenCode, the one that it had moves here.
+// else uses. When the daemon gets a newer OpenCode, the one that it had moves here. `../try.mjs`
+// brings a program that is already built instead.
 
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
@@ -19,12 +20,13 @@ const repository = fileURLToPath(new URL("../../", import.meta.url))
 const NEWER = join(repository, "target/sandbox/agent-daemon.mjs")
 const top = realpathSync(mkdtempSync(join(tmpdir(), "older-")))
 const OLDER = join(top, "target/sandbox/agent-daemon.mjs")
+const GIVEN = process.env.SWARM_OLDER_PROGRAM
 /** More than fits into the model, so that OpenCode sums up the conversation. */
 const TOO_MUCH = 127_500
 
 const riley = new Whole()
 
-before(async () => {
+function buildOlder() {
   // The same source and the same build, but with the packages in this folder.
   for (const part of ["agent/src", "agent/build.mjs", "agent/label.mjs", "agent/threads.mjs", "agent/tsconfig.json", "plugin/src"])
     cpSync(join(repository, part), join(top, part), { recursive: true })
@@ -33,6 +35,12 @@ before(async () => {
   symlinkSync(join(repository, "agent/older/node_modules"), join(top, "agent/node_modules"))
   for (const [program, ...words] of [["node_modules/.bin/tsc"], [process.execPath, "build.mjs", "--without-older"]])
     execFileSync(program, words, { cwd: join(top, "agent"), stdio: "inherit" })
+}
+
+before(async () => {
+  // It writes files next to itself, so it gets a folder of its own.
+  if (GIVEN) cpSync(GIVEN, OLDER)
+  else buildOlder()
   await riley.open()
 })
 
@@ -98,8 +106,8 @@ test("the label names exactly the version that this goes back to", () => {
   assert.notEqual(older.openCode, newer.openCode)
   assert.notEqual(older.source, newer.source)
   assert.deepEqual(newer.goesBackTo, [older.openCode])
-  // Nobody tried any for that one.
-  assert.deepEqual(older.goesBackTo, [])
+  // Nobody tried any for the one that was built here.
+  if (!GIVEN) assert.deepEqual(older.goesBackTo, [])
 })
 
 test("every session goes on after going back and forward again", async () => {

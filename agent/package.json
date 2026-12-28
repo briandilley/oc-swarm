@@ -8,6 +8,7 @@
   "scripts": {
     "build": "tsc && node build.mjs",
     "check": "tsc",
+    "try": "npm run --silent build && node try.mjs",
     "test": "node --test tests/*.test.mjs tests/*.test.ts",
     "test:older": "npm ci --prefix older --no-audit --no-fund --loglevel=error && node --test older/*.test.mjs"
   },
