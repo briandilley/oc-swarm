@@ -311,6 +311,11 @@ async fn one_administrator_always_has_a_password_or_passkey() {
     let guest = add(&alex, "/people", json!({ "username": "guest" })).await;
     done(alex.patch(&guest, role(true)).await).await;
     done(alex.delete(&sam_path).await).await;
+    done(alex.patch(&riley_path, role(false)).await).await;
+    // The guest can't sign in yet, so Alex is the last one.
+    for answer in [alex.patch(&me, role(false)).await, alex.delete(&me).await] {
+        refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    }
 }
 
 /// Returns once this many changes wait for others, or earlier if it is so.

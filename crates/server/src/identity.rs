@@ -666,6 +666,19 @@ pub async fn has_administrator(change: &mut sqlx::PgConnection) -> sqlx::Result<
     .await
 }
 
+/// Whether someone can manage the server after an administrator went. `managed` is what
+/// [`has_administrator`] said before. If nobody could do it by themselves then either, whoever
+/// comes through the sign-in provider may go on, but one of them has to stay. Otherwise the next
+/// person to start the server would set it up again.
+pub async fn stays_managed(change: &mut sqlx::PgConnection, managed: bool) -> sqlx::Result<bool> {
+    if managed {
+        return has_administrator(change).await;
+    }
+    sqlx::query_scalar(HAS_ADMINISTRATOR)
+        .fetch_one(change)
+        .await
+}
+
 /// Replaces any earlier link of this person, whose row the change holds.
 pub async fn new_link(
     change: &mut sqlx::PgConnection,

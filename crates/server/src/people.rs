@@ -8,7 +8,9 @@ use crate::{
     audit::{Action, Entry, listed, sentences},
     git,
     hosts::{Hosts, Saved, deleted_sandboxes},
-    identity::{Identity, SignedIn, has_administrator, lock_administrators, new_link},
+    identity::{
+        Identity, SignedIn, has_administrator, lock_administrators, new_link, stays_managed,
+    },
     name::{Name, name_taken},
     stops::stop_without_access,
     token::Token,
@@ -165,12 +167,13 @@ impl People {
         if before == administrator {
             return Ok(Changed::Done);
         }
+        let managed = has_administrator(&mut change).await?;
         sqlx::query("UPDATE users SET administrator = $2 WHERE id = $1")
             .bind(id)
             .bind(administrator)
             .execute(&mut *change)
             .await?;
-        if before && !has_administrator(&mut change).await? {
+        if before && !stays_managed(&mut change, managed).await? {
             return Ok(Changed::LastAdministrator);
         }
         let action = if administrator {
@@ -262,11 +265,12 @@ impl People {
         .await?;
         let sandboxes = deleted_sandboxes(&mut change, id).await?;
         git::leave(&mut change, id, None).await?;
+        let managed = has_administrator(&mut change).await?;
         sqlx::query("DELETE FROM users WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
             .await?;
-        if administrator && !has_administrator(&mut change).await? {
+        if administrator && !stays_managed(&mut change, managed).await? {
             return Ok(Changed::LastAdministrator);
         }
         let role = if administrator { "Administrator" } else { "" };
