@@ -671,6 +671,9 @@ async fn a_daemon_that_can_neither_go_on_nor_back_says_so_and_waits_for_someone(
     host.want("two", 1);
     host.tells("one", Some(("two", NEITHER, 1))).await;
     host.is(Status::Failed, STUCK).await;
+    // That tells the server that the container is fine, see `updates::report_start`.
+    let reports = host.keeper().reports().borrow().reports.clone();
+    assert_eq!(reports[0].workspace, "/workspace");
     // What the server does after a failure, which is one more try.
     host.want("one", 1);
     sleep(2 * LOOKS_AGAIN).await;

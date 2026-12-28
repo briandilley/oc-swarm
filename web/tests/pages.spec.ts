@@ -188,7 +188,8 @@ test("Alex sees which OpenCode each host runs", async () => {
   await expect(alex.getByText("This server came without OpenCode")).toBeVisible()
   await expect(alex.getByRole("link", { name: "Home server" })).toBeVisible()
 
-  const host = (name: string, state: string | null, more = {}) => ({ id: name, name, online: true, openCode: "2.6.4", state, percent: 0, problem: "", chosen: false, change: null, goesBackTo: null, canRetry: state?.startsWith("failed") ?? false, ...more })
+  const host = (name: string, state: string | null, more = {}) => ({ id: name, name, online: true, openCode: "2.6.4", state, percent: 0, problem: "", cantStart: "", chosen: false, change: null, goesBackTo: null, canRetry: state?.startsWith("failed") ?? false, ...more })
+  const neither = "It ended before it was ready. Going back didn't work either. This host doesn't have enough free disk space to try it on a copy first."
   const hosts = [
     host("attic", "current", { openCode: "2.6.7" }),
     host("basement", "fetching", { percent: 40 }),
@@ -202,7 +203,9 @@ test("Alex sees which OpenCode each host runs", async () => {
     host("old-laptop", "tooOld", { openCode: null }),
     host("safe", "refuses", { online: false }),
     host("shed", null),
-    host("studio", "refuses", { problem: "go on with an older session" }),
+    host("studio", "refuses", { problem: "go on with an older session", cantStart: "go on with an older session" }),
+    host("tower", "ready", { cantStart: neither, canRetry: true }),
+    host("workshop", "failedForSome", { openCode: "2.6.7", chosen: true, problem: neither, cantStart: neither }),
   ]
   let ways = ["2.6.4"]
   await alex.route("**/api/programs", (route) => route.fulfill({ json: { openCode: "2.6.7", program: "ab12", goesBackTo: ways, mark: "as shown", hosts } }))
@@ -228,6 +231,8 @@ test("Alex sees which OpenCode each host runs", async () => {
     ["safe", "Update it by hand, together with its worker."],
     ["shed", "The host hasn't said yet."],
     ["studio", "without SWARM_ONLY_OWN_AGENT=1 to allow them again. The check failed at this step: go on with an older session."],
+    ["tower", `agents don't run it yet. Some agents can't start here at all. Their conversations are still there. ${neither}`],
+    ["workshop", `OpenCode 2.6.7 Some agents can't start here at all. Their conversations are still there. ${neither}`],
   ] as const)
     await expect(alex.getByRole("row", { name: new RegExp(`^${name} .*${text.replaceAll(".", "\\.")}`) })).toBeVisible()
   await alex.screenshot({ path: "test-results/opencode-on-hosts.png", fullPage: true })
@@ -251,7 +256,7 @@ test("Alex sees which OpenCode each host runs", async () => {
     others.push(JSON.stringify(route.request().postDataJSON()))
     return route.fulfill({ status: 204 })
   })
-  await expect(alex.getByRole("button", { name: "Try again" })).toHaveCount(2)
+  await expect(alex.getByRole("button", { name: "Try again" })).toHaveCount(4)
   await press(alex, "Try again on cellar")
   await expect.poll(() => others).toEqual(["/api/hosts/cellar/program/retry"])
   await press(alex, "Go back to OpenCode 2.6.4")

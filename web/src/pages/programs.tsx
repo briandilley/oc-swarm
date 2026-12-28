@@ -141,11 +141,15 @@ function OnHost({ host, own }: { host: ProgramOnHost; own: string | null }) {
 function Progressing({ host, own }: { host: ProgramOnHost; own: string | null }) {
   const retry = useChange(() => request("POST", `/hosts/${host.id}/program/retry`))
   const { change } = host
-  if (own === null && !change) return null
+  if (own === null && !change && !host.cantStart) return null
   const isSame = own !== null && host.openCode === own
   // What an administrator chose for it comes first.
   const { state, percent, problem } = change ?? host
   const failed = state === "failed" || state === "failedForSome" || state === "refuses"
+  // A host that refuses programs says the same already.
+  const cantStart = state === "refuses" && problem ? "" : host.cantStart
+  // They have none that they could keep.
+  const isTold = cantStart !== "" && state === "failedForSome"
   const goesOn = state === null || ["waiting", "fetching", "checking", "changing"].includes(state)
   return (
     <Stack gap={4} align="flex-start" style={{ overflowWrap: "anywhere" }}>
@@ -155,13 +159,20 @@ function Progressing({ host, own }: { host: ProgramOnHost; own: string | null })
       {!change && isSame && !host.chosen && state !== "current" && state !== "refuses" && (
         <Text size="sm">This server has another agent program with the same OpenCode.</Text>
       )}
-      <Text size="sm">{!host.online && goesOn ? "Offline. It goes on once the host is back." : describe({ state, percent, problem })}</Text>
+      {!isTold && (own !== null || change) && <Text size="sm">{!host.online && goesOn ? "Offline. It goes on once the host is back." : describe({ state, percent, problem })}</Text>}
       {host.online && state === "fetching" && <Progress w="100%" value={percent} size="sm" aria-label={`${host.name} is fetching it`} />}
-      {problem && (
+      {problem && !isTold && (
         <Text size="sm" c={failed ? "red" : "dimmed"}>
-          {/* The check only names the step that failed. Everything else is a sentence. */}
-          {failed && !problem.endsWith(".") ? `The check failed at this step: ${problem}.` : problem}
+          {failed ? sentence(problem) : problem}
         </Text>
+      )}
+      {cantStart && (
+        <>
+          <Text size="sm">Some agents can't start here at all. Their conversations are still there.</Text>
+          <Text size="sm" c="red">
+            {sentence(cantStart)}
+          </Text>
+        </>
       )}
       {host.canRetry && (
         <Button size="compact-sm" variant="default" onClick={() => retry.mutate()} loading={retry.isPending} aria-label={`Try again on ${host.name}`}>
@@ -171,6 +182,9 @@ function Progressing({ host, own }: { host: ProgramOnHost; own: string | null })
     </Stack>
   )
 }
+
+/** The check only names the step that failed. Everything else is a sentence already. */
+const sentence = (problem: string) => (problem.endsWith(".") ? problem : `The check failed at this step: ${problem}.`)
 
 function describe({ state, percent, problem }: Pick<ProgramOnHost, "state" | "percent" | "problem">) {
   switch (state) {

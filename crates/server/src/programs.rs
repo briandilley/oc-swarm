@@ -442,6 +442,8 @@ pub struct OnHost {
     state: Option<&'static str>,
     percent: i32,
     problem: String,
+    /// Why no program can run for some agents there. Empty if there are none.
+    cant_start: String,
     /// Whether an administrator chose this server's program for it.
     chosen: bool,
     /// How far it is with the program that an administrator chose, if that is another one than this
@@ -474,6 +476,7 @@ struct OnHostRow {
     pending: bool,
     /// Why one of them couldn't.
     agent_problem: Option<String>,
+    cant_start: Option<String>,
     /// How far the host itself is with the chosen one.
     #[sqlx(json(nullable))]
     chosen_step: Option<ChosenStep>,
@@ -533,8 +536,10 @@ impl OnHostRow {
         let own_version = self.host.own_program.map(|label| label.0.open_code);
         let version = self.chosen_version.filter(|_| !self.host.only_own_program);
         let failed = |state| matches!(state, "failed" | "failedForSome");
-        let can_retry =
-            state.is_some_and(failed) || change.as_ref().is_some_and(|one| failed(one.state));
+        let can_retry = state.is_some_and(failed)
+            || change.as_ref().is_some_and(|one| failed(one.state))
+            // A host that refuses programs doesn't hear of it.
+            || self.cant_start.is_some() && !self.host.only_own_program;
         OnHost {
             id: self.id,
             name: self.name,
@@ -543,6 +548,7 @@ impl OnHostRow {
             state,
             percent: self.percent.filter(|_| told).unwrap_or_default(),
             problem: problem.unwrap_or_default(),
+            cant_start: self.cant_start.unwrap_or_default(),
             chosen: self.chosen,
             change,
             goes_back_to: self.goes_back_to,
@@ -578,6 +584,8 @@ impl Programs {
                  (SELECT program_problem FROM agents a JOIN host_targets t ON t.id = a.host_id
                      WHERE t.id = h.id AND failed_program = runs_then
                      ORDER BY program_problem LIMIT 1) AS agent_problem,
+                 (SELECT cant_start FROM agents a WHERE a.host_id = h.id AND cant_start <> ''
+                     ORDER BY cant_start LIMIT 1) AS cant_start,
                  (SELECT to_jsonb(c) FROM host_programs c
                      WHERE c.host_id = h.id AND c.sha256 = wanted_program) AS chosen_step,
                  (SELECT b.open_code FROM ways_back b WHERE b.id = h.id) AS goes_back_to
@@ -801,8 +809,8 @@ async fn chosen(
 async fn forget_failures(change: &mut PgConnection, hosts: &[Uuid]) -> sqlx::Result<u64> {
     let daemons = sqlx::query(
         "UPDATE agents SET program_asked = program_asked + 1, failed_program = NULL,
-             program_problem = ''
-         WHERE host_id = ANY($1) AND failed_program IS NOT NULL",
+             program_problem = '', cant_start = ''
+         WHERE host_id = ANY($1) AND (failed_program IS NOT NULL OR cant_start <> '')",
     )
     .bind(hosts)
     .execute(change)

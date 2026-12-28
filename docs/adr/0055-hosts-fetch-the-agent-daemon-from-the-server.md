@@ -89,10 +89,11 @@ worker does it at once, or at the daemon's next start if it doesn't run or the p
   the files may have changed by then. The server only hears that the change failed. Time in which the
   host can't reach the daemon's container doesn't count.
 - **If neither the new nor the old one can run, somebody has to look at it.** The person reads that in
-  their sessions, and administrators read why. The worker only tries again after an hour, because each
-  try copies all of the person's conversations. "Try again" or another choice works at once. On
-  a host that refuses the server's programs, neither reaches the worker, so there only the hour or a
-  new start of the worker helps.
+  their sessions. Administrators read why on the page, whatever the host should run by then, because
+  otherwise it would be gone from there once they went back. The page never says whose agent it is. The
+  worker only tries again after an hour, because each try copies all of the person's conversations. "Try
+  again" or another choice works at once. On a host that refuses the server's programs, neither reaches
+  the worker, so there only the hour or a new start of the worker helps.
 - **If a list from the server says nothing about programs, nothing changes.** Otherwise, a new
   connection or a restore would send every daemon back to the worker's own program.
 - **A host that begins to refuse goes back to its own program** at the next start of its worker, also

@@ -1148,6 +1148,7 @@ impl Sandboxes {
             // Missing while it doesn't run, which changes nothing about what it ran last.
             if let Some(program) = &report.program {
                 updates::report(&mut change, host, id, program).await?;
+                updates::report_start(&mut change, host, id, report, program).await?;
             }
             let changed = sqlx::query(
                 "UPDATE agents SET reported = $3, problem = $4 WHERE id = $1 AND host_id = $2

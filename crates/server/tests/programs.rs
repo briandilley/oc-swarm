@@ -621,9 +621,19 @@ impl Working {
     }
 
     async fn runs_for(&mut self, agent: &str, program: DaemonProgram) {
+        self.reports(agent, Status::Running, program).await;
+    }
+
+    async fn reports(&mut self, agent: &str, status: Status, program: DaemonProgram) {
+        // Its container runs, unless it was stopped.
+        let workspace = match status {
+            Status::Stopped => "",
+            _ => "/workspace",
+        };
         let report = SandboxReport {
             id: agent.into(),
-            status: Status::Running.into(),
+            status: status.into(),
+            workspace: workspace.into(),
             program: Some(program),
             ..Default::default()
         };
@@ -964,6 +974,49 @@ async fn an_administrator_goes_back_to_the_version_from_before() {
     working.choose().await;
     working.should_run(&sum).await;
     assert_eq!(working.shows(|_| true).await["goesBackTo"], "2.6.4");
+}
+
+/// Its owner can't do anything about that, whatever the host should run by then.
+#[tokio::test]
+async fn administrators_see_that_an_agent_cant_start_also_after_going_back() {
+    let mut working = Working::new().await;
+    working.choose().await;
+    let sum = working.sum.clone();
+    working.should_run(&sum).await;
+    let id = "SELECT id::text FROM agents";
+    let id = working.place.database.text(id).await;
+    let neither = "It ended before it was ready. Going back didn't work either. The disk is full.";
+    let stuck = DaemonProgram {
+        sha256: OWN.into(),
+        failed_sha256: sum,
+        problem: neither.into(),
+        asked: 0,
+    };
+    let seen = |host: &Value| host.to_string().contains(neither);
+    working.reports(&id, Status::Failed, stuck.clone()).await;
+    working.shows(seen).await;
+
+    // The host still answers the same, but that isn't about what it should run now.
+    done(working.goes_back().await).await;
+    working.is("program_asked = 1").await;
+    working.reports(&id, Status::Failed, stuck.clone()).await;
+    let shown = working.shows(seen).await;
+    assert_eq!(shown["chosen"], false);
+    assert!(!shown.to_string().contains(&id), "{shown}");
+    // It stays while nobody uses that agent.
+    working.reports(&id, Status::Stopped, stuck.clone()).await;
+    working.is("reported = 'stopped'").await;
+    assert!(seen(&working.shows(|_| true).await));
+
+    // Another try reaches the host, although nothing that it should run has failed.
+    assert_eq!(shown["canRetry"], true);
+    working.tries_again().await;
+    working.is("program_asked = 2").await;
+    working.reports(&id, Status::Failed, stuck).await;
+    working.shows(seen).await;
+    working.runs(runs(&OWN)).await;
+    let shown = working.shows(|host| !seen(host)).await;
+    assert_eq!(shown["canRetry"], false);
 }
 
 /// Only the program that would be left can say that, and only of one that worked.

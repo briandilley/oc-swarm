@@ -10,7 +10,7 @@
 use std::{convert::Infallible, time::Duration};
 
 use sqlx::PgConnection;
-use swarm_protocol::v1::DaemonProgram;
+use swarm_protocol::v1::{DaemonProgram, SandboxReport, sandbox_report::Status};
 use tokio::time::sleep;
 use uuid::Uuid;
 
@@ -156,6 +156,35 @@ pub async fn report(
     .bind(&told.failed_sha256)
     .bind(told.asked)
     .bind(problem)
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
+/// Saves whether any program can run for a daemon. Unlike above, this counts whatever the daemon
+/// should run by now, because its owner can't do anything until an administrator helps.
+pub async fn report_start(
+    change: &mut PgConnection,
+    host: Uuid,
+    agent: Uuid,
+    report: &SandboxReport,
+    told: &DaemonProgram,
+) -> sqlx::Result<()> {
+    let why = match report.status() {
+        // Only what runs has a workspace. So its container is fine, and the programs aren't.
+        Status::Failed if !report.workspace.is_empty() => told.problem.as_str(),
+        Status::Running => "",
+        // Nobody has tried again since.
+        _ => return Ok(()),
+    };
+    let why = why.chars().filter(|&one| one != '\0');
+    let why: String = why.take(LONGEST_PROBLEM).collect();
+    sqlx::query(
+        "UPDATE agents SET cant_start = $3 WHERE id = $1 AND host_id = $2 AND cant_start <> $3",
+    )
+    .bind(agent)
+    .bind(host)
+    .bind(why)
     .execute(change)
     .await?;
     Ok(())

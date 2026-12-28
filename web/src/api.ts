@@ -216,6 +216,8 @@ export type ProgramOnHost = {
   change: { state: "waiting" | "fetching" | "checking" | "failed" | "changing" | "failedForSome"; percent: number; problem: string } | null
   /** The version from before, if it can go back to that. */
   goesBackTo: string | null
+  /** Why no program can run for some agents there, neither a new one nor the one from before. */
+  cantStart: string
   canRetry: boolean
   percent: number
   problem: string
