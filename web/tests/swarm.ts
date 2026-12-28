@@ -543,13 +543,18 @@ function processes(): Process[] {
   })
 }
 
-export function freePort() {
-  return new Promise<number>((found) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as AddressInfo
-      server.close(() => found(port))
+/** Below those that systems give to outgoing connections. Otherwise, one of them often takes it
+ * before the program that it is for. */
+export async function freePort() {
+  for (;;) {
+    const port = 10_000 + Math.floor(Math.random() * 18_000)
+    const isFree = await new Promise<boolean>((found) => {
+      const server = createServer()
+      server.once("error", () => found(false))
+      server.listen(port, "127.0.0.1", () => server.close(() => found(true)))
     })
-  })
+    if (isFree) return port
+  }
 }
 
 /** Waits for a program to print something, and returns the part that matched. */
