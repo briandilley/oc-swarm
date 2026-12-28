@@ -4,6 +4,7 @@
 
 mod accounts;
 mod folders;
+mod programs;
 mod ranges;
 mod records;
 mod request;
@@ -23,9 +24,10 @@ use nix::{
     unistd::geteuid,
 };
 
+pub use programs::END;
 use ranges::Ranges;
 use records::{Record, Records};
-use request::{Request, VERSION};
+use request::{Id, Request, VERSION};
 use settings::Settings;
 
 /// Both are fixed, so that nobody can point this program at others.
@@ -79,8 +81,15 @@ fn work(worker: &UnixStream) -> Result<String, String> {
             Ok(lines.collect())
         }
         Request::Make(id) => accounts::make(&settings, &records, &id).map(|()| String::new()),
+        Request::Stop(id) => accounts::stop(&records, &id).map(|()| String::new()),
         Request::Delete(id) => accounts::delete(&records, &id).map(|()| String::new()),
     }
+}
+
+/// Ends everything in one sandbox's account. This program starts itself for that, see `programs`.
+pub fn end_programs(id: &str) -> Result<(), String> {
+    let records = Records::open(Path::new(RECORDS))?;
+    programs::end(&records, &Id::parse(id)?)
 }
 
 fn one_line(problem: &str) -> String {

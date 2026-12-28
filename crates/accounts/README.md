@@ -13,7 +13,8 @@ and ends.
 | --- | --- |
 | `list` | Says which sandboxes there are, whether they are complete, and whether somebody's containers may use their number by now |
 | `make` and an ID | Makes an account, its group, and three folders. Nothing runs in it |
-| `delete` and an ID | Deletes these folders with everything in them, the account and its group |
+| `stop` and an ID | Ends everything that runs in its account, and keeps its files |
+| `delete` and an ID | Stops it, then deletes these folders with everything in them, the account and its group |
 
 ## What it never does, and where to check that
 
@@ -30,6 +31,7 @@ and ends.
 | Makes no more accounts than the administrator allows | `Records::add` in `records.rs` |
 | Gives accounts no password, no shell to sign in, no other group, and no `cron` or `at` | `add_account` in `accounts.rs` |
 | Never removes an account that has our name but another number | `remove_account` in `accounts.rs` |
+| Only ends programs of that sandbox. The process that sends the signal gives up root's rights first. Then it checks its three user numbers, that the number is one of ours, and that no capability is left | `end` and `may_end` in `programs.rs` |
 | Follows no link while it deletes, and never goes into something that is mounted there | `open_within` and `empty` in `folders.rs` |
 | Only uses a folder for sandboxes that nobody but root can change, all the way up | `open_parent` in `folders.rs` |
 
@@ -49,7 +51,7 @@ Each step is on disk before the next one begins, in `/var/lib/swarm-accounts`:
 
 - **`make`:** the number is used up, then there is a record that says `making`, then come the account
   and the folders, and last the record says `ready`.
-- **`delete`:** the record says `deleting`, then the files go, the account, and last the record.
+- **`delete`:** the record says `deleting`, then all programs end, the files go, the account, and last the record.
 
 So whatever is left has a record, and asking for `delete` again goes on with it. A test ends the
 program at each of its calls that change something.

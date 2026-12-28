@@ -67,6 +67,12 @@ impl Computer {
         assert_eq!(self.root(&format!("cat > {path} <<'END'\n{text}\nEND")), "");
     }
 
+    /// Runs something in the background, in a session of its own.
+    fn start(&self, user: u32, script: &str) {
+        let user = format!("--user={user}:{user}");
+        docker(&["exec", "-d", &user, &self.0, "sh", "-c", script]);
+    }
+
     fn ask_as(&self, user: u32, request: &str) -> String {
         self.run(user, &format!("perl /ask '{request}'"))
     }
@@ -333,14 +339,8 @@ fn deleting_never_leaves_the_folder() {
          echo x | tee mine others; chown 70000 mine; chown 1501 others",
     );
 
-    let sleeps = computer.root(
-        "(setpriv --reuid 70000 --regid 70000 --clear-groups sleep 300 & echo $! > /sleeps) \
-         > /dev/null 2>&1; cat /sleeps",
-    );
-    computer.refuses(&format!("1 delete {alex}"), "Stop it first");
-    assert_eq!(computer.ask("1 list"), format!("1 ok\n{alex} ready\n"));
-    computer.root(&format!("kill -9 {sleeps}"));
-
+    // Whatever still runs ends first.
+    computer.start(70000, "exec sleep 600");
     assert_eq!(computer.ask(&format!("1 delete {alex}")), "1 ok\n");
     assert_eq!(computer.root(LEFT), NOTHING_LEFT);
     let shared = "cat /srv/shared/file /srv/shared/inside/file; stat -c %h /srv/shared/file
@@ -445,6 +445,109 @@ fn the_record_is_on_disk_before_the_account() {
         calls[after..=last].iter().filter(|call| runs(call)).count() == 4,
         "{calls:#?}"
     );
+}
+
+/// Which programs of these numbers run, without those that have ended.
+fn programs(computer: &Computer, users: &str) -> String {
+    let script = format!(
+        "for one in /proc/[0-9]*; do
+             awk '/^State:/ {{ state = $2 }} /^Uid:/ {{ user = $2 }}
+                  END {{ if (state != \"Z\") print user }}' $one/status 2>/dev/null
+         done | grep -E '^({users})$' | sort | uniq -c | tr -s ' '"
+    );
+    computer.root(&script)
+}
+
+fn wait_for_programs(computer: &Computer, users: &str, expected: &str) {
+    let late = Instant::now() + Duration::from_secs(30);
+    while programs(computer, users) != expected {
+        let found = programs(computer, users);
+        assert!(Instant::now() < late, "{found:?}, not {expected:?}");
+    }
+}
+
+#[test]
+fn stopping_ends_everything_and_nothing_else() {
+    let computer = Computer::new(&["--cpus=2", "--pids-limit=500"]);
+    for number in 1..=2 {
+        assert_eq!(
+            computer.ask(&format!("1 make {}", sandbox(number))),
+            "1 ok\n"
+        );
+    }
+    for user in [0, RILEY, 70001] {
+        computer.start(user, "exec sleep 601");
+    }
+    computer.start(70000, "exec sleep 600");
+    computer.start(70000, "trap '' TERM INT HUP; sleep 604; :");
+    computer.start(70000, "sleep 602 & kill -STOP $!; wait");
+    // One that root's program could go back from.
+    computer.start(0, "exec setpriv --ruid 70000 --clear-groups sleep 603");
+    wait_for_programs(&computer, "1501|7000.", " 1 1501\n 6 70000\n 1 70001\n");
+    // Twenty that are always replaced by a new one, so that no list of them is ever right.
+    let hop = "perl -e 'for (1..20) { next if fork; while (1) { exit if fork } }'";
+    computer.start(70000, hop);
+    computer.root("echo kept > /var/lib/swarm-sandboxes/70000/home/file; sleep 1");
+
+    let stop = format!("1 stop {}", sandbox(1));
+    let start = Instant::now();
+    assert_eq!(computer.ask(&stop), "1 ok\n");
+    println!("stopped after {:?}", start.elapsed());
+    assert_eq!(programs(&computer, "1501|7000."), " 1 1501\n 1 70001\n");
+    assert_eq!(computer.root("pgrep -cf '^sleep 601'"), "3\n");
+    assert_eq!(
+        computer.root("cat /var/lib/swarm-sandboxes/70000/home/file"),
+        "kept\n"
+    );
+    // Again, and for one that never existed.
+    assert_eq!(computer.ask(&stop), "1 ok\n");
+    assert_eq!(computer.ask(&format!("1 stop {}", sandbox(3))), "1 ok\n");
+}
+
+/// The real program, in ways that would let its signal reach others.
+#[test]
+fn the_signal_is_never_sent_with_other_rights() {
+    let computer = Computer::new(&[]);
+    let alex = sandbox(1);
+    assert_eq!(computer.ask(&format!("1 make {alex}")), "1 ok\n");
+    computer.start(70000, "exec sleep 600");
+    computer.start(RILEY, "exec sleep 600");
+    let all = " 1 1501\n 1 70000\n";
+    wait_for_programs(&computer, "1501|7000.", all);
+    let end = |before: &str, id: &str, reason: &str| {
+        let said = computer.root(&format!("{before} /accounts end {id} 2>&1; echo code $?"));
+        assert!(said.contains(reason) && said.contains("code 1"), "{said}");
+        assert_eq!(programs(&computer, "1501|7000."), all, "{said}");
+    };
+    // Linux then leaves root's capabilities to whoever becomes somebody else.
+    end(
+        "setpriv --securebits +no_setuid_fixup",
+        &alex,
+        "still has capabilities",
+    );
+    end("", &sandbox(2), "no record of this sandbox");
+    end("", "70000", "isn't the ID of a sandbox");
+    end(
+        &format!("setpriv --reuid {RILEY} --clear-groups"),
+        &alex,
+        "only root can open",
+    );
+    end(
+        "setpriv --bounding-set -setuid",
+        &alex,
+        "Can't become the sandbox's account",
+    );
+    let record = format!("/var/lib/swarm-accounts/{alex}");
+    computer.root(&format!(
+        "cp {record} /record; sed -i s/70000/{RILEY}/ {record}"
+    ));
+    end("", &alex, "is damaged");
+    computer.root(&format!("cp /record {record}"));
+    assert_eq!(
+        computer.root(&format!("/accounts end {alex}; echo code $?")),
+        "code 0\n"
+    );
+    wait_for_programs(&computer, "1501|7000.", " 1 1501\n");
 }
 
 /// Both kinds: another file system, and a part of one that is mounted at a second place.

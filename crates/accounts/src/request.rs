@@ -18,6 +18,7 @@ const MOST_BYTES: usize = 64;
 pub enum Request {
     List,
     Make(Id),
+    Stop(Id),
     Delete(Id),
 }
 
@@ -40,6 +41,7 @@ impl Request {
         match request {
             ["list"] => Ok(Self::List),
             ["make", id] => Ok(Self::Make(Id::parse(id)?)),
+            ["stop", id] => Ok(Self::Stop(Id::parse(id)?)),
             ["delete", id] => Ok(Self::Delete(Id::parse(id)?)),
             _ => Err(NOT_ALLOWED.into()),
         }
@@ -113,6 +115,7 @@ mod tests {
         for (line, request) in [
             ("1 list".into(), Request::List),
             (format!("1 make {ID}"), Request::Make(id())),
+            (format!("1 stop {ID}"), Request::Stop(id())),
             (format!("1 delete {ID}"), Request::Delete(id())),
         ] {
             assert!(line.len() <= MOST_BYTES);
@@ -128,6 +131,7 @@ mod tests {
             "1  list",
             "1 List",
             "1 make",
+            "1 stop",
             "1 delete",
             "1 delete ../../etc",
             &format!("1 make {ID} root"),

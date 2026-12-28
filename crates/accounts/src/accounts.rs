@@ -2,7 +2,6 @@
 //! environment and no shell.
 
 use std::{
-    fs,
     os::unix::ffi::OsStrExt,
     path::Path,
     process::{Command, Output, Stdio},
@@ -11,7 +10,7 @@ use std::{
 use nix::errno::Errno;
 
 use crate::{
-    folders,
+    folders, programs,
     ranges::Ranges,
     records::{Records, Stage},
     request::Id,
@@ -90,6 +89,15 @@ pub fn make(settings: &Settings, records: &Records, id: &Id) -> Result<(), Strin
     records.write(id, &record)
 }
 
+/// Ends everything that runs in a sandbox, and keeps its files.
+pub fn stop(records: &Records, id: &Id) -> Result<(), String> {
+    let _lock = records.lock(id)?;
+    match records.get(id)? {
+        Some(record) => programs::stop(id, record.number),
+        None => Ok(()),
+    }
+}
+
 /// Deletes a sandbox's files and account. Goes on with what an earlier request didn't finish.
 pub fn delete(records: &Records, id: &Id) -> Result<(), String> {
     let _lock = records.lock(id)?;
@@ -106,9 +114,6 @@ pub fn delete(records: &Records, id: &Id) -> Result<(), String> {
              gone for good, make an empty folder there. Then delete the sandbox again."
         ));
     }
-    if is_running(number)? {
-        return Err("Something still runs in this sandbox. Stop it first.".into());
-    }
     let mounted = |place: &str| {
         format!("Something is mounted at {place}. Unmount it, then delete the sandbox again.")
     };
@@ -118,6 +123,7 @@ pub fn delete(records: &Records, id: &Id) -> Result<(), String> {
 
     record.stage = Stage::Deleting;
     records.write(id, &record)?;
+    programs::stop(id, number)?;
     folders::remove(&parent, &number.to_string()).map_err(|error| match error {
         Errno::EXDEV | Errno::EBUSY => mounted(&folder.to_string()),
         error => format!("Can't delete {folder}: {error}."),
@@ -220,26 +226,6 @@ fn output(program: &str, arguments: &[&str]) -> Result<Output, String> {
 fn explain(program: &str, done: &Output) -> String {
     let said = String::from_utf8_lossy(&done.stderr);
     format!("{program} failed ({}): {}", done.status, said.trim())
-}
-
-/// Whether any program has this number, also as one that it could go back to.
-fn is_running(number: u32) -> Result<bool, String> {
-    let all =
-        fs::read_dir("/proc").map_err(|error| format!("Can't look for programs: {error}."))?;
-    let number = number.to_string();
-    Ok(all.flatten().any(|process| {
-        let is_process = process
-            .file_name()
-            .as_bytes()
-            .iter()
-            .all(u8::is_ascii_digit);
-        // It may have ended by now.
-        let status = is_process.then(|| fs::read(process.path().join("status")));
-        let status = status.and_then(Result::ok).unwrap_or_default();
-        let status = String::from_utf8_lossy(&status);
-        let users = status.lines().find_map(|line| line.strip_prefix("Uid:"));
-        users.is_some_and(|users| users.split_whitespace().any(|user| user == number))
-    }))
 }
 
 /// Only takes files, and only those of this number.

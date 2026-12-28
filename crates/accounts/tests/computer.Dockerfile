@@ -1,5 +1,5 @@
 FROM debian:stable-slim
-RUN apt-get update && apt-get install -y --no-install-recommends strace && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends procps strace && rm -rf /var/lib/apt/lists/*
 # As systemd does: starts the program for each connection, and ends what is left once it's gone.
 RUN cat > /listen <<'P'
 use Socket;
