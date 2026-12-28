@@ -40,7 +40,7 @@ use crate::{
     phones::{
         CODE_WORKS_FOR, Phones, Said, Shown, folder_of,
         keeper::NotOpened,
-        notifications::Pairs,
+        notifications::{Notifications, Pairing, Pairs, Registration},
         own_port::{Unencrypted, is_private},
         rules::{self, Answer, Refused, Wish},
     },
@@ -542,6 +542,10 @@ async fn pass_on(
     }
     if allowed.answer == Answer::Nothing {
         let wish = allowed.wish.ok_or(Refusal::NOT_ALLOWED)?;
+        // Such a phone gets none, and the app then says so.
+        if unencrypted && wish == Wish::Shown {
+            return Err(Refusal::NOT_HERE);
+        }
         return fulfill(app, by, wish).await;
     }
     let opened = phones.open(by.user_id).await;
@@ -618,14 +622,34 @@ async fn fulfill(app: &App, by: &SignedIn, wish: Wish) -> Result<Response, Refus
     match wish {
         Wish::Pair(sent) => {
             let wanted = serde_json::from_value(sent).map_err(|_| Refusal::NOT_ALLOWED)?;
-            match all.pair(by.id, &wanted).await? {
-                Pairs::Yes(key) => {
-                    return Ok(Json(json!({ "output": { "publicKey": key } })).into_response());
-                }
-                Pairs::Off => return Err(Refusal::NOT_HERE),
-                Pairs::No => return Err(Refusal::NOT_ALLOWED),
-            }
+            let key = pair(all, by, &wanted).await?;
+            return Ok(Json(json!({ "output": { "publicKey": key } })).into_response());
         }
+        Wish::Register(id, sent) => {
+            let wanted = serde_json::from_value::<Registration>(sent);
+            let wanted = wanted.map_err(|_| Refusal::NOT_ALLOWED)?.of(id);
+            let key = pair(all, by, &wanted).await?;
+            return Ok(Json(json!({ "data": { "publicKey": key } })).into_response());
+        }
+        // By this, the app knows whether there are notifications, and what it still has to say.
+        Wish::Shown => {
+            if !all.are_on().await? {
+                return Err(Refusal::NOT_HERE);
+            }
+            let phones: Vec<_> = all.registered(by.id).await?.into_iter().collect();
+            let shown = json!({
+                "settings": { "paused": false }, "devices": phones, "sessions": {},
+            });
+            return Ok(Json(json!({ "data": shown })).into_response());
+        }
+        Wish::Unregister(id) => all.unregister(&id).await?,
+        Wish::Mute(id, session, true) => {
+            if !all.mute(by.id, &id, &session).await? {
+                return Err(Refusal::NOT_HERE);
+            }
+            return Ok(Json(json!({ "data": { "level": "none" } })).into_response());
+        }
+        Wish::Mute(_, session, false) => all.unmute(by.id, &session).await?,
         Wish::Prompt(session, address) => {
             all.take_over(by.id, &address).await?;
             all.follow(by.id, &session, false).await?;
@@ -639,6 +663,14 @@ async fn fulfill(app: &App, by: &SignedIn, wish: Wish) -> Result<Response, Refus
         Wish::Always(session, false, _) => all.leave(by.id, &session).await?,
     }
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn pair(all: &Notifications, by: &SignedIn, wanted: &Pairing) -> Result<String, Refusal> {
+    match all.pair(by.id, wanted).await? {
+        Pairs::Yes(key) => Ok(key),
+        Pairs::Off => Err(Refusal::NOT_HERE),
+        Pairs::No => Err(Refusal::NOT_ALLOWED),
+    }
 }
 
 /// That OpenCode copied these sessions at some time, and would say that all of them are from then. It

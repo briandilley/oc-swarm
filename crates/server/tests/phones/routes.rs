@@ -4,7 +4,6 @@
 
 /// Each `{}` is an ID. `phones/rules.rs` in the server has the same ones, with what may be in them.
 pub const LET_THROUGH: &[&str] = &[
-    "GET /api/info",
     "GET /api/location",
     "GET /api/agent",
     "GET /api/plugin",
@@ -43,6 +42,16 @@ pub const LET_THROUGH: &[&str] = &[
     "GET /api/experimental/media/{}",
 ];
 
+/// The server does all that these say, and no OpenCode hears of them.
+pub const ANSWERED_HERE: &[&str] = &[
+    "GET /api/info",
+    "GET /api/experimental/push",
+    "PUT /api/experimental/push/device/{}",
+    "DELETE /api/experimental/push/device/{}",
+    "PUT /api/experimental/push/device/{}/session/{}",
+    "DELETE /api/experimental/push/device/{}/session/{}",
+];
+
 /// With the reason. Phones get 404 for these, as for anything that doesn't exist.
 pub const REFUSED: &[(&str, &[&str])] = &[
     (
@@ -64,15 +73,11 @@ pub const REFUSED: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "Our server gives phones their access and sends their notifications itself.",
+        "Our server gives phones their access and sends their notifications itself. The app has no use \
+         for more.",
         &[
             "GET /auth/connect/{}",
-            "GET /api/experimental/push",
-            "PUT /api/experimental/push/device/{}",
-            "DELETE /api/experimental/push/device/{}",
             "PATCH /api/experimental/push/device/{}",
-            "PUT /api/experimental/push/device/{}/session/{}",
-            "DELETE /api/experimental/push/device/{}/session/{}",
             "PUT /api/experimental/push/session/{}",
             "DELETE /api/experimental/push/session/{}",
             "PUT /api/experimental/push/settings",

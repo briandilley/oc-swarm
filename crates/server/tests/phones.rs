@@ -302,7 +302,8 @@ async fn every_route_of_open_code_is_let_through_or_refused_by_name() {
         }
     }
     let refused = routes::REFUSED.iter().flat_map(|(_, all)| all.iter());
-    let all = routes::LET_THROUGH.iter().chain(refused);
+    let own = routes::ANSWERED_HERE;
+    let all = routes::LET_THROUGH.iter().chain(own).chain(refused);
     let mut decided = BTreeSet::new();
     for one in all {
         assert!(decided.insert((*one).to_owned()), "{one} is there twice");
@@ -337,18 +338,22 @@ async fn every_route_of_open_code_is_let_through_or_refused_by_name() {
         let method: Method = method.parse().unwrap();
         let answer = phone.send(method, &path, &body).await;
         let heard = swarm.keeper.heard();
-        if !routes::LET_THROUGH.contains(&&*one) {
-            assert_eq!(heard, [], "{one}");
+        if routes::LET_THROUGH.contains(&&*one) {
+            assert!(answer.status().is_success(), "{one}: {}", answer.status());
+            assert_eq!(heard.len(), 1, "{one}");
+            assert!(heard.iter().all(|(whose, _)| *whose == riley));
+            continue;
+        }
+        assert_eq!(heard, [], "{one}");
+        if own.contains(&&*one) {
+            // Some of these have nothing in them here.
+            let known = [200, 204, 400].contains(&answer.status().as_u16());
+            assert!(known, "{one}: {}", answer.status());
+        } else {
             // With a code that nobody has, instead of "not found".
             let connects = one == "GET /auth/connect/{}";
             let status = if connects { 401 } else { 404 };
             assert_eq!(answer.status().as_u16(), status, "{one}");
-        } else {
-            assert!(answer.status().is_success(), "{one}: {}", answer.status());
-            // The server gives this one itself.
-            let asked = usize::from(one != "GET /api/info");
-            assert_eq!(heard.len(), asked, "{one}");
-            assert!(heard.iter().all(|(whose, _)| *whose == riley));
         }
     }
 }

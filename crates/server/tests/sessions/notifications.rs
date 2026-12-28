@@ -292,6 +292,67 @@ async fn not_heard_after(taken_over: impl AsyncFn(&Pair, &Phone)) {
     assert_eq!(before.status().await, StatusCode::OK);
 }
 
+#[tokio::test]
+async fn an_android_phone_hears_of_all_sessions_of_its_person() {
+    let all = Notified::new().await;
+    let (place, service) = (&all.place, &all.service);
+    let server = &place.home.server;
+    let [first, second] = [
+        Phone::added(server, &place.home.riley).await,
+        Phone::added(server, &place.home.riley).await,
+    ];
+    let alexs = Phone::added(server, &place.home.alex).await;
+    let one = Pair::on_android(&first, "all").await;
+    let two = Pair::on_android(&second, "attention").await;
+    Pair::on_android(&alexs, "all").await;
+
+    // Nobody named this session, and the prompt isn't from a phone.
+    let session = place.start("shell: echo secret-words\nsay: Done").await;
+    let question = asks(place, &session, 0).await;
+    let asked = service.wait_for(2).await;
+    let title = place.home.riley.json(&session).await["title"].clone();
+    let mut last = 0;
+    let mut check = |pair: &Pair, request: &str, body: &str| {
+        let mut shown = pair.open(request).unwrap();
+        // The app leaves out what is older than the last one that it showed for the session.
+        let time = shown["time"].take().as_u64().unwrap();
+        assert!(time > last, "{time} after {last}");
+        last = time;
+        let expected = json!({ "v": 1, "type": "swarm", "time": null, "title": title,
+            "body": body, "sessionID": copied(&session) });
+        assert_eq!(shown, expected);
+    };
+    for pair in [&one, &two] {
+        assert!(asked.iter().any(|request| pair.is_for(request)));
+    }
+    let first_asked = asked.iter().find(|request| one.is_for(request)).unwrap();
+    check(&one, first_asked, ASKS);
+    all.answer(&session, &question).await;
+    let ended = service.wait_for(1).await.remove(0);
+    check(&one, &ended, DONE);
+    assert_eq!(first_asked.len(), ended.len());
+
+    // Neither hears of a session that it muted, also not of a question there.
+    for (phone, pair) in [(&first, &one), (&second, &two)] {
+        assert_eq!(pair.mute(phone, &copied(&session)).await, StatusCode::OK);
+    }
+    place.prompt(&session, "shell: true\nsay: Unheard").await;
+    service.stays_quiet(8).await;
+    let web = place.start("reject: No").await;
+    turn(place, &web, 0).await;
+    let failed = service.wait_for(1).await.remove(0);
+    assert_eq!(one.open(&failed).unwrap()["body"], FAILED);
+
+    // It is off while this one is being tried again.
+    service.say(Says::Status(503));
+    all.work(&web, "say: Again").await;
+    service.wait_for(1).await;
+    one.unregister(&first).await;
+    service.heard();
+    service.say(Says::Status(202));
+    service.stays_quiet(12).await;
+}
+
 /// Otherwise a test that forgets the stand-in could reach the real service.
 #[tokio::test]
 async fn a_build_for_tests_ends_before_it_sends_anything_real() {

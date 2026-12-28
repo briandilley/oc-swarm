@@ -296,15 +296,20 @@ out the second name and its ports. With others, make sure that the proxy
 - passes on the `Authorization` header, and doesn't ask people to sign in to the proxy itself, because the app can't,
 - passes on answers as they arrive, without collecting them first. In nginx, that is `proxy_buffering off`.
 
-**Notifications** say on a phone when an agent asks something or is done, also while the app is closed. Everyone
-turns them on for their own phone, in the app under the gear, **Notifications**, **Allow Notifications**. An iPhone then hears
-of prompts that were sent from it, and of sessions with **Always Notify**. They don't come on Android yet.
+**Notifications** say on a phone when an agent asks something or is done, also while the app is closed.
+
+- **On an iPhone**, everyone turns them on themselves, in the app under the gear, **Notifications**, **Allow
+  Notifications**. It then hears of prompts that were sent from it, and of sessions with **Always Notify**.
+- **On Android**, the app asks for them with the first prompt. If its person allows them, it hears of **all** their
+  sessions. In the app's settings under **Notifications**, they can choose **Only When It Needs Me** or turn them off,
+  and they can mute single sessions. We haven't tried this on a real Android phone yet.
 
 They go through a service of the app's maker, because only that reaches a closed app. The server has to reach
 `opencode-notify-relay.anomalyco.workers.dev` for that. The service can't read them, but it sees which phone gets one,
-when, and your server's internet address. If you don't want that, an administrator turns them off for everyone under
-**People**. The app then says that a plugin isn't installed, and offers to install it. Ignore that, because it would only
-start an agent that can't help.
+when, and your server's internet address. With an Android phone, that is each time that any agent of its person asks
+something or is done, so it shows roughly when they work. If you don't want that, an administrator turns them off for
+everyone under **People**. An iPhone then says that a plugin isn't installed, and offers to install it. Ignore that,
+because it would only start an agent that can't help. An Android phone says that the server doesn't support notifications.
 
 If more people use their phones at the same moment than there is room for, the others wait, and their page says why.
 Give it more memory with `SWARM_PHONES_MEMORY`.

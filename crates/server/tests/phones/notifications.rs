@@ -229,3 +229,70 @@ async fn the_first_wish_of_someone_else_on_a_phone_ends_what_was_before() {
     let expected = swarm.database.text(&expected).await;
     assert_eq!(swarm.database.text(left).await, expected);
 }
+
+#[tokio::test]
+async fn an_android_phone_says_itself_what_it_wants_to_hear() {
+    let swarm = Swarm::new().await;
+    let phone = Phone::added(&swarm.server, &swarm.riley).await;
+    let other = Phone::added(&swarm.server, &swarm.riley).await;
+    let shown = async |phone: &Phone| {
+        let shown = phone.json("/api/experimental/push").await;
+        shown["data"]["devices"].clone()
+    };
+    let mut pair = Pair::new();
+    assert_eq!(shown(&phone).await, json!([]));
+    assert_eq!(pair.mute(&phone, "ses_1").await, StatusCode::NOT_FOUND);
+    for (field, value) in [
+        ("callbackURL", json!("https://example.com/v2/notify/x")),
+        ("publicKey", json!("x")),
+        ("platform", json!("ios")),
+        ("settings", json!({ "default": "none" })),
+        ("settings", Value::Null),
+    ] {
+        let mut wanted = pair.wanted_on_android("all");
+        wanted[field] = value;
+        let status = pair.ask_on_android(&phone, &wanted).await.status();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wanted}");
+    }
+    assert_eq!(saved(&swarm).await, "0");
+
+    pair.register(&phone, "all").await;
+    assert_eq!(pair.mute(&phone, "ses_1").await, StatusCode::OK);
+    assert_eq!(pair.mute(&phone, "ses_1").await, StatusCode::OK);
+    assert_eq!(pair.mute(&phone, "ses_2").await, StatusCode::OK);
+    pair.unmute(&phone, "ses_2").await;
+    // What is muted stays so, as the app expects.
+    pair.register(&phone, "attention").await;
+    let expected = json!([{ "id": pair.id, "platform": "android", "paused": false,
+        "settings": { "default": "attention" }, "sessions": { "ses_1": { "level": "none" } } }]);
+    assert_eq!(shown(&phone).await, expected);
+    // Another phone neither sees nor changes that, not even with the ID.
+    assert_eq!(shown(&other).await, json!([]));
+    assert_eq!(pair.mute(&other, "ses_3").await, StatusCode::NOT_FOUND);
+    pair.unmute(&other, "ses_1").await;
+    Pair::new().unregister(&phone).await;
+    assert_eq!(shown(&phone).await, expected);
+
+    // Alex uses the swarm on the same phone after Riley.
+    let alexs = Phone::added(&swarm.server, &swarm.alex).await;
+    pair.register(&alexs, "all").await;
+    assert_eq!(shown(&phone).await, json!([]));
+    assert_eq!(shown(&alexs).await[0]["sessions"], json!({}));
+    // Riley turns them off there. That counts for the phone, whoever used it last.
+    pair.unregister(&phone).await;
+    assert_eq!(saved(&swarm).await, "0");
+
+    pair.register(&phone, "all").await;
+    turn(&swarm, false).await;
+    let status = phone.get("/api/experimental/push").await.status();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let wanted = pair.wanted_on_android("all");
+    let status = pair.ask_on_android(&phone, &wanted).await.status();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // The server does all of it, so no OpenCode learns of it.
+    assert_eq!(swarm.keeper.heard(), []);
+    // Nobody was signed out by any of this.
+    for phone in [&phone, &other, &alexs] {
+        assert_eq!(phone.status().await, StatusCode::OK);
+    }
+}

@@ -38,6 +38,13 @@ pub enum Wish {
     /// To hear of everything in the session from now on, or not any more. An address only comes with
     /// the first.
     Always(String, bool, Option<String>),
+    /// What an Android phone has asked for so far.
+    Shown,
+    /// The same as [`Self::Pair`] on Android, for the ID that the app has for itself.
+    Register(String, Value),
+    Unregister(String),
+    /// For the app with this ID, to hear nothing of this session, or of it like of others again.
+    Mute(String, String, bool),
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +60,12 @@ enum Takes {
     FormReply,
     PermissionReply,
     Pairing,
+    /// The next ones are how Android asks for notifications. Three of them have no body.
+    Shown,
+    Register,
+    Unregister,
+    Mute,
+    Unmute,
 }
 
 struct Route {
@@ -88,6 +101,13 @@ const fn change(method: &'static str, path: &'static str, takes: Takes) -> Route
         query: &[],
         takes,
         answer: Answer::AsItIs,
+    }
+}
+
+const fn ours(method: &'static str, path: &'static str, takes: Takes) -> Route {
+    Route {
+        answer: Answer::Nothing,
+        ..change(method, path, takes)
     }
 }
 
@@ -158,10 +178,24 @@ const ROUTES: &[Route] = &[
     // Pictures that are in a session.
     get("/api/experimental/media/{}", &[]),
     // What a plugin of the app's maker offers in other OpenCodes.
-    Route {
-        answer: Answer::Nothing,
-        ..change("POST", "/api/rpc/mobile-notifications/pair", Takes::Pairing)
-    },
+    ours("POST", "/api/rpc/mobile-notifications/pair", Takes::Pairing),
+    ours("GET", "/api/experimental/push", Takes::Shown),
+    ours("PUT", "/api/experimental/push/device/{}", Takes::Register),
+    ours(
+        "DELETE",
+        "/api/experimental/push/device/{}",
+        Takes::Unregister,
+    ),
+    ours(
+        "PUT",
+        "/api/experimental/push/device/{}/session/{}",
+        Takes::Mute,
+    ),
+    ours(
+        "DELETE",
+        "/api/experimental/push/device/{}/session/{}",
+        Takes::Unmute,
+    ),
 ];
 
 /// A request that may go on, once each of its folders is one of the person's machines.
@@ -206,20 +240,23 @@ pub fn check(method: &Method, path: &str, query: &str, body: &[u8]) -> Result<Al
     if !asks.is_empty() {
         path_and_query = format!("{path_and_query}?{asks}");
     }
-    let mut wish = None;
-    let mut answer = route.answer;
-    let body = match route.takes {
-        Takes::Nothing => None,
-        takes => {
-            let mut body = serde_json::from_slice(body).map_err(|_| Refused::Part("body"))?;
-            wish = takes.wish(path, &mut body);
-            let body = takes.check(body, &mut folders).map_err(Refused::Part)?;
-            if body.is_empty() && matches!(wish, Some(Wish::Always(..))) {
-                answer = Answer::Nothing;
-            }
-            Some(Value::Object(body).to_string())
-        }
+    let takes = route.takes;
+    let has_body = !matches!(
+        takes,
+        Takes::Nothing | Takes::Shown | Takes::Unregister | Takes::Unmute
+    );
+    let mut body = if has_body {
+        serde_json::from_slice(body).map_err(|_| Refused::Part("body"))?
+    } else {
+        Fields::new()
     };
+    let wish = takes.wish(path, &mut body);
+    let body = takes.check(body, &mut folders).map_err(Refused::Part)?;
+    let mut answer = route.answer;
+    if body.is_empty() && matches!(wish, Some(Wish::Always(..))) {
+        answer = Answer::Nothing;
+    }
+    let body = has_body.then(|| Value::Object(body).to_string());
     Ok(Allowed {
         method: method.clone(),
         path_and_query,
@@ -283,7 +320,8 @@ fn address_in(notes: &Value) -> Option<String> {
 impl Takes {
     /// Takes out what is about notifications. The app has that in its notes for itself.
     fn wish(self, path: &str, body: &mut Fields) -> Option<Wish> {
-        let session = || path.split('/').nth(3).unwrap_or_default().to_owned();
+        let part = |number| path.split('/').nth(number).unwrap_or_default().to_owned();
+        let session = || part(3);
         match self {
             Self::Prompt => {
                 let notes = body.remove("metadata")?;
@@ -296,6 +334,15 @@ impl Takes {
                 Some(Wish::Always(session(), always, address_in(&notes)))
             }
             Self::Pairing => body.remove("input").map(Wish::Pair),
+            Self::Shown => Some(Wish::Shown),
+            Self::Register => Some(Wish::Register(part(5), Value::Object(std::mem::take(body)))),
+            Self::Unregister => Some(Wish::Unregister(part(5))),
+            // The app knows no other level for a session.
+            Self::Mute => {
+                let muted = body.remove("level")? == "none";
+                muted.then(|| Wish::Mute(part(5), part(7), true))
+            }
+            Self::Unmute => Some(Wish::Mute(part(5), part(7), false)),
             _ => None,
         }
     }
@@ -303,7 +350,13 @@ impl Takes {
     /// Returns what goes on, or the name of the part that may not.
     fn check(self, mut body: Fields, folders: &mut Vec<String>) -> Result<Fields, &'static str> {
         let known: &[(&str, Fits)] = match self {
-            Self::Nothing | Self::Pairing => &[],
+            Self::Nothing
+            | Self::Pairing
+            | Self::Shown
+            | Self::Register
+            | Self::Unregister
+            | Self::Mute
+            | Self::Unmute => &[],
             Self::NewSession => &[
                 ("id", ID),
                 ("title", TEXT),
@@ -593,6 +646,38 @@ mod tests {
         let (wish, answer, _) = ask(Method::POST, pair, json!({ "input": { "ref": "x" } }));
         assert_eq!(wish, Some(Wish::Pair(json!({ "ref": "x" }))));
         assert_eq!(answer, Answer::Nothing);
+
+        let phone = "/api/experimental/push/device/x";
+        let bell = "/api/experimental/push/device/x/session/ses_1";
+        let id = || "x".to_owned();
+        let muted = |on| Wish::Mute(id(), session(), on);
+        let wanted = json!({ "platform": "android" });
+        for (method, path, body, wish) in [
+            (
+                Method::GET,
+                "/api/experimental/push",
+                json!({}),
+                Wish::Shown,
+            ),
+            (
+                Method::PUT,
+                phone,
+                wanted.clone(),
+                Wish::Register(id(), wanted),
+            ),
+            (Method::DELETE, phone, json!({}), Wish::Unregister(id())),
+            (Method::PUT, bell, json!({ "level": "none" }), muted(true)),
+            (Method::DELETE, bell, json!({}), muted(false)),
+        ] {
+            let allowed = sent(method, path, &body).unwrap();
+            assert_eq!(
+                (allowed.wish, allowed.answer),
+                (Some(wish), Answer::Nothing)
+            );
+        }
+        let louder = sent(Method::PUT, bell, &json!({ "level": "all" })).unwrap();
+        assert_eq!(louder.wish, None);
+
         for path in [
             "/api/rpc/mobile-notifications/test",
             "/api/rpc/swarm-phones/fill",

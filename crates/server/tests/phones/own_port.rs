@@ -329,6 +329,14 @@ async fn phones_without_encryption_only_get_in_if_an_administrator_allows_them()
         assert_eq!(answer.status(), StatusCode::NOT_FOUND);
         assert!(!answer.text().await.unwrap().contains("publicKey"));
     }
+    // Android asks in another way, and shows whether there are any.
+    let on_android = pair.wanted_on_android("all");
+    let answer = pair.ask_on_android(&open, &on_android).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    for (phone, status) in [(&open, StatusCode::NOT_FOUND), (&safe, StatusCode::OK)] {
+        let shown = phone.get("/api/experimental/push").await;
+        assert_eq!(shown.status(), status);
+    }
     // What the phone with encryption has stays.
     let saved = "SELECT string_agg((NOT unencrypted)::text, ',') FROM phone_notifications
                  JOIN sign_ins ON id = sign_in_id";

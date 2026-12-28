@@ -8,7 +8,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     convert::Infallible,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::anyhow;
@@ -21,7 +21,7 @@ use aws_lc_rs::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use reqwest::{Client, StatusCode, header, redirect};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::{
@@ -141,6 +141,63 @@ pub struct Pairing {
     callback_url: String,
     r#ref: String,
     public_key: String,
+    /// Only Android has one. An iPhone names each session.
+    #[serde(skip)]
+    level: Option<Level>,
+}
+
+/// The same from an Android phone. It also sends what model it is, which nobody here needs.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Registration {
+    #[serde(rename = "callbackURL")]
+    callback_url: String,
+    public_key: String,
+    #[serde(rename = "platform")]
+    _platform: Platform,
+    settings: Settings,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Platform {
+    Android,
+}
+
+#[derive(Deserialize)]
+struct Settings {
+    default: Level,
+}
+
+/// Of which sessions an Android phone wants to hear, besides those that it muted.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Level {
+    All,
+    /// Only of questions.
+    Attention,
+}
+
+impl Level {
+    /// In the app and in the database.
+    fn name(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Attention => "attention",
+        }
+    }
+}
+
+impl Registration {
+    /// The ID that the app has for itself comes in the address of its request.
+    pub fn of(self, id: String) -> Pairing {
+        Pairing {
+            callback_url: self.callback_url,
+            r#ref: id,
+            public_key: self.public_key,
+            level: Some(self.settings.default),
+        }
+    }
 }
 
 /// What is saved of that.
@@ -158,6 +215,7 @@ struct Target {
     saved: Vec<u8>,
     title: String,
     app_session: String,
+    is_android: bool,
 }
 
 pub enum Pairs {
@@ -252,15 +310,16 @@ impl Notifications {
         // Never without encryption, because someone in the network could then put their key in the
         // place of ours.
         let saved = sqlx::query(
-            "INSERT INTO phone_notifications (sign_in_id, secret, app, address)
-             SELECT id, $2, $3, $4 FROM sign_ins WHERE id = $1 AND NOT unencrypted
+            "INSERT INTO phone_notifications (sign_in_id, secret, app, address, level)
+             SELECT id, $2, $3, $4, $5 FROM sign_ins WHERE id = $1 AND NOT unencrypted
              ON CONFLICT (sign_in_id) DO UPDATE SET secret = excluded.secret, app = excluded.app,
-                 address = excluded.address",
+                 address = excluded.address, level = excluded.level",
         )
         .bind(phone)
         .bind(secret)
         .bind(&app)
         .bind(address)
+        .bind(wanted.level.map(Level::name))
         .execute(&mut *change)
         .await?;
         if saved.rows_affected() == 0 {
@@ -294,6 +353,71 @@ impl Notifications {
         .fetch_all(&self.pool)
         .await?;
         self.drop_if(|one| before.contains(&one.phone));
+        Ok(())
+    }
+
+    /// What an Android phone has asked for, in the form that its app knows. Nothing if it hasn't.
+    pub async fn registered(&self, phone: Uuid) -> anyhow::Result<Option<Value>> {
+        let found: Option<(Vec<u8>, String, Vec<String>)> = sqlx::query_as(
+            "SELECT secret, level, ARRAY(SELECT app_session FROM phone_muted_sessions m
+                 WHERE m.sign_in_id = n.sign_in_id)
+             FROM phone_notifications n WHERE sign_in_id = $1 AND level IS NOT NULL",
+        )
+        .bind(phone)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((saved, level, muted)) = found else {
+            return Ok(None);
+        };
+        let muted = muted.into_iter().map(|id| (id, json!({ "level": "none" })));
+        Ok(Some(json!({
+            "id": self.paired(phone, &saved)?.r#ref,
+            "platform": "android",
+            "settings": { "default": level },
+            "paused": false,
+            "sessions": muted.collect::<serde_json::Map<_, _>>(),
+        })))
+    }
+
+    /// Someone turned notifications off in the app, or removed the swarm there. That is for the phone, so
+    /// it also counts for whoever used the swarm on it before.
+    pub async fn unregister(&self, id: &str) -> sqlx::Result<()> {
+        let ended: Vec<Uuid> = sqlx::query_scalar(
+            "DELETE FROM phone_notifications WHERE app = $1 RETURNING sign_in_id",
+        )
+        .bind(Sha256::digest(id).to_vec())
+        .fetch_all(&self.pool)
+        .await?;
+        self.drop_if(|one| ended.contains(&one.phone));
+        Ok(())
+    }
+
+    /// Returns whether it is saved. The phone has to ask for notifications first.
+    pub async fn mute(&self, phone: Uuid, id: &str, session: &str) -> sqlx::Result<bool> {
+        let muted = sqlx::query(
+            "INSERT INTO phone_muted_sessions (sign_in_id, app_session)
+             SELECT sign_in_id, $3 FROM phone_notifications n
+             WHERE sign_in_id = $1 AND app = $2 AND level IS NOT NULL
+                 AND $4 > (SELECT count(*) FROM phone_muted_sessions m
+                     WHERE m.sign_in_id = n.sign_in_id)
+             ON CONFLICT (sign_in_id, app_session)
+                 DO UPDATE SET app_session = excluded.app_session",
+        )
+        .bind(phone)
+        .bind(Sha256::digest(id).to_vec())
+        .bind(session)
+        .bind(MOST_SESSIONS)
+        .execute(&self.pool)
+        .await?;
+        Ok(muted.rows_affected() > 0)
+    }
+
+    pub async fn unmute(&self, phone: Uuid, session: &str) -> sqlx::Result<()> {
+        sqlx::query("DELETE FROM phone_muted_sessions WHERE sign_in_id = $1 AND app_session = $2")
+            .bind(phone)
+            .bind(session)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -376,14 +500,21 @@ impl Notifications {
             Happened::Ended { failed: false } => News::Done,
         };
         let phones: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT p.sign_in_id FROM phone_sessions p
-             JOIN current_sign_ins i ON i.id = p.sign_in_id AND i.phone
+            "SELECT i.id FROM phone_notifications n
+             JOIN current_sign_ins i ON i.id = n.sign_in_id AND i.phone
              JOIN sessions s ON s.owner_id = i.user_id
-             WHERE s.id = $1 AND p.app_session = coalesce(s.app_session, $2)
-                 AND EXISTS (SELECT 1 FROM phone_notifications n WHERE n.sign_in_id = i.id)",
+             WHERE s.id = $1 AND CASE
+                 WHEN level IS NULL THEN EXISTS (
+                     SELECT 1 FROM phone_sessions p WHERE p.sign_in_id = i.id
+                         AND p.app_session = coalesce(s.app_session, $2))
+                 ELSE (level = 'all' OR $3) AND NOT EXISTS (
+                     SELECT 1 FROM phone_muted_sessions m WHERE m.sign_in_id = i.id
+                         AND m.app_session = coalesce(s.app_session, $2))
+             END",
         )
         .bind(session)
         .bind(app_session(session))
+        .bind(news.question().is_some())
         .fetch_all(&self.pool)
         .await?;
         if news.question().is_none() {
@@ -444,6 +575,9 @@ impl Notifications {
             sleep(QUESTIONS_AFTER).await;
         }
         let until = Instant::now() + TRIES_FOR;
+        // The app shows the last one for each session, even if an earlier one arrives after it.
+        let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+        let at = u64::try_from(at)?;
         let mut pause = FIRST_PAUSE;
         loop {
             self.turns.next(phone).await;
@@ -451,7 +585,7 @@ impl Notifications {
             let Some(target) = self.target(phone, session, news).await? else {
                 return Ok(());
             };
-            match self.send(&target, news).await? {
+            match self.send(&target, news, at).await? {
                 Sent::Arrived => return Ok(()),
                 Sent::Gone => {
                     sqlx::query(
@@ -479,8 +613,9 @@ impl Notifications {
         session: Uuid,
         news: &News,
     ) -> anyhow::Result<Option<Target>> {
-        let found: Option<(Vec<u8>, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT n.secret, s.title, s.app_session FROM phone_notifications n
+        let found: Option<(Vec<u8>, String, String, bool)> = sqlx::query_as(
+            "SELECT n.secret, coalesce(s.title, ''), coalesce(s.app_session, $4), level IS NOT NULL
+             FROM phone_notifications n
              JOIN current_sign_ins i ON i.id = n.sign_in_id AND i.phone
              JOIN sessions s ON s.owner_id = i.user_id
              CROSS JOIN installation
@@ -492,25 +627,30 @@ impl Notifications {
         .bind(phone)
         .bind(session)
         .bind(news.question())
+        .bind(app_session(session))
         .fetch_optional(&self.pool)
         .await?;
-        let Some((saved, title, own)) = found else {
+        let Some((saved, title, app_session, is_android)) = found else {
             return Ok(None);
         };
-        let paired = self.vault.decrypt(&saved, &belongs_to(phone))?;
-        // The error could quote it.
-        let paired = serde_json::from_str(paired.reveal())
-            .map_err(|_| anyhow!("what a phone needs for notifications is damaged"))?;
         Ok(Some(Target {
-            paired,
+            paired: self.paired(phone, &saved)?,
             saved,
-            title: title.unwrap_or_default(),
-            app_session: own.unwrap_or_else(|| app_session(session)),
+            title,
+            app_session,
+            is_android,
         }))
     }
 
-    async fn send(&self, target: &Target, news: &News) -> anyhow::Result<Sent> {
-        let content = seal(&target.paired, &text_of(target, news))?;
+    fn paired(&self, phone: Uuid, saved: &[u8]) -> anyhow::Result<Paired> {
+        let paired = self.vault.decrypt(saved, &belongs_to(phone))?;
+        // The error could quote it.
+        serde_json::from_str(paired.reveal())
+            .map_err(|_| anyhow!("what a phone needs for notifications is damaged"))
+    }
+
+    async fn send(&self, target: &Target, news: &News, at: u64) -> anyhow::Result<Sent> {
+        let content = seal(&target.paired, &text_of(target, news, at))?;
         let address = format!("{}{NOTIFY}{}", service(), target.paired.address);
         let answer = self
             .client
@@ -623,8 +763,8 @@ fn agree(wanted: &Pairing) -> Option<(Paired, String)> {
     Some((paired, public))
 }
 
-/// All that the phone gets to read.
-fn text_of(target: &Target, news: &News) -> String {
+/// All that the phone gets to read. `at` is in milliseconds since 1970.
+fn text_of(target: &Target, news: &News, at: u64) -> String {
     let title = target.title.chars().filter(|c| !c.is_control());
     let mut title: String = title.take(LONGEST_TITLE).collect();
     if title.trim().is_empty() {
@@ -635,9 +775,18 @@ fn text_of(target: &Target, news: &News) -> String {
     } else {
         "succeeded"
     };
-    let text = json!({
-        "title": title, "body": news.text(), "sessionID": target.app_session, "status": status,
+    let mut text = json!({
+        "title": title, "body": news.text(), "sessionID": target.app_session,
     });
+    if target.is_android {
+        // A type that the app doesn't know, so it shows the text and offers nothing else. For the ones
+        // that it knows, people could answer from there without seeing what the agent did.
+        text["v"] = 1.into();
+        text["type"] = "swarm".into();
+        text["time"] = at.into();
+    } else {
+        text["status"] = status.into();
+    }
     let mut text = text.to_string();
     // In bytes, because a character can take several.
     let missing = TEXT_SIZE.saturating_sub(text.len());
@@ -685,7 +834,7 @@ mod tests {
             &"\"".repeat(300),
         ];
         for title in titles {
-            let target = Target {
+            let mut target = Target {
                 paired: Paired {
                     r#ref: String::new(),
                     key: String::new(),
@@ -695,12 +844,16 @@ mod tests {
                 title: title.to_owned(),
                 // As long as one can be.
                 app_session: "s".repeat(200),
+                is_android: false,
             };
-            for news in [News::Asks("x".to_owned()), News::Done, News::Failed] {
-                let text = text_of(&target, &news);
-                assert_eq!(text.len(), TEXT_SIZE, "{text}");
-                let text: serde_json::Value = serde_json::from_str(&text).unwrap();
-                assert!(!text["title"].as_str().unwrap().trim().is_empty());
+            for is_android in [false, true] {
+                target.is_android = is_android;
+                for news in [News::Asks("x".to_owned()), News::Done, News::Failed] {
+                    let text = text_of(&target, &news, 1_798_000_000_000);
+                    assert_eq!(text.len(), TEXT_SIZE, "{text}");
+                    let text: Value = serde_json::from_str(&text).unwrap();
+                    assert!(!text["title"].as_str().unwrap().trim().is_empty());
+                }
             }
         }
     }

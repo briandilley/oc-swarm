@@ -170,6 +170,53 @@ impl Pair {
         pair
     }
 
+    /// The same on an Android phone, which wants to hear of all sessions or only of questions.
+    pub async fn on_android(phone: &Phone, level: &str) -> Self {
+        let mut pair = Self::new();
+        pair.register(phone, level).await;
+        pair
+    }
+
+    /// Android also does this again every day, and when its person chooses another level.
+    pub async fn register(&mut self, phone: &Phone, level: &str) {
+        let wanted = self.wanted_on_android(level);
+        let answer = done(self.ask_on_android(phone, &wanted).await).await;
+        self.finish(&json!({ "output": answer["data"] }));
+    }
+
+    pub fn wanted_on_android(&self, level: &str) -> Value {
+        json!({ "callbackURL": self.address(), "expiresAt": 4_000_000_000_000_u64,
+            "publicKey": self.wanted()["publicKey"], "platform": "android", "name": "Pixel 12",
+            "settings": { "default": level } })
+    }
+
+    pub async fn ask_on_android(&self, phone: &Phone, wanted: &Value) -> Response {
+        phone.send(Method::PUT, &self.registered(), wanted).await
+    }
+
+    fn registered(&self) -> String {
+        format!("/api/experimental/push/device/{}", self.id)
+    }
+
+    /// Someone turned notifications off in the app, or removed the swarm there.
+    pub async fn unregister(&self, phone: &Phone) {
+        let request = phone.request(Method::DELETE, &self.registered());
+        let answer = request.send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    }
+
+    pub async fn mute(&self, phone: &Phone, session: &str) -> StatusCode {
+        let path = format!("{}/session/{session}", self.registered());
+        let muted = json!({ "level": "none" });
+        phone.send(Method::PUT, &path, &muted).await.status()
+    }
+
+    pub async fn unmute(&self, phone: &Phone, session: &str) {
+        let path = format!("{}/session/{session}", self.registered());
+        let answer = phone.request(Method::DELETE, &path).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    }
+
     pub fn address(&self) -> String {
         format!("{REAL}{}", self.sealed)
     }
