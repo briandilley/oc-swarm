@@ -275,14 +275,31 @@ pub fn router(
         });
     }
     let places = 0..previews.addresses.ports.len();
-    Ok(Apps {
+    let apps = Apps {
         swarm,
         delegations,
         asked_by_agents,
         previews: places
             .map(|n| previews::place(previews.clone(), n))
             .collect(),
-    })
+    };
+    #[cfg(debug_assertions)]
+    apps.tell_routes()?;
+    Ok(apps)
+}
+
+#[cfg(debug_assertions)]
+impl Apps {
+    /// Tests try every route with IDs of someone else, so they need to know all of them. Nothing
+    /// else lists what was merged, nested and computed.
+    fn tell_routes(&self) -> std::io::Result<()> {
+        let Some(file) = std::env::var_os("SWARM_TEST_ROUTES") else {
+            return Ok(());
+        };
+        let all = [&self.swarm].into_iter().chain(self.previews.first());
+        let all: Vec<_> = all.map(|router| format!("{router:?}")).collect();
+        std::fs::write(file, all.join("\n"))
+    }
 }
 
 async fn ready(State(database): State<Database>) -> (StatusCode, &'static str) {

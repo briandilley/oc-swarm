@@ -31,8 +31,8 @@ const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN
 pub struct Laptop {
     client: Client,
     url: String,
-    token: String,
-    window: Uuid,
+    pub token: String,
+    pub window: Uuid,
     pub server: Uuid,
 }
 
@@ -78,7 +78,7 @@ impl Laptop {
         done(self.announce(self.servers("Does it")).await).await;
     }
 
-    async fn next(&self, running: &[&Value]) -> Value {
+    pub async fn next(&self, running: &[&Value]) -> Value {
         let body = json!({ "window": self.window, "running": running });
         done(self.post("/sharing/next", body).await).await
     }

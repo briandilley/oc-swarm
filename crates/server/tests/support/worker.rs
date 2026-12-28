@@ -10,9 +10,9 @@ use swarm_protocol::{
     HOST_REQUESTS, PROTOCOL_VERSION, WORKER_PATH, proof,
     streams::{self, End, Opener, Stream, Tunnel},
     v1::{
-        FromSandbox, Heartbeat, NetworkKind, Sandbox, SandboxReport, SandboxReports, ServerMessage,
-        WorkerHello, WorkerMessage, rejected::Reason, sandbox::Wanted, sandbox_report::Status,
-        server_message, worker_message,
+        FromSandbox, Heartbeat, Login, LoginRequest, NetworkKind, Sandbox, SandboxReport,
+        SandboxReports, ServerMessage, WorkerHello, WorkerMessage, rejected::Reason,
+        sandbox::Wanted, sandbox_report::Status, server_message, worker_message,
     },
 };
 use tempfile::TempDir;
@@ -280,6 +280,24 @@ impl FakeWorker {
         };
         let said = self.serve_while(streams::refuse, ask).await;
         said.expect("the server disconnected")
+    }
+
+    /// Asks for a login, and claims that it comes from this sandbox.
+    pub async fn ask_login(self, sandbox: &str, request: LoginRequest) -> Login {
+        let ask = async |opener: Opener| {
+            let mut stream = opener.open().await.unwrap();
+            let from = FromSandbox {
+                sandbox_id: sandbox.into(),
+                models: false,
+                agent: false,
+            };
+            streams::write(&mut stream, &from).await.unwrap();
+            streams::write(&mut stream, &request).await.unwrap();
+            let answer = timeout(PATIENCE, streams::read(&mut stream));
+            answer.await.unwrap().unwrap()
+        };
+        let login = self.serve_while(streams::refuse, ask).await;
+        login.expect("the server disconnected")
     }
 
     async fn serve_while<F, T>(

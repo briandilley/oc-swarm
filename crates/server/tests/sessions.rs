@@ -11,6 +11,8 @@ mod daemons;
 mod delegations;
 #[path = "sessions/files.rs"]
 mod files;
+#[path = "sessions/isolation.rs"]
+mod isolation;
 #[path = "sessions/models.rs"]
 mod models;
 #[path = "sessions/oldest.rs"]
@@ -472,7 +474,17 @@ async fn until(
     after: i64,
     enough: impl Fn(&[Value]) -> bool,
 ) -> Vec<Value> {
-    let browser = &place.home.riley;
+    until_by(place, &place.home.riley, session, after, enough).await
+}
+
+/// The same for someone else's session.
+async fn until_by(
+    place: &Place,
+    browser: &Browser,
+    session: &str,
+    after: i64,
+    enough: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
     let path = format!("{session}/entries?after={after}");
     let mut answer = browser.get(&path).await;
     assert_eq!(answer.status(), StatusCode::OK);
