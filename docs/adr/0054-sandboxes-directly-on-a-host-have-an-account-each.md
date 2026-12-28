@@ -95,5 +95,5 @@ Accounts for daemons come with [#51](https://github.com/briandilley/oc-swarm/iss
 - The program comes with a version. The worker says which side is older if they don't fit together,
   and never updates the program itself.
 - The tests need a real systemd. That doesn't start in a container without more rights, so they run in a
-  small virtual machine, which adds about a minute and a half to `./check`.
+  small virtual machine, which adds a few minutes to `./check`.
 - On a Mac, the requests can stay the same, and only what is behind them differs.
