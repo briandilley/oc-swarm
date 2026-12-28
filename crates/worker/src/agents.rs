@@ -20,8 +20,9 @@ use tokio::{
 };
 
 use crate::{
+    backend::Folders,
     claude::{Checked, Claude},
-    links::Links,
+    links::{Links, NOT_RUNNING},
     programs::{self, AgentPrograms},
 };
 
@@ -31,15 +32,16 @@ pub const IMAGE: &str = "docker.io/library/node:24-alpine";
 pub const SUFFIX: &str = ".sandbox";
 
 const FILE: &str = "agent-daemon.mjs";
-const PLACE: &str = "/home/agent/.swarm-daemon.mjs";
+/// These are in the daemon's home folder, see [`folders_of`].
+const PLACE: &str = ".swarm-daemon.mjs";
 /// Where the daemon expects Claude Code. The program comes last, because it looks for that.
-const CLAUDE_PACKAGE: &str = "/home/agent/.swarm-claude/sdk.mjs";
-const CLAUDE_PROGRAM: &str = "/home/agent/.swarm-claude/claude";
+const CLAUDE_PACKAGE: &str = ".swarm-claude/sdk.mjs";
+const CLAUDE_PROGRAM: &str = ".swarm-claude/claude";
 /// Everything that a daemon starts belongs to this, so that nothing outlives it.
 const GROUP: &str = "daemon";
 /// Where a daemon finds the certificate of what stands in for AI services in tests.
 #[cfg(debug_assertions)]
-const STAND_IN: &str = "/home/agent/.stand-in.pem";
+const STAND_IN: &str = ".stand-in.pem";
 /// Counts the processes in a container that Linux ended because memory ran out.
 const MEMORY_EVENTS: &str = "/sys/fs/cgroup/memory.events";
 /// What Node says before it ends because its own part of the memory is full.
@@ -124,30 +126,39 @@ async fn run(
     program: &Program,
     out_of_memory: &mut bool,
 ) -> anyhow::Result<i32> {
+    let folders = &folders_of(links, id).map_err(anyhow::Error::msg)?;
     // An earlier daemon may have ended without ending what it started.
     end_all(links, id).await?;
     // Every time, because this worker may be newer than what is there.
     let (contents, _) = programs::read(find(&program.folders)?).await?;
-    write(links, id, PLACE, contents.as_slice()).await?;
-    let before = killed_for_memory(links, id).await?;
+    write(links, id, &folders.at_home(PLACE), contents.as_slice()).await?;
+    let before = killed_for_memory(links, id, folders).await?;
     let told = *out_of_memory;
-    let mut daemon = pin!(run_daemon(links, id, told));
+    let mut daemon = pin!(run_daemon(links, id, folders, told));
     // Meanwhile, since only some sessions need it.
     let ended = tokio::select! {
         ended = &mut daemon => ended,
-        () = add_claude(links, id, &program.claude) => daemon.as_mut().await,
+        () = add_claude(links, id, folders, &program.claude) => daemon.as_mut().await,
     };
     *out_of_memory = match ended {
         Ok((_, true)) => true,
-        Ok((KILLED, _)) => killed_for_memory(links, id).await? > before,
+        Ok((KILLED, _)) => killed_for_memory(links, id, folders).await? > before,
         _ => false,
     };
     end_all(links, id).await?;
     ended.map(|(code, _)| code)
 }
 
-async fn killed_for_memory(links: &Arc<Links>, id: &str) -> anyhow::Result<u64> {
-    let events = run_briefly(links, id, ["cat", MEMORY_EVENTS].map(String::from).into()).await?;
+/// Where things are around a daemon. Its backend decides that.
+fn folders_of(links: &Links, id: &str) -> Result<Folders, String> {
+    let daemon = links.running(id).ok_or(NOT_RUNNING)?;
+    Ok(daemon.backend.folders(id))
+}
+
+/// Always 0 where Linux doesn't count this for the daemon alone.
+async fn killed_for_memory(links: &Arc<Links>, id: &str, folders: &Folders) -> anyhow::Result<u64> {
+    let events = ["cat", MEMORY_EVENTS].map(String::from).into();
+    let events = run_briefly(links, id, folders, events).await?;
     let mut counts = events
         .lines()
         .filter_map(|line| line.strip_prefix("oom_kill "));
@@ -161,6 +172,7 @@ async fn killed_for_memory(links: &Arc<Links>, id: &str) -> anyhow::Result<u64> 
 async fn run_daemon(
     links: &Arc<Links>,
     id: &str,
+    folders: &Folders,
     out_of_memory: bool,
 ) -> anyhow::Result<(i32, bool)> {
     let mut is_full = false;
@@ -176,12 +188,13 @@ async fn run_daemon(
     ]);
     #[cfg(debug_assertions)]
     if let Ok(certificate) = std::env::var("SWARM_TEST_CERTIFICATE") {
-        write(links, id, STAND_IN, File::open(certificate).await?).await?;
-        environment.insert("NODE_EXTRA_CA_CERTS".into(), STAND_IN.into());
+        let place = folders.at_home(STAND_IN);
+        write(links, id, &place, File::open(certificate).await?).await?;
+        environment.insert("NODE_EXTRA_CA_CERTS".into(), place);
     }
     let run = Run {
-        command: ["node", PLACE].map(String::from).into(),
-        folder: "/home/agent".into(),
+        command: vec!["node".into(), folders.at_home(PLACE)],
+        folder: folders.home.clone(),
         environment,
         input: false,
         group: GROUP.into(),
@@ -206,19 +219,21 @@ async fn run_daemon(
 }
 
 /// Puts Claude Code next to a daemon that needs it, and tries until that works.
-async fn add_claude(links: &Arc<Links>, id: &str, claude: &Claude) {
+async fn add_claude(links: &Arc<Links>, id: &str, folders: &Folders, claude: &Claude) {
     let files = claude.files_for(id).await;
     let add = async || {
         for (file, place) in [
             (&files.package, CLAUDE_PACKAGE),
             (&files.program, CLAUDE_PROGRAM),
         ] {
-            if !has(links, id, file, place).await? {
-                write(links, id, place, File::open(&file.path).await?).await?;
+            let place = folders.at_home(place);
+            if !has(links, id, folders, file, &place).await? {
+                write(links, id, &place, File::open(&file.path).await?).await?;
             }
         }
-        let command = ["chmod", "755", CLAUDE_PROGRAM].map(String::from);
-        run_briefly(links, id, command.into()).await
+        let program = folders.at_home(CLAUDE_PROGRAM);
+        let command = ["chmod", "755", &program].map(String::from);
+        run_briefly(links, id, folders, command.into()).await
     };
     while let Err(error) = add().await {
         let reason = format!("{error:#}");
@@ -227,17 +242,30 @@ async fn add_claude(links: &Arc<Links>, id: &str, claude: &Claude) {
     }
 }
 
-/// Whether a daemon's container has exactly this file.
-async fn has(links: &Arc<Links>, id: &str, file: &Checked, place: &str) -> anyhow::Result<bool> {
-    let sum = run_briefly(links, id, ["sha256sum", place].map(String::from).into()).await?;
+/// Whether there is exactly this file next to a daemon.
+async fn has(
+    links: &Arc<Links>,
+    id: &str,
+    folders: &Folders,
+    file: &Checked,
+    place: &str,
+) -> anyhow::Result<bool> {
+    let helper = format!("{}/helper", folders.programs);
+    let command = [&helper, "sum", place].map(String::from);
+    let sum = run_briefly(links, id, folders, command.into()).await?;
     Ok(sum.starts_with(&file.sum))
 }
 
 /// Returns what a small command says. It may fail.
-async fn run_briefly(links: &Arc<Links>, id: &str, command: Vec<String>) -> anyhow::Result<String> {
+async fn run_briefly(
+    links: &Arc<Links>,
+    id: &str,
+    folders: &Folders,
+    command: Vec<String>,
+) -> anyhow::Result<String> {
     let run = Run {
         command,
-        folder: "/home/agent".into(),
+        folder: folders.home.clone(),
         ..Default::default()
     };
     let mut stream = ask(links, id, helper_request::Body::Run(run)).await?;
@@ -286,7 +314,8 @@ pub async fn sign_in_to_claude(
     use claude_sign_in::Body as Asked;
     let request = match asked.body {
         Some(Asked::Start(start)) => {
-            helper_request::Body::StartTerminal(sign_in(start).ok_or(TOO_OLD)?)
+            let folders = folders_of(links, id)?;
+            helper_request::Body::StartTerminal(sign_in(start, &folders).ok_or(TOO_OLD)?)
         }
         Some(Asked::Show(show)) => helper_request::Body::ShowTerminal(show),
         Some(Asked::List(list)) => helper_request::Body::ListTerminals(list),
@@ -300,10 +329,11 @@ pub async fn sign_in_to_claude(
         .map_err(|_| "Your agent on this machine isn't answering.".into())
 }
 
-fn sign_in(start: StartClaudeSignIn) -> Option<StartTerminal> {
+fn sign_in(start: StartClaudeSignIn, folders: &Folders) -> Option<StartTerminal> {
+    let program = folders.at_home(PLACE);
     // With threads for V8, Node 24 can hang forever when it ends (nodejs/node#64274). The page
     // would then never hear how signing in ended.
-    let mut command = vec!["node", "--single-threaded", PLACE];
+    let mut command = vec!["node", "--single-threaded", &program];
     match start.own_folder {
         // The daemon's program checks the ID, because that becomes the name of a folder.
         true => command.extend(["claude-plan", &start.id]),
@@ -319,7 +349,7 @@ fn sign_in(start: StartClaudeSignIn) -> Option<StartTerminal> {
     let command = command.into_iter().map(String::from).collect();
     Some(StartTerminal {
         id: start.id,
-        folder: "/home/agent".into(),
+        folder: folders.home.clone(),
         size: start.size,
         sign_in: start.sign_in,
         command,

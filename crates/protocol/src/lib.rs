@@ -118,6 +118,12 @@ pub const NO_PROXY: &str = "no-proxy";
 /// normal network too.
 pub const SHARES_COMPUTER: &str = "shares-computer";
 
+/// Follows that if an agent daemon runs there. Everybody on the computer could open its port, so the
+/// helper has it use a socket in its home folder instead, and leads whoever asks for [`AGENT_PORT`]
+/// there. This tells the daemon where.
+pub const AGENT_DAEMON: &str = "agent-daemon";
+pub const AGENT_SOCKET: &str = "SWARM_AGENT_SOCKET";
+
 /// What the helper connects to in the same way as to the internet, to reach the part of the
 /// server that gives out logins. No other name can end like this.
 pub const LOGINS: &str = "logins.swarm";
@@ -138,7 +144,7 @@ pub const GIT_AUTHOR: &str = ".swarm-git";
 /// Tells the helper where the workspace is, if it isn't in the usual place.
 pub const WORKSPACE: (&str, &str) = ("SWARM_WORKSPACE", "/workspace");
 
-/// Where agent daemons listen, inside their own containers only.
+/// Where agent daemons listen, inside their own containers only. Elsewhere it is [`AGENT_SOCKET`].
 pub const AGENT_PORT: u16 = 4096;
 
 /// What a host and a server on one computer have in common until that starts again. Containers have

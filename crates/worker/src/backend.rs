@@ -233,6 +233,12 @@ pub struct Folders {
     pub programs: String,
 }
 
+impl Folders {
+    pub fn at_home(&self, name: &str) -> String {
+        format!("{}/{name}", self.home)
+    }
+}
+
 impl Default for Folders {
     fn default() -> Self {
         Self {

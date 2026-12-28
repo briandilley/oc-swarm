@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpa
 import http from "node:http"
 import net from "node:net"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 
 import protobuf from "protobufjs"
 
@@ -49,8 +49,16 @@ export async function until(condition, explain = () => "") {
 
 const listen = (server) => new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)))
 
-/** One person's daemon, with the one sandbox that it works in. Programs can take turns in it. */
+/**
+ * One person's daemon, with the one sandbox that it works in. Programs can take turns in it. If it is
+ * `apart`, others use the same computer, so it gets sockets in its home folder instead of ports.
+ */
 export class Whole {
+  constructor({ apart = false } = {}) {
+    if (!apart) return
+    this.sockets = { SWARM_AGENT_SOCKET: join(this.home, ".swarm-agent/socket"), SWARM_LOGINS: join(this.home, ".swarm-logins/socket") }
+  }
+
   /** Holds everything, so that a copy of it is easy. */
   top = realpathSync(mkdtempSync(join(tmpdir(), "whole-")))
   home = join(this.top, "home")
@@ -86,7 +94,10 @@ export class Whole {
       // Those without tools are for titles.
       await reply(response, body.tools ? await this.answer(body) : { text: "A title" })
     })
-    this.proxy = `http://127.0.0.1:${await listen(this.worker)}`
+    if (this.sockets) {
+      mkdirSync(dirname(this.sockets.SWARM_LOGINS))
+      await new Promise((resolve) => this.worker.listen(this.sockets.SWARM_LOGINS, resolve))
+    } else this.proxy = `http://127.0.0.1:${await listen(this.worker)}`
     this.address = `http://127.0.0.1:${await listen(this.service)}/v1`
     return this
   }
@@ -189,15 +200,16 @@ export class Whole {
 
   /** What a program next to the daemon gets, with the folders and ports of this test. */
   environment(port = 0) {
-    const given = Object.entries(WORKER.environment).map(([name, value]) => [name, /^https?_proxy$/i.test(name) ? this.proxy : value])
-    return { ...Object.fromEntries(given), PATH, HOME: this.home, TMPDIR: this.top, PORT: String(port) }
+    const all = Object.entries(WORKER.environment).map(([name, value]) => [name, /^https?_proxy$/i.test(name) ? this.proxy : value])
+    const given = all.filter(([, value]) => value !== undefined)
+    return { ...Object.fromEntries(given), PATH, HOME: this.home, TMPDIR: this.top, PORT: String(port), ...this.sockets }
   }
 
   /** Runs this program as the person's daemon. */
   async start(program) {
     const port = await listen(this.free ??= net.createServer())
     await new Promise((resolve) => this.free.close(resolve))
-    this.at = `http://127.0.0.1:${port}`
+    this.port = port
     const child = (this.daemon = spawn(process.execPath, [program], { env: this.environment(port), stdio: ["ignore", "pipe", "pipe"] }))
     this.ended = new Promise((resolve) => child.on("exit", resolve))
     let isReady = false
@@ -225,15 +237,21 @@ export class Whole {
   }
 
   async ask(path, body = null) {
-    const answer = await fetch(`${this.at}/${path}`, { method: "POST", body: JSON.stringify(body) })
-    const text = await answer.text()
-    return { status: answer.status, body: text ? JSON.parse(text) : undefined }
+    const answer = await new Promise((resolve, reject) => this.request(path, body, resolve).on("error", reject))
+    let text = ""
+    for await (const part of answer.setEncoding("utf8")) text += part
+    return { status: answer.statusCode, body: text ? JSON.parse(text) : undefined }
+  }
+
+  request(path, body, heard) {
+    const to = this.sockets ? { socketPath: this.sockets.SWARM_AGENT_SOCKET } : { host: "127.0.0.1", port: this.port }
+    return http.request({ ...to, path: `/${path}`, method: "POST" }, heard).end(JSON.stringify(body))
   }
 
   /** Hears what the server would hear, from the last entry on that it has. */
   follow() {
     const after = Object.fromEntries([...this.entries].map(([id, all]) => [id, all.at(-1)?.n ?? 0]))
-    const request = http.request(`${this.at}/follow`, { method: "POST" }, (answer) => {
+    const request = this.request("follow", after, (answer) => {
       let text = ""
       answer.on("error", () => {}).on("data", (part) => {
         const lines = (text += part).split("\n")
@@ -241,7 +259,7 @@ export class Whole {
         for (const line of lines.map((one) => JSON.parse(one))) this.hear(line)
       })
     })
-    request.on("error", () => {}).end(JSON.stringify(after))
+    request.on("error", () => {})
   }
 
   hear(line) {

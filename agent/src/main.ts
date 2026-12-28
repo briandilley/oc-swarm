@@ -1,4 +1,4 @@
-// The agent daemon. The worker runs one for each person, in a container without a
+// The agent daemon. The worker runs one for each person, usually in a container without a
 // network. It answers only the server, whose requests the worker passes on.
 
 import { OpenCode } from "@opencode/sdk/effect"
@@ -31,6 +31,7 @@ import { type Returned, Shared } from "./shared"
 import { type Given, SharedModels } from "./shared-models"
 import { Titles } from "./titles"
 import { Usage } from "./usage"
+import { listen } from "./worker"
 
 const ALIVE_EVERY = 5_000
 /** What the server hears about a prompt. */
@@ -247,4 +248,4 @@ const server = http.createServer((request, response) => {
 })
 // Following takes as long as it takes.
 server.requestTimeout = 0
-server.listen(Number(process.env.PORT), "127.0.0.1", () => say("ready"))
+listen(server, () => say("ready"))

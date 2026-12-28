@@ -353,3 +353,20 @@ pub fn explain(error: &io::Error, path: &str) -> Stop {
         _ => format!("{path} can't be used: {error}."),
     })
 }
+
+/// For the worker, which compares it with what should be there. Not every system has a program for
+/// this, and they have different names.
+pub fn print_sum(path: &Path) -> io::Result<()> {
+    let (mut file, mut sum) = (std::fs::File::open(path)?, Sha256::new());
+    let mut part = vec![0; 1 << 20];
+    loop {
+        match file.read(&mut part)? {
+            0 => break,
+            length => sum.update(&part[..length]),
+        }
+    }
+    let sum = sum.finalize();
+    let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+    println!("{sum}");
+    Ok(())
+}

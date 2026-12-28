@@ -42,7 +42,8 @@ test("what the oldest worker offers is saved", () => {
   const [, proxy] = /fn proxy_variables\(\).*?\n {4}\[(.*?)\n {4}\]/s.exec(backend)
   const names = [...`${own}${proxy}`.matchAll(/\("(\w+)"/g)].map(([, name]) => name)
   assert.deepEqual(["HOME", ...names].sort(), Object.keys(WORKER.environment).sort())
-  for (const place of Object.values(WORKER.claude)) assert.ok(agents.includes(`"${place}"`), place)
+  const places = Object.values(WORKER.claude).map((place) => relative(WORKER.environment.HOME, place))
+  for (const place of places) assert.ok(agents.includes(`"${place}"`), place)
 })
 
 test("the daemon does all its work with the oldest worker", async () => {

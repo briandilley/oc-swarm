@@ -12,6 +12,7 @@ import { ollama } from "../../plugin/src/ollama"
 import { providerOf, refusal, type SharedModel } from "../../plugin/src/speaks"
 import { rootOf } from "./chosen"
 import { name } from "./connections"
+import { through } from "./worker"
 
 /** What the server says about those that sessions here use. */
 export type Given = {
@@ -126,8 +127,7 @@ async function answerTo(session: string | undefined, kind: string, request: Requ
 const ask = (path: string, body: Buffer, headers: Record<string, string>, signal: AbortSignal) =>
   new Promise<Response>((resolve, reject) => {
     const request = http.request({
-      host: HOST,
-      path,
+      ...through(HOST, path),
       method: "POST",
       headers: { ...headers, "content-type": "application/json", "content-length": body.length },
       signal,

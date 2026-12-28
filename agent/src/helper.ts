@@ -9,6 +9,7 @@ import definitions from "../../crates/protocol/proto/swarm/v1/sandbox.proto"
 import ports from "../../crates/protocol/proto/swarm/v1/ports.proto"
 import terminals from "../../crates/protocol/proto/swarm/v1/terminal.proto"
 import type { Place } from "./ids"
+import { toWorker } from "./worker"
 
 const { root } = protobuf.parse(definitions)
 // The daemon doesn't use these, but messages of the first file name them.
@@ -240,10 +241,9 @@ async function* replies(bytes: Bytes): AsyncGenerator<AnyReply> {
   }
 }
 
-/** Opens a connection through the proxy, which knows sandboxes by these names. */
+/** Opens a connection through the worker, which knows sandboxes by these names. */
 async function connect(sandbox: string, signal?: AbortSignal): Promise<{ socket: net.Socket; bytes: Bytes }> {
-  const proxy = new URL(process.env.http_proxy ?? "http://127.0.0.1")
-  const socket = net.connect({ host: proxy.hostname, port: Number(proxy.port), ...(signal ? { signal } : {}) })
+  const socket = net.connect({ ...toWorker(), ...(signal ? { signal } : {}) })
   // Failures also end the reading below, which reports them.
   socket.on("error", () => {})
   const chunks = socket[Symbol.asyncIterator]() as AsyncIterator<Buffer>

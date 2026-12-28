@@ -40,7 +40,8 @@ use std::{
 
 use rustix::process::{WaitOptions, wait};
 use swarm_protocol::{
-    NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, SHARES_COMPUTER, WORKSPACE,
+    AGENT_DAEMON, AGENT_PORT, AGENT_SOCKET, NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS,
+    SANDBOX_REQUESTS, SHARES_COMPUTER, WORKSPACE,
     streams::{self, End, Opener, Stream},
     v1::{Connect, Done, Folders, HelperReply, HelperRequest, helper_reply, helper_request::Body},
 };
@@ -49,7 +50,7 @@ use tokio::{
         AsyncRead, AsyncWrite, AsyncWriteExt, WriteHalf, copy, copy_bidirectional, join, sink,
         split, stdin, stdout,
     },
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UnixStream},
     signal::unix::{SignalKind, signal},
     time::sleep,
 };
@@ -70,6 +71,12 @@ static AROUND: OnceLock<Around> = OnceLock::new();
 fn around() -> Around {
     *AROUND.get().unwrap_or(&Around::OnlyProxy)
 }
+
+/// In the home folder, and only for its owner. Short, because the whole path may have at most 103
+/// bytes on macOS.
+const DAEMON: &str = ".swarm-agent/socket";
+/// Where the agent daemon listens, if one runs here and others share the computer.
+static DAEMON_SOCKET: OnceLock<PathBuf> = OnceLock::new();
 
 /// Where relative paths start.
 fn workspace() -> &'static Path {
@@ -120,6 +127,11 @@ async fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             let around = *AROUND.get_or_init(|| around);
+            if around == Around::Others && arguments.next().is_some_and(|what| what == AGENT_DAEMON)
+            {
+                let home = var_os("HOME").unwrap_or_default();
+                DAEMON_SOCKET.get_or_init(|| Path::new(&home).join(DAEMON));
+            }
             let (opener, work) = streams::connect(join(stdin(), stdout()), end, handle);
             tokio::select! {
                 () = work => {}
@@ -140,6 +152,7 @@ async fn main() -> ExitCode {
             reach::reach(secret, places.collect()).await;
             Ok(())
         }
+        Some("sum") => files::print_sum(Path::new(&arguments.next().unwrap_or_default())),
         Some(commands::SUPERVISE) => commands::supervise(arguments.collect()).await,
         Some(logins::GIT) => logins::git(arguments.next()).await,
         Some(terminals::SUPERVISE) => {
@@ -179,7 +192,10 @@ async fn main() -> ExitCode {
 /// What commands get besides what is there already.
 fn environment() -> Vec<(OsString, OsString)> {
     let models = (around() != Around::Others).then(models::address);
-    logins::environment().into_iter().chain(models).collect()
+    let daemon = DAEMON_SOCKET.get();
+    let daemon = daemon.map(|socket| (AGENT_SOCKET.into(), socket.into()));
+    let all = logins::environment().into_iter();
+    all.chain(models).chain(daemon).collect()
 }
 
 fn next(arguments: &mut impl Iterator<Item = OsString>) -> String {
@@ -322,8 +338,15 @@ async fn handle(mut stream: Stream) {
 }
 
 /// Connects whoever asked to a program in the sandbox.
-async fn pass_on(mut stream: Stream, to: Connect) {
+async fn pass_on(stream: Stream, to: Connect) {
     let port = u16::try_from(to.port).unwrap_or_default();
+    if port == AGENT_PORT
+        && let Some(socket) = DAEMON_SOCKET.get()
+    {
+        let daemon = UnixStream::connect(socket).await.ok();
+        let daemon = daemon.filter(logins::is_ours);
+        return join_with(stream, daemon.ok_or("The agent isn't answering.".into())).await;
+    }
     // Where `localhost` leads, some development servers only listen on the newer kind of address.
     let places = [
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
@@ -343,6 +366,14 @@ async fn pass_on(mut stream: Stream, to: Connect) {
             _ => format!("Nothing answers on port {}.", to.port),
         })
     };
+    join_with(stream, program).await;
+}
+
+/// Says whether there is a program, and connects both if so.
+async fn join_with(
+    mut stream: Stream,
+    program: Result<impl AsyncRead + AsyncWrite + Unpin, String>,
+) {
     let body = match &program {
         Ok(_) => DONE,
         Err(problem) => helper_reply::Body::Problem(problem.clone()),
