@@ -779,7 +779,13 @@ The server takes your saved AI keys out of everything agents say and do before i
 shows that, including titles and prompts that an agent has read. It can't recognize a key
 that is written differently, such as in Base64 or split over several messages, one with
 fewer than 8 characters, or one that you disconnected before. Your key can also be in files
-in the sandbox if you put it there.
+in the sandbox if you put it there. If an agent wants to use one of your shared tools, or write to
+another agent, with a key in it, that doesn't happen, and the agent hears why.
+
+Some services that you run yourself take any key, or none. Turn on **It needs no key** when you add
+one. If you enter an ordinary word instead, such as "password", you see "[key removed]" wherever an
+agent writes that word. To change that later, choose **It needs no key** in the connection's menu.
+If it was a real key, revoke it at the service first, because the server then stops removing it.
 
 Your agents run apart from their sandboxes, in a container on the host that can only
 reach the AI services you chose. It holds your key in memory while you use it, and stops
