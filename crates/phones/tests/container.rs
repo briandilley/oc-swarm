@@ -342,16 +342,23 @@ async fn forgotten_people_leave_nothing() {
     let mut stream = phones.open(alex).await.unwrap();
     let folder = stream.machines.split("/home").next().unwrap().to_string();
     assert!(phones.has(&folder).await);
-    // Something that doesn't end by itself and that nobody else could delete.
+    // Something that doesn't end by itself and that nobody else could delete. No program can start in
+    // there, not even OpenCode again: it crashes at once. So this is a copy of the process that only waits.
     let hides = "const fs = require('node:fs'); fs.mkdirSync(process.env.HOME + '/a/b', { recursive: true }); fs.chmodSync(process.env.HOME + '/a', 0); \
-        process.on('SIGTERM', () => {}); require('node:child_process').spawn('/bin/opencode', ['serve', '--port', '0'], { detached: true, stdio: 'ignore' }); return 'done'";
+        process.on('SIGTERM', () => {}); const { dlopen, ptr } = require('bun:ffi'), stack = new Uint8Array(65536); \
+        const { symbols: linux } = dlopen('libc.so.6', { dlsym: { args: ['ptr', 'ptr'], returns: 'ptr' }, \
+            clone: { args: ['ptr', 'ptr', 'int', 'ptr'], returns: 'int' } }); \
+        const pause = linux.dlsym(null, ptr(Buffer.from('pause\\0'))), top = ptr(stack) + 65536, SIGCHLD = 17; \
+        return linux.clone(pause, top - top % 16, SIGCHLD, null) > 0 ? 'done' : 'failed'";
     assert_eq!(phones.runs(alex, hides).await, "done");
     let user = folder.rsplit('/').next().unwrap();
     let runs = async || {
         let all = phones.processes().await;
         let all = all.lines().filter(|line| line.trim().starts_with(user));
-        all.count()
+        all.filter(|line| !line.contains("<defunct>")).count()
     };
+    // Long enough for one that crashes to be gone.
+    sleep(Duration::from_secs(1)).await;
     assert!(runs().await >= 2, "{}", phones.processes().await);
 
     let forget = Ask::Forget { person: alex };
