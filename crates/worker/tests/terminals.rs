@@ -4,7 +4,9 @@ mod support;
 
 use std::time::Duration;
 
-use support::{Helper, IMAGE, TestDocker, TestQemu, reply, spec};
+use support::{
+    Helper, IMAGE, OUT_OF_MEMORY_TIMEOUT, TestDocker, TestQemu, reply, reply_within, spec,
+};
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
@@ -162,7 +164,12 @@ impl Page {
 
     /// Takes the next output without saying that it is shown.
     async fn next(&mut self) -> Body {
-        let next = reply(&mut self.stream).await.expect("it was cut off");
+        self.next_within(Duration::from_secs(20)).await
+    }
+
+    async fn next_within(&mut self, limit: Duration) -> Body {
+        let next = reply_within(&mut self.stream, limit).await;
+        let next = next.expect("it was cut off");
         if let Body::Stdout(bytes) = &next {
             self.place += bytes.len() as u64;
             self.text += &String::from_utf8_lossy(bytes);
@@ -172,6 +179,11 @@ impl Page {
 
     /// Everything up to this text, which has to come.
     async fn until(&mut self, text: &str) -> String {
+        self.until_within(text, Duration::from_secs(10)).await
+    }
+
+    /// With another limit for how long nothing may come.
+    async fn until_within(&mut self, text: &str, limit: Duration) -> String {
         loop {
             if let Some(found) = self.text.find(text) {
                 let rest = self.text.split_off(found + text.len());
@@ -182,7 +194,8 @@ impl Page {
                 ..Default::default()
             })
             .await;
-            let next = timeout(Duration::from_secs(10), self.next()).await;
+            // A little longer, so that the message below says what was missing.
+            let next = timeout(limit, self.next_within(2 * limit)).await;
             let next = next.unwrap_or_else(|_| panic!("no {text:?} after {:?}", self.text));
             assert!(
                 matches!(next, Body::Stdout(_)),
@@ -667,13 +680,13 @@ async fn running_out_of_memory_ends_only_what_used_it(sandbox: Sandbox) {
     // `tail` keeps a line without an end in its memory.
     page.type_in("x=here; sleep 1000 &\r").await;
     page.until("$ ").await;
-    let (_, errors, code) = sandbox.helper.shell("tail /dev/zero").await;
+    let (_, errors, code) = sandbox.helper.use_up_memory("tail /dev/zero").await;
     assert!(errors.contains("ran out of memory"), "{errors}");
     assert_eq!(code, 137);
     assert!(page.run("echo $x").await.starts_with("here\n"));
     // Nor does one in the terminal end its shell, or what else runs there.
     page.type_in("tail /dev/zero; echo code $?\r").await;
-    page.until("code 137").await;
+    page.until_within("code 137", OUT_OF_MEMORY_TIMEOUT).await;
     page.until("$ ").await;
     assert!(page.run("echo $x").await.starts_with("here\n"));
     assert_eq!(sandbox.sleeping().await, "1000 ");

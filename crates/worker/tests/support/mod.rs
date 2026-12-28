@@ -33,6 +33,14 @@ use uuid::Uuid;
 
 pub const IMAGE: &str = "alpine:3.20";
 pub const PROXY: NetworkKind = NetworkKind::Proxy;
+/// How long to wait for an answer.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
+/// Only for a step that uses up all memory. Before Linux in a virtual machine ends a program
+/// for that, it throws out the files of what runs and reads them again, over and over. With
+/// eight virtual machines at once, that took up to 20 seconds, and nothing in there got on.
+/// Linux can stop earlier, with `min_ttl_ms`. But then it also ended programs beside others
+/// that used many files, and those mostly finished without it.
+pub const OUT_OF_MEMORY_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn spec(image: &str) -> Spec {
     Spec {
@@ -350,17 +358,26 @@ impl Helper {
         Self::finish(self.0.open().await.unwrap(), script).await
     }
 
+    /// Like [`Self::shell`], for a script that uses up all memory.
+    pub async fn use_up_memory(&self, script: &str) -> (String, String, i32) {
+        Self::rest_within(self.start(script).await, OUT_OF_MEMORY_TIMEOUT).await
+    }
+
     pub async fn finish(mut stream: Stream, script: &str) -> (String, String, i32) {
         send(&mut stream, shell(script)).await;
         Self::rest(stream).await
     }
 
     /// Everything a command still prints, and its exit code.
-    pub async fn rest(mut stream: Stream) -> (String, String, i32) {
+    pub async fn rest(stream: Stream) -> (String, String, i32) {
+        Self::rest_within(stream, ANSWER_TIMEOUT).await
+    }
+
+    async fn rest_within(mut stream: Stream, limit: Duration) -> (String, String, i32) {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let text = |bytes| String::from_utf8(bytes).unwrap();
         loop {
-            match reply(&mut stream).await {
+            match reply_within(&mut stream, limit).await {
                 Some(Body::Stdout(bytes)) => stdout.extend(bytes),
                 Some(Body::Stderr(bytes)) => stderr.extend(bytes),
                 Some(Body::Exit(code)) => return (text(stdout), text(stderr), code),
@@ -396,7 +413,11 @@ fn shell(script: &str) -> helper_request::Body {
 
 /// Returns nothing if the stream was cut off.
 pub async fn reply(stream: &mut Stream) -> Option<Body> {
-    let reply = timeout(Duration::from_secs(20), streams::read(stream));
+    reply_within(stream, ANSWER_TIMEOUT).await
+}
+
+pub async fn reply_within(stream: &mut Stream, limit: Duration) -> Option<Body> {
+    let reply = timeout(limit, streams::read(stream));
     let reply: HelperReply = reply.await.unwrap().ok()?;
     reply.body
 }
