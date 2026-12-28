@@ -303,8 +303,8 @@ impl Docker {
         self.filled.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Puts the helper in a container that doesn't run, and in a new one also the folders of its
-    /// user.
+    /// Puts the helper in a container, and in a new one also the folders of its user. Only
+    /// `fill_running` may do that while the container runs.
     async fn fill(&self, container: &str, new_for: Option<u64>) -> Result<(), Failure> {
         let processor = processor(self.api().await?).await?;
         let [helper, search] = self.programs.read(processor)?;

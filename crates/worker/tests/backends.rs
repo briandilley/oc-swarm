@@ -6,7 +6,10 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use support::{Helper, IMAGE, PROXY, Put, TestDocker, TestQemu, What, helpers, reply, spec};
-use swarm_protocol::{GIT_SETTINGS, v1::helper_reply::Body};
+use swarm_protocol::{
+    GIT_SETTINGS,
+    v1::{AskFolders, Folders, helper_reply::Body, helper_request::Body as Request},
+};
 use swarm_worker::{
     backend::{Backend, Condition, Failure, Found},
     docker::Docker,
@@ -360,6 +363,25 @@ async fn docker_puts_the_helper_in_once_for_each_worker_and_start() {
     new.stop(&sandbox.id).await.unwrap();
     new.start(&sandbox.id, PROXY).await.unwrap();
     assert!(!is_old().await);
+}
+
+/// So whoever asks a sandbox something new doesn't have to know what older helpers can't do.
+#[tokio::test]
+async fn a_new_worker_brings_its_helper_to_a_sandbox_that_runs() {
+    let test = TestDocker::new();
+    let sandbox = spec(IMAGE);
+    test.backend.create(&sandbox).await.unwrap();
+    let old = "#!/bin/sh\nexit 1\n";
+    test.put(&sandbox.id, &[file(".swarm/helper", 0o755, old)]);
+    let new = Docker::new(&test.host, helpers());
+    let helper = Helper::connect(&new, &sandbox.id).await;
+    let answer = reply(&mut helper.ask(Request::AskFolders(AskFolders {})).await).await;
+    let usual = Folders {
+        workspace: "/workspace".into(),
+        home: "/home/agent".into(),
+        programs: "/.swarm".into(),
+    };
+    assert_eq!(answer, Some(Body::Folders(usual)));
 }
 
 #[tokio::test]

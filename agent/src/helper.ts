@@ -102,7 +102,10 @@ export async function run(sandbox: string, run: Run): Promise<Running> {
   }
 }
 
-/** They stay the same for as long as a sandbox exists. */
+/**
+ * They stay the same for as long as a sandbox exists. Every helper can tell, because a worker brings
+ * its own one along, also to sandboxes that ran before it.
+ */
 const known = new Map<string, Promise<Folders>>()
 
 export function foldersOf(sandbox: string): Promise<Folders> {
