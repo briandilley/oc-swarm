@@ -63,9 +63,14 @@ class Shared {
 
   async register() {
     const { aisdk, provider, session, storage } = this.context
-    const kept = (await storage.get(KEPT)) as Kept | undefined
-    // What it was last, because the swarm may be away right now.
-    if (kept && kept.of === nameOf(await load())) this.kept = kept
+    try {
+      // What it was last, because the swarm may be away right now.
+      const kept = (await storage.get(KEPT)) as Kept | undefined
+      if (kept && kept.of === nameOf(await load())) this.kept = kept
+    } catch (error) {
+      // The list comes from the swarm soon.
+      console.error("swarm: read the last shared models", error)
+    }
     await session.hook("http.request", async (event) => void (event.response = await this.answer(event)), {
       providerID: PROVIDER,
     })
@@ -101,7 +106,7 @@ class Shared {
       }),
     )
     void this.listen()
-    void this.look().catch(() => {})
+    void this.look()
   }
 
   private contextOf = (id: string) => this.kept.models.find((one) => one.id === id)?.context ?? 0
@@ -109,9 +114,14 @@ class Shared {
   /** Keeps the list as it is in the swarm. */
   private async look() {
     while (!this.left.aborted) {
-      const account = await load()
-      if (nameOf(account) !== this.kept.of || Date.now() >= this.next) await this.refresh(account).catch(() => {})
-      await sleep(OFTEN, undefined, { signal: this.left })
+      try {
+        const account = await load()
+        if (nameOf(account) !== this.kept.of || Date.now() >= this.next) await this.refresh(account)
+      } catch (error) {
+        // Goes on with the list as it is, and tries again.
+        if (!this.left.aborted) console.error("swarm: look for shared models", error)
+      }
+      await sleep(OFTEN, undefined, { signal: this.left }).catch(() => {})
     }
   }
 

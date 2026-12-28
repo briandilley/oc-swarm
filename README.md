@@ -807,7 +807,8 @@ you alone. One chat can start 5 sessions, and have 3 at work at once. To forbid 
 
 If someone in the swarm shares models with you, `/models` has them under "Shared local models", for
 your sessions on this computer. Choose one as you would any other. What you write then goes through the
-swarm to that model. If others use the model too, your request waits for its turn,
+swarm to that model, and so do the files that the agent reads and the output of its commands. Whoever
+runs the swarm's server or the model's server could technically read all of that. If others use the model too, your request waits for its turn,
 and Esc twice takes it out of the line. That doesn't stop subagents, which OpenCode lets go on, so the
 model may stay busy until you stop them too. If the model or the swarm can't be reached, the session says so
 and keeps its work. Write "go on" later, or choose another model. Nothing changes the model for you.

@@ -115,6 +115,8 @@ const MINE = [{ id: "s", unavailable: null }]
 const standIn = (handle: RequestListener) =>
   createWebServer((request, response) => {
     response.setHeader("swarm-device-version", VERSION)
+    // The plugin asks for these at any time.
+    if (request.url === "/api/device/shared-models") return void response.end("[]")
     handle(request, response)
   })
 
@@ -342,17 +344,25 @@ test("signing in doesn't interrupt local work, and ending it in the browser show
 
 test("a server that is offline or never answers doesn't get in the way", async () => {
   const connections: Socket[] = []
-  const silent = createServer((socket) => void connections.push(socket.on("error", () => {})))
+  const asked: string[] = []
+  const silent = createServer((socket) => {
+    connections.push(socket.on("error", () => {}))
+    socket.once("data", (data) => asked.push(String(data).split(" ")[1]!))
+  })
   await new Promise<void>((ready) => silent.listen(0, "127.0.0.1", ready))
   try {
     await signedInTo((silent.address() as AddressInfo).port)
     let terminal = await laptop.opencode()
-    assert.equal(connections.length, 0, "OpenCode waited for the server")
+    // While the server still keeps it waiting.
     await worksLocally(terminal)
-    // It asks whether an agent waits, and nobody hears that it can't.
-    await eventually("it asks the server", () => connections.length > 0)
+    // It asks for shared models and whether an agent waits, and nobody hears that it can't.
+    const models = "/api/device/shared-models"
+    const others = () => asked.filter((path) => path !== models)
+    await eventually("it asks the server", () => asked.includes(models) && others().length > 0)
     await sleep(2_000)
-    assert.equal(connections.length, 1)
+    assert.equal(others().length, 1, asked.join(" "))
+    // OpenCode loads the plugin more than once, and each waits for its own answer.
+    assert.ok(asked.length <= 3, asked.join(" "))
     assert.doesNotMatch(terminal.text(), /swarm|reach/i)
     await terminal.command("/swarm-pages")
     await terminal.shows("Asking the swarm's server")
