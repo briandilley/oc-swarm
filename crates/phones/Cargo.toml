@@ -14,6 +14,21 @@ serde_json = "1.0.157"
 tokio = { version = "1.55.0", default-features = false, features = ["io-util"] }
 uuid = { version = "1.30.0", features = ["serde"] }
 
+# Only for the keeper, which runs as root. So it has as few of these as possible.
+[target.'cfg(target_os = "linux")'.dependencies]
+base64 = "0.22"
+getrandom = "0.4.4"
+landlock = "0.4.8"
+nix = { version = "0.32", default-features = false, features = ["fs", "resource", "signal", "socket", "user"] }
+rustix = { version = "1.1.7", features = ["fs", "thread"] }
+tokio = { version = "1.55.0", features = ["macros", "net", "process", "rt", "sync", "time"] }
+
 [dev-dependencies]
-tokio = { version = "1.55.0", features = ["macros", "rt"] }
+tempfile = "3.27.0"
+tokio = { version = "1.55.0", features = ["macros", "process", "rt", "rt-multi-thread", "time"] }
 uuid = { version = "1.30.0", features = ["v4"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }

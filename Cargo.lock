@@ -4155,8 +4155,17 @@ dependencies = [
 name = "swarm-phones"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.4.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "landlock",
+ "nix",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "uuid",
 ]
