@@ -22,6 +22,17 @@ use super::{
 
 const CURRENT: &str = "oc-swarm-server:local";
 
+/// It has to stay free while the server restarts. Systems give away ports above these when a
+/// program doesn't choose one, and the servers of other tests do that for their previews.
+fn free_port() -> u16 {
+    loop {
+        let port = 10_000 + (Uuid::new_v4().as_u128() % 18_000) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 pub struct Installation {
     pub folder: TempDir,
     container: Container,
@@ -351,15 +362,6 @@ impl Installation {
         .await;
         browser
     }
-}
-
-/// Its server is stopped and started many times. Computers give ports above these to outgoing
-/// connections, and one of those could take it in between.
-fn free_port() -> u16 {
-    let mut ports = std::iter::repeat_with(|| 10_000 + Uuid::new_v4().as_fields().1 % 20_000);
-    ports
-        .find(|&port| TcpListener::bind(("127.0.0.1", port)).is_ok())
-        .unwrap()
 }
 
 async fn quiet(arguments: &[&str]) -> bool {
