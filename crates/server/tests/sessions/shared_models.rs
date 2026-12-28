@@ -1,6 +1,8 @@
 //! Sessions that work with a self-hosted model, which Alex shares with Riley. The stand-in for the
 //! AI service is the model server here.
 
+use std::collections::HashSet;
+
 use ed25519_dalek::SigningKey;
 
 use super::{comeback::so_far, models::choose, shared::Laptop, *};
@@ -362,14 +364,21 @@ async fn daemons_only_ask_what_their_sessions_use() {
     assert!(said.contains("{\"status\":200,"), "{said}");
     assert!(said.contains("Yes"), "{said}");
 
-    // Subagents use it too, but can't choose another one either.
-    let before = personal::latest_in(&place, &session).await;
-    let asked = place.asked.by_agents().len();
+    // Subagents use it too, and nobody asks the same twice, which would take places from others.
+    let asked = place.asked.all().len();
     place
         .prompt(&session, "subagent: say: Helped\nsay: Done")
         .await;
-    turn(&place, &session, before).await;
-    assert_eq!(place.asked.by_agents().len(), asked + 3);
+    // The agent hears of it once its subagent is done.
+    place.until_asked(&session, "</background-result>").await;
+    let questions = place.asked.all().split_off(asked);
+    let questions = questions.iter().map(|(_, question)| question.to_string());
+    let questions: Vec<_> = questions.collect();
+    let of_subagent = |one: &&String| one.contains("You are a subagent spawned");
+    assert_eq!(questions.iter().filter(of_subagent).count(), 1);
+    let different: HashSet<_> = questions.iter().collect();
+    assert_eq!(different.len(), questions.len(), "{questions:?}");
+    // But they can't choose another one.
     let before = personal::latest_in(&place, &session).await;
     let other = format!("ai-{}/{}", place.shared().await, writer.id());
     let steps = format!("delegate: {other} say: Helped\nsay: Done");
