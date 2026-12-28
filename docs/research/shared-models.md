@@ -408,6 +408,13 @@ circles.
   Offline: "The server of this model doesn't answer. Try again, or choose another model." The session
   keeps its work, and nothing goes on by itself.
 
+### Known limits
+
+- If someone calls an AI connection of their own "Shared local models" too, a local agent can't choose either
+  of them for a remote session until that one has another name.
+- After restoring a backup from before migration 0062, sessions that used a shared model come back
+  without a connection, and their owner has to choose one again.
+
 ### Slices
 
 Each one is useful and can be tested by itself.
