@@ -2363,7 +2363,6 @@ test("answers become plain text, and what an agent does stays exact", () => {
   assert.equal(inLine("a\n\tb"), "a⟨U+000A⟩⟨U+0009⟩b")
 })
 
-// The last one, because nobody's browser here is signed in afterwards.
 /** Everything that happened in a session until now. */
 async function entriesOf(session: string) {
   const { body } = await alex.send("GET", `/sessions/${session}/entries?after=0`)
