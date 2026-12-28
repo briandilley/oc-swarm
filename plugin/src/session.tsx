@@ -76,6 +76,7 @@ export function NewSessionPage(props: { swarm: Swarm }) {
           ["enter", "start"],
           ["shift+enter", "new line"],
           ["ctrl+l", "add file"],
+          ["ctrl+v", "add copied picture"],
           ["ctrl+r", "repository"],
           ["esc", "local work"],
         ]}
@@ -430,7 +431,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
         <Keys
           keys={[
             ...(questions().length ? [["ctrl+y", "answer"] as [string, string]] : []),
-            ...(choosing() || disconnected() ? [] : [["enter", "send"], ["ctrl+l", "add file"]] as [string, string][]),
+            ...(choosing() || disconnected() ? [] : [["enter", "send"], ["ctrl+l", "add file"], ["ctrl+v", "add copied picture"]] as [string, string][]),
             ...(needsConnection() && !choosing() ? [["ctrl+o", "choose AI connection"] as [string, string]] : []),
             ...(canStop() ? [["ctrl+s", "stop"] as [string, string]] : []),
             ...(canClone() ? [["ctrl+r", "try again"] as [string, string]] : []),

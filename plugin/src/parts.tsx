@@ -261,6 +261,8 @@ export function Composer(props: {
   const paste = ({ bytes }: PasteEvent) => {
     const { files } = props
     if (!files || !input) return
+    // Many terminals paste nothing if the clipboard only has a picture.
+    if (!bytes.length) return addPicture(true)
     const field = input
     const [text, cursor] = [field.plainText, field.cursorOffset]
     queueMicrotask(async () => {
@@ -277,6 +279,14 @@ export function Composer(props: {
         focus()
       }
     })
+  }
+  const addPicture = (quiet = false) => {
+    setProblem()
+    void props.files
+      ?.picture()
+      .then((reason) => void (reason && !quiet && setProblem(reason)))
+      .catch((error) => setProblem(reasonOf(error)))
+      .finally(focus)
   }
   const takeBack = () => {
     const { files } = props
@@ -299,6 +309,15 @@ export function Composer(props: {
         group: "Swarm",
         palette: true,
         run: () => void props.files?.ask().catch((error) => setProblem(reasonOf(error))).finally(focus),
+      },
+      {
+        id: "oc-swarm.add-picture",
+        bind: "ctrl+v",
+        title: "Add the picture from the clipboard to the prompt",
+        description: "Such as a screenshot that you copied",
+        group: "Swarm",
+        palette: true,
+        run: () => addPicture(),
       },
       {
         id: "oc-swarm.take-back",

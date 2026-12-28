@@ -7,7 +7,8 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { createSignal } from "solid-js"
 
-import { contentsOf, find, type Found, LARGEST, looksSecret, MOST, nameOf, pathsIn, TOO_MANY } from "./paths.ts"
+import { pictureInClipboard } from "./clipboard.ts"
+import { contentsOf, find, type Found, LARGEST, looksSecret, MOST, nameOf, pathsIn, TOO_LARGE, TOO_MANY } from "./paths.ts"
 import { type Access, Problem, sendFile } from "./server.ts"
 import { inLine } from "./text.ts"
 
@@ -53,6 +54,7 @@ export class AddedFiles {
       stop: () => this.going().get(session)?.abort(),
       paste: (text: string, isCurrent: () => boolean) => this.paste(session, text, isCurrent),
       ask: () => this.ask(session),
+      picture: () => this.picture(session),
       takeBack: () => this.takeBack(session),
     }
   }
@@ -95,24 +97,44 @@ export class AddedFiles {
     }
   }
 
+  /** Adds the picture in the clipboard. Returns why there is none, if so. */
+  private async picture(session: string): Promise<string | undefined> {
+    if (this.context.renderer.capabilities?.remote)
+      return "OpenCode runs on another computer here, and can't get a picture from your clipboard. Copy it there as a file, then press ctrl+l."
+    const picture = await pictureInClipboard(this.room(session))
+    if (picture === "none") return "There is no picture in the clipboard."
+    if (picture === "large") return TOO_LARGE
+    if (picture === "unreachable")
+      return "There is no picture in the clipboard, or OpenCode can't get it. You can save it as a file, then drop that here or press ctrl+l."
+    this.put(session, [{ id: randomUUID(), ...picture, together: randomUUID() }])
+    return
+  }
+
+  /** How many bytes can still be added. */
+  private room = (session: string) => this.all(session).reduce((left, { contents }) => left - contents.length, LARGEST)
+
+  private put(session: string, more: Added[]) {
+    const all = [...this.all(session), ...more]
+    if (all.length > MOST) throw new Problem(TOO_MANY)
+    if (more.reduce((left, { contents }) => left - contents.length, this.room(session)) < 0) throw new Problem(TOO_LARGE)
+    this.change(session, all)
+  }
+
   private async add(session: string, found: Found[], from?: { pasted: string; isCurrent: () => boolean }) {
     if (this.all(session).length + found.length > MOST) throw new Problem(TOO_MANY)
     const secret = found.filter(looksSecret)
     if (secret.length && !(await this.isMeant(secret))) return false
     const together = randomUUID()
     const more: Added[] = []
-    let room = LARGEST - this.all(session).reduce((total, { contents }) => total + contents.length, 0)
+    let room = this.room(session)
     for (const file of found) {
       const contents = await contentsOf(file, room)
       room -= contents.length
       more.push({ id: randomUUID(), name: nameOf(file), contents, together, ...(from && { pasted: from.pasted }) })
     }
-    // Others may have been added meanwhile, or the person went on typing.
-    const all = [...this.all(session), ...more]
-    if (all.length > MOST || all.reduce((total, { contents }) => total + contents.length, 0) > LARGEST)
-      throw new Problem("These are too many files for one prompt.")
+    // The person went on typing meanwhile.
     if (from && !from.isCurrent()) return false
-    this.change(session, all)
+    this.put(session, more)
     return true
   }
 
