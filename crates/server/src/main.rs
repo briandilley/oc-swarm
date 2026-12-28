@@ -5,6 +5,11 @@ mod ai;
 mod audit;
 mod background;
 mod backup;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Only the page of #79 uses the rest.")
+)]
+mod builder;
 mod certificate;
 mod chatgpt;
 mod claude;
@@ -41,7 +46,7 @@ mod own_cookies;
 mod own_usage;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "Only the next slices of #79 use it.")
+    expect(dead_code, reason = "Only the page of #79 uses the rest.")
 )]
 mod packages;
 mod password;
@@ -98,6 +103,7 @@ use axum_server::{
     tls_rustls::RustlsConfig,
 };
 use backup::Task;
+use builder::Builder;
 use certificate::OwnCertificate;
 use clap::Parser;
 use database::{Database, is_too_new};
@@ -109,8 +115,10 @@ use git::GitConnections;
 use hosts::Hosts;
 use identity::{Identity, parse_username, passkeys::Passkeys};
 use listen::Listener;
+use packages::Registry;
 use phones::{keeper::Keeper, own_port::OwnPort};
 use previews::Addresses;
+use programs::Label;
 use settings::Settings;
 use socket2::{SockRef, TcpKeepalive};
 use time::OffsetDateTime;
@@ -254,6 +262,7 @@ async fn main() -> anyhow::Result<()> {
         hosts.clone(),
         addresses,
     )?;
+    let builder = Builder::new(Registry::new()?);
     let prepare = prepare(
         database.clone(),
         vault.clone(),
@@ -276,7 +285,15 @@ async fn main() -> anyhow::Result<()> {
     let (delegations, asked_by_agents) = (app.delegations, app.asked_by_agents);
     let phones = app.phones;
     let prepared = tokio::spawn(async move {
-        prepare.await?;
+        let own = prepare.await?;
+        if let (Some(socket), Some(own)) = (settings.builder, own) {
+            tokio::spawn(async move {
+                // Everything else works without it.
+                let Err(error) = builder.listen(socket, own).await;
+                let error = format!("{error:#}");
+                tracing::error!(error, "nobody can try other versions of OpenCode");
+            });
+        }
         tokio::spawn(keep_up);
         tokio::spawn(delegations.clone().answer_agents(asked_by_agents));
         tokio::spawn(delegations.look_after());
@@ -491,7 +508,7 @@ fn own_tls(own: OwnCertificate) -> anyhow::Result<RustlsConfig> {
 }
 
 /// Tries until it succeeds, so the server can start before its database does. Only
-/// fails if trying again can't help.
+/// fails if trying again can't help. Returns the label of the program that came with this server.
 async fn prepare(
     database: Database,
     vault: Arc<Vault>,
@@ -499,33 +516,33 @@ async fn prepare(
     url: Url,
     time_zone: String,
     agent_program: Option<PathBuf>,
-) -> anyhow::Result<()> {
-    loop {
+) -> anyhow::Result<Option<Label>> {
+    let own = loop {
         let result = async {
             database.migrate().await?;
             if !vault.fits(&database.pool).await? {
-                return Ok(false);
+                return Ok(None);
             }
             usage::set_time_zone(&database.pool, &time_zone).await?;
             shared_calls::close_all(&database.pool).await?;
-            programs::save_own(&database.pool, agent_program.as_deref()).await?;
+            let own = programs::save_own(&database.pool, agent_program.as_deref()).await?;
             identity.remember_name().await?;
             print_setup_link(&identity, &url).await?;
-            anyhow::Ok(true)
+            anyhow::Ok(Some(own))
         };
         let error = match result.await {
-            Ok(true) => break,
-            Ok(false) => bail!(WRONG_KEY),
+            Ok(Some(own)) => break own,
+            Ok(None) => bail!(WRONG_KEY),
             Err(error) if is_too_new(&error) => bail!(TOO_NEW),
             Err(error) => error,
         };
         tracing::warn!(%error, "can't prepare the database, trying again");
         sleep(RETRY_EVERY).await;
-    }
+    };
     database.mark_prepared();
     tracing::info!("database is ready");
     tokio::spawn(async move { shared_calls::forget_old(&database.pool).await });
-    Ok(())
+    Ok(own)
 }
 
 /// Goes to the console, which only the person running the server can see.

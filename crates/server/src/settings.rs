@@ -85,6 +85,11 @@ pub struct Settings {
     #[arg(long, env = "SWARM_AGENT_PROGRAM")]
     pub agent_program: Option<PathBuf>,
 
+    /// Socket for the container that builds the agent daemon with other versions of OpenCode. The
+    /// server makes it. Without it, only the version that came with this server can be used
+    #[arg(long, env = "SWARM_BUILDER")]
+    pub builder: Option<PathBuf>,
+
     #[command(subcommand)]
     pub task: Option<Task>,
 
