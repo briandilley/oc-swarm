@@ -1105,6 +1105,18 @@ const BEFORE_SHARES: &str = "
         DROP COLUMN person_running, DROP COLUMN sandbox_agents;
     DELETE FROM _sqlx_migrations WHERE version = 41";
 
+/// The same for the ones about commands in the background. They need the one that lets sandboxes
+/// sleep. The next ones to run replace both views, so these only have to be there.
+const BEFORE_COMMANDS: &str = "
+    CREATE OR REPLACE VIEW active_sessions AS
+    SELECT id, agent_id, ai_connection_id, model FROM sessions WHERE false;
+    CREATE OR REPLACE VIEW sandbox_uses AS
+    SELECT id, used_at AS last_used_at, false AS in_use FROM sandboxes;
+    DROP VIEW kept_commands, awaited_commands, last_uses;
+    DROP TABLE session_commands;
+    ALTER TABLE sessions DROP COLUMN ended_commands;
+    DELETE FROM _sqlx_migrations WHERE version IN (59, 68)";
+
 /// The same for the one that lets sandboxes sleep. It also changes why sessions stop, and never
 /// comes before the one for shares.
 const BEFORE_SLEEP: &str = "
@@ -1134,6 +1146,7 @@ async fn an_update_leaves_everyone_what_they_have() {
     home.wait_until(&sandboxes[0], "stopped").await;
 
     home.server.process.kill().await.unwrap();
+    home.database.run(BEFORE_COMMANDS).await;
     home.database.run(BEFORE_SLEEP).await;
     home.database.run(BEFORE_SHARES).await;
     home.start_server_again().await;
@@ -1183,6 +1196,7 @@ async fn shares_fit_into_a_database_with_newer_migrations() {
     ) one (what)";
     let new = database.text(everything).await;
     assert!(new.contains("machine_exceptions") && new.contains("busy_sessions"));
+    database.run(BEFORE_COMMANDS).await;
     database.run(BEFORE_SLEEP).await;
     database.run(BEFORE_SHARES).await;
     assert_ne!(database.text(everything).await, new);
