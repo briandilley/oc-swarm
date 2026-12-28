@@ -22,6 +22,8 @@ const CHOSEN_MEANWHILE: &str = "Another model was chosen for this session in the
     it, and choose again if you want a different one.";
 const AT_LIMIT: &str = "This session's ChatGPT plan has reached a limit, so its model can't be \
     changed right now. Send your prompt again later.";
+const IN_PLAN: &str = "This session belongs to a plan for agents that still runs, with the model \
+    that you approved. End the plan first to change it.";
 const DISCONNECTED: &str = "The AI connection that you chose for this was disconnected, so the \
     agent never read it.";
 
@@ -88,6 +90,12 @@ pub async fn choose(
         // Its answer got lost, or it arrived twice.
         Some(seen) if seen.checked_add(1) == Some(now.choices) && latest == Some(chosen) => {
             return Ok(Ok(Vec::new()));
+        }
+        // Unless it can't go on at all.
+        _ if session.delegation_runs
+            && latest.is_some_and(|one| session.signed_out_plan() != Some(one.connection)) =>
+        {
+            return Ok(Denied::unavailable(IN_PLAN));
         }
         Some(seen) if seen != now.choices => return Ok(Denied::unavailable(CHOSEN_MEANWHILE)),
         Some(_) if session.is_at_chatgpt_limit() => return Ok(Denied::unavailable(AT_LIMIT)),

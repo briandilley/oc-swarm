@@ -132,14 +132,16 @@ pub async fn create(
             id: new.prompt_id,
             text: checked(new.text)?,
             files: new.files,
+            by_agent: false,
         },
         repository: Repository::parse(&new.repository, &new.branch).map_err(Problem::mistake)?,
+        task: None,
     };
     let id = sessions.create(&by, &new).await??;
     Ok(Json(Added { id }))
 }
 
-fn model(name: &str) -> Result<String, Problem> {
+pub fn model(name: &str) -> Result<String, Problem> {
     let name = name.trim();
     if name.is_empty() {
         return Err(Problem::mistake("Choose a model."));
@@ -179,12 +181,16 @@ pub async fn choose_connection(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Prompt {
     text: String,
     /// Both as in a new session.
     #[serde(default)]
     files: Vec<Uuid>,
     id: Option<Uuid>,
+    /// Whether the local agent wrote it, and not the person. A plan only allows so many.
+    #[serde(default)]
+    by_agent: bool,
 }
 
 pub async fn prompt(
@@ -197,6 +203,7 @@ pub async fn prompt(
         id: prompt.id,
         text: checked(prompt.text)?,
         files: prompt.files,
+        by_agent: prompt.by_agent,
     };
     sessions.prompt(&by, id, &prompt).await??;
     Ok(StatusCode::NO_CONTENT)

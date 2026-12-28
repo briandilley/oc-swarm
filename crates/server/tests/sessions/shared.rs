@@ -33,7 +33,7 @@ pub struct Laptop {
     url: String,
     token: String,
     window: Uuid,
-    server: Uuid,
+    pub server: Uuid,
 }
 
 impl Laptop {

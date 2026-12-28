@@ -10,6 +10,7 @@ mod claude_sign_in;
 mod comeback;
 mod commands;
 mod database;
+mod delegations;
 mod devices;
 mod files;
 mod folders;
@@ -226,20 +227,20 @@ async fn main() -> anyhow::Result<()> {
         settings.url.clone(),
         settings.time_zone,
     );
-    let prepared = tokio::spawn({
-        let git = git.clone();
-        async move {
-            prepare.await?;
-            tokio::spawn(git.keep_up());
-            anyhow::Ok(())
-        }
-    });
     let address = web::Address {
         url: settings.url,
         fingerprint,
         previews: preview_addresses,
     };
+    let keep_up = git.clone().keep_up();
     let app = web::router(database.clone(), identity, hosts, ai, git, vault, address)?;
+    let delegations = app.delegations;
+    let prepared = tokio::spawn(async move {
+        prepare.await?;
+        tokio::spawn(keep_up);
+        tokio::spawn(delegations.look_after());
+        anyhow::Ok(())
+    });
     let mut all = vec![(listener, tls, app.swarm)];
     for (listener, app) in previews.into_iter().zip(app.previews) {
         all.push((listener, preview_tls.clone(), app));

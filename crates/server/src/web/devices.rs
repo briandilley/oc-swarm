@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    App, Problem, ai, chatgpt, forwards,
+    App, Problem, ai, chatgpt, delegations, forwards,
     machines::{self, MachineView},
     model_requests, prompt_files,
     request::{Body, FromDevice},
@@ -116,6 +116,8 @@ pub fn device_router() -> Router<App> {
         .route("/chatgpt-plans/{id}/link", post(chatgpt::link))
         .route("/chatgpt-plans/{id}/finish", post(chatgpt::finish))
         .merge(sessions)
+        // Approving a plan only starts sessions, which a device can do anyway.
+        .merge(delegations::device_router())
         // Only takes files, which nobody can get back from here.
         .merge(prompt_files::router())
         .merge(sharing::device_router())

@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     access::usable_machine,
     agents::{Agents, Changes, KeyHolder, delete_unneeded},
-    folders,
+    delegations, folders,
     follower::Follower,
     git,
     history::{drop_prompts, lock_session},
@@ -56,6 +56,8 @@ pub struct NewSession {
     pub model: String,
     pub prompt: NewPrompt,
     pub repository: Option<Repository>,
+    /// The task of a plan for several agents that this is.
+    pub task: Option<Uuid>,
 }
 
 pub struct NewPrompt {
@@ -64,6 +66,8 @@ pub struct NewPrompt {
     pub text: String,
     /// Those that arrived before it.
     pub files: Vec<Uuid>,
+    /// Whether the person's local agent wrote it, as their device says.
+    pub by_agent: bool,
 }
 
 /// A prompt that hasn't reached the agent yet.
@@ -254,6 +258,12 @@ impl Sessions {
         }
         let mut change = self.pool.begin().await?;
         lock_owner(&mut change, by.user_id).await?;
+        // Its plan can't end from here on, or it has already.
+        if let Some(task) = new.task
+            && !delegations::may_start(&mut change, task).await?
+        {
+            return Ok(Err(Denied::Missing));
+        }
         let Some(host) = lock_host_of_machine(&mut change, new.machine).await? else {
             return Ok(Err(Denied::Missing));
         };
@@ -339,6 +349,11 @@ impl Sessions {
             }
             Added::WithoutFiles(denied) => return Ok(Err(denied)),
         }
+        if let Some(task) = new.task
+            && !delegations::started(&mut change, task, id).await?
+        {
+            return Ok(Err(Denied::Missing));
+        }
         change.commit().await?;
         self.sandboxes.hosts.sync(host);
         Ok(Ok(id))
@@ -379,6 +394,13 @@ impl Sessions {
             return Ok(Err(Denied::Missing));
         };
         let mut change = self.pool.begin().await?;
+        if new.is_some_and(|new| new.by_agent)
+            && !delegations::count_message(&mut change, id).await?
+        {
+            return Ok(Denied::unavailable(
+                "The plan of this session allows no more messages. Its owner can still write here.",
+            ));
+        }
         let Some(host) = lock_host_of_machine(&mut change, machine).await? else {
             return Ok(Err(Denied::Missing));
         };
@@ -947,6 +969,7 @@ pub async fn stop_using(
     .bind(connection)
     .fetch_all(&mut *change)
     .await?;
+    delegations::fail_using(change, connection).await?;
     let mut dropped = next_model::forget(change, connection, keys).await?;
     for id in &using {
         dropped.push((*id, stop_in(change, *id, not_cloned, keys).await?));

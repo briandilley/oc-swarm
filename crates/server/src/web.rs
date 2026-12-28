@@ -6,6 +6,7 @@ mod ai;
 mod app;
 mod chatgpt;
 mod claude;
+mod delegations;
 mod devices;
 mod files;
 mod forwards;
@@ -49,6 +50,7 @@ use crate::{
     backup,
     claude_sign_in::ClaudeSignIns,
     database::Database,
+    delegations::Delegations,
     devices::Devices,
     files::Files,
     forwards::Forwards,
@@ -99,6 +101,7 @@ struct App {
     clones: Clones,
     cookies: Cookies,
     database: Database,
+    delegations: Delegations,
     devices: Devices,
     files: Files,
     forwards: Forwards,
@@ -122,6 +125,8 @@ struct App {
 /// What answers at the server's ports.
 pub struct Apps {
     pub swarm: Router,
+    /// Needs someone to look after them.
+    pub delegations: Delegations,
     pub previews: Vec<Router>,
 }
 
@@ -162,15 +167,18 @@ pub fn router(
     let opened = OpenedPorts::new(sandboxes.clone(), lasting.clone());
     let forwards = Forwards::new(opened.clone());
     let previews = Previews::new(opened, address.previews.clone());
+    let sessions = Sessions::new(
+        database.pool.clone(),
+        sandboxes.clone(),
+        agents.clone(),
+        clones.clone(),
+    );
+    let delegations = Delegations::new(database.pool.clone(), sessions.clone());
     let app = App {
         previews: previews.clone(),
         forwards,
-        sessions: Sessions::new(
-            database.pool.clone(),
-            sandboxes.clone(),
-            agents.clone(),
-            clones.clone(),
-        ),
+        sessions,
+        delegations: delegations.clone(),
         plans,
         clones,
         files: Files::new(sandboxes.clone(), lasting.clone()),
@@ -212,6 +220,7 @@ pub fn router(
         .merge(ai::router())
         .merge(chatgpt::router())
         .merge(claude::router())
+        .merge(delegations::router())
         .merge(devices::router())
         .nest("/device", devices::device_router())
         .merge(files::router())
@@ -254,6 +263,7 @@ pub fn router(
     let places = 0..previews.addresses.ports.len();
     Ok(Apps {
         swarm,
+        delegations,
         previews: places
             .map(|n| previews::place(previews.clone(), n))
             .collect(),
@@ -491,6 +501,10 @@ mod tests {
             (Method::POST, "/sandboxes/1/terminals/2/show", false),
             (Method::POST, "/terminal-input/1", false),
             (Method::POST, "/device/sessions", false),
+            (Method::POST, "/device/delegations", false),
+            (Method::POST, "/device/delegations/1/approve", false),
+            (Method::POST, "/delegations/1/approve", false),
+            (Method::GET, "/delegations/1", true),
             (Method::PUT, "/prompt-files/1", false),
             (Method::PUT, "/device/prompt-files/1", false),
             // Would pass calls on to devices.

@@ -15,7 +15,7 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::plans::sign_out_without_access;
+use crate::{delegations::fail_without_access, plans::sign_out_without_access};
 
 /// Why the swarm stopped an agent or a sandbox, if its owner didn't.
 #[derive(Clone, Copy, sqlx::Type)]
@@ -43,6 +43,8 @@ pub enum Because {
     Unanswered,
     /// Nothing was heard of the agent for so long that its sandbox went to sleep. The same.
     Silent,
+    /// The plan for several agents that its session belongs to ended. The same.
+    Plan,
 }
 
 /// Stops the sandboxes of everyone who may no longer use the machine they are on, and the
@@ -102,6 +104,7 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
     )
     .execute(&mut *change)
     .await?;
+    fail_without_access(change).await?;
     sign_out_without_access(change).await
 }
 
@@ -186,6 +189,21 @@ pub async fn stop_in_sandboxes(
     )
     .bind(sandboxes)
     .bind(because)
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
+/// Notes why an agent stops, if its plan ends while it has something to do. Its session is locked,
+/// and [`stop_one`] stops it.
+pub async fn stopped_with_plan(change: &mut PgConnection, session: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sessions s SET stopped_because = coalesce(stopped_because, $2)
+         WHERE id = $1 AND (working OR helping
+             OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))",
+    )
+    .bind(session)
+    .bind(Because::Plan)
     .execute(change)
     .await?;
     Ok(())

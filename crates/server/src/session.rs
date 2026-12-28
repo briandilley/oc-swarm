@@ -60,6 +60,8 @@ pub struct Session {
     sandbox_note: Option<&'static str>,
     /// What ran in its sandbox before that fell asleep, in words.
     ended_programs: Option<String>,
+    /// The plan for several agents that it started from, if any.
+    delegation: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -146,6 +148,9 @@ pub struct Row {
     ended_programs: Option<Vec<String>>,
     sandbox_problem: Option<String>,
     workspace: Option<String>,
+    delegation: Option<Uuid>,
+    /// Whether that still runs.
+    pub delegation_runs: bool,
     plan_id: Option<Uuid>,
     #[sqlx(flatten)]
     plan: Usable,
@@ -173,7 +178,10 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         coalesce(plan_problem, '') AS plan_problem,
         a.reported AS agent_reported, a.problem AS agent_problem, b.wanted AS sandbox_wanted,
         b.reported AS sandbox_reported, b.problem AS sandbox_problem,
-        asleep_since IS NOT NULL AS asleep, ended_programs, workspace
+        asleep_since IS NOT NULL AS asleep, ended_programs, workspace,
+        (SELECT delegation_id FROM delegation_tasks t JOIN delegation_versions v
+            ON v.id = version_id WHERE t.session_id = s.id) AS delegation,
+        EXISTS (SELECT 1 FROM running_tasks t WHERE t.session_id = s.id) AS delegation_runs
     FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id
         LEFT JOIN sandboxes b ON b.id = sandbox_id
         LEFT JOIN next_models n ON n.session_id = s.id
@@ -224,6 +232,11 @@ impl Row {
             return None;
         }
         self.plan_problem().and(self.plan_id)
+    }
+
+    /// Its plan, if its owner isn't signed in to that any more. A limit doesn't count.
+    pub fn signed_out_plan(&self) -> Option<Uuid> {
+        self.plan.refusal().and(self.plan_id)
     }
 
     /// Whether a ChatGPT plan is all that keeps it from going on.
@@ -306,6 +319,10 @@ impl Row {
             Because::Silent => (
                 "Nothing was heard of the agent for a day, so its sandbox went to sleep.",
                 "Your next prompt wakes it up, and the agent goes on.",
+            ),
+            Because::Plan => (
+                "The agent stopped because the plan ended that it was part of.",
+                "Send a prompt to continue. Its session is like any other now.",
             ),
         };
         let why = match (&self.stopped_because, &self.sandbox_problem) {
@@ -469,6 +486,7 @@ impl Row {
             sandbox_note,
             ended_programs: sandbox_state
                 .and_then(|_| explain_ended(row.ended_programs.as_deref())),
+            delegation: row.delegation,
         }
     }
 }

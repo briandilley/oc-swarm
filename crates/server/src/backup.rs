@@ -13,6 +13,7 @@ use crate::{
     ai::AiConnections,
     audit::{Action, Entry},
     database::{Database, newest_schema},
+    delegations,
     hosts::Hosts,
     identity::SignedIn,
     redact::Keys,
@@ -184,7 +185,9 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
     let waiting: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT id, owner_id FROM sessions s
          -- Without the key, nobody has an AI connection any more.
-         WHERE (waits_since IS NULL OR ai_connection_id IS NULL)
+         WHERE (waits_since IS NULL OR ai_connection_id IS NULL
+                 -- Its plan ends below.
+                 OR id IN (SELECT session_id FROM running_tasks))
              AND (waits_since IS NOT NULL OR clone = 'waiting'
                  OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))",
     )
@@ -214,6 +217,7 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
             .execute(&mut *change)
             .await?;
     }
+    delegations::end_all(&mut change).await?;
     for query in [
         "DELETE FROM device_requests",
         "DELETE FROM passkey_questions",

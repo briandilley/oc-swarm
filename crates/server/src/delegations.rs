@@ -1,0 +1,896 @@
+//! Plans for several agents. A person's local agent proposes one, and they approve it as a whole.
+//! Then the server starts a session for each task, from what it saved itself. So nothing else can
+//! start than what they read, and their own computer isn't needed any more.
+//!
+//! A version never changes. Every change is locked in this order: the person, the plan, and then
+//! what every other change locks: the host, sandboxes, sessions. A task comes last. Locking the
+//! plan is what keeps a task from starting while its plan ends.
+
+use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
+
+use serde::Serialize;
+use sqlx::{PgConnection, PgExecutor, PgPool};
+use time::OffsetDateTime;
+use tokio::{sync::Notify, time::sleep};
+use uuid::Uuid;
+
+use crate::{
+    access::usable_machine,
+    history::lock_session,
+    identity::SignedIn,
+    people::lock_owner,
+    repositories::Repository,
+    sandboxes::Denied,
+    session::{Row as SessionRow, SESSION, Session},
+    sessions::{NewPrompt, NewSession, Sessions, take_back},
+    stops::{stop_one, stopped_with_plan},
+};
+
+pub const MOST_TASKS: usize = 8;
+pub const MOST_HOURS: i32 = 24;
+pub const MOST_MESSAGES: i32 = 200;
+/// What a plan has unless its owner or the local agent chooses something else.
+pub const USUAL_HOURS: i32 = 4;
+pub const USUAL_MESSAGES: i32 = 30;
+/// Of one person, that wait for them. Their token could otherwise fill the database.
+const MOST_PROPOSED: i64 = 10;
+const MOST_VERSIONS: i32 = 50;
+const MOST_LISTED: i64 = 100;
+/// Some machines come back without anybody saying so.
+const LOOK_EVERY: Duration = Duration::from_secs(10);
+
+const NOT_CLONED: &str = "The plan ended before the repository was cloned.";
+const NOT_READ: &str = "The plan ended before the agent read this.";
+const CHANGED: &str = "This plan was changed in the meantime. Read it again, then approve it.";
+const NOT_WAITING: &str = "This plan doesn't wait for your approval any more.";
+const NO_MACHINE: &str = "You can't use this machine any more.";
+const NO_CONNECTION: &str = "This AI connection was disconnected.";
+const NO_SANDBOX: &str = "Your sandbox on this machine was reset or deleted.";
+const OFFLINE: &str = "This machine is offline. The task starts by itself once it is back.";
+
+/// What a local agent wants its person to approve.
+pub struct Proposal {
+    /// Chosen by the device.
+    pub id: Uuid,
+    /// The plan that this changes, unless it is a new one.
+    pub delegation: Option<Uuid>,
+    pub chat: String,
+    pub hours: i32,
+    pub messages: i32,
+    pub tasks: Vec<NewTask>,
+}
+
+pub struct NewTask {
+    pub title: String,
+    pub brief: String,
+    pub machine: Uuid,
+    /// A personal sandbox, or nothing for a new one.
+    pub sandbox: Option<Uuid>,
+    pub ai_connection: Uuid,
+    pub model: String,
+    pub repository: Option<Repository>,
+    /// Devices and their MCP servers.
+    pub tools: Vec<(Uuid, Uuid)>,
+}
+
+#[derive(Serialize)]
+pub struct Proposed {
+    /// Of the plan.
+    pub id: Uuid,
+    pub version: i32,
+}
+
+/// What the person approves along with a version.
+pub struct Approval {
+    pub version: i32,
+    pub hours: i32,
+    pub messages: i32,
+}
+
+/// Why a plan ended. The first two were never approved.
+#[derive(Clone, Copy, PartialEq, Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum Why {
+    Refused,
+    /// Nobody answered for a day.
+    Expired,
+    Owner,
+    /// The local agent, which can also take back what it proposed.
+    Agent,
+    Time,
+    Restored,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Delegation {
+    id: Uuid,
+    chat: String,
+    /// The one that runs or ran, or the newest.
+    version: i32,
+    /// What the computer called itself where the local agent runs.
+    device: String,
+    #[serde(with = "time::serde::rfc3339")]
+    proposed_at: OffsetDateTime,
+    hours: i32,
+    messages: i32,
+    messages_sent: i32,
+    #[serde(with = "time::serde::rfc3339::option")]
+    approved_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    ends_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    ended_at: Option<OffsetDateTime>,
+    ended_because: Option<Why>,
+    #[sqlx(skip)]
+    tasks: Vec<Task>,
+    #[serde(skip)]
+    version_id: Uuid,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+enum State {
+    Waiting,
+    Started,
+    Failed,
+}
+
+/// What of a task is gone, so that it can't start.
+#[derive(Clone, Copy, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+enum Lost {
+    Machine,
+    Connection,
+    Sandbox,
+}
+
+impl Lost {
+    fn explain(self) -> &'static str {
+        match self {
+            Self::Machine => NO_MACHINE,
+            Self::Connection => NO_CONNECTION,
+            Self::Sandbox => NO_SANDBOX,
+        }
+    }
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    id: Uuid,
+    title: String,
+    brief: String,
+    machine_id: Option<Uuid>,
+    machine_name: String,
+    /// Missing if it gets a new one.
+    sandbox_name: Option<String>,
+    /// Whether its sandbox has its owner's Git connection right now.
+    git: bool,
+    connection_name: String,
+    model: String,
+    repository: Option<String>,
+    branch: Option<String>,
+    #[sqlx(json)]
+    tools: Vec<Tool>,
+    state: State,
+    problem: String,
+    /// What its owner chose instead after the AI connection was gone.
+    replaced_by: Option<String>,
+    replaced_model: Option<String>,
+    /// Missing until it started, and after its owner deleted that.
+    #[sqlx(skip)]
+    session: Option<Session>,
+    #[serde(skip)]
+    session_id: Option<Uuid>,
+    #[serde(skip)]
+    version_id: Uuid,
+    #[serde(skip)]
+    sandbox_id: Option<Uuid>,
+    #[serde(skip)]
+    ai_connection_id: Option<Uuid>,
+    #[serde(skip)]
+    lost: Option<Lost>,
+}
+
+#[derive(serde::Deserialize, Serialize)]
+struct Tool {
+    device: String,
+    name: String,
+}
+
+const DELEGATION: &str = "SELECT d.id, chat, v.version, v.device, v.id AS version_id,
+        v.created_at AS proposed_at, coalesce(d.hours, v.hours) AS hours,
+        coalesce(d.messages, v.messages) AS messages, messages_sent, approved_at, ends_at, ended_at,
+        ended_because
+    FROM delegations d JOIN delegation_versions v
+        ON v.delegation_id = d.id AND v.version = coalesce(approved, newest)";
+
+/// Needs the plan's owner as `$1`.
+const TASK: &str = "SELECT t.*,
+        EXISTS (SELECT 1 FROM git_access g WHERE g.sandbox_id = t.sandbox_id) AS git,
+        (SELECT coalesce(json_agg(json_build_object('device', device_name, 'name', name)
+             ORDER BY device_name, name), '[]')
+         FROM delegation_tools WHERE task_id = t.id) AS tools,
+        c.name AS replaced_by, CASE WHEN c.id IS NOT NULL THEN coalesce(n.model, s.model) END
+            AS replaced_model,
+        CASE WHEN NOT EXISTS (SELECT 1 FROM runners r
+                 WHERE r.machine_id = t.machine_id AND r.user_id = $1) THEN 'machine'
+             WHEN t.ai_connection_id IS NULL OR EXISTS (SELECT 1 FROM plans p
+                 WHERE p.id = t.ai_connection_id AND signing_out) THEN 'connection'
+             WHEN sandbox_name IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sandboxes b
+                 WHERE b.id = t.sandbox_id AND wanted <> 'deleted') THEN 'sandbox'
+        END AS lost
+    FROM delegation_tasks t LEFT JOIN sessions s ON s.id = t.session_id
+        LEFT JOIN next_models n ON n.session_id = s.id
+        LEFT JOIN ai_connections c ON c.id = coalesce(n.ai_connection_id, s.ai_connection_id)
+            AND c.id IS DISTINCT FROM t.ai_connection_id";
+
+#[derive(Clone)]
+pub struct Delegations {
+    pool: PgPool,
+    sessions: Sessions,
+    /// There may be a task to start.
+    more: Arc<Notify>,
+}
+
+impl Delegations {
+    pub fn new(pool: PgPool, sessions: Sessions) -> Self {
+        Self {
+            pool,
+            sessions,
+            more: Arc::default(),
+        }
+    }
+
+    /// The person's own plans, the newest first.
+    pub async fn list(&self, of: &SignedIn) -> sqlx::Result<Vec<Delegation>> {
+        let query = format!("{DELEGATION} WHERE owner_id = $1 ORDER BY d.created_at DESC LIMIT $2");
+        let all = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(of.user_id)
+            .bind(MOST_LISTED)
+            .fetch_all(&self.pool)
+            .await?;
+        self.with_tasks(of, all).await
+    }
+
+    pub async fn get(&self, of: &SignedIn, id: Uuid) -> sqlx::Result<Option<Delegation>> {
+        let query = format!("{DELEGATION} WHERE owner_id = $1 AND d.id = $2");
+        let found = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(of.user_id)
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(self.with_tasks(of, found).await?.pop())
+    }
+
+    async fn with_tasks(
+        &self,
+        of: &SignedIn,
+        mut all: Vec<Delegation>,
+    ) -> sqlx::Result<Vec<Delegation>> {
+        let versions: Vec<Uuid> = all.iter().map(|one| one.version_id).collect();
+        let query = format!("{TASK} WHERE t.version_id = ANY($2) ORDER BY position");
+        let tasks: Vec<Task> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(of.user_id)
+            .bind(versions)
+            .fetch_all(&self.pool)
+            .await?;
+        let query = format!("{SESSION} WHERE s.owner_id = $1 AND s.id = ANY($2)");
+        let sessions: Vec<SessionRow> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(of.user_id)
+            .bind(
+                tasks
+                    .iter()
+                    .filter_map(|one| one.session_id)
+                    .collect::<Vec<_>>(),
+            )
+            .fetch_all(&self.pool)
+            .await?;
+        let (hosts, agents) = (&self.sessions.sandboxes.hosts, &self.sessions.agents);
+        let describe = |row: SessionRow| (row.id, row.describe(hosts, agents));
+        let mut sessions: HashMap<Uuid, Session> = sessions.into_iter().map(describe).collect();
+        for mut task in tasks {
+            let Some(plan) = all.iter_mut().find(|one| one.version_id == task.version_id) else {
+                continue;
+            };
+            task.session = task.session_id.and_then(|id| sessions.remove(&id));
+            // Nobody can approve it like this, or it is about to fail.
+            if let Some(lost) = task.lost
+                && task.state == State::Waiting
+                && plan.ended_at.is_none()
+            {
+                task.problem = lost.explain().into();
+            }
+            plan.tasks.push(task);
+        }
+        Ok(all)
+    }
+
+    /// Saves what a local agent proposes, as a new plan or as a new version of one that still
+    /// waits for its owner. Proposing the same again returns what was saved before.
+    pub async fn propose(
+        &self,
+        by: &SignedIn,
+        new: &Proposal,
+    ) -> sqlx::Result<Result<Proposed, Denied>> {
+        let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, by.user_id).await?;
+        if let Some(plan) = new.delegation {
+            // Someone else's looks like one that doesn't exist.
+            if lock(&mut change, by.user_id, plan).await?.is_none() {
+                return Ok(Err(Denied::Missing));
+            }
+        }
+        if let Some(before) = proposed(&mut *change, by, new.id).await? {
+            return Ok(before);
+        }
+        let (id, version) = match new.delegation {
+            Some(id) => {
+                let version: Option<i32> = sqlx::query_scalar(
+                    "UPDATE delegations SET newest = newest + 1
+                     WHERE id = $1 AND approved IS NULL AND ended_at IS NULL AND newest < $2
+                     RETURNING newest",
+                )
+                .bind(id)
+                .bind(MOST_VERSIONS)
+                .fetch_optional(&mut *change)
+                .await?;
+                let Some(version) = version else {
+                    return Ok(Denied::unavailable(
+                        "This plan can't be changed any more. End it if it still runs, then \
+                         propose a new one.",
+                    ));
+                };
+                (id, version)
+            }
+            None => {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM delegations
+                     WHERE owner_id = $1 AND approved IS NULL AND ended_at IS NULL",
+                )
+                .bind(by.user_id)
+                .fetch_one(&mut *change)
+                .await?;
+                if waiting >= MOST_PROPOSED {
+                    return Ok(Denied::unavailable(
+                        "Too many plans already wait for approval. Approve or refuse some first.",
+                    ));
+                }
+                let id = sqlx::query_scalar(
+                    "INSERT INTO delegations (owner_id, chat) VALUES ($1, $2) RETURNING id",
+                )
+                .bind(by.user_id)
+                .bind(&new.chat)
+                .fetch_one(&mut *change)
+                .await?;
+                (id, 1)
+            }
+        };
+        let added = sqlx::query(
+            "INSERT INTO delegation_versions (id, delegation_id, version, device, hours, messages)
+             VALUES ($1, $2, $3, coalesce((SELECT device FROM sign_ins WHERE id = $4), ''), $5, $6)
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(new.id)
+        .bind(id)
+        .bind(version)
+        .bind(by.id)
+        .bind(new.hours)
+        .bind(new.messages)
+        .execute(&mut *change)
+        .await?;
+        if added.rows_affected() == 0 {
+            // It arrived twice at the same time, and the other one is saved by now.
+            change.rollback().await?;
+            let first = proposed(&self.pool, by, new.id).await?;
+            return Ok(first.unwrap_or(Err(Denied::Missing)));
+        }
+        for (position, task) in (0..).zip(&new.tasks) {
+            if let Err(denied) = self
+                .add_task(&mut change, by, new.id, position, task)
+                .await?
+            {
+                return Ok(Err(denied));
+            }
+        }
+        change.commit().await?;
+        Ok(Ok(Proposed { id, version }))
+    }
+
+    /// Only takes what is this person's. Whether there is room right now doesn't matter.
+    async fn add_task(
+        &self,
+        change: &mut PgConnection,
+        by: &SignedIn,
+        version: Uuid,
+        position: i32,
+        task: &NewTask,
+    ) -> sqlx::Result<Result<(), Denied>> {
+        let missing = |what: &str| Denied::unavailable(&format!("\"{}\": {what}", task.title));
+        let Some(machine) = usable_machine(&mut *change, by.user_id, task.machine).await? else {
+            return Ok(missing("You have no such machine."));
+        };
+        let connection: Option<String> =
+            sqlx::query_scalar("SELECT name FROM ai_connections WHERE id = $1 AND owner_id = $2")
+                .bind(task.ai_connection)
+                .bind(by.user_id)
+                .fetch_optional(&mut *change)
+                .await?;
+        let Some(connection) = connection else {
+            return Ok(missing("You have no such AI connection."));
+        };
+        let sandbox: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM sandboxes WHERE id = $1 AND owner_id = $2 AND machine_id = $3
+                 AND personal AND wanted <> 'deleted'",
+        )
+        .bind(task.sandbox)
+        .bind(by.user_id)
+        .bind(machine.id)
+        .fetch_optional(&mut *change)
+        .await?;
+        if task.sandbox.is_some() && sandbox.is_none() {
+            return Ok(missing("You have no such sandbox on this machine."));
+        }
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO delegation_tasks (version_id, position, title, brief, machine_id,
+                 machine_name, sandbox_id, sandbox_name, ai_connection_id, connection_name, model,
+                 repository, branch)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id",
+        )
+        .bind(version)
+        .bind(position)
+        .bind(&task.title)
+        .bind(&task.brief)
+        .bind(machine.id)
+        .bind(&machine.name)
+        .bind(task.sandbox)
+        .bind(sandbox)
+        .bind(task.ai_connection)
+        .bind(connection)
+        .bind(&task.model)
+        .bind(task.repository.as_ref().map(|one| &one.address))
+        .bind(task.repository.as_ref().and_then(|one| one.branch.as_ref()))
+        .fetch_one(&mut *change)
+        .await?;
+        for (device, server) in &task.tools {
+            let sharing = self.sessions.agents.sharing();
+            let Some((device_name, name)) = sharing.names(by.user_id, *device, *server) else {
+                return Ok(missing("None of your devices shares these tools now."));
+            };
+            sqlx::query(
+                "INSERT INTO delegation_tools (task_id, device, shared, device_name, name)
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(device)
+            .bind(server)
+            .bind(device_name)
+            .bind(name)
+            .execute(&mut *change)
+            .await?;
+        }
+        Ok(Ok(()))
+    }
+
+    /// Has the tasks of a version start. It has to be the newest, because that is the one that
+    /// its owner sees. Approving it again changes nothing.
+    pub async fn approve(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        approval: &Approval,
+    ) -> sqlx::Result<Result<(), Denied>> {
+        let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, by.user_id).await?;
+        let Some(plan) = lock(&mut change, by.user_id, id).await? else {
+            return Ok(Err(Denied::Missing));
+        };
+        if plan.ended || plan.too_old {
+            return Ok(Denied::unavailable(NOT_WAITING));
+        }
+        if let Some(approved) = plan.approved {
+            // Its answer got lost, or it arrived twice.
+            return Ok(if approved == approval.version {
+                Ok(())
+            } else {
+                Denied::unavailable(NOT_WAITING)
+            });
+        }
+        if plan.newest != approval.version {
+            return Ok(Denied::unavailable(CHANGED));
+        }
+        let query = format!(
+            "{TASK} WHERE t.version_id = (SELECT id FROM delegation_versions
+                 WHERE delegation_id = $2 AND version = $3) ORDER BY position"
+        );
+        let tasks: Vec<Task> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(by.user_id)
+            .bind(id)
+            .bind(approval.version)
+            .fetch_all(&mut *change)
+            .await?;
+        if let Some((task, lost)) = tasks.iter().find_map(|one| Some((one, one.lost?))) {
+            let why = lost.explain();
+            return Ok(Err(Denied::Unavailable(format!(
+                "\"{}\" can't start: {why} Have your agent propose a new plan.",
+                task.title
+            ))));
+        }
+        sqlx::query(
+            "UPDATE delegations SET approved = $2, hours = $3, messages = $4, approved_at = now(),
+                 ends_at = now() + make_interval(hours => $3)
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(approval.version)
+        .bind(approval.hours)
+        .bind(approval.messages)
+        .execute(&mut *change)
+        .await?;
+        change.commit().await?;
+        self.more.notify_one();
+        Ok(Ok(()))
+    }
+
+    /// Ends one of the person's own plans, or refuses it if nobody approved it yet. Does nothing
+    /// if it has ended already.
+    pub async fn end(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        by_agent: bool,
+    ) -> anyhow::Result<Result<(), Denied>> {
+        let why = if by_agent { Why::Agent } else { Why::Owner };
+        self.end_as(by.user_id, id, why).await
+    }
+
+    /// Stops all agents of a plan. Their sessions stay, and can go on like any other.
+    async fn end_as(&self, owner: Uuid, id: Uuid, why: Why) -> anyhow::Result<Result<(), Denied>> {
+        let keys = self.sessions.agents.keys(owner).await?;
+        let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, owner).await?;
+        let Some(plan) = lock(&mut change, owner, id).await? else {
+            return Ok(Err(Denied::Missing));
+        };
+        let why = match (why, plan.approved) {
+            _ if plan.ended => return Ok(Ok(())),
+            (Why::Owner, None) => Why::Refused,
+            // Another version may have come meanwhile, or its owner approved it after all.
+            (Why::Expired, Some(_)) => return Ok(Ok(())),
+            (Why::Expired, None) if !plan.too_old => return Ok(Ok(())),
+            (why, _) => why,
+        };
+        // No other can be added while the plan is locked.
+        let sessions: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+            "SELECT s.id, host_id FROM running_tasks t JOIN sessions s ON s.id = session_id
+                 LEFT JOIN agents a ON a.id = agent_id
+             WHERE delegation_id = $1 ORDER BY s.id",
+        )
+        .bind(id)
+        .fetch_all(&mut *change)
+        .await?;
+        let mut dropped = Vec::new();
+        for (session, _) in &sessions {
+            if lock_session(&mut change, *session).await? {
+                stopped_with_plan(&mut change, *session).await?;
+                let updates = take_back(&mut change, *session, NOT_CLONED, NOT_READ, &keys).await?;
+                stop_one(&mut change, *session).await?;
+                dropped.push((*session, updates));
+            }
+        }
+        sqlx::query("UPDATE delegations SET ended_at = now(), ended_because = $2 WHERE id = $1")
+            .bind(id)
+            .bind(why)
+            .execute(&mut *change)
+            .await?;
+        change.commit().await?;
+        for (session, updates) in dropped {
+            self.sessions.clones.stop(session);
+            self.sessions.agents.check_shared_calls(session);
+            self.sessions.agents.live().tell(session, updates);
+        }
+        let mut hosts: Vec<Uuid> = sessions.into_iter().filter_map(|(_, host)| host).collect();
+        hosts.sort();
+        hosts.dedup();
+        for host in hosts {
+            self.sessions.agents.look(host).await?;
+        }
+        Ok(Ok(()))
+    }
+
+    /// Starts tasks as soon as that is possible, and ends plans whose time is over. Runs for as
+    /// long as the server does.
+    pub async fn look_after(self) -> Infallible {
+        let mut changes = self.sessions.sandboxes.hosts.changes();
+        loop {
+            changes.borrow_and_update();
+            if let Err(error) = self.go_on().await {
+                tracing::warn!(
+                    error = format!("{error:#}"),
+                    "can't look after plans for agents"
+                );
+            }
+            tokio::select! {
+                () = self.more.notified() => {}
+                _ = changes.changed() => {}
+                () = sleep(LOOK_EVERY) => {}
+            }
+        }
+    }
+
+    async fn go_on(&self) -> anyhow::Result<()> {
+        if self.sessions.sandboxes.hosts.are_closed().await? {
+            return Ok(());
+        }
+        let over: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
+            "SELECT d.id, owner_id, approved IS NOT NULL
+             FROM delegations d JOIN delegation_versions v
+                 ON v.delegation_id = d.id AND version = newest
+             WHERE ended_at IS NULL AND (ends_at <= now()
+                 OR approved IS NULL AND v.created_at < now() - interval '1 day')",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for (id, owner, approved) in over {
+            let why = if approved { Why::Time } else { Why::Expired };
+            // One that fails keeps none of the others.
+            if let Err(error) = self.end_as(owner, id, why).await {
+                tracing::warn!(plan = %id, error = format!("{error:#}"), "can't end a plan");
+            }
+        }
+        let waiting: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+            "SELECT t.id, owner_id, username FROM running_tasks t JOIN users u ON u.id = owner_id
+             WHERE state = 'waiting' ORDER BY approved_at, position",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for (task, user_id, username) in waiting {
+            // They approved it, maybe in a browser that is signed out by now.
+            let owner = SignedIn {
+                id: Uuid::nil(),
+                user_id,
+                username,
+                administrator: false,
+                may_add_models: false,
+            };
+            if let Err(error) = self.start(&owner, task).await {
+                tracing::warn!(%task, error = format!("{error:#}"), "can't start a task");
+            }
+        }
+        sqlx::query("DELETE FROM delegations WHERE ended_at < now() - interval '30 days'")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Gives a task its session, or notes why that has to wait.
+    async fn start(&self, owner: &SignedIn, id: Uuid) -> sqlx::Result<()> {
+        let query = format!("{TASK} WHERE t.id = $2");
+        let task: Option<Task> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(owner.user_id)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(task) = task else {
+            return Ok(());
+        };
+        let (Some(machine), Some(ai_connection), None) =
+            (task.machine_id, task.ai_connection_id, task.lost)
+        else {
+            let why = task.lost.map_or(NO_MACHINE, Lost::explain);
+            return self.note(id, State::Failed, why).await;
+        };
+        let host: Option<Uuid> = sqlx::query_scalar("SELECT host_id FROM machines WHERE id = $1")
+            .bind(machine)
+            .fetch_optional(&self.pool)
+            .await?;
+        // Without locking anything, because this happens again and again.
+        if !host.is_some_and(|host| self.sessions.sandboxes.hosts.is_online(host)) {
+            return self.note(id, State::Waiting, OFFLINE).await;
+        }
+        let new = NewSession {
+            machine,
+            sandbox: task.sandbox_id,
+            git_connection: None,
+            ai_connection,
+            model: task.model,
+            prompt: NewPrompt {
+                id: None,
+                text: task.brief,
+                files: Vec::new(),
+                by_agent: false,
+            },
+            repository: task.repository.map(|address| Repository {
+                address,
+                branch: task.branch,
+            }),
+            task: Some(id),
+        };
+        match self.sessions.create(owner, &new).await? {
+            // Something is gone since we looked, or the plan ended. The next look finds out.
+            Ok(_) | Err(Denied::Missing) => Ok(()),
+            Err(Denied::Unavailable(why)) => self.note(id, State::Waiting, &why).await,
+            Err(Denied::Full(full)) => self.note(id, State::Waiting, &full.reason).await,
+        }
+    }
+
+    async fn note(&self, task: Uuid, state: State, problem: &str) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE delegation_tasks SET state = $2, problem = $3
+             WHERE id = $1 AND state = 'waiting' AND (state, problem) <> ($2, $3)",
+        )
+        .bind(task)
+        .bind(state)
+        .bind(problem)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+/// What became of a proposal that arrived before.
+async fn proposed(
+    from: impl PgExecutor<'_>,
+    by: &SignedIn,
+    id: Uuid,
+) -> sqlx::Result<Option<Result<Proposed, Denied>>> {
+    let found: Option<(Uuid, i32, Uuid)> = sqlx::query_as(
+        "SELECT d.id, version, owner_id FROM delegation_versions v
+             JOIN delegations d ON d.id = delegation_id WHERE v.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(from)
+    .await?;
+    Ok(found.map(|(id, version, owner)| {
+        if owner == by.user_id {
+            Ok(Proposed { id, version })
+        } else {
+            Err(Denied::Missing)
+        }
+    }))
+}
+
+#[derive(sqlx::FromRow)]
+struct Locked {
+    newest: i32,
+    approved: Option<i32>,
+    ended: bool,
+    /// It waited for its owner for a day.
+    too_old: bool,
+}
+
+/// Holds a plan of this person, so that nothing else can start in it or end it meanwhile.
+async fn lock(change: &mut PgConnection, owner: Uuid, id: Uuid) -> sqlx::Result<Option<Locked>> {
+    let found = sqlx::query("SELECT 1 FROM delegations WHERE id = $1 AND owner_id = $2 FOR UPDATE")
+        .bind(id)
+        .bind(owner)
+        .fetch_optional(&mut *change)
+        .await?;
+    if found.is_none() {
+        return Ok(None);
+    }
+    // On its own, or it could still see the version from before.
+    sqlx::query_as(
+        "SELECT newest, approved, ended_at IS NOT NULL AS ended,
+             approved IS NULL AND v.created_at < now() - interval '1 day' AS too_old
+         FROM delegations d JOIN delegation_versions v ON v.delegation_id = d.id AND version = newest
+         WHERE d.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(change)
+    .await
+}
+
+/// Holds the plan of a task that is about to start, for a change that has locked its owner but
+/// nothing else yet. Returns whether it still may.
+pub async fn may_start(change: &mut PgConnection, task: Uuid) -> sqlx::Result<bool> {
+    sqlx::query(
+        "SELECT 1 FROM delegations WHERE id = (SELECT delegation_id FROM delegation_versions v
+             JOIN delegation_tasks t ON t.version_id = v.id WHERE t.id = $1) FOR UPDATE",
+    )
+    .bind(task)
+    .execute(&mut *change)
+    .await?;
+    let found = sqlx::query(
+        "SELECT 1 FROM running_tasks t JOIN delegations d ON d.id = delegation_id
+         WHERE t.id = $1 AND state = 'waiting' AND ends_at > now()",
+    )
+    .bind(task)
+    .fetch_optional(change)
+    .await?;
+    Ok(found.is_some())
+}
+
+/// Part of the change that adds its session. Returns whether it still waited for that.
+pub async fn started(change: &mut PgConnection, task: Uuid, session: Uuid) -> sqlx::Result<bool> {
+    let started = sqlx::query(
+        "UPDATE delegation_tasks SET state = 'started', problem = '', session_id = $2
+         WHERE id = $1 AND state = 'waiting'",
+    )
+    .bind(task)
+    .bind(session)
+    .execute(change)
+    .await?;
+    Ok(started.rows_affected() == 1)
+}
+
+/// Counts a prompt that a local agent sends to an agent of a plan, if the session belongs to one
+/// that runs. Comes first in a change. Returns whether the plan allows another one.
+pub async fn count_message(change: &mut PgConnection, session: Uuid) -> sqlx::Result<bool> {
+    let counted: Option<bool> = sqlx::query_scalar(
+        "UPDATE delegations SET messages_sent = messages_sent + 1
+         WHERE id = (SELECT delegation_id FROM running_tasks WHERE session_id = $1)
+             AND ended_at IS NULL
+         RETURNING messages_sent <= messages",
+    )
+    .bind(session)
+    .fetch_optional(change)
+    .await?;
+    Ok(counted.unwrap_or(true))
+}
+
+/// Whether a session may use a shared MCP server. Only a plan that runs says no.
+pub async fn may_use(
+    pool: &PgPool,
+    session: Uuid,
+    device: Uuid,
+    server: Uuid,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM running_tasks t WHERE session_id = $1
+             AND NOT EXISTS (SELECT 1 FROM delegation_tools
+                 WHERE task_id = t.id AND device = $2 AND shared = $3))",
+    )
+    .bind(session)
+    .bind(device)
+    .bind(server)
+    .fetch_one(pool)
+    .await
+}
+
+/// Tasks that haven't started never do once their owner loses the machine, also if they get it
+/// back. Part of taking access away.
+pub async fn fail_without_access(change: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE delegation_tasks SET state = 'failed', problem = $1 WHERE id IN (
+             SELECT id FROM delegation_tasks WHERE state = 'waiting' AND id IN (
+                 SELECT id FROM running_tasks t WHERE NOT EXISTS (
+                     SELECT 1 FROM runners r
+                     WHERE r.machine_id = t.machine_id AND r.user_id = t.owner_id))
+             ORDER BY id FOR UPDATE)",
+    )
+    .bind(NO_MACHINE)
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
+/// The same for an AI connection that is about to go.
+pub async fn fail_using(change: &mut PgConnection, connection: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE delegation_tasks SET state = 'failed', problem = $2 WHERE id IN (
+             SELECT id FROM delegation_tasks WHERE state = 'waiting' AND ai_connection_id = $1
+                 AND id IN (SELECT id FROM running_tasks)
+             ORDER BY id FOR UPDATE)",
+    )
+    .bind(connection)
+    .bind(NO_CONNECTION)
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
+/// Ends all plans after a restore. Their owners may have ended them since the backup, or have
+/// changed their mind. Call this after the sessions were stopped.
+pub async fn end_all(change: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE delegations SET ended_at = now(), ended_because = $1 WHERE ended_at IS NULL",
+    )
+    .bind(Why::Restored)
+    .execute(change)
+    .await?;
+    Ok(())
+}

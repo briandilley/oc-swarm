@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::{
     ai::AiConnections,
+    delegations,
     history::{add_entry, lock_session},
     identity::SignedIn,
     live::{Live, Update},
@@ -272,6 +273,10 @@ impl SharedCalls {
         target: &Target,
         look: watch::Receiver<()>,
     ) -> Result<Returned, Ended> {
+        if !delegations::may_use(&self.pool, session, target.device, target.server).await? {
+            let text = "This tool isn't part of the plan that the person you work for approved.";
+            return Err(Ended(Outcome::Refused, text.into()));
+        }
         // Only then is there anything to find for others, or in the list of its owner.
         if !self.may_go_on(agent, session, target.device).await? {
             return Err(stopped());

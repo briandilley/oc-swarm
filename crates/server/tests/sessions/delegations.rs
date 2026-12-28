@@ -1,0 +1,663 @@
+//! Plans for several agents, which their owner approves as a whole.
+
+use tokio::process::Child;
+use uuid::Uuid;
+
+use super::{models::choose, personal::latest_in, shared::Laptop, *};
+use crate::support::{
+    left,
+    worker::{TestHost, running_host},
+};
+
+/// Longer than the server takes to look at all plans again.
+const LOOKS_AGAIN: Duration = Duration::from_secs(13);
+
+/// Another host of Alex's, with a machine that Riley may use.
+struct Second {
+    host: String,
+    settings: String,
+    machine: String,
+    files: TestHost,
+    worker: Child,
+}
+
+impl Second {
+    async fn new(place: &Place) -> Self {
+        let Home { server, alex, .. } = &place.home;
+        let settings = place.home.worker_files.settings.clone();
+        let settings: Vec<_> = settings.iter().map(|(a, b)| (&**a, &**b)).collect();
+        let (host, files, worker) = running_host(server, alex, "Attic", &settings).await;
+        let settings = add_machine(alex, &host, "Attic containers", "linux").await;
+        place.home.use_image_for(&settings, IMAGE).await;
+        let second = Self {
+            machine: format!("/machines/{}", id(&settings)),
+            host,
+            settings,
+            files,
+            worker,
+        };
+        second.let_in(place, true).await;
+        second
+    }
+
+    async fn let_in(&self, place: &Place, granted: bool) {
+        let riley = person(&place.home.alex, "riley").await;
+        set_access(&place.home.alex, &self.settings, &riley, granted).await;
+    }
+
+    async fn go_offline(&mut self, place: &Place) {
+        self.worker.kill().await.unwrap();
+        place.home.alex.wait_until_online(&self.host, false).await;
+    }
+
+    async fn come_back(&mut self, place: &Place) {
+        (self.worker, self.files.log) = self.files.run_logged();
+        place.home.alex.wait_until_online(&self.host, true).await;
+    }
+}
+
+impl Drop for Second {
+    fn drop(&mut self) {
+        let _ = self.worker.start_kill();
+        std::thread::sleep(Duration::from_millis(200));
+        left::remove_all(id(&self.host));
+    }
+}
+
+/// Changes parts of something, such as a task.
+fn with(mut whole: Value, parts: Value) -> Value {
+    let parts = parts.as_object().unwrap().clone();
+    whole.as_object_mut().unwrap().extend(parts);
+    whole
+}
+
+impl Place {
+    fn task(&self, title: &str, brief: &str) -> Value {
+        json!({
+            "title": title, "brief": brief, "machineId": id(&self.home.machine),
+            "aiConnectionId": self.connection, "model": "test-model"
+        })
+    }
+
+    /// Returns the path of the plan.
+    async fn propose(&self, laptop: &Laptop, tasks: Value) -> String {
+        let new = json!({ "id": Uuid::new_v4(), "chat": "ses_local", "tasks": tasks });
+        let proposed = done(laptop.post("/delegations", new).await).await;
+        assert_eq!(proposed["version"], 1);
+        format!("/delegations/{}", proposed["id"].as_str().unwrap())
+    }
+
+    async fn approve(&self, plan: &str) {
+        let approval = json!({ "version": 1, "hours": 4, "messages": 30 });
+        let path = format!("{plan}/approve");
+        done(self.home.riley.post(&path, approval).await).await;
+    }
+
+    /// Waits until this many tasks have started, and returns the paths of their sessions.
+    async fn started(&self, plan: &str, count: usize) -> Vec<String> {
+        let sessions = |plan: &Value| -> Vec<String> {
+            let tasks = plan["tasks"].as_array().unwrap().iter();
+            let sessions = tasks.filter_map(|task| task["session"]["id"].as_str());
+            sessions.map(|id| format!("/sessions/{id}")).collect()
+        };
+        let enough = |plan: &Value| sessions(plan).len() == count;
+        sessions(&self.home.riley.wait_for(plan, enough).await)
+    }
+
+    async fn end(&self, plan: &str) {
+        let path = format!("{plan}/end");
+        done(self.home.riley.post(&path, json!({})).await).await;
+    }
+
+    /// Whether no agent does anything or is about to, in any session.
+    async fn is_quiet(&self) -> bool {
+        let busy = "SELECT count(*)::text FROM sessions s WHERE working OR helping OR stopping
+             OR waits_since IS NOT NULL
+             OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)";
+        self.home.database.text(busy).await == "0"
+    }
+
+    async fn wait_until_quiet(&self) {
+        let quiet = async {
+            while !self.is_quiet().await {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let quiet = timeout(Duration::from_secs(RESTART), quiet).await;
+        assert!(quiet.is_ok(), "{}", self.home.server.log());
+    }
+}
+
+fn texts(entries: &[Value]) -> Vec<&str> {
+    let texts = of(entries, "text").into_iter();
+    texts.map(|entry| entry["text"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn one_approval_starts_agents_on_two_hosts_and_nothing_else() {
+    let mut place = Place::new().await;
+    let second = Second::new(&place).await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let there = json!({ "machineId": id(&second.machine) });
+    let tasks = json!([
+        place.task("Fix the parser", "say: Fixed too early"),
+        with(place.task("Test it", "say: Tested"), there)
+    ]);
+    let plan = place.propose(&laptop, tasks.clone()).await;
+    let shown = place.home.riley.json(&plan).await;
+    assert_eq!(shown["device"], "Laptop");
+    assert_eq!([&shown["hours"], &shown["messages"]], [4, 30]);
+    assert_eq!([&shown["mostHours"], &shown["mostMessages"]], [24, 200]);
+    assert_eq!(shown["tasks"][0]["brief"], "say: Fixed too early");
+    assert_eq!(shown["tasks"][1]["machineName"], "Attic containers");
+    assert_eq!(shown["tasks"][1]["connectionName"], "Work");
+
+    // Nobody else can tell that it exists.
+    let approval = |version: i32| json!({ "version": version, "hours": 2, "messages": 5 });
+    let approve = format!("{plan}/approve");
+    let alex = &place.home.alex;
+    assert_eq!(alex.json("/delegations").await, json!([]));
+    assert_eq!(alex.get(&plan).await.status(), StatusCode::NOT_FOUND);
+    for path in [&approve, &format!("{plan}/end")] {
+        let answer = alex.post(path, approval(1)).await;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    }
+
+    // Only the version that they saw counts.
+    let mut changed = tasks;
+    changed[0]["brief"] = "say: Fixed".into();
+    let change = json!({
+        "id": Uuid::new_v4(), "delegationId": id(&plan), "chat": "ses_local", "tasks": changed
+    });
+    // It may arrive twice.
+    let (one, other) = tokio::join!(
+        laptop.post("/delegations", change.clone()),
+        laptop.post("/delegations", change.clone())
+    );
+    for answer in [one, other] {
+        assert_eq!(done(answer).await["version"], 2);
+    }
+    let riley = &place.home.riley;
+    let late = refused(
+        riley.post(&approve, approval(1)).await,
+        StatusCode::CONFLICT,
+    );
+    assert!(late.await.contains("changed in the meantime"));
+    let unknown = riley.post(&approve, approval(3)).await;
+    assert_eq!(unknown.status(), StatusCode::CONFLICT);
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(place.home.database.count("sessions").await, "0");
+
+    // Both browsers and devices can, and only once.
+    let (one, other) = tokio::join!(
+        riley.post(&approve, approval(2)),
+        laptop.post(&approve, approval(2))
+    );
+    done(one).await;
+    done(other).await;
+    let sessions = place.started(&plan, 2).await;
+    let first = turn(&place, &sessions[0], 0).await;
+    let other = turn(&place, &sessions[1], 0).await;
+    assert_eq!([texts(&first), texts(&other)], [["Fixed"], ["Tested"]]);
+    let shown = riley.json(&plan).await;
+    assert_eq!([&shown["hours"], &shown["messages"]], [2, 5]);
+    assert_eq!(shown["version"], 2);
+    let on: Vec<_> = [0, 1]
+        .map(|n| shown["tasks"][n]["session"]["machineName"].clone())
+        .into();
+    assert_eq!(on, ["Linux containers", "Attic containers"]);
+    assert_eq!(riley.json(&sessions[0]).await["delegation"], id(&plan));
+    let hours = "SELECT (ends_at - approved_at)::text FROM delegations";
+    assert_eq!(place.home.database.text(hours).await, "02:00:00");
+
+    // What runs doesn't change.
+    let again = with(change, json!({ "id": Uuid::new_v4() }));
+    let refusal = laptop.post("/delegations", again).await;
+    let refusal = refused(refusal, StatusCode::CONFLICT).await;
+    assert!(refusal.contains("can't be changed any more"), "{refusal}");
+    place.home.restart_server().await;
+    sleep(LOOKS_AGAIN).await;
+    assert_eq!(place.home.database.count("sessions").await, "2");
+}
+
+#[tokio::test]
+async fn a_plan_only_has_what_its_owner_may_use() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let second = Second::new(&place).await;
+    second.let_in(&place, false).await;
+    let new = json!({
+        "name": "Alex's", "provider": "compatible", "address": "https://model.test/v1", "key": NEW_KEY
+    });
+    let theirs = done(alex.post("/ai-connections", new).await).await;
+    let me = person(alex, "alex").await;
+    set_access(alex, &place.home.settings, &me, true).await;
+    let set_up = format!("{}/set-up", place.home.machine);
+    let sandbox = done(alex.post(&set_up, Value::Null).await).await;
+    let others = Laptop::new(&place, alex, "Alex's laptop").await;
+    others.share().await;
+    let device = alex.json("/shared-tools").await[0]["id"].clone();
+
+    let task = place.task("Look", "say: Never");
+    let parts = [
+        (
+            json!({ "machineId": id(&second.machine) }),
+            "no such machine",
+        ),
+        (json!({ "machineId": Uuid::new_v4() }), "no such machine"),
+        (
+            json!({ "aiConnectionId": theirs["id"] }),
+            "no such AI connection",
+        ),
+        (
+            json!({ "aiConnectionId": Uuid::new_v4() }),
+            "no such AI connection",
+        ),
+        (json!({ "sandboxId": sandbox["id"] }), "no such sandbox"),
+        (
+            json!({ "tools": [{ "device": device, "server": others.server }] }),
+            "None of your devices",
+        ),
+    ];
+    for (part, why) in parts {
+        // Next to one that is fine.
+        let tasks = json!([place.task("Fine", "say: Never"), with(task.clone(), part)]);
+        let new = json!({ "id": Uuid::new_v4(), "tasks": tasks });
+        let answer = laptop.post("/delegations", new).await;
+        let reason = refused(answer, StatusCode::CONFLICT).await;
+        assert!(reason.contains(why), "{reason}");
+    }
+    let many = |count: usize| -> Vec<Value> {
+        let tasks = (0..count).map(|n| place.task(&format!("Agent {n}"), "say: Never"));
+        tasks.collect()
+    };
+    let wrong = [
+        json!({ "tasks": many(9) }),
+        json!({ "tasks": [] }),
+        json!({ "tasks": [task, task] }),
+        json!({ "tasks": [with(task.clone(), json!({ "brief": " " }))] }),
+        json!({ "tasks": [with(task.clone(), json!({ "brief": "x".repeat(20_001) }))] }),
+        json!({ "tasks": [with(task.clone(), json!({ "repository": "http://example.com/x" }))] }),
+        json!({ "tasks": [task], "hours": 25 }),
+        json!({ "tasks": [task], "messages": 201 }),
+    ];
+    for one in wrong {
+        let new = with(one, json!({ "id": Uuid::new_v4() }));
+        let answer = laptop.post("/delegations", new).await;
+        refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    }
+    assert_eq!(place.home.database.count("delegations").await, "0");
+
+    // More than the server allows can't be approved either, and nothing that is gone by then.
+    let gone = place.connect("Gone").await;
+    let uses_it = with(task.clone(), json!({ "aiConnectionId": gone }));
+    let plan = place.propose(&laptop, json!([uses_it])).await;
+    let approve = format!("{plan}/approve");
+    for (hours, messages) in [(25, 30), (0, 30), (4, 201), (4, -1)] {
+        let approval = json!({ "version": 1, "hours": hours, "messages": messages });
+        let answer = riley.post(&approve, approval).await;
+        refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    }
+    place.disconnect(&gone).await;
+    let shown = riley.json(&plan).await;
+    let problem = shown["tasks"][0]["problem"].as_str().unwrap();
+    assert!(problem.contains("disconnected"), "{problem}");
+    let approval = json!({ "version": 1, "hours": 4, "messages": 30 });
+    let answer = riley.post(&approve, approval.clone()).await;
+    let reason = refused(answer, StatusCode::CONFLICT).await;
+    assert!(reason.contains("\"Look\" can't start"), "{reason}");
+
+    // A refused one is over, and so is one that nobody answered for a day.
+    place.end(&plan).await;
+    let old = place.propose(&laptop, json!([task])).await;
+    let age = "UPDATE delegation_versions SET created_at = now() - interval '25 hours'";
+    place.home.database.run(age).await;
+    let late = riley.post(&format!("{old}/approve"), approval).await;
+    refused(late, StatusCode::CONFLICT).await;
+    let expired = |plan: &Value| plan["endedBecause"] == "expired";
+    riley.wait_for(&old, expired).await;
+    assert_eq!(riley.json(&plan).await["endedBecause"], "refused");
+    assert_eq!(place.home.database.count("sessions").await, "0");
+}
+
+#[tokio::test]
+async fn a_plan_that_ends_stops_its_agents_and_starts_no_more() {
+    let mut place = Place::new().await;
+    let mut second = Second::new(&place).await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let there = json!({ "machineId": id(&second.machine) });
+    for why in ["owner", "agent", "time"] {
+        place.asked.hold(true);
+        second.go_offline(&place).await;
+        let tasks = json!([
+            place.task("Here", "say: Half |an answer"),
+            place.task("Quick", "say: Done"),
+            with(place.task("There", "say: Never"), there.clone())
+        ]);
+        let plan = place.propose(&laptop, tasks).await;
+        place.approve(&plan).await;
+        let sessions = place.started(&plan, 2).await;
+        being_written(&place, &sessions[0], "Half ").await;
+        turn(&place, &sessions[1], 0).await;
+        let offline = |plan: &Value| {
+            let problem = plan["tasks"][2]["problem"].as_str().unwrap();
+            problem.contains("This machine is offline")
+        };
+        let riley = &place.home.riley;
+        riley.wait_for(&plan, offline).await;
+
+        match why {
+            "owner" => place.end(&plan).await,
+            "agent" => {
+                let path = format!("{plan}/end");
+                done(laptop.post(&path, json!({ "byAgent": true })).await).await;
+            }
+            _ => {
+                let over = "UPDATE delegations SET ends_at = now() WHERE ended_at IS NULL";
+                place.home.database.run(over).await;
+            }
+        }
+        let ended = |plan: &Value| plan["endedBecause"] == why;
+        riley.wait_for(&plan, ended).await;
+        let reason = stopped_because(&place, &sessions[0]).await;
+        assert!(reason.contains("the plan ended"), "{reason}");
+        // One that had nothing to do needs no reason.
+        assert_eq!(
+            riley.json(&sessions[1]).await["stoppedBecause"],
+            Value::Null
+        );
+        // Ending it twice changes nothing.
+        place.end(&plan).await;
+        assert_eq!(riley.json(&plan).await["endedBecause"], why);
+
+        // The last one never starts, and the others go on like any session.
+        second.come_back(&place).await;
+        sleep(LOOKS_AGAIN).await;
+        assert_eq!(riley.json(&plan).await["tasks"][2]["session"], Value::Null);
+        place.asked.hold(false);
+        let before = latest_in(&place, &sessions[0]).await;
+        place.prompt(&sessions[0], "say: Still here").await;
+        let next = turn(&place, &sessions[0], before).await;
+        assert_eq!(texts(&next), ["Still here"]);
+    }
+    assert_eq!(place.home.database.count("sessions").await, "6");
+    // The agents' owner can delete those, and the plan still says what it was.
+    let plans = place.home.riley.json("/delegations").await;
+    assert_eq!(plans.as_array().unwrap().len(), 3);
+    let of_newest = plans[0]["tasks"][0]["session"]["id"].as_str().unwrap();
+    let path = format!("/sessions/{of_newest}");
+    done(place.home.riley.delete(&path).await).await;
+    let shown = place.home.riley.json("/delegations").await;
+    assert_eq!(shown[0]["tasks"][0]["session"], Value::Null);
+    assert_eq!(shown[0]["tasks"][0]["state"], "started");
+    place.home.restart_server().await;
+}
+
+#[tokio::test]
+async fn nothing_starts_in_a_plan_that_ends_at_the_same_moment() {
+    let place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    for round in 0..8 {
+        let tasks: Vec<Value> = (0..4)
+            .map(|n| place.task(&format!("Agent {n}"), "shell: sleep 4244\nsay: Never"))
+            .collect();
+        let plan = place.propose(&laptop, tasks.into()).await;
+        let end = async {
+            sleep(Duration::from_millis(round * 12)).await;
+            place.end(&plan).await;
+        };
+        tokio::join!(place.approve_unless_over(&plan), end);
+        let sessions = place.home.database.count("sessions").await;
+        place.wait_until_quiet().await;
+        sleep(Duration::from_secs(1)).await;
+        assert!(place.is_quiet().await, "round {round}");
+        assert_eq!(place.home.database.count("sessions").await, sessions);
+    }
+}
+
+impl Place {
+    async fn approve_unless_over(&self, plan: &str) {
+        let approval = json!({ "version": 1, "hours": 4, "messages": 30 });
+        let path = format!("{plan}/approve");
+        let answer = self.home.riley.post(&path, approval).await.status();
+        let is_known = [StatusCode::NO_CONTENT, StatusCode::CONFLICT].contains(&answer);
+        assert!(is_known, "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn losing_a_machine_only_stops_its_part_of_a_plan() {
+    let place = Place::new().await;
+    let mut second = Second::new(&place).await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    place.asked.hold(true);
+    let there = json!({ "machineId": id(&second.machine) });
+    let tasks = json!([
+        place.task("Here", "say: Goes |on"),
+        with(place.task("There", "say: Half |an answer"), there.clone())
+    ]);
+    let plan = place.propose(&laptop, tasks).await;
+    place.approve(&plan).await;
+    let sessions = place.started(&plan, 2).await;
+    being_written(&place, &sessions[0], "Goes ").await;
+    being_written(&place, &sessions[1], "Half ").await;
+    // Another plan waits for that machine.
+    second.go_offline(&place).await;
+    let waits = json!([with(place.task("Later", "say: Never"), there)]);
+    let later = place.propose(&laptop, waits).await;
+    place.approve(&later).await;
+    second.let_in(&place, false).await;
+    let shown = riley.json(&later).await;
+    assert_eq!(shown["tasks"][0]["state"], "failed");
+    let problem = shown["tasks"][0]["problem"].as_str().unwrap();
+    assert!(problem.contains("can't use this machine"), "{problem}");
+    second.come_back(&place).await;
+    second.let_in(&place, true).await;
+
+    let reason = stopped_because(&place, &sessions[1]).await;
+    assert!(reason.contains("lost access"), "{reason}");
+    place.asked.hold(false);
+    assert_eq!(texts(&turn(&place, &sessions[0], 0).await), ["Goes on"]);
+    // Nothing starts again because the access is back.
+    sleep(LOOKS_AGAIN).await;
+    assert_eq!(place.home.database.count("sessions").await, "2");
+    assert!(place.is_quiet().await);
+    let shown = riley.json(&plan).await;
+    assert_eq!(shown["endedAt"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_models_of_a_plan_only_change_if_a_connection_is_gone() {
+    let place = Place::new().await;
+    let second = Second::new(&place).await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let (gone, third) = (place.connect("Gone").await, place.connect("Third").await);
+    place.asked.hold(true);
+    let there = json!({ "machineId": id(&second.machine), "aiConnectionId": gone });
+    let tasks = json!([
+        place.task("Here", "say: Goes |on"),
+        with(place.task("There", "say: Half |an answer"), there)
+    ]);
+    let plan = place.propose(&laptop, tasks).await;
+    place.approve(&plan).await;
+    let sessions = place.started(&plan, 2).await;
+    being_written(&place, &sessions[0], "Goes ").await;
+    being_written(&place, &sessions[1], "Half ").await;
+    for session in &sessions {
+        let answer = choose(&laptop, session, &third, "other-model", 0).await;
+        let reason = refused(answer, StatusCode::CONFLICT).await;
+        assert!(reason.contains("End the plan first"), "{reason}");
+    }
+
+    place.disconnect(&gone).await;
+    let needs = |session: &Value| session["needsConnection"] == true;
+    riley.wait_for(&sessions[1], needs).await;
+    let shown = riley.json(&plan).await;
+    assert_eq!(shown["tasks"][1]["connectionName"], "Gone");
+    assert_eq!(shown["tasks"][1]["replacedBy"], Value::Null);
+    done(choose(&laptop, &sessions[1], &third, "other-model", 0).await).await;
+    // Its answer may get lost.
+    done(choose(&laptop, &sessions[1], &third, "other-model", 0).await).await;
+    let shown = riley.json(&plan).await;
+    let now = ["model", "replacedBy", "replacedModel"].map(|part| &shown["tasks"][1][part]);
+    assert_eq!(now, ["test-model", "Third", "other-model"]);
+    assert_eq!(shown["tasks"][0]["replacedBy"], Value::Null);
+    // That one counts from now on.
+    let answer = choose(&laptop, &sessions[1], &place.connection, "test-model", 1).await;
+    refused(answer, StatusCode::CONFLICT).await;
+
+    // The other agent never noticed, and nothing went on by itself.
+    place.asked.hold(false);
+    assert_eq!(texts(&turn(&place, &sessions[0], 0).await), ["Goes on"]);
+    let stopped = |session: &Value| session["stopping"] == false && session["state"] == "idle";
+    riley.wait_within(RESTART, &sessions[1], stopped).await;
+    place.end(&plan).await;
+    done(choose(&laptop, &sessions[0], &third, "other-model", 0).await).await;
+}
+
+#[tokio::test]
+async fn plans_from_a_backup_have_ended() {
+    let mut place = Place::new().await;
+    let mut second = Second::new(&place).await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    place.share(10, 1).await;
+    place.asked.hold(true);
+    let there = json!({ "machineId": id(&second.machine) });
+    second.go_offline(&place).await;
+    let tasks = json!([
+        place.task("Here", "say: Half |an answer"),
+        place.task("In line", "say: Never"),
+        with(place.task("There", "say: Never"), there)
+    ]);
+    let plan = place.propose(&laptop, tasks).await;
+    place.approve(&plan).await;
+    let sessions = place.started(&plan, 2).await;
+    let waits = |plan: &Value| {
+        let tasks = plan["tasks"].as_array().unwrap().iter();
+        tasks
+            .filter(|task| task["session"]["waits"].is_object())
+            .count()
+            == 1
+    };
+    let shown = place.home.riley.wait_for(&plan, waits).await;
+    let is_first = shown["tasks"][0]["session"]["waits"].is_null();
+    let (works, in_line) = if is_first { (0, 1) } else { (1, 0) };
+    if is_first {
+        being_written(&place, &sessions[works], "Half ").await;
+    }
+    let proposed = place
+        .propose(&laptop, json!([place.task("New", "say: Never")]))
+        .await;
+
+    place.home.server.process.kill().await.unwrap();
+    place.home.database.finish_restore().await;
+    place.home.start_server_again().await;
+    place.home.open().await;
+    second.come_back(&place).await;
+    place.asked.hold(false);
+    let riley = &place.home.riley;
+    for plan in [&plan, &proposed] {
+        assert_eq!(riley.json(plan).await["endedBecause"], "restored");
+    }
+    place.wait_until_quiet().await;
+    sleep(LOOKS_AGAIN).await;
+    assert!(place.is_quiet().await);
+    assert_eq!(place.home.database.count("sessions").await, "2");
+    let shown = riley.json(&sessions[in_line]).await;
+    assert_eq!(shown["waits"], Value::Null, "{shown}");
+}
+
+#[tokio::test]
+async fn a_task_waits_for_a_place_only_until_its_plan_ends() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    place.share(10, 1).await;
+    let personal = place.home.set_up_machine().await;
+    let first = place.start_in(&personal, "say: Mine", json!({})).await;
+    turn(&place, &first, 0).await;
+    let plan = place
+        .propose(&laptop, json!([place.task("Wait", "say: Never")]))
+        .await;
+    place.approve(&plan).await;
+    let session = place.started(&plan, 1).await.remove(0);
+    place.has_to_wait(&session).await;
+    // The time counts from the approval.
+    assert!(riley.json(&plan).await["endsAt"].is_string());
+    place.end(&plan).await;
+    let shown = riley.json(&session).await;
+    assert_eq!(
+        [&shown["waits"], &shown["waiting"]],
+        [&Value::Null, &json!([])]
+    );
+    let dropped = until(&place, &session, 0, |all| !of(all, "dropped").is_empty()).await;
+    let why = of(&dropped, "dropped")[0]["problem"].as_str().unwrap();
+    assert!(why.contains("The plan ended"), "{why}");
+    place.run(&personal, false).await;
+    place.stays_stopped(&place.sandbox(&session).await).await;
+}
+
+#[tokio::test]
+async fn a_plan_limits_messages_of_the_local_agent_but_not_its_owners() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let plan = place
+        .propose(&laptop, json!([place.task("Talk", "say: One")]))
+        .await;
+    let approval = json!({ "version": 1, "hours": 4, "messages": 1 });
+    done(riley.post(&format!("{plan}/approve"), approval).await).await;
+    let session = place.started(&plan, 1).await.remove(0);
+    turn(&place, &session, 0).await;
+    let path = format!("{session}/prompts");
+    let by_agent = |text: &str| json!({ "id": Uuid::new_v4(), "text": text, "byAgent": true });
+    let two = by_agent("say: Two");
+    // One that arrives twice counts once.
+    done(laptop.post(&path, two.clone()).await).await;
+    done(laptop.post(&path, two).await).await;
+    assert_eq!(riley.json(&plan).await["messagesSent"], 1);
+    let more = laptop.post(&path, by_agent("say: Never")).await;
+    let reason = refused(more, StatusCode::CONFLICT).await;
+    assert!(reason.contains("no more messages"), "{reason}");
+    assert_eq!(riley.json(&plan).await["messagesSent"], 1);
+    done(laptop.post(&path, json!({ "text": "say: Three" })).await).await;
+    place.end(&plan).await;
+    place.wait_until_quiet().await;
+    let before = latest_in(&place, &session).await;
+    done(laptop.post(&path, by_agent("say: Four")).await).await;
+    assert_eq!(texts(&turn(&place, &session, before).await), ["Four"]);
+}
+
+#[tokio::test]
+async fn agents_of_a_plan_only_use_its_shared_tools() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    laptop.share().await;
+    let device = riley.json("/shared-tools").await[0]["id"].clone();
+    let brief = "shared_browser_open: {\"url\": \"https://example.com\"}\nsay: Seen";
+    let tools = json!({ "tools": [{ "device": device, "server": laptop.server }] });
+    let tasks = json!([
+        place.task("Without", brief),
+        with(place.task("With", brief), tools)
+    ]);
+    let plan = place.propose(&laptop, tasks).await;
+    let shown = riley.json(&plan).await;
+    assert_eq!(shown["tasks"][0]["tools"], json!([]));
+    assert_eq!(
+        shown["tasks"][1]["tools"],
+        json!([{ "device": "Laptop", "name": "Browser" }])
+    );
+    place.approve(&plan).await;
+    let sessions = place.started(&plan, 2).await;
+    let without = turn(&place, &sessions[0], 0).await;
+    assert!(of(&without, "asks").is_empty(), "{without:?}");
+    let result = of(&without, "result")[0]["text"].as_str().unwrap();
+    assert!(result.contains("isn't part of the plan"), "{result}");
+    // The other one still has to ask.
+    let question = asks(&place, &sessions[1], 0).await;
+    assert_eq!(question["kind"], "shared");
+}

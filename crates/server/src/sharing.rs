@@ -665,6 +665,14 @@ impl Sharing {
         offers
     }
 
+    /// What a device and one of its MCP servers are called, if it is this person's.
+    pub fn names(&self, owner: Uuid, device: Uuid, server: Uuid) -> Option<(String, String)> {
+        let devices = self.lock();
+        let one = devices.get(&device).filter(|one| one.owner == owner)?;
+        let known = one.servers.iter().find(|known| known.is.id == server)?;
+        Some((one.name.clone(), known.is.name.clone()))
+    }
+
     /// Finds a tool, but only among those of this person.
     pub fn find(
         &self,

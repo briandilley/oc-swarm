@@ -5,6 +5,8 @@
 mod comeback;
 #[path = "sessions/daemons.rs"]
 mod daemons;
+#[path = "sessions/delegations.rs"]
+mod delegations;
 #[path = "sessions/files.rs"]
 mod files;
 #[path = "sessions/models.rs"]
