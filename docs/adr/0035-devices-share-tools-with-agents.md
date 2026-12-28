@@ -56,7 +56,8 @@ moment, and nothing else on the laptop.
 
 ## What the plugin runs
 
-OpenCode has no way for a plugin to use the MCP servers that it runs, so the plugin starts copies.
+OpenCode 2.6.7 has no way for a plugin to use the MCP servers that it runs. One call is only for MCP
+apps, and tools only run as part of a real local session. So the plugin starts copies.
 It reads their commands from OpenCode's settings, with the values that OpenCode filled in.
 
 - Before anything is shared, Alex sees the exact command, the file it comes from, the folder where
@@ -80,6 +81,9 @@ profile is only certain if the plugin knows every option in the command, because
 browser. For anything else, it says that it can't tell whether a browser opens, and that agents might
 act as Alex. Sharing that, or Playwright with the profile from the settings, needs another
 confirmation, where "Don't share" is selected.
+
+With a profile from the settings, only one session can use the browser at a time, because the
+browser locks its profile.
 
 MCP servers at a web address can't be shared yet. OpenCode has the sign-in for those, and plugins
 can't use it. They need a sign-in for the plugin's own copy, kept as safely as the device's token, a

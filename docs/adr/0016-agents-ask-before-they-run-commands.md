@@ -21,3 +21,7 @@ OpenCode sees one project, and an answer in one session would count in all other
   `> file`, runs without asking. It can only change files, which agents may do anyway.
 - OpenCode forgets open questions when its daemon stops, so the daemon stays while one is
   open.
+
+Tools that people share from their own devices are an exception, because they reach outside the
+sandbox. The server asks about those
+([ADR 0035](0035-devices-share-tools-with-agents.md)).
