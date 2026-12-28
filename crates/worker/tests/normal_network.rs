@@ -262,25 +262,33 @@ async fn the_worker_finds_out_what_docker_can_do() {
     // Nobody waits for it.
     let checking = found.normal_network.problem.clone().unwrap();
     assert!(checking.contains("still checking"), "{checking}");
-    for _ in 0..200 {
-        found = docker.backend.readiness().await;
-        if found.normal_network.problem.as_ref() != Some(&checking) {
-            break;
+    // It gives up by itself if Docker takes longer than a minute.
+    let finds_out = async {
+        while found.normal_network.problem.as_ref() == Some(&checking) {
+            sleep(Duration::from_millis(100)).await;
+            found = docker.backend.readiness().await;
         }
-        sleep(Duration::from_millis(100)).await;
-    }
+    };
+    let waited = timeout(Duration::from_secs(120), finds_out).await;
+    assert!(waited.is_ok(), "it never finished");
     assert_eq!(found.normal_network.problem, None);
     if cfg!(target_os = "linux") {
         assert_eq!(found.normal_network.warning, None);
     }
     // It leaves nothing behind that nobody asked for.
     let of = format!("label=swarm.host={}", docker.host);
-    for kind in ["container", "network"] {
-        let left = ["ls", "-q", "--filter", &of];
-        assert_eq!(self::docker(&[&[kind], &left[..]].concat()).await, "");
-    }
+    let left = async |kind| self::docker(&[kind, "ls", "-q", "--filter", &of]).await;
+    assert_eq!(left("container").await, "");
     let image = format!("swarm-check:{}", docker.host);
     assert_eq!(self::docker(&["images", "-q", &image]).await, "");
+    // It says what it found before it removes the network.
+    let removed = async {
+        while !left("network").await.is_empty() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let waited = timeout(Duration::from_secs(60), removed).await;
+    assert!(waited.is_ok(), "the network is still there");
 }
 
 /// Waits until a sandbox is like this, and returns everything it was reported to be before.
