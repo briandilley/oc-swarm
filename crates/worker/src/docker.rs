@@ -200,6 +200,68 @@ impl Docker {
         Ok(found.into_iter().next().and_then(|container| container.id))
     }
 
+    async fn remove(&self, container: &str) -> Result<(), Failure> {
+        let options = RemoveContainerOptions {
+            force: true,
+            ..Default::default()
+        };
+        let api = self.api().await?;
+        self.all_filled().remove(container);
+        let give_up = Instant::now() + LEFTOVER_TIMEOUT;
+        loop {
+            let removed = api.remove_container(container, Some(options.clone()));
+            match removed.await {
+                Ok(())
+                | Err(Error::DockerResponseServerError {
+                    status_code: 404, ..
+                }) => return Ok(()),
+                // It is being removed already.
+                Err(error) if is_conflict(&error) && Instant::now() < give_up => {
+                    sleep(LEFTOVER_PAUSE).await;
+                }
+                Err(error) => return Err(explain(error)),
+            }
+        }
+    }
+
+    /// Puts everything in a container that was made just now.
+    async fn fill_new(&self, container: &str, sandbox: &Spec) -> Result<(), Failure> {
+        self.fill(container, Some(user_of(sandbox))).await?;
+        let _ = self.filled(container).set(());
+        // Certainly new, because it only starts after this.
+        self.name_user(container, true).await?;
+        self.set_network(container, sandbox.network).await
+    }
+
+    async fn start_container(&self, container: &str, network: NetworkKind) -> Result<(), Failure> {
+        let api = self.api().await?;
+        let found = api.inspect_container(container, None::<InspectContainerOptions>);
+        let state = found.await.map_err(explain)?.state;
+        if state.and_then(|state| state.running) == Some(true) {
+            return Ok(());
+        }
+        self.name_user(container, false).await?;
+        // Now, because nothing may replace its first program while that starts. Every time, so that
+        // a broken file, such as after a power cut, doesn't stay.
+        self.fill(container, None).await?;
+        let _ = self.filled(container).set(());
+        self.set_network(container, network).await?;
+        let started = api.start_container(container, None).await;
+        started.map(drop).map_err(explain)
+    }
+
+    async fn stop_container(&self, container: &str) -> Result<(), Failure> {
+        let options = StopContainerOptions {
+            t: Some(STOP_SECONDS),
+            ..Default::default()
+        };
+        let stopped = self.api().await?.stop_container(container, Some(options));
+        let stopped = timeout(self.stop_timeout, stopped).await;
+        let stuck = |_| Failure::Explained(CANNOT_STOP.into());
+        stopped.map_err(stuck)?.map_err(explain)?;
+        Ok(())
+    }
+
     async fn existing(&self, id: &str) -> Result<String, Failure> {
         let found = self.find(id).await?;
         Ok(found.with_context(|| format!("sandbox {id} doesn't exist"))?)
@@ -440,40 +502,10 @@ impl Backend for Docker {
     }
 
     async fn create(&self, sandbox: &Spec) -> Result<(), Failure> {
-        let image = with_tag(&sandbox.image);
-        self.pull_if_missing(&image).await?;
-        self.refuse_volumes(&image).await?;
-        let user = if sandbox.daemon { DAEMON } else { USER };
-        // Those for the proxy come with each connection too. This is for whoever runs something
-        // by hand, such as signing in to Claude Code.
-        let mut environment = vec![format!("{}={}", HOME.0, HOME.1)];
-        if sandbox.network == NetworkKind::Proxy {
-            let variables = proxy_variables().into_iter();
-            environment.extend(variables.map(|(name, value)| format!("{name}={value}")));
-        }
-        let labels = [
-            (HOST, &self.host),
-            (SANDBOX, &sandbox.id),
-            (OWNER, &sandbox.owner),
-            (MACHINE, &sandbox.machine),
-        ];
-        let container = ContainerCreateBody {
-            image: Some(image),
-            hostname: Some("sandbox".into()),
-            user: Some(format!("{user}:{user}")),
-            working_dir: Some("/workspace".into()),
-            env: Some(environment),
-            entrypoint: Some(vec![HELPER.into()]),
-            cmd: Some(vec!["init".into()]),
-            stop_signal: Some("SIGTERM".into()),
-            labels: Some(
-                labels
-                    .map(|(key, value)| (key.into(), value.clone()))
-                    .into(),
-            ),
-            host_config: Some(confined(sandbox.cpu_millis, sandbox.memory_mb)),
-            ..Default::default()
-        };
+        let mut sandbox = sandbox.clone();
+        sandbox.image = with_tag(&sandbox.image);
+        self.pull_if_missing(&sandbox.image).await?;
+        self.refuse_volumes(&sandbox.image).await?;
         let options = CreateContainerOptions {
             name: Some(format!("swarm-{}", sandbox.id)),
             ..Default::default()
@@ -481,7 +513,7 @@ impl Backend for Docker {
         let api = self.api().await?;
         let give_up = Instant::now() + LEFTOVER_TIMEOUT;
         let created = loop {
-            let created = api.create_container(Some(options.clone()), container.clone());
+            let created = api.create_container(Some(options.clone()), body(&self.host, &sandbox));
             match created.await {
                 // An earlier try was canceled, and its container only appeared now.
                 Err(error) if is_conflict(&error) && Instant::now() < give_up => {
@@ -498,11 +530,7 @@ impl Backend for Docker {
                 created => break created.map_err(explain)?,
             }
         };
-        self.fill(&created.id, Some(user)).await?;
-        let _ = self.filled(&created.id).set(());
-        // Certainly new, because it was made just now and only starts after this.
-        self.name_user(&created.id, true).await?;
-        self.set_network(&created.id, sandbox.network).await?;
+        self.fill_new(&created.id, &sandbox).await?;
         api.start_container(&created.id, None)
             .await
             .map_err(explain)?;
@@ -511,20 +539,7 @@ impl Backend for Docker {
 
     async fn start(&self, id: &str, network: NetworkKind) -> Result<(), Failure> {
         let container = self.existing(id).await?;
-        let api = self.api().await?;
-        let found = api.inspect_container(&container, None::<InspectContainerOptions>);
-        let state = found.await.map_err(explain)?.state;
-        if state.and_then(|state| state.running) == Some(true) {
-            return Ok(());
-        }
-        self.name_user(&container, false).await?;
-        // Now, because nothing may replace its first program while that starts. Every time, so that
-        // a broken file, such as after a power cut, doesn't stay.
-        self.fill(&container, None).await?;
-        let _ = self.filled(&container).set(());
-        self.set_network(&container, network).await?;
-        let started = self.api().await?.start_container(&container, None).await;
-        started.map(drop).map_err(explain)
+        self.start_container(&container, network).await
     }
 
     async fn resize(&self, id: &str, cpu_millis: u32, memory_mb: u32) -> Result<(), Failure> {
@@ -558,19 +573,12 @@ impl Backend for Docker {
 
     async fn stop(&self, id: &str) -> Result<(), Failure> {
         let container = self.existing(id).await?;
-        let options = StopContainerOptions {
-            t: Some(STOP_SECONDS),
-            ..Default::default()
-        };
         let api = self.api().await?;
         // Its programs have a few seconds left, but not to connect to anything.
         let closed = network::disconnect(api, &container, false);
         let closed = timeout(self.stop_timeout, closed).await;
         // Also tried if that didn't work. Docker can get stuck on a single container.
-        let stopped = api.stop_container(&container, Some(options));
-        let stopped = timeout(self.stop_timeout, stopped).await;
-        let stuck = |_| Failure::Explained(CANNOT_STOP.into());
-        stopped.map_err(stuck)?.map_err(explain)?;
+        self.stop_container(&container).await?;
         // Docker's list may only say so a moment later.
         let give_up = Instant::now() + LEFTOVER_TIMEOUT;
         let still_runs = |found: &Found| found.id == id && found.condition == Condition::Running;
@@ -585,27 +593,8 @@ impl Backend for Docker {
         let Some(container) = self.find(id).await? else {
             return Ok(());
         };
-        let options = RemoveContainerOptions {
-            force: true,
-            ..Default::default()
-        };
+        self.remove(&container).await?;
         let api = self.api().await?;
-        self.all_filled().remove(&container);
-        let give_up = Instant::now() + LEFTOVER_TIMEOUT;
-        loop {
-            let removed = api.remove_container(&container, Some(options.clone()));
-            match removed.await {
-                Ok(())
-                | Err(Error::DockerResponseServerError {
-                    status_code: 404, ..
-                }) => break,
-                // It is being removed already.
-                Err(error) if is_conflict(&error) && Instant::now() < give_up => {
-                    sleep(LEFTOVER_PAUSE).await;
-                }
-                Err(error) => return Err(explain(error)),
-            }
-        }
         if self.containers(None).await?.iter().all(network::is_check) {
             self.network.remove(api).await;
         }
@@ -688,6 +677,46 @@ impl Backend for Docker {
             Some((sandbox_id(&container)?, bytes.unsigned_abs()))
         };
         Ok(containers.into_iter().filter_map(size).collect())
+    }
+}
+
+/// The user that everything in it runs as.
+fn user_of(sandbox: &Spec) -> u64 {
+    if sandbox.daemon { DAEMON } else { USER }
+}
+
+/// Everything about a new container but its name.
+fn body(host: &str, sandbox: &Spec) -> ContainerCreateBody {
+    let user = user_of(sandbox);
+    // Those for the proxy come with each connection too. This is for whoever runs something
+    // by hand, such as signing in to Claude Code.
+    let mut environment = vec![format!("{}={}", HOME.0, HOME.1)];
+    if sandbox.network == NetworkKind::Proxy {
+        let variables = proxy_variables().into_iter();
+        environment.extend(variables.map(|(name, value)| format!("{name}={value}")));
+    }
+    let labels = [
+        (HOST, host),
+        (SANDBOX, &sandbox.id),
+        (OWNER, &sandbox.owner),
+        (MACHINE, &sandbox.machine),
+    ];
+    ContainerCreateBody {
+        image: Some(sandbox.image.clone()),
+        hostname: Some("sandbox".into()),
+        user: Some(format!("{user}:{user}")),
+        working_dir: Some("/workspace".into()),
+        env: Some(environment),
+        entrypoint: Some(vec![HELPER.into()]),
+        cmd: Some(vec!["init".into()]),
+        stop_signal: Some("SIGTERM".into()),
+        labels: Some(
+            labels
+                .map(|(key, value): (&str, &str)| (key.into(), value.into()))
+                .into(),
+        ),
+        host_config: Some(confined(sandbox.cpu_millis, sandbox.memory_mb)),
+        ..Default::default()
     }
 }
 
