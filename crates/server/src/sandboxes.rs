@@ -1246,12 +1246,17 @@ pub(crate) async fn lock_host_of(
 }
 
 /// Finds one of the person's own sandboxes, unless it is already being deleted.
+///
+/// Nobody may lock a sandbox with `FOR UPDATE`. A change that updates a session twice locks its
+/// sandbox too, because PostgreSQL then checks again that the sandbox exists. By then the change
+/// holds the session, and everyone else takes the sandbox first, so the two would wait for each
+/// other. This weaker lock doesn't get in the way of that check.
 async fn lock(change: &mut PgConnection, by: &SignedIn, id: Uuid) -> sqlx::Result<Option<Found>> {
     sqlx::query_as(
         "SELECT machine_id, m.name AS machine_name, host_id, personal, wanted,
              s.cpu_millis, s.memory_mb, s.network, tells_networks
          FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id
-         WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted' FOR UPDATE OF s",
+         WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted' FOR NO KEY UPDATE OF s",
     )
     .bind(id)
     .bind(by.user_id)

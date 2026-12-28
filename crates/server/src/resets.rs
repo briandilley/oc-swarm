@@ -168,7 +168,8 @@ impl Sessions {
         lock_host_of_machine(&mut change, machine).await?;
         // Everyone else takes the sandbox before its sessions.
         let found: Option<(bool, String)> = sqlx::query_as(
-            "SELECT personal, name FROM sandboxes WHERE id = $1 AND wanted <> 'deleted' FOR UPDATE",
+            "SELECT personal, name FROM sandboxes WHERE id = $1 AND wanted <> 'deleted'
+                 FOR NO KEY UPDATE",
         )
         .bind(sandbox)
         .fetch_optional(&mut *change)

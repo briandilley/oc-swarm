@@ -396,7 +396,7 @@ impl Sessions {
         // Before it counts as one that runs.
         needs_agent(&mut change, host, next.owner).await?;
         let wanted: Option<String> =
-            sqlx::query_scalar("SELECT wanted FROM sandboxes WHERE id = $1 FOR UPDATE")
+            sqlx::query_scalar("SELECT wanted FROM sandboxes WHERE id = $1 FOR NO KEY UPDATE")
                 .bind(next.sandbox)
                 .fetch_optional(&mut *change)
                 .await?;

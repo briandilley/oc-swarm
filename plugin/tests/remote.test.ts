@@ -1376,6 +1376,8 @@ test("what follows a command in the background appears by itself, and /swarm-sto
   const stopped = await alex("GET", `/sessions/${remote}`)
   assert.match(stopped.stoppedNote, /^You stopped this agent\./)
   assert.deepEqual([stopped.stopping, stopped.background], [false, null])
+  // Or it would still have the first one, and stop before the agent has this prompt.
+  swarm.finishReply = nothing
   await session.send("Other half ... rest")
   await half()
   await stops()

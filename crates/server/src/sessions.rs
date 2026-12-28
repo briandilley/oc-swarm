@@ -795,7 +795,7 @@ impl Sessions {
         sqlx::query(
             "SELECT 1 FROM sandboxes WHERE id = (
                  SELECT sandbox_id FROM sessions WHERE id = $1 AND owner_id = $2
-             ) FOR UPDATE",
+             ) FOR NO KEY UPDATE",
         )
         .bind(id)
         .bind(by.user_id)

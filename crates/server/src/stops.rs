@@ -96,7 +96,7 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
              WHERE (wanted = 'running' OR asleep_since IS NOT NULL) AND NOT EXISTS (
                  SELECT 1 FROM runners r
                  WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)
-             ORDER BY id FOR UPDATE)
+             ORDER BY id FOR NO KEY UPDATE)
          RETURNING id",
     )
     .bind(Because::Access)
@@ -159,7 +159,7 @@ pub async fn stop_all_on(
              SELECT s.id FROM sandboxes s JOIN machines m ON m.id = machine_id
              WHERE host_id = $1
                  AND (wanted = 'running' OR asleep_since IS NOT NULL AND $2 = 'revoked')
-             ORDER BY s.id FOR UPDATE OF s)",
+             ORDER BY s.id FOR NO KEY UPDATE OF s)",
     )
     .bind(host)
     .bind(because)

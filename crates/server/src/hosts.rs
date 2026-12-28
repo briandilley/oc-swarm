@@ -1473,7 +1473,7 @@ impl Hosts {
              WHERE id IN (
                  SELECT s.id FROM sandboxes s JOIN machines m ON m.id = machine_id
                  WHERE host_id = $1 AND awake_until > now() + make_interval(hours => $2)
-                 ORDER BY s.id FOR UPDATE OF s)",
+                 ORDER BY s.id FOR NO KEY UPDATE OF s)",
         )
         .bind(id)
         .bind(times.most_awake_hours)
@@ -1560,7 +1560,7 @@ pub async fn deleted_sandboxes(change: &mut PgConnection, with: Uuid) -> sqlx::R
     // Deleting them all at once would lock them, and their sessions, in no particular order.
     for query in [
         "SELECT 1 FROM sandboxes s JOIN machines m ON m.id = machine_id
-         WHERE $1 IN (host_id, machine_id, owner_id) ORDER BY s.id FOR UPDATE OF s",
+         WHERE $1 IN (host_id, machine_id, owner_id) ORDER BY s.id FOR NO KEY UPDATE OF s",
         "SELECT 1 FROM sessions WHERE $1 IN (owner_id, machine_id)
              OR agent_id IN (SELECT id FROM agents WHERE host_id = $1)
          ORDER BY id FOR UPDATE",

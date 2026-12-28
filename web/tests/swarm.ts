@@ -7,6 +7,7 @@ import { createServer as createSecureServer } from "node:https"
 import { type AddressInfo, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createInterface } from "node:readline"
 import { setTimeout as sleep } from "node:timers/promises"
 
 const programs = new URL("../../target/debug/", import.meta.url).pathname
@@ -144,6 +145,9 @@ export class Swarm {
   private run(program: string, args: string[], env: Record<string, string>) {
     const child = spawn(programs + program, args, { env, stdio: ["pipe", "pipe", "inherit"] })
     this.running.push(child)
+    // Otherwise a test that fails only has the few words that a person gets.
+    if (program === "swarm-server")
+      createInterface(child.stdout!).on("line", (line) => / ERROR /.test(line) && console.error(`swarm-server: ${line}`))
     return child
   }
 

@@ -175,7 +175,7 @@ impl Sandboxes {
         let found: Option<(bool, bool, i32)> = sqlx::query_as(
             "SELECT personal, wanted = 'running', most_awake_hours
              FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id
-             WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted' FOR UPDATE OF s",
+             WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted' FOR NO KEY UPDATE OF s",
         )
         .bind(id)
         .bind(by.user_id)
@@ -279,7 +279,7 @@ impl Sandboxes {
         // first is seen below, and everyone else finds it asleep.
         lock_host(&mut change, host).await?;
         for query in [
-            "SELECT 1 FROM sandboxes WHERE id = $1 FOR UPDATE",
+            "SELECT 1 FROM sandboxes WHERE id = $1 FOR NO KEY UPDATE",
             "SELECT 1 FROM sessions WHERE sandbox_id = $1 ORDER BY id FOR UPDATE",
         ] {
             sqlx::query(query).bind(id).execute(&mut *change).await?;

@@ -3282,6 +3282,26 @@ import { Server as SlowServer } from "node:http"
 }
 "#;
 
+/// Each locks the session and its sandbox, and none may wait for another that waits for it.
+#[tokio::test]
+async fn stops_and_prompts_at_the_same_moment_all_work() {
+    let place = Place::new().await;
+    let session = place.start("say: Begun").await;
+    turn(&place, &session, 0).await;
+    let (prompts, stop) = (format!("{session}/prompts"), format!("{session}/stop"));
+    let send = async |round: u32, path: &str, body: Value| {
+        let answer = place.home.riley.post(path, body).await;
+        let status = answer.status();
+        let text = answer.text().await.unwrap();
+        assert!(status.is_success(), "{round}: {path}: {status} {text}");
+    };
+    for round in 0..100 {
+        let prompt = || send(round, &prompts, json!({ "text": "say: Again" }));
+        let stop = || send(round, &stop, json!({}));
+        tokio::join!(prompt(), stop(), prompt(), stop());
+    }
+}
+
 /// Someone loses their sandbox, and their agent only hears later that it has to stop.
 #[tokio::test]
 async fn an_agent_that_lost_its_sandbox_asks_for_nothing_more() {
