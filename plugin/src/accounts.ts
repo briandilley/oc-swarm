@@ -35,6 +35,8 @@ export type Helpers = {
   tell: (title: string, message: string) => Promise<void>
   /** Where the person's AI connections are. */
   page: () => string
+  /** What happens with their data. */
+  privacy: () => string
   /** Ends with the plugin. */
   signal: AbortSignal
 }
@@ -117,11 +119,11 @@ async function chooseMachine({ context, ask, patiently, tell }: Helpers): Promis
 }
 
 /** Shows OpenAI's rules first, every time. */
-async function agrees({ context }: Helpers) {
+async function agrees({ context, privacy }: Helpers) {
   const { dialog } = context.ui
   const answer = dialog.confirm({
     title: "Before you sign in",
-    message: `${RULES.map((rule) => `• ${rule}`).join("\n")}\n\nOpenAI's terms: ${TERMS}`,
+    message: `${RULES.map((rule) => `• ${rule}`).join("\n")}\n\nOpenAI's terms: ${TERMS}\nYour data here: ${privacy()}`,
     label: { confirm: "Go on", cancel: "Cancel" },
   })
   dialog.set({ size: "xlarge" })

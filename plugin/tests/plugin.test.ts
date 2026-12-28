@@ -1113,6 +1113,7 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
     // Everyone reads this first.
     await terminal.shows(/“a remote runtime only that user controls”.*whoever has root there.*“Creating multiple accounts/)
     await terminal.shows("https://openai.com/policies/sign-in-with-chatgpt-terms")
+    await terminal.shows(`Your data here: ${swarm.url}/privacy/chatgpt`)
     await terminal.capture("chatgpt-rules")
     await terminal.enter()
     await terminal.shows("What should this account be called?")

@@ -23,6 +23,18 @@ There are two ways to read that for a host in a swarm:
   that is someone else, the person doesn't control it alone. The sentence about storage could
   even exclude a host that the person runs, if that counts as remote.
 
+OpenAI's documentation helps the first reading a little. It has
+[a page about self-hosted virtual machines](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms),
+where a login may be, and tells apps to keep logins "in protected local or self-hosted runtime
+storage". But it doesn't say anything about a machine that someone else runs. And its
+[overview](https://developers.openai.com/siwc/token-sharing-open-source) asks whoever wants to
+offer plans "in a paid or remotely hosted app" to fill in
+[a form](https://openai.com/form/sign-in-with-chatgpt-interest/). Whether that means this project
+is still open, and has to be settled before a public release. Nobody has sent the form.
+
+The project's owner read the terms and accepted them on 2026-12-27. The app is called
+"OpenCode Swarm" on OpenAI's page. That doesn't settle which reading is right.
+
 So a host that someone else runs may not meet the terms. **Nobody has asked OpenAI.** We
 still let people sign in on every host where they may use a machine, because the account and
 the agreement are theirs. Before they do, they read OpenAI's own words with a link to the
@@ -57,6 +69,15 @@ with the answer. Nobody can see that, because only the server says which daemon 
 server like that could also change what agents do. So people have to trust whoever runs it, as
 with [API keys](0009-send-ai-credentials-to-the-agent-daemon.md).
 
+## Privacy notice
+
+The terms allow personal data only "in accordance with a legally adequate privacy notice that is
+presented to users before processing their data" (section 2.3). They ask for no public address of
+it. So each server has the notice at `/privacy/chatgpt`, which also opens without signing in. The
+rules that people read before they sign in link to it. It describes what the code does, so both
+change together. The project's owner approved its text on 2026-12-27. It can't name who runs a
+server, because the server doesn't know that.
+
 ## Consequences
 
 - A person signs in once for each account and host. The login is in a file of its own that only
@@ -65,7 +86,11 @@ with [API keys](0009-send-ai-credentials-to-the-agent-daemon.md).
   before it saved the new one, the person has to sign in again.
 - Signing out ends the login at OpenAI and deletes it on the host. It is deleted even if
   OpenAI doesn't confirm that. The person then hears at once where to end it in ChatGPT, and
-  the page repeats that until they say that they did.
+  the page repeats that until they say that they did. The daemon keeps a note of it, without
+  anything of the login, until the server has saved it.
+- When an administrator removes a person or a host, the login goes with its container, and nobody
+  ends it at OpenAI. It ends there after 30 days. The notice says so.
+- Whoever finds a security problem in this has to tell OpenAI promptly, as its terms ask.
 - OpenAI doesn't say when a limit ends. The session shows the limit until an answer arrives,
   and never keeps anyone from sending a prompt.
 - Requests with a plan have to look different from those with a key. The daemon changes them

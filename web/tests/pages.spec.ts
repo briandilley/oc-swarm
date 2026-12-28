@@ -1833,8 +1833,19 @@ test("Alex can't remove the only administrator", async () => {
   await heading(alex, "alex")
 })
 
+test("everyone can read what happens with their data, also before they sign in", async ({ browser }) => {
+  const context = await browser.newContext()
+  const visitor = await context.newPage()
+  await visitor.goto(`${new URL(riley.url()).origin}/privacy/chatgpt`)
+  await heading(visitor, "Your data when you use ChatGPT here")
+  await expect(visitor.getByText("your login for ChatGPT")).toBeVisible()
+  await expect(visitor.getByText("Neither is kept.")).toBeVisible()
+  await visitor.screenshot({ path: "test-results/chatgpt-privacy.png", fullPage: true })
+  await context.close()
+})
+
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/sessions", "/sessions/new", "/usage", "/hosts", "/people", "/people/usage", "/audit", "/ai", "/git", "/sign-ins", "/device"]
+  const pages = ["/", "/sessions", "/sessions/new", "/usage", "/hosts", "/people", "/people/usage", "/audit", "/ai", "/git", "/sign-ins", "/device", "/privacy/chatgpt"]
   await alex.goto("/hosts")
   pages.push(new URL(await alex.getByRole("link", { name: "Home server" }).evaluate((link: HTMLAnchorElement) => link.href)).pathname)
   await alex.setViewportSize({ width: 375, height: 700 })

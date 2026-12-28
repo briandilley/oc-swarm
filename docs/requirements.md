@@ -339,6 +339,7 @@ See [ADR 0023](adr/0023-claude-plans-stay-in-the-agent-daemon.md).
 - Before they sign in, show OpenAI's own words about "a remote runtime only that user controls"
   and about multiple accounts, with a link to its terms. Say that whoever has root on the host
   could read the login, and that nobody asked OpenAI. Each person decides for themselves.
+- Link there to a page that says what happens with their data. It opens without signing in.
 - Keep each login only in the person's agent daemon on that host. Keep it out of sandboxes, the
   server, devices, history, logs and agent context.
 - Let people have several accounts, also on one host, each with a name they choose. A session

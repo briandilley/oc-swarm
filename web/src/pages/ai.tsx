@@ -5,7 +5,7 @@ import { useMutation } from "@tanstack/react-query"
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 
-import { DISCONNECT, RULES, TERMS } from "../../../plugin/src/chatgpt"
+import { DISCONNECT, PRIVACY, RULES, TERMS } from "../../../plugin/src/chatgpt"
 import {
   type AiConnection,
   type ChatgptPlan,
@@ -116,6 +116,10 @@ export function BeforeChatgpt() {
           Read{" "}
           <Anchor href={TERMS} target="_blank" rel="noreferrer" inherit>
             OpenAI's terms for this
+          </Anchor>{" "}
+          and{" "}
+          <Anchor component={Link} to={PRIVACY} inherit>
+            what happens with your data
           </Anchor>
           .
         </MantineList.Item>

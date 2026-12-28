@@ -17,6 +17,9 @@ export const RULES = [
   "You sign in once for each computer, for all your machines there.",
 ]
 
+/** Where each swarm's server says what happens with people's data. Also opens without signing in. */
+export const PRIVACY = "/privacy/chatgpt"
+
 /** Where people end a login at OpenAI themselves. From
  * https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites */
 export const DISCONNECT =

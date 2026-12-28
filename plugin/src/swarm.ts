@@ -7,6 +7,7 @@ import { openAccounts } from "./accounts.ts"
 import { type Account, forget, load, prepare, save } from "./account.ts"
 import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
+import { PRIVACY } from "./chatgpt.ts"
 import { configured } from "./configured.ts"
 import type { Answer, Question } from "./conversation.ts"
 import { AddedFiles, NEVER_ARRIVED } from "./files.ts"
@@ -259,6 +260,7 @@ export class Swarm {
         patiently: (answer, message) => this.patiently(answer, message),
         tell: (title, message) => this.tell(title, message),
         page: () => `${this.server}/ai`,
+        privacy: () => `${this.server}${PRIVACY}`,
         signal: this.stopped.signal,
       }),
     )

@@ -1,4 +1,4 @@
-import { Anchor, AppShell, Burger, Center, Group, Loader, Menu, NavLink, Text, UnstyledButton } from "@mantine/core"
+import { Anchor, AppShell, Box, Burger, Center, Group, Loader, Menu, NavLink, Text, UnstyledButton } from "@mantine/core"
 import { useDisclosure } from "@mantine/hooks"
 import {
   IconChartBar,
@@ -17,6 +17,7 @@ import {
 import type { ReactNode } from "react"
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router"
 
+import { PRIVACY } from "../../plugin/src/chatgpt"
 import { client, request, type Status, useApi, useChange } from "./api"
 import { NotFound, Trouble } from "./parts"
 import { AiConnections } from "./pages/ai"
@@ -27,6 +28,7 @@ import { GitConnections } from "./pages/git"
 import { HostPage, Hosts, MachineSettingsPage } from "./pages/hosts"
 import { MachinePage, Machines } from "./pages/machines"
 import { GroupPage, People, PersonPage } from "./pages/people"
+import { ChatgptPrivacy } from "./pages/privacy"
 import { SandboxPage } from "./pages/sandbox"
 import { NewSession, SessionPage, Sessions } from "./pages/sessions"
 import { NotSetUp, SetUp, SignInPage, SignIns } from "./pages/sign-in"
@@ -46,6 +48,13 @@ export function App() {
       </Center>
     )
   if (!status.data) return <Trouble error={status.error} retry={() => status.refetch()} />
+  // People read this before they sign in anywhere.
+  if (!status.data.user && pathname === PRIVACY)
+    return (
+      <Box p="lg">
+        <ChatgptPrivacy />
+      </Box>
+    )
   if (!status.data.setUp) return <NotSetUp />
   if (!status.data.user) return <SignInPage />
 
@@ -79,6 +88,7 @@ export function App() {
             <Route path="/audit" element={<AuditLog />} />
           </>
         )}
+        <Route path={PRIVACY} element={<ChatgptPrivacy />} />
         <Route path="/sign-in" element={<Navigate to="/" replace />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
