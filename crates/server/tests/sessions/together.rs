@@ -1,7 +1,9 @@
 //! Updates from start to end: hosts change to another program and back, while people have work
 //! there. What the server and the worker do by themselves is in their own tests of programs.
 
-use super::{delegations::Second, personal::latest_in, sleeping::said, *};
+use std::io::ErrorKind;
+
+use super::{delegations::Second, personal::latest_in, sleeping::said, usage::daemon, *};
 use crate::support::programs::{
     Program, SETTING, STUMBLED, STUMBLES, all_run, go_back, is_back, is_ready, is_updated, shows,
     update,
@@ -175,4 +177,53 @@ async fn a_daemon_that_failed_changes_once_someone_tries_again() {
     is_updated(alex, host).await;
     place.goes_on(&session, &["Penguins", "Next"]).await;
     all_run(&place.home.database, host, &stumbling).await;
+}
+
+/// Between the two real versions, while nothing here has a way to the internet. The host begins with
+/// the older one, as if its worker was from before.
+#[tokio::test]
+#[ignore = "needs the older OpenCode and a network without a way out. ./check-update has both"]
+async fn a_real_update_and_the_way_back_work_without_the_internet() {
+    // Not only slow or refused: this network has no way there.
+    let outside = tokio::net::TcpStream::connect("1.1.1.1:443").await;
+    assert_eq!(outside.unwrap_err().kind(), ErrorKind::NetworkUnreachable);
+    let ((older, program), newer) = (Program::older(), Program::own());
+    assert_ne!(older.open_code, newer.open_code);
+    let folder = daemon(|_| program);
+    let folder = [("SWARM_HELPER_DIR", folder.path().to_str().unwrap())];
+    let place = Place::with_both("", &folder, &[(SETTING, newer.file())]).await;
+    let (alex, host) = (&place.home.alex, &place.home.host);
+    let runs = async |program: &Program| {
+        all_run(&place.home.database, host, program).await;
+        let is = |host: &Value| host["openCode"] == program.open_code;
+        shows(alex, host, is).await;
+    };
+
+    let first = place.start("say: Before").await;
+    turn(&place, &first, 0).await;
+    runs(&older).await;
+    is_ready(alex, host).await;
+
+    update(alex).await;
+    is_updated(alex, host).await;
+    place.goes_on(&first, &["Before"]).await;
+    let second = place.start("say: Between").await;
+    turn(&place, &second, 0).await;
+    runs(&newer).await;
+
+    go_back(alex).await;
+    is_back(alex, host).await;
+    place.goes_on(&first, &["Before", "Next"]).await;
+    place.goes_on(&second, &["Between"]).await;
+    runs(&older).await;
+
+    // Docker still has the internet, but none of the containers that agents use.
+    let all = format!("label=swarm.host={}", id(host));
+    let all = docker(&["ps", "-q", "--filter", &all]).await;
+    let format = ["inspect", "--format", "{{.HostConfig.NetworkMode}}"];
+    let networks = docker(&[format.as_slice(), &all.lines().collect::<Vec<_>>()].concat()).await;
+    assert!(
+        networks.lines().all(|network| network == "none"),
+        "{networks}"
+    );
 }

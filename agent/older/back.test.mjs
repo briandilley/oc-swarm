@@ -6,8 +6,8 @@
 // brings a program that is already built instead.
 
 import assert from "node:assert/strict"
-import { execFileSync, spawnSync } from "node:child_process"
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url"
 
 import { labelOf } from "../label.mjs"
 import { PATH, PICTURE, says, until, Whole } from "../tests/whole.mjs"
+import { buildOlder } from "./build.mjs"
 
 const repository = fileURLToPath(new URL("../../", import.meta.url))
 const NEWER = join(repository, "target/sandbox/agent-daemon.mjs")
@@ -26,21 +27,10 @@ const TOO_MUCH = 127_500
 
 const riley = new Whole()
 
-function buildOlder() {
-  // The same source and the same build, but with the packages in this folder.
-  for (const part of ["agent/src", "agent/build.mjs", "agent/label.mjs", "agent/threads.mjs", "agent/tsconfig.json", "plugin/src"])
-    cpSync(join(repository, part), join(top, part), { recursive: true })
-  cpSync(join(repository, "agent/older/package-lock.json"), join(top, "agent/package-lock.json"))
-  symlinkSync(join(repository, "crates"), join(top, "crates"))
-  symlinkSync(join(repository, "agent/older/node_modules"), join(top, "agent/node_modules"))
-  for (const [program, ...words] of [["node_modules/.bin/tsc"], [process.execPath, "build.mjs", "--without-older"]])
-    execFileSync(program, words, { cwd: join(top, "agent"), stdio: "inherit" })
-}
-
 before(async () => {
   // It writes files next to itself, so it gets a folder of its own.
   if (GIVEN) cpSync(GIVEN, OLDER)
-  else buildOlder()
+  else buildOlder(top)
   await riley.open()
 })
 

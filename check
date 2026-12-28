@@ -77,7 +77,7 @@ else
   SWARM_TEST_BACKEND=qemu cargo test -p swarm-worker \
     --test helper --test network --test keeper --test ports --locked
   SWARM_TEST_BACKEND=qemu cargo test -p swarm-server \
-    --test files --test forwards --test ports --test previews --test sandbox_models --test sandboxes --test sessions --test terminals --locked -- --include-ignored --skip directly::
+    --test files --test forwards --test ports --test previews --test sandbox_models --test sandboxes --test sessions --test terminals --locked -- --include-ignored --skip directly:: --skip without_the_internet
   SWARM_TEST_BACKEND=qemu cargo test -p swarm-server --test git_connections --locked -- normal_network
 fi
 
@@ -96,6 +96,8 @@ fi
 
 # What people install, which nothing above builds.
 ./check-images
+# An update of OpenCode between two real versions, without the internet.
+./check-update
 
 if [ -n "$no_machines" ]; then
   echo

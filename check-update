@@ -1,0 +1,69 @@
+#!/bin/sh
+# Updates a host from the older OpenCode to the newer one and back, through the server and the worker,
+# with the real packages of both and without the internet. ./check runs it once at its end, after it
+# has built everything.
+#
+# The test, its server, its worker and its database are in a network of Docker that has no way out.
+# Only Docker itself still has the internet, so all images have to be here before.
+set -eu
+cd "$(dirname "$0")"
+
+skip() {
+  echo "SKIPPED: updating OpenCode without the internet, because $1."
+  echo "Without that, nobody knows whether an update between two real versions works on a host."
+  exit
+}
+# A container can't run the server and the worker of a Mac.
+[ "$(uname)" = Linux ] || skip "this isn't Linux"
+[ -S /var/run/docker.sock ] && docker info >/dev/null 2>&1 || skip "Docker isn't running here"
+
+folder=$(mktemp -d)
+name=swarm-check-update-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+trap 'docker rm -fv "$name" "$name-database" >/dev/null 2>&1 || true
+  docker network rm "$name" >/dev/null 2>&1 || true
+  rm -rf "$folder"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# Everything that needs the internet comes first.
+for image in debian:stable-slim postgres:17-alpine node:24-alpine alpine:3.20; do
+  docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"
+done
+mkdir "$folder/older" "$folder/tmp" "$folder/bin"
+npm ci --prefix agent/older --no-audit --no-fund --loglevel=error
+node agent/older/build.mjs "$folder/older"
+test=$(cargo test -p swarm-server --test sessions --locked --no-run --message-format=json |
+  sed -n 's/.*"executable":"\([^"]*\/sessions-[^"]*\)".*/\1/p')
+[ -x "$test" ] || { echo "Cargo didn't say where the test is" >&2; exit 1; }
+cp -L "$(command -v docker)" "$folder/bin/docker"
+# That image has none, and HTTP clients don't start without any.
+node -p 'require("node:tls").rootCertificates.join("\n")' > "$folder/authorities"
+# Both are from this Linux, and need its C library or an older one.
+tried=$(docker run --rm -v "$PWD:$PWD:ro" -v "$folder:$folder:ro" debian:stable-slim \
+  sh -c '"$1" --list && "$2" --version' sh "$test" "$folder/bin/docker" 2>&1) || case $tried in
+  *"not found"*) skip "programs of this Linux don't start in a container of Debian: $(echo "$tried" | head -n 1)" ;;
+  *) echo "$tried" >&2; exit 1 ;;
+esac
+
+docker network create --internal "$name" >/dev/null
+docker run --rm -d --name "$name-database" --network "$name" -e POSTGRES_PASSWORD=test \
+  postgres:17-alpine -c fsync=off >/dev/null
+# The image briefly runs a private server while it sets up, so check over TCP.
+tries=0
+until docker exec "$name-database" pg_isready -q -h 127.0.0.1; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 60 ] || { echo "PostgreSQL did not start" >&2; exit 1; }
+  sleep 1
+done
+
+# The same paths as here, because the worker names some to Docker.
+docker run --rm --init --name "$name" --network "$name" \
+  --user "$(id -u):$(id -g)" --group-add "$(stat -c %g /var/run/docker.sock)" \
+  -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:$PWD:ro" -v "$folder:$folder" \
+  -v "$folder/authorities:/etc/ssl/certs/ca-certificates.crt:ro" \
+  -w "$PWD/crates/server" -e HOME="$folder" -e TMPDIR="$folder/tmp" \
+  -e PATH="$folder/bin:/usr/sbin:/usr/bin:/sbin:/bin" -e TEST_POSTGRES="$name-database:5432" \
+  -e SWARM_OLDER_PROGRAM="$folder/older/target/sandbox/agent-daemon.mjs" \
+  debian:stable-slim "$test" --ignored --exact \
+  together::a_real_update_and_the_way_back_work_without_the_internet | tee "$folder/log"
+# A test with another name would be none at all.
+grep -q "^test result: ok. 1 passed" "$folder/log"

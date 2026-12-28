@@ -31,6 +31,16 @@ pub struct Program {
     packed: NamedTempFile,
     /// Its checksum.
     pub sum: String,
+    /// The version of OpenCode in it.
+    pub open_code: String,
+}
+
+/// What a program says about itself in its first line, and the rest of it.
+fn label(program: &[u8]) -> (Value, &[u8]) {
+    let end = program.iter().position(|&byte| byte == b'\n').unwrap();
+    let line = str::from_utf8(&program[..end]).unwrap();
+    let label = line.strip_prefix("// swarm-agent ").unwrap();
+    (serde_json::from_str(label).unwrap(), &program[end..])
 }
 
 impl Program {
@@ -41,6 +51,7 @@ impl Program {
         Self {
             packed: packed.finish().unwrap(),
             sum: sum.iter().map(|byte| format!("{byte:02x}")).collect(),
+            open_code: label(contents).0["openCode"].as_str().unwrap().into(),
         }
     }
 
@@ -52,6 +63,13 @@ impl Program {
 
     pub fn own() -> Self {
         Self::new(&Self::built())
+    }
+
+    /// The one with the older OpenCode, which `./check-update` builds, and what is in it.
+    pub fn older() -> (Self, String) {
+        let file = std::env::var("SWARM_OLDER_PROGRAM").expect("run this with ./check-update");
+        let program = fs::read_to_string(file).unwrap();
+        (Self::new(program.as_bytes()), program)
     }
 
     /// The same one, but it says that it was built from something else.
@@ -72,13 +90,10 @@ impl Program {
 
     fn beginning_with(code: &str) -> Self {
         let own = Self::built();
-        let end = own.iter().position(|&byte| byte == b'\n').unwrap();
-        let line = str::from_utf8(&own[..end]).unwrap();
-        let label = line.strip_prefix("// swarm-agent ").unwrap();
-        let mut label: Value = serde_json::from_str(label).unwrap();
+        let (mut label, rest) = label(&own);
         label["source"] = "b".repeat(64).into();
         let line = format!("// swarm-agent {label}");
-        Self::new(&[line.as_bytes(), code.as_bytes(), &own[end..]].concat())
+        Self::new(&[line.as_bytes(), code.as_bytes(), rest].concat())
     }
 
     /// Its value for [`SETTING`].
