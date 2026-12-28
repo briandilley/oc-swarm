@@ -49,6 +49,8 @@ struct Asked(
     watch::Sender<bool>,
     /// What it said that each finished answer used.
     Arc<Mutex<Vec<usage::Spent>>>,
+    /// It refuses questions with any of these in them.
+    Arc<Mutex<Vec<String>>>,
 );
 
 impl Asked {
@@ -76,6 +78,12 @@ async fn answer(
         all.push((key, question.clone()));
         (all.len() as i64, same > 0)
     };
+    let refused = asked.3.lock().unwrap().clone();
+    let whole = question.to_string();
+    if refused.iter().any(|one| whole.contains(one)) {
+        let error = json!({ "error": { "message": "Could not process image" } });
+        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+    }
     let messages = question["messages"].as_array().unwrap();
     let text = |message: &Value| match &message["content"] {
         Value::String(text) => text.clone(),
@@ -108,6 +116,10 @@ async fn answer(
     if kind == "refuse" {
         let error = json!({ "error": { "message": format!("{rest} {KEY}") } });
         return (StatusCode::UNAUTHORIZED, Json(error)).into_response();
+    }
+    if kind == "reject" {
+        let error = json!({ "error": { "message": rest } });
+        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     }
     let input = match kind {
         "shell" => json!({ "command": rest }),

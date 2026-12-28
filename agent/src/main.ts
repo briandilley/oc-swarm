@@ -12,11 +12,13 @@ import { onlyChosen, subagents } from "./chosen"
 import { Claude, type Plan } from "./claude"
 import { byHand } from "./claude-files"
 import { type Connection, Connections } from "./connections"
+import { addResizer, Files } from "./files"
 import { Guidances } from "./guidance"
 import { Refused } from "./helper"
 import type { Place } from "./ids"
 import { Interrupted } from "./interrupted"
 import type { Reply } from "./questions"
+import { Refusals } from "./refusals"
 import { sandboxes } from "./sandbox"
 import { type Count, type Line, type Positions, type Prompt, type Remove, Sessions, type Stop } from "./sessions"
 import { Usage } from "./usage"
@@ -34,10 +36,12 @@ const LONGEST_BODY = 16 * 1024 * 1024
 // person has to see and answer. This runs it where the agents here find the login.
 if (process.argv[2] === "claude") process.exit(await byHand(process.argv.slice(3), "inherit"))
 
+addResizer()
 const connections = new Connections()
 const data = join(homedir(), ".swarm-daemon")
 const guidances = new Guidances(join(data, "guidance"))
 const interrupted = new Interrupted()
+const refusals = new Refusals()
 const say = (message: string) => console.error(connections.redact(message))
 const claude = new Claude(say)
 const usage = new Usage()
@@ -54,6 +58,7 @@ const opencode = OpenCode.create({
     guidances.plugin,
     interrupted.plugin,
     usage.plugin,
+    refusals.plugin,
     borders,
     subagents,
   ],
@@ -173,7 +178,9 @@ const started = await Effect.runPromise(Scope.provide(opencode, Scope.makeUnsafe
 Effect.runPromiseExit(started.plugin.list({ location: { directory: data } })).then((exit) => {
   if (Exit.isFailure(exit)) say(`can't load plugins: ${exit.cause}`)
 })
-const sessions = new Sessions(started, join(data, "starts"), guidances, interrupted, claude, usage, connections.redact, say)
+const files = new Files(say)
+const starts = join(data, "starts")
+const sessions = new Sessions(started, starts, guidances, interrupted, claude, usage, files, connections.redact, say)
 Effect.runPromiseExit(sessions.watch()).then((exit) => {
   // Agents would wait for answers forever. The worker starts this again.
   say(`stopped hearing questions: ${Exit.isFailure(exit) ? exit.cause : "it ended"}`)

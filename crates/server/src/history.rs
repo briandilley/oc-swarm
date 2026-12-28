@@ -1,10 +1,15 @@
 //! The server's copy of what happens in sessions, as agent daemons report it.
 
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, types::Json};
 use uuid::Uuid;
 
-use crate::{live::Update, redact::Keys, usage};
+use crate::{
+    live::Update,
+    prompt_files::{LISTED, Listed},
+    redact::Keys,
+    usage,
+};
 
 pub const LONGEST_ID: usize = 200;
 const LONGEST_TITLE: usize = 200;
@@ -174,19 +179,26 @@ pub async fn drop_prompts(
     keys: &Keys,
     problem: &str,
 ) -> sqlx::Result<Vec<Update>> {
-    let mut dropped: Vec<(String, String)> = sqlx::query_as(
-        "DELETE FROM session_prompts WHERE session_id = $1 AND id = ANY($2) RETURNING id, text",
-    )
-    .bind(session)
-    .bind(ids)
-    .fetch_all(&mut *change)
-    .await?;
+    let query = format!(
+        "DELETE FROM session_prompts WHERE session_id = $1 AND id = ANY($2)
+         RETURNING id, text, {LISTED}"
+    );
+    let mut dropped: Vec<(String, String, Json<Vec<Listed>>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(session)
+            .bind(ids)
+            .fetch_all(&mut *change)
+            .await?;
     // They sort by time.
-    dropped.sort();
+    dropped.sort_by(|(one, ..), (other, ..)| one.cmp(other));
     let mut added = Vec::new();
-    for (id, text) in dropped {
+    for (id, text, files) in dropped {
+        let mut prompt = json!({ "type": "prompt", "id": id, "text": keys.remove(&text) });
+        if !files.is_empty() {
+            prompt["files"] = json!(files);
+        }
         for entry in [
-            json!({ "type": "prompt", "id": id, "text": keys.remove(&text) }),
+            prompt,
             match problem {
                 "" => json!({ "type": "dropped", "id": id }),
                 _ => json!({ "type": "dropped", "id": id, "problem": problem }),

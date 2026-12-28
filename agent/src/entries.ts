@@ -3,8 +3,10 @@
 
 import type { ExperimentalSessionLogOutput } from "@opencode/client/effect/api"
 
+import type { FileEntry } from "./files"
+
 export type Entry =
-  | { type: "prompt"; id: string; text: string }
+  | { type: "prompt"; id: string; text: string; files?: FileEntry[] }
   | { type: "title"; title: string }
   | { type: "started" }
   | { type: "ended"; problem?: string; stopped?: true }
@@ -60,7 +62,9 @@ export function toEntry(event: ExperimentalSessionLogOutput, redact: (text: stri
   switch (event.type) {
     case "session.inbox.enqueued": {
       const { inboxID, item } = event.data
-      return item.type === "user" ? { type: "prompt", id: inboxID, text: cut(item.payload.text) } : undefined
+      if (item.type !== "user") return undefined
+      const files = item.payload.metadata?.files as FileEntry[] | undefined
+      return { type: "prompt", id: inboxID, text: cut(item.payload.text), ...(files ? { files } : {}) }
     }
     case "session.inbox.cancelled":
       return { type: "dropped", id: event.data.inboxID }

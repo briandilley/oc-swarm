@@ -11,7 +11,7 @@ import { type Changes, Starts } from "./changes"
 import { type Claude, PROVIDER as CLAUDE } from "./claude"
 import { model } from "./connections"
 import { type Entry, type Question, type Settled, toEntry } from "./entries"
-import { attach, type PromptFile } from "./files"
+import type { Attached, Files, PromptFile } from "./files"
 import type { Guidances } from "./guidance"
 import { directoryOf, idOf, type Place, sandboxOf, sessionID, workspaceID } from "./ids"
 import type { Interrupted } from "./interrupted"
@@ -79,7 +79,7 @@ export type Line =
   | { session: string; type: "restarted" }
   /** The server should ask what this session used since. */
   | { session: string; type: "used" }
-  /** This daemon knows how the workspace started, so the first prompt can come now. */
+  /** The next prompt can come now, because this daemon has what it needs for that. */
   | { session: string; type: "copied" }
 
 /** What the server already has of each session. */
@@ -116,6 +116,7 @@ export class Sessions {
     private readonly interrupted: Interrupted,
     private readonly claude: Claude,
     private readonly used: Usage,
+    private readonly files: Files,
     private readonly redact: (text: string) => string,
     private readonly say: (message: string) => void,
   ) {
@@ -228,8 +229,15 @@ export class Sessions {
         }
       }
       if (!prompt.files) return this.removed.has(id) ? "gone" : "files"
-      const take = Effect.suspend(() => (this.removed.has(id) ? Effect.succeed(false) : this.take(id, prompt)))
-      return (yield* this.alone(id, take)) ? "taken" : "gone"
+      const done = () => this.follower?.tell({ session: id, type: "copied" })
+      const attached = this.files.of({ ...prompt, files: prompt.files }, done)
+      if (!attached) return "later"
+      const take = Effect.suspend(() =>
+        this.removed.has(id) ? Effect.succeed(false) : this.take(id, prompt, attached),
+      )
+      const taken = yield* this.alone(id, take)
+      this.files.forget(prompt.id)
+      return taken ? "taken" : "gone"
     })
 
   /** Copies the workspace of a new session, and says so once that is done. */
@@ -245,7 +253,7 @@ export class Sessions {
     )
   }
 
-  private take = (id: string, prompt: Prompt) =>
+  private take = (id: string, prompt: Prompt, { files, entries }: Attached) =>
     Effect.gen({ self: this }, function* () {
       const { sessions, workspace } = this.opencode
       const session = sessionID(id)
@@ -275,7 +283,14 @@ export class Sessions {
       }
       if (this.takenBack.has(prompt.id)) return true
       this.interrupted.expectPrompt(id)
-      yield* sessions.prompt({ sessionID: session, id: SessionMessage.ID.make(prompt.id), text: prompt.text, files: attach(prompt) })
+      yield* sessions.prompt({
+        sessionID: session,
+        id: SessionMessage.ID.make(prompt.id),
+        text: prompt.text,
+        files,
+        // Agents never see this.
+        ...(entries.length ? { metadata: { files: entries } } : {}),
+      })
       this.interrupted.gotPrompt(id)
       this.follower?.follow(id)
       return true

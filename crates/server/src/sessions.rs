@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use futures_util::{Stream, stream::unfold};
-use sqlx::{Connection, PgPool};
+use sqlx::{Connection, PgPool, types::Json};
 use swarm_protocol::capacity::Need;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -22,7 +22,7 @@ use crate::{
     name::Name,
     own_usage::{self, SessionUsage},
     people::lock_owner,
-    prompt_files,
+    prompt_files::{self, LISTED, Listed},
     redact::Keys,
     repositories::{Clones, DISCONNECTED, Repository, STOPPED},
     sandboxes::{Denied, Sandboxes, delete_in},
@@ -75,6 +75,7 @@ pub struct NewPrompt {
 pub struct Waiting {
     id: String,
     text: String,
+    files: Json<Vec<Listed>>,
 }
 
 /// What the person decided about something the agent asked.
@@ -161,12 +162,14 @@ impl Sessions {
     /// Finds one of the person's own sessions, with what still has to reach the agent.
     pub async fn get(&self, of: &SignedIn, id: Uuid) -> sqlx::Result<Option<Shown>> {
         // First, so that a prompt which arrives in between isn't missing from both.
-        let waiting = sqlx::query_as(
-            "SELECT id, text FROM session_prompts WHERE session_id = $1 ORDER BY created_at, id",
-        )
-        .bind(id)
-        .fetch_all(&self.pool)
-        .await?;
+        let query = format!(
+            "SELECT id, text, {LISTED} FROM session_prompts WHERE session_id = $1
+             ORDER BY created_at, id"
+        );
+        let waiting = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?;
         let answered = sqlx::query_as(
             "SELECT id, answer FROM session_questions WHERE session_id = $1 AND answer IS NOT NULL",
         )

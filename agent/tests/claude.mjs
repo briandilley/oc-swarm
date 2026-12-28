@@ -85,7 +85,9 @@ function write(type, uuid, message) {
 
 function textOf(content) {
   if (typeof content === "string") return content
-  return content.filter((part) => part.type === "text").at(-1)?.text ?? ""
+  const pictures = content.filter((part) => part.type === "image").map(({ source }) => ` [${source.media_type} ${source.data}]`)
+  const texts = content.filter((part) => part.type === "text").map(({ text }) => text)
+  return pictures.length ? texts.join("\n") + pictures.join("") : (texts.at(-1) ?? "")
 }
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)

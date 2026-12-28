@@ -20,6 +20,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use base64::{Engine, prelude::BASE64_STANDARD};
 use futures_util::{StreamExt, stream::iter};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -1106,4 +1107,12 @@ async fn claude_code_hears_of_the_files_of_a_prompt() {
     let prompt = json!({ "text": "And this", "files": [file] });
     done(riley.post(&format!("{session}/prompts"), prompt).await).await;
     place.hears(&session, "/later.log").await;
+    // And it sees pictures. This one is a single pixel.
+    let picture = "R0lGODdhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=";
+    let contents = BASE64_STANDARD.decode(picture).unwrap();
+    let file = sent_file(riley, "dot.gif", contents).await;
+    let prompt = json!({ "text": "Look", "files": [file] });
+    done(riley.post(&format!("{session}/prompts"), prompt).await).await;
+    let said = place.hears(&session, "/dot.gif").await;
+    assert!(said.contains(&format!("[image/gif {picture}]")), "{said}");
 }

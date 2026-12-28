@@ -80,6 +80,24 @@ pub struct Saved {
     bytes: i32,
 }
 
+/// A file of a prompt, as pages and devices show it.
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct Listed {
+    #[serde(deserialize_with = "shown")]
+    name: String,
+    bytes: i32,
+}
+
+/// The files of a row of `session_prompts`, as `Json<Vec<Listed>>`.
+pub const LISTED: &str = "(SELECT coalesce(json_agg(json_build_object('name', name, 'bytes', bytes)
+     ORDER BY position), '[]') FROM prompt_files WHERE prompt_id = session_prompts.id) AS files";
+
+/// The names come from a person's own computer, but someone else may have chosen them.
+fn shown<'a, D: serde::Deserializer<'a>>(name: D) -> Result<String, D::Error> {
+    let name: String = serde::Deserialize::deserialize(name)?;
+    Ok(visible(name.as_bytes()))
+}
+
 /// Why files aren't in the sandbox.
 #[derive(Debug)]
 enum Failed {
@@ -130,12 +148,16 @@ impl PromptFiles {
 
     /// Those of a prompt that are all in its sandbox.
     pub async fn saved(&self, prompt: &str) -> sqlx::Result<Vec<Saved>> {
-        sqlx::query_as(
+        let mut saved: Vec<Saved> = sqlx::query_as(
             "SELECT name, saved_as, bytes FROM prompt_files WHERE prompt_id = $1 ORDER BY position",
         )
         .bind(prompt)
         .fetch_all(&self.0.pool)
-        .await
+        .await?;
+        for file in &mut saved {
+            file.name = visible(file.name.as_bytes());
+        }
+        Ok(saved)
     }
 
     /// Why the files of a prompt can't get to its sandbox, if so. Says it once.

@@ -1,6 +1,10 @@
 //! What agents get of the files that people add to prompts.
 
+use std::io::Write;
+
 use super::*;
+use base64::{Engine, prelude::BASE64_STANDARD};
+use flate2::{Compression, Crc, write::ZlibEncoder};
 use support::browser::sent_file;
 use uuid::Uuid;
 
@@ -248,4 +252,181 @@ async fn a_prompt_whose_files_dont_fit_says_so() {
     place.prompt_with(&session, "say: Better", &[file]).await;
     let entries = turn(&place, &session, after).await;
     assert_eq!(of(&entries, "text")[0]["text"], "Better");
+}
+
+/// A gray picture, which differs by its shade.
+fn png(width: u32, height: u32, shade: u8) -> Vec<u8> {
+    let mut row = vec![shade; width as usize + 1];
+    row[0] = 0;
+    let mut pixels = ZlibEncoder::new(Vec::new(), Compression::fast());
+    for _ in 0..height {
+        pixels.write_all(&row).unwrap();
+    }
+    let head = [
+        &width.to_be_bytes()[..],
+        &height.to_be_bytes(),
+        &[8, 0, 0, 0, 0],
+    ]
+    .concat();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let parts = [
+        ("IHDR", head),
+        ("IDAT", pixels.finish().unwrap()),
+        ("IEND", vec![]),
+    ];
+    for (kind, data) in parts {
+        let body = [kind.as_bytes(), &data].concat();
+        let mut sum = Crc::new();
+        sum.update(&body);
+        png.extend((data.len() as u32).to_be_bytes());
+        png.extend(body);
+        png.extend(sum.sum().to_be_bytes());
+    }
+    png
+}
+
+/// The pictures in what the AI service heard last, as they arrived there.
+fn pictures(place: &Place) -> Vec<Vec<u8>> {
+    let asked = place.last_question();
+    let parts = asked.split(";base64,").skip(1);
+    let data = parts.map(|part| part.split('"').next().unwrap());
+    data.map(|data| BASE64_STANDARD.decode(data).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_agent_sees_pictures() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let small = png(64, 48, 10);
+    let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic".to_vec();
+    let files = [
+        sent_file(riley, "shot one.png", small.clone()).await,
+        // Its name doesn't matter.
+        sent_file(riley, "photo", png(3000, 1500, 20)).await,
+        sent_file(riley, "huge.png", png(6000, 5000, 30)).await,
+        sent_file(riley, "damaged.png", png(64, 48, 40)[..60].to_vec()).await,
+        sent_file(riley, "phone.heic", heic).await,
+        sent_file(riley, "fake.png", "just words").await,
+    ];
+    let session = place.start_with("say: Seen", &files, json!({})).await;
+    let first = turn(&place, &session, 0).await;
+    let listed = &of(&first, "prompt")[0]["files"];
+    let kinds: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| (file["name"].as_str().unwrap(), file["picture"].as_str()))
+        .collect();
+    let expected = [
+        ("shot one.png", Some("shown")),
+        ("photo", Some("shown")),
+        ("huge.png", Some("large")),
+        ("damaged.png", Some("damaged")),
+        ("phone.heic", Some("kind")),
+        ("fake.png", None),
+    ];
+    assert_eq!(kinds, expected);
+    assert_eq!(listed[0]["bytes"], small.len());
+
+    // The service gets them as large as it takes, and hears where all of them are.
+    let seen = pictures(&place);
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0], small);
+    // The height and width of a JPEG.
+    let size = [&[0xff, 0xc0, 0, 17, 8][..], &[3, 232, 7, 208]].concat();
+    assert!(seen[1].windows(size.len()).any(|part| part == size));
+    let asked = place.last_question();
+    let names = ["shot%20one.png", "shot one.png"];
+    assert!(names.iter().any(|name| asked.contains(name)), "{asked}");
+    for name in ["photo", "huge.png", "damaged.png", "phone.heic", "fake.png"] {
+        assert!(asked.contains(&format!("/{name}")), "{name}: {asked}");
+    }
+    assert!(asked.contains("too many pixels") && asked.contains("make a copy as a JPEG"));
+
+    // An agent that opens a huge one by itself doesn't take the daemon down either.
+    place
+        .prompt(&session, "shell: ls -d /workspace/.swarm-files/*/huge.png")
+        .await;
+    let second = allowed_turn(&place, &session, last_number(&first)).await;
+    let path = of(&second, "result")[0]["text"].as_str().unwrap();
+    let path = path.split_whitespace().next().unwrap();
+    place
+        .prompt(&session, &format!("read: {path}\nsay: Alive"))
+        .await;
+    let third = turn(&place, &session, last_number(&second)).await;
+    let read = of(&third, "result")[0]["text"].as_str().unwrap();
+    assert!(read.contains("1 image omitted"), "{read}");
+    assert_eq!(of(&third, "text")[0]["text"], "Alive");
+}
+
+/// OpenCode sends all pictures of a session in each turn, so one of them could end it for good.
+#[tokio::test]
+async fn a_refused_picture_ends_no_session() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let (good, bad) = (png(64, 48, 10), png(64, 48, 99));
+    let file = sent_file(riley, "good.png", good.clone()).await;
+    let session = place.start_with("say: One", &[file], json!({})).await;
+    let first = turn(&place, &session, 0).await;
+    assert!(of(&first, "retry").is_empty());
+
+    let refused = BASE64_STANDARD.encode(&bad);
+    place.asked.3.lock().unwrap().push(refused);
+    let file = sent_file(riley, "bad.png", bad).await;
+    place.prompt_with(&session, "say: Two", &[file]).await;
+    let second = turn(&place, &session, last_number(&first)).await;
+    let retries = of(&second, "retry");
+    assert_eq!(retries.len(), 1, "{second:?}");
+    let problem = retries[0]["problem"].as_str().unwrap();
+    assert!(
+        problem.starts_with("The AI service refused a request with pictures"),
+        "{problem}"
+    );
+    assert!(problem.contains("Could not process image"), "{problem}");
+    assert_eq!(of(&second, "text")[0]["text"], "Two");
+    assert_eq!(pictures(&place), std::slice::from_ref(&good));
+    let asked = place.last_question();
+    assert!(
+        asked.contains("/bad.png\\n\\n[A picture was here"),
+        "{asked}"
+    );
+
+    // It stays out from now on.
+    place.prompt(&session, "say: Three").await;
+    let third = turn(&place, &session, last_number(&second)).await;
+    assert!(of(&third, "retry").is_empty());
+
+    // What the service refuses for another reason costs the agent no picture.
+    place.prompt(&session, "reject: No such thing").await;
+    let fourth = turn(&place, &session, last_number(&third)).await;
+    let ended = of(&fourth, "ended")[0]["problem"].as_str().unwrap();
+    assert!(ended.contains("No such thing"), "{ended}");
+    place.prompt(&session, "say: Five").await;
+    let fifth = turn(&place, &session, last_number(&fourth)).await;
+    assert_eq!(of(&fifth, "text")[0]["text"], "Five");
+    assert_eq!(pictures(&place), [good]);
+}
+
+/// Nobody knows that before its service says so.
+#[tokio::test]
+async fn a_model_that_cannot_see_still_gets_the_files() {
+    let place = Place::new().await;
+    place.asked.3.lock().unwrap().push("image_url".into());
+    let mut after = 0;
+    let mut session = String::new();
+    for name in ["one.png", "two.png"] {
+        let file = sent_file(&place.home.riley, name, png(64, 48, 10)).await;
+        let prompt = format!("shell: ls .swarm-files/*/{name}\nsay: Found");
+        if session.is_empty() {
+            session = place.start_with(&prompt, &[file], json!({})).await;
+        } else {
+            place.prompt_with(&session, &prompt, &[file]).await;
+        }
+        let entries = allowed_turn(&place, &session, after).await;
+        after = last_number(&entries);
+        assert!(of(&entries, "result")[0]["text"].to_string().contains(name));
+        assert_eq!(of(&entries, "text")[0]["text"], "Found");
+    }
+    assert!(pictures(&place).is_empty());
 }
