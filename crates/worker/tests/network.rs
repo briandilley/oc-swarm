@@ -6,7 +6,7 @@ mod support;
 
 use std::{net::IpAddr, time::Duration};
 
-use support::{Helper, TestSandboxes, no_agents, on_qemu};
+use support::{Helper, TestSandboxes, no_agents};
 use swarm_protocol::v1::{
     Machine, Network as Policy, NetworkKind, Refused, Sandbox, Sandboxes, sandbox::Wanted,
 };
@@ -150,7 +150,7 @@ async fn sandboxes_reach_only_what_is_approved() {
         assert!(seen.contains("isn't an approved destination"), "{seen}");
         assert!(!seen.contains("GET /inside"), "{seen}");
     }
-    // There is no way around the proxy.
+    // Without the proxy, the same rules count.
     let around = home
         .run(&format!(
             "nc -w 2 -z 127.0.0.1 {port} || echo failed; nc -w 2 1.1.1.1 80 2>&1 || echo failed"
@@ -163,11 +163,7 @@ async fn sandboxes_reach_only_what_is_approved() {
         .iter()
         .map(|one| (one.destination.as_str(), one.count))
         .collect();
-    let mut expected = vec![("example.com", 1), (other.as_str(), 2)];
-    if on_qemu() {
-        // Programs there can try without the proxy, and the same rules count for them.
-        expected.insert(0, ("1.1.1.1", 1));
-    }
+    let expected = [("1.1.1.1", 1), ("example.com", 1), (&other, 2)];
     assert_eq!(refused, expected);
 
     // Changes apply to a running sandbox at once.

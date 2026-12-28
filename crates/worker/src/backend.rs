@@ -105,6 +105,9 @@ pub struct Readiness {
     pub normal_network: NormalNetwork,
     /// Those of the images that are too old for the normal network.
     pub proxy_only_images: Vec<String>,
+    /// Why programs in some sandboxes can only use the proxy right now, although they should be
+    /// able to connect without it.
+    pub device_problem: Option<String>,
 }
 
 /// Whether sandboxes can have the normal network on this host.

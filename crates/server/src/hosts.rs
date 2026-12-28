@@ -117,6 +117,9 @@ pub struct Backend {
     normal_network_warning: String,
     #[serde(default)]
     proxy_only_images: Vec<String>,
+    /// Why programs in some sandboxes can only use the proxy right now.
+    #[serde(default)]
+    device_problem: String,
 }
 
 impl From<v1::Backend> for Backend {
@@ -143,6 +146,7 @@ impl From<v1::Backend> for Backend {
             normal_network_problem: explain(&told.normal_network_problem),
             normal_network_warning: explain(&told.normal_network_warning),
             proxy_only_images: images(&told.proxy_only_images),
+            device_problem: explain(&told.device_problem),
         }
     }
 }

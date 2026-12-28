@@ -33,7 +33,7 @@ use rustix::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use swarm_protocol::{
-    NORMAL_NETWORK, ONLY_PROXY, PROXY_NETWORK, READY, VM_CONNECTIONS, VM_NETWORK_CONNECTIONS,
+    NORMAL_NETWORK, ONLY_PROXY, PROGRAM_CONNECTIONS, PROXY_NETWORK, READY, VM_CONNECTIONS,
     streams::{self, End, Opener, Stream},
 };
 use tokio::{
@@ -215,6 +215,8 @@ type Programs = Arc<Mutex<Option<mpsc::Sender<Stream>>>>;
 pub struct VirtualMachine {
     pub opener: Opener,
     pub connects: Connects,
+    /// Whether it should have a network device, but couldn't make one.
+    pub has_device_problem: bool,
     /// Who hears of connections that programs make, unless it has the normal network.
     programs: Programs,
     process: u32,
@@ -272,14 +274,14 @@ impl VirtualMachine {
             let said = said.ok().and_then(Result::ok).unwrap_or_default();
             bail!("the virtual machine ended: {said}");
         }
-        let mut connects = setup.network;
+        let (mut connects, mut has_problem) = (setup.network, false);
         if let Some(problem) = answer.strip_prefix(ONLY_PROXY) {
             tracing::warn!(problem, "programs in a virtual machine need the proxy");
-            connects = Connects::OnlyProxy;
+            (connects, has_problem) = (Connects::OnlyProxy, true);
         } else if answer != READY {
             bail!("the virtual machine can't start: {answer}");
         }
-        let end = End::Near(VM_CONNECTIONS, VM_NETWORK_CONNECTIONS);
+        let end = End::Near(VM_CONNECTIONS, PROGRAM_CONNECTIONS);
         let places = Places::default();
         let programs = Programs::default();
         let wanted = programs.clone();
@@ -306,6 +308,7 @@ impl VirtualMachine {
         Ok(Self {
             opener,
             connects,
+            has_device_problem: has_problem,
             programs,
             process: process.trim().parse().context("no process")?,
             memory_bytes: u64::from(setup.memory_mb) << 20,
@@ -326,7 +329,7 @@ impl VirtualMachine {
         if self.connects != Connects::Proxy {
             return None;
         }
-        let (sender, connections) = mpsc::channel(VM_NETWORK_CONNECTIONS);
+        let (sender, connections) = mpsc::channel(PROGRAM_CONNECTIONS);
         *self.programs.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
         Some(connections)
     }

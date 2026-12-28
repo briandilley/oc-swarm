@@ -1,6 +1,8 @@
 //! Makes sandboxes with Docker. Each one is a container without any privileges or any of
-//! the host's files. It has no network, unless its machine has the normal one.
+//! the host's files. Its network leads nowhere but to our helper, unless its machine has the
+//! normal one.
 
+mod device;
 mod moves;
 mod network;
 
@@ -34,9 +36,9 @@ use bollard::{
     },
 };
 use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
-use swarm_protocol::{GIT_SETTINGS, NO_PROXY, names, v1::NetworkKind};
+use swarm_protocol::{GIT_SETTINGS, NO_PROXY, names, streams::Stream, v1::NetworkKind};
 use tokio::{
-    sync::{Mutex, OnceCell},
+    sync::{Mutex, OnceCell, mpsc},
     time::{Instant, sleep, timeout},
 };
 use tokio_util::io::StreamReader;
@@ -90,6 +92,7 @@ pub struct Docker {
     filled: sync::Mutex<HashMap<String, Arc<OnceCell<()>>>>,
     network: Arc<network::Network>,
     moves: Problems,
+    devices: Arc<device::Devices>,
     /// Called whenever there is a sandbox with the normal network.
     guard: Box<dyn Fn() + Send + Sync>,
     stop_timeout: Duration,
@@ -103,6 +106,7 @@ impl Docker {
             api: OnceCell::new(),
             host: host.into(),
             network: network::Network::new(host, programs.clone(), network::CHECK_EVERY),
+            devices: Arc::new(device::Devices::new(host, programs.clone())),
             programs,
             naming: sync::Mutex::default(),
             filled: sync::Mutex::default(),
@@ -122,6 +126,14 @@ impl Docker {
     /// For tests, which can't wait an hour until it looks again whether sandboxes are kept apart.
     pub fn checking_every(mut self, time: Duration) -> Self {
         self.network = network::Network::new(&self.host, self.programs.clone(), time);
+        self
+    }
+
+    /// For tests of a host that can't make network devices from its own file for them.
+    pub fn making_devices_with(mut self, tun: &str) -> Self {
+        let mut devices = device::Devices::new(&self.host, self.programs.clone());
+        devices.tun = tun.into();
+        self.devices = Arc::new(devices);
         self
     }
 
@@ -241,6 +253,7 @@ impl Docker {
         };
         let api = self.api().await?;
         self.all_filled().remove(container);
+        device::remove(api, container).await;
         let give_up = Instant::now() + LEFTOVER_TIMEOUT;
         loop {
             let removed = api.remove_container(container, Some(options.clone()));
@@ -510,6 +523,7 @@ impl Backend for Docker {
         Readiness {
             problem: containers.as_ref().err().map(Failure::describe),
             normal_network,
+            device_problem: self.devices.problem(),
             ..Default::default()
         }
     }
@@ -654,8 +668,11 @@ impl Backend for Docker {
             self.remove(&container.id.unwrap_or_default()).await?;
         }
         let api = self.api().await?;
-        if self.containers(None).await?.iter().all(network::is_check) {
+        let left = self.containers(None).await?;
+        let is_ours = |one: &ContainerSummary| network::is_check(one) || device::is_maker(one);
+        if left.iter().all(is_ours) {
             self.network.remove(api).await;
+            self.devices.clean_up(api).await;
         }
         Ok(())
     }
@@ -680,32 +697,17 @@ impl Backend for Docker {
         let mut command = vec![HELPER.to_owned(), "serve".into()];
         command.extend(normal.then(|| NO_PROXY.into()));
         let serve = CreateExecOptions {
-            attach_stdin: Some(true),
-            attach_stdout: Some(true),
-            attach_stderr: Some(true),
             cmd: Some(command),
             env: Some(variables.collect()),
             ..Default::default()
         };
+        attach(self.api().await?, &container, serve).await
+    }
+
+    async fn connections(&self, id: &str) -> Result<Option<mpsc::Receiver<Stream>>, Failure> {
+        let container = self.existing(id).await?;
         let api = self.api().await?;
-        let serve = api.create_exec(&container, serve).await.map_err(explain)?;
-        let started = api.start_exec(&serve.id, None).await.map_err(explain)?;
-        let StartExecResults::Attached { output, input } = started else {
-            return Err(anyhow!("Docker didn't connect to the helper").into());
-        };
-        let id = id.to_owned();
-        let output = output.filter_map(move |output| {
-            let bytes = match output {
-                Ok(LogOutput::StdOut { message }) => Some(Ok(message)),
-                Ok(other) => {
-                    tracing::debug!(sandbox = id, message = %other, "from the helper");
-                    None
-                }
-                Err(error) => Some(Err(io::Error::other(error))),
-            };
-            std::future::ready(bytes)
-        });
-        Ok(Box::new(tokio::io::join(StreamReader::new(output), input)))
+        Ok(Some(self.devices.connections(api, container).await))
     }
 
     async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {
@@ -793,6 +795,38 @@ fn put_first_what_counts(containers: &mut [ContainerSummary]) {
         let never_ran = container.state == Some(State::CREATED);
         (never_ran, Reverse(container.created))
     });
+}
+
+/// Runs our helper in a container, and connects to its input and output.
+async fn attach(
+    api: &Api,
+    container: &str,
+    run: CreateExecOptions<String>,
+) -> Result<Box<dyn Io>, Failure> {
+    let run = CreateExecOptions {
+        attach_stdin: Some(true),
+        attach_stdout: Some(true),
+        attach_stderr: Some(true),
+        ..run
+    };
+    let run = api.create_exec(container, run).await.map_err(explain)?;
+    let started = api.start_exec(&run.id, None).await.map_err(explain)?;
+    let StartExecResults::Attached { output, input } = started else {
+        return Err(anyhow!("Docker didn't connect to the helper").into());
+    };
+    let container = container.to_owned();
+    let output = output.filter_map(move |output| {
+        let bytes = match output {
+            Ok(LogOutput::StdOut { message }) => Some(Ok(message)),
+            Ok(other) => {
+                tracing::debug!(container, message = %other, "from the helper");
+                None
+            }
+            Err(error) => Some(Err(io::Error::other(error))),
+        };
+        std::future::ready(bytes)
+    });
+    Ok(Box::new(tokio::io::join(StreamReader::new(output), input)))
 }
 
 /// What a container can use now. Any network but Docker's empty one counts, whoever connected

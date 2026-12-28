@@ -1,0 +1,319 @@
+//! The network device of containers with the proxy, for programs that don't know the proxy. Only
+//! something with a right that sandboxes don't have can make one. So a container with nothing but
+//! our helper gets that right, joins the sandbox's network for a moment, makes the device and hands
+//! it to the helper in there. That network leads nowhere else, and the worker decides about each
+//! connection.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use anyhow::{Context, anyhow};
+use bollard::{
+    Docker as Api,
+    exec::CreateExecOptions,
+    models::{ContainerCreateBody, ContainerSummary, DeviceMapping, HostConfig},
+    query_parameters::{
+        CreateContainerOptions, InspectImageOptions, ListImagesOptions, RemoveContainerOptions,
+        RemoveImageOptions,
+    },
+};
+use sha2::{Digest, Sha256};
+use swarm_protocol::{
+    DEVICE_USER, PROGRAM_CONNECTIONS, READY, WAITING,
+    streams::{self, End, Stream},
+};
+use tokio::{
+    io::AsyncReadExt,
+    sync::{RwLock, mpsc, oneshot},
+    time::{sleep, timeout},
+};
+
+use super::{HELPER, HOST, SANDBOX, confined, explain, is_missing, network};
+use crate::backend::{Failure, Io, Programs};
+
+/// On the containers that only make a device, and on their image.
+const DEVICE: &str = "swarm.device";
+/// Where Linux makes them.
+pub const TUN: &str = "/dev/net/tun";
+const MEMORY_MB: u32 = 32;
+/// Usually half a second.
+const MAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a sandbox that starts waits for its device. Then it goes on with only the proxy, and
+/// the device may still come.
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// After the helper that held the device has ended.
+const REPLACE_AFTER: Duration = Duration::from_secs(1);
+/// For what the helper says before programs can connect.
+const LONGEST_LINE: usize = 400;
+
+const NO_TUN: &str = "This host has no /dev/net/tun, so programs in its sandboxes only have the \
+     proxy. Those that don't know it, such as Git over SSH, can't connect to anything. Run this on \
+     the host: modprobe tun. The worker tries again every minute.";
+const FAILED: &str = "Programs in some sandboxes on this host only have the proxy. Those that \
+     don't know it, such as Git over SSH, can't connect to anything. The worker's log says why. It \
+     tries again every minute.";
+
+pub struct Devices {
+    host: String,
+    programs: Programs,
+    pub tun: String,
+    /// Taken alone to remove the image or to make a new one.
+    image: RwLock<()>,
+    /// Why containers don't have one right now.
+    problems: Mutex<HashMap<String, &'static str>>,
+}
+
+impl Devices {
+    pub fn new(host: &str, programs: Programs) -> Self {
+        Self {
+            host: host.into(),
+            programs,
+            tun: TUN.into(),
+            image: RwLock::default(),
+            problems: Mutex::default(),
+        }
+    }
+
+    fn problems(&self) -> MutexGuard<'_, HashMap<String, &'static str>> {
+        self.problems.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What an administrator should know, if any container has to do without.
+    pub fn problem(&self) -> Option<String> {
+        let problems = self.problems();
+        problems.values().max().map(|&problem| problem.into())
+    }
+
+    /// What programs in a container that runs connect to, until this is dropped. The device comes
+    /// back if it gets lost.
+    pub async fn connections(
+        self: &Arc<Self>,
+        api: &Api,
+        container: String,
+    ) -> mpsc::Receiver<Stream> {
+        let (programs, connections) = mpsc::channel(PROGRAM_CONNECTIONS);
+        let (tried, first) = oneshot::channel();
+        tokio::spawn(
+            self.clone()
+                .keep(api.clone(), container, programs, Some(tried)),
+        );
+        let _ = timeout(START_TIMEOUT, first).await;
+        connections
+    }
+
+    async fn keep(
+        self: Arc<Self>,
+        api: Api,
+        container: String,
+        programs: mpsc::Sender<Stream>,
+        mut tried: Option<oneshot::Sender<()>>,
+    ) {
+        while !programs.is_closed() {
+            // To the end, so that nothing is left if nobody waits any more.
+            let made = timeout(MAKE_TIMEOUT, self.make(&api, &container)).await;
+            let made = made.unwrap_or_else(|_| Err(anyhow!("it took too long").into()));
+            self.note(&container, made.as_ref().err());
+            if let Some(tried) = tried.take() {
+                let _ = tried.send(());
+            }
+            let pause = if let Ok(helper) = made {
+                let to = programs.clone();
+                let end = End::Near(0, PROGRAM_CONNECTIONS);
+                let (_opener, work) = streams::connect(helper, end, move |stream| {
+                    let to = to.clone();
+                    async move {
+                        // The program hears that nobody is there if this fails.
+                        let _ = to.try_send(stream);
+                    }
+                });
+                tokio::select! {
+                    () = work => REPLACE_AFTER,
+                    () = programs.closed() => break,
+                }
+            } else {
+                RETRY_AFTER
+            };
+            tokio::select! {
+                () = sleep(pause) => {}
+                () = programs.closed() => {}
+            }
+        }
+        self.problems().remove(&container);
+    }
+
+    /// Says so in the log when it changes.
+    fn note(&self, container: &str, failure: Option<&Failure>) {
+        let Some(failure) = failure else {
+            if self.problems().remove(container).is_some() {
+                tracing::info!(container, "made the network device after all");
+            }
+            return;
+        };
+        let error = match failure {
+            Failure::Explained(problem) => problem.clone(),
+            Failure::Caused(_, error) | Failure::Unexpected(error) => format!("{error:#}"),
+        };
+        let problem = if error.contains(&self.tun) {
+            NO_TUN
+        } else {
+            FAILED
+        };
+        if self.problems().insert(container.into(), problem) != Some(problem) {
+            tracing::warn!(container, error, "can't make a network device");
+        }
+    }
+
+    /// Returns a connection to the helper that holds the device.
+    async fn make(&self, api: &Api, container: &str) -> Result<Box<dyn Io>, Failure> {
+        // Programs in the sandbox can see this, but only once the helper has the place already. One
+        // that is faster gets nothing, and only its own sandbox stays without a device.
+        let place = network::secret();
+        let wait = CreateExecOptions {
+            user: Some(format!("{DEVICE_USER}:{DEVICE_USER}")),
+            cmd: Some(vec![HELPER.into(), "network".into(), place.clone()]),
+            ..Default::default()
+        };
+        let mut helper = super::attach(api, container, wait).await?;
+        expect(&mut helper, WAITING).await?;
+        let image = self.image(api).await?;
+        let _stays = self.image.read().await;
+        let maker = ContainerCreateBody {
+            image: Some(image),
+            user: Some("0:0".into()),
+            entrypoint: Some([HELPER, "make-network"].map(String::from).into()),
+            cmd: Some(vec![place]),
+            labels: Some(HashMap::from([
+                (HOST.into(), self.host.clone()),
+                (DEVICE.into(), "network".into()),
+            ])),
+            host_config: Some(HostConfig {
+                network_mode: Some(format!("container:{container}")),
+                cap_add: Some(vec!["NET_ADMIN".into()]),
+                devices: Some(vec![DeviceMapping {
+                    path_on_host: Some(self.tun.clone()),
+                    path_in_container: Some(TUN.into()),
+                    cgroup_permissions: Some("rw".into()),
+                }]),
+                // Also if this worker ends first.
+                auto_remove: Some(true),
+                ..confined(1000, MEMORY_MB)
+            }),
+            ..Default::default()
+        };
+        // Left if an earlier worker ended before it could start it.
+        remove(api, container).await;
+        let options = CreateContainerOptions {
+            name: Some(name(container)),
+            ..Default::default()
+        };
+        let made = api.create_container(Some(options), maker);
+        let maker = made.await.map_err(explain)?.id;
+        let handed_over = async {
+            let started = api.start_container(&maker, None).await;
+            started.map_err(explain)?;
+            expect(&mut helper, READY).await
+        };
+        if let Err(failure) = handed_over.await {
+            remove(api, container).await;
+            return Err(failure);
+        }
+        Ok(helper)
+    }
+
+    /// Has nothing but this worker's helper in it. Older ones go away.
+    async fn image(&self, api: &Api) -> Result<String, Failure> {
+        let processor = super::processor(api).await?;
+        let [helper, _] = self.programs.read(processor)?;
+        let hash = Sha256::digest(&helper).into_iter().take(6);
+        let hash: String = hash.map(|byte| format!("{byte:02x}")).collect();
+        let name = format!("swarm-device:{}-{hash}", self.host.to_lowercase());
+        let exists = async || match api.inspect_image(&name, None::<InspectImageOptions>).await {
+            Ok(_) => Ok(true),
+            Err(error) if is_missing(&error) => Ok(false),
+            Err(error) => Err(explain(error)),
+        };
+        if exists().await? {
+            return Ok(name);
+        }
+        let _only = self.image.write().await;
+        // Another sandbox may have needed it at the same time.
+        if !exists().await? {
+            self.remove_images(api).await;
+            network::make_image(api, &helper, &name, &self.host, DEVICE).await?;
+        }
+        Ok(name)
+    }
+
+    /// Once no sandbox is left that could need it.
+    pub async fn clean_up(&self, api: &Api) {
+        let _only = self.image.write().await;
+        self.remove_images(api).await;
+    }
+
+    /// Docker keeps one that a container still uses. It goes the next time.
+    async fn remove_images(&self, api: &Api) {
+        let labels = vec![format!("{HOST}={}", self.host), DEVICE.into()];
+        let options = ListImagesOptions {
+            filters: Some(HashMap::from([("label".to_owned(), labels)])),
+            ..Default::default()
+        };
+        let images = api.list_images(Some(options)).await.unwrap_or_default();
+        for image in images {
+            let removed = api.remove_image(&image.id, None::<RemoveImageOptions>, None);
+            if let Err(error) = removed.await
+                && !is_missing(&error)
+            {
+                tracing::debug!(%error, "can't remove an old image for network devices");
+            }
+        }
+    }
+}
+
+/// What the container that makes the device of another one is called.
+fn name(container: &str) -> String {
+    format!("swarm-device-{container}")
+}
+
+/// Removes the one that made a container's device, if it's still there.
+pub async fn remove(api: &Api, container: &str) {
+    let options = RemoveContainerOptions {
+        force: true,
+        ..Default::default()
+    };
+    if let Err(error) = api.remove_container(&name(container), Some(options)).await
+        && !is_missing(&error)
+    {
+        tracing::debug!(%error, "can't remove a container that makes a network device");
+    }
+}
+
+/// Whether a container only makes a device. A sandbox's image can have any label, also ours.
+pub fn is_maker(container: &ContainerSummary) -> bool {
+    let labels = container.labels.as_ref();
+    labels.is_some_and(|labels| labels.contains_key(DEVICE) && !labels.contains_key(SANDBOX))
+}
+
+/// Fails with whatever else the helper says.
+async fn expect(helper: &mut Box<dyn Io>, what: &str) -> Result<(), Failure> {
+    let mut line = Vec::new();
+    loop {
+        let next = helper.read_u8().await;
+        match next.context("the helper for the device ended")? {
+            b'\n' => break,
+            byte => line.push(byte),
+        }
+        if line.len() > LONGEST_LINE {
+            break;
+        }
+    }
+    let line = String::from_utf8_lossy(&line);
+    if line == what {
+        Ok(())
+    } else {
+        Err(anyhow!("{line}").into())
+    }
+}

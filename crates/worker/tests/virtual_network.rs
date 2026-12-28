@@ -11,7 +11,7 @@ use std::{
 };
 
 use support::{Helper, OWN, PROXY, TestQemu, export, spec, tools};
-use swarm_protocol::{VM_NETWORK_CONNECTIONS, v1::NetworkKind};
+use swarm_protocol::{PROGRAM_CONNECTIONS, v1::NetworkKind};
 use swarm_worker::{
     backend::{Backend, Spec},
     outside::Outside,
@@ -314,7 +314,7 @@ async fn virtual_machines_can_have_the_normal_network() {
     assert_eq!(run(&helper, "send 50000000").await, "50000000");
     assert_eq!(run(&helper, "echo 100 200000").await, "100");
     // More than fit wait for their turn. Linux asks again after 1, 3, 7 and then 15 seconds.
-    let more = VM_NETWORK_CONNECTIONS + 100;
+    let more = PROGRAM_CONNECTIONS + 100;
     let all = run(&helper, &format!("echo {more} 1000")).await;
     assert_eq!(all, more.to_string());
     assert_eq!(run(&helper, "cut").await, "ECONNRESET");
@@ -487,7 +487,7 @@ async fn a_busy_network_holds_up_nothing_else() {
     drop(download);
 
     // Nobody on the other side reads yet, so everything waits that can.
-    let stuck = format!("node /tmp/client.js stuck {}", VM_NETWORK_CONNECTIONS + 100);
+    let stuck = format!("node /tmp/client.js stuck {}", PROGRAM_CONNECTIONS + 100);
     let stuck = helper.start(&stuck).await;
     sleep(Duration::from_secs(5)).await;
     let time = slowest().await;

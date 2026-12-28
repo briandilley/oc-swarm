@@ -141,6 +141,8 @@ export type Backend = {
   normalNetworkWarning: string
   /** Images that are too old for the normal one. */
   proxyOnlyImages: string[]
+  /** Why programs in some sandboxes can only use the proxy right now. */
+  deviceProblem: string
 }
 export type SandboxSettings = { backend: string | null; image: string; cpuMillis: number; memoryMb: number }
 export type MachineSetup = {

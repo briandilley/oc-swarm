@@ -11,8 +11,8 @@ use std::{
 use anyhow::Context;
 use swarm_protocol::{
     AGENT_REQUESTS, GIT_AUTHOR, HOST_AGENT_REQUESTS, HOST_MODEL_REQUESTS, LOGINS, MODELS,
-    SANDBOX_CONNECTIONS, SANDBOX_MODEL_REQUESTS, SANDBOX_QUESTIONS, SANDBOX_REQUESTS,
-    VM_NETWORK_CONNECTIONS,
+    PROGRAM_CONNECTIONS, SANDBOX_CONNECTIONS, SANDBOX_MODEL_REQUESTS, SANDBOX_QUESTIONS,
+    SANDBOX_REQUESTS,
     streams::{self, CantOpen, End, Opener, Stream},
     v1::{Author, FromSandbox, NetworkKind},
 };
@@ -369,7 +369,7 @@ async fn serve_programs(
     mut connections: mpsc::Receiver<Stream>,
 ) {
     let mut serving = JoinSet::new();
-    let places = Arc::new(Semaphore::new(VM_NETWORK_CONNECTIONS));
+    let places = Arc::new(Semaphore::new(PROGRAM_CONNECTIONS));
     loop {
         tokio::select! {
             stream = connections.recv() => {

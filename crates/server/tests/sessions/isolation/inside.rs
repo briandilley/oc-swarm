@@ -3,10 +3,7 @@
 use super::*;
 use crate::{
     shared_models::{as_session, asks_from, question},
-    support::{
-        backend::on_qemu,
-        worker::{FakeWorker, add_host, create_code},
-    },
+    support::worker::{FakeWorker, add_host, create_code},
 };
 use base64::{Engine, prelude::BASE64_STANDARD as STANDARD};
 use ed25519_dalek::SigningKey;
@@ -198,16 +195,12 @@ async fn nothing_inside_leads_to_someone_elses_work() {
     assert_eq!(in_sandbox(riley, &search(&theirs, since)).await, "");
     assert_eq!(find_in_daemon(&rileys, &theirs).await, "");
 
-    // There is no way to an address, only the proxy. Virtual machines also have a device whose
-    // other end is the helper, see below.
+    // There is no way to an address, only the proxy and a device whose other end is the helper, see
+    // below. Daemons only have the proxy.
     let routes = "tail -n +2 /proc/net/route";
     let found = in_sandbox(riley, routes).await;
-    if on_qemu() {
-        assert!(found.starts_with("net0\t"), "{found}");
-        assert_eq!(found.lines().count(), 1, "{found}");
-    } else {
-        assert_eq!(found, "");
-    }
+    assert!(found.starts_with("net0\t"), "{found}");
+    assert_eq!(found.lines().count(), 1, "{found}");
     assert_eq!(in_daemon(&rileys, routes).await, "");
     let connected = docker(&["run", "--rm", IMAGE, "sh", "-c", routes]).await;
     assert!(!connected.is_empty());
@@ -237,9 +230,7 @@ async fn nothing_inside_leads_to_someone_elses_work() {
         let unknown = said[0].replace(&of(&names[0]), &of(name));
         assert_eq!(**answer, unknown, "{name}");
     }
-    if on_qemu() {
-        nothing_opens_without_the_proxy(riley, &allowed, &names).await;
-    }
+    nothing_opens_without_the_proxy(riley, &allowed, &names).await;
     // Each daemon reaches the sandbox of its own person, by exactly that name.
     for (own, daemon) in [(alex, &alexs), (riley, &rileys)] {
         let said = in_daemon(daemon, &connects(&[named(&own.ids["sandbox"])])).await;
@@ -343,7 +334,7 @@ async fn nothing_inside_leads_to_someone_elses_work() {
     another_host_has_nothing(&two).await;
 }
 
-/// Programs in virtual machines can also connect without the proxy, by the same rules.
+/// Programs can also connect without the proxy, by the same rules.
 async fn nothing_opens_without_the_proxy(riley: &Work, allowed: &str, names: &[String]) {
     let gateway = "{{(index .IPAM.Config 0).Gateway}}";
     let host = docker(&["network", "inspect", "-f", gateway, "bridge"]).await;

@@ -15,7 +15,7 @@ use std::net::Ipv4Addr;
 /// Raise it with every change to the messages between the server and workers, or to what the
 /// server and agent daemons say to each other. Daemons and helpers come with the worker, so this
 /// one number says what all of them know.
-pub const PROTOCOL_VERSION: u32 = 41;
+pub const PROTOCOL_VERSION: u32 = 42;
 
 /// Workers from this version on are let in, so that hosts can be updated after their server.
 ///
@@ -69,9 +69,9 @@ pub const SANDBOX_CONNECTIONS: usize = 128;
 /// connection, and shortly a second one when it connects again.
 pub const VM_CONNECTIONS: usize = 8;
 
-/// How many connections programs in one virtual machine can have at the same time without the
+/// How many connections programs in one sandbox can have at the same time without the
 /// proxy. As many of them can each make the worker keep 256 KB.
-pub const VM_NETWORK_CONNECTIONS: usize = 256;
+pub const PROGRAM_CONNECTIONS: usize = 256;
 
 /// What the worker asks of a virtual machine's network, and what that answers once it has
 /// started. The second answer continues with the reason.
@@ -79,6 +79,12 @@ pub const NORMAL_NETWORK: &str = "network";
 pub const PROXY_NETWORK: &str = "proxy-network";
 pub const READY: &str = "ready";
 pub const ONLY_PROXY: &str = "ready with only the proxy: ";
+/// What the helper in a container says before it is ready, once it waits for its network device.
+pub const WAITING: &str = "waiting";
+
+/// Who holds the network device of a container. Nothing else there runs as this user, so nothing
+/// else can take it. Docker with user namespaces only knows numbers below 65536.
+pub const DEVICE_USER: u32 = 64998;
 
 /// Where virtual machines ask for names. With the normal network, the worker passes that on
 /// to the host's own name servers. Otherwise the helper answers by itself. Nothing on any real

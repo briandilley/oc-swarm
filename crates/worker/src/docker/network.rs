@@ -413,6 +413,29 @@ fn image(host: &str) -> String {
     format!("swarm-check:{}", host.to_lowercase())
 }
 
+/// Makes an image with nothing but our helper in it.
+pub async fn make_image(
+    api: &Api,
+    helper: &[u8],
+    name: &str,
+    host: &str,
+    label: &str,
+) -> Result<(), Failure> {
+    let mut files = tar::Builder::new(Vec::new());
+    super::add(&mut files, ".swarm/", 0, None)?;
+    super::add(&mut files, &HELPER[1..], 0, Some(helper))?;
+    let options = CreateImageOptions {
+        from_src: Some("-".into()),
+        repo: Some(name.into()),
+        changes: vec![format!("LABEL {HOST}={host} {label}=network")],
+        ..Default::default()
+    };
+    let files = body_full(files.into_inner()?.into());
+    let made = api.create_image(Some(options), Some(files), None);
+    made.try_collect::<Vec<_>>().await.map_err(explain)?;
+    Ok(())
+}
+
 /// Two containers with nothing but our helper in them, and as confined as sandboxes.
 struct Check<'a> {
     api: &'a Api,
@@ -471,19 +494,7 @@ impl Check<'_> {
     async fn make_image(&self, programs: &Programs) -> Result<(), Failure> {
         let processor = super::processor(self.api).await?;
         let [helper, _] = programs.read(processor)?;
-        let mut files = tar::Builder::new(Vec::new());
-        super::add(&mut files, ".swarm/", 0, None)?;
-        super::add(&mut files, &HELPER[1..], 0, Some(&helper))?;
-        let options = CreateImageOptions {
-            from_src: Some("-".into()),
-            repo: Some(image(self.host)),
-            changes: vec![format!("LABEL {HOST}={} {CHECK}=network", self.host)],
-            ..Default::default()
-        };
-        let files = body_full(files.into_inner()?.into());
-        let made = self.api.create_image(Some(options), Some(files), None);
-        made.try_collect::<Vec<_>>().await.map_err(explain)?;
-        Ok(())
+        make_image(self.api, &helper, &image(self.host), self.host, CHECK).await
     }
 
     async fn start(&self) -> Result<Tried, Failure> {
@@ -601,7 +612,7 @@ async fn answer(listener: TcpListener, secret: String) {
     }
 }
 
-fn secret() -> String {
+pub fn secret() -> String {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).expect("the system can't supply random numbers");
     format!("{:032x}", u128::from_ne_bytes(bytes))

@@ -1708,7 +1708,7 @@ async fn problems_are_explained() {
         "containers": true, "warning": "", "leastMemoryMb": 64, "networks": ["proxy"],
         // Nobody has checked there.
         "normalNetworkProblem": host_with["backends"][0]["normalNetworkProblem"],
-        "normalNetworkWarning": "", "proxyOnlyImages": []
+        "normalNetworkWarning": "", "proxyOnlyImages": [], "deviceProblem": ""
     });
     assert_eq!(host_with["backends"][0], docker);
     // Also where it can't work, such as on a Mac, because it says why.

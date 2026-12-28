@@ -774,6 +774,11 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
             {chosen.warning}
           </Alert>
         )}
+        {chosen?.deviceProblem && !chosen.problem && (
+          <Alert color="yellow" title="Some programs can't connect">
+            {chosen.deviceProblem}
+          </Alert>
+        )}
         {backend !== "off" && canChoose && (
           <>
             {images.length > 0 ? (

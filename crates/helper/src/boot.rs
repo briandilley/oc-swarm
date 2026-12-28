@@ -27,8 +27,8 @@ use rustix::{
     thread::set_no_new_privs,
 };
 use swarm_protocol::{
-    GIT_SETTINGS, NORMAL_NETWORK, ONLY_PROXY, PROXY_NETWORK, READY, VM_CONNECTIONS,
-    VM_NETWORK_CONNECTIONS, archive, names,
+    GIT_SETTINGS, NORMAL_NETWORK, ONLY_PROXY, PROGRAM_CONNECTIONS, PROXY_NETWORK, READY,
+    VM_CONNECTIONS, archive, names,
     streams::{self, End, Stream},
     v1::Run,
 };
@@ -323,7 +323,7 @@ pub async fn virtual_machine(network: Network) -> io::Result<()> {
     };
     port.write_all(said.as_bytes()).await?;
     port.flush().await?;
-    let end = End::Far(VM_CONNECTIONS, VM_NETWORK_CONNECTIONS);
+    let end = End::Far(VM_CONNECTIONS, PROGRAM_CONNECTIONS);
     let (opener, serving) = streams::connect(port, end, async |stream| {
         // Fails if whoever asked has left.
         let _ = run(stream).await;

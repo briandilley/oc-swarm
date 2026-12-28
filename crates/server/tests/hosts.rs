@@ -870,6 +870,7 @@ async fn the_oldest_worker_never_gets_the_normal_network() {
         };
         if version > OLDEST_WORKER {
             backend.networks = vec![NetworkKind::Proxy.into(), NetworkKind::Normal.into()];
+            backend.device_problem = "Run this on the host: modprobe tun.".into();
         }
         hello.backends = vec![backend];
         worker.introduce(hello).await.unwrap();
@@ -901,6 +902,8 @@ async fn the_oldest_worker_never_gets_the_normal_network() {
     state("running").await;
     let before = alex.json(&settings).await;
     assert_eq!(before["host"]["tellsNetworks"], true);
+    let problem = &before["host"]["backends"][0]["deviceProblem"];
+    assert_eq!(problem, "Run this on the host: modprobe tun.");
     assert_eq!(before["unknownNetworks"], 0);
 
     // Somebody goes back to the version from before. Nothing goes on there, and nobody hears
@@ -911,6 +914,7 @@ async fn the_oldest_worker_never_gets_the_normal_network() {
     state("starting").await;
     let shown = alex.json(&settings).await;
     assert_eq!(shown["host"]["tellsNetworks"], false);
+    assert_eq!(shown["host"]["backends"][0]["deviceProblem"], "");
     assert_eq!(shown["unknownNetworks"], 1);
     worker.follow(id, Wanted::Stopped, Status::Stopped).await;
     let failed = state("failed").await;

@@ -14,13 +14,14 @@ use std::{
     time::Duration,
 };
 
-use support::{Helper, OWN, TestQemu, export, helpers, no_agents, spec, tools};
+use support::{Helper, OWN, TestDocker, TestQemu, export, helpers, no_agents, spec, tools};
 use swarm_protocol::{
-    VM_NETWORK_CONNECTIONS,
+    PROGRAM_CONNECTIONS,
     v1::{Machine, Network as Policy, NetworkKind, Refused, Sandbox, Sandboxes, sandbox::Wanted},
 };
 use swarm_worker::{
     backend::{Backend, Spec},
+    docker::Docker,
     keeper::Keeper,
     network::{Network, own_networks},
     outside::Outside,
@@ -170,6 +171,25 @@ impl Home {
         Self::start("qemu", Arc::new(qemu), sandbox, network, state).await
     }
 
+    async fn in_container(docker: &TestDocker, image: &str, network: Network) -> Self {
+        let sandbox = Spec {
+            cpu_millis: 2000,
+            memory_mb: 768,
+            ..spec(image)
+        };
+        let backend = Docker::new(&docker.host, helpers());
+        let state = tempfile::tempdir().unwrap();
+        Self::start("docker", Arc::new(backend), sandbox, network, state).await
+    }
+
+    /// The same sandbox with a new worker.
+    async fn restarted(self, docker: &TestDocker, network: Network) -> Self {
+        let (sandbox, state) = (self.sandbox.clone(), tempfile::tempdir().unwrap());
+        drop(self);
+        let backend = Docker::new(&docker.host, helpers());
+        Self::start("docker", Arc::new(backend), sandbox, network, state).await
+    }
+
     async fn start(
         name: &'static str,
         backend: Arc<dyn Backend>,
@@ -177,6 +197,9 @@ impl Home {
         network: Network,
         state: TempDir,
     ) -> Self {
+        // Only shown for a test that fails.
+        let log = tracing_subscriber::fmt().with_max_level(tracing::Level::WARN);
+        let _ = log.with_test_writer().try_init();
         let (lock, unlocked) = watch::channel(false);
         let backends = HashMap::from([(name, backend)]);
         let home = Self {
@@ -310,6 +333,8 @@ async fn serve() -> JoinSet<()> {
 async fn programs_connect_by_the_same_rules(home: &Home) {
     const REFUSED: &str = "ECONNREFUSED";
     let _services = serve().await;
+    // Another backend's test may have moved it.
+    MOVED.store(false, Ordering::Relaxed);
     let (shop, other) = (
         format!("shop.test:{ECHOES}"),
         format!("other.test:{ECHOES}"),
@@ -362,7 +387,7 @@ async fn programs_connect_by_the_same_rules(home: &Home) {
     // Everything arrives, in both directions, and more than fit wait for their turn.
     let last = |said: String| said.lines().last().unwrap_or_default().to_owned();
     assert_eq!(last(home.run("echo 20 2000000").await), "20");
-    let more = VM_NETWORK_CONNECTIONS + 50;
+    let more = PROGRAM_CONNECTIONS + 50;
     assert_eq!(
         last(home.run(&format!("echo {more} 1000")).await),
         more.to_string()
@@ -452,23 +477,177 @@ async fn nothing_private_is_ever_reached(home: &Home) {
     }
 }
 
+/// These share the ports of [`OWN`], so only one runs at a time.
+static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const NODE_IMAGE: &str = "node:24-alpine";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn programs_in_containers_connect_by_the_same_rules() {
+    let (_alone, docker) = (ALONE.lock().await, TestDocker::new());
+    let home = Home::in_container(&docker, NODE_IMAGE, network()).await;
+    programs_connect_by_the_same_rules(&home).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_private_is_ever_reached_from_containers() {
+    let (_alone, docker) = (ALONE.lock().await, TestDocker::new());
+    let home = Home::in_container(&docker, NODE_IMAGE, Network::new(100)).await;
+    nothing_private_is_ever_reached(&home).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn everyday_tools_need_no_settings_in_containers_with_the_proxy() {
+    let (_alone, docker) = (ALONE.lock().await, TestDocker::new());
+    let image = tools::make_image();
+    let _services = tools::Services::start(&image, OWN.0).await;
+    let home = Home::in_container(&docker, &image, network()).await;
+    home.allow(true, &[]);
+    let (id, owner) = (&home.sandbox.id, &home.sandbox.owner);
+    let open = async || home.keeper.open(id, owner).await.unwrap();
+    tools::work_with(open, Duration::from_secs(2)).await;
+}
+
+/// Neither its programs nor root in there, which has no rights either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_in_a_container_can_take_or_change_its_device() {
+    let (_alone, docker) = (ALONE.lock().await, TestDocker::new());
+    let _services = serve().await;
+    let home = Home::in_container(&docker, NODE_IMAGE, network()).await;
+    home.allow(true, &[]);
+    let shop = format!("shop.test:{ECHOES}");
+    assert_eq!(home.connect(&[&shop]).await, ["connected"]);
+    let attack = "for p in /proc/[0-9]*; do
+            tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q '^/.swarm/helper network' || continue
+            echo found
+            kill -9 ${p#/proc/} 2>/dev/null && echo KILLED
+            ls $p/fd 2>/dev/null | grep -q . && echo LISTED
+            head -c 1 $p/mem >/dev/null 2>&1 && echo READ
+        done
+        ip link set net0 down 2>/dev/null && echo DOWN
+        ip addr add 10.9.9.9/32 dev net0 2>/dev/null && echo ADDED
+        ip route add 10.0.0.0/8 dev lo 2>/dev/null && echo ROUTED
+        mknod /tmp/tun c 10 200 2>/dev/null && echo MADE
+        /.swarm/helper make-network other 2>/dev/null && echo HANDED OVER
+        su -s /bin/sh nobody -c true 2>/dev/null && echo CHANGED USER
+        true";
+    let name = &*format!("swarm-{}", home.sandbox.id);
+    for user in ["1000", "0"] {
+        let said = docker_says(&["exec", "-u", user, name, "sh", "-c", attack]).await;
+        assert_eq!(said, "found\n", "{user}");
+    }
+
+    // Whoever takes the place of our helper gets nothing, not even as root.
+    let joined = format!("--network=container:{name}");
+    let folder = helpers()[0].canonicalize().unwrap();
+    let folder = format!("{}:/ours:ro", folder.display());
+    let ours = format!("/ours/swarm-helper-{}", std::env::consts::ARCH);
+    let make = ["run", "--rm", &joined, "--cap-add=NET_ADMIN"];
+    let make = [&make[..], &["--device=/dev/net/tun", "-v", &folder]].concat();
+    let make = [&make[..], &[support::IMAGE, &ours, "make-network"]].concat();
+    let ours = "/.swarm/helper";
+    for (user, place) in [("1000", "first"), ("0", "second")] {
+        docker_says(&["exec", "-d", "-u", user, name, ours, "network", place]).await;
+        sleep(Duration::from_millis(500)).await;
+        let said = docker_says(&[&make[..], &[place]].concat()).await;
+        assert!(said.contains("someone else took"), "{user}: {said}");
+    }
+    // Our helper takes nothing from anyone in there either.
+    let waits = [
+        "exec", "-u", "64998", name, "timeout", "3", ours, "network", "third",
+    ];
+    let hand_over = async {
+        sleep(Duration::from_secs(1)).await;
+        for user in ["1000", "0"] {
+            docker_says(&["exec", "-u", user, name, ours, "make-network", "third"]).await;
+        }
+    };
+    let (said, ()) = tokio::join!(docker_says(&waits), hand_over);
+    assert_eq!(said, "waiting\n");
+    assert_eq!(home.connect(&[&shop]).await, ["connected"]);
+}
+
+/// Everything that a command of Docker prints.
+async fn docker_says(arguments: &[&str]) -> String {
+    let mut docker = tokio::process::Command::new("docker");
+    let done = docker.args(arguments).output().await.unwrap();
+    String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).into_owned()
+}
+
+/// One that only waits for data would otherwise wait forever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn programs_in_containers_notice_when_the_worker_restarts() {
+    let (_alone, docker) = (ALONE.lock().await, TestDocker::new());
+    let _services = serve().await;
+    let home = Home::in_container(&docker, NODE_IMAGE, network()).await;
+    home.allow(true, &[]);
+    let wait = "cat > /tmp/wait.js <<'END'
+const fs = require('fs'), say = (what) => fs.appendFileSync('/tmp/heard', what + ' ')
+const socket = require('net').connect(7003, 'shop.test', () => say('connected'))
+socket.on('error', (error) => say(error.code)).on('end', () => say('end'))
+END
+        setsid node /tmp/wait.js > /dev/null 2>&1 < /dev/null &
+        for _ in $(seq 100); do grep -q connected /tmp/heard 2>/dev/null && break; sleep 0.1; done
+        cat /tmp/heard";
+    assert_eq!(home.shell(wait).await, "connected ");
+    let home = home.restarted(&docker, network()).await;
+    home.allow(true, &[]);
+    let shop = format!("shop.test:{ECHOES}");
+    assert_eq!(home.connect(&[&shop]).await, ["connected"]);
+    let look = "for _ in $(seq 50); do grep -q 'connected .' /tmp/heard && break; sleep 0.1; done
+        cat /tmp/heard";
+    assert_eq!(home.shell(look).await, "connected ECONNRESET ");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_container_without_a_device_still_has_the_proxy() {
+    let (_alone, docker) = (ALONE.lock().await, TestDocker::new());
+    let _services = serve().await;
+    let sandbox = spec(NODE_IMAGE);
+    let backend = Docker::new(&docker.host, helpers()).making_devices_with("/dev/net/missing");
+    let backend = Arc::new(backend);
+    let state = tempfile::tempdir().unwrap();
+    let home = Home::start("docker", backend.clone(), sandbox, network(), state).await;
+    home.allow(true, &[]);
+    let shop = format!("shop.test:{ECHOES}");
+    assert_eq!(home.shell("ls /sys/class/net").await, "lo\n");
+    let ask = format!(
+        "(printf 'CONNECT {shop} HTTP/1.1\\r\\n\\r\\nhello'; sleep 1) | nc -w 5 127.0.0.1 3128"
+    );
+    assert!(home.shell(&ask).await.ends_with("hello"));
+    // The host's page says so, but only while there is such a sandbox.
+    let problem = backend.readiness().await.device_problem.unwrap();
+    assert!(problem.contains("modprobe tun"), "{problem}");
+    drop(home);
+    for _ in 0..50 {
+        if backend.readiness().await.device_problem.is_none() {
+            return;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the problem stays");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
 async fn programs_in_virtual_machines_connect_by_the_same_rules() {
-    let home = Home::in_virtual_machine("node:24-alpine", network()).await;
+    let _alone = ALONE.lock().await;
+    let home = Home::in_virtual_machine(NODE_IMAGE, network()).await;
     programs_connect_by_the_same_rules(&home).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
 async fn nothing_private_is_ever_reached_from_virtual_machines() {
-    let home = Home::in_virtual_machine("node:24-alpine", Network::new(100)).await;
+    let _alone = ALONE.lock().await;
+    let home = Home::in_virtual_machine(NODE_IMAGE, Network::new(100)).await;
     nothing_private_is_ever_reached(&home).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
 async fn everyday_tools_need_no_settings_in_virtual_machines_with_the_proxy() {
+    let _alone = ALONE.lock().await;
     let image = tools::make_image();
     let _services = tools::Services::start(&image, OWN.0).await;
     let home = Home::in_virtual_machine(&image, network()).await;

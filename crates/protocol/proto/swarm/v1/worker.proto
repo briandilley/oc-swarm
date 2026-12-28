@@ -79,6 +79,9 @@ message Backend {
   string normal_network_warning = 11;
   // The images that are too old for the normal one.
   repeated string proxy_only_images = 12;
+  // Why programs in some of its sandboxes can only use the proxy right now, although they should
+  // be able to connect without it. In words that tell an administrator what to do.
+  string device_problem = 13;
 }
 
 enum NetworkKind {

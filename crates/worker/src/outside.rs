@@ -14,7 +14,7 @@ use std::{
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use swarm_protocol::{
-    NAME_SERVER, VM_NETWORK_CONNECTIONS,
+    NAME_SERVER, PROGRAM_CONNECTIONS,
     parts::{LARGEST_PART, pass_on, read_part, write_part},
     streams::{self, Stream},
     v1::{Dial, Dialed},
@@ -73,7 +73,7 @@ pub struct Places {
 impl Default for Places {
     fn default() -> Self {
         Self {
-            free: Arc::new(Semaphore::new(VM_NETWORK_CONNECTIONS)),
+            free: Arc::new(Semaphore::new(PROGRAM_CONNECTIONS)),
             lookups: Arc::new(Semaphore::new(MOST_LOOKUPS)),
             instead: Arc::default(),
         }

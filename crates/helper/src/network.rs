@@ -1,4 +1,4 @@
-//! The network of a virtual machine. Programs inside use it like any other. What they send
+//! The network of a sandbox. Programs inside use it like any other. What they send
 //! arrives here instead of at a network card. This makes connections of it, and the worker makes
 //! the real ones, which it may also refuse. Without the normal network, the worker hears by name
 //! where they should lead, and decides as it does for the proxy.
@@ -50,7 +50,7 @@ use crate::{
 
 const NAME: &str = "net0";
 /// Neither exists on any real network.
-const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+pub const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 const NEWER_ADDRESS: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
 /// The largest there is. So no packet ever has to be split, and few are needed.
 const LARGEST_PACKET: usize = 65_535;
@@ -72,7 +72,7 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 const GONE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Makes the network that programs see, and leads everything there that isn't for the
-/// virtual machine itself. IPv6 only leads there so that `refuse` hears what programs tried.
+/// sandbox itself. IPv6 only leads there so that `refuse` hears what programs tried.
 pub fn create(refuse_newer: bool) -> io::Result<File> {
     let device = device::open(NAME)?;
     let newer = format!("/proc/sys/net/ipv6/conf/{NAME}/disable_ipv6");
@@ -117,7 +117,7 @@ impl Connections {
 /// Between which addresses datagrams go: the program's, and the other one.
 type Pair = (SocketAddrV4, SocketAddrV4);
 
-/// Works for as long as the virtual machine does. With `names`, the worker gets those instead of
+/// Works for as long as the device does. With `names`, the worker gets those instead of
 /// addresses, and there is nothing but connections.
 pub async fn run(device: File, opener: Opener, mut names: Option<Names>) -> io::Result<()> {
     #[expect(
@@ -845,7 +845,7 @@ impl Drop for Connection {
     }
 }
 
-/// Turns on a network device of this virtual machine, and may change how large its packets
+/// Turns on a network device of this sandbox, and may change how large its packets
 /// can be.
 pub fn turn_on(index: u32, largest_packet: Option<u32>) -> io::Result<()> {
     const NEW_LINK: u16 = 16;
@@ -878,7 +878,7 @@ fn add_address(index: u32, address: IpAddr) -> io::Result<()> {
     ask_linux(NEW_ADDRESS, NEW, &body)
 }
 
-/// For every address that isn't the virtual machine's own.
+/// For every address that isn't the sandbox's own.
 fn add_route(index: u32, family: AddressFamily) -> io::Result<()> {
     const NEW_ROUTE: u16 = 24;
     const DEVICE: u16 = 4;
@@ -902,7 +902,7 @@ fn add_field(body: &mut Vec<u8>, kind: u16, value: &[u8]) {
 
 const NEW: u16 = 0x400;
 
-/// Changes something about this virtual machine's networks.
+/// Changes something about this sandbox's networks.
 fn ask_linux(what: u16, how: u16, body: &[u8]) -> io::Result<()> {
     const REQUEST_AND_ACKNOWLEDGE: u16 = 1 | 4;
     let mut message = Vec::new();

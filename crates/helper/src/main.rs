@@ -9,6 +9,8 @@ mod commands;
 #[cfg(target_os = "linux")]
 mod device;
 mod files;
+#[cfg(target_os = "linux")]
+mod handover;
 #[cfg(any(target_os = "linux", test))]
 mod kept;
 #[cfg(target_os = "linux")]
@@ -153,6 +155,10 @@ async fn main() -> ExitCode {
         Some("boot") => boot::start(boot::boot),
         #[cfg(target_os = "linux")]
         Some("fill") => boot::start(boot::fill),
+        #[cfg(target_os = "linux")]
+        Some("network") => handover::serve(&next(&mut arguments)).await,
+        #[cfg(target_os = "linux")]
+        Some("make-network") => handover::hand_over(&next(&mut arguments)).await,
         #[cfg(target_os = "linux")]
         Some("virtual-machine") => {
             let network = boot::Network::from(&next(&mut arguments));

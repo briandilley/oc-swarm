@@ -132,6 +132,16 @@ impl Qemu {
         running.get(id).cloned()
     }
 
+    fn device_problem(&self) -> Option<String> {
+        const PROBLEM: &str = "Programs in some virtual machines on this host only have the \
+             proxy. Those that don't know it, such as Git over SSH, can't connect to anything. \
+             The worker's log says why. Restart those sandboxes to try again.";
+        let running = self.running();
+        let mut all = running.values();
+        all.any(|one| one.has_device_problem && !one.has_ended())
+            .then(|| PROBLEM.into())
+    }
+
     fn sandboxes(&self) -> anyhow::Result<PathBuf> {
         if !is_name(&self.host) {
             bail!("this host has an unusable ID");
@@ -290,6 +300,7 @@ impl Backend for Qemu {
             images,
             normal_network: NormalNetwork::default(),
             proxy_only_images: image::without_network(&self.folder),
+            device_problem: self.device_problem(),
         }
     }
 
