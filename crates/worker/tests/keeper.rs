@@ -14,8 +14,8 @@ use std::{
 use async_trait::async_trait;
 use support::{Helper, PROXY, TestDocker, TestSandboxes, helpers, no_agents, spec};
 use swarm_protocol::v1::{
-    Agent, Machine, Network, NetworkKind, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted,
-    sandbox_report::Status,
+    Agent, Limits, Machine, Network, NetworkKind, Sandbox, SandboxReports, Sandboxes,
+    sandbox::Wanted, sandbox_report::Status,
 };
 use swarm_worker::{
     backend::{About, Activity, Backend, Condition, Failure, Found, Io, Readiness, Spec},
@@ -24,8 +24,8 @@ use swarm_worker::{
     network,
 };
 use tokio::{
-    sync::watch,
-    time::{sleep, timeout},
+    sync::{Notify, watch},
+    time::{Instant, sleep, timeout},
 };
 
 fn list(backend: &str, all: &[(&Spec, Wanted)]) -> Sandboxes {
@@ -451,11 +451,14 @@ async fn agents_use_containers_whatever_their_machine_uses() {
     assert!(waited.is_ok(), "never measured");
 }
 
-/// Never says whether it gave a sandbox another size, like Docker when it is stuck on one.
+/// Never says whether it gave a sandbox another size, like Docker when it is stuck on one. Only
+/// says how much disk space they use when it may.
 #[derive(Default)]
 struct StuckOnResize {
     sandboxes: Mutex<HashMap<String, Found>>,
     asked: AtomicUsize,
+    measures: Notify,
+    may_measure: Notify,
 }
 
 impl StuckOnResize {
@@ -530,11 +533,15 @@ impl Backend for StuckOnResize {
     }
 
     async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {
-        Ok(HashMap::new())
+        let all = self.sandboxes.lock().unwrap();
+        Ok(all.keys().map(|id| (id.clone(), None)).collect())
     }
 
     async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure> {
-        Ok(HashMap::new())
+        self.measures.notify_one();
+        self.may_measure.notified().await;
+        let all = self.sandboxes.lock().unwrap();
+        Ok(all.keys().map(|id| (id.clone(), 1)).collect())
     }
 }
 
@@ -589,4 +596,34 @@ async fn a_daemon_that_cannot_be_resized_holds_up_nothing_else() {
     };
     let waited = timeout(soon, others_go_on).await;
     assert!(waited.is_ok(), "something waited for the daemon");
+}
+
+/// The clock only moves on while everything waits for it, so nothing here waited for the next
+/// regular look.
+#[tokio::test(start_paused = true)]
+async fn a_new_sandbox_starts_as_soon_as_the_storage_in_use_is_known() {
+    let backend = Arc::new(StuckOnResize::default());
+    let (old, new) = (spec("any"), spec("any"));
+    backend.create(&old).await.unwrap();
+    let backends: Backends = HashMap::from([("stuck", backend.clone() as _)]);
+    let (_lock, unlocked) = watch::channel(false);
+    let start = Instant::now();
+    let keeper = Keeper::start(backends, network::Network::new(100), unlocked, no_agents());
+    let mut wanted = list("stuck", &[(&old, Wanted::Running), (&new, Wanted::Running)]);
+    wanted.machines[0].limits = Some(Limits {
+        storage_mb: Some(1000),
+        ..Default::default()
+    });
+    keeper.want(wanted);
+    backend.measures.notified().await;
+    assert_eq!(start.elapsed(), Duration::ZERO);
+
+    // Between two regular looks.
+    sleep(Duration::from_secs(1)).await;
+    wait_for(&keeper, &new.id, Status::Preparing).await;
+    assert_eq!(backend.sandboxes.lock().unwrap().len(), 1);
+    let known = Instant::now();
+    backend.may_measure.notify_one();
+    wait_for(&keeper, &new.id, Status::Running).await;
+    assert_eq!(known.elapsed(), Duration::ZERO);
 }

@@ -308,6 +308,8 @@ impl Work {
                         self.finished(done, &list.borrow());
                     }
                 }
+                // One that waited for it may start now.
+                () = self.meter.measured_another() => {}
                 () = sleep(LOOK_EVERY) => {}
             }
             if *locked.borrow_and_update() {

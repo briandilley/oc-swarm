@@ -7,7 +7,10 @@ use std::{
 };
 
 use swarm_protocol::v1::SandboxUsage;
-use tokio::time::{Instant, sleep};
+use tokio::{
+    sync::Notify,
+    time::{Instant, sleep, timeout},
+};
 
 use crate::backend::{Backend, Failure, Problems};
 
@@ -16,7 +19,14 @@ const MEASURE_EVERY: Duration = Duration::from_secs(5);
 const MEASURE_DISK_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Default)]
-pub struct Meter(Arc<Mutex<HashMap<String, Reading>>>);
+pub struct Meter(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    readings: Mutex<HashMap<String, Reading>>,
+    /// The disk space of a sandbox is known for the first time.
+    measured: Notify,
+}
 
 #[derive(Default)]
 struct Reading {
@@ -32,7 +42,14 @@ struct Reading {
 
 impl Meter {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Reading>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        let readings = self.0.readings.lock();
+        readings.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until the disk space of one more sandbox is known. New ones may wait for that.
+    /// Only one can wait at a time.
+    pub async fn measured_another(&self) {
+        self.0.measured.notified().await;
     }
 
     pub fn latest(&self, id: &str) -> Option<SandboxUsage> {
@@ -52,13 +69,15 @@ impl Meter {
 
     /// Runs until dropped.
     pub async fn measure(self, name: &'static str, backend: Arc<dyn Backend>) {
+        let new = Notify::new();
         tokio::join!(
-            self.measure_activity(name, &*backend),
-            self.measure_disk(name, &*backend)
+            self.measure_activity(name, &*backend, &new),
+            self.measure_disk(name, &*backend, &new)
         );
     }
 
-    async fn measure_activity(&self, name: &'static str, backend: &dyn Backend) {
+    /// Tells `new` about sandboxes that weren't there before.
+    async fn measure_activity(&self, name: &'static str, backend: &dyn Backend, new: &Notify) {
         let problems = Problems::default();
         loop {
             let activity = backend.activity().await;
@@ -70,7 +89,10 @@ impl Meter {
                     let mut readings = self.lock();
                     readings.retain(|id, one| one.from != name || activity.contains_key(id));
                     for (id, activity) in activity {
-                        let reading = readings.entry(id).or_default();
+                        let reading = readings.entry(id).or_insert_with(|| {
+                            new.notify_one();
+                            Reading::default()
+                        });
                         reading.from = name;
                         let Some(activity) = activity else {
                             // Stopped, so it only uses disk space.
@@ -96,10 +118,11 @@ impl Meter {
         }
     }
 
-    async fn measure_disk(&self, name: &str, backend: &dyn Backend) {
+    async fn measure_disk(&self, name: &str, backend: &dyn Backend, new: &Notify) {
         let mut last: Option<Instant> = None;
         loop {
-            sleep(MEASURE_EVERY).await;
+            // Whatever comes first.
+            let _ = timeout(MEASURE_EVERY, new.notified()).await;
             let due = last.is_none_or(|last| last.elapsed() >= MEASURE_DISK_EVERY);
             let is_needed = |one: &Reading| one.from == name && (due || one.disk_bytes.is_none());
             if !self.lock().values().any(is_needed) {
@@ -109,8 +132,10 @@ impl Meter {
             if let Ok(sizes) = backend.disk_use().await {
                 let mut readings = self.lock();
                 for (id, bytes) in sizes {
-                    if let Some(reading) = readings.get_mut(&id) {
-                        reading.disk_bytes = Some(bytes);
+                    if let Some(reading) = readings.get_mut(&id)
+                        && reading.disk_bytes.replace(bytes).is_none()
+                    {
+                        self.0.measured.notify_one();
                     }
                 }
             }
