@@ -2,8 +2,9 @@
 // OpenCode, as OpenCode Mobile uses it.
 
 import assert from "node:assert/strict"
+import { createHash, randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { after, afterEach, before, beforeEach, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -59,9 +60,20 @@ async function until<T>(what: string, look: () => Promise<T | undefined | false>
   }
 }
 
+/** OpenCode says nothing about its address if its server doesn't answer within two seconds, as on a busy computer. */
+async function whereItIs() {
+  for (let tries = 1; ; tries++) {
+    const status = laptop.run("service", "status")
+    const [url] = status.match(/http:\/\/\S+/) ?? []
+    if (url) return url
+    if (tries === 5) throw new Error(`OpenCode's server is gone: ${status}`)
+    await sleep(500)
+  }
+}
+
 /** OpenCode's public API, as every client gets it. */
 async function api(method: string, path: string, body?: object) {
-  const url = laptop.run("service", "status").match(/http:\/\/\S+/)![0]
+  const url = await whereItIs()
   const login = Buffer.from(`opencode:${laptop.run("service", "get", "password").trim()}`).toString("base64")
   // The commands above keep Node from hearing that a restart closed its connections. It would use one again.
   await sleep(20)
@@ -552,8 +564,10 @@ test("nothing on this computer runs for a session on a machine, whatever the set
   )
   await api("POST", `${session.at}/command`, { name: "look", text: "" })
   await session.ends(/^Problem: Not sent\. \/look is a command of this computer/)
-  await session.send("See this", { files: [{ uri: `file://${project}/notes.txt`, name: "notes.txt" }] })
-  await session.ends(/^Problem: Not sent\. .*notes\.txt\. Run \/swarm-files/)
+  await session.send("See @notes.txt", {
+    files: [{ uri: `file://${project}/notes.txt`, mention: { start: 4, end: 14, text: "@notes.txt" } }],
+  })
+  await session.ends(/^Problem: Not sent\. @notes\.txt is on this computer/)
   await api("POST", `${session.at}/compact`, {})
   await sleep(1_000)
   assert.equal(promptsIn(await session.remote()), 2)
@@ -792,6 +806,173 @@ test("OpenCode never gets our provider from anywhere but the plugin", async () =
   }
 })
 
+/** The files of OpenCode on the laptop that have this in them, as it is or as OpenCode writes bytes. */
+async function copiesOf(contents: Buffer) {
+  const some = contents.subarray(0, 48)
+  const forms = [some, Buffer.from(some.toString("base64")), Buffer.from(some.toString("base64url"))]
+  const found: string[] = []
+  for (const place of [".local", ".config", ".cache"])
+    for (const entry of await readdir(join(laptop.home, place), { recursive: true, withFileTypes: true }).catch(
+      () => [],
+    )) {
+      if (!entry.isFile()) continue
+      const path = join(entry.parentPath, entry.name)
+      const all = await readFile(path).catch(() => Buffer.alloc(0))
+      if (forms.some((form) => all.includes(form))) found.push(path)
+    }
+  return found
+}
+const inUrl = (contents: Buffer, kind: string) => `data:${kind};base64,${contents.toString("base64")}`
+const sumOf = (contents: Buffer) => createHash("sha256").update(contents).digest("hex")
+/** Allows the command that the remote agent asks about. */
+async function allow(session: ReturnType<typeof native>) {
+  const form = await until("the question", async () => {
+    const found = (await api("GET", `${session.at}/form`)).body.data[0]
+    return found?.title === "The remote agent asks" && found
+  })
+  await api("POST", `${session.at}/form/${form.id}/reply`, { answer: { answer: "once" } })
+}
+
+test("files that Alex attaches go to the remote agent, and OpenCode keeps no copy", async () => {
+  const project = join(laptop.home, "project")
+  await mkdir(project, { recursive: true })
+  const [picture, notes, late] = [randomBytes(300_000), randomBytes(3_000), randomBytes(2_000)]
+  await writeFile(join(project, "my notes.bin"), notes)
+  const session = await onMachine()
+  // As from a phone, and by its address on this computer. Both also start a session.
+  await session.send("$ sha256sum .swarm-files/*/* | cut -c1-64", {
+    files: [
+      { uri: inUrl(picture, "image/png"), name: "shot.png" },
+      { uri: pathToFileURL(join(project, "my notes.bin")).href },
+    ],
+  })
+  await allow(session)
+  const all = (await session.ends(/^Agent: \[shell [^]*\] \| ./)).join("\n")
+  for (const contents of [picture, notes]) assert.ok(all.includes(sumOf(contents)), all)
+  const remote = await session.remote()
+  const [prompt] = (await api("GET", `${session.at}/message`)).body.data.filter((one: Shown) => one.type === "user")
+  assert.deepEqual(
+    prompt.files.map(({ name }: { name: string }) => name),
+    ["shot.png", "my notes.bin"],
+  )
+
+  // While the agent works, and in order.
+  await session.send("First half ... second half")
+  const finish = await half()
+  await session.send("With a file", { files: [{ uri: inUrl(late, "application/pdf"), name: "late.pdf" }] })
+  await session.send("And without")
+  await until("both", async () => promptsIn(remote) === 4)
+  finish()
+  await session.ends(/And without$/)
+  await sleep(4_000)
+  const texts = swarm.database(
+    `SELECT string_agg(entry->>'text', '|' ORDER BY number) FROM session_entries WHERE session_id = '${remote}' AND entry->>'type' = 'prompt'`,
+  )
+  assert.match(texts, /second half\|With a file\|And without$/)
+  assert.equal(promptsIn(remote), 4)
+
+  for (const contents of [picture, notes, late]) assert.deepEqual(await copiesOf(contents), [])
+})
+
+test("what can't go to the remote agent keeps its prompt here, with the reason", async () => {
+  const project = join(laptop.home, "project")
+  await mkdir(join(project, "folder"), { recursive: true })
+  await writeFile(join(project, "a.log"), "a log")
+  const at = (name: string) => pathToFileURL(join(project, name)).href
+  const session = await onMachine()
+  await session.send("Hello")
+  await session.ends("Agent: Hello")
+  const small = { uri: inUrl(Buffer.from("small"), "text/plain"), name: "small.txt" }
+  const large = { uri: inUrl(Buffer.alloc(11 * 1024 ** 2), "application/zip"), name: "large.zip" }
+  for (const [text, files, reason] of [
+    ["A folder", [{ uri: at("folder") }], /folder|Folders can't be sent/],
+    [
+      "Not there",
+      [{ uri: at("missing.log"), name: "missing.log" }],
+      /missing\.log isn't a file that OpenCode can read/,
+    ],
+    ["Lines", [{ uri: `${at("a.log")}?start=1&end=2`, name: "a.log" }], /Attach the whole file again/],
+    ["Listed", [{ uri: at("a.log"), mention: { start: 0, end: 6, text: "@a.log" } }], /@a\.log is on this computer/],
+    ["Too many", Array(11).fill(small), /up to 10 files/],
+    ["Too large", [large, large], /up to 20 MB together/],
+    ["See [File 7: gone.log]", [], /\[File 7: gone\.log\] isn't here any more/],
+  ] as const) {
+    await session.send(text, { files })
+    const lines = await session.ends(new RegExp(`^Problem: Not sent\\. .*(${reason.source})`))
+    assert.ok(lines.includes(`Alex: ${text}`), lines.join("\n"))
+  }
+  assert.equal(promptsIn(await session.remote()), 1)
+  await session.send("Going on")
+  await session.ends("Agent: Going on")
+})
+
+test("a file that may hold secrets goes only after Alex says so", async () => {
+  const project = join(laptop.home, "project")
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, ".env"), "KEY=planted-secret")
+  const files = [{ uri: pathToFileURL(join(project, ".env")).href }]
+  const session = await onMachine()
+  const waiting = () => Number(swarm.database("SELECT count(*) FROM prompt_files"))
+  const before = waiting()
+  for (const answer of ["no", undefined, "yes"]) {
+    await session.send("$ cat .swarm-files/*/.env", { files })
+    const form = await session.form()
+    assert.equal(form.title, "Does this file hold secrets?")
+    assert.match(form.fields[0].description, /project\/\.env/)
+    assert.equal(form.fields[0].options[0].value, "no")
+    await sleep(1_000)
+    assert.equal(waiting(), before, "it left before the answer")
+    // Closing the question isn't a yes.
+    if (answer) await api("POST", `${session.at}/form/${form.id}/reply`, { answer: { send: answer } })
+    else await api("DELETE", `${session.at}/form/${form.id}`)
+    if (answer !== "yes") await session.ends(/^Problem: Not sent, because you left out \.env/)
+  }
+  await allow(session)
+  await session.ends(/planted-secret/)
+  assert.equal(promptsIn(await session.remote()), 1)
+})
+
+test("a lost connection sends a file and its prompt once or not at all", async () => {
+  const session = await onMachine()
+  await session.send("Hello")
+  await session.ends("Agent: Hello")
+  const remote = await session.remote()
+  const contents = randomBytes(400_000)
+  const files = [{ uri: inUrl(contents, "application/zip"), name: "data.zip" }]
+  const command = "$ sha256sum .swarm-files/*/data.zip | cut -c1-64"
+
+  // The file and the prompt arrive, but nobody hears of it.
+  cable.loseAnswers()
+  await session.send(command, { files })
+  await sleep(3_000)
+  cable.change()
+  await allow(session)
+  assert.ok((await session.ends(/^Agent: \[shell [^]*\] \| ./)).join("\n").includes(sumOf(contents)))
+  assert.equal(promptsIn(remote), 2)
+
+  // Esc while it is on its way. Nothing goes later.
+  cable.silence()
+  await session.send("Stopped", { files })
+  await sleep(1_500)
+  await api("POST", `${session.at}/interrupt`)
+  cable.change()
+  await sleep(4_000)
+  assert.equal(promptsIn(remote), 2)
+
+  // OpenCode ends while it is on its way.
+  cable.silence()
+  await session.send("Closed", { files })
+  await sleep(1_500)
+  laptop.run("service", "restart")
+  cable.change()
+  await sleep(6_000)
+  assert.equal(promptsIn(remote), 2)
+  await session.send("Afterward")
+  await session.ends(/Agent: .*Afterward$/)
+  assert.equal(promptsIn(remote), 3)
+  assert.deepEqual(await copiesOf(contents), [])
+})
+
 test("undoing touches no file here, and the next prompt says what it means", async () => {
   const [session, notes] = [await onMachine(), join(laptop.home, "project", "notes.txt")]
   await session.send("One")
@@ -833,6 +1014,8 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
     )
     if (found.includes("·")) break
     await terminal.capture("native-question")
+    // The last model is there already, unless this is the first session.
+    if (found.startsWith("Model for") && !terminal.text().includes("test-model")) await terminal.type("test-model")
     await terminal.enter()
     await sleep(1_000)
   }
@@ -873,6 +1056,53 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   await terminal.hides("Allow once")
   await until("no question", async () => !(await questions(JSON.parse(await readFile(laptop.account, "utf8")))).length)
 
+  // A dropped file goes with the prompt, whatever its kind. OpenCode alone would leave the path as text.
+  const [log, secret] = [join(laptop.home, "project", "error one.log"), join(laptop.home, "project", ".env")]
+  const contents = Buffer.from(`from-the-laptop-${"x".repeat(60)}`)
+  await writeFile(log, contents)
+  await writeFile(secret, "KEY=planted-secret")
+  const dropped = log.replace(" ", "\\ ")
+  await terminal.type("$ sha256sum .swarm-files/*/*.log ")
+  await terminal.paste(dropped)
+  await terminal.shows(/\[File \d+: error one\.log\]/)
+  await terminal.shows("This goes with your prompt.")
+  await terminal.capture("native-file")
+  // Pasting it again means the path, and anything that isn't a file stays as it is.
+  await terminal.paste(dropped)
+  await terminal.shows(/project\/error\\ one\.log/)
+  await terminal.type("\x7f".repeat(dropped.length))
+  await terminal.paste("/not/a/file")
+  await terminal.shows(/\[File \d+: error one\.log\] \/not\/a\/file/)
+  await terminal.type("\x7f".repeat("/not/a/file".length))
+  await terminal.enter()
+  await terminal.shows("Allow once")
+  await terminal.enter()
+  // OpenCode folds what a command returned, so this looks at what the server has. It is only a checksum, because
+  // OpenCode keeps what the agent says, and nothing else here may have the contents.
+  await until("the file", async () =>
+    Number(swarm.database(`SELECT count(*) FROM session_entries WHERE entry::text LIKE '%${sumOf(contents)}%'`)),
+  )
+  await terminal.capture("native-file-sent")
+  assert.equal(sent(), 3)
+
+  // The question comes before anything leaves, and Enter alone sends nothing.
+  await terminal.type("Read this ")
+  await terminal.paste(secret)
+  await terminal.shows(/\[File \d+: \.env\]/)
+  await terminal.enter()
+  await terminal.shows("Does this file hold secrets?")
+  await terminal.capture("native-file-secret")
+  await terminal.enter()
+  await terminal.shows("Not sent, because you left out .env")
+  // The prompt comes back with its file.
+  await terminal.type("\x1b[A")
+  await terminal.enter()
+  await terminal.shows("Does this file hold secrets?")
+  await terminal.escape()
+  await terminal.hides("Does this file hold secrets?")
+  assert.equal(sent(), 3)
+  assert.deepEqual(await copiesOf(contents), [])
+
   // It takes the sandbox of the session on the screen, and asks for no machine.
   await terminal.command("/swarm-ports")
   await terminal.shows("Which port should open here?")
@@ -890,7 +1120,7 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   assert.equal(ai.seen.slice(seen), "", "the local AI saw something of it")
   await terminal.command("On this computer")
   await until("the local AI", async () => ai.seen.length > seen)
-  assert.equal(sent(), 2)
+  assert.equal(sent(), 3)
   assert.ok(existsSync(join(laptop.home, "project", "started-here")))
   assert.ok(!existsSync(join(folder(), "started-here")), "an MCP server started for the machine")
   await terminal.close()

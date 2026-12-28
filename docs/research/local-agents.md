@@ -130,7 +130,29 @@ start, so they don't show whether `send` ran. The rest of the log wasn't read.
 - A command of the terminal's part with OpenCode's own ID and a higher priority replaces it, also for its keys. If the
   original takes text after its name, ours has to say so too. Otherwise the whole line becomes a prompt.
 - OpenCode's own way to `/new` keeps the agent of the session before, and warns if it isn't there.
-- A file that is dropped on the terminal stays a path in the prompt, unless it is a picture.
+- Files on a prompt are described [below](#files-on-a-prompt-tried).
+
+## Files on a prompt (tried)
+
+The hook `session.prompt` runs before OpenCode opens any file, and can replace all of them.
+
+| What someone does | What the hook gets |
+| --- | --- |
+| Drops a picture or a PDF on the terminal | its bytes in a `data:` address, its name and its path |
+| Drops any other file, or a folder | only the path, in the text |
+| Pastes a picture (code) | its bytes, without a path |
+| Chooses something after `@` | a `file:` address, with `start` and `end` for some lines |
+| Types `@name` without choosing | only the text |
+| Attaches it over the API | a `file:` or `data:` address |
+
+- OpenCode then reads the file, up to 20 MB, and keeps it in `opencode.db`. A picture of 7 MB became 1.6 MB.
+- After the session was deleted, the database's files still had the contents.
+- The terminal keeps a dropped PDF in `prompt-history.jsonl`, and a pasted picture in `prompt-media` (code). Of a
+  dropped picture, it keeps only the path (code).
+- What the hook puts in place of a file is all that OpenCode keeps of it.
+- If the hook throws, the terminal puts the prompt back into its box and says only "UnexpectedStatus: 500".
+- A plugin in the terminal can take what is pasted before OpenCode does, with `renderer.keyInput`.
+- A call of 27 MB from the terminal's part to the server's part failed. So ours passes the path.
 
 ## What the token's file means
 

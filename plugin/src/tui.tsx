@@ -171,15 +171,7 @@ export default Plugin.define({
               group: "Session",
               palette: true,
               slash: { name: "diff" },
-              run: () => swarm.showOwn("changes"),
-            },
-            {
-              id: "oc-swarm.files",
-              title: "Send files to the remote agent",
-              group: "Swarm",
-              palette: true,
-              slash: { name: "swarm-files" },
-              run: () => swarm.showOwn("session"),
+              run: () => swarm.showChanges(),
             },
           ]
         : [],

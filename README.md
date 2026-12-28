@@ -717,10 +717,18 @@ that happened so far. Type what the agent should do. Its reply and the tools it 
 Esc twice stops it. When it needs your answer, a question shows exactly what it wants to do. Allow it once, for the
 session, or refuse and say why. Your local sessions stay as they are, and `/new` starts another one.
 
-Remote agents can't see your local files, and nothing in such a session runs on your computer. So `!` commands, your
-own commands and files on the prompt are refused there, and OpenCode says so. `/diff` shows what the remote
-agent changed. To send files, run `/swarm-files`, which opens the session on the swarm's own page. `/swarm-pages`
-lists all sessions there, and `/swarm-new` starts one with files.
+To send a file, drop it on the prompt. `[File 1: error.log]` appears there, and the file goes with your prompt. Delete that
+to leave it out, or drop the file again if you meant its path. You can also paste a picture that you copied. A prompt takes up
+to 10 files, 20 MB together, and no folders. If a name often belongs to secrets, such as `.env` or `id_ed25519`, OpenCode
+asks before anything leaves your computer. If a file can't be sent, your prompt isn't sent either. It stays in the session
+with the reason, and the up arrow gets it back. OpenCode keeps no copy of the files in such a session, with one exception: its
+terminal keeps pictures that you paste from the clipboard, as long as your prompt is in its history. It does keep the
+conversation, and so whatever the agent quotes from a file.
+
+Remote agents can't see your other local files, and nothing in such a session runs on your computer. So `!` commands and your
+own commands are refused there, and OpenCode says so. An `@` is refused too, because it names something on your
+computer. To name a file on the machine, write its path without the `@`. `/diff` shows what the remote
+agent changed. `/swarm-pages` lists all your sessions on the swarm's own pages, and `/swarm-new` starts one there.
 
 On that page:
 

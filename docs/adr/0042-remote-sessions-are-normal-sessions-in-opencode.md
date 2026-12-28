@@ -40,15 +40,31 @@ also in Alex's projects. Without the plugin, nothing refuses such a session. A l
 remote one wrote, but the settings in the folder allow its tools nothing.
 
 The session shows the model that the next prompt uses, also after another device chose it ([ADR
-0041](0041-a-new-model-waits-for-the-next-prompt.md)). Choosing one in OpenCode is the slice after files.
+0041](0041-a-new-model-waits-for-the-next-prompt.md)). Choosing one in OpenCode comes next.
 
 A command from Alex's settings can run something here before there is any prompt, and no hook sees that. So the plugin
 takes the names of all commands in a machine's folder, also of those that Alex adds later, and refuses them. As long as
 there is one that it hasn't taken yet, it sends nothing.
 
+### Files
+
+OpenCode asks the plugin before it opens any file of a prompt. In a session on a machine, the plugin takes them out.
+It sends them to the server first, and then the prompt that names them, as in [ADR
+0032](0032-files-of-a-prompt-wait-on-the-server.md). So either all of it arrives once, or nothing does.
+
+- **Only what Alex attached.** OpenCode would read files, parts of them or lists of folders for an `@`. The plugin refuses it,
+  because a path on Alex's computer means nothing to the remote agent.
+- **No copy stays here.** OpenCode would keep every file in its database, also after the session is deleted. It gets the name
+  and a short note instead. The contents are only in memory until they are sent. If OpenCode restarts before that, Alex
+  attaches them again. What the agent quotes from a file is part of the conversation, which OpenCode keeps.
+- **Dropped files.** OpenCode's terminal attaches only pictures and PDFs, and keeps a copy of a PDF in its history. So our
+  part of the terminal takes everything that is dropped, and puts a label into the prompt. The label decides: without it, the
+  file doesn't go.
+- **Secrets.** The question is a form in the session, so it also appears on other devices. The first choice sends nothing.
+- **What we can't prevent.** The terminal keeps a picture from the clipboard while its history has that prompt.
+
 ### Later work
 
-- **Files.** They are the next step. Until then, `/swarm-files` opens the session on our own page, which sends them.
 - **`/compact`.** The remote agent shortens its own memory when it has to. Long sessions need a way to ask for it.
 - **`/undo`.** It would have to take back what the agent changed on the machine. Until then, the plugin says that it can't.
 

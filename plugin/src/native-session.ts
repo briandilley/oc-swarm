@@ -63,11 +63,21 @@ export async function machineAt(directory: string) {
   return from && !from.startsWith("..") && !isAbsolute(from) ? from.split(sep)[0] : undefined
 }
 
+const ELSEWHERE = Buffer.from("This file is on the machine. OpenCode has no copy of it here.").toString("base64")
+/** What OpenCode shows and keeps in place of a file. */
+export const instead = (name: string, mention?: object) => ({
+  name,
+  uri: `data:text/plain;base64,${ELSEWHERE}`,
+  ...(mention && { mention }),
+})
+
+type FromRemote = { id: string; text: string; files?: { name: string }[] }
 /** A prompt from a remote session, for the local one. The ID has it there once. */
-export const repeated = (local: string, { id, text }: { id: string; text: string }) => ({
+export const repeated = (local: string, { id, text, files }: FromRemote) => ({
   sessionID: local,
   id: `msg_${createHash("sha256").update(`${local}/${id}`).digest("hex").slice(0, 26)}`,
   text,
+  ...(files?.length && { files: files.map(({ name }) => instead(name)) }),
   metadata: { swarm: { entry: id } },
 })
 
@@ -120,6 +130,21 @@ export const State = Rpc.define({
         additionalProperties: false,
       },
       output: { type: "object", additionalProperties: false },
+    },
+    /** Reads files that were dropped on the prompt of a session. */
+    drop: {
+      input: {
+        type: "object",
+        properties: { session: { type: "string" }, pasted: { type: "string" }, prompt: { type: "string" } },
+        required: ["session", "pasted", "prompt"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        // What stands for them in the prompt, or nothing if these aren't files.
+        properties: { labels: { type: "string" }, problem: { type: "string" } },
+        additionalProperties: false,
+      },
     },
   },
   events: {},

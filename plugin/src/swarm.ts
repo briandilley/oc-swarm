@@ -13,6 +13,7 @@ import type { Server } from "./certificate.ts"
 import { PRIVACY } from "./chatgpt.ts"
 import { configured } from "./configured.ts"
 import type { Answer, Question } from "./conversation.ts"
+import { type Dropped, onDrop } from "./drop.ts"
 import { AddedFiles, NEVER_ARRIVED } from "./files.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
@@ -207,9 +208,12 @@ export class Swarm {
     const { renderer } = this.context
     const { hurry } = this
     renderer.keyInput.on("keypress", hurry)
+    const paste = onDrop(this.context, () => this.native()?.local, this.drop)
+    renderer.keyInput.on("paste", paste)
     renderer.on("focus", hurry)
     this.stopped.signal.addEventListener("abort", () => {
       renderer.keyInput.off("keypress", hurry)
+      renderer.keyInput.off("paste", paste)
       renderer.off("focus", hurry)
     })
     this.link.watchClock(this.stopped.signal)
@@ -320,16 +324,22 @@ export class Swarm {
     return start && session ? { local: session.id, remote: start.remote } : undefined
   }
 
+  /** Has the plugin's part in the folder of the session read files that were dropped on its prompt. */
+  private drop = async (what: { session: string; pasted: string; prompt: string }) => {
+    const directory = this.context.data.session.get(what.session)?.location.directory
+    return (await this.stateRpc().drop(what, { location: { directory } })) as Dropped
+  }
+
   /** The remote session on the screen, if it shows what its agent asks. OpenCode's own only do while their agent works. */
   shown = () => {
     const { local = "", remote = "" } = this.native() ?? {}
     return this.onPage() || (local && this.context.data.session.status(local) === "running" ? remote : "")
   }
 
-  /** Shows a remote session on our own page, where files can be added, or what its agent changed. */
-  showOwn = (page: "session" | "changes") => {
+  /** Shows what the agent of the session on the screen changed. */
+  showChanges = () => {
     const id = this.native()?.remote
-    if (id) return this.show(page, { id, from: "native" })
+    if (id) return this.show("changes", { id, from: "native" })
     this.context.ui.toast.show({ message: "This opens in a remote session, once its agent has a prompt." })
   }
 

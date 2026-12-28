@@ -17,10 +17,12 @@ import {
   entries,
   type Machine,
   machines,
+  type NewFile,
   type NewSession,
   type OpenSession,
   Problem,
   prompt,
+  sendFile,
   type Session,
   session,
   sessions,
@@ -107,9 +109,28 @@ export const begin = (what: NewSession, left: AbortSignal) =>
     left,
   )
 
-export const send = (to: string, id: string, text: string, left: AbortSignal) =>
+/** Sends a file before the prompt that names it. That can be tried again, because it replaces what is there. */
+export async function upload(file: NewFile, left: AbortSignal): Promise<void> {
+  const pace = new Pace(new Link(() => {}), 0, LONGEST_REST)
+  let end = 0
+  for (;;) {
+    try {
+      return await ask((access) => sendFile(access, file, left))
+    } catch (error) {
+      left.throwIfAborted()
+      if (!(error instanceof Problem) || !error.passes) throw error
+      end ||= Date.now() + LONGEST_DOUBT
+      if (Date.now() > end)
+        throw new Problem(`The connection was lost before ${inLine(file.name)} arrived, so your prompt wasn't sent either. Send it again.`)
+    }
+    await pace.rest(false, left)
+  }
+}
+
+/** The files are the IDs of those that the server got already. */
+export const send = (to: string, id: string, text: string, files: string[], left: AbortSignal) =>
   once(
-    async (access) => (await prompt(access, to, id, text, []), true),
+    async (access) => (await prompt(access, to, id, text, files), true),
     async (access) => (await arrived(access, id)) !== undefined || undefined,
     left,
   )

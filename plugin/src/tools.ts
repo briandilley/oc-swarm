@@ -187,7 +187,7 @@ export class Tools {
     const [root, id] = await this.maySee(input, context)
     const what = written(input)
     const sent = await this.idFor(root, context, [id, what])
-    await send(id, sent.id, what, context.signal)
+    await send(id, sent.id, what, [], context.signal)
     return "The prompt was sent. Use remote_read with wait to see what comes of it."
   }
 
