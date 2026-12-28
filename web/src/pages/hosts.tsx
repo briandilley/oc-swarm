@@ -519,6 +519,22 @@ function HostDetails({ host }: { host: HostWithDetails }) {
             Change
           </Button>
         </Setting>
+        <Divider />
+        <Setting
+          title={`Unused sandboxes sleep after ${host.idleMinutes} minutes`}
+          about={`This frees their place and ends what runs in them. Files stay, and the next prompt wakes them up. ${
+            host.mostAwakeHours ? `People can keep theirs running for up to ${host.mostAwakeHours} hours.` : "People can't keep theirs running."
+          }`}
+        >
+          <Button
+            size="xs"
+            variant="default"
+            aria-label="Change when unused sandboxes sleep"
+            onClick={() => openForm("Unused sandboxes", <SleepForm host={host} />)}
+          >
+            Change
+          </Button>
+        </Setting>
         {host.joined && (
           <>
             <Divider />
@@ -623,6 +639,56 @@ function OutageLimitForm({ host }: { host: Host }) {
         {Number(seconds) > host.outageLimitSeconds && (
           <Text size="sm">
             During an outage, access you remove can take up to {seconds} seconds to apply on this host.
+          </Text>
+        )}
+        <Group justify="flex-end">
+          <Button type="submit" loading={save.isPending}>
+            Save
+          </Button>
+        </Group>
+      </Stack>
+    </form>
+  )
+}
+
+function SleepForm({ host }: { host: Host }) {
+  const [idle, setIdle] = useState<string | number>(host.idleMinutes)
+  const [most, setMost] = useState<string | number>(host.mostAwakeHours)
+  const sleep = { idleMinutes: Math.round(Number(idle)), mostAwakeHours: Math.round(Number(most)) }
+  const save = useChange(() => request("PATCH", `/hosts/${host.id}`, { sleep }), {
+    quiet: true,
+    done: () => modals.closeAll(),
+  })
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        save.mutate()
+      }}
+    >
+      <Stack>
+        <NumberInput
+          label="Minutes without use"
+          description="Agents at work, commands and what someone types in a terminal count as use. Programs in the background don't."
+          value={idle}
+          onChange={setIdle}
+          allowDecimal={false}
+          allowNegative={false}
+          data-autofocus
+          required
+        />
+        <NumberInput
+          label="Hours that people can keep one running"
+          description="0 means that they can't."
+          value={most}
+          onChange={setMost}
+          allowDecimal={false}
+          allowNegative={false}
+          required
+        />
+        {save.error && (
+          <Text size="sm" c="red" role="alert">
+            {save.error.message}
           </Text>
         )}
         <Group justify="flex-end">

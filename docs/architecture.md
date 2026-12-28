@@ -145,6 +145,8 @@ flowchart TB
   leads, because OpenCode doesn't look at links.
 - Starting a session or a prompt starts a stopped sandbox. If two do that at once, the second
   finds it starting.
+- A personal sandbox that nobody uses for a while goes to sleep. The server stops it like its owner
+  would, and remembers that it only sleeps. See [ADR 0045](adr/0045-unused-sandboxes-sleep.md).
 - To reset, the server ends the work of all sessions in the sandbox, has the worker delete it
   and creates a new one, all in one change. A session that started since the page showed the
   list makes the server refuse, so that nobody loses work they weren't shown.
@@ -728,6 +730,7 @@ Claude, npm or `gh` from the page, which says so before anything opens there.
 - [Each person has a share of a machine](adr/0036-give-each-person-a-share-of-a-machine.md)
 - [Only Claude's sign-in runs next to a daemon](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md)
 - [Hosts bring back sessions that are newer than a backup](adr/0044-hosts-bring-back-newer-sessions.md)
+- [Unused personal sandboxes sleep](adr/0045-unused-sandboxes-sleep.md)
 
 ## First version
 

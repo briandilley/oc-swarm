@@ -39,6 +39,8 @@ pub enum Because {
     Restored,
     /// A prompt waited too long for a place. Doesn't happen to sandboxes.
     Waited,
+    /// Nobody answered the agent for so long that its sandbox went to sleep. The same.
+    Unanswered,
 }
 
 /// Stops the sandboxes of everyone who may no longer use the machine they are on, and the
@@ -49,10 +51,13 @@ pub enum Because {
 /// It also runs before a host gets its list, in case two changes just missed each other.
 pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> {
     let stopped: Vec<Uuid> = sqlx::query_scalar(
+        // One that sleeps has stopped already, but must not wake up again.
         "UPDATE sandboxes SET wanted = 'stopped', stopped_because = $1,
-             reported = NULL, problem = ''
+             reported = CASE WHEN wanted = 'stopped' THEN reported END, problem = '',
+             asleep_since = NULL, awake_until = NULL
          WHERE id IN (
-             SELECT id FROM sandboxes s WHERE wanted = 'running' AND NOT EXISTS (
+             SELECT id FROM sandboxes s
+             WHERE (wanted = 'running' OR asleep_since IS NOT NULL) AND NOT EXISTS (
                  SELECT 1 FROM runners r
                  WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)
              ORDER BY id FOR UPDATE)
@@ -99,7 +104,8 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
 }
 
 /// For a host that has stopped everything itself, or is about to. Prompts that wait for a place
-/// still do after an outage or a restore, because nobody has started on them.
+/// still do after an outage or a restore, because nobody has started on them. Sandboxes that
+/// sleep go on sleeping then, because nothing in them was stopped.
 pub async fn stop_all_on(
     change: &mut PgConnection,
     host: Uuid,
@@ -107,10 +113,13 @@ pub async fn stop_all_on(
 ) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE sandboxes SET wanted = 'stopped', stopped_because = $2,
-             reported = NULL, problem = ''
+             reported = CASE WHEN wanted = 'stopped' THEN reported END, problem = '',
+             asleep_since = NULL, awake_until = NULL
          WHERE id IN (
              SELECT s.id FROM sandboxes s JOIN machines m ON m.id = machine_id
-             WHERE host_id = $1 AND wanted = 'running' ORDER BY s.id FOR UPDATE OF s)",
+             WHERE host_id = $1
+                 AND (wanted = 'running' OR asleep_since IS NOT NULL AND $2 = 'revoked')
+             ORDER BY s.id FOR UPDATE OF s)",
     )
     .bind(host)
     .bind(because)

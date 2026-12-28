@@ -70,6 +70,7 @@ export class Swarm {
     const env = {
       SWARM_TEST_GITHUB: await swarm.startGitHub(),
       SWARM_TEST_MODEL_SERVERS: await swarm.startModels(),
+      SWARM_TEST_SLEEP_LOOKS: "1",
       DATABASE_URL: swarm.databaseUrl,
       SWARM_ENCRYPTION_KEY_FILE: key,
       SWARM_LISTEN: `${ip}:${port}`,

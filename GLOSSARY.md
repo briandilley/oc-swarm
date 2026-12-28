@@ -118,6 +118,11 @@ _Avoid_: Open network, bridge
 **Personal sandbox**: A long-lived **Sandbox** that a **User** has on a **Machine**. They get the first when they set it up, and can add more with names of their own while they have a free **Slot**. **Sessions** in one share its files, tools and sign-ins, and each works in its own **Session folder**.
 _Avoid_: Shared sandbox, home
 
+**Asleep**: A **Personal sandbox** that the **Swarm** stopped because nobody used it for a while. Its files stay, and the next prompt wakes it up. One that someone stopped, or that lost its **Host**, isn't asleep.
+_Avoid_: Paused, suspended, hibernated
+
+**Keep running**: What the owner of a **Personal sandbox** chooses so that it doesn't fall asleep for some hours, although nobody uses it. An **Administrator** limits for how long.
+
 **Set up**: What a **User** does once with a **Machine** to get their **Personal sandbox** there. OpenCode only offers **Machines** that are set up.
 
 **Reset**: Replacing a **Personal sandbox** with a new, empty one. **Sessions** that used the old one stay readable, but can't go on.

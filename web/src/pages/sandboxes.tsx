@@ -13,13 +13,17 @@ const STATES: Record<Sandbox["state"], { label: string; color: string; changing?
   running: { label: "Running", color: "green" },
   stopping: { label: "Stopping", color: "blue", changing: true },
   stopped: { label: "Stopped", color: "gray" },
+  "falling-asleep": { label: "Falling asleep", color: "blue", changing: true },
+  asleep: { label: "Asleep", color: "gray" },
+  waking: { label: "Waking up", color: "blue", changing: true },
   deleting: { label: "Deleting", color: "blue", changing: true },
   failed: { label: "Failed", color: "red" },
 }
 
 export function SandboxState({ sandbox, offline }: { sandbox: Sandbox; offline: boolean }) {
   const { label, color, changing } = STATES[sandbox.state]
-  const why = offline ? sandbox.stoppedBecause : sandbox.problem || sandbox.stoppedBecause
+  const asleep = sandbox.state === "asleep" ? "Nobody used it for a while. Its files are safe, and your next prompt wakes it up." : null
+  const why = offline ? sandbox.stoppedBecause : sandbox.problem || sandbox.stoppedBecause || asleep
   return (
     <>
       {offline ? (
@@ -261,7 +265,7 @@ function canStart(sandbox: Sandbox, machine: Machine | undefined) {
 /** What the person can stop, so that something else of theirs has a place. */
 export function InTheWay({ machine }: { machine: string }) {
   const sandboxes = useApi<Sandbox[]>(`/machines/${machine}/sandboxes`, 2)
-  const running = sandboxes.data?.filter(({ state }) => state === "starting" || state === "running")
+  const running = sandboxes.data?.filter(({ state }) => ["starting", "waking", "running"].includes(state))
   return running?.map((sandbox) => (
     <Stack key={sandbox.id} gap={4}>
       <Group gap="sm">
@@ -311,7 +315,9 @@ function latest(sessions: Session[]) {
 /** Without a machine, the person can only stop the sandbox. */
 export function RunButton({ sandbox, machine }: { sandbox: Sandbox; machine: Machine | undefined }) {
   const run = useChange((running: boolean) => request("PATCH", `/sandboxes/${sandbox.id}`, { running }))
-  const stopped = sandbox.state === "stopped" || sandbox.state === "failed"
+  const asleep = sandbox.state === "asleep" || sandbox.state === "falling-asleep"
+  const stopped = asleep || sandbox.state === "stopped" || sandbox.state === "failed"
+  const label = asleep ? "Wake up" : stopped ? "Start" : "Stop"
   const press = () => {
     if (stopped || !sandbox.personal) return run.mutate(stopped)
     confirm({
@@ -326,11 +332,11 @@ export function RunButton({ sandbox, machine }: { sandbox: Sandbox; machine: Mac
       size="xs"
       variant="default"
       disabled={stopped && !canStart(sandbox, machine)}
-      aria-label={`${stopped ? "Start" : "Stop"} ${sandbox.name}`}
+      aria-label={`${label} ${sandbox.name}`}
       aria-describedby={sessionsId(sandbox)}
       onClick={press}
     >
-      {stopped ? "Start" : "Stop"}
+      {label}
     </Button>
   )
 }

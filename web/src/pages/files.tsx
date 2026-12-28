@@ -102,17 +102,22 @@ function NotRunning({ sandbox, machine }: { sandbox: Sandbox; machine: Machine |
   if (machine.state === "offline")
     return <Text>This machine is offline. You can see the files again once it is back.</Text>
   if (state === "deleting") return <Text>This sandbox is being deleted, with all its files.</Text>
-  if (state === "starting" || state === "stopping")
+  if (state === "starting" || state === "stopping" || state === "waking" || state === "falling-asleep")
     return (
       <Group gap="xs">
         <Loader size="xs" />
-        <Text>This sandbox is {state}.</Text>
+        <Text>This sandbox is {state === "waking" ? "waking up" : state === "falling-asleep" ? "falling asleep" : state}.</Text>
       </Group>
     )
   return (
     <Stack align="flex-start">
       <Text>
-        {state === "failed" ? "This sandbox has failed." : "This sandbox is stopped."} Start it to see its files.
+        {state === "failed"
+          ? "This sandbox has failed. Start it"
+          : state === "asleep"
+            ? "This sandbox is asleep. Wake it up"
+            : "This sandbox is stopped. Start it"}{" "}
+        to see its files.
       </Text>
       {(sandbox.problem || sandbox.stoppedBecause) && <Text c="dimmed">{sandbox.problem || sandbox.stoppedBecause}</Text>}
       <RunButton sandbox={sandbox} machine={machine} />

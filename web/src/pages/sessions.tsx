@@ -83,12 +83,16 @@ function SessionState({ session }: { session: Session }) {
         Waiting
       </Badge>
     )
-  const { label, color } = session.stopping
-    ? { label: "Stopping", color: "gray" }
-    : session.stoppedBecause && session.state === "idle"
-      ? { label: "Stopped", color: "gray" }
-      : STATES[session.state]
-  const moves = session.stopping || ["starting", "cloning", "working"].includes(session.state)
+  const sleeps = session.sandboxState === "falling-asleep" || session.sandboxState === "asleep"
+  const { label, color } =
+    sleeps && session.state === "idle"
+      ? { label: "Asleep", color: "gray" }
+      : session.stopping
+        ? { label: "Stopping", color: "gray" }
+        : session.stoppedBecause && session.state === "idle"
+          ? { label: "Stopped", color: "gray" }
+          : STATES[session.state]
+  const moves = (session.stopping && !sleeps) || ["starting", "cloning", "working"].includes(session.state)
   return (
     <Badge variant="light" color={color} leftSection={moves && <Loader size={10} color={color} />}>
       {label}
@@ -673,10 +677,15 @@ function Talk({ session }: { session: OpenSession }) {
                   ? "Working"
                   : session.state === "cloning"
                     ? "Cloning the repository"
-                    : "Getting the agent and its sandbox ready"}
+                    : (session.sandboxNote ?? "Getting the agent and its sandbox ready")}
               </Text>
             </Group>
           )
+        )}
+        {session.state === "idle" && session.sandboxNote && !session.stoppedBecause && (
+          <Text size="sm" c="dimmed" role="note">
+            {session.sandboxNote}
+          </Text>
         )}
         {session.stoppedBecause && (
           <Alert color="yellow" title="The agent isn't working">

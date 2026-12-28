@@ -51,6 +51,18 @@ pub struct Session {
     offline: bool,
     /// The agent may have done more than the server knows about.
     behind: bool,
+    /// Missing if its sandbox doesn't sleep, or while it is offline.
+    sandbox_state: Option<Sleep>,
+    /// The same for its owner, unless something else says more.
+    sandbox_note: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Sleep {
+    FallingAsleep,
+    Asleep,
+    Waking,
 }
 
 #[derive(serde::Serialize)]
@@ -125,6 +137,7 @@ pub struct Row {
     agent_problem: Option<String>,
     pub sandbox_wanted: Option<String>,
     pub sandbox_reported: Option<String>,
+    asleep: bool,
     sandbox_problem: Option<String>,
     plan_id: Option<Uuid>,
     #[sqlx(flatten)]
@@ -152,7 +165,8 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         coalesce(limited, false) AS limited, u.provider, plan_name,
         coalesce(plan_problem, '') AS plan_problem,
         a.reported AS agent_reported, a.problem AS agent_problem, b.wanted AS sandbox_wanted,
-        b.reported AS sandbox_reported, b.problem AS sandbox_problem
+        b.reported AS sandbox_reported, b.problem AS sandbox_problem,
+        asleep_since IS NOT NULL AS asleep
     FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id
         LEFT JOIN sandboxes b ON b.id = sandbox_id
         LEFT JOIN next_models n ON n.session_id = s.id
@@ -233,7 +247,7 @@ impl Row {
         if goes_on
             && matches!(
                 self.stopped_because,
-                Some(Because::Owner | Because::Sandbox)
+                Some(Because::Owner | Because::Sandbox | Because::Unanswered)
             )
         {
             return None;
@@ -277,6 +291,11 @@ impl Row {
                 "Your prompt waited a day for a free place on its machine, so it was taken back.",
                 "Send it again if you still want it.",
             ),
+            Because::Unanswered => (
+                "The agent asked you something and got no answer for a day. The question was taken \
+                 back, and the sandbox went to sleep.",
+                "Your next prompt wakes it up, and the agent goes on.",
+            ),
         };
         let why = match (&self.stopped_because, &self.sandbox_problem) {
             (Some(Because::Sandbox), Some(problem)) if !problem.is_empty() => {
@@ -289,6 +308,17 @@ impl Row {
         } else {
             why
         })
+    }
+
+    fn sleep(&self) -> Option<Sleep> {
+        let wanted = self.sandbox_wanted.as_deref().filter(|_| self.asleep)?;
+        match (wanted, self.sandbox_reported.as_deref()) {
+            (_, Some("failed")) | ("running", Some("running")) => None,
+            ("running", _) => Some(Sleep::Waking),
+            ("stopped", Some("stopped")) => Some(Sleep::Asleep),
+            ("stopped", _) => Some(Sleep::FallingAsleep),
+            _ => None,
+        }
     }
 
     /// Whether the agent may have done something that nobody told the server yet.
@@ -315,6 +345,19 @@ impl Row {
             Some(_) => None,
         };
         let behind = row.is_behind(online, agents);
+        let sandbox_state = row.sleep().filter(|_| online && ended_because.is_none());
+        // What a prompt waits for says more.
+        let note = sandbox_state.filter(|_| row.waits_for.is_none());
+        let sandbox_note = note.map(|state| match state {
+            Sleep::FallingAsleep => "Your sandbox is going to sleep. Your next prompt wakes it up.",
+            Sleep::Asleep => {
+                "Your sandbox is asleep. Its files are safe. Your next prompt wakes it up."
+            }
+            Sleep::Waking if row.waiting => {
+                "Your sandbox is waking up. Your prompt starts by itself."
+            }
+            Sleep::Waking => "Your sandbox is waking up.",
+        });
         let plan_problem = row.plan_problem();
         let has_connection = row.has_connection();
         let needs_connection = !has_connection || row.unusable_plan().is_some();
@@ -407,6 +450,8 @@ impl Row {
             ended_because,
             offline: !online && ended_because.is_none() && row.usable,
             behind: behind && row.usable,
+            sandbox_state,
+            sandbox_note,
         }
     }
 }

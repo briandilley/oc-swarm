@@ -1,0 +1,64 @@
+# Unused personal sandboxes sleep
+
+People may run only as many sandboxes as their share says, and most of the time nobody uses them. So
+a personal sandbox that nobody used for a while goes to sleep: the server stops it, its files
+stay, and its place is free. The next prompt wakes it up.
+
+## The server decides
+
+Each host has two settings: after how long without use sandboxes sleep (30 minutes), and for how long
+people can keep one running anyway (8 hours). Once a minute, the server looks for sandboxes on
+connected hosts that nobody uses. A host doesn't know about prompts that wait, and could be wrong
+about access.
+
+| Counts for as long as it lasts | Counts when it happens |
+|---|---|
+| an agent or a subagent at work | the end of an agent's work |
+| a prompt, also one that waits for a place | looking at files |
+| a repository that is being cloned | starting a terminal, and typing in one |
+| a command, an upload or a download | starting the sandbox by hand |
+| a question to its owner, for a day | |
+
+- Typing is only known in the sandbox, so the server asks there right before it decides. Without an
+  answer, the sandbox stays awake.
+- What an open page asks for by itself doesn't count. Otherwise a forgotten tab would keep a sandbox
+  awake for ever. Neither does what programs print in a terminal.
+- Programs in the background don't count, because nobody can tell a useful one from a forgotten one.
+  Whoever needs one keeps the sandbox running for some hours.
+- While a host is offline, nothing is decided. After it returns, nothing falls asleep for a
+  minute, and not before the server has heard what its agents did.
+
+A question counts for a day only. A forgotten one would hold a place for ever otherwise, and by
+default people have only one. Then it is taken back, the session says so, and the next prompt goes on.
+
+## Sleeping is stopping
+
+To its host, a sandbox that sleeps is stopped like any other. So workers need to know nothing new,
+and older ones work too. Only the server remembers that it sleeps, until it runs again.
+
+- Its owner can also stop it, before or while it sleeps. Then it is stopped and not asleep.
+- If someone loses access or their host is disconnected, a sleeping sandbox counts as stopped for
+  that reason. It doesn't wake up by itself when they have access again.
+- An outage or a restore leaves it asleep, because nothing in it was interrupted.
+- Waking up needs a place, like any start. On a full host, a prompt waits as
+  [ADR 0036](0036-give-each-person-a-share-of-a-machine.md) says. Nobody is put to sleep sooner because
+  others wait.
+
+## Something can happen right then
+
+Falling asleep is one change. It holds the host, the sandbox and its sessions, and looks again whether
+anyone uses it. Whatever came first counts. If that is a prompt, the sandbox stays awake. If it is
+the sleep, the prompt wakes the sandbox as soon as its files are saved, and is answered once.
+
+## What sleep ends
+
+Everything that runs in the sandbox ends, such as a development server. Files stay, also those that a
+program saved just before.
+
+The agent daemon isn't in the sandbox. It stops by itself after 15 minutes without work, and saves its
+logins first, see [ADR 0033](0033-chatgpt-plans-are-each-persons-own-decision.md).
+
+## What doesn't sleep
+
+Separate sandboxes run until someone stops them, as before. They belong to one session each, and
+would need the same later.

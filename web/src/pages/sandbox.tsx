@@ -6,6 +6,7 @@ import {
   Code,
   Group,
   Loader,
+  Menu,
   Paper,
   Popover,
   ScrollArea,
@@ -86,6 +87,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
           ...connections.map(
             (connection) => [connection.name, <Git connection={connection} sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode],
           ),
+          ...(sandbox.sleeps ? [["Without use", <Sleep sandbox={sandbox} times={sandbox.sleeps} />] satisfies [string, ReactNode]] : []),
           ["Created", <When at={sandbox.createdAt} />],
         ]}
       />
@@ -116,6 +118,57 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
         </Section>
       )}
     </Page>
+  )
+}
+
+/** For how many hours people can keep a sandbox running, as far as an administrator lets them. */
+const HOURS = [1, 4, 8, 24, 72, 168]
+
+/** In the largest unit that it fills. */
+function long(minutes: number) {
+  const [count, unit] =
+    minutes % 1440 === 0 ? [minutes / 1440, "day"] : minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"]
+  return `${count} ${unit}${count === 1 ? "" : "s"}`
+}
+
+function Sleep({ sandbox, times }: { sandbox: Sandbox; times: NonNullable<Sandbox["sleeps"]> }) {
+  const keep = useChange((hours: number) => request("PATCH", `/sandboxes/${sandbox.id}`, { keepRunningHours: hours }))
+  const { idleMinutes, mostAwakeHours, awakeUntil } = times
+  const choices = [...new Set([...HOURS.filter((hours) => hours < mostAwakeHours), mostAwakeHours])].filter(Boolean)
+  const runs = ["starting", "waking", "running"].includes(sandbox.state)
+  return (
+    <Group gap="sm">
+      <Text size="sm">
+        {awakeUntil ? (
+          <>
+            Keeps running until <When at={awakeUntil} />
+          </>
+        ) : (
+          `Goes to sleep after ${long(idleMinutes)}, which ends what runs in it. Its files stay.`
+        )}
+      </Text>
+      {runs && awakeUntil && (
+        <Button size="compact-xs" variant="default" loading={keep.isPending} onClick={() => keep.mutate(0)}>
+          Let it sleep
+        </Button>
+      )}
+      {runs && !awakeUntil && choices.length > 0 && (
+        <Menu position="bottom-start" withArrow shadow="md">
+          <Menu.Target>
+            <Button size="compact-xs" variant="default" loading={keep.isPending}>
+              Keep running
+            </Button>
+          </Menu.Target>
+          <Menu.Dropdown>
+            {choices.map((hours) => (
+              <Menu.Item key={hours} onClick={() => keep.mutate(hours)}>
+                For {long(hours * 60)}
+              </Menu.Item>
+            ))}
+          </Menu.Dropdown>
+        </Menu>
+      )}
+    </Group>
   )
 }
 

@@ -21,6 +21,7 @@ use crate::{
     limits::{AgentSizeChange, LimitsChange, NEGATIVE, OwnShare, Share, SharesChange, TakenView},
     name::Name,
     sandboxes::{MachineUsage, Networks, Sandboxes, Unowned},
+    sleep::SleepTimes,
 };
 
 /// In seconds. The database enforces the same range.
@@ -158,7 +159,7 @@ async fn add(
     }
 }
 
-/// Changes only what is present, also inside of `limits` and `agents`.
+/// Changes only what is present, also inside of `limits` and `agents`, but not of `sleep`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HostChange {
@@ -167,6 +168,7 @@ struct HostChange {
     outage_limit_seconds: Option<i32>,
     limits: Option<LimitsChange>,
     agents: Option<AgentSizeChange>,
+    sleep: Option<SleepTimes>,
 }
 
 async fn change(
@@ -180,6 +182,9 @@ async fn change(
         return Err(Problem::mistake(
             "Choose an outage limit between 10 seconds and 86400, which is a day.",
         ));
+    }
+    if let Some(problem) = change.sleep.and_then(SleepTimes::problem) {
+        return Err(Problem::mistake(problem));
     }
     if change.limits.is_some_and(|limits| !limits.is_valid()) {
         return Err(Problem::mistake(NEGATIVE));
@@ -201,6 +206,9 @@ async fn change(
     }
     if let Some(seconds) = limit {
         hosts.set_outage_limit(&by, id, seconds).await?;
+    }
+    if let Some(times) = change.sleep {
+        hosts.set_sleep_times(&by, id, times).await?;
     }
     if let Some(limits) = change.limits {
         hosts.set_host_limits(&by, id, limits).await?;

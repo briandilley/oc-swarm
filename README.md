@@ -348,6 +348,14 @@ the models there any more.
 If a model server listens in your network, choose the swarm server there instead. That also works
 while your hosts are offline.
 
+### Unused sandboxes sleep
+
+A personal sandbox that nobody used for 30 minutes stops by itself, so that its place is free. Its
+files stay, and the next prompt wakes it up. This also ends programs in it, such as a development
+server. Whoever needs one for longer chooses "Keep running" on the page of the sandbox, for up to 8
+hours. You can change both times on the page of the host. Before this version, sandboxes ran until
+someone stopped them.
+
 ### Use virtual machines
 
 On a Linux host, sandboxes can also be small virtual machines. Each has its own Linux,

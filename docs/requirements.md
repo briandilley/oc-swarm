@@ -177,9 +177,13 @@ using OpenCode on personal computers and a shared pool of machines. See the
   or explicitly discard the workspace. Never push automatically. This prompt
   must not delay a security-related stop.
 - A client disconnect only detaches the client. Allow the user to reconnect
-  from another device. Keep the sandbox running through idle periods and
-  completed tasks until explicitly stopped, subject to operator limits,
-  revocation, or machine failure. Count idle sandboxes against capacity.
+  from another device. Keep the sandbox running through completed tasks,
+  subject to operator limits, revocation, or machine failure. Count idle
+  sandboxes against capacity while they run.
+- Put a personal sandbox to sleep once nobody has used it for as long as an
+  administrator chose for its host, 30 minutes by default. Its files stay, and the
+  next prompt wakes it up. Work in progress and an owner's own choice to keep it
+  running prevent that. See [ADR 0045](adr/0045-unused-sandboxes-sleep.md).
 - If a host worker loses contact with the platform, block new launches
   immediately. Stop work locally once the host's outage limit has passed
   since the last successful authorization check, even if the host still has

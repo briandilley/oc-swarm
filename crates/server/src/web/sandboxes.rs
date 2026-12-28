@@ -100,9 +100,13 @@ async fn create(
     Ok(Json(Added { id }))
 }
 
+/// Changes only what is present.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Change {
-    running: bool,
+    running: Option<bool>,
+    /// For how long it doesn't go to sleep, whether or not someone uses it. 0 ends that.
+    keep_running_hours: Option<i32>,
 }
 
 async fn change(
@@ -111,7 +115,12 @@ async fn change(
     Ids(id): Ids<Uuid>,
     Body(change): Body<Change>,
 ) -> Result<StatusCode, Problem> {
-    sandboxes.set_running(&by, id, change.running).await??;
+    if let Some(running) = change.running {
+        sandboxes.set_running(&by, id, running).await??;
+    }
+    if let Some(hours) = change.keep_running_hours {
+        sandboxes.keep_running(&by, id, hours).await??;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -349,6 +349,22 @@ impl Drop for Shown {
     }
 }
 
+/// Whether nobody has typed in any terminal of a sandbox for this long. What programs show there
+/// doesn't count. Otherwise says why nobody knows.
+pub async fn are_quiet(
+    sandboxes: &Sandboxes,
+    host: Uuid,
+    sandbox: Uuid,
+    owner: Uuid,
+    seconds: u64,
+) -> Result<bool, String> {
+    let list = Request::ListTerminals(ListTerminals {});
+    match sandboxes.hosts.ask(host, sandbox, owner, list).await? {
+        Body::Terminals(all) => Ok(all.terminals.iter().all(|one| one.idle_seconds >= seconds)),
+        _ => Err(LOST_HOST.into()),
+    }
+}
+
 async fn send(stream: &mut Stream, request: Request) -> io::Result<()> {
     let body = Some(request);
     streams::write(stream, &HelperRequest { body }).await

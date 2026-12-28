@@ -48,6 +48,7 @@ actions! {
     HostUndrained "host.undrained" "Stopped draining a host"
     HostRevoked "host.revoked" "Revoked a host"
     OutageLimitChanged "host.outage_limit_changed" "Changed a host's outage limit"
+    SleepChanged "host.sleep_changed" "Changed when unused sandboxes on a host go to sleep"
     MachineDrained "machine.drained" "Started draining a machine"
     MachineUndrained "machine.undrained" "Stopped draining a machine"
     HostLimitsChanged "host.limits_changed" "Changed how much of a host sandboxes may take"

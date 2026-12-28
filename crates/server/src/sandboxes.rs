@@ -68,6 +68,21 @@ pub struct Sandbox {
     pub network: Option<NetworkKind>,
     /// What it gets the next time it starts.
     machine_network: Option<NetworkKind>,
+    /// Missing if it never goes to sleep by itself.
+    sleeps: Option<Sleeps>,
+}
+
+/// When a sandbox goes to sleep.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Sleeps {
+    /// After so long without any use.
+    idle_minutes: i32,
+    /// How long its owner can keep it running anyway.
+    most_awake_hours: i32,
+    /// Until when they do, if so.
+    #[serde(with = "time::serde::rfc3339::option")]
+    awake_until: Option<OffsetDateTime>,
 }
 
 impl Sandbox {
@@ -98,12 +113,16 @@ pub struct MachineUsage {
 }
 
 #[derive(Clone, Copy, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 enum State {
     Starting,
     Running,
     Stopping,
     Stopped,
+    /// Nobody used it, so it stops until someone needs it.
+    FallingAsleep,
+    Asleep,
+    Waking,
     Deleting,
     Failed,
 }
@@ -129,21 +148,30 @@ struct Row {
     stopped_because: Option<Because>,
     network: Option<NetworkKind>,
     machine_network: Option<NetworkKind>,
+    asleep_since: Option<OffsetDateTime>,
+    awake_until: Option<OffsetDateTime>,
+    idle_minutes: i32,
+    most_awake_hours: i32,
 }
 
-const SANDBOX: &str = "SELECT s.*, host_id, m.network AS machine_network
-    FROM sandboxes s JOIN machines m ON m.id = machine_id";
+const SANDBOX: &str = "SELECT s.*, host_id, m.network AS machine_network, idle_minutes,
+        most_awake_hours
+    FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id";
 
 impl Row {
     fn describe(self, hosts: &Hosts) -> Sandbox {
         let row = self;
+        let asleep = row.asleep_since.is_some();
         let state = match (row.wanted.as_str(), row.reported.as_deref()) {
             // Keeps trying, even if it fails.
             ("deleted", _) => State::Deleting,
             (_, Some("failed")) => State::Failed,
             ("running", Some("running")) => State::Running,
+            ("running", _) if asleep => State::Waking,
             ("running", _) => State::Starting,
+            (_, Some("stopped")) if asleep => State::Asleep,
             (_, Some("stopped")) => State::Stopped,
+            _ if asleep => State::FallingAsleep,
             _ => State::Stopping,
         };
         let stopped_because = row.stopped_because.map(|reason| match reason {
@@ -154,7 +182,8 @@ impl Row {
             | Because::Memory
             | Because::Owner
             | Because::Sandbox
-            | Because::Waited => {
+            | Because::Waited
+            | Because::Unanswered => {
                 "It was stopped because its machine lost contact with the server or restarted."
             }
             Because::Restored => "It was stopped because the server was restored from a backup.",
@@ -178,6 +207,13 @@ impl Row {
             memory_mb: row.memory_mb,
             network: row.network,
             machine_network: row.machine_network,
+            sleeps: row.personal.then_some(Sleeps {
+                idle_minutes: row.idle_minutes,
+                most_awake_hours: row.most_awake_hours,
+                awake_until: row
+                    .awake_until
+                    .filter(|until| *until > OffsetDateTime::now_utc()),
+            }),
         }
     }
 }
@@ -1012,6 +1048,8 @@ impl Sandboxes {
                 "UPDATE sandboxes s SET reported = $3, problem = $4,
                      network = CASE WHEN known THEN $5 ELSE s.network END,
                      network_unknown = s.network_unknown AND NOT known,
+                     asleep_since = CASE WHEN s.wanted <> 'running' OR $3 <> 'running'
+                         THEN s.asleep_since END,
                      has_run = s.has_run OR $3 = 'running'
                  FROM (
                      SELECT m.id, tells_networks IS NOT FALSE AND NOT $6 AS known
@@ -1141,7 +1179,7 @@ async fn waiting_for_update(from: impl PgExecutor<'_>, host: Uuid) -> sqlx::Resu
     Ok(waiting.into_iter().collect())
 }
 
-async fn lock_host_of(change: &mut PgConnection, sandbox: Uuid) -> sqlx::Result<()> {
+pub(crate) async fn lock_host_of(change: &mut PgConnection, sandbox: Uuid) -> sqlx::Result<()> {
     sqlx::query(
         "SELECT 1 FROM hosts WHERE id = (
              SELECT host_id FROM sandboxes s JOIN machines m ON m.id = machine_id WHERE s.id = $1
@@ -1186,12 +1224,14 @@ pub async fn delete_in(
     Ok(Some(found.host_id))
 }
 
+/// One that slept and has to run is waking up until it does. If someone stops it, it isn't asleep.
 /// Nothing that waited to run there starts it again, once someone has stopped it. Locks all its
 /// sessions for that, because whoever stops it changes the others next.
 pub async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE sandboxes SET wanted = $2, stopped_because = NULL, reported = NULL, problem = '',
-             used_at = CASE WHEN $2 = 'running' THEN now() ELSE used_at END
+             used_at = CASE WHEN $2 = 'running' THEN now() ELSE used_at END,
+             asleep_since = CASE WHEN $2 = 'running' THEN asleep_since END, awake_until = NULL
          WHERE id = $1",
     )
     .bind(id)

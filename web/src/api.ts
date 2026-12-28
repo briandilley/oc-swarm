@@ -53,7 +53,7 @@ export type Sandbox = {
   /** Whether the person's sessions on the machine work in it together. */
   personal: boolean
   createdAt: string
-  state: "starting" | "running" | "stopping" | "stopped" | "deleting" | "failed"
+  state: "starting" | "running" | "stopping" | "stopped" | "falling-asleep" | "asleep" | "waking" | "deleting" | "failed"
   problem: string
   /** Why the swarm stopped it, if its owner didn't. */
   stoppedBecause: string | null
@@ -65,6 +65,9 @@ export type Sandbox = {
   network: NetworkKind | null
   /** What it gets the next time it starts. */
   machineNetwork: NetworkKind | null
+  /** When it goes to sleep without use, and until when its owner keeps it running anyway. Null if it
+   * never sleeps. */
+  sleeps: (SleepTimes & { awakeUntil: string | null }) | null
   /** Connections that weren't allowed, the latest first. */
   refused: { destination: string; reason: string; count: number; lastAt: string }[]
 }
@@ -172,7 +175,10 @@ export type Host = {
   online: boolean
   usage: Usage | null
 } & Limits &
-  AgentSize
+  AgentSize &
+  SleepTimes
+/** When unused sandboxes on a host go to sleep, and how long people can keep them running anyway. */
+export type SleepTimes = { idleMinutes: number; mostAwakeHours: number }
 export type Usage = {
   processors: number
   cpuPercent: number
@@ -426,6 +432,10 @@ export type Session = {
   offline: boolean
   /** The agent may have done more than the server knows about. */
   behind: boolean
+  /** Null if its sandbox doesn't sleep, or while the machine is offline. */
+  sandboxState: "falling-asleep" | "asleep" | "waking" | null
+  /** The same in words, unless something else says more. */
+  sandboxNote: string | null
 }
 /** With the prompts and answers that haven't reached the agent yet. */
 export type OpenSession = Session & {

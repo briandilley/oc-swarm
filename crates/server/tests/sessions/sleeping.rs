@@ -1,9 +1,11 @@
-//! What counts as use of a sandbox.
+//! What counts as use of a sandbox, and how one that nobody uses sleeps and wakes up.
 
 use axum::body::Bytes;
 use futures_util::stream::pending;
 use http_body_util::StreamBody;
 use hyper::body::Frame;
+
+use reqwest::Response;
 
 use super::*;
 use crate::support::{
@@ -11,7 +13,55 @@ use crate::support::{
     terminals::{Page, start},
 };
 
+/// How often the server looks for sandboxes that nobody uses, in seconds.
+const LOOKS: &str = "1";
+
 impl Place {
+    /// Where sandboxes go to sleep soon after an hour without use.
+    async fn sleepy() -> Self {
+        Self::with_both("", &[], &[("SWARM_TEST_SLEEP_LOOKS", LOOKS)]).await
+    }
+
+    /// Waits until a sandbox that nobody uses sleeps.
+    async fn falls_asleep(&self, sandbox: &str) -> Value {
+        self.an_hour_passes().await;
+        self.home.wait_until(sandbox, "asleep").await
+    }
+
+    /// Long enough for the server to look a few times.
+    async fn stays(&self, sandbox: &str, state: &str) {
+        for _ in 0..20 {
+            let shown = self.home.riley.json(sandbox).await;
+            assert_eq!(shown["state"], state, "{shown}");
+            sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// Everything that waits for the host's row now does so for a while, in the order in which it
+    /// came.
+    async fn hold_host(&self) {
+        let hold = "DO $$ BEGIN PERFORM 1 FROM hosts FOR UPDATE; PERFORM pg_sleep(6); END $$";
+        self.home.database.run(hold).await;
+    }
+
+    /// Whether Riley's sandbox runs.
+    async fn run_it(&self, sandbox: &str, running: bool) {
+        let change = json!({ "running": running });
+        done(self.home.riley.patch(sandbox, change).await).await;
+    }
+
+    /// Changes how long someone keeps a sandbox running.
+    async fn keep(&self, sandbox: &str, hours: i32) -> Response {
+        let change = json!({ "keepRunningHours": hours });
+        self.home.riley.patch(sandbox, change).await
+    }
+
+    /// Whether Riley may use the machine.
+    async fn give(&self, access: bool) {
+        let (alex, settings) = (&self.home.alex, &self.home.settings);
+        set_access(alex, settings, &person(alex, "riley").await, access).await;
+    }
+
     /// Whether anything goes on in a sandbox, and whether something did a moment ago.
     async fn uses(&self, sandbox: &str) -> (bool, bool) {
         let uses = format!(
@@ -176,4 +226,275 @@ async fn an_agent_uses_its_sandbox_until_it_has_nothing_to_do() {
         .await;
     place.an_hour_passes().await;
     assert!(place.uses(&sandbox).await.0);
+}
+
+fn said(entries: &[Value]) -> Vec<&str> {
+    let texts = of(entries, "text").into_iter();
+    texts.map(|entry| entry["text"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn an_unused_sandbox_sleeps_until_the_next_prompt() {
+    let mut place = Place::sleepy().await;
+    let sandbox = place.home.set_up_machine().await;
+    let other = place.home.create("Own").await;
+    let session = place.start_in(&sandbox, "say: One", json!({})).await;
+    let after = last_number(&turn(&place, &session, 0).await);
+    place
+        .home
+        .inside(&sandbox, "echo kept > /workspace/kept")
+        .await;
+    let shown = place.home.riley.json(&session).await;
+    assert!(shown["sandboxState"].is_null(), "{shown}");
+
+    // Riley typed in a terminal just now, which only the sandbox knows.
+    let riley = &place.home.riley;
+    let (terminal, mut page) = Page::new(riley, &sandbox).await;
+    page.run(riley, "echo typed").await;
+    place.an_hour_passes().await;
+    place.stays(&sandbox, "running").await;
+    drop(page);
+    support::terminals::end(riley, &terminal, false).await;
+
+    let shown = place.falls_asleep(&sandbox).await;
+    assert!(shown["stoppedBecause"].is_null(), "{shown}");
+    place.home.wait_until_ended(&sandbox).await;
+    let asleep = |session: &Value| session["sandboxState"] == "asleep";
+    let shown = riley.wait_for(&session, asleep).await;
+    assert_eq!(shown["state"], "idle");
+    assert!(shown["stoppedBecause"].is_null(), "{shown}");
+    assert_eq!(
+        shown["sandboxNote"],
+        "Your sandbox is asleep. Its files are safe. Your next prompt wakes it up."
+    );
+    // Only personal ones sleep.
+    let shown = riley.json(&other).await;
+    assert_eq!(shown["state"], "running");
+    assert!(shown["sleeps"].is_null(), "{shown}");
+
+    // It still does after the server restarted.
+    place.home.restart_server().await;
+    place.stays(&sandbox, "asleep").await;
+    place.prompt(&session, "say: Two").await;
+    let entries = turn(&place, &session, after).await;
+    assert_eq!(said(&entries), ["Two"]);
+    let shown = place.home.riley.json(&session).await;
+    assert!(shown["sandboxState"].is_null(), "{shown}");
+    assert!(shown["sandboxNote"].is_null(), "{shown}");
+    let kept = place.home.inside(&sandbox, "cat /workspace/kept").await;
+    assert_eq!(kept, "kept");
+    place.stays(&sandbox, "running").await;
+}
+
+/// Whichever is first, the prompt is answered exactly once.
+#[tokio::test]
+async fn a_prompt_can_come_just_when_a_sandbox_falls_asleep() {
+    let place = Place::sleepy().await;
+    let sandbox = place.home.set_up_machine().await;
+    let session = place.start_in(&sandbox, "say: One", json!({})).await;
+    let after = last_number(&turn(&place, &session, 0).await);
+    let soon = || sleep(Duration::from_secs(2));
+
+    // The prompt is first, and the server has seen before that nobody uses the sandbox.
+    let prompt = async {
+        sleep(Duration::from_secs(1)).await;
+        place.prompt(&session, "say: Two").await;
+    };
+    let sleeps = async {
+        soon().await;
+        place.an_hour_passes().await;
+    };
+    let runs = async {
+        for _ in 0..40 {
+            let shown = place.home.riley.json(&sandbox).await;
+            assert_eq!(shown["state"], "running", "{shown}");
+            sleep(Duration::from_millis(250)).await;
+        }
+    };
+    tokio::join!(place.hold_host(), prompt, sleeps, runs);
+    let entries = turn(&place, &session, after).await;
+    assert_eq!(said(&entries), ["Two"]);
+    let after = last_number(&entries);
+
+    // It falls asleep first, and the prompt wakes it up before it has even stopped.
+    let sleeps = async {
+        sleep(Duration::from_secs(1)).await;
+        place.an_hour_passes().await;
+        soon().await;
+        place.prompt(&session, "say: Three").await;
+    };
+    let wakes = place.home.wait_until(&sandbox, "waking");
+    tokio::join!(place.hold_host(), sleeps, wakes);
+    let entries = turn(&place, &session, after).await;
+    assert_eq!(said(&entries), ["Three"]);
+    let shown = place.home.riley.json(&session).await;
+    assert!(shown["stoppedBecause"].is_null(), "{shown}");
+}
+
+#[tokio::test]
+async fn an_old_question_is_taken_back() {
+    let place = Place::sleepy().await;
+    let riley = &place.home.riley;
+    let sandbox = place.home.set_up_machine().await;
+    let session = place
+        .start_in(&sandbox, "shell: echo Hello", json!({}))
+        .await;
+    let entries = until(&place, &session, 0, |all| !of(all, "asks").is_empty()).await;
+    let after = last_number(&entries);
+    place.an_hour_passes().await;
+    place.stays(&sandbox, "running").await;
+
+    let old = "UPDATE session_questions SET asked_at = now() - interval '25 hours'";
+    place.home.database.run(old).await;
+    place.home.wait_until(&sandbox, "asleep").await;
+    let stopped = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    let shown = riley.wait_for(&session, stopped).await;
+    assert_eq!(
+        shown["stoppedBecause"],
+        "The agent asked you something and got no answer for a day. The question was taken back, \
+         and the sandbox went to sleep. Your next prompt wakes it up, and the agent goes on."
+    );
+    assert_eq!(place.home.database.count("session_questions").await, "0");
+    place.prompt(&session, "say: Two").await;
+    let entries = until(&place, &session, after, |all| said(all).contains(&"Two")).await;
+    assert!(!entries.is_empty());
+    let shown = place.wait_for_state(&session, "idle").await;
+    assert!(shown["stoppedBecause"].is_null(), "{shown}");
+}
+
+#[tokio::test]
+async fn nothing_wakes_a_sandbox_that_was_lost_or_stopped() {
+    let place = Place::sleepy().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let sandbox = place.home.set_up_machine().await;
+    let session = place.start_in(&sandbox, "say: One", json!({})).await;
+    let after = last_number(&turn(&place, &session, 0).await);
+
+    place.falls_asleep(&sandbox).await;
+    place.give(false).await;
+    let shown = place.home.wait_until(&sandbox, "stopped").await;
+    let why = "It was stopped because you lost access to its machine.";
+    assert_eq!(shown["stoppedBecause"], why);
+    let prompt = json!({ "text": "say: Never" });
+    let refusal = riley.post(&format!("{session}/prompts"), prompt).await;
+    assert_eq!(refusal.status(), StatusCode::CONFLICT);
+    // Riley's own prompt still starts it later, like any other that stopped.
+    place.give(true).await;
+    place.stays(&sandbox, "stopped").await;
+    place.prompt(&session, "say: Two").await;
+    assert_eq!(said(&turn(&place, &session, after).await), ["Two"]);
+
+    // Stopping one that sleeps leaves nothing to wake.
+    place.falls_asleep(&sandbox).await;
+    place.run_it(&sandbox, false).await;
+    let shown = place.home.wait_until(&sandbox, "stopped").await;
+    assert!(shown["stoppedBecause"].is_null(), "{shown}");
+
+    place.run_it(&sandbox, true).await;
+    place.home.wait_until(&sandbox, "running").await;
+    place.falls_asleep(&sandbox).await;
+    let revoke = format!("{}/revoke", place.home.host);
+    done(alex.post(&revoke, Value::Null).await).await;
+    let shown = riley.json(&sandbox).await;
+    let why = "It was stopped because an administrator disconnected its machine.";
+    assert_eq!(shown["stoppedBecause"], why);
+}
+
+#[tokio::test]
+async fn a_sleeping_sandbox_leaves_its_place_to_others() {
+    let place = Place::sleepy().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let shares = json!({ "shares": support::home::shares(3, 1) });
+    done(alex.patch(&place.home.settings, shares).await).await;
+    let sandbox = place.home.set_up_machine().await;
+    let first = place.start_in(&sandbox, "say: One", json!({})).await;
+    let after = last_number(&turn(&place, &first, 0).await);
+
+    let second = place.start("say: Two").await;
+    let waits = |session: &Value| session["waits"].is_object();
+    riley.wait_for(&second, waits).await;
+    place.falls_asleep(&sandbox).await;
+    turn(&place, &second, 0).await;
+
+    // Waking it up needs a place like anything else.
+    place.prompt(&first, "say: Three").await;
+    let shown = riley.wait_for(&first, waits).await;
+    assert_eq!(shown["waits"]["for"], "share");
+    assert_eq!(shown["sandboxState"], "asleep");
+    assert!(shown["sandboxNote"].is_null(), "{shown}");
+    let own = place.sandbox(&second).await;
+    place.run_it(&own, false).await;
+    assert_eq!(said(&turn(&place, &first, after).await), ["Three"]);
+}
+
+#[tokio::test]
+async fn people_and_administrators_choose_when_sandboxes_sleep() {
+    let place = Place::sleepy().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let sandbox = place.home.set_up_machine().await;
+    place.home.wait_until(&sandbox, "running").await;
+    let shown = riley.json(&sandbox).await;
+    let usual = json!({ "idleMinutes": 30, "mostAwakeHours": 8, "awakeUntil": null });
+    assert_eq!(shown["sleeps"], usual);
+
+    let set = async |by: &Browser, idle: i32, most: i32| {
+        let times = json!({ "idleMinutes": idle, "mostAwakeHours": most });
+        by.patch(&place.home.host, json!({ "sleep": times })).await
+    };
+    assert_eq!(set(riley, 5, 0).await.status(), StatusCode::FORBIDDEN);
+    for (idle, most) in [(4, 8), (10_081, 8), (30, -1), (30, 169)] {
+        refused(set(alex, idle, most).await, StatusCode::BAD_REQUEST).await;
+    }
+
+    done(place.keep(&sandbox, 8).await).await;
+    place.an_hour_passes().await;
+    place.stays(&sandbox, "running").await;
+    refused(place.keep(&sandbox, 9).await, StatusCode::CONFLICT).await;
+    // Less than what Riley chose already.
+    done(set(alex, 60, 2).await).await;
+    let hours = "SELECT round(extract(epoch FROM awake_until - now()) / 3600)::text FROM sandboxes";
+    assert_eq!(place.home.database.text(hours).await, "2");
+    let log = audit(alex).await;
+    let entry = log.iter().flatten().find(|text| text.contains("after 60"));
+    assert_eq!(
+        entry.unwrap(),
+        "Asleep after 60 minutes, kept running for up to 2 hours. Was 30 minutes and 8 hours"
+    );
+
+    // Ending it counts as use, so it doesn't sleep at once.
+    done(set(alex, 30, 2).await).await;
+    done(place.keep(&sandbox, 0).await).await;
+    place.stays(&sandbox, "running").await;
+    place.falls_asleep(&sandbox).await;
+    refused(place.keep(&sandbox, 1).await, StatusCode::CONFLICT).await;
+
+    place.run_it(&sandbox, true).await;
+    place.home.wait_until(&sandbox, "running").await;
+    done(place.keep(&sandbox, 1).await).await;
+    place.run_it(&sandbox, false).await;
+    let shown = place.home.wait_until(&sandbox, "stopped").await;
+    assert!(shown["sleeps"]["awakeUntil"].is_null(), "{shown}");
+}
+
+/// The server first has to hear what happened there.
+#[tokio::test]
+async fn nothing_falls_asleep_right_after_an_outage() {
+    let settings = [("SWARM_TEST_SLEEP_LOOKS", "12")];
+    let mut place = Place::with_both("", &[], &settings).await;
+    let sandbox = place.home.set_up_machine().await;
+    let session = place.start_in(&sandbox, "say: One", json!({})).await;
+    turn(&place, &session, 0).await;
+    place.home.kill_worker().await;
+    place.an_hour_passes().await;
+    place.home.start_worker_again().await;
+    // Its agent daemon is still open, so the server caught up with it before anything else.
+    for _ in 0..20 {
+        let shown = place.home.riley.json(&sandbox).await;
+        let state = shown["state"].as_str().unwrap();
+        assert!(!["falling-asleep", "asleep"].contains(&state), "{shown}");
+        sleep(Duration::from_millis(250)).await;
+    }
+    let behind = "SELECT count(*)::text FROM sessions WHERE behind";
+    assert_eq!(place.home.database.text(behind).await, "0");
+    place.home.wait_until(&sandbox, "asleep").await;
 }

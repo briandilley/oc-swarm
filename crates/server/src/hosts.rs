@@ -25,6 +25,7 @@ use crate::{
     identity::SignedIn,
     limits::{AgentSize, AgentSizeChange, Limits, LimitsChange, Share, Shares, SharesChange},
     name::{Name, name_taken},
+    sleep::SleepTimes,
     stops::{Because, stop_all_on, stop_on_machine, stop_without_access},
     token::Token,
 };
@@ -65,6 +66,9 @@ pub struct Host {
     pub draining: bool,
     pub revoked: bool,
     pub outage_limit_seconds: i32,
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    sleep: SleepTimes,
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub limits: Limits,
@@ -578,7 +582,8 @@ pub enum Admission {
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
     last_seen_at, may_work_until, needs_update, tells_networks, reaches_models, draining,
     revoked, outage_limit_seconds, backends, max_running, max_cpu_millis, max_memory_mb,
-    max_storage_mb, agent_cpu_millis, agent_memory_mb FROM hosts";
+    max_storage_mb, agent_cpu_millis, agent_memory_mb, idle_minutes, most_awake_hours
+    FROM hosts";
 
 impl Hosts {
     pub fn new(pool: PgPool) -> Self {
@@ -1397,6 +1402,55 @@ impl Hosts {
             .by(&by.username)
             .about(&name)
             .detail(&format!("{seconds} seconds. Was {old} seconds"))
+            .record(&mut *change)
+            .await?;
+        change.commit().await
+    }
+
+    /// Also ends sooner what people keep running for longer than they now may.
+    pub async fn set_sleep_times(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        times: SleepTimes,
+    ) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let Some(name) = lock_host(&mut change, id).await? else {
+            return Ok(());
+        };
+        let old: SleepTimes =
+            sqlx::query_as("SELECT idle_minutes, most_awake_hours FROM hosts WHERE id = $1")
+                .bind(id)
+                .fetch_one(&mut *change)
+                .await?;
+        if old == times {
+            return Ok(());
+        }
+        sqlx::query("UPDATE hosts SET idle_minutes = $2, most_awake_hours = $3 WHERE id = $1")
+            .bind(id)
+            .bind(times.idle_minutes)
+            .bind(times.most_awake_hours)
+            .execute(&mut *change)
+            .await?;
+        sqlx::query(
+            "UPDATE sandboxes SET awake_until = now() + make_interval(hours => $2)
+             WHERE id IN (
+                 SELECT s.id FROM sandboxes s JOIN machines m ON m.id = machine_id
+                 WHERE host_id = $1 AND awake_until > now() + make_interval(hours => $2)
+                 ORDER BY s.id FOR UPDATE OF s)",
+        )
+        .bind(id)
+        .bind(times.most_awake_hours)
+        .execute(&mut *change)
+        .await?;
+        Entry::new(Action::SleepChanged)
+            .by(&by.username)
+            .about(&name)
+            .detail(&format!(
+                "Asleep after {} minutes, kept running for up to {} hours. Was {} minutes and {} \
+                 hours",
+                times.idle_minutes, times.most_awake_hours, old.idle_minutes, old.most_awake_hours
+            ))
             .record(&mut *change)
             .await?;
         change.commit().await
