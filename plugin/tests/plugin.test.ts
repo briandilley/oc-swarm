@@ -934,17 +934,21 @@ test("no key leaves OpenCode without a clear yes, and each only once", async () 
   let requests = ""
   let version = VERSION
   let then: "keep" | "lose" | "refuse" = "keep"
-  const kept: { id: string; name: string }[] = [{ id: "a", name: "Work" }]
+  const kept: { id: string; name: string; chosenId?: string }[] = [{ id: "a", name: "Work" }]
   const server = createWebServer(async (request, response) => {
     let body = ""
     for await (const part of request) body += part
     requests += `${request.method} ${request.url} ${body}\n`
     response.setHeader("swarm-device-version", version)
-    if (request.method === "GET") return response.end(JSON.stringify(request.url === "/api/device/ai-connections" ? kept : []))
+    if (request.method === "GET") {
+      const machine = { id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }
+      const path = request.url!.replace("/api/device", "").replace("?withSignIns=true", "")
+      return response.end(JSON.stringify(path === "/ai-connections" ? kept : path === "/machines" ? [machine] : []))
+    }
     const one: Sent = JSON.parse(body)
     sent.push(one)
     if (then === "refuse") return response.writeHead(422).end(JSON.stringify({ error: "Not this one." }))
-    if (then === "keep") kept.push({ id: one.id, name: one.name })
+    if (then === "keep") kept.push({ id: "kept", name: one.name, chosenId: one.id })
     // Either way, the plugin gets no answer.
     response.destroy()
   })
@@ -1014,10 +1018,18 @@ test("no key leaves OpenCode without a clear yes, and each only once", async () 
     await pickKey(terminal, "Work key", "First")
     await terminal.command("yes")
     await terminal.shows("First was added")
+    // From then on, it goes by the ID that the server gave it.
+    await terminal.enter()
+    await terminal.shows(/Somewhere Linux/)
+    await terminal.enter()
+    await terminal.shows("Which AI connection should it use?")
+    await terminal.enter()
+    await terminal.shows("Model for First")
     await terminal.escape()
+    assert.match(requests, /GET \/api\/device\/ai-connections\/kept\/models/)
     const [{ id, ...first }] = sent as unknown as [Sent]
     assert.deepEqual(first, { name: "First", provider: "anthropic", key: "sk-ant-api03-planted" })
-    assert.deepEqual([sent.length, kept.at(-1)], [1, { id, name: "First" }])
+    assert.deepEqual([sent.length, kept.at(-1)], [1, { id: "kept", name: "First", chosenId: id }])
     // It never arrives, and nothing sends it again.
     then = "lose"
     await pickKey(terminal, "Work key", "Second")

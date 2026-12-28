@@ -493,12 +493,13 @@ async fn a_device_adds_an_ai_connection_once() {
     let work = Uuid::new_v4();
     let send = || laptop.post(path, new(work, json!({})));
     let sent = tokio::join!(send(), send(), send(), send());
-    for answer in [sent.0, sent.1, sent.2, sent.3, send().await] {
-        assert_eq!(answer.status(), StatusCode::NO_CONTENT);
-    }
     let list = riley.json(path).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
     let connection = list[0]["id"].as_str().unwrap();
+    // Each answer has the ID to use it by.
+    for answer in [sent.0, sent.1, sent.2, sent.3, send().await] {
+        assert_eq!(done(answer).await, json!({ "id": connection }));
+    }
     assert_eq!(list[0]["device"], "Riley's laptop");
 
     let id = Uuid::new_v4();
@@ -525,9 +526,11 @@ async fn a_device_adds_an_ai_connection_once() {
 
     // Nobody learns anything about someone else's. The same ID, name and key are new to them.
     assert_eq!(alex.json(path).await, json!([]));
-    let mine = other.post(path, new(work, json!({}))).await;
-    assert_eq!(mine.status(), StatusCode::NO_CONTENT);
-    assert_eq!(alex.json(path).await.as_array().unwrap().len(), 1);
+    let mine = done(other.post(path, new(work, json!({}))).await).await;
+    let theirs = alex.json(path).await;
+    assert_eq!(theirs.as_array().unwrap().len(), 1);
+    assert_eq!(theirs[0]["id"], mine["id"]);
+    assert_ne!(mine["id"], *connection);
     assert_eq!(riley.json(path).await, list);
     assert_eq!(audit(&alex).await, before);
 
@@ -545,7 +548,10 @@ async fn a_device_adds_an_ai_connection_once() {
         assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{method} {rest}");
     }
     let seen = done(laptop.get(path).await).await;
-    assert_eq!(seen, json!([{ "id": connection, "name": "Work" }]));
+    assert_eq!(
+        seen,
+        json!([{ "id": connection, "name": "Work", "chosenId": work }])
+    );
 
     // It stays without the device, and still says where it came from.
     done(laptop.post("/sign-out", Value::Null).await).await;

@@ -232,6 +232,9 @@ struct Choice {
     /// Machines where it doesn't work before their host has an update.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     outdated: Vec<Outdated>,
+    /// What the device chose that added it, so that one whose answer got lost finds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chosen_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -257,6 +260,7 @@ async fn ai_connections(
         sign_in_at: (!plan.usable).then(|| format!("/ai/claude/{}", plan.id)),
         name: plan.name,
         outdated: Vec::new(),
+        chosen_id: None,
     });
     let chatgpt = plans.chatgpt(&by).await?.into_iter();
     let chatgpt = chatgpt.filter(|plan| plan.usable).map(|plan| Choice {
@@ -265,6 +269,7 @@ async fn ai_connections(
         machines: Some(plan.machines.iter().map(|machine| machine.id).collect()),
         sign_in_at: None,
         outdated: Vec::new(),
+        chosen_id: None,
     });
     let all = connections.list(&by).await?.into_iter();
     let choices = all.map(|one| Choice {
@@ -273,6 +278,7 @@ async fn ai_connections(
         machines: None,
         sign_in_at: None,
         outdated: Vec::new(),
+        chosen_id: one.chosen_id,
     });
     let shared = models.offered(&by).await?.map(|one| Choice {
         id: one.id,
@@ -280,6 +286,7 @@ async fn ai_connections(
         machines: Some(one.machines),
         sign_in_at: None,
         outdated: one.outdated,
+        chosen_id: None,
     });
     let all = choices.chain(claude).chain(chatgpt).chain(shared);
     Ok(Json(all.collect()))
@@ -287,11 +294,17 @@ async fn ai_connections(
 
 #[derive(Deserialize)]
 struct NewConnection {
-    /// Chosen by the device, so that sending it again adds nothing else.
+    /// Chosen by the device, so that sending it again adds nothing else. The connection gets
+    /// another one.
     id: Uuid,
     name: String,
     provider: String,
     key: Secret,
+}
+
+#[derive(Serialize)]
+struct AddedConnection {
+    id: Uuid,
 }
 
 /// Only for services whose address the server knows itself. Whoever has the device's token
@@ -300,7 +313,7 @@ async fn add_connection(
     State(connections): State<AiConnections>,
     by: SignedIn,
     Body(new): Body<NewConnection>,
-) -> Result<StatusCode, Problem> {
+) -> Result<Json<AddedConnection>, Problem> {
     let provider = Provider::try_from(new.provider).ok();
     let provider = provider.filter(|provider| *provider != Provider::Compatible);
     let provider = provider.ok_or(Problem::mistake(
@@ -312,7 +325,7 @@ async fn add_connection(
         .add_once(&by, new.id, &name, &service, &key)
         .await?
     {
-        Added::Done => Ok(StatusCode::NO_CONTENT),
+        Added::Done(id) => Ok(Json(AddedConnection { id })),
         Added::NameTaken => Err(Problem::name_taken("connection", name.as_str())),
         Added::Known(name) => Err(Problem::mistake(format!(
             "You already added this key. Its connection is called {name}."

@@ -88,6 +88,8 @@ export type Choice = {
   signInAt?: string
   /** Machines where it doesn't work before their host has an update. */
   outdated?: { machine: string; why: string }[]
+  /** What the device chose that added it. Older servers have that as its `id`. */
+  chosenId?: string
 }
 /** One of the person's own ChatGPT accounts, on one host. */
 export type ChatgptPlan = {
@@ -259,7 +261,7 @@ export type NewSession = {
 }
 /** An AI key that the person copies from OpenCode. */
 export type NewConnection = {
-  /** Chosen here, so that sending it again adds nothing else. */
+  /** Chosen here, so that sending it again adds nothing else. The connection gets another one. */
   id: string
   name: string
   provider: string
@@ -337,8 +339,15 @@ export const connectionChoices = (access: Access) => ask<Choice[]>(access, "GET"
 /** The same, from a server that also takes new ones. A key must never go to one that doesn't. */
 export const connectionsToExtend = (access: Access) =>
   ask<Choice[]>(access, "GET", "/ai-connections", { oldest: TAKES_KEYS })
-export const addConnection = (access: Access, body: NewConnection) =>
-  ask<void>(access, "POST", "/ai-connections", { body, oldest: TAKES_KEYS })
+/** Returns the ID to use it by. */
+export const addConnection = async (access: Access, body: NewConnection) => {
+  const added = await ask<{ id: string } | undefined>(access, "POST", "/ai-connections", { body, oldest: TAKES_KEYS })
+  // Older servers keep the one that was chosen, and don't answer with any.
+  return added?.id ?? body.id
+}
+/** The same for one that may have arrived. */
+export const addedConnection = async (access: Access, chosen: string) =>
+  (await aiConnections(access)).find(({ id, chosenId = id }) => chosenId === chosen)?.id
 export const models = (access: Access, connection: string) =>
   ask<Choice[]>(access, "GET", `/ai-connections/${encodeURIComponent(connection)}/models`, {
     patience: PATIENCE_FOR_MODELS,

@@ -25,7 +25,7 @@ import { type Local, localRepository, type Repository, webAddress } from "./repo
 import {
   type Access,
   addConnection,
-  aiConnections,
+  addedConnection,
   answer,
   approvePlan,
   arrived,
@@ -599,17 +599,16 @@ export class Swarm {
     const account = await this.chooseAccount()
     const name = account && (await this.nameFor(account, theirs))
     if (!account || !name || !(await this.confirmCopy(account, name))) return
-    const id = randomUUID()
     try {
       const key = await readKey(this.context, account)
-      await this.patiently(this.sendKey({ id, name, provider: account.provider, key }), "Copying the key…")
+      const sent = this.sendKey({ id: randomUUID(), name, provider: account.provider, key })
+      return { id: await this.patiently(sent, "Copying the key…"), name }
     } catch (error) {
       if (!(error instanceof Problem) || isSignedOut(error)) throw error
       const other = `You can also enter a key at ${this.server}/ai.`
       await this.tell(`${name} wasn't added`, `${error.message}\n\n${other}`)
       return
     }
-    return { id, name }
   }
 
   /** Lists all of them, because people look for one that is missing. */
@@ -672,12 +671,13 @@ export class Swarm {
     return false
   }
 
+  /** Returns the ID of the new connection. */
   private sendKey(body: NewConnection) {
     return this.once(
       body.id,
       async (access) => {
         try {
-          await addConnection(access, body)
+          return await addConnection(access, body)
         } catch (error) {
           if (error instanceof Problem && error.passes)
             this.context.ui.toast.show({ message: "The connection was lost. Finding out whether the key arrived…" })
@@ -686,9 +686,8 @@ export class Swarm {
           // Finding out may take long, and doesn't need it.
           body.key = ""
         }
-        return true
       },
-      async (access) => (await aiConnections(access)).some(({ id }) => id === body.id) || undefined,
+      (access) => addedConnection(access, body.id),
       NOT_ADDED,
     )
   }

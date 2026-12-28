@@ -34,12 +34,15 @@ pub struct AiConnection {
     device: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
+    /// What that device chose, to recognize it by. Everything else goes by `id`.
+    #[serde(skip)]
+    pub chosen_id: Option<Uuid>,
 }
 
 /// What became of a connection that a device wants to add.
 pub enum Added {
-    /// Now, or when the device sent the same before.
-    Done,
+    /// Now, or when the device sent the same before. With the ID that it has here.
+    Done(Uuid),
     NameTaken,
     /// The person has this key already, as a connection with this name.
     Known(String),
@@ -58,7 +61,7 @@ impl AiConnections {
     /// [`crate::agent_models`].
     pub async fn list(&self, of: &SignedIn) -> sqlx::Result<Vec<AiConnection>> {
         sqlx::query_as(
-            "SELECT id, name, provider, address, device, created_at FROM ai_connections
+            "SELECT id, name, provider, address, device, created_at, chosen_id FROM ai_connections
              WHERE owner_id = $1 AND api_key IS NOT NULL ORDER BY lower(name)",
         )
         .bind(of.user_id)
@@ -95,10 +98,10 @@ impl AiConnections {
             .bind(by.user_id)
             .execute(&mut *change)
             .await?;
-        let before = "SELECT 1 FROM ai_connections WHERE owner_id = $1 AND chosen_id = $2";
-        let before = sqlx::query(before).bind(by.user_id).bind(chosen);
-        if before.fetch_optional(&mut *change).await?.is_some() {
-            return Ok(Added::Done);
+        let before = "SELECT id FROM ai_connections WHERE owner_id = $1 AND chosen_id = $2";
+        let before = sqlx::query_scalar(before).bind(by.user_id).bind(chosen);
+        if let Some(id) = before.fetch_optional(&mut *change).await? {
+            return Ok(Added::Done(id));
         }
         let theirs: Vec<(Uuid, String, Vec<u8>)> = sqlx::query_as(
             "SELECT id, name, api_key FROM ai_connections
@@ -117,11 +120,11 @@ impl AiConnections {
         let added = self
             .insert(&mut change, by, Some(chosen), name, service, key)
             .await?;
-        if added.is_none() {
+        let Some(id) = added else {
             return Ok(Added::NameTaken);
-        }
+        };
         change.commit().await?;
-        Ok(Added::Done)
+        Ok(Added::Done(id))
     }
 
     /// Returns its ID, or nothing if the name is taken.
