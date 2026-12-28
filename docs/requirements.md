@@ -240,17 +240,20 @@ using OpenCode on personal computers and a shared pool of machines. See the
 
 ### Development servers and port forwarding
 
-- List detected listening ports privately for the sandbox owner in OpenCode.
-  Allow manual port entry. Detection alone never exposes a service. The
-  owner selects one port and explicitly opens a preview or starts a forward.
+- List detected listening ports privately for the sandbox owner in OpenCode
+  and on the web page. Allow manual port entry. Detection alone never exposes
+  a service. The owner selects one port and explicitly opens a preview or
+  starts a forward.
 - At launch, let the sandbox owner open a private browser preview from
   OpenCode or web settings. Require platform authentication and isolate
   preview content from the platform's settings and administrative pages.
 - Also support explicit TCP forwarding from a sandbox service to a loopback
   port on the owner's device. Keep sandbox services off the LAN.
-- Bind approval to the original listener. When it exits, close the preview
-  or forward. Require the owner to reopen it for any replacement listener,
-  even on the same port. Hot reloads that preserve the listener can continue.
+- Opening a port covers whatever listens on it in that sandbox, so a
+  development server can restart. Show which program listens now. While none
+  does, say so and keep trying. Close the preview or forward when the owner
+  closes it, signs out or loses access, when the sandbox stops, or after 24
+  hours without use.
 
 ### Shared local models
 
