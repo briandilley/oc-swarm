@@ -1052,6 +1052,33 @@ test("remote agents still answer after OpenCode loaded its plugins again, and an
   }
 })
 
+test("a question that this version doesn't know leads to the web page", async () => {
+  const file = join(laptop.home, "plugin/src/conversation.ts")
+  const right = await readFile(file, "utf8")
+  const known = "const known = complete"
+  assert.ok(right.includes(known), `no ${known}`)
+  const session = await onMachine()
+  try {
+    // As if the server had a new kind of question.
+    await writeFile(file, right.replace(known, "const known = false"))
+    laptop.run("service", "restart")
+    const terminal = await laptop.opencode("project", "--session", session.id)
+    await session.send("$ echo unknown")
+    const { fields } = await session.form()
+    assert.deepEqual(fields[0].options.map(({ value }: { value: string }) => value), ["refuse"])
+    const { server } = JSON.parse(await readFile(laptop.account, "utf8"))
+    const page = `${server}/sessions/${await session.remote()}`
+    assert.ok(fields[0].description.includes(`Update it, or answer here:\n${page}`), fields[0].description)
+    await terminal.shows(/The agent asks something\. .*doesn't know this question/)
+    await terminal.capture("native-unknown-question")
+    assert.doesNotMatch(terminal.text(), /Allow once/)
+    await terminal.close()
+  } finally {
+    await writeFile(file, right)
+    laptop.run("service", "restart")
+  }
+})
+
 test("Alex can only allow a long command once they saw its end", async () => {
   const lines = Array.from({ length: 40 }, (_, at) => `echo line-${at}`)
   const long = `$ ${lines.join("⏎")}`
@@ -2108,6 +2135,18 @@ test("whatever fails in the plugin, no local agent goes on with what a remote on
     await breaks("native.ts", "await permission.hook(", "await (permission as any).gone(")
     await local(there)
     await there.ends(/^Problem: This version of OpenCode can't show remote sessions/)
+    // The terminal says so too, and what works instead.
+    const terminal = await laptop.opencode()
+    await terminal.command("/swarm")
+    await terminal.shows("Remote agents")
+    await terminal.command(MACHINE)
+    await terminal.shows(/Remote sessions can't open here .*\/sessions\/new /)
+    const { devDependencies } = JSON.parse(await readFile(join(laptop.home, "plugin/package.json"), "utf8"))
+    await terminal.shows(`or OpenCode ${devDependencies["@opencode/cli"]}.`)
+    await terminal.capture("native-not-here")
+    await terminal.enter()
+    assert.deepEqual(await laptop.opens(), [`${JSON.parse(await readFile(laptop.account, "utf8")).server}/sessions/new`])
+    await terminal.close()
     await writeFile(source("native.ts"), guards)
     await breaks("native.ts", '() => session.hook("compaction", refuse)', "() => (session as any).gone()")
     await local(moved)

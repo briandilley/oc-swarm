@@ -40,7 +40,7 @@ the whole name, because they could be the same folder as another machine's. A ne
 machine that Alex chose. So a prompt goes there even if the machine got another name since.
 
 If OpenCode lacks something that the plugin needs for all this, the plugin lets no agent answer in a machine's folder,
-and `/swarm` opens our own pages. OpenCode drops a whole plugin, with all of its hooks, if one of its changes to
+and `/swarm` says so and leads to the web page. OpenCode drops a whole plugin, with all of its hooks, if one of its changes to
 agents, models or tools throws. So ours catch everything. Every other protection that this OpenCode has still holds,
 also in Alex's projects. Without the plugin, nothing refuses such a session. A local agent could then read what the
 remote one wrote, but the settings in the folder allow its tools nothing.
@@ -166,8 +166,8 @@ notice. The owner accepted this on 27 December 2026.
 
 If the hook changes:
 
-- Remote agents go on working. The web page, `/swarm` with our own pages, and the tools of local agents still work.
-- If the hook is gone, the plugin says so when OpenCode starts, and `/swarm` opens our own pages. Sessions on machines that
+- Remote agents go on working. The web page and the tools of local agents still work.
+- If the hook is gone, the plugin says so when OpenCode starts, and `/swarm` leads to the web page. Sessions on machines that
   are in OpenCode's list can be read, and refuse to go on.
 - If OpenCode doesn't call it any more, it loads a small file of ours in its place, which says so at the next prompt. We name
   a file and never a package. OpenCode would get a package from npm, where anyone could publish one with that name.

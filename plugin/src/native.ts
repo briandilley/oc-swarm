@@ -56,7 +56,7 @@ type Emit = (part: Part) => void
 /** Never the name of a package, because OpenCode would get that from npm without our hook. */
 const PACKAGE = new URL("./no-hook.ts", import.meta.url).href
 const NOT_HERE =
-  "This version of OpenCode can't show remote sessions as its own, so the swarm uses its own pages. Your agents aren't affected. An update of the swarm's plugin may help."
+  "This version of OpenCode can't show remote sessions. Your agents aren't affected. An update of the swarm's plugin may help, or OpenCode 2.6.7. Until then, use the web page."
 const NOT_LOCAL = "This session works on another machine, so nothing in it runs on this computer."
 const NO_COMMANDS = "Not in a remote session"
 /** The only command that does something there. Every app of OpenCode offers it, also on a phone. */
@@ -1604,10 +1604,12 @@ function partOf(item: Item, written: Map<string, number>, open: Set<string>, emi
  */
 async function answerIn(context: Context, local: string, remote: string, question: Question, over: AbortSignal) {
   const { title, about, command, inputs, session } = wanted(question)
+  const page = question.unknown && `${(await load())?.server}/sessions/${encodeURIComponent(remote)}`
+  const elsewhere = page && `This version of the plugin doesn't know this question. Update it, or answer here:\n${page}`
   // All of it is in the text of the field, because no other part of a form shows in every app: the terminal leaves out
   // the title of the field, and others that of the form.
   const does = inputs.map(([name, value]) => `${inLine(name)}: ${value}`)
-  const details = [`${title}.`, about, command && `$ ${command}`, ...does]
+  const details = [`${title}.`, elsewhere, about, command && `$ ${command}`, ...does]
     .filter(Boolean)
     .join("\n\n")
   const all = visible(details)

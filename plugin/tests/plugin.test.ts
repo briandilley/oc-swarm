@@ -607,7 +607,21 @@ async function startSession(aiConnectionId: string, ...lines: string[]) {
   return id as string
 }
 
-test("a question is noticed during local work, and only answered on purpose", async () => {
+/** Decides in a session of OpenCode, where a question opens by itself. */
+async function decideHere(terminal: Terminal, answer: "once" | "session") {
+  await terminal.shows("Allow once")
+  await terminal.answer(...(answer === "session" ? ["\x1b[B", "\r"] : ["\r"]))
+}
+
+/** Opens the newest session on the swarm's own page. */
+async function openPage(terminal: Terminal, title: string | RegExp) {
+  await terminal.command("/swarm-pages")
+  await terminal.shows("Remote sessions")
+  await terminal.shows(title)
+  await terminal.enter()
+}
+
+test("a question is noticed during local work, and leads to the agent's own session", async () => {
   const connection = await work()
   const terminal = await laptop.opencode()
   await signIn(terminal)
@@ -616,16 +630,7 @@ test("a question is noticed during local work, and only answered on purpose", as
   await terminal.type("half a thou")
   await terminal.leave()
 
-  const steps = Array.from({ length: 60 }, (_, n) => `echo step-${n} \u202e >> steps`)
-  const session = await startSession(
-    connection,
-    `$ ${steps.join("⏎")}`,
-    "$ mkdir -p x && touch x/one",
-    "$ mkdir -p x && touch x/two",
-    "$ rm -rf x",
-    "@ $ uname # in-the-browser",
-    "All done",
-  )
+  const session = await startSession(connection, "$ mkdir -p x && touch x/one", "$ rm -rf x", "@ $ uname # by-a-subagent", "All done")
   await terminal.shows(/A remote agent needs your answer: .* on Linux containers ctrl\+y to see it/, 90_000)
   await terminal.capture("notice")
   // These keys belong to what Alex types, and nothing takes them away.
@@ -640,71 +645,43 @@ test("a question is noticed during local work, and only answered on purpose", as
   assert.equal(terminal.notifications().length, 1)
   assert.match(terminal.notifications()[0]!, /needs your answer$/)
 
-  // All of it can be read before deciding, with what it hides.
   await terminal.control("y")
-  await terminal.shows(/The agent wants to run this .*echo step-0 ⟨U\+202E⟩ >> steps/)
-  await terminal.shows(/↓ \d+ more lines below/)
-  assert.doesNotMatch(terminal.text(), /step-59/)
-  await terminal.capture("approve-long")
-  await terminal.end()
-  await terminal.shows(/echo step-59 ⟨U\+202E⟩ >> steps .*For this session also allows anything like .*echo \*/)
-  await terminal.shows("This is the end")
-  await decide(terminal, "a")
-  await terminal.shows("You allowed this once")
-
-  // Allowing one doesn't answer the next, however long the key is held.
-  await terminal.shows(/The agent wants to run this .*mkdir -p x && touch x\/one/)
-  await terminal.type("aa")
-  await terminal.shows(/ctrl\+s stop/)
-  assert.equal((await look(session)).state, "asking")
-  await terminal.type("\x7f\x7f")
-  await terminal.control("y")
-  await terminal.shows(/mkdir -p x && touch x\/one .*For this session also allows anything like .*mkdir \*/)
-  await sleep(500)
-  await terminal.capture("approve")
-  await decide(terminal, "s")
-  await terminal.shows("You allowed this for the session")
-
-  // The similar one ran without asking. This one is refused with a reason.
-  await terminal.shows(/The agent wants to run this .*rm -rf x/)
-  await terminal.control("y")
-  await decide(terminal, "r")
-  await terminal.shows("The agent reads it and tries something else. Without one, it stops.")
-  await terminal.type("I still need that folder")
-  await terminal.capture("refuse")
-  await terminal.enter()
-  await terminal.shows("You refused this: I still need that folder")
-
-  // Back in local work, where everything is as it was, the next one belongs to a subagent.
-  await terminal.escape()
-  await terminal.shows(/half a thought asr/)
-  await terminal.shows("A remote agent needs your answer: Checking the kernel on Linux containers", 60_000)
-  await terminal.control("y")
-  await terminal.shows(/A subagent wants to run this .*uname # in-the-browser/)
-  await decide(terminal, "r")
-  await terminal.shows("Reason")
-  await terminal.type("typing a reas")
-  // Meanwhile it is answered in the browser. What Alex types next goes nowhere.
+  await terminal.shows(/Linux Containers · test-model/i)
+  await terminal.shows(/The agent wants to run this\. .*mkdir -p x && touch x\/one .*Allow once/)
+  await terminal.capture("notice-opened")
+  // The question is on the screen, so nothing else says it.
+  await terminal.hides("needs your answer")
+  await decideHere(terminal, "once")
+  await terminal.shows(/The agent wants to run this\. .*rm -rf x/)
+  await decideHere(terminal, "once")
+  await terminal.shows(/A subagent wants to run this\. .*uname # by-a-subagent/)
   await allow(session)
-  await terminal.shows("You allowed this once esc conversation")
-  assert.doesNotMatch(terminal.text(), /in-the-browser/)
-  await terminal.command("on")
-  await terminal.escape()
   await terminal.shows("All done")
-  await terminal.shows(/You allowed this once .*uname # in-the-browser/)
-  await terminal.shows(/● Ready/)
-  await terminal.escape()
-  await terminal.shows("half a thought asr")
-  assert.doesNotMatch(terminal.text(), /needs your answer/)
-  const { waiting } = await look(session)
-  assert.deepEqual(waiting, [])
+  await terminal.hides("Allow once")
 
   // Answered in the browser before Alex looked.
+  await terminal.command("/new")
+  await terminal.shows("Build · Test Nobody")
   const other = await startSession(connection, "$ touch other", "Done")
   await terminal.shows("A remote agent needs your answer", 90_000)
   await allow(other)
   await terminal.hides("needs your answer")
-  await terminal.command("")
+
+  // A click does the same as the key.
+  await startSession(connection, "$ echo clicked", "Done")
+  await terminal.shows("A remote agent needs your answer", 90_000)
+  const notice = terminal.find("A remote agent needs")
+  // Letting go over the notice after selecting text elsewhere doesn't open it.
+  await terminal.mouse("press", { x: notice.x, y: notice.y - 5 })
+  await terminal.mouse("drag", notice)
+  await terminal.mouse("release", notice)
+  await sleep(500)
+  await terminal.shows("A remote agent needs your answer")
+  await terminal.mouse("press", notice)
+  await terminal.mouse("release", notice)
+  await terminal.shows(/echo clicked .*Allow once/)
+  await decideHere(terminal, "once")
+  await terminal.shows("Done")
   await terminal.close()
 })
 
@@ -1529,6 +1506,8 @@ test("Alex returns after the connection was lost, and everything is there once",
   cable.change()
   await terminal.shows("A remote agent needs your answer")
   assert.equal(terminal.notifications().length, 0)
+  await openPage(terminal, "Needs your answer")
+  await terminal.shows("The agent wants to run this")
   await terminal.control("y")
   await terminal.shows(/The agent wants to run this .*echo later/)
   await sleep(700)
@@ -1866,8 +1845,9 @@ test("without the plugin, OpenCode and its sessions are as before", async () => 
     await isBefore(terminal)
     await terminal.close()
 
-    // Only this stays, and nothing else has the token.
-    assert.deepEqual(await readdir(dirname(laptop.account)), ["device.json"])
+    // Only this stays, with the folders of machines, and nothing else has the token.
+    const left = (await readdir(dirname(laptop.account))).filter((name) => name !== "sessions")
+    assert.deepEqual(left, ["device.json"])
     const { token } = JSON.parse(await readFile(laptop.account, "utf8"))
     const found = execFileSync("grep", ["-rlaF", "-e", token, laptop.home], { encoding: "utf8" })
     assert.deepEqual(found.trim().split("\n"), [laptop.account])
@@ -1927,6 +1907,7 @@ test("a question that this version doesn't know can't be allowed", async () => {
     const path = request.url!.replace("/api/device", "")
     if (request.method !== "GET") answers.push(path)
     if (path === "/questions") return response.end(JSON.stringify([{ id: "q", sessionId: "s", title: "New things", machineName: "Somewhere" }]))
+    if (path === "/sessions") return response.end(JSON.stringify([session]))
     if (path === "/sessions/s") return response.end(JSON.stringify({ ...session, waiting: [], answered: [] }))
     if (!path.startsWith("/sessions/s/entries")) return response.writeHead(204).end()
     for (const [index, entry] of entries.entries()) response.write(`${JSON.stringify({ ...entry, number: index + 1 })}\n`)
@@ -1936,7 +1917,8 @@ test("a question that this version doesn't know can't be allowed", async () => {
   try {
     await signedInTo((server.address() as AddressInfo).port)
     const terminal = await laptop.opencode()
-    await terminal.shows("A remote agent needs your answer")
+    await openPage(terminal, "New things")
+    await terminal.shows("The agent asks something")
     await terminal.control("y")
     await terminal.shows(/The agent asks something .*your browser .*you can't answer it here\. Update the plugin/)
     await terminal.capture("unknown-question")
@@ -2015,6 +1997,7 @@ test("an old question stays within reach, and an answer that is too late says so
     if (path === "/machines") return response.end("[]")
     if (path === "/questions")
       return response.end(JSON.stringify([{ id: "q", sessionId: "s", title: "Long work", machineName: "Somewhere" }]))
+    if (path === "/sessions") return response.end(JSON.stringify([session]))
     if (path === "/sessions/s") return response.end(JSON.stringify({ ...session, waiting: [], answered: [] }))
     if (path === "/sessions/s/entries?after=0") {
       for (const [index, entry] of entries.entries()) response.write(`${JSON.stringify({ ...entry, number: index + 1 })}\n`)
@@ -2029,8 +2012,9 @@ test("an old question stays within reach, and an answer that is too late says so
   try {
     await signedInTo((server.address() as AddressInfo).port)
     const terminal = await laptop.opencode()
-    await terminal.shows("A remote agent needs your answer: Long work on Somewhere")
-    await terminal.command("/swarm-answer")
+    await openPage(terminal, "Long work")
+    await terminal.shows("Part 499")
+    await terminal.control("y")
     await terminal.shows(/A subagent wants to run this .*the old one .*timeout .*5 .*the \* two⟨U\+000A⟩lines/)
     await sleep(500)
     await terminal.escape()
@@ -2134,6 +2118,7 @@ test("only a deliberate answer counts, for the question on the screen", async ()
       return response.end(
         JSON.stringify(["one", "two"].map((id) => ({ id, sessionId: "s", title: "Two things", machineName: "Somewhere" }))),
       )
+    if (path === "/sessions") return response.end(JSON.stringify([session]))
     if (path === "/sessions/s") return response.end(JSON.stringify({ ...session, waiting: [], answered: [] }))
     if (path.startsWith("/sessions/s/entries")) {
       const say = (entry: object) => void response.write(`${JSON.stringify({ ...entry, number: ++number })}\n`)
@@ -2154,15 +2139,9 @@ test("only a deliberate answer counts, for the question on the screen", async ()
     await signedInTo((server.address() as AddressInfo).port)
     const terminal = await laptop.opencode()
     await terminal.shows("Remote agents wait for 2 answers")
-    // Letting go over the notice after selecting text elsewhere doesn't open it.
-    const notice = terminal.find("Remote agents wait")
-    await terminal.mouse("press", { x: notice.x, y: notice.y - 5 })
-    await terminal.mouse("drag", notice)
-    await terminal.mouse("release", notice)
-    await sleep(500)
-    await terminal.shows("Remote agents wait for 2 answers")
-    await terminal.mouse("press", notice)
-    await terminal.mouse("release", notice)
+    await openPage(terminal, "Two things")
+    await terminal.shows("Part 399")
+    await terminal.control("y")
     await terminal.shows(/the first .*Allow once/)
     await sleep(700)
 
@@ -2879,11 +2858,10 @@ test("an agent opens a page in the browser of the laptop, and only until Alex cl
     await terminal.shows("A remote agent needs your answer", 90_000)
     assert.equal(alive, 0)
     await terminal.control("y")
-    await terminal.shows(/The agent wants to use “browser_navigate” on “.*” This is a tool of the MCP server “playwright”/)
+    await terminal.shows(/The agent wants to use “browser_navigate” on “[^”]+”\. This is a tool of the MCP server “playwright”/)
     await terminal.shows(/For this session also allows every tool of “playwright”/)
-    await sleep(500)
     await terminal.capture("shared-question")
-    await decide(terminal, "s")
+    await decideHere(terminal, "session")
     await until(session, ({ state }) => state === "idle")
     const entries = await entriesOf(session)
     const results = entries.filter(({ type }) => type === "result")
@@ -2969,7 +2947,7 @@ test("an agent uses an MCP server at a web address, and Alex sees which one befo
     await terminal.shows(`This is a tool of the MCP server “tracker” at ${origin}, which you share from there.`)
     await terminal.shows("can do what you can do at that address")
     await terminal.capture("shared-address-question")
-    await decide(terminal, "s")
+    await decideHere(terminal, "session")
     await until(session, ({ state }) => state === "idle")
     const results = (await entriesOf(session)).filter(({ type }) => type === "result")
     assert.deepEqual(results.map(({ text, failed }) => [failed ?? false, text.includes("You said hello") || text.includes("[secret]")]), [[false, true], [false, true]])
@@ -3072,7 +3050,7 @@ test("Alex signs in to an MCP server to share it, in a browser or by pasting an 
     const session = await startSession(connection, 'shared_tracker_echo: {"text":"hello"}', "shared_tracker_tell: {}", "Done.")
     await terminal.shows("A remote agent needs your answer", 90_000)
     await terminal.control("y")
-    await decide(terminal, "s")
+    await decideHere(terminal, "session")
     await until(session, ({ state }) => state === "idle")
     const results = async () => (await entriesOf(session)).filter(({ type }) => type === "result").map(({ text }) => text)
     const [echo, tell] = await results()

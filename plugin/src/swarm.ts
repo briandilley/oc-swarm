@@ -299,10 +299,7 @@ export class Swarm {
   /** Lets the person choose a machine or a remote session, and opens it as a session of OpenCode. */
   private async pick() {
     const missing = await this.problemHere()
-    if (missing) {
-      await this.tell("Remote sessions open on the swarm's own pages", missing)
-      return this.showSessions()
-    }
+    if (missing) return this.openOnWeb("/sessions", missing)
     const [all, earlier] = await this.patiently(Promise.all([this.ask(machines), this.ask(sessions)]))
     if (!all.length && !earlier.length) return this.tell(...NO_MACHINES)
     const waits = (one: Session) => stateOf(one).tone === "warning"
@@ -345,12 +342,13 @@ export class Swarm {
     const { machine, sandbox, name } = place
     // Meanwhile, because it may take a moment.
     const looking = this.lookHere()
+    const missing = await this.patiently(this.prepare(machine.name))
+    if (missing) return this.openOnWeb("/sessions/new", missing)
     const connection = await this.chooseConnection(earlier, machine.id, { preferred })
     const model = connection && (await this.chooseModel(connection, earlier))
     if (!connection || !model) return
     const repository = await this.confirmStart(name, await this.patiently(looking, LOOKING))
     if (!repository) return
-    await this.prepare(machine.name)
     await this.createNative(machine.name, { machine: machine.id, sandbox, ...repository }, `${connection.id}/${model}`)
   }
 
@@ -369,9 +367,9 @@ export class Swarm {
     return isRight ? start : isRight === false ? this.chooseRepository(local) : undefined
   }
 
-  /** What this version of OpenCode can't do with remote sessions. */
-  private problemHere = () =>
-    this.inServer((state) => state.problem({})).then(
+  /** What this version of OpenCode can't do with remote sessions. Another folder can have a problem of its own. */
+  private problemHere = (directory?: string) =>
+    this.inServer((state) => state.problem({}, directory ? { location: { directory } } : undefined)).then(
         (answer) => (answer as { problem: string }).problem,
         () => "The part of the swarm's plugin that shows remote sessions didn't start. Run /restart, and if that doesn't help, update the plugin.",
       )
@@ -470,14 +468,17 @@ export class Swarm {
     if (message && !this.stopped.signal.aborted) this.context.ui.toast.show({ title: "Swarm", message, variant: "warning", duration: 15_000 })
   }
 
+  /** Makes the folder of a machine ready, and says why no session can open there. */
   private async prepare(machine: string) {
     const servers = await configured(this.context.client, this.folder())
     await prepareFolder(machine, servers.map(({ name }) => name))
+    return this.problemHere(folderOf(machine))
   }
 
   /** Opens a remote session here, with everything that it has already. */
   private async openNative(remote: Session) {
-    await this.prepare(remote.machineName)
+    const missing = await this.patiently(this.prepare(remote.machineName))
+    if (missing) return this.openOnWeb(`/sessions/${encodeURIComponent(remote.id)}`, missing)
     const { data } = await this.context.client.session.list({ directory: folderOf(remote.machineName), limit: 200 } as never)
     const known = (data as SessionInfo[]).find(({ metadata }) => (metadata?.swarm as Start | undefined)?.remote === remote.id)
     const model = modelOf(remote) ?? `none/${remote.model}`
@@ -586,8 +587,12 @@ export class Swarm {
     )
 
   /** Opens a remote session as `/swarm` does. */
-  openRemote = (remote: Session) =>
-    this.explain(async () => ((await this.problemHere()) ? this.openSession(remote.id) : this.openNative(remote)))
+  openRemote = (remote: Pick<Session, "id">) =>
+    this.explain(async () => this.openNative(await this.patiently(this.ask((access) => session(access, remote.id)))))
+
+  /** Says why something can't open here, and offers its page. */
+  private openOnWeb = (path: string, why: string) =>
+    this.openPage(path, { title: "Remote sessions can't open here", why, what: "go on there", then: "" })
 
   /** Lets the person choose which of their MCP servers remote agents can use. */
   share = () =>
@@ -957,7 +962,7 @@ export class Swarm {
   answerNext = () => {
     const known = this.elsewhere()[0] ?? this.asking()[0]
     // At once, because what they type while they wait would end up in the question.
-    if (known) return this.openSession(known.sessionId, known.id)
+    if (known) return this.openQuestion(known)
     return this.signedInFirst(async () => {
       let typed = false
       const notice = () => void (typed = true)
@@ -969,11 +974,17 @@ export class Swarm {
         const [first] = asking
         if (!first) return this.context.ui.toast.show({ message: "No remote agent waits for your answer." })
         // They went on with something else. The notice says how to get there.
-        if (!typed) this.openSession(first.sessionId, first.id)
+        if (!typed) await this.openQuestion(first)
       } finally {
         keyInput.off("keypress", notice)
       }
     })
+  }
+
+  private openQuestion({ sessionId, id }: Asking) {
+    if (this.onPage()) return this.openSession(sessionId, id)
+    // In a session of OpenCode, the question opens by itself. Opening that again would undo a choice of a model there.
+    if (this.native()?.remote !== sessionId) return this.openRemote({ id: sessionId })
   }
 
   async answer(session: string, { id: question, shared }: Question, decision: Answer, reason: string) {
@@ -1236,11 +1247,11 @@ export class Swarm {
     const page = this.server + path
     const open = await this.context.ui.dialog.confirm({
       title: say.title,
-      message: `${say.why}\n\n${page}\n\n${say.then}`,
+      message: [say.why, page, say.then].filter(Boolean).join("\n\n"),
       label: { confirm: "Open in browser", cancel: "Cancel" },
     })
     if (open && !(await openInBrowser(page)))
-      await this.tell("The browser didn't open", `Open ${page} yourself, and ${say.what}. ${say.then}`)
+      await this.tell("The browser didn't open", `Open ${page} yourself, and ${say.what}. ${say.then}`.trim())
   }
 
   private async chooseConnection(

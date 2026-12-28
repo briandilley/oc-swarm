@@ -1036,9 +1036,8 @@ your repository leaves your computer until you start the session. If cloning fai
 the session's page tries again.
 
 When a remote agent needs your answer, a line at the bottom of OpenCode says so, also while
-you work locally. Press Ctrl+Y or run `/swarm-answer` to see exactly what it wants to do. Read it to the end, then
-press `a` to allow it once, `s` to allow it and similar commands for the session, or `r` to
-refuse. You can also answer in your browser. The first answer counts.
+you work locally. Click it, press Ctrl+Y or run `/swarm-answer` to open the agent's session, where the question shows
+exactly what it wants to do. You can also answer in your browser. The first answer counts.
 
 On a session's page, Ctrl+S stops the agent and Ctrl+G shows what it changed. If you
 disconnected its AI connection, Ctrl+O chooses another one. Send another prompt at any time to
