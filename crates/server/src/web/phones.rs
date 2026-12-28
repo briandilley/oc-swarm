@@ -75,6 +75,12 @@ pub fn router() -> Router<App> {
         )
 }
 
+/// The certificate for phones comes a moment after the database.
+const STARTING: Problem = Problem::new(
+    StatusCode::CONFLICT,
+    "The server is still starting. Try again in a few seconds.",
+);
+
 fn phones(app: &App) -> Result<&Phones, Problem> {
     app.phones.as_ref().ok_or(Problem::NOT_FOUND)
 }
@@ -89,9 +95,10 @@ struct PhonesState {
 
 async fn state(State(app): State<App>, by: SignedIn) -> Result<Json<PhonesState>, Problem> {
     let phones = phones(&app)?;
-    let own_port = phones.own_port.as_ref();
-    let certificate = match own_port.and_then(|port| Some((port, port.authority()?))) {
-        Some((port, authority)) => {
+    let certificate = match &phones.own_port {
+        Some(port) => {
+            // Without this, the page would say that phones need none.
+            let authority = port.ready().await.ok_or(STARTING)?;
             let is_new = phones.used_none_since(by.user_id, authority.made_at);
             Some(Certificate::of(port, authority, is_new.await?))
         }
@@ -140,9 +147,7 @@ async fn offer(
     Body(wanted): Body<Wanted>,
 ) -> Result<Json<Offered>, Problem> {
     let phones = phones(&app)?;
-    let urls = urls(&app).ok_or_else(|| {
-        Problem::conflict("The server is still starting. Try again in a few seconds.")
-    })?;
+    let urls = urls(&app).ok_or(STARTING)?;
     let (id, code) = phones.offer(&by, !wanted.on_this_phone);
     Ok(Json(Offered {
         id,

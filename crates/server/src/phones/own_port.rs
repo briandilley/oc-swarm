@@ -12,7 +12,7 @@ use std::{
     io,
     net::{IpAddr, Ipv4Addr},
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -38,6 +38,7 @@ use swarm_protocol::fingerprint;
 use time::{Duration as Days, OffsetDateTime};
 use tokio::{
     net::TcpStream,
+    sync::SetOnce,
     time::{Instant, sleep, timeout},
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
@@ -56,6 +57,8 @@ const PERIODS: usize = 5;
 /// What the vault knows the key by.
 const KEY: &str = "certificate for phones";
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(1);
+/// How long a page that needs the certificate waits for it after a start.
+const READY_WITHIN: Duration = Duration::from_secs(5);
 /// Of how many addresses to remember whether a phone there got through.
 const MOST_ADDRESSES: usize = 1000;
 
@@ -67,7 +70,7 @@ struct Inner {
     /// Where phones can find the server, the usual one first.
     names: Vec<String>,
     /// Missing until the database is there.
-    made: OnceLock<Made>,
+    made: SetOnce<Made>,
     arrivals: Mutex<Arrivals>,
 }
 
@@ -117,7 +120,7 @@ impl OwnPort {
         Ok(Self(Arc::new(Inner {
             port,
             names,
-            made: OnceLock::new(),
+            made: SetOnce::new(),
             arrivals: Mutex::default(),
         })))
     }
@@ -193,6 +196,12 @@ impl OwnPort {
     /// What people install. Nothing while the server still starts.
     pub fn authority(&self) -> Option<&Authority> {
         Some(&self.0.made.get()?.authority)
+    }
+
+    /// The same, but waits a moment for a server that just started.
+    pub async fn ready(&self) -> Option<&Authority> {
+        let made = timeout(READY_WITHIN, self.0.made.wait()).await.ok()?;
+        Some(&made.authority)
     }
 
     /// Where the app finds the server, the usual address first.
@@ -498,6 +507,22 @@ mod tests {
         let name = name_of(&parts.authority).unwrap();
         let mark = name.strip_prefix("OpenCode Swarm for phones ").unwrap();
         assert!(mark.len() == 8 && mark.bytes().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    /// Otherwise a page that is opened right after a start says nothing about a certificate.
+    #[tokio::test(start_paused = true)]
+    async fn who_needs_the_certificate_waits_for_it_after_a_start() {
+        let port = port(&["192.168.1.20"]);
+        assert!(port.ready().await.is_none(), "but not for long");
+        let names = port.0.names.clone();
+        let starts = port.clone();
+        tokio::spawn(async move {
+            sleep(Duration::from_secs(1)).await;
+            let parts = Parts::make(&names, OffsetDateTime::now_utc()).unwrap();
+            _ = starts.0.made.set(parts.ready(&names).unwrap());
+        });
+        assert!(port.authority().is_none());
+        assert!(port.ready().await.is_some());
     }
 
     #[tokio::test(start_paused = true)]
