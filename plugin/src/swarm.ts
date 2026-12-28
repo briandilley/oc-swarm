@@ -905,7 +905,8 @@ export class Swarm {
     })
     if (chosen === NEW_KEY) return this.copyKey()
     if (!chosen?.signInAt) return chosen
-    await this.openPage(chosen.signInAt, {
+    // Never what the server says, because that could lead to another site.
+    await this.openPage(`/ai/claude/${encodeURIComponent(chosen.id)}`, {
       title: "Sign in first",
       why: `${chosen.name} needs you to sign in, on this page:`,
       what: "sign in there",

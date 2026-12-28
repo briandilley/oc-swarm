@@ -77,7 +77,7 @@ export type Choice = {
   name: string
   /** The only machines where it works. Missing if that is everywhere. */
   machines?: string[]
-  /** The page where the person has to sign in first. */
+  /** Set if the person has to sign in first, on the page of that plan. */
   signInAt?: string
 }
 /** One of the person's own ChatGPT accounts, on one host. */

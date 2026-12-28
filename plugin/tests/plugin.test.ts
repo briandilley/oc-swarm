@@ -2231,6 +2231,35 @@ test("someone without any machine set up learns what to do, also without a brows
   }
 })
 
+test("signing in first only ever opens a page of the server itself", async () => {
+  const answers: Record<string, unknown> = {
+    "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
+    "/ai-connections?withSignIns=true": [{ id: "a/b", name: "Your Claude plan", signInAt: ".evil.example/" }],
+  }
+  const server = standIn((request, response) => {
+    response.end(JSON.stringify(answers[request.url!.replace("/api/device", "")] ?? []))
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  const { port } = server.address() as AddressInfo
+  try {
+    await signedInTo(port)
+    const terminal = await laptop.opencode()
+    await terminal.command("/swarm-new")
+    await terminal.shows("Somewhere")
+    await terminal.enter()
+    await terminal.shows(/Your Claude plan.*Sign in first/)
+    await terminal.enter()
+    await terminal.shows("Your Claude plan needs you to sign in")
+    await terminal.enter()
+    await terminal.hides("needs you to sign in")
+    assert.deepEqual(await laptop.opens(), [`http://127.0.0.1:${port}/ai/claude/a%2Fb`])
+    await terminal.close()
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test("a model comes from the list, and a lost answer doesn't start two agents", async () => {
   // What the real server only does with a real AI service, or when a connection breaks.
   const asked: { promptId: string }[] = []
