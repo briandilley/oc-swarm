@@ -121,10 +121,17 @@ pub async fn store(
             .execute(&mut *change)
             .await?;
         // The agent has something new to do, unless this is from before it had to stop. That it
-        // starts comes as an entry of its own, and until then it isn't idle either.
+        // starts comes as an entry of its own, and until then it isn't idle either. After a
+        // restore, this also says that nothing waits for a place or its repository any more.
         sqlx::query(
-            "UPDATE sessions SET stopped_because = NULL, working = true
-             WHERE id = $1 AND NOT stopping",
+            "UPDATE sessions SET clone = CASE WHEN clone IS NOT NULL THEN 'done' END,
+                 stopped_because = CASE WHEN stopping THEN stopped_because END,
+                 working = working OR NOT stopping,
+                 waits_since = CASE WHEN waits THEN waits_since END,
+                 waits_for = CASE WHEN waits THEN waits_for END
+             FROM (SELECT EXISTS (
+                 SELECT 1 FROM session_prompts WHERE session_id = $1) AS waits) others
+             WHERE id = $1",
         )
         .bind(session)
         .execute(&mut *change)

@@ -141,7 +141,9 @@ async fn stop_unasked(
                  AS told (id, updated, at_work) ON told.id = o.id
              WHERE agent_id = $1 AND NOT lost AND NOT working AND NOT helping
                  AND active_at < now() - interval '15 minutes'
-                 AND NOT EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = o.id)
+                 -- One that waits for a place is from the backup.
+                 AND (waits_since IS NOT NULL
+                     OR NOT EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = o.id))
              ORDER BY o.id FOR UPDATE OF o
          ) found
          WHERE found.id = s.id",

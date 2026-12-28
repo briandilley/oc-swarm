@@ -431,6 +431,56 @@ async fn a_session_waits_for_its_sandbox_to_come_back() {
     place.none_wait_for("after_restore IS NOT NULL").await;
 }
 
+/// The backup has a prompt that waits for a place. The agent has read it since.
+#[tokio::test]
+async fn a_prompt_that_waited_at_the_backup_doesnt_run_again() {
+    let (mut place, git) = Place::with_git().await;
+    git.commit("shop", "main", &[("shop.txt", "Open")]).await;
+    let change = json!({ "shares": shares(3, 1) });
+    done(place.home.alex.patch(&place.home.settings, change).await).await;
+    let personal = place.home.set_up_machine().await;
+    let first = place.start_in(&personal, "say: One", json!({})).await;
+    turn(&place, &first, 0).await;
+    let session = place.start_from("shop", "", "say: Waited").await;
+    let waits = |session: &Value| session["waits"].is_object();
+    place.home.riley.wait_for(&session, waits).await;
+    let backup = place.back_up().await;
+    place.home.start_server_again().await;
+    let Home {
+        alex, riley, host, ..
+    } = &place.home;
+    alex.wait_until_online(host, true).await;
+    done(riley.patch(&personal, json!({ "running": false })).await).await;
+    let after = last_number(&turn(&place, &session, 0).await);
+    place.prompt(&session, "say: Since the backup").await;
+    turn(&place, &session, after).await;
+    let before = place.history(&session).await;
+
+    place.restore(backup).await;
+    let asked = place.asked.all().len();
+    place.home.open().await;
+    place.all_is_back().await;
+    let caught_up = place.history(&session).await;
+    for kind in ["prompt", "text"] {
+        assert_eq!(texts(&caught_up, kind), texts(&before, kind));
+    }
+    // The line had time to look more than once.
+    sleep(Duration::from_secs(12)).await;
+    assert_eq!(place.asked.all().len(), asked);
+    let riley = &place.home.riley;
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["state"], "idle", "{shown}");
+    assert!(shown["waits"].is_null(), "{shown}");
+    let sandbox = place.sandbox(&session).await;
+    assert_eq!(riley.json(&sandbox).await["state"], "stopped");
+
+    // It has its repository, and goes on once Riley does.
+    let after = last_number(&so_far(&place, &session).await);
+    place.prompt(&session, "say: On with it").await;
+    let next = turn(&place, &session, after).await;
+    assert_eq!(texts(&next, "text"), ["On with it"]);
+}
+
 /// The server can be open before the host is back, which then never heard that it has to stop.
 #[tokio::test]
 async fn work_since_the_backup_stops() {

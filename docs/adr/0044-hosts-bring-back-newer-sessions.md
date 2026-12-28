@@ -31,6 +31,10 @@ owner stops it, and so does any other that works although nobody here asked for 
 the server was open before the host was back. The history that arrives doesn't count as activity, or
 the daemon would get its keys. Riley sends a prompt to go on.
 
+A prompt that waited for a [place](0036-give-each-person-a-share-of-a-machine.md) at the time of the
+backup still does, and its agent may have read it since. So it only gets its turn once its daemon has
+said all that it knows. If the agent did read it, nothing waits any more, and the session is idle.
+
 If the AI connection isn't here any more, Riley chooses another one first, as after disconnecting it.
 
 ## What a host can't do
