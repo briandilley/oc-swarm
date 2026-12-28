@@ -1,16 +1,18 @@
 //! Where devices offer tools of their own MCP servers to their person's agents. A device only
 //! ever asks, so nothing has to reach it from elsewhere. People can look up what became of it.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 
 use axum::{
     Json, Router,
-    body::to_bytes,
-    extract::{DefaultBodyLimit, Query, Request, State},
-    http::StatusCode,
+    body::Body as Arriving,
+    extract::{DefaultBodyLimit, Query, State},
+    http::{HeaderMap, StatusCode, header},
     routing::{get, post},
 };
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::{
@@ -26,6 +28,22 @@ use crate::{
 };
 
 const LARGEST_ANNOUNCEMENT: usize = 1024 * 1024;
+/// How long nothing of a result may arrive.
+const LONGEST_SILENCE: Duration = Duration::from_secs(30);
+
+const TOO_LARGE: Problem = Problem::new(
+    StatusCode::PAYLOAD_TOO_LARGE,
+    "This result is too large for an agent.",
+);
+/// Devices try again after these.
+const TOO_MANY: Problem = Problem::new(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "The server has too many results right now.",
+);
+const TOO_SLOW: Problem = Problem::new(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "The rest of this result didn't arrive.",
+);
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -140,35 +158,85 @@ async fn returned(
     State(sharing): State<Sharing>,
     by: SignedIn,
     Ids(call): Ids<Uuid>,
-    request: Request,
+    headers: HeaderMap,
+    arriving: Arriving,
 ) -> Result<StatusCode, Problem> {
-    const TOO_LARGE: Problem = Problem::new(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "This result is too large for an agent.",
-    );
     // Before reading it, because results are large.
     if !sharing.expects(by.id, call) {
         return Err(Problem::NOT_FOUND);
     }
-    let mut room = sharing
-        .room()
-        .await
-        .ok_or_else(|| Problem::conflict("The server has too many results right now."))?;
-    let largest = LARGEST_RESULT_KB as usize * 1024;
-    let body = to_bytes(request.into_body(), largest).await;
-    let body = body.map_err(|_| TOO_LARGE)?;
+    // Most say how large they are, and are small.
+    let size = headers.get(header::CONTENT_LENGTH);
+    let size = size.and_then(|size| size.to_str().ok()?.parse::<u64>().ok());
+    let kilobytes = match size.map(|size| u32::try_from(size.div_ceil(1024))) {
+        Some(Ok(size @ 0..=LARGEST_RESULT_KB)) => size.max(1),
+        Some(_) => return Err(TOO_LARGE),
+        None => LARGEST_RESULT_KB,
+    };
+    let room = sharing.room(by.user_id, kilobytes).await;
+    let mut room = room.ok_or(TOO_MANY)?;
+    let body = tokio::select! {
+        body = read(arriving, kilobytes as usize * 1024) => body?,
+        () = sharing.unexpected(by.id, call) => return Err(Problem::NOT_FOUND),
+    };
     let result: Result<Returned, _> = serde_json::from_slice(&body);
     let mut result =
         result.map_err(|_| Problem::mistake("The server didn't understand that result."))?;
     if !result.is_acceptable() {
         return Err(TOO_LARGE);
     }
-    let kilobytes = body.len().div_ceil(1024);
-    drop(room.split(room.num_permits() - kilobytes));
+    room.shrink(body.len().div_ceil(1024));
     result.keep(room);
     if sharing.returned(by.id, call, result) {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(Problem::NOT_FOUND)
+    }
+}
+
+/// Reads a result, unless it is too large or nothing more of it arrives.
+async fn read(arriving: Arriving, largest: usize) -> Result<Vec<u8>, Problem> {
+    let mut parts = arriving.into_data_stream();
+    let mut body = Vec::new();
+    loop {
+        let part = timeout(LONGEST_SILENCE, parts.next()).await;
+        match part.map_err(|_| TOO_SLOW)? {
+            None => return Ok(body),
+            Some(Err(_)) => return Err(TOO_SLOW),
+            Some(Ok(part)) if body.len() + part.len() > largest => return Err(TOO_LARGE),
+            Some(Ok(part)) => body.extend_from_slice(&part),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use axum::response::IntoResponse;
+    use futures_util::stream::{iter, pending};
+    use tokio::time::{Instant, sleep};
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_results_arrive_and_those_that_stand_still_end() {
+        let slow = || {
+            iter(["a", "b", "c"]).then(async |part| {
+                sleep(Duration::from_secs(29)).await;
+                Ok::<_, Infallible>(part)
+            })
+        };
+        let refused = |read: Result<_, Problem>| read.err().unwrap().into_response().status();
+        let all = read(Arriving::from_stream(slow()), 3).await;
+        assert_eq!(all.ok().unwrap(), b"abc");
+        let large = read(Arriving::from_stream(slow()), 2).await;
+        assert_eq!(refused(large), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let began = Instant::now();
+        let stuck = Arriving::from_stream(slow().chain(pending()));
+        let stuck = read(stuck, 10).await;
+        assert_eq!(refused(stuck), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(began.elapsed(), Duration::from_secs(3 * 29 + 30));
     }
 }

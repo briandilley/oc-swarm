@@ -3,7 +3,11 @@
 
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
-use tokio::time::{Duration, Instant, sleep, timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::{Duration, Instant, sleep, timeout},
+};
 use uuid::Uuid;
 
 use super::{
@@ -420,4 +424,82 @@ async fn no_shared_call_happens_twice() {
     // Nobody else learns that the session exists.
     let theirs = place.home.alex.get(&session).await;
     assert_eq!(theirs.status(), StatusCode::NOT_FOUND, "{}", id(&session));
+}
+
+#[tokio::test]
+async fn results_that_stand_still_are_in_nobodys_way() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let open = "shared_browser_open: {}\nsay: Done";
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    laptop.share().await;
+    let session = place.start(open).await;
+    let question = asks(&place, &session, 0).await;
+    allow(&place, &session, &question).await;
+    let call = laptop.call().await;
+
+    // Alex works there too.
+    let theirs = Laptop::new(&place, alex, "Alex's laptop").await;
+    theirs.share().await;
+    let me = person(alex, "alex").await;
+    set_access(alex, &place.home.settings, &me, true).await;
+    let connection = json!({
+        "name": "Work", "provider": "compatible", "address": "https://model.test/v1", "key": "sk-of-alex"
+    });
+    let connection = done(alex.post("/ai-connections", connection).await).await;
+    let change = "UPDATE ai_connections SET address = 'http://model.test/v1'";
+    place.home.database.run(change).await;
+    let mut new = place.new_session(open);
+    new["aiConnectionId"] = connection["id"].clone();
+    let added = done(alex.post("/sessions", new).await).await;
+    let stuck = format!("/sessions/{}", added["id"].as_str().unwrap());
+    let asked = format!(
+        "SELECT coalesce(max(id), '') FROM session_questions WHERE session_id = '{}'",
+        id(&stuck)
+    );
+    let asked = async {
+        loop {
+            let question = place.home.database.text(&asked).await;
+            if !question.is_empty() {
+                return json!({ "id": question });
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let question = timeout(Duration::from_secs(60), asked).await.unwrap();
+    let answer = json!({ "answer": "once" });
+    done(alex.post(&path(&stuck, &question), answer).await).await;
+    let never = theirs.call().await;
+
+    // More than fit in the server's memory, and nothing of them follows.
+    let address = theirs.url.strip_prefix("http://").unwrap();
+    let address = address.split('/').next().unwrap();
+    let begin = format!(
+        "POST /api/device/sharing/results/{} HTTP/1.1\r\nhost: {address}\r\n\
+         authorization: Bearer {}\r\ncontent-type: application/json\r\n\
+         content-length: {}\r\n\r\n{{",
+        never["id"].as_str().unwrap(),
+        theirs.token,
+        7 * 1024 * 1024
+    );
+    let mut uploads = Vec::new();
+    for _ in 0..12 {
+        let mut upload = TcpStream::connect(address).await.unwrap();
+        upload.write_all(begin.as_bytes()).await.unwrap();
+        uploads.push(upload);
+        // The first ones get the room.
+        sleep(Duration::from_millis(50)).await;
+    }
+    sleep(Duration::from_secs(1)).await;
+    let given = timeout(AT_ONCE, laptop.give(&call, text("It worked"))).await;
+    assert_eq!(given.unwrap().status(), StatusCode::NO_CONTENT);
+    let entries = turn(&place, &session, 0).await;
+    assert_eq!(results(&entries), ["It worked"]);
+
+    // Nobody waits for Alex's any more, so the server doesn't either.
+    done(alex.post(&format!("{stuck}/stop"), json!({})).await).await;
+    let mut first = [0; 12];
+    let answer = uploads[0].read_exact(&mut first);
+    timeout(AT_ONCE, answer).await.unwrap().unwrap();
+    assert_eq!(&first, b"HTTP/1.1 404");
 }

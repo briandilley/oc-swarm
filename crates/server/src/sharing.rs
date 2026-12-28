@@ -46,6 +46,8 @@ const LONGEST_SLUG: usize = 16;
 pub const LARGEST_RESULT_KB: u32 = 7 * 1024;
 /// All results that are on their way to agents, in kilobytes.
 const ALL_RESULTS_KB: usize = 64 * 1024;
+/// Of those, what the devices of one person can take up, so that others get some too.
+const RESULTS_OF_A_PERSON_KB: usize = 16 * 1024;
 const LONGEST_WAIT_FOR_ROOM: Duration = Duration::from_secs(10);
 const LONGEST_TEXT: usize = 100_000;
 const MOST_IMAGES: usize = 4;
@@ -131,7 +133,22 @@ pub struct Returned {
     content: Vec<Part>,
     /// Its room in the server's memory.
     #[serde(skip)]
-    room: Option<OwnedSemaphorePermit>,
+    room: Option<Room>,
+}
+
+/// What a result takes up in the server's memory, until this is dropped.
+pub struct Room {
+    of_person: OwnedSemaphorePermit,
+    of_all: OwnedSemaphorePermit,
+}
+
+impl Room {
+    /// Gives back what the result doesn't need.
+    pub fn shrink(&mut self, kilobytes: usize) {
+        for room in [&mut self.of_person, &mut self.of_all] {
+            drop(room.split(room.num_permits().saturating_sub(kilobytes)));
+        }
+    }
 }
 
 impl Returned {
@@ -145,7 +162,7 @@ impl Returned {
         }
     }
 
-    pub fn keep(&mut self, room: OwnedSemaphorePermit) {
+    pub fn keep(&mut self, room: Room) {
         self.room = Some(room);
     }
 
@@ -200,6 +217,8 @@ struct Inner {
     /// Goes up whenever agents get other tools.
     changes: watch::Sender<u64>,
     results: Arc<Semaphore>,
+    /// The same for each person who has some.
+    results_of: Mutex<HashMap<Uuid, Arc<Semaphore>>>,
 }
 
 struct Device {
@@ -303,6 +322,7 @@ impl Default for Sharing {
             devices: Mutex::default(),
             changes: watch::Sender::new(0),
             results: Arc::new(Semaphore::new(ALL_RESULTS_KB)),
+            results_of: Mutex::default(),
         }))
     }
 }
@@ -517,11 +537,33 @@ impl Sharing {
         calls.is_some_and(|calls| calls.get(&call).is_some_and(|call| call.taken.is_none()))
     }
 
-    /// Room for a result, or nothing if there are too many.
-    pub async fn room(&self) -> Option<OwnedSemaphorePermit> {
-        let results = self.0.results.clone();
-        let room = results.acquire_many_owned(LARGEST_RESULT_KB);
-        timeout(LONGEST_WAIT_FOR_ROOM, room).await.ok()?.ok()
+    /// Returns once nobody waits for this call any more.
+    pub async fn unexpected(&self, device: Uuid, call: Uuid) {
+        while self.expects(device, call) {
+            sleep(LOOK_EVERY).await;
+        }
+    }
+
+    /// Room for a result of this person, or nothing if there are too many.
+    pub async fn room(&self, owner: Uuid, kilobytes: u32) -> Option<Room> {
+        let theirs = {
+            let results = self.0.results_of.lock();
+            let mut results = results.unwrap_or_else(PoisonError::into_inner);
+            // Whoever has room or waits for it holds one too.
+            results.retain(|_, one| Arc::strong_count(one) > 1);
+            let theirs = results.entry(owner);
+            theirs
+                .or_insert_with(|| Arc::new(Semaphore::new(RESULTS_OF_A_PERSON_KB)))
+                .clone()
+        };
+        let room = async {
+            // Their own first, so that they don't stand in the way of others while they wait.
+            let of_person = theirs.acquire_many_owned(kilobytes).await.ok()?;
+            let all = self.0.results.clone();
+            let of_all = all.acquire_many_owned(kilobytes).await.ok()?;
+            Some(Room { of_person, of_all })
+        };
+        timeout(LONGEST_WAIT_FOR_ROOM, room).await.ok()?
     }
 
     /// Hands over what a call returned. Returns whether anyone still waited for it.
@@ -916,6 +958,22 @@ mod tests {
         assert_eq!(theirs, missing);
         assert!(sharing.offers(other).is_empty());
         assert_eq!(sharing.version(other), (0, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_person_cannot_take_all_the_room() {
+        let (sharing, _) = sharing();
+        let room = async |owner| sharing.room(owner, LARGEST_RESULT_KB).await;
+        let mut first = room(OWNER).await.unwrap();
+        let _second = room(OWNER).await.unwrap();
+        assert!(room(OWNER).await.is_none());
+        assert!(room(LAPTOP).await.is_some());
+        first.shrink(1);
+        assert!(room(OWNER).await.is_some());
+        drop((first, _second));
+        room(LAPTOP).await.unwrap();
+        assert_eq!(sharing.0.results.available_permits(), ALL_RESULTS_KB);
+        assert_eq!(sharing.0.results_of.lock().unwrap().len(), 1);
     }
 
     #[tokio::test(start_paused = true)]

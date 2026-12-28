@@ -108,7 +108,9 @@ call that never reached the device certainly didn't happen, and the agent hears 
   a person 100 tools, because some AI services refuse requests with more than 128. An input can have
   256 KB. A result can have 100,000 characters and 4 pictures, and 7 MB in all. A call takes up to 2
   minutes, not counting the time until somebody answers. There are at most 4 at once for a
-  session and 8 for a device. All results together take up to 64 MB of the server's memory.
+  session and 8 for a device. All results together take up to 64 MB of the server's memory,
+  and those of one person 16 MB. The server gives up on a result when nothing of it arrives for 30
+  seconds, or when nobody waits for its call any more.
 - A question that nobody answers ends after a day. Claude Code would give up on the tool after about
   28 hours. We measured that it has no shorter limit for tools that OpenCode gives it.
 - The audit log says that a person started or stopped sharing, but not what. It can't say more,
