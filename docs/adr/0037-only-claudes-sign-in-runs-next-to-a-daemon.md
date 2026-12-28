@@ -13,6 +13,10 @@ show, list and end this terminal, and nothing else. So a server that someone too
 this way to run anything there or to read a file. `claude setup-token`, which prints a login, can't
 be run at all.
 
+*Changed since:* the server can give hosts the program that the daemon runs. Someone who took over the
+server could use that way, unless the host refuses it. See
+[ADR 0055](0055-hosts-fetch-the-agent-daemon-from-the-server.md).
+
 We could have asked people for the code in a form of ours and passed it to Claude Code. Then we
 would answer its questions for them, and an update of Claude Code could break that at any time.
 

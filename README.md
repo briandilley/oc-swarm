@@ -391,6 +391,15 @@ a server with all data.
 
 Update your hosts afterward, in the same way as you installed them. Update OpenCode's plugin too.
 
+The server comes with a version of OpenCode for agents. Hosts fetch it by themselves and try it out,
+and **Hosts > OpenCode** says how far each one is. Agents don't run it yet. They run the one that came
+with their host's worker, until you update that.
+
+Whoever takes over your server could give your hosts a program of their own this way, and with it
+read people's logins to Claude and ChatGPT there. If you don't want that on a host, start its worker
+with `SWARM_ONLY_OWN_AGENT=1`. It then takes no programs from the server, and you always update it by
+hand.
+
 ## Add a host
 
 A host is a computer that will run agents. It can be the one running the server.

@@ -1,0 +1,63 @@
+# Hosts fetch the agent daemon from the server
+
+OpenCode has a new version often. It is part of the agent daemon, which came with the worker, so
+Alex had to build and restart the worker on every host for each of them. Now the server's image has
+the agent daemon too, and hosts fetch that one from their server.
+
+**This gives the server more power than before.** Whoever takes over the server, or can write to its
+database, can now run their own code in every agent daemon. They could read AI keys, sessions and
+answers before that. What they couldn't get are the logins of Claude and ChatGPT plans, which never
+leave their host ([ADR 0023](0023-claude-plans-stay-in-the-agent-daemon.md)). With a program of their
+own in the daemon, they can. Alex accepted that, because they run both the server and the hosts, and
+a swarm with an old OpenCode is a risk too.
+
+They still don't get the host. The worker runs such a program only in the daemon's container, which
+has no network, no Docker and no root on the host. The worker itself and the sandbox helper never
+come from the server, for the reason in [ADR 0030](0030-back-up-restore-and-upgrade.md).
+
+**A host can refuse.** With `SWARM_ONLY_OWN_AGENT=1`, its worker takes no program from the server, and
+runs the one that it was built with. That is decided on the host, so the server can't change it. The
+page says that such a host is updated by hand. No worker has ever fetched programs without having this
+setting.
+
+## What the server has
+
+- One program, which came with the server's image. **No route takes a file or an address**, not even
+  from administrators. So nobody can bring in another one with only a browser.
+- It keeps the one from before, so that people can go back, and each one that a daemon still runs.
+- Hosts, people, agents and sandboxes can't add any. A host only says how far it is with one that the
+  server has. What it says about its own is shown and compared, and never run anywhere else.
+
+Only a host's own connection can fetch a program, and only the one that this host should have. Each
+fetches one at a time. Up to four hosts do so at once, and others wait. While a restored server is closed, hosts get none and keep
+what they have.
+
+The worker compares the file with the checksum that the server named. That finds damage on the way,
+and doesn't help against the server itself. Only signed releases would. Today everyone builds the
+swarm from source, so there is nobody who could sign one. The program's first line has room for a
+signature later.
+
+## Which one fits
+
+The daemon now can be newer or older than its worker, so one number for both isn't enough any more.
+
+- The program says in its first line which protocol it speaks, and which worker it needs at least. A
+  host with an older worker keeps what it has, and the page says to update its worker once.
+- The server asks "what does this daemon know?" apart from "what does this worker know?". Sessions,
+  agents that use models and teams are about the daemon. Networks, ports and signing in are about the
+  worker. Claude plans need both. The database has one function for the daemon's number,
+  `daemon_protocol`, so nothing can mix them up.
+- Hosts with another processor get the same file. It has no part that is only for one, and the build
+  fails if that ever changes. On ARM, this was only tried under emulation, never on a real computer.
+  There, a program built on x64 passed the check that each host does. A longer test failed, in the
+  same way with a program that was built on ARM.
+- A host whose worker came with the same daemon has nothing to fetch. Two builds of the same source
+  can differ by some bytes, so this compares what they were built from (`source`), and not the file.
+
+## Consequences
+
+- The server's image and its database are some megabytes larger. So are backups.
+- Building the server's image also builds the agent daemon. A server that was started without one
+  works, and its hosts keep what came with their workers.
+- A worker that is from before this can't fetch anything. Each host needs its worker updated by hand
+  once more.

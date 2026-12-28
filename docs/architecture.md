@@ -808,6 +808,12 @@ it runs on. That only rises when the daemon needs something new from its worker,
 OpenCode doesn't need every worker to be updated first. `agent/oldest/` has what that worker offers,
 and the tests run the daemon with only that.
 
+The server's image has the agent daemon too, in the file that `SWARM_AGENT_PROGRAM` names. The server
+saves it when it starts, and hosts whose worker came with another one fetch it, unless
+`SWARM_ONLY_OWN_AGENT=1` is set there. So a daemon can know more or less than its worker. In the
+server, `daemon_protocol` in the database says what a person's daemon on a host knows, and
+`hosts.protocol` what the worker does.
+
 ## Decisions
 
 - [One personal sandbox per person on each machine](adr/0024-one-personal-sandbox-per-machine.md)
@@ -861,6 +867,7 @@ and the tests run the daemon with only that.
 - [The server starts the agents of a plan, after one approval](adr/0051-the-server-starts-the-agents-of-a-plan.md)
 - [Hosts bring back sessions that are newer than a backup](adr/0044-hosts-bring-back-newer-sessions.md)
 - [Unused personal sandboxes sleep](adr/0045-unused-sandboxes-sleep.md)
+- [Hosts fetch the agent daemon from the server](adr/0055-hosts-fetch-the-agent-daemon-from-the-server.md)
 
 ## First version
 
