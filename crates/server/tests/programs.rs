@@ -408,6 +408,15 @@ async fn nobody_else_sees_programs_and_hosts_cant_make_them_up() {
     assert_eq!(shown["problem"], "x".repeat(500));
     assert_eq!(place.database.count("agent_programs").await, "1");
     assert_eq!(place.database.count("host_programs").await, "1");
+
+    // Only the first eight count, so that a host can't keep the server busy.
+    let mut states = vec![state(&[5; 32], State::Ready, 0, ""); 8];
+    states.push(state(&sum, State::Ready, 0, ""));
+    let other = label("2.6.4", 'a', PROTOCOL_VERSION, 42);
+    worker.send(Body::Programs(told(&other, states))).await;
+    let has_heard = |all: &Value| all["hosts"][0]["openCode"] == "2.6.4";
+    place.alex.wait_for("/programs", has_heard).await;
+    place.shows(json!("failed")).await;
 }
 
 /// A daemon can know more or less than its worker.

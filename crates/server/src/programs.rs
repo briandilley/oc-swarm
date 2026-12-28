@@ -41,6 +41,8 @@ const LARGEST_PACKED: u64 = 32 * 1024 * 1024;
 const LONGEST_LABEL: usize = 8 * 1024;
 const BEFORE_LABEL: &str = "// swarm-agent ";
 const LONGEST_PROBLEM: usize = 500;
+/// How many programs a host can say something about at once. No worker has more on its list.
+const MOST_STATES: usize = 8;
 /// How many hosts can fetch at once. Others wait.
 const MOST_FETCHING: usize = 4;
 const PART: usize = 256 * 1024;
@@ -242,7 +244,7 @@ impl Programs {
         .bind(told.only_own)
         .execute(&mut *change)
         .await?;
-        for one in &told.states {
+        for one in told.states.iter().take(MOST_STATES) {
             let state = match one.state() {
                 State::Unspecified => continue,
                 State::Waiting => "waiting",
