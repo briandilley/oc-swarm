@@ -1,0 +1,493 @@
+//! Asks the small program with root rights that makes accounts, see `crates/accounts/README.md`. Each
+//! request has a connection of its own. Numbers and paths in its answers end up in names of files, so
+//! nothing that looks unusual gets through.
+
+use std::{
+    collections::{HashMap, HashSet},
+    io::{self, ErrorKind},
+    path::{Path, PathBuf},
+    pin::pin,
+    time::Duration,
+};
+
+use anyhow::{Context, anyhow, bail, ensure};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    net::UnixStream,
+    time::timeout,
+};
+use uuid::Uuid;
+
+use crate::backend::Failure;
+
+/// Fixed, and only root can put something there.
+pub const SOCKET: &str = "/run/swarm-accounts.sock";
+/// Of the requests and answers. The program says the same one.
+const VERSION: u32 = 1;
+/// That program gives none twice, and none outside of these.
+const NUMBERS: std::ops::RangeInclusive<u32> = 70_000..=99_998;
+/// For what only looks. Shorter than what the worker gives each backend to say how it is.
+const LONGEST_LOOK: Duration = Duration::from_secs(4);
+/// Longer than the program's own limit for one request, which is 10 minutes.
+const LONGEST_REQUEST: Duration = Duration::from_secs(610);
+/// Longer than sending the files and what systemd may take together.
+const LONGEST_START: Duration = Duration::from_secs(120);
+const LARGEST_ANSWER: u64 = 1 << 20;
+const LONGEST_LINE: usize = 4096;
+const LONGEST_FOLDER: usize = 200;
+
+const NO_SYSTEMD: &str = "Sandboxes directly on the host need systemd, which this host doesn't use. \
+     Choose containers or virtual machines instead.";
+const NOT_INSTALLED: &str = "The program that makes accounts for sandboxes isn't installed on this \
+     host. The README of OpenCode Swarm says how to install it.";
+const TURNED_OFF: &str = "The program that makes accounts for sandboxes is turned off on this host. \
+     Run this there: sudo systemctl enable --now swarm-accounts.socket";
+const NOT_ALLOWED: &str = "The user that runs this host's worker may not ask the program that makes \
+     accounts. Change SocketUser in /etc/systemd/system/swarm-accounts.socket to that user. Then run \
+     this there: sudo systemctl daemon-reload && sudo systemctl restart swarm-accounts.socket";
+const NO_ANSWER: &str = "The program that makes accounts for sandboxes ended without an answer. If \
+     that doesn't change in a minute, the host's logs say more: journalctl -u 'swarm-accounts@*'";
+const TOO_SLOW: &str = "The program that makes accounts for sandboxes takes too long on this host.";
+
+pub struct Program {
+    socket: PathBuf,
+}
+
+/// A sandbox's account.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub stage: Stage,
+    pub number: u32,
+    /// Has `home`, `workspace` and `programs` in it.
+    pub folder: String,
+    /// Somebody's containers may use this number by now.
+    pub is_shared: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stage {
+    /// Nothing ever ran in it.
+    Making,
+    /// Complete. Says nothing about what runs.
+    Ready,
+    /// Some of its files may be gone.
+    Deleting,
+}
+
+/// What a sandbox may use while it runs.
+pub struct Size {
+    pub memory_mb: u32,
+    pub processes: u32,
+    /// Of one processor.
+    pub percent: u32,
+}
+
+impl Program {
+    pub fn at(socket: &Path) -> Self {
+        let socket = socket.into();
+        Self { socket }
+    }
+
+    pub async fn list(&self) -> Result<HashMap<String, Account>, Failure> {
+        let lines = self.ask("list", LONGEST_LOOK).await?;
+        Ok(accounts(&lines)?)
+    }
+
+    pub async fn make(&self, id: &str) -> Result<(), Failure> {
+        self.change("make", id).await
+    }
+
+    /// Returns once nothing runs in the account any more.
+    pub async fn stop(&self, id: &str) -> Result<(), Failure> {
+        self.change("stop", id).await
+    }
+
+    pub async fn delete(&self, id: &str) -> Result<(), Failure> {
+        self.change("delete", id).await
+    }
+
+    /// How many bytes the files of each sandbox take. Can take minutes.
+    pub async fn measure(&self) -> Result<HashMap<String, u64>, Failure> {
+        let lines = self.ask("measure", LONGEST_REQUEST).await?;
+        Ok(sizes(&lines)?)
+    }
+
+    /// Runs the first of these files in the account. The connection is its input and output, and
+    /// everything in the account ends with it.
+    pub async fn start(
+        &self,
+        id: &str,
+        size: &Size,
+        files: &[Vec<u8>; 3],
+    ) -> Result<UnixStream, Failure> {
+        let Size {
+            memory_mb,
+            processes,
+            percent,
+        } = size;
+        let lengths = files.each_ref().map(|file| file.len().to_string());
+        let line = format!(
+            "{VERSION} start {} {memory_mb} {processes} {percent} {}\n",
+            valid(id)?,
+            lengths.join(" ")
+        );
+        let mut stream = self.connect().await?;
+        let first = {
+            let (mut from, mut to) = stream.split();
+            let send = async {
+                to.write_all(line.as_bytes()).await?;
+                for file in files {
+                    to.write_all(file).await?;
+                }
+                io::Result::Ok(())
+            };
+            let talk = async {
+                let (mut send, mut answer) = (pin!(send), pin!(first_line(&mut from)));
+                // It may refuse before it has read everything. Then sending fails, but there is an
+                // answer that says why.
+                tokio::select! {
+                    first = &mut answer => first,
+                    _ = &mut send => answer.await,
+                }
+            };
+            timeout(LONGEST_START, talk).await.map_err(|_| too_slow())?
+        };
+        answer(&first?)?;
+        Ok(stream)
+    }
+
+    async fn change(&self, what: &str, id: &str) -> Result<(), Failure> {
+        let request = format!("{what} {}", valid(id)?);
+        self.ask(&request, LONGEST_REQUEST).await.map(drop)
+    }
+
+    /// Returns what follows the first line of the answer.
+    async fn ask(&self, request: &str, longest: Duration) -> Result<String, Failure> {
+        let talk = async {
+            let mut stream = self.connect().await?;
+            // If this fails, there may be an answer that says why.
+            let _ = stream
+                .write_all(format!("{VERSION} {request}\n").as_bytes())
+                .await;
+            let mut said = Vec::new();
+            let mut limited = stream.take(LARGEST_ANSWER);
+            match limited.read_to_end(&mut said).await {
+                Ok(_) => {}
+                // It didn't read everything, but answered.
+                Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
+                Err(error) => return Err(error.into()),
+            }
+            let said = String::from_utf8(said).context("the answer about accounts isn't text")?;
+            answer(&said).map(str::to_owned)
+        };
+        timeout(longest, talk).await.map_err(|_| too_slow())?
+    }
+
+    async fn connect(&self) -> Result<UnixStream, Failure> {
+        UnixStream::connect(&self.socket).await.map_err(|error| {
+            let problem = match error.kind() {
+                ErrorKind::NotFound if !has_systemd() => NO_SYSTEMD,
+                ErrorKind::NotFound => NOT_INSTALLED,
+                ErrorKind::ConnectionRefused => TURNED_OFF,
+                ErrorKind::PermissionDenied => NOT_ALLOWED,
+                _ => return Failure::Unexpected(error.into()),
+            };
+            Failure::Explained(problem.into())
+        })
+    }
+}
+
+fn too_slow() -> Failure {
+    Failure::Explained(TOO_SLOW.into())
+}
+
+/// As systemd itself says to find out.
+fn has_systemd() -> bool {
+    Path::new("/run/systemd/system").exists()
+}
+
+/// The program knows IDs only in this form.
+fn valid(id: &str) -> anyhow::Result<&str> {
+    let is_valid = Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id);
+    ensure!(is_valid, "a sandbox has an unusable ID");
+    Ok(id)
+}
+
+/// Takes one byte at a time, because whatever follows belongs to the sandbox.
+async fn first_line(from: &mut (impl AsyncRead + Unpin)) -> Result<String, Failure> {
+    let mut line = Vec::new();
+    loop {
+        match from.read_u8().await {
+            Ok(b'\n') => break,
+            Ok(byte) if line.len() < LONGEST_LINE => line.push(byte),
+            Ok(_) => return Err(anyhow!("the answer about accounts is too long").into()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset
+                ) =>
+            {
+                break;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(String::from_utf8(line).context("the answer about accounts isn't text")?)
+}
+
+/// What follows the first line, if that says that it worked.
+fn answer(said: &str) -> Result<&str, Failure> {
+    let explained = |problem: String| Err(Failure::Explained(problem));
+    let (first, rest) = said.split_once('\n').unwrap_or((said, ""));
+    if first.is_empty() {
+        return explained(NO_ANSWER.into());
+    }
+    let (version, words) = first.split_once(' ').unwrap_or((first, ""));
+    let version: u32 = version
+        .parse()
+        .context("an unusable answer about accounts")?;
+    if version != VERSION {
+        let which = if version < VERSION { "older" } else { "newer" };
+        return explained(format!(
+            "The program that makes accounts for sandboxes is {which} than this host's worker. \
+             Install the one that came with the worker."
+        ));
+    }
+    match words.split_once(' ').unwrap_or((words, "")) {
+        ("ok", "") => Ok(rest),
+        ("problem", problem) => {
+            explained(problem.chars().filter(|one| !one.is_control()).collect())
+        }
+        _ => Err(anyhow!("an unusable answer about accounts").into()),
+    }
+}
+
+/// The lines before the last one. Without that, sandboxes would seem to be gone.
+fn complete(lines: &str) -> anyhow::Result<impl Iterator<Item = &str>> {
+    let lines = lines.strip_suffix("end\n");
+    let lines = lines.filter(|lines| lines.is_empty() || lines.ends_with('\n'));
+    Ok(lines
+        .context("an answer about accounts was cut off")?
+        .lines())
+}
+
+/// Lines such as `ID ready folder=/var/lib/swarm-sandboxes/70001`, with more words after that.
+fn accounts(lines: &str) -> anyhow::Result<HashMap<String, Account>> {
+    let (mut all, mut numbers) = (HashMap::new(), HashSet::new());
+    for line in complete(lines)? {
+        let account = account(line);
+        let (id, account) = account.with_context(|| format!("an unusable account: {line:?}"))?;
+        let is_new = numbers.insert(account.number) && all.insert(id, account).is_none();
+        ensure!(is_new, "two accounts are the same: {line:?}");
+    }
+    Ok(all)
+}
+
+fn account(line: &str) -> anyhow::Result<(String, Account)> {
+    let mut words = line.split(' ');
+    let id = valid(words.next().unwrap_or_default())?.to_owned();
+    let stage = match words.next() {
+        Some("making") => Stage::Making,
+        Some("ready") => Stage::Ready,
+        Some("deleting") => Stage::Deleting,
+        _ => bail!("an unknown stage"),
+    };
+    let (mut folder, mut is_shared) = (None, false);
+    for word in words {
+        match word.split_once('=') {
+            Some(("folder", path)) if folder.is_none() => folder = Some(path),
+            Some(("folder", _)) => bail!("two folders"),
+            _ => is_shared |= word == "number-shared",
+        }
+    }
+    let folder = folder.context("no folder")?;
+    let account = Account {
+        stage,
+        number: number_of(folder).context("an unusable folder")?,
+        folder: folder.into(),
+        is_shared,
+    };
+    Ok((id, account))
+}
+
+/// Each folder is named after the number of its account.
+fn number_of(folder: &str) -> Option<u32> {
+    let is_plain = |name: &str| {
+        let fits = |letter: char| letter.is_ascii_alphanumeric() || "-_.".contains(letter);
+        !name.is_empty() && !name.starts_with('.') && name.chars().all(fits)
+    };
+    let mut names = folder.strip_prefix('/')?.split('/');
+    let fits = folder.len() <= LONGEST_FOLDER && names.clone().all(is_plain);
+    let name = names.next_back().filter(|_| fits)?;
+    let number: u32 = name.parse().ok()?;
+    (NUMBERS.contains(&number) && number.to_string() == name).then_some(number)
+}
+
+/// Lines such as `ID 4096`.
+fn sizes(lines: &str) -> anyhow::Result<HashMap<String, u64>> {
+    let size = |line: &str| {
+        let (id, bytes) = line.split_once(' ')?;
+        Some((valid(id).ok()?.to_owned(), bytes.parse().ok()?))
+    };
+    let sizes = complete(lines)?.map(|line| {
+        size(line).with_context(|| format!("an unusable size of an account: {line:?}"))
+    });
+    sizes.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::{net::UnixListener, task::JoinHandle};
+
+    use super::*;
+
+    const ONE: &str = "0b1c2d3e-4f50-4a6b-8c7d-9e8f70615243";
+    const TWO: &str = "1b1c2d3e-4f50-4a6b-8c7d-9e8f70615243";
+
+    #[test]
+    fn only_takes_accounts_that_can_be_real() {
+        let good = format!(
+            "{ONE} ready folder=/var/lib/swarm-sandboxes/70000 number-shared\n\
+             {TWO} deleting later=1 folder=/srv/a/99998 unknown\nend\n"
+        );
+        let all = accounts(&good).unwrap();
+        assert_eq!(all.len(), 2);
+        let expected = Account {
+            stage: Stage::Ready,
+            number: 70_000,
+            folder: "/var/lib/swarm-sandboxes/70000".into(),
+            is_shared: true,
+        };
+        assert_eq!(all[ONE], expected);
+        let two = &all[TWO];
+        assert_eq!(
+            (two.stage, two.number, two.is_shared),
+            (Stage::Deleting, 99_998, false)
+        );
+        assert_eq!(accounts("end\n").unwrap().len(), 0);
+
+        // Cut off anywhere, it says nothing instead of too little.
+        for length in 0..good.len() {
+            assert!(accounts(&good[..length]).is_err(), "{length}");
+        }
+        for (from, to) in [
+            (ONE, TWO),
+            (ONE, "../../etc"),
+            (ONE, "0B1C2D3E-4F50-4A6B-8C7D-9E8F70615243"),
+            (" ready ", " new "),
+            (" ready ", "  ready "),
+            ("sandboxes/70000", "sandboxes/99998"),
+            ("sandboxes/70000", "sandboxes/0"),
+            ("sandboxes/70000", "sandboxes/1000"),
+            ("sandboxes/70000", "sandboxes/99999"),
+            ("sandboxes/70000", "sandboxes/070000"),
+            ("sandboxes/70000", "sandboxes/70000/"),
+            ("sandboxes/70000", "sandboxes/../70000"),
+            ("/var/lib", "var/lib"),
+            ("/var/lib", "/var/%2f"),
+            ("folder=/var", "place=/var"),
+            ("number-shared", "folder=/var/70002"),
+        ] {
+            let bad = good.replacen(from, to, 1);
+            assert_ne!(bad, good);
+            assert!(accounts(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_takes_sizes_that_are_complete() {
+        let all = sizes(&format!("{ONE} 0\n{TWO} 4096\nend\n")).unwrap();
+        assert_eq!(all, HashMap::from([(ONE.into(), 0), (TWO.into(), 4096)]));
+        for bad in [
+            "",
+            "end",
+            &format!("{ONE} 0\n"),
+            &format!("{ONE} 0end\n"),
+            &format!("{ONE} -1\nend\n"),
+            &format!("{ONE}\nend\n"),
+            "../etc 1\nend\n",
+        ] {
+            assert!(sizes(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn says_which_side_does_not_fit() {
+        let problem = |said: &str| answer(said).unwrap_err().describe();
+        assert_eq!(answer("1 ok\nmore\n").unwrap(), "more\n");
+        assert!(problem("0 ok\n").contains("older than this host's worker"));
+        assert!(problem("2 problem Too new\n").contains("newer than this host's worker"));
+        assert_eq!(problem("1 problem It \x1b[2Jfails.\n"), "It [2Jfails.");
+        assert_eq!(problem(""), NO_ANSWER);
+        for damaged in ["ok\n", "1\n", "1 okay\n", "1 ok then\n", "hello there\n"] {
+            let refused = answer(damaged);
+            assert!(matches!(refused, Err(Failure::Unexpected(_))), "{damaged}");
+        }
+    }
+
+    /// Answers one request, once it has read this many bytes.
+    fn program(reads: usize, says: &'static str) -> (tempfile::TempDir, Program, JoinHandle<()>) {
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("socket");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let answers = tokio::spawn(async move {
+            let (mut worker, _) = listener.accept().await.unwrap();
+            worker.read_exact(&mut vec![0; reads]).await.unwrap();
+            worker.write_all(says.as_bytes()).await.unwrap();
+        });
+        (folder, Program::at(&socket), answers)
+    }
+
+    const SMALL: Size = Size {
+        memory_mb: 64,
+        processes: 10,
+        percent: 50,
+    };
+
+    #[tokio::test]
+    async fn hears_why_it_was_refused_although_sending_failed() {
+        let files = [vec![1; 5_000_000], vec![2; 5_000_000], vec![3; 10]];
+        for reads in [0, 60, 100_000] {
+            let (_folder, program, answers) = program(reads, "1 problem It is full.\n");
+            let refused = program.start(ONE, &SMALL, &files).await.unwrap_err();
+            assert_eq!(refused.describe(), "It is full.", "{reads}");
+            answers.await.unwrap();
+        }
+        let (_folder, program, _answers) = program(0, "1 problem Only the worker may ask.\n");
+        let refused = program.list().await.unwrap_err();
+        assert_eq!(refused.describe(), "Only the worker may ask.");
+    }
+
+    #[tokio::test]
+    async fn what_follows_the_answer_belongs_to_the_sandbox() {
+        let line = format!("1 start {ONE} 64 10 50 1 1 1\n");
+        let (_folder, program, _answers) = program(line.len() + 3, "1 ok\n1 ok\nhello");
+        let files = [vec![1], vec![2], vec![3]];
+        let mut stream = program.start(ONE, &SMALL, &files).await.unwrap();
+        let mut rest = String::new();
+        stream.read_to_string(&mut rest).await.unwrap();
+        assert_eq!(rest, "1 ok\nhello");
+    }
+
+    #[tokio::test]
+    async fn never_asks_about_something_else() {
+        let nowhere = Program::at(Path::new("/nowhere"));
+        for id in [
+            "",
+            "../etc",
+            "a\nb",
+            &format!("{ONE} x"),
+            &ONE.to_uppercase(),
+        ] {
+            let refused = nowhere.delete(id).await;
+            assert!(matches!(refused, Err(Failure::Unexpected(_))), "{id}");
+            let refused = nowhere.start(id, &SMALL, &Default::default()).await;
+            assert!(matches!(refused, Err(Failure::Unexpected(_))), "{id}");
+        }
+        let missing = nowhere.delete(ONE).await.unwrap_err().describe();
+        assert!(
+            [NO_SYSTEMD, NOT_INSTALLED].contains(&&*missing),
+            "{missing}"
+        );
+    }
+}

@@ -23,6 +23,7 @@ use lock::{Lock, Record};
 use state::{Joining, State};
 use swarm_protocol::{address, fingerprint, v1};
 use swarm_worker::{
+    accounts::{self, Accounts},
     agents::Program,
     backend::{Backend, Programs, Readiness},
     claude::{Claude, Source},
@@ -409,6 +410,9 @@ fn folders() -> Vec<PathBuf> {
     }
 }
 
+/// The backend for sandboxes directly on this host, and its folder.
+const ACCOUNTS: &str = "accounts";
+
 /// Where everything about virtual machines is.
 fn virtual_machines(folder: &Path) -> PathBuf {
     folder.join("qemu")
@@ -427,13 +431,25 @@ fn backends(host: &str, folder: &Path, outside: &Arc<Outside>) -> anyhow::Result
         folders(),
         outside.clone(),
     ));
-    Ok(HashMap::from([("docker", docker), ("qemu", qemu)]))
+    let accounts = Arc::new(Accounts::new(
+        folder.join(ACCOUNTS),
+        host,
+        Path::new(accounts::SOCKET),
+        folders(),
+    ));
+    Ok(HashMap::from([
+        ("docker", docker),
+        ("qemu", qemu),
+        (ACCOUNTS, accounts),
+    ]))
 }
 
 /// What administrators can choose here.
 async fn offered(backends: &Backends) -> Vec<v1::Backend> {
     let mut all = Vec::new();
-    for (name, backend) in backends {
+    // Administrators first have to confirm what sandboxes directly on a host can reach. The server
+    // doesn't ask for that yet.
+    for (name, backend) in backends.iter().filter(|(name, _)| **name != ACCOUNTS) {
         let about = backend.about();
         let state = timeout(LOOK_EVERY, backend.readiness()).await;
         let state = state.unwrap_or_else(|_| Readiness {

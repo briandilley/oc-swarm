@@ -1,5 +1,6 @@
 //! The parts of the host worker that make and look after sandboxes.
 
+pub mod accounts;
 pub mod agents;
 pub mod backend;
 mod budget;

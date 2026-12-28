@@ -107,6 +107,11 @@ impl Opener {
     pub fn is_closed(&self) -> bool {
         self.requests.is_closed()
     }
+
+    /// Waits until it is.
+    pub async fn closed(&self) {
+        self.requests.closed().await;
+    }
 }
 
 /// One end of a connection, and how many streams it may have open at once.
