@@ -47,6 +47,12 @@ settings and what Claude Code knows about projects. Its documentation only needs
 right for sessions in Anthropic's cloud, which we don't use. So we leave that file alone, and it can
 name an account from before.
 
+On Linux, `.claude.json` can also have the key of an account that pays for each use, from when such a
+sign-in could still get into the folder of a plan. Claude Code could go on with that key. So before
+a new login gets there, we ask `claude auth status`, and if it names such an account,
+`claude auth logout` removes it, only in this folder. If someone stops it right after that, nobody is
+signed in, but there was no plan to lose.
+
 ## What Claude Code writes elsewhere
 
 We ran the real Claude Code 2.1.301 once, without a network and without a login. Outside its folder it

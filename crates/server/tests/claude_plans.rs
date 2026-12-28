@@ -2055,6 +2055,48 @@ async fn an_account_that_pays_for_each_use_replaces_no_plan() {
     assert_eq!(end, Some(json!({ "exit": 64 })));
 }
 
+/// Claude Code would go on with the key, so it signs out of that first, only in this folder.
+#[tokio::test]
+async fn an_old_key_goes_before_a_plan_comes() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let plan = place.sign_in_with_old_key().await;
+    place.plan(|plan| plan["problem"].is_string()).await;
+    let other = place.sign_in_as("Work", "work").await;
+    // Whoever is signed in there, any `auth logout` would delete this.
+    place
+        .by_claude_code(&other, "login --console", "Signed in.")
+        .await;
+    let others = place.sign_in_as("Team", "team").await;
+    let look = async |plan: &str| {
+        let own = format!("~/.swarm-daemon/claude-plans/{plan}");
+        let files = format!(
+            "find {own} -type f | sort | while read one; do stat -c '%n %i %Y' $one; md5sum $one; done"
+        );
+        place.in_daemon(&files).await
+    };
+    let before = [look(&other).await, look(&others).await];
+    assert!(before[0].contains("/.claude.json") && before[1].contains("/.credentials.json"));
+
+    // Nothing is signed out before the new login is there.
+    let (sign_in, mut page) = place.open_sign_in(riley, "plan").await;
+    page.type_in(riley, "right-new almost\r").await;
+    page.until(riley, "The new login is there").await;
+    let key = format!("/{plan}/config/.claude.json");
+    assert!(place.files().await.contains(&key));
+    done(riley.delete(&sign_in).await).await;
+    page.end().await;
+    assert!(place.files().await.contains(&key));
+
+    place.sign_in_as("Your Claude plan", "alex").await;
+    assert!(!place.files().await.contains(&key));
+    assert_eq!([look(&other).await, look(&others).await], before);
+    let session = place.start_with(&plan, "Penguins").await;
+    place.said(&session, 1).await;
+    place.prompt(&session, "claude: WHO").await;
+    place.hears(&session, "alex heard: Penguins").await;
+}
+
 /// Claude Code only hears from Anthropic after Riley had to stop, and nothing but force ends it.
 #[tokio::test]
 async fn nobody_is_signed_in_after_they_had_to_stop() {

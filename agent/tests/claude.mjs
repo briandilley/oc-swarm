@@ -41,6 +41,11 @@ const blind = join(config, "blind")
 
 const args = process.argv.slice(2)
 if (args[0] === "auth") {
+  const method = existsSync(credentials) ? "claude.ai" : existsSync(settings) ? "api_key" : "none"
+  if (args[1] === "status") {
+    console.log(JSON.stringify({ loggedIn: method !== "none", authMethod: method }))
+    process.exit(method === "none" ? 1 : 0)
+  }
   // Only a terminal has someone to ask.
   const { person, code } = args[1] === "login" && process.stdin.isTTY ? await askForCode() : { person: "alex", code: "" }
   if (args[1] === "login" || args[1] === "logout") for (const file of [credentials, settings]) rmSync(file, { force: true })

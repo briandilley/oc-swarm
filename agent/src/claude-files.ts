@@ -2,9 +2,9 @@
 // them. A login gets there once it is finished, never leaves it, and nothing here reads it.
 
 import { ClaudeIO } from "@opencode/core/plugin/provider/claude-agent/claude/io"
-import { type ChildProcess, spawn } from "node:child_process"
+import { type ChildProcess, spawn, type StdioOptions } from "node:child_process"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
-import { mkdir, mkdtemp, open, readdir, rename, rm, stat } from "node:fs/promises"
+import { mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -41,9 +41,9 @@ process.on("exit", () => running.forEach((_, child) => child.kill("SIGKILL")))
 
 type Start = { command: string; args: string[]; env: Record<string, string | undefined>; signal: AbortSignal }
 
-const ended = (child: ChildProcess) =>
+const ended = (child: ChildProcess, event: "exit" | "close" = "exit") =>
   new Promise<number>((resolve) => {
-    child.on("exit", (code) => resolve(code ?? 1)).on("error", () => resolve(1))
+    child.on(event, (code: number | null) => resolve(code ?? 1)).on("error", () => resolve(1))
   })
 
 /** Returns once a file, or the names in a folder, would survive a power cut. Never reads it. */
@@ -162,8 +162,11 @@ export class Folder {
    */
   byHand = async (args: string[], stdio: "inherit" | "ignore") => {
     await this.prepare()
-    return ended(this.keep(spawn(PROGRAM, args, { cwd: this.work, env: this.environment(), stdio })))
+    return ended(this.spawn(args, stdio))
   }
+
+  private spawn = (args: string[], stdio: StdioOptions) =>
+    this.keep(spawn(PROGRAM, args, { cwd: this.work, env: this.environment(), stdio }))
 
   /**
    * What the worker runs in a terminal next to the daemon, for the person to sign in. Claude Code
@@ -196,6 +199,15 @@ export class Folder {
       console.log("Claude Code saved no login. The disk of this computer may be full.")
       return 1
     }
+    if (await this.hasKey()) {
+      // Claude Code could go on with the key, which costs money. This has no plan to lose.
+      await this.byHand(["auth", "logout"], "ignore")
+      await writeFile(this.signedOut, "")
+      if (await this.hasKey()) {
+        console.log("Claude Code can't sign out of the account that pays for each use. Sign out of Claude first.")
+        return 1
+      }
+    }
     try {
       // Fails if someone signed out in the meantime, because then its folder is gone.
       await rename(from.login, this.login)
@@ -215,6 +227,22 @@ export class Folder {
       () => true,
       () => false,
     )
+  }
+
+  /** Whether this has an account that pays for each use, from when that could still get here. Only
+   * Claude Code knows, because it keeps the key between its own settings. */
+  private hasKey = async () => {
+    const child = this.spawn(["auth", "status"], ["ignore", "pipe", "ignore"])
+    let said = ""
+    child.stdout?.setEncoding("utf8").on("data", (text: string) => (said += text))
+    if ((await ended(child, "close")) !== 0) return false
+    try {
+      const { authMethod } = JSON.parse(said)
+      return typeof authMethod === "string" && !["claude.ai", "none"].includes(authMethod)
+    } catch {
+      // Then the old login stays until the new one takes its place.
+      return false
+    }
   }
 
   private prefix = () => `${this.id ?? "first"}-`
