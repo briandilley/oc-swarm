@@ -1,4 +1,4 @@
-//! What macOS says about processes. It has no `/proc`, only calls of C for this.
+//! What macOS says about processes and sockets. It has no `/proc`, only calls of C for this.
 //!
 //! These functions return plain bytes. Whoever asks knows from Apple's headers what is where in them.
 #![expect(
@@ -6,7 +6,7 @@
     reason = "macOS has no other way to ask about processes than calls of C"
 )]
 
-use std::{io, ptr::null_mut};
+use std::{ffi::CStr, io, ptr::null_mut};
 
 use rustix::process::Pid;
 
@@ -43,6 +43,25 @@ pub fn about<const N: usize>(process: Pid, question: i32) -> Option<[u8; N]> {
     (length == small(N)).then_some(answer)
 }
 
+/// The same about all open files of a process.
+pub fn files_of(process: Pid) -> io::Result<Vec<u8>> {
+    fill(|buffer, size| {
+        // SAFETY: As for `processes_of`.
+        unsafe { libc::proc_pidinfo(raw(process), libc::PROC_PIDLISTFDS, 0, buffer, size) }
+    })
+}
+
+/// The same about one of them.
+pub fn about_file<const N: usize>(process: Pid, file: i32, question: i32) -> Option<[u8; N]> {
+    let mut answer = [0; N];
+    // SAFETY: As for `about`.
+    let length = unsafe {
+        let buffer = answer.as_mut_ptr().cast();
+        libc::proc_pidfdinfo(raw(process), file, question, buffer, small(N))
+    };
+    (length == small(N)).then_some(answer)
+}
+
 /// The file of its program.
 pub fn path_of(process: Pid) -> Option<Vec<u8>> {
     let mut path = vec![0; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
@@ -70,6 +89,39 @@ pub fn started_with(process: Pid) -> Option<Vec<u8>> {
     };
     all.truncate(length);
     (failed == 0).then_some(all)
+}
+
+/// One of the system's own lists, by its name.
+pub fn list(name: &CStr) -> io::Result<Vec<u8>> {
+    for _ in 0..TRIES {
+        let mut length = 0;
+        // SAFETY: `name` ends with a zero. Without a buffer, macOS only says how large it has to be.
+        let failed = unsafe {
+            let length = &raw mut length;
+            libc::sysctlbyname(name.as_ptr(), null_mut(), length, null_mut(), 0)
+        };
+        if failed != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        length += ROOM;
+        let mut all = vec![0; length];
+        // SAFETY: `all` has `length` bytes. macOS writes no more than that, says in `length` how much
+        // it was, and keeps no pointers. Nothing gets changed.
+        let failed = unsafe {
+            let (all, length) = (all.as_mut_ptr().cast(), &raw mut length);
+            libc::sysctlbyname(name.as_ptr(), all, length, null_mut(), 0)
+        };
+        if failed == 0 {
+            all.truncate(length);
+            return Ok(all);
+        }
+        let error = io::Error::last_os_error();
+        // It has grown by more than that.
+        if error.raw_os_error() != Some(libc::ENOMEM) {
+            return Err(error);
+        }
+    }
+    Err(io::ErrorKind::OutOfMemory.into())
 }
 
 /// Reads a list that grows and shrinks. `ask` returns how many bytes it wrote, or how many there are

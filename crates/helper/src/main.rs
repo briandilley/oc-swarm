@@ -1,5 +1,6 @@
-//! The program the worker puts in every sandbox. It is a static Linux program,
-//! so it runs in any image without needing anything else there.
+//! The program the worker puts in every sandbox. For Linux it is a static program, so it runs in
+//! any image without needing anything else there. On macOS, sandboxes run directly on the computer,
+//! so everything about containers and virtual machines is left out.
 
 #[cfg(target_os = "linux")]
 mod boot;
@@ -24,7 +25,6 @@ mod memory;
 mod models;
 #[cfg(target_os = "linux")]
 mod network;
-#[cfg(target_os = "linux")]
 mod ports;
 mod processes;
 #[cfg(target_os = "linux")]
@@ -118,11 +118,17 @@ async fn main() -> ExitCode {
         Some("init") => init().await,
         Some("serve") => {
             let end = End::Far(SANDBOX_REQUESTS, SANDBOX_CONNECTIONS);
-            let around = *AROUND.get_or_init(|| match arguments.next() {
+            let around = match arguments.next() {
                 Some(how) if how == NO_PROXY => Around::Network,
                 Some(how) if how == SHARES_COMPUTER => Around::Others,
                 _ => Around::OnlyProxy,
-            });
+            };
+            // Nothing there keeps others away, so it must not act as if it were alone.
+            if cfg!(target_os = "macos") && around != Around::Others {
+                eprintln!("swarm-helper: on macOS, others always share the computer");
+                return ExitCode::FAILURE;
+            }
+            let around = *AROUND.get_or_init(|| around);
             let (opener, work) = streams::connect(join(stdin(), stdout()), end, handle);
             tokio::select! {
                 () = work => {}
@@ -339,7 +345,6 @@ async fn handle(mut stream: Stream) {
         Some(Body::ListTerminals(list)) => Ok(terminals::list(list.with_programs)),
         #[cfg(target_os = "linux")]
         Some(Body::EndTerminals(end)) => terminals::end(end).await,
-        #[cfg(target_os = "linux")]
         Some(Body::ListPorts(_)) => ports::list().await,
         _ => Err(Stop::Problem("This sandbox is too old for that.".into())),
     };
@@ -368,7 +373,6 @@ async fn pass_on(mut stream: Stream, to: Connect) {
     } else {
         let program = connect(places).await;
         program.map_err(|error| match error.kind() {
-            #[cfg(target_os = "linux")]
             io::ErrorKind::TimedOut if around() == Around::Others => format!(
                 "The program on port {} hasn't accepted the connection for {} seconds. It may be \
                  busy or stuck. Try again, or restart the program.",
@@ -393,7 +397,6 @@ async fn pass_on(mut stream: Stream, to: Connect) {
 }
 
 async fn connect(places: [SocketAddr; 2]) -> io::Result<TcpStream> {
-    #[cfg(target_os = "linux")]
     if around() == Around::Others {
         return ports::connect_to_ours(places).await;
     }
