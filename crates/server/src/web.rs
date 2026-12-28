@@ -257,6 +257,7 @@ pub fn router(
     {
         return Ok(Apps {
             swarm: previews::by_host(swarm, &previews, second),
+            delegations,
             previews: Vec::new(),
         });
     }

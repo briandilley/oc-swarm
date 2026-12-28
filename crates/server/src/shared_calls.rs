@@ -780,6 +780,7 @@ mod tests {
             device_name: "Laptop".into(),
             server: Uuid::new_v4(),
             server_name: "Browser".into(),
+            address: None,
             tool: "open".into(),
             tools: Vec::new(),
         };
