@@ -2878,7 +2878,7 @@ test("Riley connects a device", async () => {
   const { token } = (await device("/token", { secret: laptop.secret })).answer
   expect((await device("/machines", undefined, token)).status).toBe(200)
   const key = { id: crypto.randomUUID(), name: "From the laptop", provider: "openai", key: "sk-secret" }
-  expect((await device("/ai-connections", key, token)).status).toBe(204)
+  expect((await device("/ai-connections", key, token)).status).toBe(200)
 
   await press(riley, "Connect another device")
   const { answer: stranger } = await device("/start", { name: "Not mine" })
