@@ -6,7 +6,8 @@ import { createSignal } from "solid-js"
 import { type Account, forget, load, prepare, save } from "./account.ts"
 import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
-import type { Answer } from "./conversation.ts"
+import { configured } from "./configured.ts"
+import type { Answer, Question } from "./conversation.ts"
 import { AddedFiles, NEVER_ARRIVED } from "./files.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
@@ -42,6 +43,8 @@ import {
   Unknown,
   whereIs,
 } from "./server.ts"
+import { chooseShared } from "./share.ts"
+import { type Kept, Sharing } from "./sharing.ts"
 import { inFours, plain, titleOf } from "./text.ts"
 
 export const ID = "oc-swarm"
@@ -146,6 +149,8 @@ export class Swarm {
   private toldUpdate = false
   /** The machines that the person set up or was told about, also by an earlier OpenCode. */
   private seen?: ReturnType<typeof seenIn>
+  /** What remote agents may use on this computer. */
+  private sharing?: Sharing
 
   constructor(context: Context) {
     this.context = context
@@ -173,6 +178,15 @@ export class Swarm {
     })
     this.link.watchClock(this.stopped.signal)
     this.seen = seenIn(this.context)
+    this.sharing = new Sharing({
+      keep: this.context.storage.store<Kept>("sharing", { initial: { choices: [], allowed: [] } }),
+      link: this.link,
+      load,
+      configured: () => configured(this.context.client, this.folder()),
+      request: (account, ask) => this.request(account, ask),
+      tell: (title, message) => this.context.ui.toast.show({ title, message: `${message} Run /swarm-share to see it.`, variant: "warning" }),
+    })
+    void this.sharing.run(this.stopped.signal)
     void this.watch()
   }
 
@@ -214,6 +228,26 @@ export class Swarm {
     this.setDraft({ ...place, connection, model, local, repository: repository.address ? repository : undefined })
     this.show("new")
   }
+
+  /** Lets the person choose which of their MCP servers remote agents can use. */
+  share = () =>
+    this.signedInFirst(async () => {
+      const [account, { sharing }] = [await load(), this]
+      if (!account || !sharing) return
+      const directory = this.folder()
+      await chooseShared({
+        context: this.context,
+        sharing,
+        account,
+        directory,
+        configured: await configured(this.context.client, directory),
+        left: this.stopped.signal,
+        patiently: (answer, message) => this.patiently(answer, message),
+      })
+    })
+
+  /** Where OpenCode was opened, also while the person looks at a session from elsewhere. */
+  private folder = () => (this.context.location ?? this.context.data.location.default()).directory
 
   /** Lets the person start from something else than they chose before. */
   changeRepository = () =>
@@ -517,11 +551,13 @@ export class Swarm {
     })
   }
 
-  async answer(session: string, question: string, decision: Answer, reason: string) {
+  async answer(session: string, { id: question, shared }: Question, decision: Answer, reason: string) {
     const key = `${session}/${question}`
     if (this.sending.has(key)) throw new Problem("Your earlier answer is still on its way.")
     this.sending.add(key)
     try {
+      // First, because the agent may go on before this hears that the answer arrived.
+      if (shared && decision !== "refuse") await this.sharing?.allow(question)
       await this.once(
         key,
         async (access) => (await answer(access, session, question, decision, reason), true),

@@ -54,6 +54,37 @@ If somebody takes over the swarm's server, it can use what is shared without ask
 that, because the server already decides everything else. It can only reach what is shared at that
 moment, and nothing else on the laptop.
 
+## What the plugin runs
+
+OpenCode has no way for a plugin to use the MCP servers that it runs, so the plugin starts copies.
+It reads their commands from OpenCode's settings, with the values that OpenCode filled in.
+
+- Before anything is shared, Alex sees the exact command, the file it comes from, the folder where
+  it starts and the names of its settings. The plugin keeps a hash of all that. If anything is
+  different later, it isn't shared until Alex chooses it again. So a project that has another MCP
+  server with the same name doesn't get shared.
+- The settings often have secrets. They stay on the laptop. The server and agents only get the
+  name and the tools, and the plugin takes the secrets out of everything a tool returns. It finds them
+  by their text, so a tool that encodes one can still give it away.
+- Each session has its own copy, which starts with its first call. It ends when it wasn't used for
+  10 minutes, when a call is stopped, and with OpenCode. There are up to 4 on a device, and an unused
+  one makes room for another. If OpenCode is killed, a copy ends because its input does. One that
+  ignores this is ended by a small process that waits for the same.
+- If a copy has other tools than Alex saw, such as after an update, it does nothing. The server
+  gets the new tools and asks again.
+- Signing in again is a new device, so nothing is shared there until Alex chooses it again.
+
+Playwright's copy gets `--isolated`, so it has none of Alex's sign-ins. It also starts in an empty
+folder, because agents could upload files from there, unless a project has its own version. An empty
+profile is only certain if the plugin knows every option in the command, because some lead to Alex's own
+browser. For anything else, it says that it can't tell whether a browser opens, and that agents might
+act as Alex. Sharing that, or Playwright with the profile from the settings, needs another
+confirmation, where "Don't share" is selected.
+
+MCP servers at a web address can't be shared yet. OpenCode has the sign-in for those, and plugins
+can't use it. They need a sign-in for the plugin's own copy, kept as safely as the device's token, a
+rule for which addresses are allowed, and a question that names the address.
+
 ## No call happens twice
 
 Nobody can know whether a tool did something before the connection broke. So nothing repeats a

@@ -371,6 +371,14 @@ On a session's page, Ctrl+S stops the agent and Ctrl+G shows what it changed. If
 disconnected its AI connection, Ctrl+O chooses another one. Send another prompt at any time to
 correct the agent.
 
+Remote agents can use MCP servers of your laptop, such as Playwright with its browser. Run
+`/swarm-share` and choose one. OpenCode shows the exact command first, and nothing is shared
+before you agree. The tools work outside the sandbox, so each session asks before it uses an MCP
+server for the first time. Playwright gets an empty profile for each session, unless you choose
+your own. This only works while OpenCode is open on the laptop. Run `/swarm-share` again to stop,
+which also ends what agents do with it right now. In the web interface, "Tools you share" in the
+menu of your account shows what your agents did. MCP servers at a web address can't be shared yet.
+
 You can close the laptop or change networks at any time, and a short restart of the server
 does no harm either. Agents keep working. OpenCode says when the connection is lost, tries again by itself, and then shows
 everything that happened, once. If it breaks while you send a prompt or an answer, OpenCode

@@ -108,6 +108,14 @@ export class Computer {
     }
   }
 
+  /** Gives OpenCode MCP servers, for everything or only in a folder. */
+  async serves(servers: object, folder?: string) {
+    const mcp = { mcp: { servers } }
+    if (folder === undefined) return writeFile(join(this.home, ".config/opencode/opencode.json"), JSON.stringify({ ...SETTINGS, ...mcp }))
+    await mkdir(join(this.home, folder), { recursive: true })
+    await writeFile(join(this.home, folder, "opencode.json"), JSON.stringify(mcp))
+  }
+
   run(...args: string[]) {
     return this.runIn("", ...args)
   }
@@ -206,6 +214,9 @@ export class Terminal {
   /** Closes the laptop, which stops every program on it, and opens it again. */
   sleeps = () => process.kill(this.program.pid, "SIGSTOP")
   wakes = () => process.kill(this.program.pid, "SIGCONT")
+
+  /** Ends it without a chance to do anything. */
+  dies = () => process.kill(this.program.pid, "SIGKILL")
 
   /** Waits until the screen has a text, ignoring how the lines are broken. */
   async shows(expected: string | RegExp, patience = PATIENCE): Promise<RegExpMatchArray> {

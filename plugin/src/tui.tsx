@@ -87,6 +87,15 @@ export default Plugin.define({
           run: (_input, event) => (event && !swarm.asking().length ? false : void swarm.answerNext()),
         },
         {
+          id: "oc-swarm.share",
+          title: "Share MCP servers with remote agents",
+          description: "Let them use tools on this computer, such as a browser",
+          group: "Swarm",
+          palette: true,
+          slash: { name: "swarm-share" },
+          run: swarm.share,
+        },
+        {
           id: "oc-swarm.sign-out",
           title: "Sign out of the swarm",
           description: "End this device's access to the swarm",

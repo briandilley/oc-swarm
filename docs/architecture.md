@@ -382,6 +382,8 @@ sequenceDiagram
 - The server looks again every second whether the session may work and the device is still signed
   in, and at once if Alex stops the session. If not, it takes the call back.
 - The tools, inputs and results are only in the server's memory while they are on their way.
+- The plugin runs the calls with its own copy of the MCP server for each session. Only Alex's
+  computer knows the command and its settings.
 - After a lost connection, each side says which calls it knows. A call that one of them doesn't
   know has failed, and is never sent again.
 

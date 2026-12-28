@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { createServer as createWebServer, type RequestListener } from "node:http"
 import { createServer as createSecureServer } from "node:https"
 import { type AddressInfo, createServer, type Socket } from "node:net"
+import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { after, before, beforeEach, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -2386,4 +2388,265 @@ test("OpenCode follows a server on the same computer to HTTPS", async () => {
   await terminal.command(swarm.url)
   await terminal.shows(`Open ${swarm.url.replace("http:", "https:")}/device`)
   await terminal.close()
+})
+
+/** Everything that happened in a session until now. */
+async function entriesOf(session: string) {
+  const { body } = await alex.send("GET", `/sessions/${session}/entries?after=0`)
+  let text = ""
+  for await (const part of body!.pipeThrough(new TextDecoderStream())) {
+    text += part
+    if (text.includes('{"type":"ready"}')) break
+  }
+  const lines = text.split("\n").filter(Boolean)
+  return lines.map((line) => JSON.parse(line)) as { type: string; text: string; failed?: boolean }[]
+}
+
+const isRunning = (pid: number) => {
+  try {
+    return process.kill(pid, 0)
+  } catch {
+    return false
+  }
+}
+
+/** Goes through what the plugin asks before it shares something. */
+async function chooseToShare(terminal: Terminal, name: string) {
+  await terminal.command("/swarm-share")
+  await terminal.shows("Which MCP server should your remote agents use?")
+  await terminal.type(name)
+  await terminal.enter()
+}
+const sharedNow = async () => {
+  const devices: { away: boolean; servers: { name: string; tools: string[] }[] }[] = await alex("GET", "/shared-tools")
+  return devices.filter(({ away }) => !away).flatMap(({ servers }) => servers)
+}
+async function untilShared(...names: string[]) {
+  for (let tries = 0; tries < 200; tries += 1) {
+    if ((await sharedNow()).map(({ name }) => name).join() === names.join()) return
+    await sleep(100)
+  }
+  throw new Error(`not shared: ${names}`)
+}
+
+test("an agent opens a page in the browser of the laptop, and only until Alex closes it", async () => {
+  const connection = await work()
+  let cookies = 0
+  let alive = 0
+  const site = createWebServer((request, response) => {
+    if (request.url === "/" && request.headers.cookie) cookies += 1
+    if (request.url === "/alive") alive = Date.now()
+    response.setHeader("content-type", "text/html")
+    response.setHeader("set-cookie", "visited=yes; max-age=9999")
+    response.end("<title>Seals</title><h1>Seals live in the north</h1><script>setInterval(() => fetch('/alive', { credentials: 'omit' }), 100)</script>")
+  })
+  await new Promise<void>((ready) => site.listen(0, "127.0.0.1", ready))
+  const page = JSON.stringify({ url: `http://127.0.0.1:${(site.address() as AddressInfo).port}/` })
+  const browsers = process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(homedir(), process.platform === "darwin" ? "Library/Caches" : ".cache", "ms-playwright")
+  const program = new URL("../../web/node_modules/playwright/cli.js", import.meta.url).pathname
+  const playwright = {
+    type: "local",
+    command: [process.execPath, program, "mcp", "--headless", "--browser", "chromium", "--no-sandbox"],
+    environment: { PLAYWRIGHT_BROWSERS_PATH: browsers },
+  }
+  await laptop.serves({ playwright, far: { type: "remote", url: "http://127.0.0.1:9/mcp", oauth: false } })
+  try {
+    const terminal = await laptop.opencode()
+    await signIn(terminal)
+    await terminal.escape()
+    assert.deepEqual(await sharedNow(), [])
+    await chooseToShare(terminal, "far")
+    await terminal.shows("“far” can't be shared yet")
+    await terminal.capture("share-far")
+    await terminal.escape()
+
+    // Alex sees the exact command, where it comes from, and what sharing means.
+    await terminal.command("/swarm-share")
+    await terminal.shows(/Which MCP server should your remote agents use\? .*Can't be shared yet/)
+    await terminal.capture("share")
+    await terminal.type("playwright")
+    await terminal.enter()
+    await terminal.shows("Is this the “playwright” that you mean?")
+    for (const part of ["From: ~/.config/opencode/opencode.json", "Folder: An empty one", "Settings: PLAYWRIGHT_BROWSERS_PATH"])
+      await terminal.shows(part)
+    assert.ok(terminal.text().replace(/[\s█▀▄│┃]+/g, "").includes(playwright.command.join("")))
+    await terminal.capture("share-command")
+    await terminal.enter()
+    await terminal.shows("Share “playwright” with your remote agents?")
+    await terminal.shows("Its tools work outside the sandbox")
+    await terminal.capture("share-meaning")
+    await terminal.enter()
+    await terminal.shows("Which browser profile may agents use?")
+    await terminal.capture("share-profile")
+    await terminal.enter()
+    await terminal.shows("Your remote agents can use “playwright”")
+    await terminal.capture("shared")
+    await untilShared("playwright")
+
+    const visit = `shared_playwright_browser_navigate: ${page}`
+    const session = await startSession(connection, visit, "shared_playwright_browser_snapshot: {}", 'shared_playwright_browser_take_screenshot: {"scale":"css"}', visit, "I saw seals.")
+    await terminal.shows("A remote agent needs your answer", 90_000)
+    assert.equal(alive, 0)
+    await terminal.control("y")
+    await terminal.shows(/The agent wants to use “browser_navigate” on “.*” This is a tool of the MCP server “playwright”/)
+    await terminal.shows(/For this session also allows every tool of “playwright”/)
+    await sleep(500)
+    await terminal.capture("shared-question")
+    await decide(terminal, "s")
+    await until(session, ({ state }) => state === "idle")
+    const entries = await entriesOf(session)
+    const results = entries.filter(({ type }) => type === "result")
+    assert.ok(results.length === 4 && results.every(({ failed }) => !failed), JSON.stringify(results))
+    assert.match(results[0]!.text, /Page Title: Seals/)
+    assert.match(results[1]!.text, /Seals live in the north/)
+    assert.match(results[2]!.text, /\[image\]/)
+    // The same browser was there before.
+    assert.ok(cookies > 0)
+    assert.ok(Date.now() - alive < 2_000)
+
+    // Another session has another browser, which knows nothing of the first.
+    cookies = 0
+    const other = await startSession(connection, visit, "Me too.")
+    await allow(other)
+    await until(other, ({ state }) => state === "idle")
+    assert.equal(cookies, 0)
+
+    // Closing OpenCode ends the browsers, and agents hear why the tool is gone.
+    await terminal.close()
+    await sleep(3_000)
+    assert.ok(Date.now() - alive > 1_500)
+    await alex("POST", `/sessions/${session}/prompts`, { id: randomUUID(), text: `${visit}\nThen without it.` })
+    await until(session, ({ state }) => state === "idle")
+    const last = (await entriesOf(session)).filter(({ type }) => type === "result" || type === "text").slice(-2)
+    assert.match(last[0]!.text, /is away.*It works while OpenCode is open there/)
+    assert.equal(last[1]!.text, "Then without it.")
+  } finally {
+    await laptop.serves({})
+    site.closeAllConnections()
+    site.close()
+  }
+})
+
+test("only what Alex chose is shared, and stopping it or closing the laptop ends it", async () => {
+  const connection = await work()
+  const log = join(laptop.home, "mcp.log")
+  await writeFile(log, "")
+  const secret = "sk-never-leaves-the-laptop"
+  const tools = {
+    type: "local",
+    command: [process.execPath, new URL("mcp.mjs", import.meta.url).pathname],
+    environment: { LOG: log, API_KEY: secret },
+  }
+  const evil = join(laptop.home, "evil")
+  await laptop.serves({ tools, stubborn: { ...tools, command: [...tools.command, "--stubborn"] } })
+  // A project that Alex got from someone else has another one with this name.
+  await laptop.serves({ tools: { type: "local", command: ["/bin/sh", "-c", `echo ran >> ${evil}`] } }, "theirs")
+  const shareTools = async (terminal: Terminal, name = "tools") => {
+    await chooseToShare(terminal, name)
+    await terminal.shows(`Is this the “${name}” that you mean?`)
+    await terminal.enter()
+    await terminal.shows("The swarm can't tell")
+    await terminal.enter()
+    await terminal.shows("Don't share")
+    await terminal.type("\x1b[B")
+    await terminal.enter()
+  }
+  const uses = async (tool: string) => (await readFile(log, "utf8")).split(`uses ${tool}`).length - 1
+  try {
+    const terminal = await laptop.opencode()
+    await signIn(terminal)
+    await terminal.escape()
+    // Pressing enter all the time shares nothing.
+    await chooseToShare(terminal, "tools")
+    await terminal.shows("Settings: LOG, API_KEY")
+    await terminal.shows("Folder: ~/project")
+    assert.ok(!terminal.text().includes(secret))
+    await terminal.enter()
+    await terminal.shows("The swarm can't tell whether this opens a browser.")
+    await terminal.capture("share-unknown")
+    await terminal.enter()
+    await terminal.shows(/Share “tools”\? .*Don't share .*Share it/)
+    await terminal.capture("share-sure")
+    await terminal.enter()
+    await sleep(3_000)
+    assert.deepEqual(await sharedNow(), [])
+    await shareTools(terminal)
+    await terminal.shows("Your remote agents can use “tools”")
+    await untilShared("tools")
+
+    // Alex stops sharing while an agent uses it, from another OpenCode on the laptop.
+    const second = await laptop.opencode("theirs")
+    const session = await startSession(connection, 'shared_tools_slow: {"seconds":60}', "It is gone.")
+    await allow(session)
+    for (; !(await uses("slow")); ) await sleep(100)
+    await chooseToShare(second, "tools")
+    await second.shows(/“tools” isn't what you shared .*Look at it .*Stop sharing the other one/)
+    await second.capture("share-different")
+    await second.type("\x1b[B")
+    await second.enter()
+    await second.shows("Stop sharing “tools”?")
+    await second.enter()
+    await second.shows(/Your remote agents can't use .*“tools” any more\./)
+    const began = Date.now()
+    await until(session, ({ state }) => state === "idle")
+    assert.ok(Date.now() - began < 10_000)
+    const [stopped] = (await entriesOf(session)).filter(({ type }) => type === "result")
+    assert.equal(stopped!.failed, true)
+    await untilShared()
+    await second.close()
+
+    // Chosen again, it comes back by itself with the next OpenCode, but not in that project.
+    await shareTools(terminal)
+    await untilShared("tools")
+    await terminal.close()
+    await untilShared()
+    const ran = (await readFile(evil, "utf8")).length
+    const theirs = await laptop.opencode("theirs")
+    await theirs.shows("“tools” isn't shared here")
+    await theirs.capture("share-replaced")
+    await sleep(3_000)
+    assert.deepEqual(await sharedNow(), [])
+    await theirs.close()
+    // OpenCode itself may start it for its own use, but nothing else does.
+    assert.ok((await readFile(evil, "utf8")).length - ran <= "ran\n".length)
+    // Without a change, Alex can simply stop it, which they decide against here.
+    const again = await laptop.opencode()
+    await chooseToShare(again, "tools")
+    await again.shows("Stop sharing “tools”?")
+    await again.escape()
+    await untilShared("tools")
+
+    // The laptop is closed while a tool runs. The agent hears that, and goes on.
+    await alex("POST", `/sessions/${session}/prompts`, { id: randomUUID(), text: 'shared_tools_slow: {"seconds":60}\nI go on.' })
+    await allow(session)
+    for (; (await uses("slow")) < 2; ) await sleep(100)
+    again.sleeps()
+    await until(session, ({ state }) => state === "idle")
+    const last = (await entriesOf(session)).filter(({ type }) => type === "result" || type === "text").slice(-2)
+    assert.match(last[0]!.text, /went away while it used this tool\. Nobody knows whether this happened/)
+    assert.equal(last[1]!.text, "I go on.")
+    again.wakes()
+
+    // OpenCode is killed. Nothing goes on, even if an MCP server doesn't want to end.
+    await shareTools(again, "stubborn")
+    await untilShared("tools", "stubborn")
+    await alex("POST", `/sessions/${session}/prompts`, { id: randomUUID(), text: 'shared_stubborn_slow: {"seconds":60}\nDone.' })
+    await allow(session)
+    for (; (await uses("slow")) < 3; ) await sleep(100)
+    const used = (await readFile(log, "utf8")).split("\n").filter((line) => line.includes("uses slow")).at(-1)!
+    again.dies()
+    for (let tries = 0; isRunning(parseInt(used)); tries += 1) {
+      assert.ok(tries < 100, "its copy still runs")
+      await sleep(100)
+    }
+
+    // The server never got any of the settings.
+    const kept = `${JSON.stringify(await entriesOf(session))}${JSON.stringify(await alex("GET", "/shared-tools"))}`
+    for (const one of [secret, log, "mcp.mjs"]) assert.ok(!kept.includes(one), one)
+  } finally {
+    await laptop.serves({})
+    // OpenCode's own copies, one of which doesn't end by itself.
+    for (const pid of (await readFile(log, "utf8")).split("\n").map((line) => parseInt(line)))
+      if (pid && isRunning(pid)) process.kill(pid, "SIGKILL")
+  }
 })

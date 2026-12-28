@@ -178,7 +178,12 @@ export class Swarm {
         response.writeHead(400, { "content-type": "application/json" })
         return void response.end(JSON.stringify({ error: { message: "This model can't see" } }))
       }
-      const last = messages.findLastIndex((message: { role: string }) => message.role === "user")
+      type Message = { role: string; content: unknown }
+      // Pictures that a tool returned come right after its result, as if the person had sent them.
+      const isPrompt = ({ role, content }: Message, index: number, all: Message[]) =>
+        role === "user" &&
+        !(all[index - 1]?.role === "tool" && Array.isArray(content) && content.some((part) => part.type === "image_url"))
+      const last = messages.findLastIndex(isPrompt)
       const done = messages.slice(last).filter((message: { role: string }) => message.role === "tool").length
       const { content } = messages[last]
       const all: string[] = (typeof content === "string" ? content : content[0].text).split("\n")

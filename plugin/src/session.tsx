@@ -290,7 +290,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
           question={asked()!}
           session={current.value}
           send={async (answer, reason) => {
-            await swarm.answer(id, question, answer, reason)
+            await swarm.answer(id, asked()!, answer, reason)
             await refresh()
           }}
           unsure={swarm.unsure().has(`${id}/${question}`)}
