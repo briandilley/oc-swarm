@@ -386,10 +386,14 @@ async fn a_new_worker_brings_its_helper_to_a_sandbox_that_runs() {
 
 /// Its container has the user number that daemons had before.
 async fn older_daemon(test: &TestDocker) -> String {
+    older_daemon_from(test, IMAGE).await
+}
+
+async fn older_daemon_from(test: &TestDocker, image: &str) -> String {
     let sandbox = Spec {
         machine: String::new(),
         memory_mb: 200,
-        ..spec(IMAGE)
+        ..spec(image)
     };
     test.backend.create(&sandbox).await.unwrap();
     let fill = "cd; mkdir -p .swarm-daemon/$(printf 'long%.0s' $(seq 50)); echo sessions > .swarm-daemon/data; \
@@ -519,6 +523,66 @@ async fn a_move_that_was_interrupted_loses_nothing() {
     left_behind(&test, id, &["create"], &new, "61000", IMAGE).await;
     test.backend.delete(id).await.unwrap();
     assert_eq!(containers_of(id).await, "");
+    docker(&["rmi", &image]).await;
+}
+
+/// The old container stays until the next start if anything goes wrong once the new one runs.
+#[tokio::test]
+async fn an_old_container_that_stays_is_never_used_and_goes_with_the_daemon() {
+    let test = TestDocker::new();
+    let first = spec(IMAGE);
+    test.backend.create(&first).await.unwrap();
+    test.backend.stop(&first.id).await.unwrap();
+    let sync = "#!/bin/sh\n[ $(id -u) = 1000 ] && exec /bin/sync \"$@\"\nexit 1\n";
+    test.put(&first.id, &[file("usr/local/sbin/sync", 0o755, sync)]);
+    let image = format!("swarm-test:{}", first.id);
+    docker(&["commit", &format!("swarm-{}", first.id), &image]).await;
+
+    for stops in [false, true] {
+        let id = &older_daemon_from(&test, &image).await;
+        test.backend.start(id, PROXY).await.unwrap();
+        let (old, new) = (format!("swarm-{id}"), format!("swarm-{id}-new"));
+        assert_eq!(containers_of(id).await, format!("{new}\n{old}"));
+
+        // The same worker, and one that has just started.
+        let later = Docker::new(&test.host, helpers());
+        for (worker, writes) in [(&test.backend, "first"), (&later, "second")] {
+            let found = worker.list().await.unwrap();
+            let found: Vec<_> = found.iter().filter(|found| found.id == *id).collect();
+            let [found] = found.as_slice() else {
+                panic!("{found:?}");
+            };
+            assert_eq!(
+                (found.condition, found.network),
+                (Condition::Running, PROXY)
+            );
+            assert!(worker.activity().await.unwrap()[id].is_some());
+            // Everything that runs in there comes through this connection, also terminals.
+            let helper = Helper::connect(worker, id).await;
+            let write = format!("id -u; echo {writes} >> ~/.swarm-daemon/data");
+            assert_eq!(helper.shell(&write).await.0, "61000\n");
+        }
+        later.resize(id, 500, 300).await.unwrap();
+        let memory = "{{.HostConfig.Memory}}";
+        let memory = docker(&["inspect", "-f", memory, &new, &old]).await;
+        assert_eq!(memory, "314572800\n209715200\n");
+        let data = "cat ~/.swarm-daemon/data";
+        let helper = Helper::connect(&later, id).await;
+        assert_eq!(helper.shell(data).await.0, "sessions\nfirst\nsecond\n");
+        drop(helper);
+
+        if stops {
+            later.stop(id).await.unwrap();
+            assert_eq!(condition(&later, id).await, Some(Condition::Stopped));
+            let state = "{{.State.Running}}";
+            let states = docker(&["inspect", "-f", state, &new, &old]).await;
+            assert_eq!(states, "false\nfalse\n");
+        }
+        // The old one has the daemon's logins too.
+        later.delete(id).await.unwrap();
+        assert_eq!(containers_of(id).await, "");
+    }
+    test.backend.delete(&first.id).await.unwrap();
     docker(&["rmi", &image]).await;
 }
 
