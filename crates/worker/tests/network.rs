@@ -178,6 +178,8 @@ async fn sandboxes_reach_only_what_is_approved() {
 
     // It works again after the helper crashes.
     home.sandboxes.crash_helpers(&home.sandbox.id).await;
+    // Until the worker notices, whatever starts there ends along with the helper.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(
         home.run(&format!("sleep 2; {}", tunnel(&site)))
             .await
