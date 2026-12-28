@@ -101,7 +101,7 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
           This server can't show previews, because it uses a domain. Previews would need a second one.
         </Text>
       )}
-      {previews?.available && <Other open={setAsks} />}
+      {previews?.available && !error && <Other open={setAsks} />}
       {link && (
         <Alert mt="md" title="Your browser didn't open a new tab" withCloseButton onClose={() => setLink(undefined)}>
           <Anchor href={link} target="_blank" rel="noopener noreferrer" onClick={() => setLink(undefined)}>

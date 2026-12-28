@@ -1,13 +1,26 @@
 mod support;
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Stdio, time::Duration};
+use std::{
+    fs,
+    future::pending,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use ed25519_dalek::SigningKey;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use support::{
     Server, TestDatabase,
-    browser::{Browser, add, add_machine, audit, done, person, refused, set_access, set_up},
+    browser::{
+        Browser, add, add_machine, audit, done, person, refused, set_access, set_up, set_up_with,
+    },
     command,
     home::shares,
     terminals::size,
@@ -485,6 +498,72 @@ async fn nobody_signs_in_through_the_oldest_worker_but_signing_out_works() {
     };
     let understood = timeout(Duration::from_secs(10), understood).await;
     understood.expect("nobody signed out");
+}
+
+#[tokio::test]
+async fn an_older_worker_is_never_asked_for_ports() {
+    let (_database, server, alex) = set_up_with(&[("SWARM_PREVIEW_PORTS", "0")]).await;
+    let host = add_host(&alex, "Old laptop").await;
+    let code = create_code(&alex, &host).await;
+    let settings = add_machine(&alex, &host, "Linux", "linux").await;
+    let mut sandbox = None;
+    // The last one is how the version before ports was.
+    for version in [OLDEST_WORKER, 30] {
+        let mut worker = FakeWorker::connect(&server).await;
+        let mut hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+        hello.protocol_version = version;
+        hello.backends = vec![Backend {
+            name: "docker".into(),
+            label: "Docker".into(),
+            systems: vec!["linux".into()],
+            containers: true,
+            least_memory_mb: 64,
+            ..Default::default()
+        }];
+        worker.introduce(hello).await.unwrap();
+        // Nobody answers there, so whoever asked would wait.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let worker = tokio::spawn(worker.serve(move |stream| {
+            count.fetch_add(1, Ordering::Relaxed);
+            async move {
+                let _stream = stream;
+                pending().await
+            }
+        }));
+        if sandbox.is_none() {
+            let limits =
+                json!({ "backend": "docker", "image": "test", "cpuMillis": 500, "memoryMb": 128 });
+            let network = json!({ "network": "proxy" });
+            let chosen = json!({ "sandboxes": limits, "network": network });
+            done(alex.patch(&settings, chosen).await).await;
+            set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
+            let id = settings.rsplit('/').next().unwrap();
+            let sandboxes = format!("/machines/{id}/sandboxes");
+            let added = add(&alex, &sandboxes, json!({ "name": "Tests" })).await;
+            let id = added.rsplit('/').next().unwrap();
+            sandbox = Some(format!("/sandboxes/{id}"));
+        }
+        let sandbox = sandbox.as_ref().unwrap();
+        alex.wait_until_online(&host, true).await;
+        alex.wait_for(sandbox, |sandbox| sandbox["state"] == "running")
+            .await;
+
+        let since = Instant::now();
+        let port = json!({ "port": 3000 });
+        for answer in [
+            alex.get(&format!("{sandbox}/ports")).await,
+            alex.post(&format!("{sandbox}/previews"), port).await,
+        ] {
+            let reason = refused(answer, StatusCode::CONFLICT).await;
+            assert!(reason.contains("too old for ports"), "{reason}");
+        }
+        assert!(since.elapsed() < Duration::from_secs(2));
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        assert_eq!(alex.json("/previews").await["open"], json!([]));
+        worker.abort();
+        alex.wait_until_online(&host, false).await;
+    }
 }
 
 /// It would start a container with the normal network again, and never say so.

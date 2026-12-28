@@ -15,6 +15,9 @@ use crate::{
 const MOST_LISTED: usize = 200;
 const LONGEST_COMMAND: usize = 200;
 
+pub const WORKER_TOO_OLD: &str = "The worker on this host is too old for ports and previews. An \
+     administrator has to update it first.";
+
 #[derive(Clone)]
 pub struct Ports {
     sandboxes: Sandboxes,
@@ -45,6 +48,9 @@ impl Ports {
             Ok(host) => host,
             Err(denied) => return Ok(Err(denied)),
         };
+        if self.sandboxes.hosts.is_too_old_for_ports(host) {
+            return Ok(Denied::unavailable(WORKER_TOO_OLD));
+        }
         let request = Request::ListPorts(ListPorts {});
         let answer = self.sandboxes.hosts.ask(host, sandbox, by.user_id, request);
         Ok(

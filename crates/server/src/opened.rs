@@ -27,6 +27,7 @@ use crate::{
     commands::LOST_HOST,
     identity::SignedIn,
     lasting::Lasting,
+    ports::WORKER_TOO_OLD,
     sandboxes::{Denied, Sandboxes},
 };
 
@@ -75,16 +76,19 @@ impl OpenedPorts {
         sandbox: Uuid,
         port: u16,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
+        let host = match self.sandboxes.host_of_running(by, sandbox).await? {
+            Ok(host) => host,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        if self.sandboxes.hosts.is_too_old_for_ports(host) {
+            return Ok(Denied::unavailable(WORKER_TOO_OLD));
+        }
         // The helper listens there, and the list leaves it out too.
         if port == PROXY_PORT {
             return Ok(Err(Denied::Unavailable(format!(
                 "The sandbox uses port {PROXY_PORT} itself. Choose another one."
             ))));
         }
-        let host = match self.sandboxes.host_of_running(by, sandbox).await? {
-            Ok(host) => host,
-            Err(denied) => return Ok(Err(denied)),
-        };
         // Looks again, because they may have lost it since.
         let lost = self.lasting.clone().sandbox_lost(by.clone(), sandbox);
         let opened = Opened::new(by.user_id, host, sandbox, port);

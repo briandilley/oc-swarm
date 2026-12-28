@@ -232,6 +232,7 @@ impl Server {
     /// At the same address, so that everyone finds it again.
     pub async fn start_again(&mut self, database: &TestDatabase, settings: &[(String, String)]) {
         let address = self.url.replace("http://", "");
+        let address = address.replace("localhost", "127.0.0.1");
         let mut command = command(&database.url());
         command
             .env("SWARM_LISTEN", address)

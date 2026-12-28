@@ -262,6 +262,9 @@ const NETWORKS_SINCE: u32 = 28;
 /// would open an empty shell for a tool, and connect to the agent daemon itself for Claude.
 const SIGN_INS_SINCE: u32 = 30;
 
+/// The first version of the protocol whose workers can list ports, and lead to them for long.
+const PORTS_SINCE: u32 = 31;
+
 pub const NEEDS_UPDATE: &str = "This host needs an update first. Its worker is too old for the \
      normal network.";
 const TOO_OLD_TO_SIGN_IN: &str = "This host needs an update first. Its worker is too old to sign \
@@ -1262,6 +1265,14 @@ impl Hosts {
     pub fn refuses_sign_ins(&self, host: Uuid) -> Option<String> {
         let version = self.connected.lock().get(&host)?.protocol_version;
         (version < SIGN_INS_SINCE).then(|| TOO_OLD_TO_SIGN_IN.into())
+    }
+
+    /// Whether the worker of a connected host is too old for ports of sandboxes. Then nobody asks
+    /// it, because older helpers only know that they don't know the question.
+    pub fn is_too_old_for_ports(&self, id: Uuid) -> bool {
+        let connected = self.connected.lock();
+        let connection = connected.get(&id);
+        connection.is_some_and(|connection| connection.protocol_version < PORTS_SINCE)
     }
 
     /// Confirms that a connected host still belongs to the swarm, and returns its

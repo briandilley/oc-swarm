@@ -252,8 +252,13 @@ async fn while_closed(State(database): State<Database>, request: Request, next: 
 fn works_while_closed(method: &Method, path: &str) -> bool {
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     if [Method::GET, Method::HEAD].contains(method) {
-        // Reads that change something: this one may need a new login from GitHub.
-        return !matches!(parts[..], ["git-connections", _, "repositories"]);
+        return !matches!(
+            parts[..],
+            // May need a new login from GitHub.
+            ["git-connections", _, "repositories"]
+            // Asks a host.
+            | ["sandboxes", _, "ports"]
+        );
     }
     match parts[..] {
         ["open" | "sign-in" | "sign-out" | "people" | "groups" | "hosts"]
@@ -428,6 +433,9 @@ mod tests {
             (Method::POST, "/device/ai-connections", false),
             (Method::POST, "/git-connections", false),
             (Method::GET, "/git-connections/1/repositories", false),
+            (Method::GET, "/sandboxes/1/ports", false),
+            (Method::POST, "/sandboxes/1/previews", false),
+            (Method::GET, "/sandboxes/1", true),
             (Method::GET, "/git-connections", true),
             (Method::GET, "/sessions/1/entries", true),
             // Whatever comes later has to be allowed first.

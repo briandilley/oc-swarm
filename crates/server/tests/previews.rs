@@ -178,16 +178,16 @@ impl Preview {
     }
 }
 
+async fn end((mut quiet, mut endless): (TcpStream, Response)) {
+    let read = quiet.read(&mut [0; 16]).await;
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+    while let Ok(Some(_)) = endless.chunk().await {}
+}
+
 /// Checks that both end now.
-async fn cut((mut quiet, mut endless): (TcpStream, Response)) {
-    let since = Instant::now();
-    let ends = async {
-        let read = quiet.read(&mut [0; 16]).await;
-        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
-        while let Ok(Some(_)) = endless.chunk().await {}
-    };
-    timeout(SOON, ends).await.expect("connections go on");
-    assert!(since.elapsed() < SOON);
+async fn cut(busy: (TcpStream, Response)) {
+    let ended = timeout(SOON, end(busy)).await;
+    ended.expect("connections go on");
 }
 
 #[tokio::test]
@@ -509,4 +509,57 @@ async fn a_page_with_many_connections_leaves_room_for_the_rest() {
     };
     let (answer, ()) = tokio::join!(preview.get("/", &[]), free);
     assert_eq!(answer.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_restored_server_shows_nothing_until_it_is_open() {
+    let (mut home, sandbox) = place().await;
+    let before = Preview::open(&home.riley, &sandbox, 3000).await;
+    let (_, link) = ask(&home.riley, &sandbox, 5173).await;
+    let (_, link) = link.split_once("/.swarm-preview/").unwrap();
+    let busy = before.busy().await;
+    home.server.process.kill().await.unwrap();
+    cut(busy).await;
+    home.database.finish_restore().await;
+    home.start_server_again().await;
+
+    // An administrator may use the machine too, and gets no further.
+    let alex = &home.alex;
+    done(alex.sign_in("alex", PASSWORD).await).await;
+    let answers = [
+        alex.get(&format!("{sandbox}/ports")).await,
+        alex.post(&format!("{sandbox}/previews"), json!({ "port": 3000 }))
+            .await,
+    ];
+    for answer in answers {
+        let reason = refused(answer, StatusCode::CONFLICT).await;
+        assert!(
+            reason.contains("until an administrator opens it"),
+            "{reason}"
+        );
+    }
+    assert_eq!(alex.json("/previews").await["open"], json!([]));
+    // What Riley's browser still has leads nowhere.
+    let line = home.server.wait_for_line("previews").await;
+    let (_, places) = line.trim().rsplit_once('[').unwrap();
+    let places: Vec<_> = places.trim_end_matches(']').split(", ").collect();
+    assert_eq!(places.len(), 3, "{line}");
+    for place in places {
+        let origin = format!("http://127.0.0.1:{place}");
+        let old = before.client.get(format!("{origin}/"));
+        let old = old.header("cookie", &before.cookie).send().await.unwrap();
+        assert_eq!(old.status(), StatusCode::FORBIDDEN);
+        let old = format!("{origin}/.swarm-preview/{link}");
+        let old = before.client.get(old).send().await.unwrap();
+        assert_eq!(old.status(), StatusCode::GONE);
+    }
+
+    home.open().await;
+    let start = json!({ "running": true });
+    home.wait_until(&sandbox, "stopped").await;
+    done(home.riley.patch(&sandbox, start).await).await;
+    home.wait_until(&sandbox, "running").await;
+    listen(&home, &sandbox, 3000).await;
+    let preview = Preview::open(&home.riley, &sandbox, 3000).await;
+    assert_eq!(preview.get("/", &[]).await.status(), StatusCode::OK);
 }

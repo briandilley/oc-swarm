@@ -80,6 +80,10 @@ Previews have a certificate of their own, which the server makes like
 ## Consequences
 
 - `deploy/start` opens eight more ports, 28080 to 28087. A browser can have that many previews.
+- Workers from before protocol version 31 stay connected, but have no ports or previews. The server
+  says so without asking them.
+- After a restore, there are no previews and no list of ports until an administrator opens the
+  server. Browsers can't use what they had before.
 - A server with its own domain has no previews yet, because its certificate only fits that name.
 - People who open the server by its name get previews at its first IPv4 address. They have to be
   able to reach that.
