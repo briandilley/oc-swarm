@@ -256,6 +256,30 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     await send("PATCH", `/sandboxes/${idle}`, { running: false })
     await expect(buildBox).toContainText("Unknown, because the sandbox isn't running.", { timeout: 30_000 })
 
+    // Someone with two sandboxes on a machine still has one card for it.
+    await send("POST", `/machines/${linux}/sandboxes`, { name: "Second", personal: true })
+    await expect(containers).toHaveCount(1)
+    const [first, second] = ["Personal sandbox", "Second"].map((name) => containers.getByRole("group", { name, exact: true }))
+    await expect(first!.getByText("Running", { exact: true })).toBeVisible({ timeout: 10_000 })
+    await expect(second!.getByText("Stopped", { exact: true })).toBeVisible()
+    await expect(second!).toContainText("It can't start now.")
+    await expect(second!.getByRole("button", { name: "Start Second" })).toBeDisabled()
+    await expect(containers.getByText("Claude plan", { exact: true })).toHaveCount(1)
+    await expect(second!.getByRole("switch", { name: "Use GitHub on Linux containers, Second" })).toBeVisible({ timeout: 10_000 })
+    await expect(first!.getByRole("switch", { name: "Use GitHub on Linux containers, Personal sandbox" })).toBeChecked()
+    await expect(containers.getByRole("button", { name: "Remove Linux containers" })).toHaveCount(0)
+    await picture("set-up-two")
+    await phone.goto("/set-up")
+    await expect(card(phone, "Linux containers").getByRole("group")).toHaveCount(2)
+    expect(await phone.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+    await phone.screenshot({ path: "test-results/phone-set-up-two.png", fullPage: true })
+    // The other one still needs the login.
+    await second!.getByRole("button", { name: "Delete Linux containers, Second" }).click()
+    await expect(dialog).toContainText("No session works in it.", { timeout: 30_000 })
+    await expect(dialog.getByRole("checkbox")).toHaveCount(0)
+    await dialog.getByRole("button", { name: "Delete", exact: true }).click()
+    await expect(containers.getByRole("group")).toHaveCount(0, { timeout: 10_000 })
+
     // The login stays while another machine needs it.
     await buildBox.getByRole("button", { name: "Remove Build box" }).click()
     await expect(dialog).toContainText("No session works in it.", { timeout: 30_000 })

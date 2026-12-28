@@ -90,10 +90,11 @@ function LoginState({ login }: { login: Login | undefined }) {
   )
 }
 
-type OthersProps = { sandbox: Sandbox; machine: Machine; git: GitConnection[] | undefined }
+/** `place` names the sandbox in a way that nothing else on the page has. */
+type OthersProps = { sandbox: Sandbox; machine: Machine; place: string; git: GitConnection[] | undefined }
 
 /** The sign-ins that live in the sandbox itself. */
-export function OtherSignIns({ sandbox, machine, git }: OthersProps) {
+export function OtherSignIns({ sandbox, machine, place, git }: OthersProps) {
   if (!isRunning(sandbox, machine))
     return (
       <Setting title="Other sign-ins" about="Such as npm. Unknown, because the sandbox isn't running. They are still there once it runs again.">
@@ -102,15 +103,16 @@ export function OtherSignIns({ sandbox, machine, git }: OthersProps) {
     )
   return (
     <>
-      <ToolRow tool="npm" sandbox={sandbox} machine={machine} />
+      <ToolRow tool="npm" sandbox={sandbox} machine={machine} place={place} />
       <ToolRow
         tool="gh"
         sandbox={sandbox}
         machine={machine}
+        place={place}
         note={usesConnection(sandbox, git) ? "You probably don't need this, because your GitHub connection is on for this sandbox." : undefined}
       />
       <Setting title="Another one" about="Any other tool, with its own command. We can't check whether such a login still works.">
-        <Button size="xs" variant="default" component={Link} to={terminalsPath(sandbox.id)} aria-label={`Open a terminal on ${machine.name}`}>
+        <Button size="xs" variant="default" component={Link} to={terminalsPath(sandbox.id)} aria-label={`Open a terminal on ${place}`}>
           Open a terminal
         </Button>
       </Setting>
@@ -118,7 +120,7 @@ export function OtherSignIns({ sandbox, machine, git }: OthersProps) {
   )
 }
 
-function ToolRow({ tool, sandbox, machine, note }: { tool: Tool; sandbox: Sandbox; machine: Machine; note?: string }) {
+function ToolRow({ tool, sandbox, machine, place, note }: Omit<OthersProps, "git"> & { tool: Tool; note?: string }) {
   const { title, about } = TOOLS[tool]
   const asked = useLogin(sandbox.id, tool, true)
   const login = asked.error ? "unknown" : asked.data
@@ -133,7 +135,7 @@ function ToolRow({ tool, sandbox, machine, note }: { tool: Tool; sandbox: Sandbo
             variant="default"
             component={Link}
             to={`/sandboxes/${sandbox.id}/logins/${tool}?from=set-up`}
-            aria-label={`Sign in to ${title} on ${machine.name}`}
+            aria-label={`Sign in to ${title} on ${place}`}
           >
             Sign in
           </Button>
@@ -263,7 +265,7 @@ function SignIn({ sandbox, tool }: { sandbox: Sandbox; tool: Tool }) {
     )
   }
   return (
-    <Page title={`Sign in to ${title}`} up={[back]} about={machine.data && `In your sandbox on ${machine.data.name}`}>
+    <Page title={`Sign in to ${title}`} up={[back]} about={machine.data && `In ${machine.data.personal.length > 1 ? sandbox.name : "your sandbox"} on ${machine.data.name}`}>
       {machine.isPending ? null : content()}
     </Page>
   )

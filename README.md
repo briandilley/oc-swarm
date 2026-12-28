@@ -395,6 +395,8 @@ your sandboxes.
 
 **Remove** on that page deletes your sandbox, after it shows what goes with it. If no other machine
 that you set up needs your Claude login there, it also offers to sign you out.
+If you added more sandboxes on that machine, **Delete** is next to each instead, and the last one
+is removed like this.
 
 **Reset** replaces your sandbox with a new, empty one. The page first lists the sessions that
 work in it and what they haven't committed or pushed. It doesn't list files that Git ignores,

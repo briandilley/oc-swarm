@@ -1,4 +1,4 @@
-import { Alert, Button, Checkbox, Code, Group, Loader, Stack, Text } from "@mantine/core"
+import { Alert, Button, Checkbox, Code, Divider, Group, Loader, Stack, Text } from "@mantine/core"
 import { type ReactNode, useEffect, useState } from "react"
 import { Link, useSearchParams } from "react-router"
 
@@ -32,19 +32,17 @@ export function SetUpMachines() {
                 {(plans) => (
                   <>
                     <Pick machines={machines} />
-                    {machines.flatMap((machine) =>
-                      machine.personal.map(({ id }) => (
-                        <Card
-                          key={id}
-                          machine={machine}
-                          machines={machines}
-                          sandbox={sandboxes.find((one) => one.id === id)}
-                          plans={plans}
-                          accounts={accounts.data}
-                          git={git.data}
-                        />
-                      )),
-                    )}
+                    {machines.filter(isSetUp).map((machine) => (
+                      <Card
+                        key={machine.id}
+                        machine={machine}
+                        machines={machines}
+                        sandboxes={sandboxes}
+                        plans={plans}
+                        accounts={accounts.data}
+                        git={git.data}
+                      />
+                    ))}
                   </>
                 )}
               </Loaded>
@@ -60,6 +58,10 @@ const isSetUp = ({ personal }: Machine) => personal.length > 0
 
 const whyNot = ({ state, unavailable }: Machine) =>
   state === "offline" ? "Offline. You can set it up once it's back." : (unavailable ?? undefined)
+
+/** What someone should know first, although they can set it up. */
+const note = ({ full, noAgents }: Machine) =>
+  [full && `${full.reason} You can still set it up, and it starts later.`, noAgents].filter(Boolean).join(" ")
 
 /** The machines that aren't set up. Each starts by itself, so none waits for another. */
 function Pick({ machines }: { machines: Machine[] }) {
@@ -91,14 +93,14 @@ function Pick({ machines }: { machines: Machine[] }) {
     <Section title="Not set up yet" about="You get a sandbox on each, which keeps your files, tools and sign-ins. Nothing starts before you press the button.">
       <Stack align="flex-start">
         {left.map((machine) => {
-          const { id, name, noAgents } = machine
+          const { id, name } = machine
           const problem = problems[id]
           return (
             <Stack key={id} gap="xs">
               <Group gap="sm">
                 <Checkbox
                   label={name}
-                  description={whyNot(machine) ?? noAgents}
+                  description={whyNot(machine) ?? note(machine)}
                   checked={picked.includes(id) && !whyNot(machine)}
                   disabled={Boolean(whyNot(machine)) || starting.includes(id)}
                   onChange={(event) => {
@@ -132,54 +134,22 @@ function Pick({ machines }: { machines: Machine[] }) {
 type CardProps = {
   machine: Machine
   machines: Machine[]
-  sandbox: Sandbox | undefined
+  sandboxes: Sandbox[]
   plans: ClaudePlan[]
   accounts: ChatgptPlan[] | undefined
   git: GitConnection[] | undefined
 }
 
-/** What is done and what is left on one machine. */
-function Card({ machine, machines, sandbox, plans, accounts, git }: CardProps) {
+/** What is done and what is left on one machine. Logins for AI count for all sandboxes there. */
+function Card({ machine, machines, sandboxes, plans, accounts, git }: CardProps) {
   const here = plans.filter((plan) => worksOn(plan, machine))
   // A login that nothing else here needs would stay on that computer without being noticed.
   const others = machines.filter((one) => one.id !== machine.id && isSetUp(one))
   const unneeded = here.filter((plan) => plan.login && !plan.signingOut && !others.some((one) => worksOn(plan, one)))
-  const stopped = sandbox?.state === "stopped" || sandbox?.state === "failed"
-  return (
-    <Section
-      title={machine.name}
-      action={
-        sandbox && (
-          <Button
-            size="xs"
-            color="red"
-            variant="light"
-            aria-label={`Remove ${machine.name}`}
-            onClick={() =>
-              openForm(
-                `Remove ${machine.name} from your machines?`,
-                <GoesAway sandbox={sandbox} machine={machine} remove={unneeded} />,
-              )
-            }
-          >
-            Remove
-          </Button>
-        )
-      }
-    >
-      <Setting title="Your sandbox" about="All your sessions on this machine can work here.">
-        {sandbox ? (
-          <Group gap="sm">
-            <div>
-              <SandboxState sandbox={sandbox} offline={machine.state === "offline"} />
-            </div>
-            {stopped && <RunButton sandbox={sandbox} machine={machine} />}
-          </Group>
-        ) : (
-          <Loader size="xs" aria-label="Loading" />
-        )}
-      </Setting>
-      {git && sandbox && <GitHub git={git} sandbox={sandbox} machine={machine} />}
+  const own = machine.personal.map(({ id }) => sandboxes.find((one) => one.id === id))
+  const [only] = own.length === 1 ? own : []
+  const ai = (
+    <>
       {machine.noAgents ? (
         <Setting title="Claude plan" about={machine.noAgents}>
           {null}
@@ -200,8 +170,86 @@ function Card({ machine, machines, sandbox, plans, accounts, git }: CardProps) {
         ))
       )}
       {accounts && <Chatgpt accounts={accounts.filter((plan) => worksOn(plan, machine))} machine={machine} />}
-      {sandbox && <OtherSignIns sandbox={sandbox} machine={machine} git={git} />}
+    </>
+  )
+  return (
+    <Section
+      title={machine.name}
+      action={
+        only && (
+          <Button
+            size="xs"
+            color="red"
+            variant="light"
+            aria-label={`Remove ${machine.name}`}
+            onClick={() =>
+              openForm(`Remove ${machine.name} from your machines?`, <GoesAway sandbox={only} machine={machine} remove={unneeded} />)
+            }
+          >
+            Remove
+          </Button>
+        )
+      }
+    >
+      {own.length === 1 ? (
+        <>
+          <State title="Your sandbox" about="All your sessions on this machine can work here." sandbox={only} machine={machine} />
+          {git && only && <GitHub git={git} sandbox={only} place={machine.name} />}
+          {ai}
+          {only && <OtherSignIns sandbox={only} machine={machine} place={machine.name} git={git} />}
+        </>
+      ) : (
+        <>
+          {ai}
+          {own.map((sandbox) => sandbox && <OneOfSeveral key={sandbox.id} sandbox={sandbox} machine={machine} git={git} />)}
+        </>
+      )}
     </Section>
+  )
+}
+
+/** The machine stays set up without this one, so nobody offers to sign out there. */
+function OneOfSeveral({ sandbox, machine, git }: { sandbox: Sandbox; machine: Machine; git: GitConnection[] | undefined }) {
+  const place = `${machine.name}, ${sandbox.name}`
+  return (
+    <div role="group" aria-label={sandbox.name}>
+      <Divider my="sm" />
+      <State title={sandbox.name} about="It has its own files, tools and sign-ins." sandbox={sandbox} machine={machine}>
+        <Button
+          size="xs"
+          color="red"
+          variant="light"
+          aria-label={`Delete ${place}`}
+          onClick={() => openForm(`Delete ${sandbox.name} on ${machine.name}?`, <GoesAway sandbox={sandbox} machine={machine} />)}
+        >
+          Delete
+        </Button>
+      </State>
+      {git && <GitHub git={git} sandbox={sandbox} place={place} />}
+      <OtherSignIns sandbox={sandbox} machine={machine} place={place} git={git} />
+    </div>
+  )
+}
+
+type StateProps = { title: string; about: string; sandbox: Sandbox | undefined; machine: Machine; children?: ReactNode }
+
+function State({ title, about, sandbox, machine, children }: StateProps) {
+  const stopped = sandbox?.state === "stopped" || sandbox?.state === "failed"
+  const full = stopped && machine.personal.find(({ id }) => id === sandbox.id)?.full
+  return (
+    <Setting title={title} about={full ? `${about} It can't start now. ${full.reason}` : about}>
+      {sandbox ? (
+        <Group gap="sm">
+          <div>
+            <SandboxState sandbox={sandbox} offline={machine.state === "offline"} />
+          </div>
+          {stopped && <RunButton sandbox={sandbox} machine={machine} />}
+          {children}
+        </Group>
+      ) : (
+        <Loader size="xs" aria-label="Loading" />
+      )}
+    </Setting>
   )
 }
 
@@ -233,14 +281,14 @@ function Chatgpt({ accounts, machine }: { accounts: ChatgptPlan[]; machine: Mach
 }
 
 /** One connection serves all machines, and each sandbox may use it or not. */
-function GitHub({ git, sandbox, machine }: { git: GitConnection[]; sandbox: Sandbox; machine: Machine }) {
+function GitHub({ git, sandbox, place }: { git: GitConnection[]; sandbox: Sandbox; place: string }) {
   if (git.length === 0)
     return (
       <Setting
         title="GitHub"
         about="For your private repositories. You connect it once for all your machines. You can skip this and do it later."
       >
-        <Button size="xs" component={Link} to="/git?from=set-up" aria-label={`Connect GitHub for ${machine.name}`}>
+        <Button size="xs" component={Link} to="/git?from=set-up" aria-label={`Connect GitHub for ${place}`}>
           Connect GitHub
         </Button>
       </Setting>
@@ -255,7 +303,7 @@ function GitHub({ git, sandbox, machine }: { git: GitConnection[]; sandbox: Sand
         title={name}
         about={`Connected as ${account}. Any code in this sandbox can read and change the repositories that you chose, while this is on.`}
       >
-        <GitSwitch connection={id} sandbox={sandbox.id} allowed={here.allowed} label={`Use ${name} on ${machine.name}`} />
+        <GitSwitch connection={id} sandbox={sandbox.id} allowed={here.allowed} label={`Use ${name} on ${place}`} />
       </Setting>
     ) : (
       <Setting
@@ -263,7 +311,7 @@ function GitHub({ git, sandbox, machine }: { git: GitConnection[]; sandbox: Sand
         title={name}
         about={account ? "GitHub ended the login, so your sandboxes can't use it right now." : "You haven't finished connecting it."}
       >
-        <Button size="xs" component={Link} to="/git?from=set-up" aria-label={`Sign in to ${name} for ${machine.name}`}>
+        <Button size="xs" component={Link} to="/git?from=set-up" aria-label={`Sign in to ${name} for ${place}`}>
           Sign in
         </Button>
       </Setting>
