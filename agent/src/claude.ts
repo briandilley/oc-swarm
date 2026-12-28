@@ -57,6 +57,7 @@ type Message = Parameters<ClaudeSessions.Request["emit"]>[0]
 const LOOK_EVERY = 1_000
 const RETRY_AFTER = 30_000
 const LONGEST_SIGN_OUT = 15_000
+const LONGEST_CLOSE = 10_000
 const SIGN_OUT_WAIT = 500
 /** For the models to arrive in a sandbox that just got its first prompt. */
 const LONGEST_MODELS = "5 seconds"
@@ -156,7 +157,7 @@ export class Claude {
     this.seen = undefined
     this.problem = null
     this.told = ""
-    await Effect.runPromise(this.registry.close())
+    await this.closeSessions()
     await this.folder.endAll()
   }
 
@@ -266,7 +267,7 @@ export class Claude {
     this.seen = undefined
     this.refused = undefined
     this.limitedUntil = null
-    await Effect.runPromise(this.registry.close())
+    await this.closeSessions()
     if (await isInstalled()) {
       const timeout = new Promise<"late">((resolve) => setTimeout(resolve, LONGEST_SIGN_OUT, "late"))
       const code = await Promise.race([this.folder.byHand(["auth", "logout"], "ignore"), timeout])
@@ -277,6 +278,18 @@ export class Claude {
     for (const key of await this.records(storage)) await Effect.runPromise(storage.remove(key))
     // The one without an ID gets its next login with the same name for what it saved.
     if (this.id !== undefined) await Effect.runPromise(storage.remove(MODELS))
+  }
+
+  /** OpenCode waits for each Claude Code to confirm that it stops, and one that is stuck never does. */
+  private closeSessions = async () => {
+    const closed = Effect.runPromise(this.registry.close()).then(() => true)
+    const inTime = () => Promise.race([closed, new Promise<false>((resolve) => setTimeout(resolve, LONGEST_CLOSE, false))])
+    if (await inTime()) return
+    this.say("Claude Code didn't stop by itself, so it was ended")
+    await this.folder.endAll()
+    // OpenCode notices that, and saves what it knows of the conversations. That has to come before
+    // everything is deleted.
+    if (!(await inTime())) this.say("OpenCode still waits for a Claude Code that was ended")
   }
 
   /** Forgets sessions and deletes Claude Code's copies of them. */

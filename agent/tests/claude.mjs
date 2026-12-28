@@ -177,6 +177,8 @@ let connected = false
 let model = option("--model") ?? "opus"
 let turn = 0
 let stopWaiting = () => {}
+/** Whether it answers nothing any more, and only ends by force. */
+let stuckForever = false
 
 const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
 
@@ -317,6 +319,9 @@ async function answer(text) {
       return end({ result: "Thought about it" })
     case "WAIT":
       return new Promise((resolve) => (stopWaiting = resolve))
+    case "HANG":
+      stuckForever = true
+      return new Promise(() => setInterval(() => {}, 1_000))
     case "FILL":
       // Takes memory until Linux ends this.
       for (const all = []; ; ) all.push(Buffer.alloc(32 * 1024 * 1024, 1))
@@ -354,6 +359,7 @@ const problem = (error) => {
 
 createInterface({ input: process.stdin })
   .on("line", (line) => {
+    if (stuckForever) return
     const message = JSON.parse(line)
     if (message.type === "control_response") {
       const { request_id: id, response, error } = message.response
@@ -399,5 +405,5 @@ createInterface({ input: process.stdin })
       }, problem)
     }
   })
-  .on("close", () => process.exit(0))
+  .on("close", () => stuckForever || process.exit(0))
 let busy = false

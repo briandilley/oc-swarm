@@ -318,3 +318,23 @@ test("signing out of one plan ends nothing of the others", async () => {
   await until(() => claude.signOut(), "the sign-out of the one from before")
   assert.match((await ask(await start(HOME_PLAN), "claude: WHO")).said, /^home heard/)
 })
+
+test("signing out ends a Claude Code that is stuck, and leaves nothing of its conversation", { timeout: 60_000 }, async () => {
+  await claude.allow(true, [HOME_PLAN, WORK_PLAN])
+  await signIn(WORK_PLAN, "work")
+  const session = await start(WORK_PLAN)
+  await ask(session, "Hello")
+  const stuck = ask(session, "claude: HANG")
+  await until(() => copies(WORK_PLAN).some((copy) => copy.includes("claude: HANG")), "the prompt")
+  await claude.allow(true, [HOME_PLAN])
+  await until(() => claude.signOut(WORK_PLAN), "the sign-out")
+  assert.ok(!existsSync(folderOf(WORK_PLAN)))
+  assert.ok((await stuck).problem)
+  assert.match(log, /didn't stop by itself/)
+  assert.doesNotMatch(log, /OpenCode still waits/)
+  // The plan can come back, and the others never noticed.
+  await claude.allow(true, [HOME_PLAN, WORK_PLAN])
+  await signIn(WORK_PLAN, "again")
+  assert.match((await ask(await start(WORK_PLAN), "claude: WHO")).said, /^again heard/)
+  assert.match((await ask(await start(HOME_PLAN), "claude: WHO")).said, /^home heard/)
+})
