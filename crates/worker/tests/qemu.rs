@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use support::{Helper, IMAGE, PROXY, TestQemu, layers, prepare, spec};
+use support::{Helper, IMAGE, PROXY, TestDocker, TestQemu, What, layers, prepare, spec};
 use swarm_protocol::archive;
 use swarm_worker::{
     backend::{Backend, Condition, Failure, Spec},
@@ -364,6 +364,83 @@ async fn virtual_machines_cannot_fill_the_hosts_disk() {
         sleep(Duration::from_millis(100)).await;
     }
     assert!(now < 100 * MB, "{now}");
+}
+
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn the_user_in_older_virtual_machines_gets_a_name() {
+    let folder = tempfile::tempdir().unwrap();
+    // An image with a link, where the user may change everything in `/etc`.
+    let docker = TestDocker::new();
+    let container = spec(IMAGE);
+    docker.backend.create(&container).await.unwrap();
+    docker.backend.stop(&container.id).await.unwrap();
+    let users = "root:x:0:0::/root:/bin/sh\n";
+    docker.put(
+        &container.id,
+        &[
+            ("etc", 0o755, What::FolderOfTheUser),
+            ("store/users", 0o444, What::File(users.into())),
+            ("etc/passwd", 0o777, What::Link("/store/users")),
+            ("secret/passwd", 0o600, What::File("secret".into())),
+        ],
+    );
+    let files = folder.path().join("files.tar");
+    let export = Command::new("docker")
+        .args(["export", "-o", files.to_str().unwrap()])
+        .arg(format!("swarm-{}", container.id))
+        .status();
+    assert!(export.unwrap().success());
+    let state = folder.path().to_str().unwrap();
+    let files = files.to_str().unwrap();
+    let image = ["--name", "old", "--disk-gb", "1", "--files", files];
+    prepare(&[&["--state-dir", state], &image[..]].concat());
+
+    let qemu = TestQemu::with("test", folder.path().join("qemu"));
+    let sandbox = spec("old");
+    let id = &sandbox.id;
+    qemu.backend.create(&sandbox).await.unwrap();
+    let inside = async |script: &str| qemu.inside(id, script).await;
+    let restart = async || {
+        qemu.backend.stop(id).await.unwrap();
+        qemu.backend.start(id, PROXY).await.unwrap();
+    };
+    let ours = "agent:x:1000:1000::/home/agent:/bin/sh";
+    let look = "whoami; cat /etc/passwd; stat -c '%F %a %u' /etc/passwd";
+    let named = format!("agent\n{users}{ours}\nregular file 444 0");
+    assert_eq!(inside(look).await, named);
+    assert_eq!(inside("cat /store/users").await, users.trim());
+
+    // As it was before the update. Its owner and rights stay.
+    let old = "cd /etc; rm passwd group; echo root:x:0:0::/root:/bin/sh > passwd; chmod 640 passwd";
+    inside(old).await;
+    assert!(inside("whoami").await.contains("unknown uid"));
+    restart().await;
+    let named = format!("agent\n{users}{ours}\nregular file 640 1000");
+    assert_eq!(inside(look).await, named);
+    assert_eq!(inside("id -gn; ls -A /etc | grep swarm").await, "agent");
+
+    // Nothing that they put there leads anywhere.
+    inside("cd /etc; ln -sf /secret/passwd passwd; ln -s /secret/passwd passwd.swarm").await;
+    restart().await;
+    assert!(inside("whoami").await.contains("unknown uid"));
+    let kept = "readlink /etc/passwd; cat /etc/passwd 2>/dev/null || echo private";
+    assert_eq!(inside(kept).await, "/secret/passwd\nprivate");
+    inside("cd /etc; rm passwd; echo root:x:0:0::/root:/bin/sh > passwd").await;
+    restart().await;
+    assert_eq!(inside("whoami; ls /etc | grep swarm").await, "agent");
+
+    // A full disk still starts, so that its owner can make room.
+    let fill = "cd /etc; echo root:x:0:0::/root:/bin/sh > passwd; cat /dev/zero > /workspace/large
+        for n in 1 2 3; do dd if=/dev/zero of=/workspace/large$n bs=4096; sync; done
+        echo more > /workspace/more";
+    let filled = inside(fill).await;
+    assert!(filled.ends_with("No space left on device"), "{filled}");
+    restart().await;
+    let full = inside("cat /etc/passwd; ls /etc | grep swarm; whoami; rm /workspace/*").await;
+    assert_eq!(full, format!("{users}whoami: unknown uid 1000"));
+    restart().await;
+    assert_eq!(inside("whoami").await, "agent");
 }
 
 /// Makes an image from 40 MB of files on a disk that saves this much in a second. Doing

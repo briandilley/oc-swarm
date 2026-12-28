@@ -5,6 +5,7 @@ pub mod address;
 pub mod archive;
 pub mod capacity;
 pub mod fingerprint;
+pub mod names;
 pub mod parts;
 pub mod shares;
 pub mod streams;

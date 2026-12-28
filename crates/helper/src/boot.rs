@@ -8,7 +8,7 @@ use std::{
     future::pending,
     io::{self, BufRead, BufReader, ErrorKind, Read, Seek, Write},
     os::unix::{
-        fs::{PermissionsExt, chown, symlink},
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown, symlink},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -27,7 +27,7 @@ use rustix::{
     thread::set_no_new_privs,
 };
 use swarm_protocol::{
-    GIT_SETTINGS, VM_CONNECTIONS, VM_NETWORK_CONNECTIONS, archive,
+    GIT_SETTINGS, VM_CONNECTIONS, VM_NETWORK_CONNECTIONS, archive, names,
     streams::{self, End, Stream},
     v1::Run,
 };
@@ -115,6 +115,8 @@ pub fn boot() -> io::Result<()> {
     std::env::set_current_dir(ROOT)?;
     mount_move(".", "/")?;
     enter(".")?;
+    // A sandbox works without a name too, for example if its disk is full.
+    let _ = name_user(false);
     sethostname(b"sandbox")?;
     turn_on_loopback()?;
     // Linux passes on what the worker wants, after `boot` itself.
@@ -199,8 +201,9 @@ pub fn fill() -> io::Result<()> {
         make_folder(path, 0o755)?;
         chown(path, Some(USER), Some(USER))?;
     }
-    // Empty in an exported container, because its host supplies it.
     make_folder("/etc", 0o755)?;
+    let _ = name_user(true);
+    // Empty in an exported container, because its host supplies it.
     if fs::metadata("/etc/hosts").map_or(0, |file| file.len()) == 0 {
         fs::write(
             "/etc/hosts",
@@ -212,6 +215,58 @@ pub fn fill() -> io::Result<()> {
     mount("devtmpfs", "/dev", "devtmpfs", MountFlags::NOSUID, None)?;
     sync();
     mount_remount("/", MountFlags::RDONLY, c"")?;
+    Ok(())
+}
+
+/// Gives the user that everything runs as a name. `new` means that nothing ever ran on this
+/// disk, so that all links there belong to the image. Later, someone in the sandbox may have
+/// made them.
+fn name_user(new: bool) -> io::Result<()> {
+    let look = |path: &str| {
+        if new {
+            fs::metadata(path)
+        } else {
+            fs::symlink_metadata(path)
+        }
+    };
+    if !look("/etc")?.is_dir() {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    for (path, complete) in names::FILES {
+        // With the same owner and rights, so that nobody can read or change more than before.
+        let (contents, mode, owner, group) = match look(path) {
+            Ok(file) if file.is_file() && file.len() <= names::LARGEST as u64 => {
+                (fs::read(path)?, file.mode(), file.uid(), file.gid())
+            }
+            Ok(_) => continue,
+            Err(error) if error.kind() == ErrorKind::NotFound => (Vec::new(), 0o644, 0, 0),
+            Err(error) => return Err(error),
+        };
+        let Some(contents) = complete(&contents) else {
+            continue;
+        };
+        let part = format!("{path}.swarm");
+        // Left from when the virtual machine ended too early.
+        let _ = fs::remove_file(&part);
+        let write = || {
+            let mut options = OpenOptions::new();
+            let mut file = options
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&part)?;
+            file.write_all(&contents)?;
+            fchown(&file, Some(owner), Some(group))?;
+            file.set_permissions(Permissions::from_mode(mode & 0o7777))?;
+            file.sync_all()?;
+            // Replaces a link instead of following it.
+            fs::rename(&part, path)
+        };
+        if let Err(error) = write() {
+            let _ = fs::remove_file(&part);
+            return Err(error);
+        }
+    }
     Ok(())
 }
 

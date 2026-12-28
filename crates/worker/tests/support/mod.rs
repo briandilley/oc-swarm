@@ -8,7 +8,9 @@ use std::{
     collections::HashMap,
     fs::{self, File},
     hash::{DefaultHasher, Hash, Hasher},
+    io::Write,
     path::PathBuf,
+    process::Stdio,
     sync::Arc,
     time::Duration,
 };
@@ -86,6 +88,56 @@ impl TestDocker {
             .trim()
             .to_owned()
     }
+
+    /// Puts files in a sandbox, as an image or an earlier worker could have left them.
+    pub fn put(&self, id: &str, files: &[Put]) {
+        let mut archive = tar::Builder::new(Vec::new());
+        for (path, mode, what) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(*mode);
+            header.set_uid(0);
+            header.set_gid(0);
+            match what {
+                What::File(contents) => {
+                    header.set_size(contents.len() as u64);
+                    let added = archive.append_data(&mut header, path, contents.as_bytes());
+                    added.unwrap();
+                }
+                What::Link(target) => {
+                    header.set_entry_type(tar::EntryType::Symlink);
+                    header.set_size(0);
+                    archive.append_link(&mut header, path, target).unwrap();
+                }
+                What::FolderOfTheUser => {
+                    header.set_entry_type(tar::EntryType::Directory);
+                    header.set_size(0);
+                    header.set_uid(1000);
+                    header.set_gid(1000);
+                    archive
+                        .append_data(&mut header, path, std::io::empty())
+                        .unwrap();
+                }
+            }
+        }
+        // With `-a`, everything would belong to the container's user.
+        let mut copy = std::process::Command::new("docker")
+            .args(["cp", "-", &format!("swarm-{id}:/")])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let archive = archive.into_inner().unwrap();
+        copy.stdin.take().unwrap().write_all(&archive).unwrap();
+        assert!(copy.wait().unwrap().success());
+    }
+}
+
+/// A path, its rights and what is there.
+pub type Put = (&'static str, u32, What);
+
+pub enum What {
+    File(String),
+    Link(&'static str),
+    FolderOfTheUser,
 }
 
 impl Drop for TestDocker {
