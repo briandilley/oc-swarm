@@ -1213,6 +1213,7 @@ test("Riley adds files to prompts", async () => {
 test("Riley hears after a restore why sessions may be missing", async () => {
   const why = [
     "Linux containers: This is offline. They come back once it is online again.",
+    "Laptop: This couldn't say yet which sessions it has. The server keeps trying.",
     "Workshop: The worker on this host is too old to bring them back. Ask an administrator to update it.",
   ]
   await riley.route("**/api/sessions/missing", (route) => route.fulfill({ json: why }))

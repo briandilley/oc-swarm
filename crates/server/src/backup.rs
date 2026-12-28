@@ -268,9 +268,12 @@ pub async fn open(pool: &PgPool, hosts: &Hosts, by: &SignedIn) -> sqlx::Result<(
         return Ok(());
     }
     // Their daemons couldn't say anything about them until now.
-    sqlx::query("UPDATE deleted_sessions SET waits_since = now()")
-        .execute(&mut *change)
-        .await?;
+    for query in [
+        "UPDATE deleted_sessions SET waits_since = now()",
+        "UPDATE agents SET missing_since = now()",
+    ] {
+        sqlx::query(query).execute(&mut *change).await?;
+    }
     Entry::new(Action::Opened)
         .by(&by.username)
         .record(&mut *change)

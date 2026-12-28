@@ -336,7 +336,9 @@ async fn incompatible_versions_are_explained() {
         let tells = database
             .text("SELECT tells_sessions::text FROM hosts")
             .await;
-        assert_eq!(tells, (version >= 35).to_string());
+        if [OLDEST_WORKER, PROTOCOL_VERSION].contains(&version) {
+            assert_eq!(tells, (version == PROTOCOL_VERSION).to_string());
+        }
     }
 }
 

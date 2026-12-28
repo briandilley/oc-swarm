@@ -113,6 +113,8 @@ pub struct Row {
     stopped_because: Option<Because>,
     waits_since: Option<OffsetDateTime>,
     waits_for: Option<Waits>,
+    /// After a restore, nobody knows yet whether the agent has read its prompt.
+    unheard: bool,
     usable: bool,
     waiting: bool,
     sent: bool,
@@ -129,9 +131,14 @@ pub struct Row {
     plan: Usable,
 }
 
+const UNHEARD: &str = "The server was restored from a backup, and this machine hasn't said yet what \
+    its agents did since. Your prompt starts by itself after that, unless the agent has read it \
+    already. To take it back, stop the session.";
+
 pub const SESSION: &str = "SELECT s.*, a.host_id,
         EXISTS (SELECT 1 FROM runners r
             WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id) AS usable,
+        EXISTS (SELECT 1 FROM unheard_agents h WHERE h.id = s.agent_id) AS unheard,
         EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id) AS waiting,
         EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND sent) AS sent,
         EXISTS (SELECT 1 FROM session_questions q
@@ -335,6 +342,7 @@ impl Row {
             }
             // It needs an AI connection first, and `stopped_because` says so.
             _ if row.waits_for.is_some() && !has_connection => None,
+            _ if row.unheard && row.waits_for.is_some() => Some(UNHEARD.into()),
             _ if let Some(waits) = row.waits_for => Some(waits.explain()),
             _ if row.sandbox_wanted.as_deref() == Some("stopped") => Some(
                 if row.waiting {
@@ -392,7 +400,7 @@ impl Row {
             waits: row
                 .waits_since
                 .zip(row.waits_for)
-                .filter(|_| row.usable && has_connection)
+                .filter(|_| row.usable && has_connection && !row.unheard)
                 .map(|(since, r#for)| Waiting { since, r#for }),
             stopped_because,
             needs_connection: ended_because.is_none() && needs_connection,

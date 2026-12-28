@@ -68,12 +68,19 @@ away, with two exceptions, and Riley deletes those again:
 
 ## Older workers
 
-Workers from before protocol 35 bring a daemon that can't say which sessions it has. They stay
+Older workers bring a daemon that can't say which sessions it has. They stay
 connected, and people can work there. The page "Sessions" says that some may be missing until
 someone updates the host. Nothing is deleted meanwhile, because the server never deletes a daemon
 from before a restore. It asks once the update is there.
 
 The page says the same of a host that is offline. It names only machines that the person can use.
+
+## Daemons that can't answer
+
+A daemon may not start, or fail each time that it lists its sessions. The server keeps asking. After
+a minute, the page "Sessions" says so. Until there is an answer, prompts that waited at the time of
+the backup don't run, because nobody knows whether they did already. Their sessions say that too.
+After a day they are taken back, like any prompt that waits for so long.
 
 ## Why not something else
 

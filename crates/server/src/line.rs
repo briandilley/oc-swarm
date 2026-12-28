@@ -154,8 +154,7 @@ impl Line {
                  AND EXISTS (SELECT 1 FROM runners r
                      WHERE r.machine_id = b.machine_id AND r.user_id = s.owner_id)
                  -- After a restore, its agent may have read the prompt already.
-                 AND NOT EXISTS (SELECT 1 FROM agents a JOIN hosts h ON h.id = a.host_id
-                     WHERE a.id = agent_id AND after_restore IS NOT NULL AND tells_sessions)
+                 AND NOT EXISTS (SELECT 1 FROM unheard_agents u WHERE u.id = s.agent_id)
              ORDER BY waits_since, s.id",
         )
         .bind(host)

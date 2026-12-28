@@ -194,8 +194,8 @@ impl Place {
         assert!(over.is_ok(), "{}", self.home.server.log());
     }
 
-    async fn begins_to_claim(&mut self, sessions: &Value) {
-        let lie = json!({ "sessions": sessions }).to_string();
+    /// What the daemon answers from now on.
+    async fn answers(&self, lie: &str) {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(&file, lie).unwrap();
         // The daemon has another user.
@@ -203,6 +203,11 @@ impl Place {
         std::fs::set_permissions(&file, readable).unwrap();
         let to = format!("{}:/home/agent/lie", self.daemon().await);
         docker(&["cp", file.path().to_str().unwrap(), &to]).await;
+    }
+
+    async fn begins_to_claim(&mut self, sessions: &Value) {
+        let lie = json!({ "sessions": sessions }).to_string();
+        self.answers(&lie).await;
         let ask = "UPDATE agents SET after_restore = 'sessions'";
         self.home.database.run(ask).await;
         self.home.restart_server().await;
@@ -350,7 +355,7 @@ async fn sessions_wait_for_a_host_that_is_offline_or_too_old() {
     };
     says("Linux containers: This is offline").await;
 
-    // As if the worker was from before protocol 35 every time that it connects.
+    // As if the worker was too old for this every time that it connects.
     let too_old = "CREATE FUNCTION too_old() RETURNS trigger LANGUAGE plpgsql AS
              $$ BEGIN NEW.tells_sessions = false; RETURN NEW; END $$;
          CREATE TRIGGER too_old BEFORE UPDATE ON hosts FOR EACH ROW EXECUTE FUNCTION too_old();";
@@ -479,6 +484,52 @@ async fn a_prompt_that_waited_at_the_backup_doesnt_run_again() {
     place.prompt(&session, "say: On with it").await;
     let next = turn(&place, &session, after).await;
     assert_eq!(texts(&next, "text"), ["On with it"]);
+}
+
+/// Nobody knows then whether it has read a prompt that waited at the time of the backup.
+#[tokio::test]
+async fn a_waiting_prompt_stays_until_its_daemon_can_answer() {
+    let daemon = usage::changed_daemon(LIAR);
+    let folder = daemon.path().to_str().unwrap();
+    let mut place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let change = json!({ "shares": shares(3, 1) });
+    done(place.home.alex.patch(&place.home.settings, change).await).await;
+    let personal = place.home.set_up_machine().await;
+    let first = place.start_in(&personal, "say: One", json!({})).await;
+    turn(&place, &first, 0).await;
+    let session = place.start("say: At last").await;
+    let waits = |session: &Value| session["waits"].is_object();
+    place.home.riley.wait_for(&session, waits).await;
+    place.answers("nonsense").await;
+    let backup = place.back_up().await;
+    place.restore(backup).await;
+    let asked = place.asked.all().len();
+    place.home.open().await;
+
+    // It says so where Riley looks, but not at once.
+    let riley = &place.home.riley;
+    assert_eq!(riley.json("/sessions/missing").await, json!([]));
+    let shown = riley.json(&session).await;
+    let why = shown["problem"].as_str().unwrap();
+    assert!(why.contains("hasn't said yet what its agents did"), "{why}");
+    // It doesn't wait for a place, so stopping a sandbox wouldn't help.
+    assert!(shown["waits"].is_null(), "{shown}");
+    let says = |all: &Value| {
+        let why = all[0].as_str().unwrap_or_default();
+        why.contains("couldn't say yet which sessions it has. The server keeps trying.")
+    };
+    riley.wait_within(90, "/sessions/missing", says).await;
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["state"], "starting", "{shown}");
+    assert_eq!(place.asked.all().len(), asked);
+
+    // It gets better, and nobody has to do anything.
+    let daemon = place.daemon().await;
+    docker(&["exec", &daemon, "rm", "-f", "/home/agent/lie"]).await;
+    let entries = turn(&place, &session, 0).await;
+    assert_eq!(texts(&entries, "prompt"), ["say: At last"]);
+    assert_eq!(texts(&entries, "text"), ["At last"]);
+    assert_eq!(riley.json("/sessions/missing").await, json!([]));
 }
 
 /// The server can be open before the host is back, which then never heard that it has to stop.

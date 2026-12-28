@@ -67,14 +67,12 @@ pub enum Needs {
 }
 
 pub async fn needs(pool: &PgPool, agent: Uuid) -> sqlx::Result<Option<Needs>> {
-    let found: Option<Option<Needs>> = sqlx::query_scalar(
-        "SELECT after_restore FROM agents a JOIN hosts h ON h.id = host_id
-         WHERE a.id = $1 AND tells_sessions",
+    sqlx::query_scalar(
+        "SELECT after_restore FROM agents JOIN unheard_agents USING (id) WHERE id = $1",
     )
     .bind(agent)
     .fetch_optional(pool)
-    .await?;
-    Ok(found.flatten())
+    .await
 }
 
 /// Adds the sessions of a daemon that are missing here, and has it stop what goes on there although
@@ -108,10 +106,12 @@ pub async fn take(pool: &PgPool, agent: Uuid, told: Told, waits: bool) -> sqlx::
     let all = new.len() == before;
     let added = add(&mut change, agent, owner, host, new).await?;
     if all {
-        sqlx::query("UPDATE agents SET after_restore = 'history' WHERE id = $1")
-            .bind(agent)
-            .execute(&mut *change)
-            .await?;
+        sqlx::query(
+            "UPDATE agents SET after_restore = 'history', missing_since = now() WHERE id = $1",
+        )
+        .bind(agent)
+        .execute(&mut *change)
+        .await?;
     }
     change.commit().await?;
     if added > 0 {
@@ -327,17 +327,18 @@ pub async fn is_over(
 
 /// Why some of a person's sessions may still be missing, for each host.
 pub async fn missing(pool: &PgPool, hosts: &Hosts, owner: Uuid) -> sqlx::Result<Vec<String>> {
-    let waiting: Vec<(Uuid, bool, Vec<String>)> = sqlx::query_as(
-        "SELECT h.id, tells_sessions, array_agg(m.name ORDER BY m.name)
+    let waiting: Vec<(Uuid, bool, Needs, bool, Vec<String>)> = sqlx::query_as(
+        "SELECT h.id, tells_sessions, after_restore,
+             missing_since < now() - interval '1 minute', array_agg(m.name ORDER BY m.name)
          FROM agents a JOIN hosts h ON h.id = host_id JOIN machines m ON m.host_id = h.id
          WHERE a.owner_id = $1 AND after_restore IS NOT NULL AND EXISTS (
              SELECT 1 FROM runners r WHERE r.machine_id = m.id AND r.user_id = $1)
-         GROUP BY h.id ORDER BY min(m.name), h.id",
+         GROUP BY h.id, a.id ORDER BY min(m.name), h.id",
     )
     .bind(owner)
     .fetch_all(pool)
     .await?;
-    let why = |(host, tells, machines): (Uuid, bool, Vec<String>)| {
+    let why = |(host, tells, needs, long, machines): (Uuid, bool, Needs, bool, Vec<String>)| {
         let on = machines.join(", ");
         if !hosts.is_online(host) {
             Some(format!(
@@ -348,8 +349,14 @@ pub async fn missing(pool: &PgPool, hosts: &Hosts, owner: Uuid) -> sqlx::Result<
                 "{on}: The worker on this host is too old to bring them back. Ask an administrator to \
                  update it. Nothing is deleted until then."
             ))
-        } else {
+        } else if !long {
             None
+        } else {
+            let what = match needs {
+                Needs::Sessions => "This couldn't say yet which sessions it has.",
+                Needs::History => "This couldn't send the whole history of its sessions yet.",
+            };
+            Some(format!("{on}: {what} The server keeps trying."))
         }
     };
     Ok(waiting.into_iter().filter_map(why).collect())

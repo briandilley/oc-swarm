@@ -1624,8 +1624,12 @@ async fn admit_known(
     .bind(hello.protocol_version >= NETWORKS_SINCE)
     .bind(hello.protocol_version >= MODELS_SINCE)
     .bind(hello.protocol_version >= SESSIONS_SINCE)
-    .fetch_one(change)
+    .fetch_one(&mut *change)
     .await?;
+    sqlx::query("UPDATE agents SET missing_since = now() WHERE host_id = $1")
+        .bind(id)
+        .execute(change)
+        .await?;
     Ok(Ok(Admission::Welcome {
         id,
         name,
