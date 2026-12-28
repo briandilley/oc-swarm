@@ -120,6 +120,8 @@ test("without a domain, Alex's phone first has to trust the swarm", async ({ bro
     await flip()
     const asks = page.getByRole("dialog")
     await expect(asks).toContainText("their sign-in, all conversations, and what agents write")
+    // It fades in.
+    await expect(asks).toHaveCSS("opacity", "1")
     await page.screenshot({ path: "test-results/phone-unencrypted-warning.png" })
     await asks.getByRole("button", { name: "Cancel" }).click()
     await expect(allow).not.toBeChecked()

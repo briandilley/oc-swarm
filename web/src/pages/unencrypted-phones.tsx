@@ -43,8 +43,8 @@ const Warning = () => (
       <List.Item>Read what these phones send and get: their sign-in, all conversations, and what agents write</List.Item>
       <List.Item>Start agents as that person, with that sign-in</List.Item>
     </List>
-    If the phone is in another network, it may send its sign-in to a stranger's device there. iPhones get no notifications. The
-    certificate avoids all of this and takes a few minutes for each phone.
+    If the phone is in another network, it may send its sign-in to a stranger's device there. These phones get no notifications.
+    The certificate avoids all of this and takes a few minutes for each phone.
   </>
 )
 
