@@ -6,7 +6,7 @@ import { request } from "node:http"
 import { test } from "node:test"
 
 import { listen } from "../src/callback.ts"
-import { afterSignIn, checkLink, RULES } from "../src/chatgpt.ts"
+import { afterSignIn, callback, checkLink, RULES } from "../src/chatgpt.ts"
 
 const STATE = "s".repeat(43)
 const PAGE = "https://auth.openai.com/api/accounts/authorize"
@@ -95,7 +95,7 @@ const ask = (port: number, path: string, host = `127.0.0.1:${port}`, method = "G
   })
 
 test("only the right answer counts, and only once", async () => {
-  const listener = (await listen())!
+  const listener = (await listen(callback))!
   const { port } = listener
   const right = `/auth/callback?code=1&state=${STATE}`
   assert.equal(await ask(port, right), 400)
@@ -114,12 +114,12 @@ test("only the right answer counts, and only once", async () => {
 })
 
 test("nothing listens after a while, or after it was closed", async () => {
-  const short = (await listen(100))!
+  const short = (await listen(callback, 0, 100))!
   const waits = new Promise((resolve) => setTimeout(resolve, 300))
   void short.expect(STATE)
   await waits
   assert.equal(await ask(short.port, "/"), "ECONNREFUSED")
-  const [one, two] = [(await listen())!, (await listen())!]
+  const [one, two] = [(await listen(callback))!, (await listen(callback))!]
   // Each finds a port of its own.
   assert.notEqual(one.port, two.port)
   for (const { port, close } of [one, two]) {

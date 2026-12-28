@@ -4,9 +4,9 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import { setTimeout as sleep } from "node:timers/promises"
 
-import { openInBrowser } from "./browser.ts"
-import { listen, type Listener } from "./callback.ts"
-import { afterSignIn, checkLink, RULES, type SignInLink, TERMS } from "./chatgpt.ts"
+import { waitForAnswer } from "./answer.ts"
+import { listen } from "./callback.ts"
+import { afterSignIn, callback, checkLink, RULES, TERMS } from "./chatgpt.ts"
 import {
   type Access,
   addChatgpt,
@@ -23,8 +23,6 @@ import {
 
 /** How long the agent daemon may take to start, on a busy host too. */
 const LONGEST_START = 3 * 60_000
-/** How long a link works. */
-const LONGEST_SIGN_IN = 15 * 60_000
 const EVERY = 1_000
 
 /** What this needs from the rest of the plugin. */
@@ -138,7 +136,7 @@ async function signIn(helpers: Helpers, plan: { id: string; name: string }, isNe
   }
   if (!(await isReady(helpers, plan.id))) return cancel()
   // Without one, they copy the address from their browser.
-  const listener = await listen(LONGEST_SIGN_IN)
+  const listener = await listen(callback)
   const close = () => listener?.close()
   signal.addEventListener("abort", close)
   try {
@@ -153,7 +151,7 @@ async function signIn(helpers: Helpers, plan: { id: string; name: string }, isNe
           "opened. Tell the server's administrator.",
       )
     }
-    const answer = await waitForAnswer(helpers, link, listener)
+    const answer = await waitForAnswer(helpers.context, "Sign in to ChatGPT", link, listener)
     if (!answer) return await cancel()
     const finished = await patiently(ask((access) => finishChatgpt(access, plan.id, answer)), "Signing you in…")
     await tell("Signed in to ChatGPT", afterSignIn(plan.name, finished))
@@ -202,58 +200,6 @@ async function isReady({ context, ask, tell }: Helpers, id: string) {
   dialog.clear()
   await tell("You can't sign in there right now", problem)
   return false
-}
-
-/** Opens the link, and returns the address that OpenAI's page then leads to. */
-async function waitForAnswer({ context }: Helpers, link: SignInLink, listener: Listener | undefined) {
-  const { dialog } = context.ui
-  const over = new AbortController()
-  const back = listener?.expect(link.state) ?? new Promise<never>(() => {})
-  const late = sleep(LONGEST_SIGN_IN, undefined, { signal: over.signal, ref: false }).catch(() => new Promise<never>(() => {}))
-  // Over SSH, a browser would open on the other computer, if at all.
-  let opened = !process.env.SSH_CONNECTION && (await openInBrowser(link.address))
-  let mistake = ""
-  let copied = false
-  try {
-    for (;;) {
-      // It is too long to select without a mistake. Terminals also do this over SSH, if they can.
-      if (!opened) copied ||= context.renderer.copyToClipboardOSC52(link.address)
-      const description = `${mistake}${opened ? OPENED : byHand(link, copied)}`
-      const typed = dialog.prompt({ title: "Sign in to ChatGPT", description, placeholder: "http://127.0.0.1:…" })
-      if (!opened) dialog.set({ size: "xlarge" })
-      const answer = await Promise.race([
-        typed,
-        back.then((address) => ({ address })),
-        late.then(() => ({ address: undefined })),
-      ])
-      if (typeof answer === "object") {
-        dialog.clear()
-        if (!answer.address) throw new Problem("This sign-in took too long, so its link doesn't work any more.", 409)
-        return answer.address
-      }
-      if (answer === undefined) return
-      const address = answer.trim()
-      if (isAnswer(address, link)) return address
-      // Nothing opened, although it looked like that.
-      opened &&= address !== ""
-      mistake = address ? "That isn't the address of the page that opened after signing in. Copy all of it.\n\n" : ""
-    }
-  } finally {
-    over.abort()
-  }
-}
-
-const PASTE =
-  "If your browser says that it can't open the page after that, copy the whole address of that page, and paste it here. " +
-  "It starts with http://127.0.0.1."
-const OPENED = `Sign in on the page that opened in your browser. This goes on by itself then.\n\n${PASTE}\n\nIf no page opened, press enter to see the link.`
-const byHand = ({ address }: SignInLink, copied: boolean) =>
-  `Open this link in a browser, on any device, and sign in there${copied ? ". It is in your clipboard too" : ""}:\n\n${address}\n\n${PASTE}`
-
-/** Whether someone copied the right address. Some browsers leave out its start. */
-function isAnswer(text: string, link: SignInLink) {
-  const url = URL.parse(text.replace(/^(?=127\.0\.0\.1:)/, "http://"))
-  return url?.hostname === "127.0.0.1" && url.searchParams.get("state") === link.state
 }
 
 const where = ({ machines }: ChatgptPlan) => machines.map(({ name }) => name).join(", ") || "no machine that you can use"
