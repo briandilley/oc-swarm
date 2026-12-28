@@ -93,6 +93,9 @@ _Avoid_: Quota
 
 **Sandbox backend**: An operator-configured way for a **Host worker** to create, run, and stop **Sandboxes**.
 
+**Directly on the host**: How **Sandboxes** of a **Machine** can run without a container or virtual machine. Each has an account of the computer that is made only for it, and shares Linux and the network with everything there. It protects least, so an **Administrator** has to confirm it for each **Host**.
+_Avoid_: Native, bare metal, local
+
 **Image**: The files a new **Sandbox** starts with, such as a Linux system with tools. Containers download theirs. For virtual machines, an **Administrator** prepares them on the **Host**.
 
 **Draining**: A **Machine** or **Host** state that blocks new **Tasks** while allowing running **Tasks** to finish.
@@ -111,7 +114,7 @@ _Avoid_: Session, console
 **Preview**: A program in a **User**'s own **Sandbox**, such as a development server, that they see in their browser at an address apart from the swarm's. Opening it covers whatever listens on that port.
 _Avoid_: Tunnel, share
 
-**Normal network**: What an **Administrator** can choose for a **Machine** so that its **Sandboxes** connect like any program on the **Host**, also to the home network and the **Host**. They are still kept apart from each other.
+**Normal network**: What an **Administrator** can choose for a **Machine** so that its **Sandboxes** connect like any program on the **Host**, also to the home network and the **Host**. They are still kept apart from each other, unless they run **Directly on the host**.
 _Avoid_: Open network, bridge
 
 **Proxy**: What an **Administrator** can choose instead of the **Normal network**. **Sandboxes** then only reach approved sites or the public internet, never the **Host** or private networks. Programs don't have to know about it.

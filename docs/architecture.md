@@ -2,7 +2,7 @@
 
 This page summarizes the agreed design. The linked decisions explain why. So far you
 can run the server, join hosts, choose who may use each machine, create sandboxes with
-Docker or QEMU, run commands in them, talk to agents and connect OpenCode. The rest is tracked in
+Docker, QEMU or directly on a host, run commands in them, talk to agents and connect OpenCode. The rest is tracked in
 [GitHub Issues](https://github.com/briandilley/oc-swarm/issues).
 
 ```mermaid
@@ -63,9 +63,39 @@ When the worker leaves for any reason, the connection closes, the helper ends ev
 and the machine turns itself off. If it doesn't, the process that keeps the limits ends
 it five seconds later.
 
-Agents work the same way with containers and virtual machines, and so do the pages and
-OpenCode. The agent daemon itself always runs in a container next to them. Both kinds of
-sandboxes and the daemons count toward the same limits of their host.
+## How sandboxes run directly on a host
+
+```mermaid
+flowchart LR
+  subgraph host["Linux host"]
+    worker["Host worker"] -->|"make, start, stop, delete"| root["Small program<br/>with root rights"]
+    root --> systemd["systemd"]
+    systemd --> one
+    systemd --> two
+    subgraph one["Account of Alex's sandbox"]
+      helper["Sandbox helper"] --- code["Project code"]
+    end
+    subgraph two["Account of Riley's sandbox"]
+      other["Sandbox helper"] --- more["Project code"]
+    end
+    worker ---|one private connection| helper
+    worker ---|one private connection| other
+  end
+```
+
+Each sandbox has an account of the computer that is made only for it. An administrator installs the
+small program once, and it takes requests only from the worker. As with virtual machines, everything in
+a sandbox ends when its connection closes. The files stay.
+
+An account can't open other people's files, and systemd limits its memory, processors and processes. But it
+shares Linux and the network with the whole computer. It reaches everything there that listens on
+`127.0.0.1`, and everything there reaches it. So the page of the host asks an administrator to confirm that
+first. [ADR 0054](adr/0054-sandboxes-directly-on-a-host-have-an-account-each.md) says what is kept apart
+and what isn't.
+
+Agents work the same way with all three kinds of sandboxes, and so do the pages and OpenCode. The agent
+daemon itself always runs in a container next to them, so a host needs Docker for agents. All sandboxes
+and the daemons count toward the same limits of their host.
 
 The server sends each host the whole list of what should be there. A worker stops anything else that
 it made, keeps it and reports it. It deletes that only if the server says that it was removed. So a
@@ -193,7 +223,9 @@ flowchart LR
   for each connection. The worker makes the real one and trusts nothing that arrives.
   It refuses addresses of containers on the host, which Docker keeps from other containers too.
 - If a worker is gone, a small process stops its containers with the normal network after the
-  outage limit. Virtual machines end with their worker.
+  outage limit. Virtual machines and sandboxes directly on a host end with their worker.
+- A sandbox directly on a host always has the host's own network, without a device or a filter of ours.
+  Only the addresses where rented servers get their credentials are closed.
 
 ## How files travel
 
@@ -800,6 +832,7 @@ and the tests run the daemon with only that.
 - [Devices sign in with a code and use only what is listed](adr/0017-devices-sign-in-with-a-code.md)
 - [Changes are compared with a copy in the daemon](adr/0018-compare-changes-with-a-copy-in-the-daemon.md)
 - [Virtual machines are small and have one connection](adr/0019-small-virtual-machines-with-one-connection.md)
+- [Sandboxes directly on a host have an account each](adr/0054-sandboxes-directly-on-a-host-have-an-account-each.md)
 - [Repositories only give agents text](adr/0020-repositories-only-give-agents-text.md)
 - [Interrupted work waits for its owner](adr/0021-interrupted-work-waits-for-its-owner.md)
 - [The server makes its own certificate](adr/0022-the-server-makes-its-own-certificate.md)
