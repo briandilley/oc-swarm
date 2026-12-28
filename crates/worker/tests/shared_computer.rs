@@ -70,7 +70,10 @@ impl Computer {
             .arg(format!("--user={user}:{user}"))
             .arg(format!("--env=HOME={home}"))
             .arg(format!("--env={}={workspace}", WORKSPACE.0))
-            .args([&self.name, "/programs/helper", "serve", SHARES_COMPUTER])
+            .args([&self.name, "sh", "-c"])
+            .arg(format!(
+                "exec /programs/helper serve {SHARES_COMPUTER} 2>> /tmp/errors-{user}"
+            ))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -232,6 +235,38 @@ async fn logins_stay_with_the_account_that_they_are_for() {
     assert!(alex.run(GIT).await.contains(&gives("ghu_later")));
     let rights = alex.run(&format!("stat -c '%u %a' {folder}")).await;
     assert_eq!(rights, format!("{ALEX} 700\n"));
+}
+
+/// Otherwise people would be told to try again shortly, for ever.
+#[tokio::test]
+async fn says_why_there_are_no_logins() {
+    let computer = Computer::new().await;
+    let folder = format!("{}/.swarm-logins", home(ALEX));
+    let in_the_way = format!(
+        "mkdir -p {0}; echo mine > {folder}; chown {ALEX} {folder}",
+        home(ALEX)
+    );
+    computer.as_root(&in_the_way).await;
+    let alex = computer.account(ALEX, "ghu_alex").await;
+    for _ in 0..2 {
+        let answer = alex.run(GIT).await;
+        let reason = format!("can't open a socket in {folder}: Not a directory");
+        assert!(answer.contains(&reason), "{answer}");
+    }
+    // It goes on by itself.
+    assert_eq!(
+        alex.run("cat ~/.swarm-logins; rm ~/.swarm-logins").await,
+        "mine\n"
+    );
+    let answer = alex.run(GIT).await;
+    assert!(answer.contains("password=ghu_alex\n"), "{answer}");
+    assert_eq!(alex.run("ls -A ~/.swarm-logins").await, "socket\n");
+    let errors = alex.run(&format!("cat /tmp/errors-{ALEX}")).await;
+    assert_eq!(errors.lines().count(), 1, "{errors}");
+    assert!(
+        errors.contains("can't open the socket for logins: Not a directory"),
+        "{errors}"
+    );
 }
 
 #[tokio::test]

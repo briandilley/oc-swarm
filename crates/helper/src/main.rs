@@ -257,12 +257,26 @@ async fn models(_: Opener) {
 /// nothing else can take its place by using the port.
 #[cfg(target_os = "linux")]
 async fn logins(opener: Opener) {
+    use std::io::Write;
+
+    let mut failed = 0;
     loop {
-        let Ok(listener) = logins::listen() else {
-            // The last helper is just leaving.
-            sleep(Duration::from_millis(100)).await;
-            continue;
+        let listener = match logins::listen() {
+            Ok(listener) => listener,
+            Err(error) => {
+                // At first, the last helper may just be leaving.
+                failed += 1;
+                if failed == 50 {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "swarm-helper: can't open the socket for logins: {error}"
+                    );
+                }
+                sleep(Duration::from_millis(100)).await;
+                continue;
+            }
         };
+        failed = 0;
         while let Ok((program, _)) = listener.accept().await {
             if around() != Around::Others || logins::is_ours(&program) {
                 tokio::spawn(connect_to_worker(program, opener.clone()));

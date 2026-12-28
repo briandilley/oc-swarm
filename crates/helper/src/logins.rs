@@ -115,15 +115,35 @@ pub fn listen() -> io::Result<UnixListener> {
     if around() != Around::Others {
         return UnixListener::bind(SOCKET);
     }
+    listen_in_home("socket")
+}
+
+fn listen_in_home(name: &str) -> io::Result<UnixListener> {
     let folder = own_folder();
     let made = fs::create_dir(&folder);
     made.or_else(|error| unless(error, io::ErrorKind::AlreadyExists))?;
     fs::set_permissions(&folder, Permissions::from_mode(0o700))?;
     // The last helper leaves it there.
-    let socket = folder.join("socket");
+    let socket = folder.join(name);
     let removed = fs::remove_file(&socket);
     removed.or_else(|error| unless(error, io::ErrorKind::NotFound))?;
     UnixListener::bind(socket)
+}
+
+/// Why nobody listens in this sandbox's home, in words to show. The helper there can't tell, but it does
+/// the same as this.
+fn explain_silence() -> io::Error {
+    let folder = own_folder();
+    let Err(error) = listen_in_home("check") else {
+        let _ = fs::remove_file(folder.join("check"));
+        return io::Error::other(NO_HELPER);
+    };
+    let folder = folder.display();
+    io::Error::other(format!(
+        "This sandbox can't give git and gh your login, because it can't open a socket in {folder}: \
+         {error}. Make sure that this is a folder that you may change, and that the disk isn't full. \
+         Then try again."
+    ))
 }
 
 fn unless(error: io::Error, fine: io::ErrorKind) -> io::Result<()> {
@@ -312,6 +332,7 @@ async fn connect() -> io::Result<UnixStream> {
     let stream = loop {
         match UnixStream::connect(socket).await {
             Err(_) if tries < TRIES => sleep(PAUSE).await,
+            Err(_) if own.is_some() => return Err(explain_silence()),
             done => break done?,
         }
         tries += 1;
