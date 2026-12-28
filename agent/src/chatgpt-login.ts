@@ -86,6 +86,9 @@ type Saved = {
   /** They signed in with it, but didn't let it use their plan. OpenAI has to ask again. */
   asks?: true
   tokens?: Tokens
+  /** They signed out, but OpenAI may still have the login. Stays until the server knows, which
+   * tells them. The login itself isn't here any more. */
+  unsure?: true
 }
 
 /** What the person hears after signing in. */
@@ -239,9 +242,6 @@ class Login {
   private renewing: Promise<void> | undefined
   private retryAt = 0
   private isUnsaved = false
-  /** Whether OpenAI may still have a login that isn't here any more. The server asks again if it
-   * didn't hear how signing out ended. */
-  private isUnsure = false
   /** From a sign-in that failed after OpenAI issued it. The next one should use it. */
   private issued: string | undefined
   private readonly secrets = new Set<string>()
@@ -358,7 +358,7 @@ class Login {
       const account = createHash("sha256").update(`${host} ${sub}`).digest("base64url")
       if (this.saved.account && this.saved.account !== account) return { problem: SAYS.other }
       if (!(text(body.scope) ?? "").split(" ").includes(USES_PLAN)) {
-        await this.write({ client, account, asks: true })
+        await this.write({ client, account, asks: true, unsure: this.saved.unsure })
         return { problem: SAYS.noPlan }
       }
       const hint = shorten(email)
@@ -398,7 +398,6 @@ class Login {
   private keep = async (saved: Saved & { tokens: Tokens }) => {
     this.hide(saved.tokens.access, saved.tokens.refresh)
     await this.write(saved)
-    this.isUnsure = false
     this.changed()
   }
 
@@ -494,21 +493,45 @@ class Login {
 
   /**
    * Ends the login at OpenAI and deletes it here. Returns whether OpenAI knows. If not, it is
-   * deleted anyway, and the person hears that they should end it in ChatGPT.
+   * deleted anyway, and the person hears that they should end it in ChatGPT. Until the server
+   * says that it knows, this gives the same answer again, also after a restart.
    */
   signOut = () =>
     this.alone(async () => {
       this.attempts.clear()
       const { client, tokens } = this.saved
-      if (tokens && client) this.isUnsure = !(await this.revoke(tokens, client))
-      for (const path of [this.file, `${this.file}.new`]) await rm(path, { force: true })
-      if (tokens) await syncFolder()
-      this.saved = {}
+      const unsure = tokens && client ? !(await this.revoke(tokens, client)) : !!this.saved.unsure
+      const left: Saved = unsure ? { unsure } : {}
+      try {
+        // In one step, so that there is always either the login or this.
+        if (unsure) await this.write(left)
+        else await this.remove()
+      } catch (error) {
+        if (!unsure) throw error
+        // Such as on a full disk. That the login goes matters more.
+        this.say(`can't note that OpenAI may still have a ChatGPT login: ${error}`)
+        await this.remove()
+      }
+      this.saved = left
       this.issued = undefined
       this.isUnsaved = false
       this.changed()
-      return !this.isUnsure
+      return !unsure
     })
+
+  /** The server knows that OpenAI may still have the login, and tells the person. */
+  settle = () =>
+    this.alone(async () => {
+      if (!this.saved.unsure || this.saved.tokens) return
+      await this.remove()
+      this.saved = {}
+    })
+
+  private remove = async () => {
+    for (const path of [this.file, `${this.file}.new`]) await rm(path, { force: true })
+    // Without any of these, there may not even be a folder.
+    if (this.saved.tokens || this.saved.unsure) await syncFolder()
+  }
 
   private revoke = async ({ refresh }: Tokens, client: string) => {
     const form = { token: refresh, token_type_hint: "refresh_token", client_id: client }
@@ -547,7 +570,7 @@ class Login {
     } catch (error) {
       // Not the message of the parser, which repeats what it read.
       const reason = error instanceof SyntaxError ? "it is damaged" : error
-      this.isUnsure = true
+      this.saved = { unsure: true }
       return this.say(`can't read the file of a ChatGPT login: ${reason}`)
     }
     const { tokens } = this.saved

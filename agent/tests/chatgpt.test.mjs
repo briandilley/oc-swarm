@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import http from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -306,6 +306,8 @@ test("a login that is lost while it is renewed only ends that one", async () => 
 })
 
 test("signing out ends one login, here and at OpenAI", async () => {
+  // Also if they never got as far as signing in.
+  assert.deepEqual(await daemon.signOut(THIRD_PLAN), { status: 200, body: { confirmed: true } })
   await daemon.signIn(HOME_PLAN, RILEY)
   await daemon.signIn(WORK_PLAN, RILEY_AT_WORK)
   const [home, work] = [daemon.read(HOME_PLAN), daemon.read(WORK_PLAN)]
@@ -320,10 +322,34 @@ test("signing out ends one login, here and at OpenAI", async () => {
   // The login goes from here even if OpenAI can't hear that.
   openai.trouble = { [REVOKE]: 503 }
   assert.deepEqual(await daemon.signOut(WORK_PLAN), { status: 200, body: { confirmed: false } })
-  assert.deepEqual(daemon.files(), ["host"])
+  // Nothing about the login or the account.
+  assert.deepEqual(daemon.read(WORK_PLAN), { unsure: true })
+  assert.deepEqual(daemon.files(), [`${WORK_PLAN}.json`, "host"])
   assert.ok(!isRevoked(work.tokens.refresh))
-  // Riley has to hear that, also if the server didn't hear it the first time.
+  // Riley has to hear that, also if the server didn't hear it the first time and OpenAI is back.
+  openai.trouble = {}
   assert.deepEqual(await daemon.signOut(WORK_PLAN), { status: 200, body: { confirmed: false } })
+  await daemon.kill()
+  await daemon.start()
+  assert.deepEqual(await daemon.signOut(WORK_PLAN), { status: 200, body: { confirmed: false } })
+  assert.deepEqual(daemon.read(WORK_PLAN), { unsure: true })
+
+  // Until the server says that it knows. That never touches a login.
+  await daemon.signIn(HOME_PLAN, RILEY)
+  for (const id of [WORK_PLAN, HOME_PLAN]) assert.equal((await daemon.ask(`chatgpt/${id}/settle`, null)).status, 204)
+  assert.deepEqual(daemon.files(), [`${HOME_PLAN}.json`, "host"])
+  assert.ok(daemon.read(HOME_PLAN).tokens)
+})
+
+test("a login that can't be read doesn't count as ended at OpenAI", async () => {
+  await daemon.signIn(HOME_PLAN, RILEY)
+  await daemon.kill()
+  writeFileSync(join(daemon.folder, `${HOME_PLAN}.json`), "{")
+  await daemon.start()
+  assert.deepEqual(await daemon.signOut(HOME_PLAN), { status: 200, body: { confirmed: false } })
+  await daemon.kill()
+  await daemon.start()
+  assert.deepEqual(await daemon.signOut(HOME_PLAN), { status: 200, body: { confirmed: false } })
 })
 
 test("the same account twice doesn't end the first", async () => {

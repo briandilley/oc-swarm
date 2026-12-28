@@ -115,6 +115,9 @@ export class ChatGPT {
     }
   }
 
+  /** The server has saved that OpenAI didn't confirm the end of a login. */
+  settle = (id: string) => this.logins.of(id).settle()
+
   private changed = async (id: string) => {
     const login = this.logins.of(id)
     const signedIn = await login.exists()

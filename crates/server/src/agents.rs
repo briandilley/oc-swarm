@@ -1189,6 +1189,14 @@ impl Inner {
             told["confirmed"] == true
         };
         plans::forget(&self.pool, agent.id, plan, confirmed).await?;
+        if !confirmed {
+            // The daemon remembers that until it is saved here. If it doesn't hear this, only a
+            // note without the login stays there, so nothing has to try again.
+            let path = format!("chatgpt/{plan}/settle");
+            if let Err(error) = self.ask(agent, &path, &()).await {
+                tracing::debug!(%plan, "an agent daemon keeps its note about a login: {error:#}");
+            }
+        }
         self.hosts.sync(agent.host_id);
         Ok(())
     }

@@ -595,12 +595,30 @@ async fn one_person_has_several_accounts_on_a_host() {
         assert_eq!(place.in_daemons(&reach(host)).await, ["403"]);
     }
     let copy = riley.json("/chatgpt-plans").await[0]["id"].clone();
-    sign_out(copy.as_str().unwrap()).await;
-    place.names(riley, &["Work"]).await;
     assert_eq!(riley.json("/chatgpt-sign-outs").await, json!([]));
-    // The last one goes too, although OpenAI doesn't answer. Riley hears that, and nobody else.
+    // Logins go although OpenAI doesn't answer. The daemon notes that until it is saved here.
     let trouble = json!({ "trouble": { "/api/accounts/oauth/revoke": 503 } });
     openai.ask("set", trouble).await;
+    sign_out(copy.as_str().unwrap()).await;
+    place.names(riley, &["Work"]).await;
+    let told = riley.json("/chatgpt-sign-outs").await;
+    assert_eq!([&told[0]["id"], &told[0]["name"]], [&copy, &json!("Copy")]);
+    let path = format!("/chatgpt-sign-outs/{}", copy.as_str().unwrap());
+    done(riley.delete(&path).await).await;
+    let files = "ls /home/agent/.swarm-daemon/chatgpt | sort | tr '\\n' ' '";
+    let expected = format!("{work}.json host");
+    let has_settled = async {
+        while place.in_daemons(files).await != [&*expected] {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    if timeout(Duration::from_secs(PATIENCE), has_settled)
+        .await
+        .is_err()
+    {
+        panic!("{:?}", place.in_daemons(files).await);
+    }
+    // The last one goes with its daemon. Riley hears that, and nobody else.
     sign_out(&work).await;
     place.names(riley, &[]).await;
     let logins = format!("grep -rl {SECRET} /home/agent; true");
@@ -609,7 +627,7 @@ async fn one_person_has_several_accounts_on_a_host() {
     }
     let left = openai.seen().await["open"].take();
     // The first was replaced by the newer login for the same account, see `Login.take`.
-    assert_eq!(left, json!(["riley-private", "riley-work"]));
+    assert_eq!(left, json!(["riley-private", "riley-work", "riley-work"]));
     let told = riley.json("/chatgpt-sign-outs").await;
     assert_eq!(told.as_array().unwrap().len(), 1, "{told}");
     assert_eq!([&told[0]["id"], &told[0]["name"]], [&*work, "Work"]);
