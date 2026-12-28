@@ -290,7 +290,7 @@ async fn an_agent_uses_its_sandbox_until_it_has_nothing_to_do() {
     assert!(place.uses(&sandbox).await.0);
 }
 
-fn said(entries: &[Value]) -> Vec<&str> {
+pub(super) fn said(entries: &[Value]) -> Vec<&str> {
     let texts = of(entries, "text").into_iter();
     texts.map(|entry| entry["text"].as_str().unwrap()).collect()
 }

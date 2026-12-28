@@ -1,6 +1,8 @@
 //! Sessions with agents: the real server, worker, agent daemon and Docker. Only the AI
 //! service is ours, and does what the prompt says.
 
+#[path = "sessions/background.rs"]
+mod background;
 #[path = "sessions/comeback.rs"]
 mod comeback;
 #[path = "sessions/daemons.rs"]
@@ -178,6 +180,9 @@ async fn answer(
     }
     let input = match kind {
         "shell" => json!({ "command": rest }),
+        // OpenCode moves it to the background after a second.
+        "slow" => json!({ "command": rest, "timeout": 1000 }),
+        "background" => json!({ "command": rest, "background": true }),
         "read" => json!({ "path": rest }),
         "webfetch" => json!({ "url": rest }),
         "glob" | "grep" => {
@@ -229,6 +234,7 @@ async fn answer(
     } else {
         let name = match kind {
             "delegate" | "again" => "subagent",
+            "slow" | "background" => "shell",
             kind => kind,
         };
         let function = json!({ "name": name, "arguments": input.to_string() });
