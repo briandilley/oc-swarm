@@ -1616,8 +1616,10 @@ test("Riley's agent works with a shared model", async () => {
   await expect(alex.getByText("Published", { exact: true })).toBeVisible()
 
   // An older host says so before anyone chooses a model.
-  const useModels = (may: boolean) => swarm.database(`UPDATE hosts SET agents_use_models = ${may}`)
-  useModels(false)
+  const newest = swarm.database("SELECT max(protocol) FROM hosts")
+  const speak = (protocol: string) =>
+    swarm.database(`UPDATE hosts SET protocol = ${protocol}; UPDATE agent_programs SET label = jsonb_set(label, '{protocol}', '${protocol}')`)
+  speak("37")
   await riley.goto("/sessions/new")
   await expect(riley.getByText('Shared local models don\'t work on "Linux containers" yet. An administrator has to update its host.')).toBeVisible()
   await riley.getByRole("combobox", { name: "AI connection" }).click()
@@ -1625,7 +1627,7 @@ test("Riley's agent works with a shared model", async () => {
   await riley.keyboard.press("Escape")
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/new-session-old-host.png" })
-  useModels(true)
+  speak(newest)
   await riley.reload()
   await riley.getByRole("combobox", { name: "AI connection" }).click()
   await riley.getByRole("option", { name: "Shared local models" }).click()
