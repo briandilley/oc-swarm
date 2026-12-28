@@ -66,7 +66,8 @@ pub struct Settings {
 }
 
 pub enum Removed {
-    Done,
+    /// With the people and sign-ins that this ended.
+    Done(Vec<(Uuid, Uuid)>),
     Missing,
     /// Other people than the administrator saw would lose their only way in.
     Others,
@@ -248,6 +249,11 @@ impl SignInProvider {
         if losing != lost.iter().map(|person| person.id).collect() {
             return Ok(Removed::Others);
         }
+        let ended = sqlx::query_as(
+            "DELETE FROM sign_ins WHERE provider_id IS NOT NULL RETURNING user_id, id",
+        )
+        .fetch_all(&mut *change)
+        .await?;
         sqlx::query("DELETE FROM sign_in_provider")
             .execute(&mut *change)
             .await?;
@@ -260,7 +266,7 @@ impl SignInProvider {
             .await?;
         change.commit().await?;
         self.identity.check_sign_ins();
-        Ok(Removed::Done)
+        Ok(Removed::Done(ended))
     }
 }
 

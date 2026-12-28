@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use serde::{Deserialize, Serialize};
+use swarm_protocol::v1::end_terminals::Which;
 use uuid::Uuid;
 
 use super::{
@@ -13,6 +14,7 @@ use super::{
 use crate::{
     name::Name,
     sign_in_provider::{Certificates, Connected, Removed, Settings, SignInProvider, parse_address},
+    terminals::Terminals,
     vault::Secret,
 };
 
@@ -118,11 +120,17 @@ struct Removal {
 
 async fn remove(
     State(provider): State<SignInProvider>,
+    State(terminals): State<Terminals>,
     Administrator(by): Administrator,
     Body(removal): Body<Removal>,
 ) -> Result<StatusCode, Problem> {
     match provider.remove(&by, removal.losing).await? {
-        Removed::Done => Ok(StatusCode::NO_CONTENT),
+        Removed::Done(ended) => {
+            for (person, sign_in) in ended {
+                terminals.end_later(person, Which::SignIn(sign_in.to_string()));
+            }
+            Ok(StatusCode::NO_CONTENT)
+        }
         Removed::Missing => Err(Problem::NOT_FOUND),
         Removed::Others => Err(Problem::conflict(
             "Meanwhile, this changed for someone. Look again at who couldn't sign in any more.",

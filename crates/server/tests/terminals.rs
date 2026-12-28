@@ -12,7 +12,7 @@ use std::{
 };
 
 use ed25519_dalek::SigningKey;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use support::{
     browser::{
@@ -336,6 +336,24 @@ async fn signing_out_closes_and_ends_the_terminals_of_that_browser() {
     let pages = busy_terminals(&tablet, &sandbox).await;
     let since = Instant::now();
     done(riley.choose_password(PASSWORD).await).await;
+    all_closed(pages, since, None).await;
+    wait_until_sleeping(&home, &sandbox, "sleep 1100").await;
+    assert!(kept.run(riley, "echo here").await.starts_with("here\n"));
+
+    // So does removing the service that they came through.
+    let visitor = sign_in("visitor").await;
+    let pages = busy_terminals(&visitor, &sandbox).await;
+    let came = "
+        INSERT INTO sign_in_provider
+                (id, name, issuer, client_id, client_secret, certificates, returns_to)
+            VALUES (gen_random_uuid(), 'Authentik', '', '', '', '{}', '');
+        UPDATE sign_ins SET provider_id = p.id FROM sign_in_provider p
+            WHERE user_agent = 'visitor'";
+    home.database.run(came).await;
+    let since = Instant::now();
+    let nobody = json!({ "losing": [] });
+    let removed = home.alex.send(Method::DELETE, "/sign-in-provider", nobody);
+    done(removed.await).await;
     all_closed(pages, since, None).await;
     wait_until_sleeping(&home, &sandbox, "sleep 1100").await;
     assert!(kept.run(riley, "echo here").await.starts_with("here\n"));
