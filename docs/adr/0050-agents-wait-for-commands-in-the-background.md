@@ -23,6 +23,9 @@ differ.
 - That limit is also for sandboxes that never sleep. There, it only ends the daemon, and the command
   with it. If someone uses the sandbox later, the daemon doesn't start again for that.
 - The server measures all of this, because the clock of a host may be wrong.
+- A session whose agent waits for a command shows as working, and says what it waits for. One where
+  only a command on purpose is left shows as ready, because it waits for a prompt, and says what still
+  runs. Both can be stopped. Of several commands, the oldest is named, with how many more there are.
 - People see the beginning of a command. The daemon removes keys before it cuts the rest off,
   because nobody recognizes half a key.
 

@@ -199,6 +199,8 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
   }
   const stopped = () => current.value?.endedBecause ?? current.value?.stoppedBecause
   const busy = () => (talk.working || current.value?.state === "working") && !stopped()
+  // What it says is older than a turn that just began.
+  const background = () => (!talk.working && current.value?.background) || undefined
   const disconnected = () =>
     Boolean(current.value && !current.value.endedBecause && (!current.value.aiConnectionId || current.value.modelGone))
   // Someone whose plan can't be used right now may also wait until it can.
@@ -209,7 +211,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
   const canClone = () => notCloned() && !needsConnection()
   const hasFiles = () => !["cloning", "notCloned"].includes(current.value?.state ?? "")
   const canStop = () =>
-    !current.value?.endedBecause && !notCloned() && (busy() || waiting().length > 0 || questions().length > 0 || current.value?.stopping)
+    !current.value?.endedBecause && !notCloned() && (busy() || Boolean(background()) || waiting().length > 0 || questions().length > 0 || current.value?.stopping)
   const end = async () => {
     try {
       await swarm.ask((access) => stop(access, id))
@@ -381,7 +383,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
               <Show when={(busy() || (waiting().length > 0 && !stopped())) && questions().length === 0 && !current.value?.offline}>
                 <text fg={context.theme.text.muted}>
                   {busy()
-                    ? "Working…"
+                    ? (background() ?? "Working…")
                     : current.value?.state === "cloning"
                       ? "Cloning the repository…"
                       : "Getting the agent and its sandbox ready…"}
@@ -410,6 +412,9 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
               </Notice>
             )}
           </Show>
+          <Show when={current.value?.state === "idle" && background()}>
+            <text fg={context.theme.text.muted}>{background()}</text>
+          </Show>
         </scrollbox>
         <Show when={stopped() ?? current.value?.stoppedNote}>
           {(why) => (
@@ -428,7 +433,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
           fallback={<Unsent swarm={swarm} id={id} back={disconnected()} />}
         >
           <Composer
-            placeholder={busy() ? "Correct the agent while it works" : "Ask for something else"}
+            placeholder={busy() && !background() ? "Correct the agent while it works" : "Ask for something else"}
             sending="Sending…"
             text={swarm.unsent.get(id) ?? ""}
             keep={(text) => swarm.unsent.set(id, text)}

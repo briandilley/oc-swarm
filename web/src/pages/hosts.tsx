@@ -669,7 +669,7 @@ function SleepForm({ host }: { host: Host }) {
       <Stack>
         <NumberInput
           label="Minutes without use"
-          description="Agents at work, commands and what someone types in a terminal count as use. Programs in the background don't."
+          description="Agents at work, commands and what someone types in a terminal count as use. So do commands that an agent waits for. Other programs in the background don't."
           value={idle}
           onChange={setIdle}
           allowDecimal={false}
@@ -679,7 +679,7 @@ function SleepForm({ host }: { host: Host }) {
         />
         <NumberInput
           label="Hours that people can keep one running"
-          description="0 means that they can't."
+          description="0 means that they can't. What an agent left running on purpose, such as a development server, keeps one running for as long."
           value={most}
           onChange={setMost}
           allowDecimal={false}

@@ -637,6 +637,8 @@ function Talk({ session }: { session: OpenSession }) {
   const stopped = session.endedBecause || session.stoppedBecause
   const problem = session.problem && !isTold(session.problem, items) ? session.problem : null
   const busy = (working || session.state === "working") && !stopped
+  // What it says is older than a turn that just began.
+  const background = !working && session.background
   return (
     <Page
       title={titleOf(session)}
@@ -739,9 +741,9 @@ function Talk({ session }: { session: OpenSession }) {
           questions.length === 0 && (
             <Group gap="xs" c="dimmed">
               <Loader size="xs" type="dots" />
-              <Text size="sm">
+              <Text size="sm" style={{ overflowWrap: "anywhere" }}>
                 {busy
-                  ? "Working"
+                  ? background || "Working"
                   : session.state === "cloning"
                     ? "Cloning the repository"
                     : (session.sandboxNote ?? "Getting the agent and its sandbox ready")}
@@ -750,6 +752,11 @@ function Talk({ session }: { session: OpenSession }) {
           )
         )}
         {session.state === "idle" && <SessionNote session={session} />}
+        {session.state === "idle" && background && (
+          <Text size="sm" c="dimmed" role="note" style={{ overflowWrap: "anywhere" }}>
+            {background}
+          </Text>
+        )}
         {session.stoppedBecause && (
           <Alert color="yellow" title="The agent isn't working">
             {session.stoppedBecause}
@@ -771,7 +778,8 @@ function Talk({ session }: { session: OpenSession }) {
           session.aiConnectionId && !session.modelGone && (
             <Composer
               session={session}
-              busy={session.state !== "notCloned" && (busy || waiting.length > 0 || questions.length > 0)}
+              busy={session.state !== "notCloned" && !background && (busy || waiting.length > 0 || questions.length > 0)}
+              canStop={Boolean(background)}
             />
           )
         )}
@@ -938,7 +946,8 @@ function Reconnect({ session }: { session: Session }) {
   )
 }
 
-function Composer({ session, busy }: { session: Session; busy: boolean }) {
+/** Something may be left to stop although the agent isn't busy, such as a command in the background. */
+function Composer({ session, busy, canStop }: { session: Session; busy: boolean; canStop: boolean }) {
   const [text, setText] = useState("")
   const files = usePromptFiles()
   const prompt = useChange(
@@ -986,7 +995,7 @@ function Composer({ session, busy }: { session: Session; busy: boolean }) {
           style={{ flex: 1 }}
           px="xs"
         />
-        {(busy || session.stopping) && (
+        {(busy || canStop || session.stopping) && (
           <Button variant="light" color="red" onClick={() => stop.mutate()} loading={stop.isPending || session.stopping}>
             Stop
           </Button>

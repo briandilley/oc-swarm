@@ -459,6 +459,8 @@ export type Session = {
   endedPrograms: string | null
   /** The plan for several agents that it started from, if any. */
   delegation: string | null
+  /** Which commands still run in the background, in words. An agent that waits for them is "working". */
+  background: string | null
 }
 /** What one agent of a plan does. Names stay after what they belong to is gone. */
 export type PlanTask = {

@@ -354,6 +354,18 @@ test("a local agent starts a session once Alex allowed it, continues it and read
   // Alex can tell who wrote it.
   assert.match(read, /Prompt: Written by the agent in a local OpenCode chat:/)
 
+  // Its daemon would only say otherwise once something changes there.
+  const leaves = (command: string, onPurpose: boolean) =>
+    swarm.database(`INSERT INTO session_commands (session_id, id, command, on_purpose)
+      VALUES ('${id}', 'sh_${command.length}', '${command}', ${onPurpose})`)
+  leaves("npm run dev", true)
+  read = await used(local, "remote_read", { session: id, wait: 1 })
+  assert.match(read, /It is done and waits for a prompt\. Still runs in the background: npm run dev/)
+  leaves("npm test", false)
+  read = await used(local, "remote_read", { session: id, wait: 1 })
+  assert.match(read, /It is working\. Waits for a command to end: npm test/)
+  swarm.database(`DELETE FROM session_commands WHERE session_id = '${id}'`)
+
   assert.match(await used(local, "remote_stop", { session: id }), /is stopping/)
   // The token never reached the AI.
   const { token } = JSON.parse(await readFile(laptop.account, "utf8"))

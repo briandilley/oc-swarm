@@ -42,6 +42,12 @@ impl Place {
         done(self.home.alex.patch(&self.home.host, times).await).await;
     }
 
+    /// Waits until a session shows this about its commands.
+    async fn shows_commands(&self, session: &str, state: &str, background: &str) {
+        let is = |shown: &Value| shown["state"] == state && shown["background"] == background;
+        self.home.riley.wait_for(session, is).await;
+    }
+
     async fn daemon_runs(&self) -> bool {
         let daemon = self.daemon().await;
         docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await == "true"
@@ -78,7 +84,8 @@ impl Place {
             self.last_question()
                 .contains("Background work still running")
         );
-        self.wait_for_state(&session, "idle").await;
+        let waits = format!("Waits for a command to end: {command}");
+        self.shows_commands(&session, "working", &waits).await;
         (session, last_number(&entries))
     }
 
@@ -163,7 +170,8 @@ async fn a_sandbox_stays_awake_for_a_command_that_its_agent_waits_for() {
     place.home.database.run(stale).await;
     place.home.restart_server().await;
     done(place.home.riley.sign_in("riley", PASSWORD).await).await;
-    place.wait_for_state(&session, "idle").await;
+    let waits = format!("Waits for a command to end: {WAITS}");
+    place.shows_commands(&session, "working", &waits).await;
     place.an_hour_passes().await;
     place.stays(&sandbox, "running").await;
     assert_eq!(place.commands().await, commands);
@@ -176,6 +184,8 @@ async fn a_sandbox_stays_awake_for_a_command_that_its_agent_waits_for() {
     turn(&place, &session, after).await;
     place.wait_for_commands(1).await;
     let after = last_number(&until(&place, &session, 0, |all| of(all, "ended").len() == 2).await);
+    let left = "Still runs in the background: sleep 4246";
+    place.shows_commands(&session, "idle", left).await;
     let asked = place.asked.all().len();
     place.falls_asleep(&sandbox).await;
     place.wait_for_commands(0).await;
@@ -245,6 +255,8 @@ async fn an_agent_hears_that_its_owner_ended_commands() {
     let after = last_number(&until(&place, &session, 0, waits).await);
     place.wait_for_commands(2).await;
 
+    let waits = "Waits for commands to end: sleep 4246 and 1 more";
+    place.shows_commands(&session, "working", waits).await;
     // The second time, it hasn't read about the first yet.
     for _ in 0..2 {
         place.stop(&session).await;

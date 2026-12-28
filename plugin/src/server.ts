@@ -148,6 +148,8 @@ export type Session = {
   sandboxNote?: string | null
   /** What ran in its sandbox before that fell asleep, in words. */
   endedPrograms?: string | null
+  /** Which commands still run in the background, in words. Older servers don't say. */
+  background?: string | null
   activeAt?: string
 }
 /**

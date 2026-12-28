@@ -144,7 +144,12 @@ impl Sessions {
     }
 }
 
-/// For the middle of a sentence.
-pub fn on_one_line(command: &str) -> String {
-    command.split_whitespace().collect::<Vec<_>>().join(" ")
+/// Names the first command, which is the oldest, and says how many more there are.
+pub fn name(commands: &[String]) -> String {
+    let first = commands.first().map_or("", |first| first);
+    let first = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    match commands.len() {
+        0 | 1 => first,
+        all => format!("{first} and {} more", all - 1),
+    }
 }

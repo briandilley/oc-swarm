@@ -211,6 +211,7 @@ export const STOPPED =
 /** What a session does right now, in words for a local agent. */
 export function stateOf(session: Session): string {
   const { state, stopping, stoppedBecause, stoppedNote, endedBecause, problem, offline } = session
+  const background = session.background ? ` ${session.background}` : ""
   if (endedBecause) return `It can't continue. ${endedBecause}`
   if (offline) return "Its machine is offline."
   // A sandbox that falls asleep stops its agents too, and that takes a moment.
@@ -218,11 +219,11 @@ export function stateOf(session: Session): string {
   if (problem) return `It can't work right now. ${problem}`
   if (state === "asking") return "It waits for the person to answer a question. Only the person can do that."
   if (state === "notCloned") return "Its repository couldn't be cloned."
-  if (state === "idle" && stoppedBecause) return `It stopped. ${stoppedBecause}`
-  if (state === "idle" && stoppedNote) return STOPPED
+  if (state === "idle" && stoppedBecause) return `It stopped. ${stoppedBecause}${background}`
+  if (state === "idle" && stoppedNote) return STOPPED + background
   if (sleeps(session)) return `It is done. Its sandbox is asleep, and the next prompt wakes it up. ${session.endedPrograms ?? ""}`.trim()
-  if (state === "idle") return "It is done and waits for a prompt."
-  return state === "cloning" ? "It clones its repository." : state === "starting" ? "It is starting." : "It is working."
+  if (state === "idle") return `It is done and waits for a prompt.${background}`
+  return state === "cloning" ? "It clones its repository." : state === "starting" ? "It is starting." : `It is working.${background}`
 }
 
 /** Leaves the start and the end, which say the most. */

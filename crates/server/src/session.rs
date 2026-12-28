@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::{
     agent_models,
     agents::Agents,
-    background::on_one_line,
+    background::name,
     hosts::Hosts,
     line::Waits,
     plans::Usable,
@@ -75,6 +75,9 @@ pub struct Session {
     ended_programs: Option<String>,
     /// The plan for several agents that it started from, if any.
     delegation: Option<Uuid>,
+    /// Which commands still run in the background, in words. If the agent waits for them, it counts
+    /// as working. Its owner can stop them like an agent.
+    background: Option<String>,
 }
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -172,6 +175,9 @@ pub struct Row {
     delegation: Option<Uuid>,
     /// Whether that still runs.
     pub delegation_runs: bool,
+    /// Commands in the background that the agent waits for, and those that it left there on purpose.
+    awaited: Option<Vec<String>>,
+    left_running: Option<Vec<String>>,
     plan_id: Option<Uuid>,
     #[sqlx(flatten)]
     plan: Usable,
@@ -208,7 +214,13 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         asleep_since IS NOT NULL AS asleep, ended_programs, workspace,
         (SELECT delegation_id FROM delegation_tasks t JOIN delegation_versions v
             ON v.id = version_id WHERE t.session_id = s.id) AS delegation,
-        EXISTS (SELECT 1 FROM running_tasks t WHERE t.session_id = s.id) AS delegation_runs
+        EXISTS (SELECT 1 FROM running_tasks t WHERE t.session_id = s.id) AS delegation_runs,
+        (SELECT array_agg(command ORDER BY c.id) FROM session_commands c
+            WHERE c.session_id = s.id AND NOT on_purpose) AS awaited,
+        -- As in `kept_commands`: they ended with their daemon.
+        (SELECT array_agg(command ORDER BY c.id) FROM session_commands c
+            WHERE c.session_id = s.id AND on_purpose
+                AND a.reported IS DISTINCT FROM 'stopped') AS left_running
     FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id
         LEFT JOIN sandboxes b ON b.id = sandbox_id
         LEFT JOIN next_models n ON n.session_id = s.id
@@ -399,15 +411,14 @@ impl Row {
             }
             (Some(Because::Command), _) => match self.ended_commands.as_deref() {
                 None | Some([]) => why.into(),
-                Some([one]) => {
-                    let name = on_one_line(one);
-                    format!("A command ran for a day without an end, so it was ended: {name}.")
-                }
-                Some([first, others @ ..]) => format!(
+                Some(one @ [_]) => format!(
+                    "A command ran for a day without an end, so it was ended: {}.",
+                    name(one)
+                ),
+                Some(all) => format!(
                     "A command ran for a day without an end, so everything this agent had in the \
-                     background was ended: {} and {} more.",
-                    on_one_line(first),
-                    others.len()
+                     background was ended: {}.",
+                    name(all)
                 ),
             },
             _ => why.into(),
@@ -485,7 +496,22 @@ impl Row {
             _ if row.asking => State::Asking,
             (_, true) => State::Working,
             (true, false) => State::Starting,
+            (false, false) if row.awaited.is_some() => State::Working,
             (false, false) => State::Idle,
+        };
+        let at_rest = !(row.working || row.helping || row.waiting || row.stopping);
+        let background = match (&state, &row.awaited, &row.left_running) {
+            _ if !at_rest || !online => None,
+            (State::Working, Some(one), _) if one.len() == 1 => {
+                Some(format!("Waits for a command to end: {}", name(one)))
+            }
+            (State::Working, Some(all), _) => {
+                Some(format!("Waits for commands to end: {}", name(all)))
+            }
+            (State::Idle, _, Some(all)) if ended_because.is_none() => {
+                Some(format!("Still runs in the background: {}", name(all)))
+            }
+            _ => None,
         };
         let failed = |reported: &Option<String>| reported.as_deref() == Some("failed");
         let problem = match state {
@@ -590,6 +616,7 @@ impl Row {
             ended_programs: sandbox_state
                 .and_then(|_| explain_ended(row.ended_programs.as_deref())),
             delegation: row.delegation,
+            background,
         }
     }
 }

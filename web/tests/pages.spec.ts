@@ -1274,6 +1274,37 @@ test("Riley works with an agent", async () => {
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/session-stopped.png" })
 
+  // Commands in the background, which the agent waits for or left there on purpose.
+  const stop = riley.getByRole("button", { name: "Stop", exact: true })
+  const leaves = async (state: string, background: string) => {
+    await riley.unroute("**/api/sessions/*")
+    await riley.route("**/api/sessions/*", async (route) => {
+      const session = await (await route.fetch()).json()
+      await route.fulfill({ json: { ...session, state, background } })
+    })
+    await expect(talk.getByText(background, { exact: true })).toBeVisible({ timeout: 10_000 })
+    await expect(stop).toBeVisible()
+    await expect(prompt).toHaveAttribute("placeholder", "Ask for something else")
+  }
+  await leaves("working", "Waits for a command to end: npm test")
+  await expect(riley.getByText("Working", { exact: true })).toBeVisible()
+  await riley.screenshot({ path: "test-results/session-awaits-command.png" })
+  const long = `Still runs in the background: npm run dev -- --config=${"x".repeat(150)} and 2 more`
+  await leaves("idle", long)
+  await expect(talk.getByRole("note")).toHaveText(long)
+  await expect(riley.getByText("Ready", { exact: true })).toBeVisible()
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-left-command-phone.png", fullPage: true })
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.setViewportSize({ width: 1280, height: 720 })
+  const asksToStop = riley.waitForRequest((request) => request.url().endsWith("/stop") && request.method() === "POST")
+  await stop.click()
+  expect((await (await asksToStop).response())?.ok()).toBe(true)
+  await riley.unroute("**/api/sessions/*")
+  await expect(talk.getByRole("note")).toHaveCount(0, { timeout: 10_000 })
+  await expect(stop).toBeHidden()
+
   await press(riley, "Show changes")
   await expect(dialog(riley).getByRole("button", { name: /notes\.txt.*New/ })).toBeVisible({ timeout: 20_000 })
   await dialog(riley).getByRole("button", { name: /notes\.txt/ }).click()
