@@ -192,6 +192,8 @@ impl Connection {
             backends.mark_changed();
             let mut claude = keeper.claude();
             claude.mark_changed();
+            let mut programs = keeper.programs().changes();
+            programs.mark_changed();
             loop {
                 let body = tokio::select! {
                     biased;
@@ -210,6 +212,9 @@ impl Connection {
                     }
                     Ok(()) = claude.changed() => {
                         worker_message::Body::ClaudeCode(claude.borrow_and_update().clone())
+                    }
+                    Ok(()) = programs.changed() => {
+                        worker_message::Body::Programs(keeper.programs().report())
                     }
                     Some(bytes) = leaving.recv() => worker_message::Body::Tunnel(bytes.into()),
                 };

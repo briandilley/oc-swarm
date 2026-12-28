@@ -13,8 +13,8 @@ use swarm_protocol::{
     LARGEST_MESSAGE,
     streams::{Opener, Stream},
     v1::{
-        ClaudeCode, ClaudeSignIn, Kept, NetworkKind, Sandbox, SandboxReport, SandboxReports,
-        Sandboxes, claude_sign_in, sandbox::Wanted, sandbox_report::Status,
+        ClaudeCode, ClaudeSignIn, DaemonProgram, Kept, NetworkKind, Sandbox, SandboxReport,
+        SandboxReports, Sandboxes, claude_sign_in, sandbox::Wanted, sandbox_report::Status,
     },
 };
 use tokio::{
@@ -32,6 +32,7 @@ use crate::{
     links::{Links, NOT_RUNNING, Running, has_to_close},
     meter::Meter,
     network::Network,
+    programs::{self, AgentPrograms, Sum},
 };
 
 /// Notices sandboxes that stopped or vanished by themselves.
@@ -55,6 +56,8 @@ const NO_NETWORK_CHOSEN: &str = "An administrator hasn't chosen this machine's n
 const NEEDS_CONTAINERS: &str =
     "This machine's host has to be able to run containers, because agents use one.";
 
+const NO_CONTAINERS: &str = "This host can't run containers, which agents need.";
+
 pub type Backends = HashMap<&'static str, Arc<dyn Backend>>;
 
 /// What each backend has, or why it can't say.
@@ -66,6 +69,7 @@ pub struct Keeper {
     network: Arc<Network>,
     links: Arc<Links>,
     claude: Arc<Claude>,
+    programs: Arc<AgentPrograms>,
     wanted: watch::Sender<Option<Sandboxes>>,
     reports: watch::Receiver<SandboxReports>,
     _work: JoinSet<()>,
@@ -92,6 +96,8 @@ impl Keeper {
         }
         let claude = daemon.claude.clone();
         work.spawn(claude.clone().keep());
+        let programs = daemon.sent.clone();
+        work.spawn(programs.clone().keep(links.clone()));
         let keep = Work::new(
             backends,
             meter,
@@ -105,6 +111,7 @@ impl Keeper {
             network,
             links,
             claude,
+            programs,
             wanted,
             reports,
             _work: work,
@@ -119,6 +126,7 @@ impl Keeper {
         let chosen = chosen.map(|one| (one.id.clone(), network_for(one, &networks)));
         self.links.set_networks(chosen.collect());
         self.claude.want(&list);
+        self.programs.want(&list);
         self.wanted.send_replace(Some(list));
     }
 
@@ -169,9 +177,10 @@ impl Keeper {
         join_all(agents.iter().map(|id| agents::end(&self.links, id))).await;
     }
 
-    /// Sandboxes can ask for logins through this until it closes.
+    /// Sandboxes can ask for logins through this until it closes, and this host for programs.
     pub fn reach_server(&self, opener: Opener) {
         self.links.reach_server(opener);
+        self.programs.connected();
     }
 
     fn check(&self, id: &str, owner: &str, agent: bool) -> Result<(), String> {
@@ -193,6 +202,11 @@ impl Keeper {
         self.claude.state()
     }
 
+    /// What this host has for its agent daemons.
+    pub fn programs(&self) -> &AgentPrograms {
+        &self.programs
+    }
+
     /// Changes after every look, even if it found nothing new.
     pub fn reports(&self) -> watch::Receiver<SandboxReports> {
         self.reports.clone()
@@ -212,6 +226,8 @@ struct Work {
     /// The CPU and memory that each agent daemon should have, and what gives it that. People can
     /// change it while the daemon runs.
     sizes: HashMap<String, ((u32, u32), JoinSet<()>)>,
+    /// The program that is being checked, at most one at a time.
+    check: Option<(Sum, JoinSet<()>)>,
     jobs: JoinSet<Finished>,
     /// The job that is changing each sandbox right now.
     busy: HashMap<String, Job>,
@@ -295,6 +311,7 @@ impl Work {
             daemon,
             daemons: HashMap::new(),
             sizes: HashMap::new(),
+            check: None,
             jobs: JoinSet::new(),
             busy: HashMap::new(),
             next_job: 0,
@@ -373,6 +390,9 @@ impl Work {
     async fn interrupt(&mut self) {
         self.daemons.clear();
         self.sizes.clear();
+        if let Some((_, mut work)) = self.check.take() {
+            work.shutdown().await;
+        }
         self.links.keep_only(&HashSet::new());
         self.connecting.shutdown().await;
         self.jobs.shutdown().await;
@@ -566,6 +586,7 @@ impl Work {
         let known: HashSet<_> = known.map(|sandbox| sandbox.id.as_str()).collect();
         self.states.retain(|id, _| known.contains(id.as_str()));
         self.sizes.retain(|id, _| known.contains(id.as_str()));
+        self.daemon.sent.keep_only(|id| known.contains(id));
         self.cancel_unwanted(wanted);
     }
 
@@ -586,6 +607,13 @@ impl Work {
             .collect();
         let is_busy = |id: &str| self.busy.contains_key(id);
         let mut budget = Budget::new(&wanted, &found, is_busy, &self.meter);
+        self.check.take_if(|(program, work)| {
+            while work.try_join_next().is_some() {}
+            work.is_empty() || !self.daemon.sent.wants(program)
+        });
+        if self.check.is_some() {
+            budget.add_check();
+        }
         let before = self.running.borrow().clone();
         let mut running = HashMap::new();
         let networks = networks(&wanted);
@@ -665,6 +693,7 @@ impl Work {
                 },
             );
         }
+        self.check_program(&lists, &mut budget);
         let kept = std::mem::take(&mut self.kept);
         for (name, (found, backend)) in lists {
             let Ok(found) = found else {
@@ -724,6 +753,26 @@ impl Work {
         }
     }
 
+    /// Tries the next program for agents, if there is one. Comes after all sandboxes, because
+    /// people wait for those.
+    fn check_program(&mut self, lists: &Lists, budget: &mut Budget) {
+        let programs = &self.daemon.sent;
+        let Some(program) = programs.to_try().filter(|_| self.check.is_none()) else {
+            return;
+        };
+        let backend = match self.for_containers().and_then(|name| lists.get(name)) {
+            Some((Ok(_), backend)) => backend.clone(),
+            Some((Err(failure), _)) => return programs.has_to_wait(&program, &failure.describe()),
+            None => return programs.has_to_wait(&program, NO_CONTAINERS),
+        };
+        if !budget.take_check() {
+            return programs.has_to_wait(&program, programs::NO_ROOM);
+        }
+        let mut work = JoinSet::new();
+        work.spawn(programs.clone().check(program, backend));
+        self.check = Some((program, work));
+    }
+
     /// Gives an agent daemon that runs its new size, in the background. Until that works, it goes
     /// on with the old one.
     fn resize(&mut self, daemon: &Sandbox, backend: &Arc<dyn Backend>) {
@@ -757,6 +806,11 @@ impl Work {
         if sandbox.agent.is_none() || own.is_some_and(|(_, own)| own.about().containers) {
             return own.map(|(name, _)| *name);
         }
+        self.for_containers()
+    }
+
+    /// Where agent daemons run if their machine doesn't say.
+    fn for_containers(&self) -> Option<&'static str> {
         let others = self.backends.iter();
         let fitting = others.filter(|(_, backend)| backend.about().containers);
         fitting.map(|(name, _)| *name).min()
@@ -867,7 +921,10 @@ impl Work {
                     .get(id)
                     .map(|one| one.backend.folders(id).workspace)
                     .unwrap_or_default(),
-                program: None,
+                program: self.daemon.sent.run_by(id).map(|sum| DaemonProgram {
+                    sha256: sum.into(),
+                    ..Default::default()
+                }),
             }
         };
         SandboxReports {

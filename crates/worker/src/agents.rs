@@ -22,7 +22,7 @@ use tokio::{
 use crate::{
     claude::{Checked, Claude},
     links::Links,
-    programs,
+    programs::{self, AgentPrograms},
 };
 
 /// Anything with a recent Node would do.
@@ -62,6 +62,8 @@ const LONGEST_END: Duration = Duration::from_secs(40);
 pub struct Program {
     pub folders: Vec<PathBuf>,
     pub claude: Arc<Claude>,
+    /// Those that the server sends. No daemon runs one of them yet.
+    pub sent: Arc<AgentPrograms>,
 }
 
 /// The program that came with the worker.
@@ -125,8 +127,9 @@ async fn run(
     // An earlier daemon may have ended without ending what it started.
     end_all(links, id).await?;
     // Every time, because this worker may be newer than what is there.
-    let (contents, _) = programs::read(find(&program.folders)?).await?;
+    let (contents, sum) = programs::read(find(&program.folders)?).await?;
     write(links, id, PLACE, contents.as_slice()).await?;
+    program.sent.starts(id, sum);
     let before = killed_for_memory(links, id).await?;
     let told = *out_of_memory;
     let mut daemon = pin!(run_daemon(links, id, told));

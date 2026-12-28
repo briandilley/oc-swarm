@@ -28,6 +28,7 @@ use swarm_worker::{
     claude::{Claude, Source},
     docker::Docker,
     outside::Outside,
+    programs::AgentPrograms,
     qemu::{Layers, Qemu, image},
 };
 use tokio::{
@@ -72,7 +73,13 @@ pub fn no_agents() -> Program {
     Program {
         folders: Vec::new(),
         claude: no_claude(),
+        sent: no_programs(),
     }
+}
+
+/// For tests of daemons with the worker's own program.
+pub fn no_programs() -> Arc<AgentPrograms> {
+    AgentPrograms::new(PathBuf::from("/nowhere"), &[], true)
 }
 
 pub fn no_claude() -> Arc<Claude> {

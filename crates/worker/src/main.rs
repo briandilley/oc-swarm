@@ -16,7 +16,7 @@ use std::{
 };
 
 use anyhow::{Context, bail};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, builder::FalseyValueParser};
 use connection::Failure;
 use guard::Guard;
 use lock::{Lock, Record};
@@ -31,6 +31,7 @@ use swarm_worker::{
     keeper::{Backends, Keeper, clear_out},
     network::Network,
     outside::Outside,
+    programs::AgentPrograms,
     qemu::{self, Qemu, image},
 };
 use tokio::{
@@ -80,7 +81,12 @@ enum Command {
         fingerprint: Option<String>,
     },
     /// Stay connected to the swarm this host joined
-    Run,
+    Run {
+        /// Never take a program for agents from the server, only the one that came with this
+        /// worker. OpenCode then only gets newer here when somebody updates the worker
+        #[arg(long, env = "SWARM_ONLY_OWN_AGENT", value_parser = FalseyValueParser::new())]
+        only_own_agent: bool,
+    },
     /// Find the same server at another address, such as after it moved to another computer
     Move {
         /// The server's new address
@@ -137,7 +143,7 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
         .with_writer(stderr)
         .init();
     let folder = virtual_machines(&settings.state_dir);
-    let runs = matches!(settings.command, Command::Run);
+    let runs = matches!(settings.command, Command::Run { .. });
     let (end, ending) = oneshot::channel();
     let mut work = Box::pin(async {
         match settings.command {
@@ -146,10 +152,10 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
                 ca_file,
                 fingerprint,
             } => join(settings.state_dir, server, ca_file, fingerprint).await,
-            Command::Run => {
+            Command::Run { only_own_agent } => {
                 let state = State::load(&settings.state_dir)?;
                 let _only = state::claim(&settings.state_dir)?;
-                run(state, &settings.state_dir, ending).await
+                run(state, &settings.state_dir, only_own_agent, ending).await
             }
             Command::Move { server } => move_to(&settings.state_dir, server).await,
             Command::PrepareImage {
@@ -275,7 +281,12 @@ async fn read_line() -> anyhow::Result<String> {
 }
 
 /// Goes on until `ending`, and then has agent daemons save their logins.
-async fn run(mut state: State, folder: &Path, ending: oneshot::Receiver<()>) -> anyhow::Result<()> {
+async fn run(
+    mut state: State,
+    folder: &Path,
+    only_own_agent: bool,
+    ending: oneshot::Receiver<()>,
+) -> anyhow::Result<()> {
     let host = state.settings.host_id.clone();
     let host = &host.context("settings.json is incomplete. Join again with a new code")?;
     let lock = Lock::new(Record::new(folder.join("last-answer")));
@@ -289,6 +300,10 @@ async fn run(mut state: State, folder: &Path, ending: oneshot::Receiver<()>) -> 
     #[cfg(debug_assertions)]
     let source = source.or_stand_in(std::env::var("SWARM_TEST_CLAUDE").ok());
     let claude = Claude::new(folder.join("claude-code"), source);
+    if only_own_agent {
+        tracing::info!("this host takes no programs for agents from the server");
+    }
+    let sent = AgentPrograms::new(folder.join("agent-programs"), &folders(), only_own_agent);
     let outside = Arc::new(Outside::new(most_connections));
     let backends_of = |host: &str| backends(host, folder, &outside);
     let backends = backends_of(host)?;
@@ -299,6 +314,7 @@ async fn run(mut state: State, folder: &Path, ending: oneshot::Receiver<()>) -> 
         Program {
             folders: folders(),
             claude,
+            sent,
         },
     ));
     let mut cleaning = JoinSet::new();

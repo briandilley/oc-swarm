@@ -87,6 +87,7 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
     let program = Program {
         folders: vec![folder.path().into()],
         claude: support::no_claude(),
+        sent: support::no_programs(),
     };
     let keeper = Keeper::start(backends, network::Network::new(100), unlocked, program);
 
@@ -228,6 +229,7 @@ async fn an_agent_daemon_saves_its_logins_before_it_stops() {
     let program = Program {
         folders: vec![folder.path().into()],
         claude: support::no_claude(),
+        sent: support::no_programs(),
     };
     let keeper = Keeper::start(backends, network::Network::new(100), unlocked, program);
     let id = spec(support::IMAGE).id;
@@ -402,6 +404,7 @@ async fn a_daemon_from_before_moves_and_keeps_its_files() {
     let program = Program {
         folders: vec![folder.path().into()],
         claude: support::no_claude(),
+        sent: support::no_programs(),
     };
     let keeper = Keeper::start(backends, network::Network::new(100), unlocked, program);
     keeper.want(Sandboxes {
@@ -470,6 +473,7 @@ async fn only_signing_in_to_claude_runs_next_to_a_daemon() {
     let program = Program {
         folders: vec![folder.path().into()],
         claude: support::no_claude(),
+        sent: support::no_programs(),
     };
     let keeper = Keeper::start(backends, network::Network::new(100), unlocked, program);
     let of = |agent: Option<Agent>| {
@@ -697,6 +701,7 @@ async fn claude_code_comes_once_someone_needs_it_and_nothing_of_it_stays_behind(
     let program = Program {
         folders: vec![folder.path().into()],
         claude: Claude::new(files, source(&sum)),
+        sent: support::no_programs(),
     };
     let keeper = Keeper::start(backends, network::Network::new(100), unlocked, program);
     keeper.want(list(false));

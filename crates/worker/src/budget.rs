@@ -115,6 +115,21 @@ impl Budget {
         budget
     }
 
+    /// Counts the check of a program for agents, which only this host knows about. What is about to
+    /// start waits for its end.
+    pub fn add_check(&mut self) {
+        self.host.taken.add(&CHECK);
+    }
+
+    /// Takes a place for such a check, if there is one right now.
+    pub fn take_check(&mut self) -> bool {
+        let fits = self.host.reached(&self.host.taken, &CHECK).is_none();
+        if fits {
+            self.add_check();
+        }
+        fits
+    }
+
     /// All that a sandbox has to fit in.
     fn shares(&mut self, sandbox: &Sandbox) -> impl Iterator<Item = &mut Share> {
         let person = self.people.get_mut(&owner(sandbox));
@@ -224,6 +239,34 @@ mod tests {
         // One that the server doesn't know.
         assert!(matches!(place(None, false), Place::Wait));
         assert!(matches!(place(None, true), Place::Taken));
+    }
+
+    #[test]
+    fn a_check_only_takes_what_is_free_and_others_wait_for_its_end() {
+        let sandbox = |id: &str| Sandbox {
+            id: id.into(),
+            wanted: Wanted::Running.into(),
+            memory_mb: 1024,
+            ..Default::default()
+        };
+        let budget = |running: &[&str]| {
+            let list = Sandboxes {
+                sandboxes: running.iter().map(|id| sandbox(id)).collect(),
+                limits: Some(Limits {
+                    memory_mb: Some(2048),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let found = running.iter().map(|&id| (id, Condition::Running));
+            Budget::new(&list, &found.collect(), |_| false, &Meter::default())
+        };
+        assert!(!budget(&["one", "two"]).take_check());
+        let mut some = budget(&["one"]);
+        assert!(some.take_check());
+        // Not refused, because it only takes a moment.
+        assert!(matches!(some.take(&sandbox("two"), false), Place::Wait));
+        assert!(!some.take_check());
     }
 
     #[test]
