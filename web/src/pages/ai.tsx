@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Button, Group, List as MantineList, Loader, Menu, PasswordInput, Select, Stack, Table, Text, TextInput } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Code, Group, List as MantineList, Loader, Menu, PasswordInput, Select, Stack, Table, Text, TextInput } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { IconDots } from "@tabler/icons-react"
 import { useMutation } from "@tanstack/react-query"
@@ -81,6 +81,11 @@ export function AiConnections() {
             ))}
           </List>
         </Section>
+      )}
+      {accounts.data?.length === 0 && (
+        <Text size="sm">
+          You can also use your own ChatGPT plan. Run <Code>/swarm-chatgpt</Code> in OpenCode to sign in.
+        </Text>
       )}
       {accounts.data && accounts.data.length > 0 && (
         <Section

@@ -585,6 +585,8 @@ test("Riley adds an AI connection that nobody else sees", async () => {
   await riley.getByRole("menuitem", { name: "Disconnect" }).click()
   await dialog(riley).getByRole("button", { name: "Disconnect" }).click()
   await expect(riley.getByText("No connections yet.")).toBeVisible()
+  await expect(riley.getByText("You can also use your own ChatGPT plan. Run /swarm-chatgpt in OpenCode")).toBeVisible()
+  await riley.screenshot({ path: "test-results/ai-connections-empty.png", fullPage: true })
 })
 
 test("Riley works with an agent", async () => {
@@ -1555,6 +1557,8 @@ test("Riley uses their own ChatGPT accounts", async () => {
   }
   const work = await add("Work account")
   await riley.goto("/ai")
+  await expect(accounts).toBeVisible()
+  await expect(riley.getByText("You can also use your own ChatGPT plan")).toBeHidden()
   const row = accounts.getByRole("row", { name: /^Work account/ })
   await expect(row).toContainText("Not signed in")
   await expect(row).toContainText("run /swarm-chatgpt in OpenCode")
