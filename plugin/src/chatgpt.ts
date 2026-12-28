@@ -61,23 +61,31 @@ export type SignInLink = {
 /**
  * Checks a link before anyone opens it, because it comes through the swarm's server. It may only
  * lead to OpenAI's own page, ask for exactly what agents need, and come back to this computer.
- * Returns nothing if there is anything else in it.
+ * Returns nothing if there is anything else in it. `refused` hears which part is wrong, but never
+ * what was in it.
  *
  * This can't tell whose agent daemon made the link. See ADR 0033.
  */
-export function checkLink(link: string, expected: { isNew: boolean; port?: number }): SignInLink | undefined {
+export function checkLink(
+  link: string,
+  expected: { isNew: boolean; port?: number },
+  refused: (part: string) => void = () => {},
+): SignInLink | undefined {
   const [page, query, ...rest] = link.split("?")
-  if (page !== PAGE || !query || rest.length || link.includes("#")) return
+  if (page !== PAGE || !query || rest.length || link.includes("#")) return refused("address"), undefined
   const all = [...new URLSearchParams(query)]
   const found = new Map(all)
-  if (found.size !== all.length) return
-  for (const [name, value] of all) if (!(PARTS[name] ?? MORE[name])?.(value)) return
-  for (const name of Object.keys(PARTS)) if (!found.has(name)) return
+  if (found.size !== all.length) return refused("a part that is there twice"), undefined
+  for (const [name, value] of all) {
+    const fits = PARTS[name] ?? MORE[name]
+    if (!fits?.(value)) return refused(fits ? name : "a part that doesn't belong there"), undefined
+  }
+  for (const name of Object.keys(PARTS)) if (!found.has(name)) return refused(name), undefined
   // Someone who never signed in to this account here can't have a client yet.
   const registers = found.get("client_id") === NEW_CLIENT
-  if (registers !== found.has("agent_name_hint") || (expected.isNew && !registers)) return
+  if (registers !== found.has("agent_name_hint") || (expected.isNew && !registers)) return refused("client_id"), undefined
   const { port } = expected
-  if (port !== undefined && found.get("redirect_uri") !== callback(port)) return
+  if (port !== undefined && found.get("redirect_uri") !== callback(port)) return refused("redirect_uri"), undefined
   // Written again from what was checked, so that nothing reads it in another way.
   return { address: `${PAGE}?${new URLSearchParams(all)}`, state: found.get("state")! }
 }

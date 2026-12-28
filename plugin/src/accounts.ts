@@ -142,13 +142,14 @@ async function signIn(helpers: Helpers, plan: { id: string; name: string }, isNe
   try {
     const port = listener?.port
     const { address } = await patiently(ask((access) => linkToChatgpt(access, plan.id, port)))
-    const link = checkLink(address, { isNew, port })
+    let wrong = ""
+    const link = checkLink(address, { isNew, port }, (part) => (wrong = part))
     if (!link) {
       await cancel()
       return await tell(
         "This link isn't safe",
         "The swarm's server sent a link that doesn't lead only to OpenAI's page and back to this computer. It wasn't " +
-          "opened. Tell the server's administrator.",
+          `opened. Tell the server's administrator that this was wrong in it: ${wrong}.`,
       )
     }
     const answer = await waitForAnswer(helpers.context, "Sign in to ChatGPT", link, listener)

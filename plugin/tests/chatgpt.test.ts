@@ -63,6 +63,23 @@ test("only links to OpenAI's page that come back here are opened", () => {
   for (const [what, address] of Object.entries(wrong)) assert.equal(checkLink(address, NEW), undefined, what)
 })
 
+test("a refused link says which part is wrong, and nothing that is in it", () => {
+  const wrong = (address: string, expected: Parameters<typeof checkLink>[1] = NEW) => {
+    const parts: string[] = []
+    assert.equal(checkLink(address, expected, (part) => parts.push(part)), undefined)
+    return parts.join()
+  }
+  assert.equal(wrong(link({}, "https://evil.example/authorize")), "address")
+  assert.equal(wrong(`${link()}&state=eve`), "a part that is there twice")
+  assert.equal(wrong(link({ eve: "1" })), "a part that doesn't belong there")
+  assert.equal(wrong(link({ state: "[login removed]" })), "state")
+  assert.equal(wrong(link({ nonce: undefined })), "nonce")
+  assert.equal(wrong(link({ agent_name_hint: undefined })), "client_id")
+  assert.equal(wrong(link({ client_id: "eve", agent_name_hint: undefined })), "client_id")
+  assert.equal(wrong(link(), { isNew: true, port: 51235 }), "redirect_uri")
+  checkLink(link(), NEW, (part) => assert.fail(part))
+})
+
 test("people who sign in again have a client of their own", () => {
   const again = link({ client_id: "oaiapp_123", agent_name_hint: undefined, prompt: "consent" })
   assert.equal(checkLink(again, { isNew: false })?.address, again)

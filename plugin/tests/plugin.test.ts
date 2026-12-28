@@ -1290,6 +1290,7 @@ test("a server can't send people to another page than OpenAI's", async () => {
     await terminal.shows("Before you sign in")
     await terminal.enter()
     await terminal.shows("This link isn't safe")
+    await terminal.shows("this was wrong in it: address.")
     assert.doesNotMatch(terminal.line(), /evil/)
     assert.deepEqual(await laptop.opened(), [])
     assert.deepEqual(asked, ["POST /chatgpt-plans/p/start", "POST /chatgpt-plans/p/link"])
