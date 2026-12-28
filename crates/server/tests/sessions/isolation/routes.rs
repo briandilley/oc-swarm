@@ -533,6 +533,8 @@ const IDS: &[&str] = &[
     "models EnteredServer.host_id",
     // Only means something while a phone waits, so `tests/phones.rs` tries it.
     "phones Answered.id",
+    "programs Back.hosts",
+    "programs Choice.hosts",
     "sandboxes Shown.sessions",
     "sessions New.ai_connection_id",
     "sessions New.files",
