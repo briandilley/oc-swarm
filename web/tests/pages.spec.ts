@@ -1824,6 +1824,12 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await expect(riley.getByRole("button", { name: "Set up Linux containers" })).toBeVisible({ timeout: 30_000 })
 })
 
+/** A switch takes nothing until the server has answered the last change, and press() doesn't wait for that. */
+async function turn(one: Locator) {
+  await expect(one).toBeEnabled()
+  await one.press("Space")
+}
+
 test("Riley connects GitHub once for all sandboxes", async () => {
   await press(riley, "Set up Linux containers")
   const own = riley.getByRole("region", { name: "Your sandbox" })
@@ -1866,7 +1872,7 @@ test("Riley connects GitHub once for all sandboxes", async () => {
   await expect(mine).toBeChecked()
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/git-connection.png", fullPage: true })
-  await mine.press("Space")
+  await turn(mine)
   await expect(mine).not.toBeChecked()
   await expect(riley.getByRole("switch", { name: "All my personal sandboxes" })).toBeChecked()
   await go(riley, "Machines")
@@ -1874,7 +1880,7 @@ test("Riley connects GitHub once for all sandboxes", async () => {
   await riley.getByRole("link", { name: "Personal sandbox" }).click()
   const here = riley.getByRole("switch", { name: "Let this sandbox use GitHub" })
   await expect(here).not.toBeChecked()
-  await here.press("Space")
+  await turn(here)
   await expect(riley.getByText("Any code in here can use your repositories at GitHub.")).toBeVisible()
   // An earlier test took nearly all sites off the list.
   const note = riley.getByRole("note")
@@ -1885,10 +1891,10 @@ test("Riley connects GitHub once for all sandboxes", async () => {
   expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
   await riley.screenshot({ path: "test-results/git-sandbox-phone.png" })
   await riley.setViewportSize({ width: 1280, height: 720 })
-  await here.press("Space")
+  await turn(here)
   await expect(here).not.toBeChecked()
   await expect(note).toHaveCount(0)
-  await here.press("Space")
+  await turn(here)
   await expect(note).toBeVisible()
   for (const [site, count] of [["*.github.com", 0], ["api.github.com:8443", 1], ["api.github.com", 0]] as const) {
     await changeMachine({ network: { network: "proxy", publicInternet: false, destinations: ["git.test", site] } })
@@ -1931,10 +1937,10 @@ test("Riley connects GitHub once for all sandboxes", async () => {
   )
   await riley.goto("/git")
   const warned = riley.getByRole("alert").filter({ hasText: "An earlier login may still work" })
-  await mine.press("Space")
+  await turn(mine)
   await expect(mine).not.toBeChecked()
   await expect(warned).toHaveCount(1)
-  await mine.press("Space")
+  await turn(mine)
   await expect(mine).toBeChecked()
   await expect(warned).toHaveCount(2)
 
