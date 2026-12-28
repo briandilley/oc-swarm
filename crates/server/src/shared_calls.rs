@@ -291,6 +291,16 @@ impl SharedCalls {
             Some(_) => (Outcome::Running, Some("before")),
             None => (Outcome::Asking, None),
         };
+        let mut change = self.pool.begin().await?;
+        // First. Adding the call holds its owner and then this session. Whoever removes the owner has the
+        // session and waits for them, so PostgreSQL could end the removal.
+        let is_there = sqlx::query("SELECT 1 FROM sessions WHERE id = $1 FOR KEY SHARE")
+            .bind(session)
+            .fetch_optional(&mut *change)
+            .await?;
+        if is_there.is_none() {
+            return Err(stopped());
+        }
         sqlx::query(
             "INSERT INTO shared_calls
                  (id, owner_id, session_id, device, server, tool, outcome, answer)
@@ -304,8 +314,9 @@ impl SharedCalls {
         .bind(&target.tool)
         .bind(outcome.key())
         .bind(answer)
-        .execute(&self.pool)
+        .execute(&mut *change)
         .await?;
+        change.commit().await?;
         let approval = match before {
             Some(approval) => approval,
             None => {
