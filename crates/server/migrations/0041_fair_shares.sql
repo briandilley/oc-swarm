@@ -49,14 +49,17 @@ ALTER TABLE sandboxes ADD COLUMN replaces boolean NOT NULL DEFAULT false;
 
 -- Since when a session waits for a place on its machine, and for what. Its prompts are saved, and
 -- it goes on by itself.
+--
+-- 'owner' and 'sandbox' belong to 0044, which existing servers may have run before this. Both have
+-- to allow all reasons, or the last one would refuse those of the other.
 ALTER TABLE sessions
     ADD COLUMN waits_since timestamptz,
     ADD COLUMN waits_for text CHECK (waits_for IN ('share', 'room', 'draining', 'agents')),
     ADD CHECK ((waits_since IS NULL) = (waits_for IS NULL)),
     DROP CONSTRAINT sessions_stopped_because_check,
-    ADD CONSTRAINT sessions_stopped_because_check
-        CHECK (stopped_because IN
-            ('access', 'revoked', 'outage', 'restart', 'restored', 'waited', 'memory'));
+    ADD CONSTRAINT sessions_stopped_because_check CHECK (
+        stopped_because IN ('access', 'revoked', 'outage', 'restart', 'restored', 'waited',
+            'memory', 'owner', 'sandbox'));
 
 CREATE INDEX sessions_waiting ON sessions (waits_since) WHERE waits_since IS NOT NULL;
 

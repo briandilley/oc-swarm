@@ -1155,6 +1155,43 @@ async fn an_update_leaves_everyone_what_they_have() {
     assert_eq!(home.alex.json(&new).await["state"], "stopped");
 }
 
+/// Existing servers have newer migrations already when they get this one, such as 0044, which
+/// changes the same check.
+#[tokio::test]
+async fn shares_fit_into_a_database_with_newer_migrations() {
+    let (database, server, _alex) = set_up().await;
+    server.stop().await;
+    let everything = "SELECT string_agg(what, E'\\n' ORDER BY what) FROM (
+        SELECT concat_ws(' ', table_name, column_name, data_type, column_default, is_nullable)
+        FROM information_schema.columns WHERE table_schema = 'public'
+        UNION ALL
+        SELECT concat_ws(' ', conrelid::regclass, conname, pg_get_constraintdef(oid))
+        FROM pg_constraint WHERE connamespace = 'public'::regnamespace
+        UNION ALL SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'
+        UNION ALL SELECT concat_ws(' ', viewname, definition) FROM pg_views
+        WHERE schemaname = 'public'
+        UNION ALL SELECT concat_ws(' ', version, encode(checksum, 'hex')) FROM _sqlx_migrations
+    ) one (what)";
+    let new = database.text(everything).await;
+    assert!(new.contains("machine_exceptions") && new.contains("busy_sessions"));
+    database.run(BEFORE_SHARES).await;
+    assert_ne!(database.text(everything).await, new);
+    let stopped = "
+        ALTER TABLE sessions DROP CONSTRAINT sessions_stopped_because_check,
+            ADD CONSTRAINT sessions_stopped_because_check CHECK (
+                stopped_because IN ('access', 'revoked', 'outage', 'restart', 'owner', 'sandbox'));
+        INSERT INTO sessions (owner_id, machine_name, model, stopped_because)
+            SELECT id, 'Linux', 'gpt', because
+            FROM users, unnest(ARRAY['owner', 'sandbox']) because";
+    database.run(stopped).await;
+    let server = Server::start(&database.url()).await;
+    server.wait_for_ready(200).await;
+    server.stop().await;
+    assert_eq!(database.text(everything).await, new);
+    let reasons = "SELECT string_agg(stopped_because, ' ' ORDER BY stopped_because) FROM sessions";
+    assert_eq!(database.text(reasons).await, "owner sandbox");
+}
+
 /// Otherwise the page mixes what a host says now with what it said before, such as a sandbox
 /// that seems to run although its host has just said that it doesn't.
 #[tokio::test]
