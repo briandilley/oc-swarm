@@ -394,14 +394,17 @@ flowchart LR
   end
   helper --> worker["Host worker"] --> server["Central server"]
   server -->|renews| github["GitHub"]
-  git -->|through the proxy| github
+  git -->|"through the proxy, or directly<br/>with the normal network"| github
 ```
 
 1. Riley connects GitHub once on the web page, and chooses which sandboxes get it.
 2. When `git` or `gh` needs a login for `github.com`, the helper asks the worker, which adds the
    sandbox's ID. The server checks that this host has the sandbox and that Riley chose it.
-   `gh` talks to `api.github.com`, which the machine has to allow besides `github.com`.
-3. The answer is a login that ends by itself. No program of ours writes it to a file.
+   `gh` talks to `api.github.com`, which a machine that uses the proxy has to allow besides
+   `github.com`.
+3. The answer is a login that ends by itself. No program of ours writes it to a file. It
+   doesn't matter which network the machine has: with the normal one, the worker answers these
+   questions too, and refuses everything else that a helper would ask the proxy.
 4. If Riley takes it away, the server gets a new login for the others. That ends the old one,
    also where someone copied it.
 

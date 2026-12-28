@@ -322,6 +322,7 @@ async fn closing_a_machine_is_quick_and_opening_it_waits() {
             cpu_millis: spec.cpu_millis,
             memory_mb: spec.memory_mb,
             agent,
+            author: None,
             has_run: false,
         };
         keeper.want(Sandboxes {

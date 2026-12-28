@@ -14,7 +14,10 @@ use support::{Helper, TestDocker, no_agents, spec};
 use swarm_protocol::{
     HOST_QUESTIONS, HOST_REQUESTS,
     streams::{self, End, Stream},
-    v1::{Author, FromSandbox, Login, LoginRequest, Machine, Sandbox, Sandboxes, sandbox::Wanted},
+    v1::{
+        self, Author, FromSandbox, Login, LoginRequest, Machine, NetworkKind, Sandbox, Sandboxes,
+        sandbox::Wanted,
+    },
 };
 use swarm_worker::{
     backend::{Backend, Spec},
@@ -123,7 +126,8 @@ impl Home {
             sandboxes: vec![sandbox],
             machines: vec![Machine {
                 id: self.sandbox.machine.clone(),
-                network: Some(swarm_protocol::v1::Network {
+                network: Some(v1::Network {
+                    kind: NetworkKind::Proxy.into(),
                     public: false,
                     destinations: destinations.iter().map(|&one| one.into()).collect(),
                 }),

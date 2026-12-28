@@ -62,6 +62,9 @@ pub const NAME_SERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 53);
 /// Where the helper offers its HTTP proxy, inside the sandbox only.
 pub const PROXY_PORT: u16 = 3128;
 
+/// Tells the helper to leave that out, because the sandbox has the normal network.
+pub const NO_PROXY: &str = "no-proxy";
+
 /// What the helper connects to in the same way as to the internet, to reach the part of the
 /// server that gives out logins. No other name can end like this.
 pub const LOGINS: &str = "logins.swarm";
@@ -70,9 +73,6 @@ pub const LOGINS: &str = "logins.swarm";
 /// for commits. Everything that people set themselves counts more than both.
 pub const GIT_SETTINGS: &str = "[include]\n\tpath = /etc/gitconfig\n\tpath = ~/.swarm-git\n";
 pub const GIT_AUTHOR: &str = "/home/agent/.swarm-git";
-
-/// Tells the helper to leave that out, because the sandbox has the normal network.
-pub const NO_PROXY: &str = "no-proxy";
 
 /// Where agent daemons listen, inside their own containers only.
 pub const AGENT_PORT: u16 = 4096;

@@ -478,9 +478,9 @@ sandbox, and a new sandbox for a single session only gets it if you say so. A se
 start from a private repository there. The sandbox can then read that repository while it copies
 it, and nothing else.
 
-`gh` also needs `api.github.com` among the sites that the machine's sandboxes can connect to.
-New machines have it, and so do older ones whose list nobody changed. If yours doesn't, `gh`
-and the sandbox's page say so.
+On a machine that uses the proxy, `gh` also needs `api.github.com` among the approved sites. New
+machines have it, and so do older ones whose list nobody changed. If yours doesn't, `gh` and the
+sandbox's page say so.
 
 Pull requests in other people's projects don't work with the connection. Run `gh auth login` in
 the sandbox for those. When you disconnect, the login ends at GitHub too, and the page shows where

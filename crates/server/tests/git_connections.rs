@@ -36,9 +36,14 @@ impl Place {
 
     /// With a machine as Alex adds it, before anyone changes a setting.
     async fn unprepared() -> Self {
+        Self::with(&[]).await
+    }
+
+    /// The same, with more settings for the worker.
+    async fn with(more: &[(&str, &str)]) -> Self {
         let github = GitHub::new().await;
         let home = Home::with_both(
-            &[("SWARM_TEST_SERVICE", &github.names)],
+            &[&[("SWARM_TEST_SERVICE", github.names.as_str())], more].concat(),
             &[("SWARM_TEST_GITHUB", &github.address)],
         )
         .await;
@@ -49,7 +54,8 @@ impl Place {
     /// Lets the sandboxes of a machine reach GitHub.
     async fn prepare(&self, machine: &str) {
         self.home.use_image_for(machine, IMAGE).await;
-        let network = json!({ "publicInternet": false, "destinations": [github::NAME] });
+        let network =
+            json!({ "network": "proxy", "publicInternet": false, "destinations": [github::NAME] });
         let change = json!({ "network": network });
         done(self.home.alex.patch(machine, change).await).await;
     }
@@ -286,7 +292,7 @@ async fn git_and_gh_work_on_a_new_machine() {
     let machine = alex.json(&place.home.settings).await;
     let mut sites = machine["destinations"].as_array().unwrap().clone();
     sites.retain(|one| one != github::API);
-    let network = json!({ "publicInternet": false, "destinations": sites });
+    let network = json!({ "network": "proxy", "publicInternet": false, "destinations": sites });
     let change = json!({ "network": network });
     done(alex.patch(&place.home.settings, change).await).await;
     let explained = async || {
@@ -330,7 +336,7 @@ async fn machines_from_before_let_gh_reach_github() {
     );
     database.run(&set).await;
     let save = async |machine: &str, open: bool, sites: &[Value]| {
-        let network = json!({ "publicInternet": open, "destinations": sites });
+        let network = json!({ "network": "proxy", "publicInternet": open, "destinations": sites });
         done(alex.patch(machine, json!({ "network": network })).await).await;
     };
     // Saving sorts them.
@@ -766,6 +772,35 @@ async fn a_login_ends_with_the_access_of_a_sandbox() {
     let revoked = place.home.alex.post(&path, json!({})).await;
     done(revoked).await;
     place.until_refused(&fifth).await;
+}
+
+/// The other tests do the same through the proxy.
+#[tokio::test]
+async fn sandboxes_with_the_normal_network_get_logins_too() {
+    let place = Place::with(&[("SWARM_TEST_NETWORK_CHECK", "on")]).await;
+    place.prepare(&place.home.settings).await;
+    place.home.choose_normal_network().await;
+    let connection = place.github.connect(&place.home.riley, true).await;
+    let sandbox = place.personal(&place.home.machine).await;
+    assert_eq!(place.home.riley.json(&sandbox).await["network"], "normal");
+    let login = place.login(&sandbox).await.unwrap();
+    assert!(place.github.accepts(&login));
+    // There is nothing else to ask.
+    let proxy = "env | grep -ic _proxy; nc -w 2 127.0.0.1 3128 </dev/null 2>/dev/null || echo none";
+    assert_eq!(place.home.inside(&sandbox, proxy).await.trim(), "0\nnone");
+    // Nor does `gh` complain about the machine's list, which doesn't have its site.
+    let gh = "mkdir -p ~/bin && printf '#!/bin/sh\n[ \"$1\" != auth ] && echo \"gh $* ${GH_TOKEN:+with a login}\"' \
+              > ~/bin/gh && chmod +x ~/bin/gh && PATH=$PATH:~/bin gh api user 2>&1";
+    assert_eq!(
+        place.home.inside(&sandbox, gh).await.trim(),
+        "gh api user with a login"
+    );
+
+    let of = format!("{connection}/sandboxes/{}", id(&sandbox));
+    done(place.home.riley.delete(&of).await).await;
+    assert!(!place.github.accepts(&login));
+    let said = place.login(&sandbox).await.unwrap_err();
+    assert!(!said.contains("Swarm"), "{said}");
 }
 
 #[tokio::test]

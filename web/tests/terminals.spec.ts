@@ -75,7 +75,10 @@ test.beforeAll(async ({ browser }) => {
   await expect.poll(async () => (await send("GET", `/hosts/${host}`)).online).toBe(true)
   const [{ id: machine }] = (await send("GET", `/hosts/${host}`)).machines
   await send("PUT", `/hosts/${host}/machines/${machine}/access/person-${person}`)
-  await send("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes: await swarm.sandboxes("alpine:3.20") })
+  await send("PATCH", `/hosts/${host}/machines/${machine}`, {
+    sandboxes: await swarm.sandboxes("alpine:3.20"),
+    network: { network: "proxy" },
+  })
   await send("POST", `/machines/${machine}/sandboxes`, { name: "Tests" })
   const [{ id }] = await send("GET", `/machines/${machine}/sandboxes`)
   sandbox = `/sandboxes/${id}`

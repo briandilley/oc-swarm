@@ -271,7 +271,147 @@ fn git_settings(Author { name, email }: &Author) -> String {
 
 #[cfg(test)]
 mod tests {
+    use swarm_protocol::v1::{self, Machine, Sandbox, Sandboxes};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
+        net::TcpListener,
+    };
+
     use super::*;
+    use crate::backend::{About, Activity, Found, Io, Readiness, Spec};
+
+    /// A sandbox whose helper is ours, so that it can ask for anything.
+    struct Hostile(Mutex<Option<DuplexStream>>);
+
+    #[async_trait::async_trait]
+    impl Backend for Hostile {
+        fn about(&self) -> About {
+            unreachable!()
+        }
+        async fn readiness(&self) -> Readiness {
+            unreachable!()
+        }
+        async fn list(&self) -> Result<Vec<Found>, Failure> {
+            unreachable!()
+        }
+        async fn create(&self, _: &Spec) -> Result<(), Failure> {
+            unreachable!()
+        }
+        async fn start(&self, _: &str, _: NetworkKind) -> Result<(), Failure> {
+            unreachable!()
+        }
+        async fn stop(&self, _: &str) -> Result<(), Failure> {
+            unreachable!()
+        }
+        async fn delete(&self, _: &str) -> Result<(), Failure> {
+            unreachable!()
+        }
+        async fn connect(&self, _: &str) -> Result<Box<dyn Io>, Failure> {
+            Ok(Box::new(self.0.lock().unwrap().take().unwrap()))
+        }
+        async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {
+            unreachable!()
+        }
+        async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure> {
+            unreachable!()
+        }
+    }
+
+    /// What the worker answers a helper that wants to connect to these, one after the other.
+    async fn answers(kind: NetworkKind, wanted: &[&str]) -> Vec<String> {
+        let network = Arc::new(Network::with_rule(10, |_| true));
+        network.set_policies(&Sandboxes {
+            sandboxes: vec![Sandbox {
+                id: "one".into(),
+                machine_id: "linux".into(),
+                ..Default::default()
+            }],
+            machines: vec![Machine {
+                id: "linux".into(),
+                network: Some(v1::Network {
+                    public: true,
+                    kind: kind.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let (ours, theirs) = duplex(64 * 1024);
+        let running = Running {
+            owner: "riley".into(),
+            backend: Arc::new(Hostile(Mutex::new(Some(theirs)))),
+            agent: false,
+            author: None,
+            network: kind,
+        };
+        let (_running, watch) = watch::channel(HashMap::from([("one".to_owned(), running)]));
+        let links = Arc::new(Links::new(network, watch));
+
+        let mut work = JoinSet::new();
+        let (server, worker) = duplex(64 * 1024);
+        let answer = |mut stream: Stream| async move {
+            let from: FromSandbox = streams::read(&mut stream).await.unwrap();
+            let said = format!("a login for {}", from.sandbox_id);
+            stream.write_all(said.as_bytes()).await.unwrap();
+        };
+        work.spawn(streams::connect(server, End::Near(1, 1), answer).1);
+        let (opener, asking) = streams::connect(worker, End::Far(1, 1), streams::refuse);
+        work.spawn(asking);
+        links.reach_server(opener);
+
+        let end = End::Far(SANDBOX_REQUESTS, SANDBOX_CONNECTIONS);
+        let (helper, serving) = streams::connect(ours, end, streams::refuse);
+        work.spawn(serving);
+        links.connect("one").await.unwrap();
+        let mut all = Vec::new();
+        for to in wanted {
+            let mut stream = helper.open().await.unwrap();
+            let head = format!("CONNECT {to} HTTP/1.1\r\n\r\n");
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let mut said = String::new();
+            let read = timeout(Duration::from_secs(20), stream.read_to_string(&mut said));
+            let _ = read.await.unwrap();
+            all.push(said);
+        }
+        all
+    }
+
+    #[tokio::test]
+    async fn only_logins_are_left_with_the_normal_network() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let reached = Arc::new(Mutex::new(0));
+        let count = reached.clone();
+        let mut service = JoinSet::new();
+        service.spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                *count.lock().unwrap() += 1;
+                let _ = stream.write_all(b"reached").await;
+            }
+        });
+        let logins = format!("{LOGINS}:80");
+        let (address, name) = (format!("127.0.0.1:{port}"), format!("localhost:{port}"));
+        let similar = format!("{LOGINS}.test:80");
+        let wanted = [&*logins, &*address, &*name, &*similar, "nowhere.invalid:80"];
+
+        let said = answers(NetworkKind::Proxy, &wanted).await;
+        assert!(said[0].ends_with("a login for one"), "{said:?}");
+        assert!(said[1].ends_with("reached") && said[2].ends_with("reached"));
+        assert!(!said[3].contains("a login") && !said[4].contains(NO_PROXY_HERE));
+        assert_eq!(std::mem::take(&mut *reached.lock().unwrap()), 2);
+
+        // Without a look at whether there is such a name, or the last two would say so.
+        for kind in [NetworkKind::Normal, NetworkKind::Unspecified] {
+            let said = answers(kind, &wanted).await;
+            assert!(said[0].ends_with("a login for one"), "{said:?}");
+            for refused in &said[1..] {
+                assert!(refused.starts_with("HTTP/1.1 502"), "{refused}");
+                assert!(refused.contains(NO_PROXY_HERE), "{refused}");
+            }
+            assert_eq!(*reached.lock().unwrap(), 0);
+        }
+    }
 
     #[test]
     fn a_name_can_only_be_a_name() {
