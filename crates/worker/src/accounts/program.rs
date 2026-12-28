@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, anyhow, bail, ensure};
+use swarm_protocol::v1::Limits;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
@@ -86,6 +87,12 @@ impl Program {
     pub fn at(socket: &Path) -> Self {
         let socket = socket.into();
         Self { socket }
+    }
+
+    /// Whether sandboxes could be made and started now, and what all of them may use together.
+    pub async fn check(&self) -> Result<Limits, Failure> {
+        let lines = self.ask("check", LONGEST_LOOK).await?;
+        Ok(limits(&lines)?)
     }
 
     pub async fn list(&self) -> Result<HashMap<String, Account>, Failure> {
@@ -323,6 +330,26 @@ fn number_of(folder: &str) -> Option<u32> {
     (NUMBERS.contains(&number) && number.to_string() == name).then_some(number)
 }
 
+/// Lines such as `all-memory 4096`. Leaves out those that this version doesn't know.
+fn limits(lines: &str) -> anyhow::Result<Limits> {
+    let lines: Vec<_> = complete(lines)?.collect();
+    let number = |name: &str| -> anyhow::Result<u32> {
+        let mut words = lines.iter().filter_map(|line| line.split_once(' '));
+        let (_, number) = words
+            .find(|(first, _)| *first == name)
+            .with_context(|| format!("the limits of accounts have no {name}"))?;
+        let number = number.parse();
+        number.with_context(|| format!("an unusable limit of accounts: {name}"))
+    };
+    let percent = number("all-processors")?;
+    Ok(Limits {
+        sandboxes: Some(number("most-accounts")?),
+        cpu_millis: Some(percent.saturating_mul(10)),
+        memory_mb: Some(number("all-memory")?),
+        ..Default::default()
+    })
+}
+
 /// Lines such as `ID 4096`.
 fn sizes(lines: &str) -> anyhow::Result<HashMap<String, u64>> {
     let size = |line: &str| {
@@ -391,6 +418,25 @@ mod tests {
             let bad = good.replacen(from, to, 1);
             assert_ne!(bad, good);
             assert!(accounts(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_takes_limits_that_are_complete() {
+        let good = "most-accounts 20\nall-memory 4096\nall-processes 4000\nall-processors 250\n\
+                    later x\nend\n";
+        let expected = Limits {
+            sandboxes: Some(20),
+            cpu_millis: Some(2500),
+            memory_mb: Some(4096),
+            ..Default::default()
+        };
+        assert_eq!(limits(good).unwrap(), expected);
+        for length in 0..good.len() {
+            assert!(limits(&good[..length]).is_err(), "{length}");
+        }
+        for (from, to) in [("20", "-1"), ("all-memory ", "memory "), ("4096", "")] {
+            assert!(limits(&good.replacen(from, to, 1)).is_err(), "{from}");
         }
     }
 

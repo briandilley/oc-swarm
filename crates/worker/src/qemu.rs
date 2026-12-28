@@ -252,6 +252,7 @@ impl Backend for Qemu {
             normal_network: NormalNetwork::default(),
             proxy_only_images: image::without_network(&self.folder),
             device_problem: self.device_problem(),
+            most: None,
         }
     }
 

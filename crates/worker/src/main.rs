@@ -21,7 +21,7 @@ use connection::Failure;
 use guard::Guard;
 use lock::{Lock, Record};
 use state::{Joining, State};
-use swarm_protocol::{address, fingerprint, v1};
+use swarm_protocol::{ACCOUNTS, address, fingerprint, v1};
 use swarm_worker::{
     accounts::{self, Accounts},
     agents::Program,
@@ -426,9 +426,6 @@ fn folders() -> Vec<PathBuf> {
     }
 }
 
-/// The backend for sandboxes directly on this host, and its folder.
-const ACCOUNTS: &str = "accounts";
-
 /// Where everything about virtual machines is.
 fn virtual_machines(folder: &Path) -> PathBuf {
     folder.join("qemu")
@@ -463,9 +460,7 @@ fn backends(host: &str, folder: &Path, outside: &Arc<Outside>) -> anyhow::Result
 /// What administrators can choose here.
 async fn offered(backends: &Backends) -> Vec<v1::Backend> {
     let mut all = Vec::new();
-    // Administrators first have to confirm what sandboxes directly on a host can reach. The server
-    // doesn't ask for that yet.
-    for (name, backend) in backends.iter().filter(|(name, _)| **name != ACCOUNTS) {
+    for (name, backend) in backends {
         let about = backend.about();
         let state = timeout(LOOK_EVERY, backend.readiness()).await;
         let state = state.unwrap_or_else(|_| Readiness {
@@ -491,7 +486,7 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             normal_network_warning: normal.warning.unwrap_or_default(),
             proxy_only_images: state.proxy_only_images,
             device_problem: state.device_problem.unwrap_or_default(),
-            most: None,
+            most: state.most,
         });
     }
     all.sort_by(|a, b| a.label.cmp(&b.label));

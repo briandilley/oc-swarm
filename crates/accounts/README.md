@@ -2,7 +2,7 @@
 
 Sandboxes directly on a host run in accounts of that computer, one for each sandbox. Only root can
 make and delete accounts, and the worker doesn't have those rights. So it asks this program, which is
-small enough to read before you install it. **It isn't used yet.**
+small enough to read before you install it.
 
 systemd listens on a Unix socket and starts the program for each connection. It answers one request
 and ends. Only after `start`, it stays until the sandbox ends.

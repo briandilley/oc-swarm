@@ -21,7 +21,9 @@ use relay::Relay;
 use swarm_protocol::{
     GIT_SETTINGS, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
     streams::{self, End},
-    v1::{AskFolders, HelperReply, HelperRequest, NetworkKind, helper_reply, helper_request},
+    v1::{
+        AskFolders, HelperReply, HelperRequest, Limits, NetworkKind, helper_reply, helper_request,
+    },
 };
 use tokio::{
     sync,
@@ -70,6 +72,8 @@ pub struct Accounts {
     asked: sync::Mutex<Option<Instant>>,
     /// As of then.
     known: Mutex<HashMap<String, Account>>,
+    /// What all of them may use together, and when the program last said that it could start some.
+    fine: sync::Mutex<Option<(Instant, Limits)>>,
 }
 
 impl Accounts {
@@ -86,6 +90,7 @@ impl Accounts {
             running: Mutex::default(),
             asked: sync::Mutex::default(),
             known: Mutex::default(),
+            fine: sync::Mutex::default(),
         }
     }
 
@@ -127,6 +132,18 @@ impl Accounts {
     async fn look_again(&self) -> Result<(), Failure> {
         *self.asked.lock().await = None;
         self.look().await
+    }
+
+    /// Whether sandboxes could start, unless that was fine only just now.
+    async fn try_limits(&self) -> Result<Limits, Failure> {
+        let mut fine = self.fine.lock().await;
+        if let Some((_, limits)) = fine.filter(|(asked, _)| asked.elapsed() < ASK_EVERY) {
+            return Ok(limits);
+        }
+        *fine = None;
+        let limits = self.program.check().await?;
+        *fine = Some((Instant::now(), limits));
+        Ok(limits)
     }
 
     /// The accounts of this host's sandboxes. If the program doesn't answer, `readiness` says that,
@@ -262,14 +279,23 @@ impl Backend for Accounts {
     }
 
     async fn readiness(&self) -> Readiness {
-        let problem = if cfg!(target_os = "linux") {
-            self.look().await.err().map(|failure| failure.describe())
-        } else {
-            Some("Sandboxes directly on the host need Linux for now.".into())
+        if cfg!(not(target_os = "linux")) {
+            let problem = "Sandboxes directly on the host need Linux for now.";
+            return Readiness {
+                problem: Some(problem.into()),
+                ..Default::default()
+            };
+        }
+        // At the same time, because each may take almost as long as this may.
+        let (accounts, limits) = tokio::join!(self.look(), self.try_limits());
+        let (most, problem) = match accounts.and(limits) {
+            Ok(limits) => (Some(limits), None),
+            Err(failure) => (None, Some(failure.describe())),
         };
         Readiness {
             problem,
             warning: numbers_warning(),
+            most,
             normal_network: NormalNetwork::default(),
             ..Default::default()
         }

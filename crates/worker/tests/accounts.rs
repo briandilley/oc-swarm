@@ -19,7 +19,7 @@ use std::{
 };
 
 use support::{Helper, helpers, spec};
-use swarm_protocol::v1::NetworkKind;
+use swarm_protocol::v1::{Limits, NetworkKind};
 use swarm_worker::{
     accounts::Accounts,
     backend::{Backend, Condition, Folders, Found, Spec},
@@ -152,6 +152,11 @@ async fn answer(mut worker: UnixStream, state: Arc<Mutex<State>>, folder: PathBu
                 };
                 let lines: String = state.accounts.iter().map(line).collect();
                 format!("1 ok\n{lines}end\n")
+            }
+            ["check"] => {
+                let limits =
+                    "most-accounts 20\nall-memory 4096\nall-processes 4000\nall-processors 200";
+                format!("1 ok\n{limits}\nend\n")
             }
             ["measure"] => {
                 let lines = state.accounts.keys().map(|id| format!("{id} 4096\n"));
@@ -381,6 +386,7 @@ async fn sandboxes_stay_usable_while_the_program_does_not_answer() {
         backend.readiness().await;
     }
     assert_eq!(program.count("list"), before);
+    assert_eq!(program.count("check"), 1);
 
     program.listening.shutdown().await;
     backend.stop(id).await.unwrap_err();
@@ -396,6 +402,34 @@ async fn sandboxes_stay_usable_while_the_program_does_not_answer() {
     assert_eq!(running.readiness().await.problem, None);
     let stopped = [found(id, Condition::Stopped, None)];
     assert_eq!(running.list().await.unwrap(), stopped);
+}
+
+#[tokio::test]
+async fn says_what_all_sandboxes_may_use_and_what_is_wrong_with_that() {
+    let program = StandIn::new();
+    let first = program.backend("one");
+    let limits = Limits {
+        sandboxes: Some(20),
+        cpu_millis: Some(2000),
+        memory_mb: Some(4096),
+        ..Default::default()
+    };
+    assert_eq!(first.readiness().await.most, Some(limits));
+
+    let says = "1 problem Write TasksMax=4000 into it.\n";
+    program.state().says.insert("check", says.into());
+    let sandbox = sandbox();
+    let backend = program.backend("one");
+    for _ in 0..2 {
+        let readiness = backend.readiness().await;
+        let problem = Some("Write TasksMax=4000 into it.".into());
+        assert_eq!((readiness.problem, readiness.most), (problem, None));
+    }
+    // It knows best whether that matters for one that starts.
+    backend.create(&sandbox).await.unwrap();
+    program.state().says.clear();
+    // An administrator sees right away that it's fine now.
+    assert_eq!(backend.readiness().await.problem, None);
 }
 
 #[tokio::test]

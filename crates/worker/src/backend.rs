@@ -13,7 +13,11 @@ use std::{
 
 use anyhow::Context;
 use async_trait::async_trait;
-use swarm_protocol::{PROXY_PORT, WORKSPACE, streams::Stream, v1::NetworkKind};
+use swarm_protocol::{
+    PROXY_PORT, WORKSPACE,
+    streams::Stream,
+    v1::{Limits, NetworkKind},
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::mpsc,
@@ -118,6 +122,8 @@ pub struct Readiness {
     /// Why programs in some sandboxes can only use the proxy right now, although they should be
     /// able to connect without it.
     pub device_problem: Option<String>,
+    /// What all of its sandboxes on this host may use together, if somebody limits that here.
+    pub most: Option<Limits>,
 }
 
 /// Whether sandboxes can have the normal network on this host.
