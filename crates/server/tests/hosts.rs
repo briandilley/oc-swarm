@@ -557,7 +557,8 @@ async fn a_second_claude_plan_needs_a_newer_worker() {
     let refusal = alex.post("/claude-plans", plan("Work")).await;
     let reason = refused(refusal, StatusCode::CONFLICT).await;
     assert!(reason.contains("still being signed out"), "{reason}");
-    let folders = "SELECT string_agg(own_folder::text, ' ') FROM ai_connections";
+    let folders = "SELECT string_agg(own_folder::text, ' ') FROM ai_connections
+        WHERE provider = 'claude-plan'";
     assert_eq!(database.text(folders).await, "false");
 
     old.abort();
@@ -743,7 +744,7 @@ async fn no_prompt_waits_forever_for_a_daemon_that_says_later() {
         );
 
         if goes == "damaged" {
-            let damage = "UPDATE ai_connections SET api_key = '\\x00'";
+            let damage = "UPDATE ai_connections SET api_key = '\\x00' WHERE api_key IS NOT NULL";
             database.run(damage).await;
         } else {
             done(alex.delete(&connection).await).await;
