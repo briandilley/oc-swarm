@@ -17,12 +17,19 @@ runs any of it.
 | Change the program that hosts get | The program is handed in before anything of the new version runs, and only once |
 | Get more packages, or other ones | The server only gives what it has approved, and nothing after the program |
 | Leave something for the next version | Only memory can be written to, and the container starts anew after each version |
-| Stay, and pretend to be the next builder | It can't get into the first process, and everything ends with that |
+| Stay, and pretend to be the next builder | It can't get into the first process, and everything ends with that. Until then, the server takes no other builder |
 | Use up the server's computer | Limits for memory, processors and processes. An hour at most |
 | **Say that it passed its own check** | **Nothing.** It runs in the check, so it can lie about it |
 
 The last row is a risk that the administrator accepts. A version like that would have to come from OpenCode's own
 release. Then one host tries it first, and a daemon on a host has no network, no Docker and no root there.
+
+**The server can't tell the next builder from something that the last version left running.** Both are the same user, and
+both can read everything in the image. But only the first process has the connection that brought the job. So the
+server says when a job is over, and waits until that connection is gone. If the first process never ends, nothing can be tried until someone
+restarts the container, and the server's log says so. A server that was itself restarted doesn't know the old
+connection. There, the first process ends as soon as it notices that the old server is gone, and it does nothing that could keep it from
+noticing for long.
 
 **The same user runs the check and the builder,** because a container without rights can't change users. Linux
 lets a process look into others of its user, and change them. So nobody may read the builder's Node program, only

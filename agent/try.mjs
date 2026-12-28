@@ -13,6 +13,7 @@
 
 import { spawn, spawnSync } from "node:child_process"
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
+import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -138,7 +139,8 @@ export async function tryParts(folder, tested, parts, { goesOn = false, packages
       if (!(goesOn || part in PLANS) || part === "packages" || !existsSync(program)) break
     }
   } finally {
-    rmSync(own, { recursive: true, force: true })
+    // Not in one go: a bad version could leave so much there that this process hears nothing meanwhile.
+    await rm(own, { recursive: true, force: true })
   }
   return failed
 }

@@ -45,12 +45,15 @@ async function nextJob() {
           answer.resume()
           return resolve()
         }
-        let [line, begun] = ["", false]
-        answer.setEncoding("utf8").on("data", (text) => {
-          line += text
-          if (!begun && line.endsWith("\n")) resolve(JSON.parse(line)), (begun = true)
+        let [text, begun] = ["", false]
+        answer.setEncoding("utf8").on("data", (more) => {
+          const lines = (text += more).split("\n")
+          // The second one says that the job is over. The server takes no other container until this
+          // connection is gone, and only the end of this process ends it.
+          if (lines.length > 2) process.exit(0)
+          if (!begun && lines.length > 1) resolve(JSON.parse(lines[0])), (begun = true)
         })
-        // The server is done with it, or gone. Nobody would hear of anything that comes after that.
+        // The server is gone. Nobody would hear of anything that comes after that.
         answer.on("error", () => {}).on("close", () => (begun ? process.exit(0) : resolve()))
       })
       request.on("error", () => resolve()).end(hello)

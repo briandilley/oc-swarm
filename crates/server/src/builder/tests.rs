@@ -63,8 +63,17 @@ impl Server {
         let socket = self.folder.path().join("socket");
         eventually(|| socket.exists()).await;
         let source = own()["source"].as_str().unwrap().to_owned();
-        let container = StandIn::connect(socket, &source).await;
-        container.unwrap_or_else(|status| panic!("refused with {status}"))
+        let late = Instant::now() + PATIENCE;
+        loop {
+            match StandIn::connect(socket.clone(), &source).await {
+                Ok(container) => return container,
+                // The one before is just ending.
+                Err(StatusCode::CONFLICT) if Instant::now() < late => {
+                    sleep(Duration::from_millis(5)).await;
+                }
+                Err(status) => panic!("refused with {status}"),
+            }
+        }
     }
 
     /// One that has just begun to build the next version.
@@ -403,6 +412,44 @@ async fn it_can_be_stopped_and_ends_with_either_side() {
     }
     let _container = StandIn::connect(socket, &source).await.ok().unwrap();
     assert_eq!((after.state(), after.progress()), (State::Ready, None));
+}
+
+/// What it tried could ask for the next job, as long as anything still runs there.
+#[tokio::test]
+async fn nothing_takes_the_place_of_a_container_that_hasnt_ended() {
+    let server = Server::new().await;
+    let builder = &server.builder;
+    let socket = server.folder.path().join("socket");
+    let source = own()["source"].as_str().unwrap().to_owned();
+    for is_stopped in [true, false] {
+        let (build, mut container) = server.begun().await;
+        container.stay();
+        if is_stopped {
+            assert!(builder.stop(build.id));
+        } else {
+            container.build(&lock(), &built()).await;
+            container.go_through(&PARTS[2..], &[]).await;
+        }
+        how(build).await;
+        assert_eq!(container.job().await, None, "it hears that this is over");
+        for _ in 0..20 {
+            let other = StandIn::connect(socket.clone(), &source).await;
+            assert_eq!(other.err(), Some(StatusCode::CONFLICT));
+            assert_eq!(builder.state(), State::Missing);
+            sleep(Duration::from_millis(5)).await;
+        }
+        drop(container);
+        server.container().await;
+        eventually(|| builder.state() == State::Missing).await;
+    }
+
+    // Nobody gets a job from that, however long they wait.
+    let (build, container) = server.begun().await;
+    container.stay();
+    drop(build);
+    tokio::time::pause();
+    let told = builder.start(&next()).await.err();
+    assert_eq!(told, Some(NotStarted::Missing));
 }
 
 #[tokio::test]

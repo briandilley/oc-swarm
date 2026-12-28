@@ -358,6 +358,34 @@ async fn nothing_of_a_job_gets_out_or_stays() {
     both.is_ready().await;
     assert_eq!(both.inside(&["ls", "-A", "/work"]).await, "");
 
+    // Its first process is kept from ending, and what it tried asks for the next job all the time.
+    // Nothing in there can stop that process like this, but could keep it busy.
+    let build = both.begin().await;
+    both.is_at(Part::Sandbox).await;
+    docker(&["kill", "-s", "STOP", &both.name]).await;
+    let refusals = async || {
+        let ask = "cat /work/asked 2>/dev/null || true";
+        let asked = both.inside(&["sh", "-c", ask]).await;
+        assert!(asked.lines().all(|one| one == "409"), "{asked}");
+        asked.lines().count()
+    };
+    let late = Instant::now() + Duration::from_secs(60);
+    while refusals().await == 0 {
+        assert!(Instant::now() < late, "nothing pretends to be the next one");
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert!(both.server.builder.stop(build.id));
+    assert!(matches!(build.ended().await.outcome, Outcome::Stopped));
+    let before = refusals().await;
+    while refusals().await < before + 50 {
+        assert!(Instant::now() < late, "it doesn't ask any more");
+        assert_eq!(both.server.builder.state(), State::Missing);
+    }
+    // As the server's log says.
+    docker(&["restart", "-t", "0", &both.name]).await;
+    both.is_ready().await;
+    assert_eq!(both.inside(&["ls", "-A", "/work"]).await, "");
+
     // The container ends in the middle, such as with too little memory.
     let build = both.begin().await;
     both.is_at(Part::Packages).await;

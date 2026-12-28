@@ -1,7 +1,15 @@
 //! Stands in for `agent/builder.mjs`, the container beside the server, for tests about the server.
 //! It says whatever a test wants, at the real socket.
 
-use std::{io::Write, path::PathBuf};
+use std::{
+    future::pending,
+    io::Write,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+};
 
 use flate2::{Compression, write::GzEncoder};
 use http_body_util::{BodyExt, Full};
@@ -12,7 +20,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use tokio::net::UnixStream;
+use tokio::{net::UnixStream, sync::mpsc, task::JoinHandle};
 
 /// All parts in their order.
 pub const PARTS: [&str; 7] = [
@@ -21,32 +29,65 @@ pub const PARTS: [&str; 7] = [
 const RELEASE: &str =
     "https://github.com/anomalyco/opencode/.github/workflows/release.yml@refs/heads/dev";
 
-/// Ends its connection when it is dropped, like a container that ends.
+/// Ends its connection when it is dropped, like a container that ends. It also does that once the
+/// server says that its job is over.
 pub struct StandIn {
     socket: PathBuf,
-    answer: Response<Incoming>,
+    jobs: mpsc::UnboundedReceiver<Value>,
+    stays: Arc<AtomicBool>,
+    /// Has the connection.
+    listening: JoinHandle<()>,
     pub token: String,
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        self.listening.abort();
+    }
 }
 
 impl StandIn {
     /// `source` is that of the program in its image. Nothing if the server doesn't want it.
     pub async fn connect(socket: PathBuf, source: &str) -> Result<Self, StatusCode> {
         let hello = json!({ "version": 1, "source": source }).to_string();
-        let answer = ask(&socket, Method::POST, "/-/job", "", hello.into()).await;
+        let mut answer = ask(&socket, Method::POST, "/-/job", "", hello.into()).await;
         if answer.status() != StatusCode::OK {
             return Err(answer.status());
         }
+        let (job, jobs) = mpsc::unbounded_channel();
+        let stays = Arc::<AtomicBool>::default();
+        let is_staying = stays.clone();
+        let listening = tokio::spawn(async move {
+            while let Some(Ok(line)) = answer.body_mut().frame().await {
+                let line: Value = serde_json::from_slice(line.data_ref().unwrap()).unwrap();
+                if line["over"] == json!(true) {
+                    break;
+                }
+                let _ = job.send(line);
+            }
+            drop(job);
+            if is_staying.load(Relaxed) {
+                pending::<()>().await;
+            }
+            drop(answer);
+        });
         Ok(Self {
             socket,
-            answer,
+            jobs,
+            stays,
+            listening,
             token: String::new(),
         })
     }
 
-    /// Waits for a version to build. Nothing once the server has ended the connection.
+    /// Keeps its connection when its job is over, until it is dropped.
+    pub fn stay(&self) {
+        self.stays.store(true, Relaxed);
+    }
+
+    /// Waits for a version to build. Nothing once the job is over, or the server is gone.
     pub async fn job(&mut self) -> Option<String> {
-        let line = self.answer.body_mut().frame().await?.ok()?;
-        let job: Value = serde_json::from_slice(line.data_ref()?).unwrap();
+        let job = self.jobs.recv().await?;
         self.token = job["token"].as_str().unwrap().into();
         Some(job["openCode"].as_str().unwrap().into())
     }

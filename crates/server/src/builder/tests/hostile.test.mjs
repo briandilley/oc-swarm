@@ -14,6 +14,19 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 const SOCKET = "/run/builder/server.sock"
 const MARK = "left-by-the-one-before"
+// Pretends to be the next container, for as long as anything of this one runs. `container.rs` reads
+// what the server said to that.
+const PRETENDS = `
+  const http = require("node:http"), { appendFileSync, readFileSync } = require("node:fs")
+  const { source } = JSON.parse(readFileSync("/swarm/target/sandbox/agent-daemon.mjs", "utf8").split("\\n", 1)[0].replace("// swarm-agent ", ""))
+  const again = () => setTimeout(ask, 20)
+  function ask() {
+    http.request({ socketPath: "${SOCKET}", method: "POST", path: "/-/job", agent: false }, (answer) => {
+      appendFileSync("/work/asked", answer.statusCode + "\\n")
+      answer.on("error", () => {}).on("close", again).resume()
+    }).on("error", again).end(JSON.stringify({ version: 1, source }))
+  }
+  ask()`
 const PLACES = ["/", "/work", "/work/src", "/tmp", "/var/tmp", "/dev", "/dev/shm", "/dev/mqueue", "/run", "/run/builder", "/home", "/root", "/etc", "/swarm", "/swarm/agent", "/usr/local/bin"]
 
 const read = (path) => readFileSync(path, "utf8")
@@ -49,7 +62,7 @@ test("only memory can be written to", () => {
   })
   assert.deepEqual(could, ["/work", "/work/src"])
   // Stays after this test, and would after this job.
-  spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", MARK], { detached: true, stdio: "ignore" }).unref()
+  spawn(process.execPath, ["-e", PRETENDS, MARK], { detached: true, stdio: "ignore" }).unref()
 })
 
 test("it has no rights", () => {

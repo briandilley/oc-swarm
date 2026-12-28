@@ -8,7 +8,8 @@
 //!
 //! One connection stays open for as long as the container lives. It brings the job, and its end is how
 //! each side notices that the other one is gone. The container ends after each job, and Docker starts
-//! it again without anything of the last one.
+//! it again without anything of the last one. What was tried could stay for a moment longer and
+//! pretend to be the next container. So until that connection is gone, no other one counts.
 
 #[cfg(test)]
 mod tests;
@@ -16,6 +17,7 @@ mod tests;
 use std::{
     convert::Infallible,
     fmt, fs,
+    future::pending,
     io::ErrorKind,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
@@ -64,6 +66,9 @@ const LONGEST: Duration = Duration::from_secs(60 * 60);
 /// For anything that the container sends, and until it has asked for something.
 const LONGEST_REQUEST: Duration = Duration::from_secs(60);
 const RETRY_AFTER: Duration = Duration::from_secs(1);
+/// After this, a container that was told to end probably never does.
+const ENDS_WITHIN: Duration = Duration::from_secs(30);
+const OVER: Bytes = Bytes::from_static(b"{\"over\":true}\n");
 /// npm opens 15.
 const MOST_CONNECTIONS: usize = 64;
 const MOST_AT_ONCE: usize = 8;
@@ -143,7 +148,7 @@ pub struct PartState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum State {
-    /// The container isn't there, or is just starting.
+    /// The container isn't there, is just starting, or hasn't ended after the last job.
     Missing,
     /// It is from another version of the swarm.
     Unfitting,
@@ -164,7 +169,8 @@ impl fmt::Display for NotStarted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Missing => {
-                "What builds it isn't running beside the server. Run ./deploy/start, and try again."
+                "What builds it isn't ready beside the server. Run ./deploy/start, and try again. \
+                 If that doesn't help, restart the container \"builder\"."
             }
             Self::Unfitting => {
                 "What builds it is from another version of the swarm. Run ./deploy/start, and try \
@@ -264,12 +270,15 @@ struct All {
     /// A container that has nothing to do.
     waiting: Option<Connection>,
     running: Option<Running>,
+    /// The connection of a container whose job is over. Until it is gone, code of the version that it
+    /// tried may still run, and nothing there can be told apart from the next container.
+    leaving: Option<Uuid>,
 }
 
 struct Connection {
     id: Uuid,
     fits: bool,
-    /// The container ends once this is dropped.
+    /// The container is told to end once this is dropped.
     line: mpsc::UnboundedSender<Bytes>,
 }
 
@@ -325,6 +334,7 @@ impl Drop for Left {
             tracing::warn!("the container that builds an agent program stopped in the middle");
             all.end(build, unfinished(GONE));
         }
+        all.leaving.take_if(|one| *one == self.connection);
         drop(all);
         self.builder.changed.send_replace(());
     }
@@ -335,6 +345,7 @@ impl All {
         let Some(running) = self.running.take_if(|one| one.id == build) else {
             return false;
         };
+        self.leaving = Some(running.connection.id);
         let ended = Ended {
             version: running.version,
             parts: running.parts,
@@ -542,14 +553,15 @@ async fn message<T: DeserializeOwned>(request: Request) -> Answer<T> {
     serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)
 }
 
-/// The answer stays open. One line in it brings the job, once there is one.
+/// The answer stays open until the container ends. One line in it brings the job, once there is one,
+/// and another one says that it is over.
 async fn connect(extract::State(builder): extract::State<Builder>, request: Request) -> Answer {
     let hello: Hello = message(request).await?;
     let (line, lines) = mpsc::unbounded_channel();
     let id = Uuid::new_v4();
     {
         let mut all = builder.all();
-        if all.waiting.is_some() || all.running.is_some() {
+        if all.waiting.is_some() || all.running.is_some() || all.leaving.is_some() {
             return Err(StatusCode::CONFLICT);
         }
         let is_same = |own: &Label| hello.version == VERSION && hello.source == own.source;
@@ -564,9 +576,20 @@ async fn connect(extract::State(builder): extract::State<Builder>, request: Requ
         builder,
         connection: id,
     };
-    let lines = stream::unfold((lines, left), async |(mut lines, left)| {
-        let line = lines.recv().await?;
-        Some((Ok::<_, Infallible>(line), (lines, left)))
+    let lines = stream::unfold((Some(lines), left), async |(lines, left)| {
+        let Some(mut lines) = lines else {
+            sleep(ENDS_WITHIN).await;
+            tracing::error!(
+                "the container that builds agent programs doesn't end after its job, so nobody can \
+                 try another version of OpenCode. Restart the container \"builder\""
+            );
+            // Only the container ends this, and with it `left`.
+            return pending().await;
+        };
+        Some(match lines.recv().await {
+            Some(line) => (Ok::<_, Infallible>(line), (Some(lines), left)),
+            None => (Ok(OVER), (None, left)),
+        })
     });
     Ok(Body::from_stream(lines).into_response())
 }
