@@ -453,12 +453,12 @@ test("Riley looks through, downloads and uploads files", async () => {
   await choose(one("a 100%.txt"), "Replace")
   await expect(one("a 100%.txt").getByText("Uploaded")).toBeVisible()
   expect(await inside("cd photos; cat 'a 100%.txt' 'a 100% (1).txt'")).toContain("thirdsecond")
-  // Over a slow connection, to cancel it halfway.
+  // Over a connection so slow that neither of the next two uploads ends by itself during this test.
   const network = await riley.context().newCDPSession(riley)
   await network.send("Network.enable")
   const speed = (uploadThroughput: number) =>
     network.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput })
-  await speed(300_000)
+  await speed(20_000)
   await upload({ name: "large.bin", text: Buffer.alloc(8_000_000) })
   await expect(one("large.bin").getByText(/^[1-9]\d?% of 8 MB/)).toBeVisible({ timeout: 20_000 })
   await expect(uploads.getByRole("button", { name: "Clear finished" })).toBeHidden()
@@ -491,8 +491,9 @@ test("Riley looks through, downloads and uploads files", async () => {
   expect(riley.url()).toBe(address)
   await expect(running).toBeVisible()
   await riley.screenshot({ path: "test-results/files-refused.png", fullPage: true })
-  await expect(one("slow.bin").getByText("Uploaded")).toBeVisible({ timeout: 30_000 })
+  // The upload survived all of that, and the rest of it arrives at full speed.
   await speed(-1)
+  await expect(one("slow.bin").getByText("Uploaded")).toBeVisible({ timeout: 30_000 })
 
   // A folder says what isn't in it, and whether all of it arrived.
   await folder.getByRole("link", { name: "workspace" }).click()
