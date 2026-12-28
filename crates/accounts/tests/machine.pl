@@ -164,7 +164,8 @@ $began = time;
 is('ten checks', join('', map { ask('check') } 1..10), $fine x 10);
 printf "#   took %d ms each\n", (time - $began) * 100;
 is('they leave nothing', root("systemctl list-units --all --plain --no-legend 'run-*.service'"), '');
-is('nor anything in the logs', root("journalctl --no-pager -u 'run-*' | grep -cE 'Started|Deactivated'"), 0);
+is('nor anything in the logs', root("journalctl --no-pager -u 'run-*' -u 'swarm-accounts\@*' | grep -cE 'Started|Deactivated'"), 0);
+is('problems are there', root("journalctl --no-pager -u 'swarm-accounts\@*' | grep -c 'Write MaxConnections=30 into it'"), 2);
 is('the helper never ran', -e "$FOLDER/70000/workspace/started" ? 'it did' : 'no', 'no');
 
 about 'what a sandbox gets';

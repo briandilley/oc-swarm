@@ -10,4 +10,7 @@ ExecStart=/usr/local/libexec/swarm-accounts
 StandardInput=socket
 StandardOutput=journal
 StandardError=journal
+SyslogLevel=warning
+# The worker asks again and again. This leaves out that each request began and ended.
+LogLevelMax=notice
 NoNewPrivileges=yes
