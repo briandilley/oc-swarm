@@ -379,6 +379,47 @@ async fn people_confirm_with_their_own_passkey() {
     refused(start, StatusCode::FORBIDDEN).await;
 }
 
+/// Whoever finds a device could use it otherwise. Browsers ask the device to check, but only the
+/// server can insist on it.
+#[tokio::test]
+async fn the_server_insists_that_the_device_checked_the_person() {
+    let (database, server, alex) = set_up().await;
+    let person = add(&alex, "/people", json!({ "username": "riley" })).await;
+    let link = create_link(&alex, &person).await;
+    let mut laptop = alex.add_passkey("Laptop").await;
+    database.run(LONG_AGO).await;
+    let browser = Browser::new(&server, "");
+
+    laptop.unlocked = false;
+    let answer = browser.try_signing_in_with(&mut laptop).await;
+    refused(answer, StatusCode::UNAUTHORIZED).await;
+    assert!(!browser.is_signed_in().await);
+    let confirm = async |laptop: &mut Passkey| {
+        let options = alex.ask("/confirm/passkey/start").await;
+        assert_eq!(options["userVerification"], "required");
+        alex.post("/confirm/passkey", laptop.sign(&options)).await
+    };
+    let answer = confirm(&mut laptop).await;
+    refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(alex.json("/ways-to-sign-in").await["confirmed"], false);
+
+    // The same passkey is right once its device has checked.
+    laptop.unlocked = true;
+    done(confirm(&mut laptop).await).await;
+    done(browser.try_signing_in_with(&mut laptop).await).await;
+
+    // Neither can anyone add one like that, on the page or with a link.
+    let mut found = Passkey::new();
+    found.unlocked = false;
+    let answer = alex.try_adding(&mut found, "Found").await;
+    refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let riley = Browser::new(&server, "");
+    let answer = riley.try_setting_up_with(&link, "", &mut found).await;
+    refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    found.unlocked = true;
+    done(alex.try_adding(&mut found, "Found").await).await;
+}
+
 #[tokio::test]
 async fn a_restored_server_lets_in_only_the_passkeys_of_administrators() {
     let (database, mut server, alex) = set_up().await;

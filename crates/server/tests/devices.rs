@@ -413,6 +413,23 @@ async fn a_device_token_works_nowhere_else() {
         (Method::POST, "/sign-out"),
         (Method::POST, "/device-requests/find"),
         (Method::POST, "/device-requests/answer"),
+        // Whoever has the token must never get a way in that stays.
+        (Method::GET, "/ways-to-sign-in"),
+        (Method::POST, "/confirm"),
+        (Method::POST, "/confirm/passkey/start"),
+        (Method::POST, "/confirm/passkey"),
+        (Method::POST, "/passkeys/start"),
+        (Method::POST, "/passkeys"),
+        (
+            Method::PATCH,
+            "/passkeys/00000000-0000-0000-0000-000000000000",
+        ),
+        (
+            Method::DELETE,
+            "/passkeys/00000000-0000-0000-0000-000000000000",
+        ),
+        (Method::PUT, "/password"),
+        (Method::DELETE, "/password"),
     ] {
         let request = || {
             let body = json!({ "code": waiting.code, "approve": true, "username": "eve" });
