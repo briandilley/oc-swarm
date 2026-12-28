@@ -12,10 +12,12 @@ use swarm_worker::{
     links::{Links, Running},
     network::Network,
 };
+use tempfile::NamedTempFile;
 use tokio::{
     sync::watch,
     time::{sleep, timeout},
 };
+use tracing::subscriber::DefaultGuard;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 /// What a daemon leaves behind, with a login in each place that could have one.
@@ -114,6 +116,7 @@ async fn a_program_only_gets_a_copy_without_logins() {
 #[tokio::test]
 async fn a_program_that_cant_go_on_says_at_which_step_and_nothing_else() {
     const SILENT: &str = "Its check ended without saying why.";
+    let (log, _logging) = log();
     let daemon = Daemon::new().await;
     daemon.inside(FILES).await;
     let before = daemon.inside(LIST).await;
@@ -123,7 +126,7 @@ async fn a_program_that_cant_go_on_says_at_which_step_and_nothing_else() {
             "go on with an older session",
         ),
         (
-            "console.log('Buy a present for Alex'); process.exit(1)",
+            "console.log('Buy a present for Alex'); console.error('For Alex: a present'); process.exit(7)",
             SILENT,
         ),
         ("process.kill(process.pid, 'SIGKILL')", SILENT),
@@ -132,6 +135,41 @@ async fn a_program_that_cant_go_on_says_at_which_step_and_nothing_else() {
         assert_eq!(tried, Err(problem.into()));
         assert_eq!(daemon.inside(LIST).await, before);
     }
+    let log = fs::read_to_string(log.path()).unwrap();
+    assert!(
+        log.contains("go on with an older session") && log.contains("code=7"),
+        "{log}"
+    );
+    assert!(!log.contains("present"), "{log}");
+}
+
+/// Returns the file with all that this thread logs, for as long as the other one is there.
+fn log() -> (NamedTempFile, DefaultGuard) {
+    let file = NamedTempFile::new().unwrap();
+    let log = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Arc::new(file.reopen().unwrap()));
+    (file, tracing::subscriber::set_default(log.finish()))
+}
+
+#[tokio::test]
+async fn a_copy_that_fails_leaves_nothing_behind() {
+    let (log, _logging) = log();
+    let daemon = Daemon::new().await;
+    daemon.inside(FILES).await;
+    let before = daemon.inside(LIST).await;
+    let unreadable = ".local/share/opencode/storage/Alex";
+    let make = format!("touch {unreadable}; chmod 0 {unreadable}");
+    assert_eq!(daemon.inside(&make).await, "");
+    let problem = daemon.fits(WORKS, copy::LONGEST).await.unwrap_err();
+    assert!(problem.contains("couldn't make a copy"), "{problem}");
+    daemon.inside(&format!("rm -f {unreadable}")).await;
+    assert_eq!(daemon.inside(LIST).await, before);
+    let log = fs::read_to_string(log.path()).unwrap();
+    assert!(
+        log.contains("Permission denied") && !log.contains("Alex"),
+        "{log}"
+    );
 }
 
 #[tokio::test]

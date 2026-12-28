@@ -56,6 +56,9 @@ pub async fn fits(
     longest: Duration,
 ) -> anyhow::Result<Result<(), String>> {
     let tried = timeout(longest, check(links, id, program)).await;
+    if tried.is_err() {
+        tracing::warn!(agent = id, "the check on a copy took too long");
+    }
     // Whatever came out. People may delete a session later, and it would still be in there.
     remove(links, id).await?;
     tried.unwrap_or_else(|_| Ok(Err(TOO_LONG.into())))
@@ -64,34 +67,53 @@ pub async fn fits(
 /// Ends all that runs for a daemon, such as a check, and removes the copy, if there is one.
 pub async fn remove(links: &Arc<Links>, id: &str) -> anyhow::Result<()> {
     end_all(links, id).await?;
-    let (code, _) = run(links, id, &["rm", "-rf", COPY, PROGRAM]).await?;
+    let Ended { code, .. } = run(links, id, &["rm", "-rf", COPY, PROGRAM]).await?;
     anyhow::ensure!(code == 0, "can't remove a copy of what a daemon has");
     Ok(())
 }
 
 async fn check(links: &Arc<Links>, id: &str, program: &[u8]) -> anyhow::Result<Result<(), String>> {
-    match run(links, id, &["sh", "-c", MAKE]).await?.0 {
+    let made = run(links, id, &["sh", "-c", MAKE]).await?;
+    match made.code {
         0 => {}
         // Every program can begin with nothing, and the host has tried that already.
         NOTHING_THERE => return Ok(Ok(())),
         FULL => return Ok(Err(NO_ROOM.into())),
-        _ => return Ok(Err(NOT_COPIED.into())),
+        code => {
+            // What comes before the reason can be the name of a file.
+            let reason = clean(made.problem.rsplit(": ").next().unwrap_or_default());
+            tracing::warn!(agent = id, code, reason, "can't copy what a daemon has");
+            return Ok(Err(NOT_COPIED.into()));
+        }
     }
     let folders = folders_of(links, id).map_err(anyhow::Error::msg)?;
     write(links, id, &folders.at_home(PROGRAM), program).await?;
     // With threads for V8, Node 24 can hang forever when it ends (nodejs/node#64274).
     let command = ["node", "--single-threaded", PROGRAM, "check", COPY];
-    let (code, last) = run(links, id, &command).await?;
+    let Ended { code, last, .. } = run(links, id, &command).await?;
     if code == 0 {
         return Ok(Ok(()));
     }
-    // Anything else could be about a conversation.
+    // Anything else could quote a conversation, so it isn't even in the log.
     let part = last.strip_prefix("failed: ").map(clean);
-    Ok(Err(part.unwrap_or_else(|| SILENT.into())))
+    let problem = part.unwrap_or_else(|| SILENT.into());
+    tracing::warn!(
+        agent = id,
+        code,
+        problem,
+        "a program can't go on with a copy"
+    );
+    Ok(Err(problem))
 }
 
-/// Returns how a command ended, and the last line that it said.
-async fn run(links: &Arc<Links>, id: &str, command: &[&str]) -> anyhow::Result<(i32, String)> {
+/// How a command ended, with the last line of its output and of its problems.
+struct Ended {
+    code: i32,
+    last: String,
+    problem: String,
+}
+
+async fn run(links: &Arc<Links>, id: &str, command: &[&str]) -> anyhow::Result<Ended> {
     let folders = folders_of(links, id).map_err(anyhow::Error::msg)?;
     let run = Run {
         command: command.iter().map(|&part| part.into()).collect(),
@@ -100,12 +122,18 @@ async fn run(links: &Arc<Links>, id: &str, command: &[&str]) -> anyhow::Result<(
         ..Default::default()
     };
     let mut stream = ask(links, id, helper_request::Body::Run(run)).await?;
-    let mut said = Said::default();
+    let (mut said, mut problems) = (Said::default(), Said::default());
     loop {
         match reply(&mut stream).await? {
             Some(Body::Stdout(text)) => said.output(&text),
-            Some(Body::Stderr(text)) => said.problems(&text),
-            Some(Body::Exit(code)) => return Ok((code, said.last_line())),
+            Some(Body::Stderr(text)) => problems.output(&text),
+            Some(Body::Exit(code)) => {
+                return Ok(Ended {
+                    code,
+                    last: said.last_line(),
+                    problem: problems.last_line(),
+                });
+            }
             Some(Body::Problem(problem)) => anyhow::bail!(problem),
             _ => anyhow::bail!("unexpected answer from the helper"),
         }
