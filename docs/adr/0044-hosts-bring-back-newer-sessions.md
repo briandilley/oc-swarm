@@ -82,6 +82,9 @@ a minute, the page "Sessions" says so. Until there is an answer, prompts that wa
 the backup don't run, because nobody knows whether they did already. Their sessions say that too.
 After a day they are taken back, like any prompt that waits for so long.
 
+Without an answer, no agent hears that the server lost its call to a shared tool either. It would go
+on, and its session may be one that has to stop.
+
 ## Why not something else
 
 - **Copying each entry to a second place** would make a restore complete without the hosts. But it is

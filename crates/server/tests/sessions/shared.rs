@@ -69,7 +69,7 @@ impl Laptop {
         self.post("/sharing", body).await
     }
 
-    async fn share(&self) {
+    pub async fn share(&self) {
         done(self.announce(self.servers("Does it")).await).await;
     }
 
@@ -79,7 +79,7 @@ impl Laptop {
     }
 
     /// Waits for a call.
-    async fn call(&self) -> Value {
+    pub async fn call(&self) -> Value {
         let call = async {
             loop {
                 let next = self.next(&[]).await;

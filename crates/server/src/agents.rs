@@ -857,10 +857,16 @@ impl Inner {
 
     /// After a daemon was away, answers the calls that the server forgot. Doing one again could
     /// do something twice. Nobody knows any more which session one belongs to, so all wait until
-    /// those that have to stop have done so.
+    /// those that have to stop have done so. After a restore, that can also be one that the server
+    /// doesn't know yet.
     async fn answer_lost_calls(&self, agent: &Agent, followed: &Followed) -> anyhow::Result<()> {
         let calls = lock(&followed.lost_calls).clone();
-        if calls.is_empty() || self.has_to_stop(agent, None).await {
+        if calls.is_empty() {
+            return Ok(());
+        }
+        // First, because those that it finds have to stop too.
+        let needs = comeback::needs(&self.pool, agent.id).await?;
+        if needs == Some(comeback::Needs::Sessions) || self.has_to_stop(agent, None).await {
             return Ok(());
         }
         for call in calls {

@@ -579,6 +579,61 @@ async fn a_waiting_prompt_stays_until_its_daemon_can_answer() {
     assert_eq!(riley.json("/sessions/missing").await, json!([]));
 }
 
+/// A call that only the daemon knows can be from a session that only the daemon knows. The answer
+/// would have its agent go on.
+#[tokio::test]
+async fn a_lost_call_waits_until_its_session_is_known() {
+    let daemon = usage::changed_daemon(LIAR);
+    let folder = daemon.path().to_str().unwrap();
+    let mut place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let old = place.start("say: Before").await;
+    turn(&place, &old, 0).await;
+    let backup = place.back_up().await;
+    place.home.start_server_again().await;
+    let Home { alex, host, .. } = &place.home;
+    alex.wait_until_online(host, true).await;
+    let laptop = shared::Laptop::new(&place, &place.home.riley, "Laptop").await;
+    laptop.share().await;
+    let session = place.start("shared_browser_open: {}\nsay: Never").await;
+    let question = asks(&place, &session, 0).await;
+    allow(&place, &session, &question).await;
+    laptop.call().await;
+    let asked = place.asked.by_agents().len();
+    place.answers("nonsense").await;
+    place.home.kill_worker().await;
+    place.restore(backup).await;
+    let Home { alex, riley, .. } = &place.home;
+    done(alex.sign_in("alex", PASSWORD).await).await;
+    done(alex.post("/open", Value::Null).await).await;
+    done(riley.sign_in("riley", PASSWORD).await).await;
+    place.home.start_worker_again().await;
+    let cant_tell = async {
+        let why = "can't see yet which sessions an agent daemon has";
+        while !place.home.server.log().contains(why) {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let cant_tell = timeout(Duration::from_secs(60), cant_tell).await;
+    assert!(cant_tell.is_ok(), "{}", place.home.server.log());
+    // The server had time to answer the call more than once.
+    sleep(Duration::from_secs(6)).await;
+    assert_eq!(place.home.database.count("sessions").await, "1");
+
+    let daemon = place.daemon().await;
+    docker(&["exec", &daemon, "rm", "-f", "/home/agent/lie"]).await;
+    let both = |all: &Value| all.as_array().is_some_and(|all| all.len() == 2);
+    place.home.riley.wait_for("/sessions", both).await;
+    place.all_is_back().await;
+    let history = place.history(&session).await;
+    assert_eq!(of(&history, "tool").len(), 1, "{history:?}");
+    assert!(
+        !json!(history).to_string().contains("lost this call"),
+        "{history:?}"
+    );
+    assert!(of(&history, "text").is_empty(), "{history:?}");
+    assert_eq!(place.asked.by_agents().len(), asked);
+}
+
 /// The server can be open before the host is back, which then never heard that it has to stop.
 #[tokio::test]
 async fn work_since_the_backup_stops() {
