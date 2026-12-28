@@ -181,15 +181,45 @@ impl FakeWorker {
     /// the server disconnects.
     pub async fn receive(&mut self) -> Option<server_message::Body> {
         loop {
-            let frame = timeout(PATIENCE, self.socket.next()).await.unwrap()?;
-            let tungstenite::Message::Binary(bytes) = frame.ok()? else {
-                return None;
-            };
-            match ServerMessage::decode(bytes).unwrap().body {
-                Some(server_message::Body::Sandboxes(_) | server_message::Body::Tunnel(_)) => {}
-                body => return body,
+            match self.next().await? {
+                server_message::Body::Sandboxes(_) | server_message::Body::Tunnel(_) => {}
+                body => return Some(body),
             }
         }
+    }
+
+    /// Waits until this sandbox should be like this, and then reports what became of it.
+    pub async fn follow(&mut self, sandbox: &str, wanted: Wanted, status: Status) {
+        let asked = async {
+            loop {
+                if let Some(server_message::Body::Sandboxes(list)) = self.next().await {
+                    let mut all = list.sandboxes.iter();
+                    if all.any(|one| one.id == sandbox && one.wanted() == wanted) {
+                        return;
+                    }
+                }
+            }
+        };
+        timeout(PATIENCE, asked).await.unwrap();
+        let report = SandboxReport {
+            id: sandbox.into(),
+            status: status.into(),
+            ..Default::default()
+        };
+        let reports = SandboxReports {
+            reports: vec![report],
+            ..Default::default()
+        };
+        self.send(worker_message::Body::SandboxReports(reports))
+            .await;
+    }
+
+    async fn next(&mut self) -> Option<server_message::Body> {
+        let frame = timeout(PATIENCE, self.socket.next()).await.unwrap()?;
+        let tungstenite::Message::Binary(bytes) = frame.ok()? else {
+            return None;
+        };
+        ServerMessage::decode(bytes).unwrap().body
     }
 
     /// Says hello and returns why the server refused, if it did.

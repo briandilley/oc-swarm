@@ -113,7 +113,9 @@ Another backup shouldn't be restored after that, because what hosts deleted coul
 
 The server accepts workers from `OLDEST_WORKER` to `PROTOCOL_VERSION`, so hosts can be updated
 after it. Both numbers are in `crates/protocol/src/lib.rs`, with the rule for raising them. This
-is how the server and OpenCode's plugin already work.
+is how the server and OpenCode's plugin already work. What the oldest version says and understands
+is saved next to them. Tests compare it with the messages of today, and have the server work with a
+stand-in for that version's agent daemon.
 
 One number is enough for the worker, the agent daemon and the helper. The worker brings the other
 two. Each time it starts, it ends any daemon that still runs and writes its own one before it

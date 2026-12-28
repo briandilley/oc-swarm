@@ -3,6 +3,8 @@
 
 #[path = "sessions/files.rs"]
 mod files;
+#[path = "sessions/oldest.rs"]
+mod oldest;
 #[path = "sessions/personal.rs"]
 mod personal;
 #[path = "sessions/private.rs"]

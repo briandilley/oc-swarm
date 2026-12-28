@@ -1,0 +1,283 @@
+syntax = "proto3";
+
+package swarm.v1;
+
+// The host worker opens one WebSocket to the server. The server sends a
+// Challenge, the worker answers with WorkerHello, and the server either welcomes
+// or rejects it. Everything else follows a Welcome.
+
+message ServerMessage {
+  oneof body {
+    Challenge challenge = 1;
+    Welcome welcome = 2;
+    Rejected rejected = 3;
+    Authorized authorized = 4;
+    Sandboxes sandboxes = 5;
+    // Part of the connection that carries requests to sandboxes. See sandbox.proto.
+    bytes tunnel = 6;
+  }
+}
+
+message WorkerMessage {
+  oneof body {
+    WorkerHello hello = 1;
+    Heartbeat heartbeat = 2;
+    SandboxReports sandbox_reports = 3;
+    bytes tunnel = 4;
+    Backends backends = 5;
+    ClaudeCode claude_code = 6;
+  }
+}
+
+message Challenge {
+  uint32 protocol_version = 1;
+  // Random and used once, so an old answer is worthless.
+  bytes nonce = 2;
+}
+
+message WorkerHello {
+  uint32 protocol_version = 1;
+  string worker_version = 2;
+  // For example "linux x86_64".
+  string platform = 3;
+  // The host's Ed25519 public key, and proof that the worker has the private one.
+  bytes public_key = 4;
+  bytes signature = 5;
+  // Registers the key. Empty once the host has joined.
+  string code = 6;
+  // The outage limit passed, or the computer restarted, so the worker has stopped
+  // every sandbox. Only their owners start them again.
+  bool locked = 7;
+  // Hosts that this computer was before it joined again. See Welcome.
+  repeated string earlier_host_ids = 8;
+  // Empty while joining.
+  repeated Backend backends = 9;
+}
+
+// A way of making sandboxes that this worker has.
+message Backend {
+  string name = 1;
+  // For people, such as "Docker".
+  string label = 2;
+  // What can run inside: "linux", "windows" or "macos".
+  repeated string systems = 3;
+  // Why it can't be used right now, in words that tell an administrator what to do.
+  string problem = 4;
+  // The images to choose from. Empty if it downloads whatever it is asked for.
+  repeated string images = 5;
+  // Whether it uses container images. Agents need one that does, on every machine.
+  bool containers = 6;
+  // What this host can't prevent, although it can be used, and what to do about that.
+  string warning = 7;
+  // The least memory that a sandbox can have.
+  uint32 least_memory_mb = 8;
+}
+
+// Everything in the hello's list, sent again after it changes.
+message Backends {
+  repeated Backend backends = 1;
+}
+
+message Welcome {
+  string host_name = 1;
+  Authorized authorized = 2;
+  // Marks what this host creates, so that it never touches anything else.
+  string host_id = 3;
+  // The earlier hosts that an administrator removed. The worker deletes what is
+  // left of them.
+  repeated string removed_host_ids = 4;
+}
+
+// The server disconnects after sending this. It can come at any time.
+message Rejected {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_PROTOCOL_VERSION = 1;
+    REASON_CODE_INVALID = 2;
+    REASON_UNKNOWN_HOST = 3;
+    REASON_BAD_SIGNATURE = 4;
+    REASON_KEY_RETIRED = 5;
+    // An administrator removed the host. The worker deletes its sandboxes.
+    REASON_REMOVED = 6;
+  }
+  Reason reason = 1;
+  // The version the server speaks, so the worker can say which side is older.
+  uint32 protocol_version = 2;
+}
+
+// Sent by the worker every few seconds.
+message Heartbeat {
+  uint64 number = 1;
+  // Missing until the worker has measured it.
+  HostUsage usage = 2;
+}
+
+// How busy the whole computer is, including with other work.
+message HostUsage {
+  uint32 processors = 1;
+  // Of all processors together, from 0 to 100.
+  float cpu_percent = 2;
+  uint64 memory_bytes = 3;
+  uint64 memory_used_bytes = 4;
+  repeated Disk disks = 5;
+}
+
+message Disk {
+  // Where it is mounted.
+  string path = 1;
+  uint64 bytes = 2;
+  uint64 used_bytes = 3;
+}
+
+// The server's answer, sent only after checking that the host still belongs to
+// the swarm. The host may work until this long after it asked.
+message Authorized {
+  uint64 heartbeat_number = 1;
+  uint32 outage_limit_seconds = 2;
+}
+
+// Every sandbox that the server knows on this host. Sent after a Welcome, after each
+// change and every few seconds.
+//
+// The worker only stops others that it made, and reports them as kept. A server that was
+// restored from a backup doesn't know what is newer than that.
+message Sandboxes {
+  repeated Sandbox sandboxes = 1;
+  repeated Machine machines = 2;
+  // For all machines together.
+  Limits limits = 3;
+  reserved 4;
+  // Those of the kept ones that somebody deleted. The worker deletes them too.
+  repeated string removed_ids = 5;
+}
+
+message Machine {
+  string id = 1;
+  Network network = 2;
+  Limits limits = 3;
+}
+
+// What sandboxes may take together. Missing means no limit. Running sandboxes count
+// with everything they may use, and storage counts as measured.
+message Limits {
+  optional uint32 running = 1;
+  optional uint32 cpu_millis = 2;
+  optional uint32 memory_mb = 3;
+  // Only stops new sandboxes.
+  optional uint32 storage_mb = 4;
+}
+
+// Where a machine's sandboxes may connect. Never the host or private networks.
+message Network {
+  // Anywhere on the internet, instead of only to the destinations.
+  bool public = 1;
+  // Such as "example.com", "*.example.com" or "example.com:8443".
+  repeated string destinations = 2;
+}
+
+message Sandbox {
+  enum Wanted {
+    WANTED_UNSPECIFIED = 0;
+    WANTED_RUNNING = 1;
+    WANTED_STOPPED = 2;
+    WANTED_DELETED = 3;
+  }
+  string id = 1;
+  string owner_id = 2;
+  string machine_id = 3;
+  Wanted wanted = 4;
+  // If it is missing now, its files are lost, so don't quietly make a new one.
+  bool has_run = 5;
+  string backend = 6;
+  string image = 7;
+  // 1000 is one processor.
+  uint32 cpu_millis = 8;
+  uint32 memory_mb = 9;
+  // Present if it holds its owner's agent daemon instead of project code. It then
+  // has no machine, and the worker chooses the image.
+  Agent agent = 10;
+  // For commits there, unless its owner chose something else in it.
+  Author author = 11;
+}
+
+message Author {
+  string name = 1;
+  string email = 2;
+}
+
+message Agent {
+  // The AI services that it may reach, like in Network.
+  repeated string destinations = 1;
+  // Whether its owner uses their Claude plan or signs in to it. The worker then
+  // downloads Claude Code from Anthropic, once for all agents.
+  bool claude = 2;
+  // Another number each time its owner asks to sign in, and 0 while they don't. If the
+  // download failed, the worker then tries again sooner than it would by itself.
+  int64 claude_asked = 3;
+}
+
+// Whether agents can use Claude Code. Sent after it changes.
+message ClaudeCode {
+  bool ready = 1;
+  // Why it couldn't be downloaded. Shown to people who want to sign in.
+  string problem = 2;
+  // How much of it has arrived.
+  uint32 percent = 3;
+}
+
+// The state of every sandbox on the server's list. Sent whenever it changes and
+// in answer to each list.
+message SandboxReports {
+  repeated SandboxReport reports = 1;
+  // Those that aren't on the list, for as long as they exist.
+  repeated Kept kept = 2;
+}
+
+// A sandbox that the server didn't name.
+message Kept {
+  string id = 1;
+  string owner_id = 2;
+  // Empty if it holds its owner's agent daemon.
+  string machine_id = 3;
+  string backend = 4;
+  // Missing until the worker has measured it.
+  optional uint64 disk_bytes = 5;
+}
+
+message SandboxReport {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    STATUS_PREPARING = 1;
+    STATUS_RUNNING = 2;
+    STATUS_STOPPED = 3;
+    STATUS_FAILED = 4;
+    // It was wanted deleted, and nothing is left of it.
+    STATUS_GONE = 5;
+  }
+  string id = 1;
+  Status status = 2;
+  // Why it failed, in words to show its owner.
+  string problem = 3;
+  // Missing until the worker has measured it.
+  SandboxUsage usage = 4;
+  // The latest first.
+  repeated Refused refused = 5;
+}
+
+// A connection that wasn't allowed.
+message Refused {
+  string destination = 1;
+  // In words to show the sandbox's owner.
+  string reason = 2;
+  uint32 count = 3;
+  // In seconds since 1970.
+  uint64 last_at = 4;
+}
+
+message SandboxUsage {
+  // 1000 is one whole processor.
+  uint32 cpu_millis = 1;
+  uint64 memory_bytes = 2;
+  // What it added to its image. Measured less often than the rest.
+  optional uint64 disk_bytes = 3;
+}

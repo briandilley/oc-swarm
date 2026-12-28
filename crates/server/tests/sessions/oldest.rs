@@ -1,0 +1,79 @@
+//! The server with the oldest agent daemon that it lets in.
+
+use std::{fs, path::Path};
+
+use swarm_protocol::OLDEST_WORKER;
+
+use super::*;
+use support::browser::sent_file;
+
+#[tokio::test]
+async fn the_oldest_agent_daemon_still_works() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let stand_in = format!("../protocol/oldest/{OLDEST_WORKER}/agent-daemon.mjs");
+    let stand_in = fs::read_to_string(here.join(stand_in)).unwrap();
+    let daemon = usage::daemon(|_| stand_in);
+    let folder = daemon.path().to_str().unwrap();
+    let mut place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let session = place.start("ls").await;
+    let question = asks(&place, &session, 0).await;
+    allow(&place, &session, &question).await;
+    let entries = turn(&place, &session, 0).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Still here");
+    let shown = place.wait_for_state(&session, "idle").await;
+    assert_eq!(shown["title"], "The oldest");
+    let riley = &place.home.riley;
+    let counted = |session: &Value| session["used"]["input"] == 1000;
+    riley.wait_for(&session, counted).await;
+    let changes = format!("{session}/changes");
+    let changes = done(riley.post(&changes, json!({})).await).await;
+    assert_eq!(changes["files"].as_array().unwrap().len(), 2);
+    assert_eq!(changes["ignored"], 2);
+
+    // It still knows what a new server has to hear.
+    place.home.restart_server().await;
+    let riley = &place.home.riley;
+    let file = sent_file(riley, "notes.txt", "Read this").await;
+    let prompt = json!({ "text": "ls again", "files": [file] });
+    done(riley.post(&format!("{session}/prompts"), prompt).await).await;
+    asks(&place, &session, last_number(&entries)).await;
+    let is_there = |entries: &[Value]| !of(entries, "prompt").is_empty();
+    let prompted = until(&place, &session, last_number(&entries), is_there).await;
+    assert_eq!(
+        of(&prompted, "prompt")[0]["files"],
+        json!([{ "name": "notes.txt", "bytes": 9 }])
+    );
+    done(riley.post(&format!("{session}/stop"), json!({})).await).await;
+    let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    riley.wait_for(&session, is_idle).await;
+    let before = personal::latest_in(&place, &session).await;
+    place.prompt(&session, "use a shared tool").await;
+    let shared = turn(&place, &session, before).await;
+    let result = of(&shared, "result")[0];
+    assert_eq!(result["failed"], true);
+    assert_eq!(result["text"], "This tool isn't shared any more.");
+    done(riley.delete(&session).await).await;
+    place.host_deleted_all().await;
+
+    let log = place.home.worker_files.log.text();
+    assert!(!log.contains("wrong request"), "{log}");
+    // Signing out of a Claude plan has no body that could change.
+    for request in [
+        "connections",
+        "tools",
+        "follow",
+        "prompts",
+        "prompts-with-files",
+        "calls",
+        "answers",
+        "stop",
+        "usage",
+        "changes",
+        "remove",
+    ] {
+        assert!(
+            log.contains(&format!("understood {request}")),
+            "{request}: {log}"
+        );
+    }
+}

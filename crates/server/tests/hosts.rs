@@ -7,12 +7,13 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use support::{
     Server, TestDatabase,
-    browser::{Browser, add_machine, audit, done, refused, set_up},
+    browser::{Browser, add, add_machine, audit, done, person, refused, set_access, set_up},
     command,
     worker::{FakeWorker, TestHost, add_host, create_code, running_host, signal},
 };
 use swarm_protocol::v1::{
-    Disk, Heartbeat, HostUsage, rejected::Reason, server_message, worker_message,
+    Backend, Disk, Heartbeat, HostUsage, rejected::Reason, sandbox::Wanted, sandbox_report::Status,
+    server_message, worker_message,
 };
 use swarm_protocol::{OLDEST_WORKER, PROTOCOL_VERSION};
 use tokio::{process::Command, time::Instant};
@@ -307,6 +308,50 @@ async fn incompatible_versions_are_explained() {
         })
         .await;
     }
+}
+
+/// What it says and understands is compared in `crates/protocol/tests/oldest.rs`.
+#[tokio::test]
+async fn the_oldest_worker_still_runs_sandboxes() {
+    let (_database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Old laptop").await;
+    let code = create_code(&alex, &host).await;
+    let mut worker = FakeWorker::connect(&server).await;
+    let mut hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+    hello.protocol_version = OLDEST_WORKER;
+    hello.backends = vec![Backend {
+        name: "docker".into(),
+        label: "Docker".into(),
+        systems: vec!["linux".into()],
+        containers: true,
+        least_memory_mb: 64,
+        ..Default::default()
+    }];
+    worker.introduce(hello).await.unwrap();
+
+    let settings = add_machine(&alex, &host, "Linux", "linux").await;
+    let limits = json!({ "backend": "docker", "image": "test", "cpuMillis": 500, "memoryMb": 128 });
+    done(alex.patch(&settings, json!({ "sandboxes": limits })).await).await;
+    set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
+    let id = settings.rsplit('/').next().unwrap();
+    let sandboxes = format!("/machines/{id}/sandboxes");
+    let sandbox = add(&alex, &sandboxes, json!({ "name": "Tests" })).await;
+    let id = sandbox.rsplit('/').next().unwrap();
+    let path = format!("/sandboxes/{id}");
+    let state = async |expected: &str| {
+        alex.wait_for(&path, |sandbox| sandbox["state"] == expected)
+            .await
+    };
+
+    worker.follow(id, Wanted::Running, Status::Running).await;
+    state("running").await;
+    done(alex.patch(&path, json!({ "running": false })).await).await;
+    worker.follow(id, Wanted::Stopped, Status::Stopped).await;
+    state("stopped").await;
+    done(alex.delete(&path).await).await;
+    worker.follow(id, Wanted::Deleted, Status::Gone).await;
+    alex.wait_for(&sandboxes, |all| all.as_array().is_some_and(Vec::is_empty))
+        .await;
 }
 
 #[tokio::test]

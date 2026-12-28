@@ -20,6 +20,8 @@ pub const PROTOCOL_VERSION: u32 = 27;
 /// field restricts something, such as what a sandbox may reach. It is also needed when a daemon
 /// can't read a request any more. Leave it when older workers only lack something new that they
 /// refuse or that nobody can ask them for.
+///
+/// `oldest/` has what this version says and understands, and tests compare that with today.
 pub const OLDEST_WORKER: u32 = 27;
 
 /// Where workers connect.

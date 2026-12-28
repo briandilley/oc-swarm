@@ -156,6 +156,11 @@ impl Place {
 
 /// The folder with the agent daemon, where this comes before its program.
 pub(super) fn changed_daemon(before: &str) -> TempDir {
+    daemon(|real| format!("{before}\n{real}"))
+}
+
+/// The folder with the agent daemon and the helper, after changing the daemon's program.
+pub fn daemon(change: impl FnOnce(String) -> String) -> TempDir {
     let from = Path::new(env!("CARGO_BIN_EXE_swarm-server")).with_file_name("../sandbox");
     let folder = tempfile::tempdir().unwrap();
     for file in fs::read_dir(from).unwrap() {
@@ -164,7 +169,7 @@ pub(super) fn changed_daemon(before: &str) -> TempDir {
     }
     let program = folder.path().join("agent-daemon.mjs");
     let real = fs::read_to_string(&program).unwrap();
-    fs::write(&program, format!("{before}\n{real}")).unwrap();
+    fs::write(&program, change(real)).unwrap();
     folder
 }
 
