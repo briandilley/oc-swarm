@@ -192,8 +192,8 @@ pub async fn change_ready(
     Ok(changed)
 }
 
-/// Gives a session what was chosen for it, if anything was. Both have to be locked. Says so in its history
-/// once the agent has done something there.
+/// Gives a session what was chosen for it, if anything was. Both have to be locked. Says so in its
+/// history once the agent has done something there.
 async fn change_now(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Vec<Update>> {
     let changed: Option<(String, String, bool)> = sqlx::query_as(
         "WITH next AS (DELETE FROM next_models WHERE session_id = $1 RETURNING *)

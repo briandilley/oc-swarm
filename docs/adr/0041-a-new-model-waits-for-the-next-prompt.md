@@ -60,12 +60,13 @@ has to do this:
    the server only replaces a connection that can't be used any more.
 5. **Read the answer.** 204: it counts from the next prompt. Say so if the agent still works. 409:
    show the server's words and the session as it is now, and let the person choose again. Never
-   send the choice again with a newer number by itself. After a lost connection, the same request with the
-   same number is safe, unless the person chose something else since.
+   send the choice again with a newer number by itself. After a lost connection, the same request
+   with the same number is safe, unless the person chose something else since.
 6. **Show the entry** `{ "type": "model", "model", "connection" }` in the history, where the change
    counted. `connection` is a name, which people choose, so show it as plain text.
 
-A plugin from before this change leaves the entry out, and the rest of the conversation stays as it was.
+A plugin from before this change leaves the entry out, and the rest of the conversation stays as
+it was.
 
 ## Consequences
 
