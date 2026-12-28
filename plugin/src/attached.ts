@@ -47,16 +47,30 @@ const ENDINGS: Record<string, string> = {
   "text/plain": ".txt",
 }
 
+/** How much may wait here together. Files can stay for long, such as when someone never sends the prompt. */
+const ROOM = 5 * LARGEST
+
 export class AttachedFiles {
+  /** By session. */
   private readonly dropped = new Map<string, Dropped[]>()
-  private readonly taken = new Map<string, Attached[]>()
+  /** By prompt. */
+  private readonly taken = new Map<string, { session: string; files: Attached[] }>()
+  private readonly room: number
   private count = 0
+
+  constructor(room = ROOM) {
+    this.room = room
+  }
 
   /**
    * Reads files that were dropped on the prompt of a session, because a screenshot may be gone soon. Returns
-   * what stands for them in the prompt, or nothing if what was pasted isn't only paths of files.
+   * what stands for them in the prompt and where they are, or nothing if what was pasted isn't only paths of files.
    */
-  async drop(session: string, pasted: string, prompt: string): Promise<string | undefined> {
+  async drop(
+    session: string,
+    pasted: string,
+    prompt: string,
+  ): Promise<{ labels: string; paths: string[] } | undefined> {
     for (const paths of pathsIn(pasted)) {
       const found = await find(paths)
       if (!found) continue
@@ -71,8 +85,11 @@ export class AttachedFiles {
         this.count += 1
         more.push({ ...one, label: `[File ${this.count}: ${inLine(one.name).replace(/[[\]]/g, "-")}]` })
       }
+      // As the newest.
+      this.dropped.delete(session)
       this.dropped.set(session, [...before, ...more])
-      return more.map(({ label }) => label).join(" ")
+      this.makeRoom(session)
+      return { labels: more.map(({ label }) => label).join(" "), paths: found.map(whereIs) }
     }
     return
   }
@@ -101,16 +118,33 @@ export class AttachedFiles {
       room -= one.contents.length
       all.push(one)
     }
-    if (all.length) this.taken.set(message, all)
+    if (all.length) this.taken.set(message, { session, files: all })
+    this.makeRoom(session, message)
     return all.map(({ name }) => name)
   }
 
-  /** What goes with a prompt, unless OpenCode restarted since. */
-  of = (message: string) => this.taken.get(message)
+  /** What goes with a prompt, unless OpenCode restarted since, or there was no more room for it. */
+  of = (message: string) => this.taken.get(message)?.files
+
+  /** Forgets the oldest files if there are too many, first those that are on no prompt yet. */
+  private makeRoom(session: string, message?: string) {
+    const isFull = () => {
+      const all = new Set([...this.dropped.values(), ...[...this.taken.values()].map(({ files }) => files)].flat())
+      return [...all].reduce((sum, { contents }) => sum + contents.length, 0) > this.room
+    }
+    for (const one of [...this.dropped.keys()]) if (one !== session && isFull()) this.dropped.delete(one)
+    for (const one of [...this.taken.keys()]) if (one !== message && isFull()) this.taken.delete(one)
+  }
+
+  /** The session was deleted. */
+  leave(session: string) {
+    this.dropped.delete(session)
+    for (const [message, one] of [...this.taken]) if (one.session === session) this.taken.delete(message)
+  }
 
   /** Its prompt arrived, or never will. In the second case, its text can still be sent again with what was dropped. */
   forget(session: string, message: string, arrived: boolean) {
-    const files = this.taken.get(message) ?? []
+    const files = this.of(message) ?? []
     this.taken.delete(message)
     if (!arrived) return
     const left = (this.dropped.get(session) ?? []).filter((one) => !files.includes(one))

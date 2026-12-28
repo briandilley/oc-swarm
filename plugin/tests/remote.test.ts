@@ -959,6 +959,21 @@ test("a lost connection sends a file and its prompt once or not at all", async (
   await sleep(4_000)
   assert.equal(promptsIn(remote), 2)
 
+  // The same while the agent works. It isn't sent later, and the next prompt doesn't fail with it.
+  await session.send("Half ... rest")
+  await half()
+  cable.silence()
+  await session.send("Stopped too", { files })
+  await sleep(1_500)
+  await api("POST", `${session.at}/interrupt`)
+  cable.change()
+  await sleep(4_000)
+  assert.equal(promptsIn(remote), 3)
+  await session.send("Next")
+  const lines = await session.ends(/Agent: .*Next$/)
+  assert.match(lines.at(-1)!, /This wasn't sent, because it was stopped before: Stopped too/)
+  assert.equal(promptsIn(remote), 4)
+
   // OpenCode ends while it is on its way.
   cable.silence()
   await session.send("Closed", { files })
@@ -966,10 +981,10 @@ test("a lost connection sends a file and its prompt once or not at all", async (
   laptop.run("service", "restart")
   cable.change()
   await sleep(6_000)
-  assert.equal(promptsIn(remote), 2)
+  assert.equal(promptsIn(remote), 4)
   await session.send("Afterward")
   await session.ends(/Agent: .*Afterward$/)
-  assert.equal(promptsIn(remote), 3)
+  assert.equal(promptsIn(remote), 5)
   assert.deepEqual(await copiesOf(contents), [])
 })
 
@@ -1065,7 +1080,8 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   await terminal.type("$ sha256sum .swarm-files/*/*.log ")
   await terminal.paste(dropped)
   await terminal.shows(/\[File \d+: error one\.log\]/)
-  await terminal.shows("This goes with your prompt.")
+  await terminal.shows("Goes with your prompt, from this computer")
+  await terminal.shows(/project\/error one\.log/)
   await terminal.capture("native-file")
   // Pasting it again means the path, and anything that isn't a file stays as it is.
   await terminal.paste(dropped)
@@ -1087,8 +1103,20 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
 
   // The question comes before anything leaves, and Enter alone sends nothing.
   await terminal.type("Read this ")
+  // In a small window too, Alex sees which file it is.
+  terminal.resize(56, 20)
   await terminal.paste(secret)
   await terminal.shows(/\[File \d+: \.env\]/)
+  await terminal.shows("Goes with your prompt")
+  await terminal.capture("native-file-small")
+  assert.ok(
+    terminal
+      .text()
+      .replace(/[\s┃x]/g, "")
+      .includes(secret.replace(/x/g, "")),
+    terminal.text(),
+  )
+  terminal.resize(110, 34)
   await terminal.enter()
   await terminal.shows("Does this file hold secrets?")
   await terminal.capture("native-file-secret")

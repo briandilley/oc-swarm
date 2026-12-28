@@ -142,7 +142,11 @@ export const State = Rpc.define({
       output: {
         type: "object",
         // What stands for them in the prompt, or nothing if these aren't files.
-        properties: { labels: { type: "string" }, problem: { type: "string" } },
+        properties: {
+          labels: { type: "string" },
+          paths: { type: "array", items: { type: "string" } },
+          problem: { type: "string" },
+        },
         additionalProperties: false,
       },
     },

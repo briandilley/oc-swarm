@@ -6,7 +6,10 @@ import type { PasteEvent } from "@opentui/core"
 
 import { pathsIn } from "./paths.ts"
 
-export type Dropped = { labels?: string; problem?: string }
+export type Dropped = { labels?: string; paths?: string[]; problem?: string }
+
+/** How many files the message names. The others are only in the prompt. */
+const NAMED = 3
 
 /** Returns what to do when something is pasted. `drop` reads the files if the text is nothing but their paths. */
 export function onDrop(
@@ -28,15 +31,23 @@ export function onDrop(
     last = last.then(async () => {
       const prompt = editor.isDestroyed ? "" : editor.plainText
       if (pasted === before.pasted && prompt.includes(before.labels)) return insert(pasted)
-      const { labels, problem } = await drop({ session: local, pasted, prompt }).catch((): Dropped => ({
+      const {
+        labels,
+        paths = [],
+        problem,
+      } = await drop({ session: local, pasted, prompt }).catch((): Dropped => ({
         problem: "The swarm's plugin in OpenCode's server doesn't answer. Try again in a moment.",
       }))
       if (problem) return ui.toast.show({ title: "Not added", message: problem, variant: "warning", duration: 10_000 })
       if (!labels) return insert(pasted)
       before = { pasted, labels }
       insert(`${labels} `)
+      const more = paths.length > NAMED ? `\nand ${paths.length - NAMED} more` : ""
+      // Which file it is, because a remote agent may have asked for this path.
       ui.toast.show({
-        message: "This goes with your prompt. Delete it to leave it out, or paste again if you meant the path.",
+        title: "Goes with your prompt, from this computer",
+        message: `${paths.slice(0, NAMED).join("\n")}${more}\n\nDelete it to leave it out, or paste again if you meant the path.`,
+        duration: 10_000,
       })
     })
   }

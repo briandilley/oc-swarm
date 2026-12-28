@@ -191,9 +191,15 @@ export class Terminal {
     this.screen.onData((data) => program.write(data))
   }
 
+  /** Makes the window smaller or larger. */
+  resize(columns: number, rows: number) {
+    this.screen.resize(columns, rows)
+    this.program.resize(columns, rows)
+  }
+
   text() {
     const { active } = this.screen.buffer
-    const lines = Array.from({ length: ROWS }, (_, y) => active.getLine(active.viewportY + y)?.translateToString(true))
+    const lines = Array.from({ length: this.screen.rows }, (_, y) => active.getLine(active.viewportY + y)?.translateToString(true))
     return lines.join("\n")
   }
 

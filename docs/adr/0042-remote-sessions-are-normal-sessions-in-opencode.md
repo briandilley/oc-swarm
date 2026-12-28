@@ -57,6 +57,8 @@ It sends them to the server first, and then the prompt that names them, as in [A
 - **No copy stays here.** OpenCode would keep every file in its database, also after the session is deleted. It gets the name
   and a short note instead. The contents are only in memory until they are sent. If OpenCode restarts before that, Alex
   attaches them again. What the agent quotes from a file is part of the conversation, which OpenCode keeps.
+- **At most 100 MB wait for each machine.** Files whose prompt nobody sends go first when there is no more room, and
+  all of them go when their session is deleted.
 - **Dropped files.** OpenCode's terminal attaches only pictures and PDFs, and keeps a copy of a PDF in its history. So our
   part of the terminal takes everything that is dropped, and puts a label into the prompt. The label decides: without it, the
   file doesn't go.

@@ -78,6 +78,8 @@ function earlierThan(last: string, messages: readonly (Prompted & { type?: strin
   return after.filter((one) => one.type === "user" && !noteOf(one).why && !noteOf(one).entry)
 }
 type Drop = { session: string; pasted: string; prompt: string }
+/** They go one after the other, by the ID of their message here. */
+type Line = { stop: AbortController; prompts: Map<string, Promise<unknown>> }
 /** How many to remember of each session. Only the last few can still be on their way. */
 const MOST_SENT = 20
 
@@ -196,12 +198,8 @@ class Native {
   private readonly sent = new Map<string, Sent[]>()
   private readonly looked = new Map<string, string>()
   private readonly attached = new AttachedFiles()
-  /** The prompts that are on their way or arrived, until their turn is over. */
-  private readonly given = new Map<string, Promise<unknown>>()
-  /** The last one of each session, because they go one after the other. */
-  private readonly latest = new Map<string, Promise<unknown>>()
-  /** What ends those of a session when the person stops its agent. */
-  private readonly stops = new Map<string, AbortController>()
+  /** The prompts of each session that are on their way or arrived, until their turn is over or the person stops it. */
+  private readonly lines = new Map<string, Line>()
 
   constructor(context: Context, left: AbortSignal, name: string) {
     this.context = context
@@ -492,19 +490,24 @@ class Native {
 
   /** What people do in a session while its agent works. */
   private async listen() {
-    const types = ["session.execution.interrupted", "session.inbox.enqueued"]
+    const types = ["session.execution.interrupted", "session.inbox.enqueued", "session.deleted"]
     for await (const event of this.context.event.subscribe({
       types,
       signal: this.left,
     } as never) as AsyncIterable<any>) {
       const local = event.data.sessionID as string
+      if (event.type === "session.deleted") {
+        this.stopLine(local)
+        this.attached.leave(local)
+        this.sent.delete(local)
+        continue
+      }
       const bound = await this.bound(local)
       const here = bound && (await this.here(local))
       if (!here) continue
       // OpenCode also interrupts when it restarts. The remote agent goes on then.
       if (event.type === "session.execution.interrupted" && event.data.reason === "user") {
-        this.stops.get(local)?.abort()
-        this.stops.delete(local)
+        this.stopLine(local)
         void this.halt(local, bound).catch(() => {})
       }
       const { item, inboxID } = event.data
@@ -517,15 +520,22 @@ class Native {
     }
   }
 
+  /** Sends nothing more of what waits. The next prompt has nothing to do with it. */
+  private stopLine(local: string) {
+    this.lines.get(local)?.stop.abort()
+    this.lines.delete(local)
+  }
+
   /** Sends a prompt to the remote session, after those before it. If one of them can't be sent, neither is this. */
   private deliver(local: string, remote: string, prompt: Prompted, signal?: AbortSignal): Promise<unknown> {
     const id = idFrom(`${local}/${prompt.id}`)
-    const going = this.given.get(prompt.id)
+    const line = this.lines.get(local) ?? { stop: new AbortController(), prompts: new Map() }
+    this.lines.set(local, line)
+    const { stop, prompts } = line
+    const going = prompts.get(prompt.id)
     if (going) return going
-    const stop = this.stops.get(local) ?? new AbortController()
-    this.stops.set(local, stop)
     const over = AbortSignal.any([this.left, stop.signal, ...(signal ? [signal] : [])])
-    const before = this.latest.get(local)
+    const before = [...prompts.values()].at(-1)
     this.remember(local, { id, text: prompt.text })
     const now = (async () => {
       await before
@@ -533,8 +543,7 @@ class Native {
       if (files) await send(remote, id, prompt.text, files, over)
       this.attached.forget(local, prompt.id, true)
     })()
-    this.given.set(prompt.id, now)
-    this.latest.set(local, now)
+    prompts.set(prompt.id, now)
     return now
   }
 
@@ -549,7 +558,7 @@ class Native {
     const files = this.attached.of(prompt.id)
     if (!files) {
       if (await reach((access) => arrived(access, id))) return
-      throw refusal("Not sent. OpenCode restarted before the files were sent. Attach them again.")
+      throw refusal("Not sent. OpenCode doesn't have the files any more, such as after a restart. Attach them again.")
     }
     const secret = files.filter((file) => file.secret)
     if (secret.length && !(await isMeant(this.context, local, secret, over)))
@@ -564,10 +573,9 @@ class Native {
   }
 
   /** Reads files that were dropped on the prompt of a session here. */
-  async drop({ session, pasted, prompt }: Drop): Promise<{ labels?: string; problem?: string }> {
+  async drop({ session, pasted, prompt }: Drop): Promise<{ labels?: string; paths?: string[]; problem?: string }> {
     try {
-      const labels = (await this.here(session)) && (await this.attached.drop(session, pasted, prompt))
-      return labels ? { labels } : {}
+      return ((await this.here(session)) && (await this.attached.drop(session, pasted, prompt))) || {}
     } catch (error) {
       return { problem: error instanceof Problem ? error.message : "This can't be read." }
     }
@@ -685,13 +693,13 @@ class Native {
     try {
       await this.pass(local, model, prompts, signal, emit)
     } finally {
-      const last = this.latest.get(local)
+      const line = this.lines.get(local)
       for (const id of prompts) {
         // Whatever comes next doesn't wait for one that failed, and hears of it only once.
-        if (last && last === this.given.get(id)) this.latest.delete(local)
-        this.given.delete(id)
+        line?.prompts.delete(id)
         this.attached.forget(local, id, false)
       }
+      if (!line?.prompts.size) this.lines.delete(local)
     }
   }
 
@@ -722,7 +730,7 @@ class Native {
     const earlier = bound ? earlierThan(last.id, messages as Prompted[]) : []
     prompts.push(...earlier.map(({ id }) => id), last.id)
     for (const one of earlier) {
-      const going = this.given.get(one.id)
+      const going = this.lines.get(local)?.prompts.get(one.id)
       if (going) await going
       else if (!(await reach((access) => arrived(access, idFrom(`${local}/${one.id}`)))))
         say(emit, `This wasn't sent, because it was stopped before: ${visible(one.text).slice(0, 200)}`)
