@@ -3,7 +3,7 @@
 //! was started. The supervisor stays as long as any of that runs.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     ffi::OsString,
     fs,
     io::{self, ErrorKind, IoSlice, IoSliceMut, Write},
@@ -17,7 +17,7 @@ use std::{
     },
     path::PathBuf,
     process::Stdio,
-    sync::{Arc, OnceLock},
+    sync::Arc,
     time::Duration,
 };
 
@@ -28,7 +28,7 @@ use rustix::{
         RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
         SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
     },
-    process::{Pid, Signal, WaitOptions, WaitStatus, getpid, kill_process, wait},
+    process::{Pid, Signal, WaitOptions, WaitStatus, kill_process, wait},
 };
 use swarm_protocol::{
     streams::{self, Stream},
@@ -43,7 +43,13 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use crate::{DONE, Replies, Stop, files::explain, workspace};
+use crate::{
+    DONE, Replies, Stop,
+    files::explain,
+    memory,
+    processes::{self, Family},
+    workspace,
+};
 
 /// How long a canceled command has to clean up.
 pub const GRACE: Duration = Duration::from_secs(2);
@@ -52,40 +58,6 @@ const MOST_LEFT: usize = 2 * 1024 * 1024;
 /// How much input may wait for a command that doesn't read it.
 const MOST_WAITING: usize = 4 * 1024 * 1024;
 pub const SUPERVISE: &str = "supervise";
-/// How much sooner Linux ends a command than the helper, in thousandths of all memory.
-const SOONER: i32 = 200;
-/// What a shell reports for a command that was killed.
-const KILLED: i32 = 137;
-const OUT_OF_MEMORY: &str = "The sandbox ran out of memory, so Linux ended this command.\n";
-/// For a command that failed by itself, such as a build that lost its compiler. Linux may also
-/// have ended a part of another command.
-const PART_OUT_OF_MEMORY: &str = "The sandbox ran out of memory while this command ran, so \
-    Linux ended a program. That may be why it failed.\n";
-/// Where Linux says how often it ended something for lack of memory. First for containers, in
-/// both versions of cgroups, and last for the whole computer.
-const COUNTS: [&str; 3] = [
-    "/sys/fs/cgroup/memory.events",
-    "/sys/fs/cgroup/memory/memory.oom_control",
-    WHOLE_COMPUTER,
-];
-const WHOLE_COMPUTER: &str = "/proc/vmstat";
-
-/// The same places. Before them comes this sandbox's own group, if it sees those of the computer.
-fn counts() -> &'static [String] {
-    static ALL: OnceLock<Vec<String>> = OnceLock::new();
-    ALL.get_or_init(|| {
-        let groups = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-        let others = COUNTS.map(String::from);
-        own_count(&groups).into_iter().chain(others).collect()
-    })
-}
-
-/// Nothing for a container, which only sees its own group and takes that for the whole tree.
-fn own_count(groups: &str) -> Option<String> {
-    let group = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
-    (!group.is_empty()).then(|| format!("/sys/fs/cgroup/{group}/memory.events"))
-}
-
 pub async fn run(
     run: Run,
     from: &mut ReadHalf<Stream>,
@@ -96,7 +68,7 @@ pub async fn run(
     let (stdout, mut output) = pipe().map_err(cant_start)?;
     let (stderr, mut errors) = pipe().map_err(cant_start)?;
     let input = run.input.then(pipe).transpose().map_err(cant_start)?;
-    let killed_before = killed_for_memory(counts());
+    let memory = memory::Before::now();
     let (input, reader) = input.unzip();
     // Its supervisor gets everything through this. It must not look for anything in this
     // process, because that may belong to the next command by then.
@@ -105,7 +77,7 @@ pub async fn run(
     send_file(&control, reader.map_err(cant_start)?).map_err(cant_start)?;
     control.set_nonblocking(true).map_err(cant_start)?;
     let mut control = tokio::net::UnixStream::from_std(control).map_err(cant_start)?;
-    let mut supervisor = tokio::process::Command::new("/proc/self/exe")
+    let mut supervisor = tokio::process::Command::new(processes::own_file().map_err(cant_start)?)
         .arg(SUPERVISE)
         .arg(&run.group)
         .args(&run.command)
@@ -152,20 +124,21 @@ pub async fn run(
                         continue;
                     }
                     // Something else ended the supervisor, and its command may go on.
+                    let number = supervisor.id().and_then(|id| Pid::from_raw(id.cast_signed()));
                     let status = supervisor.wait().await.map_err(cant_start)?;
                     if let Some(command) = command.and_then(Pid::from_raw) {
-                        end_unsupervised(command).await;
+                        end_unsupervised(Family::without_supervisor(number, command)).await;
                     }
                     let failed = status.code().filter(|code| *code != 0);
                     break failed.unwrap_or(128 + status.signal().unwrap_or_default());
                 }
             }
         };
-        let killed = killed_for_memory(counts());
+        let about_memory = memory.explain(code);
         // Anything it left running may keep these open, so don't wait for the end.
         send_rest(&output, &mut stdout, Body::Stdout, replies).await?;
         send_rest(&errors, &mut stderr, Body::Stderr, replies).await?;
-        if let Some(reason) = about_memory(code, killed_before, killed, has_own_linux) {
+        if let Some(reason) = about_memory {
             replies.send(Body::Stderr(reason.into())).await?;
         }
         Ok(Body::Exit(code))
@@ -234,61 +207,6 @@ async fn pass_input(from: &mut ReadHalf<Stream>, input: Option<Sender>) -> Stop 
     Stop::Canceled
 }
 
-/// Starts something that Linux ends before the helper and its supervisors if the sandbox runs
-/// out of memory. Without this, it could end the helper, and with it all other commands,
-/// because what many new files take up belongs to no process. A process passes this on to those
-/// it starts. It can also undo it, but only harms its own sandbox with that.
-pub fn sooner<T>(start: impl FnOnce() -> T) -> T {
-    const PLACE: &str = "/proc/self/oom_score_adj";
-    let own = fs::read_to_string(PLACE).unwrap_or_default();
-    let own: i32 = own.trim().parse().unwrap_or_default();
-    // Starting it matters more, so this may fail.
-    let _ = fs::write(PLACE, (own + SOONER).min(1000).to_string());
-    let started = start();
-    let _ = fs::write(PLACE, own.to_string());
-    started
-}
-
-/// How often Linux ended something for lack of memory, and where it says so.
-type Killed = (&'static str, u64);
-
-/// Nothing if Linux doesn't say it anywhere.
-fn killed_for_memory(places: &'static [String]) -> Option<Killed> {
-    places.iter().find_map(|place| {
-        let all = fs::read_to_string(place).ok()?;
-        let count = all
-            .lines()
-            .find_map(|line| line.strip_prefix("oom_kill "))?;
-        Some((place.as_str(), count.trim().parse().ok()?))
-    })
-}
-
-/// Whether nothing else runs on this Linux, as in a virtual machine.
-fn has_own_linux() -> bool {
-    let first = fs::read("/proc/1/cmdline").unwrap_or_default();
-    first.split(|byte| *byte == 0).nth(1) == Some(b"virtual-machine")
-}
-
-/// What to say about a command that ended with this code.
-fn about_memory(
-    code: i32,
-    before: Option<Killed>,
-    after: Option<Killed>,
-    has_own_linux: impl FnOnce() -> bool,
-) -> Option<&'static str> {
-    let ((place, before), (same, after)) = before.zip(after)?;
-    if place != same || after <= before {
-        return None;
-    }
-    match code {
-        0 => None,
-        KILLED => Some(OUT_OF_MEMORY),
-        // Otherwise anything on the host could have run out of memory.
-        _ if place != WHOLE_COMPUTER || has_own_linux() => Some(PART_OUT_OF_MEMORY),
-        _ => None,
-    }
-}
-
 async fn send_rest(
     pipe: &Receiver,
     buffer: &mut [u8],
@@ -343,9 +261,7 @@ pub fn receive_file(control: &UnixStream) -> io::Result<Option<OwnedFd>> {
 /// someone ends its group. Its own standard input is a socket to whoever started it. If
 /// that closes before the command ends, ends the command and everything it started.
 pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
-    // Processes whose own parents have ended become children of this one.
-    #[cfg(target_os = "linux")]
-    rustix::process::set_child_subreaper(Some(getpid()))?;
+    let mut family = Family::adopt()?;
     let mut child_ended = signal(SignalKind::child())?;
     let mut end_all = signal(SignalKind::terminate())?;
     // `end` finds the group in the list of processes.
@@ -363,7 +279,7 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
         .args(arguments)
         .stdin(input.map_or_else(Stdio::null, Stdio::from))
         .process_group(0);
-    let started = sooner(|| command.spawn());
+    let started = memory::sooner(|| command.spawn());
     let main = match started {
         Ok(child) => {
             let main = Pid::from_child(&child);
@@ -399,18 +315,20 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => break,
-                // Nothing is left.
-                Err(_) => return Ok(()),
+                // It has no children any more.
+                Err(_) if family.is_gone() => return Ok(()),
+                Err(_) => break,
             }
         }
         tokio::select! {
             _ = child_ended.recv() => {}
+            () = family.may_have_changed() => {}
             _ = end_all.recv() => break,
             _ = &mut canceled, if !has_ended => break,
         }
     }
 
-    end_descendants(&[Signal::TERM], |process, status| {
+    end_family(&mut family, &[Signal::TERM], |process, status| {
         if process == main {
             let _ = say(code(status));
         }
@@ -419,25 +337,35 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
     Ok(())
 }
 
-/// Ends everything that descends from this process, and returns once nothing is left. Uses force
+/// Ends everything that this process has started, and returns once nothing is left. Uses force
 /// after a while, or at once if there is nothing to ask with.
-pub async fn end_descendants(ask: &[Signal], mut ended: impl FnMut(Pid, WaitStatus)) {
-    ask.iter().for_each(|signal| signal_all(*signal));
+pub async fn end_family(
+    family: &mut Family,
+    ask: &[Signal],
+    mut ended: impl FnMut(Pid, WaitStatus),
+) {
+    for signal in ask {
+        family.signal(*signal);
+    }
     let patience = if ask.is_empty() {
         Duration::ZERO
     } else {
         GRACE
     };
     let deadline = Instant::now() + patience;
-    // Fails once there are no more children, so nothing can be left.
-    while let Ok(next) = wait(WaitOptions::NOHANG) {
-        if let Some((process, status)) = next {
-            ended(process, status);
-            continue;
+    loop {
+        match wait(WaitOptions::NOHANG) {
+            Ok(Some((process, status))) => {
+                ended(process, status);
+                continue;
+            }
+            // It has no children any more.
+            Err(_) if family.is_gone() => return,
+            _ => {}
         }
         if Instant::now() >= deadline {
             // Repeated, because they may start more in the meantime.
-            signal_all(Signal::KILL);
+            family.signal(Signal::KILL);
         }
         sleep(Duration::from_millis(10)).await;
     }
@@ -477,38 +405,27 @@ pub async fn end(groups: &[String]) -> Result<Body, Stop> {
 
 fn supervisors(groups: &[String]) -> Vec<Pid> {
     let is_one = |process: &Pid| {
-        let line = fs::read(format!("/proc/{}/cmdline", process.as_raw_nonzero()));
-        let line = line.unwrap_or_default();
-        let mut words = line.split(|byte| *byte == 0).skip(1);
-        words.next() == Some(SUPERVISE.as_bytes())
+        let words = processes::arguments(*process);
+        let mut words = words.iter();
+        words
+            .next()
+            .is_some_and(|word| word == SUPERVISE.as_bytes())
             && words.next().is_some_and(|group| {
                 !group.is_empty() && groups.iter().any(|one| one.as_bytes() == group)
             })
     };
-    processes().filter(is_one).collect()
+    processes::all().filter(is_one).collect()
 }
 
-pub fn processes() -> impl Iterator<Item = Pid> {
-    let all = fs::read_dir("/proc").into_iter().flatten().flatten();
-    all.filter_map(|process| Pid::from_raw(process.file_name().to_str()?.parse().ok()?))
-}
-
-/// Ends a command that lost its supervisor, before anyone hears that it ended. Nothing adopts
-/// what it starts any more, so this finds only its descendants and its own group. Gives up on
-/// one that starts others faster than this can stop them.
-async fn end_unsupervised(command: Pid) {
+/// Ends a command that lost its supervisor, before anyone hears that it ended. Gives up on one
+/// that starts others faster than this can stop them.
+async fn end_unsupervised(mut left: Family) {
     let deadline = Instant::now() + GRACE;
     let mut found = HashSet::new();
     // First stops them all, because those whose parent has ended can't be found.
     loop {
-        let mut all = descendants(command);
-        let id = command.as_raw_nonzero().get();
-        all.extend(processes().filter(|process| {
-            let group = |(_, group)| group == id;
-            parent_and_group(process.as_raw_nonzero().get()).is_some_and(group)
-        }));
         let before = found.len();
-        for process in all {
+        for process in left.running() {
             if found.insert(process) {
                 let _ = kill_process(process, Signal::STOP);
             }
@@ -529,40 +446,6 @@ async fn end_unsupervised(command: Pid) {
     }
 }
 
-/// Signals every process that descends from this one.
-pub fn signal_all(signal: Signal) {
-    for process in descendants(getpid()) {
-        let _ = kill_process(process, signal);
-    }
-}
-
-pub fn descendants(of: Pid) -> Vec<Pid> {
-    let mut children: HashMap<i32, Vec<Pid>> = HashMap::new();
-    for process in processes() {
-        if let Some((parent, _)) = parent_and_group(process.as_raw_nonzero().get()) {
-            children.entry(parent).or_default().push(process);
-        }
-    }
-    let mut found = Vec::new();
-    let mut next = vec![of];
-    while let Some(parent) = next.pop() {
-        let id = parent.as_raw_nonzero().get();
-        let children = children.remove(&id).unwrap_or_default();
-        found.extend(&children);
-        next.extend(children);
-    }
-    found
-}
-
-fn parent_and_group(process: i32) -> Option<(i32, i32)> {
-    // The name comes first, in parentheses, and may itself contain anything.
-    let status = fs::read(format!("/proc/{process}/stat")).ok()?;
-    let status = String::from_utf8_lossy(&status);
-    let (_, fields) = status.rsplit_once(')')?;
-    let mut fields = fields.split_whitespace().skip(1);
-    Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
-}
-
 #[cfg(test)]
 mod tests {
     use swarm_protocol::{
@@ -575,46 +458,6 @@ mod tests {
     };
 
     use super::*;
-
-    #[test]
-    fn only_a_failure_while_memory_ran_out_says_so() {
-        let own = |count| Some((COUNTS[0], count));
-        let all = |count| Some((WHOLE_COMPUTER, count));
-        let shared = |code, before, after| about_memory(code, before, after, || false);
-        assert_eq!(shared(KILLED, own(1), own(2)), Some(OUT_OF_MEMORY));
-        assert_eq!(shared(101, own(1), own(2)), Some(PART_OUT_OF_MEMORY));
-        assert_eq!(shared(0, own(1), own(2)), None);
-        for code in [2, KILLED] {
-            assert_eq!(shared(code, own(2), own(2)), None);
-            // One of them is missing, or they count different things.
-            for (before, after) in [(None, own(2)), (own(1), None), (own(1), all(2))] {
-                assert_eq!(shared(code, before, after), None);
-            }
-        }
-        // That may have been anything on the host.
-        assert_eq!(shared(2, all(1), all(2)), None);
-        let alone = about_memory(2, all(1), all(2), || true);
-        assert_eq!(alone, Some(PART_OUT_OF_MEMORY));
-    }
-
-    #[test]
-    fn a_count_that_cannot_be_read_is_none() {
-        // The second one exists, but counts nothing.
-        let places = ["/missing", "/proc/self/stat"].map(String::from).into();
-        assert_eq!(killed_for_memory(Vec::leak(places)), None);
-    }
-
-    #[test]
-    fn a_sandbox_that_shares_its_computer_finds_its_own_count() {
-        let shared = "0::/swarm.slice/swarm-sandboxes.slice/swarm-70000.service\n";
-        let own =
-            "/sys/fs/cgroup/swarm.slice/swarm-sandboxes.slice/swarm-70000.service/memory.events";
-        assert_eq!(own_count(shared).as_deref(), Some(own));
-        // The second one is the older version of cgroups.
-        for container in ["0::/\n", "5:memory:/docker/1\n", ""] {
-            assert_eq!(own_count(container), None);
-        }
-    }
 
     #[tokio::test]
     async fn the_last_output_is_sent_before_tokio_hears_of_it() {

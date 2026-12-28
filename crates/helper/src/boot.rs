@@ -38,7 +38,7 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 
-use crate::{commands::signal_all, lookups::Names, network};
+use crate::{lookups::Names, network, processes::Family};
 
 /// Where the disk goes until it becomes the whole system.
 const ROOT: &str = "/root";
@@ -384,7 +384,7 @@ fn turn_off() -> ! {
         && Instant::now() < deadline
     {
         if ended.is_none() {
-            signal_all(Signal::KILL);
+            Family::own().signal(Signal::KILL);
             thread::sleep(Duration::from_millis(5));
         }
     }

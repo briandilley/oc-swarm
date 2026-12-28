@@ -1,0 +1,155 @@
+//! Linux says everything about processes in `/proc`.
+
+use std::{collections::HashMap, fs, io, path::PathBuf};
+
+use rustix::process::{Pid, getpid, set_child_subreaper};
+
+/// This program itself, also after a newer file replaced its own.
+pub fn own_file() -> io::Result<PathBuf> {
+    Ok("/proc/self/exe".into())
+}
+
+pub fn all() -> impl Iterator<Item = Pid> {
+    let all = fs::read_dir("/proc").into_iter().flatten().flatten();
+    all.filter_map(|process| Pid::from_raw(process.file_name().to_str()?.parse().ok()?))
+}
+
+/// What it was started with, after the name of the program. Empty if it has ended.
+pub fn arguments(process: Pid) -> Vec<Vec<u8>> {
+    let line = fs::read(format!("/proc/{}/cmdline", number(process))).unwrap_or_default();
+    let words = line.split(|byte| *byte == 0).skip(1);
+    words.map(<[u8]>::to_vec).collect()
+}
+
+/// The file of its program. Nothing for what belongs to Linux itself, and for what has just ended.
+pub fn file(process: Pid) -> Option<PathBuf> {
+    let file = fs::read_link(format!("/proc/{}/exe", number(process))).ok()?;
+    // Also of one that was replaced or deleted since, such as by an update.
+    let name = file.file_name()?.to_string_lossy();
+    match name.strip_suffix(" (deleted)") {
+        Some(name) => Some(file.with_file_name(name)),
+        None => Some(file),
+    }
+}
+
+/// What it calls itself.
+pub fn name(process: Pid) -> Option<String> {
+    let name = fs::read_to_string(format!("/proc/{}/comm", number(process))).ok()?;
+    Some(name.trim().to_owned())
+}
+
+/// A process and everything that it started, however that was started.
+pub struct Family {
+    first: Pid,
+    /// Those in this process group belong to it too.
+    group: Option<Pid>,
+}
+
+impl Family {
+    /// Everything that descends from this process.
+    pub fn own() -> Self {
+        Self {
+            first: getpid(),
+            group: None,
+        }
+    }
+
+    /// The same, and makes Linux keep it together: processes whose own parents have ended become
+    /// children of this one. Has to come before it starts any.
+    pub fn adopt() -> io::Result<Self> {
+        set_child_subreaper(Some(getpid()))?;
+        Ok(Self::own())
+    }
+
+    /// What is left of a command whose supervisor was ended. Nothing adopts what it starts any
+    /// more, so this finds only its descendants and its own group.
+    pub fn without_supervisor(_: Option<Pid>, command: Pid) -> Self {
+        Self {
+            first: command,
+            group: Some(command),
+        }
+    }
+
+    pub fn running(&mut self) -> Vec<Pid> {
+        let mut found = descendants(self.first);
+        if let Some(group) = self.group {
+            let is_in = |process: &Pid| {
+                parent_and_group(*process).is_some_and(|(_, one)| one == number(group))
+            };
+            found.extend(all().filter(is_in));
+        }
+        found
+    }
+
+    /// Asked once a supervisor has no children left. Then nothing is left, because Linux makes
+    /// all others its children too.
+    pub fn is_gone(&mut self) -> bool {
+        true
+    }
+
+    /// Returns when something may have ended without a signal to its supervisor. Linux always
+    /// sends one.
+    pub async fn may_have_changed(&self) {
+        std::future::pending().await
+    }
+}
+
+fn number(process: Pid) -> i32 {
+    process.as_raw_nonzero().get()
+}
+
+fn descendants(of: Pid) -> Vec<Pid> {
+    let mut children: HashMap<i32, Vec<Pid>> = HashMap::new();
+    for process in all() {
+        if let Some((parent, _)) = parent_and_group(process) {
+            children.entry(parent).or_default().push(process);
+        }
+    }
+    let mut found = Vec::new();
+    let mut next = vec![of];
+    while let Some(parent) = next.pop() {
+        let children = children.remove(&number(parent)).unwrap_or_default();
+        found.extend(&children);
+        next.extend(children);
+    }
+    found
+}
+
+fn parent_and_group(process: Pid) -> Option<(i32, i32)> {
+    // The name comes first, in parentheses, and may itself contain anything.
+    let status = fs::read(format!("/proc/{}/stat", number(process))).ok()?;
+    let status = String::from_utf8_lossy(&status);
+    let (_, fields) = status.rsplit_once(')')?;
+    let mut fields = fields.split_whitespace().skip(1);
+    Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_keeps_its_name_after_its_file_is_deleted() {
+        let folder = std::env::temp_dir().join(format!("swarm-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let program = folder.join("nap");
+        // The program itself, because `sleep` may be one file with many others.
+        fs::copy("/proc/self/exe", &program).unwrap();
+        let mut nap = std::process::Command::new(&program);
+        nap.args(["--exact", "processes::system::tests::naps"])
+            .arg("--ignored")
+            .stdout(std::process::Stdio::null());
+        let mut nap = nap.spawn().unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        let found = file(Pid::from_child(&nap));
+        nap.kill().unwrap();
+        nap.wait().unwrap();
+        assert_eq!(found, Some(program));
+    }
+
+    #[test]
+    #[ignore = "only runs in the test above"]
+    fn naps() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+}

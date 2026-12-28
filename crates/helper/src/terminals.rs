@@ -22,9 +22,7 @@ use std::{
 
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
-    process::{
-        Pid, Signal, WaitOptions, getpid, ioctl_tiocsctty, set_child_subreaper, setsid, wait,
-    },
+    process::{Pid, Signal, WaitOptions, ioctl_tiocsctty, setsid, wait},
     pty::{OpenptFlags, ioctl_tiocgptpeer, openpt, unlockpt},
     termios::{Winsize, tcsetwinsize},
 };
@@ -48,10 +46,10 @@ use tokio::{
 
 use crate::{
     DONE, Replies, Stop,
-    commands::{
-        GRACE, code, descendants, end_descendants, receive_file, send_file, sooner, start_in,
-    },
+    commands::{GRACE, code, end_family, receive_file, send_file, start_in},
     kept::Kept,
+    memory,
+    processes::{self, Family},
     programs,
 };
 
@@ -260,7 +258,7 @@ impl Terminal {
         let (control, its_control) = UnixStream::pair()?;
         send_file(&control, Some(inside))?;
         control.set_nonblocking(true)?;
-        let mut supervisor = tokio::process::Command::new("/proc/self/exe");
+        let mut supervisor = tokio::process::Command::new(processes::own_file()?);
         if let ([shell], true) = (command, start.command.is_empty()) {
             supervisor.env("SHELL", shell);
         }
@@ -663,8 +661,7 @@ enum Said {
 /// Runs a shell in a terminal. Ends everything that was started there once the shell
 /// ends, or once standard input closes, which is a socket to the helper.
 pub async fn supervise(is_shell: bool, command: Vec<OsString>) -> io::Result<()> {
-    // Processes whose own parents have ended become children of this one.
-    set_child_subreaper(Some(getpid()))?;
+    let mut family = Family::adopt()?;
     let mut child_ended = signal(SignalKind::child())?;
     let control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     let screen = receive_file(&control)?.ok_or(ErrorKind::InvalidInput)?;
@@ -677,14 +674,14 @@ pub async fn supervise(is_shell: bool, command: Vec<OsString>) -> io::Result<()>
     };
     // Only this program can make the terminal its own, so it starts first and then
     // becomes the shell.
-    let mut shell = std::process::Command::new("/proc/self/exe");
+    let mut shell = std::process::Command::new(processes::own_file()?);
     shell
         .arg(ENTER)
         .args(command)
         .stdin(screen.try_clone()?)
         .stdout(screen.try_clone()?)
         .stderr(screen);
-    let shell = sooner(|| shell.spawn())?;
+    let shell = memory::sooner(|| shell.spawn())?;
     let shell = Pid::from_child(&shell);
     let mut byte = [0];
     'runs: loop {
@@ -700,7 +697,7 @@ pub async fn supervise(is_shell: bool, command: Vec<OsString>) -> io::Result<()>
                 if !matches!(read, Ok(1..)) {
                     break;
                 }
-                let others = descendants(getpid()).into_iter().filter(|one| *one != shell);
+                let others = family.running().into_iter().filter(|one| *one != shell);
                 say(Said::Others, others.count().try_into().unwrap_or(i32::MAX));
             }
         }
@@ -713,7 +710,7 @@ pub async fn supervise(is_shell: bool, command: Vec<OsString>) -> io::Result<()>
     } else {
         &[]
     };
-    end_descendants(ask, |process, status| {
+    end_family(&mut family, ask, |process, status| {
         if process == shell {
             say(Said::Ended, code(status));
         }

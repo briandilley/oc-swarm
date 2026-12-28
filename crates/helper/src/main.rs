@@ -17,12 +17,14 @@ mod kept;
 mod logins;
 #[cfg(any(target_os = "linux", test))]
 mod lookups;
+mod memory;
 #[cfg(target_os = "linux")]
 mod models;
 #[cfg(target_os = "linux")]
 mod network;
 #[cfg(target_os = "linux")]
 mod ports;
+mod processes;
 #[cfg(target_os = "linux")]
 mod programs;
 mod reach;
