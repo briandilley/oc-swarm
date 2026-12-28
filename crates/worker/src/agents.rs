@@ -3,7 +3,9 @@
 
 pub mod copy;
 
-use std::{collections::HashMap, path::PathBuf, pin::pin, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap, future::pending, path::PathBuf, pin::pin, sync::Arc, time::Duration,
+};
 
 use anyhow::Context;
 use swarm_protocol::{
@@ -25,7 +27,7 @@ use crate::{
     backend::Folders,
     claude::{Checked, Claude},
     links::{Links, NOT_RUNNING},
-    programs::{self, AgentPrograms},
+    programs::{self, AgentPrograms, Next, Sum, Watching},
 };
 
 /// Anything with a recent Node would do.
@@ -53,8 +55,19 @@ const KILLED: i32 = 128 + 9;
 /// How long signing in to Claude waits for its person, in seconds.
 const SIGN_IN_WAITS: u32 = 15 * 60;
 const PART: usize = 256 * 1024;
+const NEVER_READY: &str = "It ended before it was ready.";
+const NOT_READY_YET: &str = "It wasn't ready yet when this host went back.";
+const NEVER_ANSWERED: &str = "It started, but never answered.";
+const NOT_TRIED: &str = "This host couldn't try that. The worker's log says why.";
 const TOO_OLD: &str = "This machine is too old for that.";
 const RETRY_AFTER: Duration = Duration::from_secs(5);
+/// If no program can run for a daemon. Another wish of the server ends it, such as another try. A host
+/// that refuses the server's programs hears no wishes, so there only a new start of the worker does.
+const STUCK_PAUSE: Duration = Duration::from_secs(60 * 60);
+/// How long a new program may take until it answers. Its check had as long for the same files.
+const LONGEST_START: Duration = copy::LONGEST;
+const FIRST_ANSWER: Duration = Duration::from_secs(10);
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(200);
 /// Includes the time a daemon takes to start.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(40);
 /// Longer than a daemon waits for OpenAI to renew a login, which is 30 seconds. Without virtual
@@ -66,7 +79,7 @@ const LONGEST_END: Duration = Duration::from_secs(40);
 pub struct Program {
     pub folders: Vec<PathBuf>,
     pub claude: Arc<Claude>,
-    /// Those that the server sends. No daemon runs one of them yet.
+    /// Those that the server sends, and which daemon runs which of them.
     pub sent: Arc<AgentPrograms>,
 }
 
@@ -77,20 +90,61 @@ pub fn find(folders: &[PathBuf]) -> anyhow::Result<PathBuf> {
     path.with_context(|| format!("can't find {FILE}. Set SWARM_HELPER_DIR to its folder"))
 }
 
-/// Keeps a daemon running until dropped.
+/// Keeps a daemon running until dropped, with the program that it should have.
 pub async fn keep_running(links: Arc<Links>, id: String, program: Program) {
-    let mut out_of_memory = false;
+    let mut last = Last {
+        out_of_memory: false,
+        never_ready: None,
+        pause: RETRY_AFTER,
+    };
+    program.sent.hear_wishes().await;
     loop {
-        let ended = run(&links, &id, &program, &mut out_of_memory).await;
-        let reason = ended.map_or_else(|error| format!("{error:#}"), |code| format!("exit {code}"));
+        let mut wishes = program.sent.watch(&id);
+        let reason = match run(&links, &id, &program, &mut wishes, &mut last).await {
+            Ok(Ended::ForAnother) => continue,
+            Ok(Ended::ByItself(code)) => format!("exit {code}"),
+            Ok(Ended::Silent) => NEVER_ANSWERED.into(),
+            Err(error) => format!("{error:#}"),
+        };
+        let out_of_memory = last.out_of_memory;
         tracing::warn!(
             agent = id,
             reason,
             out_of_memory,
             "an agent daemon ended, starting it again"
         );
-        sleep(RETRY_AFTER).await;
+        let pause = match last.never_ready.is_some() || program.sent.refuses(&id) {
+            true if !program.sent.is_unanswered(&id) => last.pause,
+            _ => RETRY_AFTER,
+        };
+        tokio::select! {
+            () = sleep(pause) => {}
+            // An administrator wants another try, or something else. So this one doesn't go back by
+            // itself first.
+            () = wishes.changed() => {
+                last.never_ready = None;
+                last.pause = RETRY_AFTER;
+            }
+        }
     }
+}
+
+/// How the last daemon ended.
+struct Last {
+    /// The next one tells whoever lost their work.
+    out_of_memory: bool,
+    /// Why it was never ready since it changed, in words for administrators.
+    never_ready: Option<&'static str>,
+    /// How long to wait if no program can run for it. Each try takes a copy of its files.
+    pause: Duration,
+}
+
+enum Ended {
+    ByItself(i32),
+    /// It has to change to another program.
+    ForAnother,
+    /// It never answered since it changed.
+    Silent,
 }
 
 /// Call this before stopping a daemon on purpose, while it is still connected. It then has saved
@@ -121,35 +175,188 @@ async fn ask_to_end(links: &Arc<Links>, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The next daemon tells whoever lost their work if `out_of_memory` ended the one before it.
 async fn run(
     links: &Arc<Links>,
     id: &str,
     program: &Program,
-    out_of_memory: &mut bool,
-) -> anyhow::Result<i32> {
+    wishes: &mut Watching,
+    last: &mut Last,
+) -> anyhow::Result<Ended> {
     let folders = &folders_of(links, id).map_err(anyhow::Error::msg)?;
     // An earlier daemon may have ended without ending what it started, and an earlier worker in the
     // middle of a check.
     copy::remove(links, id).await?;
+    let (before, next) = (program.sent.before(id), program.sent.next(id));
+    let never_ready = last.never_ready.take();
+    // Also if the server wants the one from before again. A host that refuses the new one has to
+    // say that its own didn't work.
+    let before = before.filter(|before| match next {
+        Some(next) => next.program == *before && !program.sent.refuses(id),
+        None => never_ready.is_some(),
+    });
+    // Then nothing can run if this doesn't work.
+    let is_last = before.is_some() || program.sent.refuses(id);
+    let runs = match (before, next) {
+        (Some(before), _) => {
+            let why = never_ready.unwrap_or(NOT_READY_YET);
+            go_back(links, id, program, before, why).await
+        }
+        (None, Some(next)) => change(links, id, program, next).await,
+        (None, None) => Ok(true),
+    };
+    last.pause = match runs {
+        Ok(false) if is_last => STUCK_PAUSE,
+        Ok(_) => RETRY_AFTER,
+        Err(error) => {
+            let reason = format!("{error:#}");
+            tracing::warn!(agent = id, reason, "can't try another program now");
+            if let Some(next) = next.filter(|_| program.sent.refuses(id)) {
+                // Nothing runs until that works, so somebody has to hear of it.
+                program.sent.failed(id, next, NOT_TRIED.into()).await;
+            }
+            (last.pause * 2).min(STUCK_PAUSE)
+        }
+    };
     // Every time, because this worker may be newer than what is there.
-    let (contents, _) = programs::read(find(&program.folders)?).await?;
+    let contents = read(program, program.sent.of(id)).await?;
     write(links, id, &folders.at_home(PLACE), contents.as_slice()).await?;
+    drop(contents);
     let before = killed_for_memory(links, id, folders).await?;
-    let told = *out_of_memory;
+    let told = std::mem::take(&mut last.out_of_memory);
     let mut daemon = pin!(run_daemon(links, id, folders, told));
     // Meanwhile, since only some sessions need it.
+    let with_claude = async {
+        add_claude(links, id, folders, &program.claude).await;
+        pending().await
+    };
+    let another = async {
+        // Before anything ends for it.
+        while let Err(error) = read(program, wishes.next().await.program).await {
+            let reason = format!("{error:#}");
+            tracing::warn!(agent = id, reason, "can't change its program now");
+        }
+    };
     let ended = tokio::select! {
         ended = &mut daemon => ended,
-        () = add_claude(links, id, folders, &program.claude) => daemon.as_mut().await,
+        () = with_claude => unreachable!("it never ends"),
+        () = is_silent(links, id, program) => {
+            end_all(links, id).await?;
+            last.never_ready = Some(NEVER_ANSWERED);
+            return Ok(Ended::Silent);
+        }
+        () = another => {
+            // It still has to be heard while it ends.
+            tokio::select! {
+                _ = &mut daemon => {}
+                () = end(links, id) => {}
+            }
+            return Ok(Ended::ForAnother);
+        }
     };
-    *out_of_memory = match ended {
+    last.out_of_memory = match ended {
         Ok((_, true)) => true,
         Ok((KILLED, _)) => killed_for_memory(links, id, folders).await? > before,
         _ => false,
     };
+    let was_ready = program.sent.before(id).is_none();
+    last.never_ready = (ended.is_ok() && !was_ready).then_some(NEVER_READY);
     end_all(links, id).await?;
-    ended.map(|(code, _)| code)
+    ended.map(|(code, _)| Ended::ByItself(code))
+}
+
+/// Has a daemon run another program from now on, if that can go on with what the daemon has. Nothing
+/// of the daemon may run. Returns whether it does, and fails if nobody can tell. That says nothing
+/// about the program, so the daemon's next start tries it again.
+async fn change(
+    links: &Arc<Links>,
+    id: &str,
+    program: &Program,
+    next: Next,
+) -> anyhow::Result<bool> {
+    let contents = read(program, next.program).await?;
+    match copy::fits(links, id, &contents, copy::LONGEST).await? {
+        Ok(()) => Ok(program.sent.changed(id, next).await),
+        Err(problem) => {
+            program.sent.failed(id, next, problem).await;
+            Ok(false)
+        }
+    }
+}
+
+/// The same for the program from `before`, because the new one was never ready since the daemon
+/// changed. That may have written to the daemon's files, so this one has to try a copy too.
+async fn go_back(
+    links: &Arc<Links>,
+    id: &str,
+    program: &Program,
+    before: Option<Sum>,
+    never_ready: &'static str,
+) -> anyhow::Result<bool> {
+    let tried = async {
+        let contents = read(program, before).await?;
+        copy::fits(links, id, &contents, copy::LONGEST).await
+    };
+    let tried = tried.await;
+    let problem = match &tried {
+        Ok(Ok(())) => return Ok(program.sent.went_back(id, never_ready).await),
+        Ok(Err(problem)) => problem,
+        // Nothing runs by now, so somebody has to hear of this too.
+        Err(_) => NOT_TRIED,
+    };
+    program.sent.cant_go_back(id, never_ready, problem).await;
+    tried.map(|_| false)
+}
+
+/// Returns if a daemon doesn't answer for too long since it changed. Once it does, this notes that
+/// its program works. Only counts time in which its helper answers, because Docker can be stuck for
+/// a while, and that isn't the program's fault.
+async fn is_silent(links: &Arc<Links>, id: &str, program: &Program) {
+    if program.sent.before(id).is_none() {
+        return pending().await;
+    }
+    let mut silent = Duration::ZERO;
+    while silent < LONGEST_START {
+        match first_answer(links, id).await {
+            Ok(None) => {
+                program.sent.is_ready(id).await;
+                return pending().await;
+            }
+            Ok(Some(waited)) => silent += waited + LOOK_AGAIN_AFTER,
+            Err(_) => {}
+        }
+        sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
+/// Asks a daemon for anything at all. If it doesn't answer, this returns how long that took, without
+/// what the helper took to connect. Fails if the helper doesn't answer.
+async fn first_answer(links: &Arc<Links>, id: &str) -> anyhow::Result<Option<Duration>> {
+    let connect = Connect {
+        port: AGENT_PORT.into(),
+    };
+    let mut stream = ask(links, id, helper_request::Body::Connect(connect)).await?;
+    let Some(Body::Done(_)) = reply(&mut stream).await? else {
+        return Ok(Some(Duration::ZERO));
+    };
+    let since = Instant::now();
+    let answer = async {
+        let request = "GET / HTTP/1.1\r\nHost: agent\r\nConnection: close\r\n\r\n";
+        stream.write_all(request.as_bytes()).await?;
+        stream.flush().await?;
+        stream.read_u8().await
+    };
+    let answered = timeout(FIRST_ANSWER, answer)
+        .await
+        .is_ok_and(|one| one.is_ok());
+    Ok((!answered).then(|| since.elapsed()))
+}
+
+/// One of the server's programs, or the one that came with the worker.
+async fn read(program: &Program, which: Option<Sum>) -> anyhow::Result<Vec<u8>> {
+    match which {
+        Some(sum) => program.sent.contents(&sum).await,
+        None => Ok(programs::read(find(&program.folders)?).await?.0),
+    }
 }
 
 /// Where things are around a daemon. Its backend decides that.
@@ -421,7 +628,7 @@ pub async fn connect(links: &Arc<Links>, id: &str) -> Result<Stream, String> {
         if Instant::now() > deadline {
             return Err("Your agent on this machine isn't answering.".into());
         }
-        sleep(Duration::from_millis(200)).await;
+        sleep(LOOK_AGAIN_AFTER).await;
     }
 }
 

@@ -13,8 +13,8 @@ use swarm_protocol::{
     LARGEST_MESSAGE,
     streams::{Opener, Stream},
     v1::{
-        ClaudeCode, ClaudeSignIn, DaemonProgram, Kept, NetworkKind, Sandbox, SandboxReport,
-        SandboxReports, Sandboxes, claude_sign_in, sandbox::Wanted, sandbox_report::Status,
+        ClaudeCode, ClaudeSignIn, Kept, NetworkKind, Sandbox, SandboxReport, SandboxReports,
+        Sandboxes, claude_sign_in, sandbox::Wanted, sandbox_report::Status,
     },
 };
 use tokio::{
@@ -55,6 +55,11 @@ const NO_NETWORK_CHOSEN: &str = "An administrator hasn't chosen this machine's n
 /// Also true for machines whose sandboxes are made in another way.
 const NEEDS_CONTAINERS: &str =
     "This machine's host has to be able to run containers, because agents use one.";
+
+/// No program can run for a daemon, see `AgentPrograms::is_stuck`. Only administrators hear why,
+/// because that is about programs.
+const STUCK: &str = "Your agent can't start on this host. An administrator has to look at it. Your \
+    conversations are still there.";
 
 const NO_CONTAINERS: &str = "This host can't run containers, which agents need.";
 
@@ -911,10 +916,16 @@ impl Work {
             let size: usize = refused.iter().map(Message::encoded_len).sum();
             let fits = left.checked_sub(size);
             left = fits.unwrap_or(left);
+            // Its container runs, but that alone is no use to anyone.
+            let is_stuck = state.status == Status::Running && self.daemon.sent.is_stuck(id);
+            let (status, problem) = match is_stuck {
+                true => (Status::Failed, STUCK),
+                false => (state.status, state.problem.as_str()),
+            };
             SandboxReport {
                 id: id.clone(),
-                status: state.status.into(),
-                problem: state.problem.clone(),
+                status: status.into(),
+                problem: problem.into(),
                 usage: self.meter.latest(id),
                 refused: fits.map(|_| refused).unwrap_or_default(),
                 network: state.network.unwrap_or_default().into(),
@@ -925,10 +936,7 @@ impl Work {
                     .get(id)
                     .map(|one| one.backend.folders(id).workspace)
                     .unwrap_or_default(),
-                program: self.daemon.sent.run_by(id).map(|sum| DaemonProgram {
-                    sha256: sum.into(),
-                    ..Default::default()
-                }),
+                program: self.daemon.sent.told(id),
             }
         };
         SandboxReports {

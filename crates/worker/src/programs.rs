@@ -3,6 +3,7 @@
 //! server could send anything, so none of them ever runs outside of a container, not even to ask
 //! what it is. A host can refuse them all, see ADR 0055.
 
+mod daemons;
 mod record;
 mod said;
 
@@ -11,7 +12,7 @@ use std::{
     io::{self, ErrorKind, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -36,6 +37,8 @@ use crate::{
     backend::{Backend, Tried, clean},
     links::Links,
 };
+use daemons::Wishes;
+pub use daemons::{Next, Watching};
 use record::Record;
 pub use said::Said;
 
@@ -78,11 +81,14 @@ pub struct AgentPrograms {
     only_own: bool,
     /// Between two tries, the shortest and the longest.
     pauses: (Duration, Duration),
-    wanted: watch::Sender<Wishes>,
+    wanted: watch::Sender<Wishlist>,
+    daemons: watch::Sender<Wishes>,
+    /// When daemons start without having heard that. Missing until the server's first list.
+    unheard_until: OnceLock<Instant>,
 }
 
 /// What the server wants here, as far as it has said so.
-struct Wishes {
+struct Wishlist {
     /// Whether its latest list says anything about programs. If not, nothing is fetched or removed,
     /// because it may want anything. What is known about them stays for when it does.
     told: bool,
@@ -180,7 +186,7 @@ impl AgentPrograms {
     ) -> anyhow::Result<Arc<Self>> {
         let own = agents::find(folders).and_then(|path| Ok(fs::read(path)?));
         // One that wants nothing has nothing to wait for, and removes what is left.
-        let wishes = Wishes {
+        let wishes = Wishlist {
             told: only_own,
             all: Vec::new(),
         };
@@ -191,6 +197,9 @@ impl AgentPrograms {
             only_own,
             pauses,
             wanted: watch::Sender::new(wishes),
+            // Nor does it wait to hear what its daemons should run.
+            daemons: watch::Sender::new(only_own.then(Default::default)),
+            unheard_until: OnceLock::new(),
         }))
     }
 
@@ -215,6 +224,7 @@ impl AgentPrograms {
             }
             changed
         });
+        self.wish_for_daemons(list);
     }
 
     /// What is known about a program stays, unless somebody asked to try it again.
@@ -273,11 +283,6 @@ impl AgentPrograms {
             only_own: self.only_own,
             states: self.wanted.borrow().all.iter().map(Wanted::state).collect(),
         }
-    }
-
-    /// What a daemon runs, or ran last. Missing if nobody can read the worker's own program.
-    pub fn run_by(&self, daemon: &str) -> Option<Sum> {
-        self.record.of(daemon).runs.or(self.own.sum)
     }
 
     /// Forgets all other daemons. Only call this if the others are really gone, and not only
@@ -386,9 +391,9 @@ impl AgentPrograms {
             }
             wanted.all.iter().map(|one| self.path(&one.sum)).collect()
         };
-        if !self.only_own {
-            stay.extend(self.record.in_use().iter().map(|sum| self.path(sum)));
-        }
+        // Also on a host that refuses them now. If its own can't go on with what a daemon has, that
+        // one could never start again without this.
+        stay.extend(self.record.in_use().iter().map(|sum| self.path(sum)));
         for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
             let path = entry.path();
             if stay.contains(&path) {

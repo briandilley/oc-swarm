@@ -36,6 +36,19 @@ pub struct Daemon {
     /// The last change that didn't work.
     #[serde(default)]
     pub failed: Option<Failed>,
+    /// Filled in from a change on until the daemon is ready for the first time.
+    #[serde(default)]
+    pub before: Option<Before>,
+}
+
+/// What a daemon can go back to if it never gets ready.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Before {
+    /// Missing if that came with the worker.
+    #[serde(with = "text")]
+    pub program: Option<Sum>,
+    /// The number of the server's wish that the change is for.
+    pub asked: i64,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
@@ -77,10 +90,12 @@ impl Record {
         self.daemons().get(daemon).cloned().unwrap_or_default()
     }
 
-    /// All programs that daemons run, besides the one that came with the worker.
+    /// All programs that daemons run or may go back to, besides the one that came with the worker.
     pub fn in_use(&self) -> Vec<Sum> {
         let daemons = self.daemons();
-        let mut all: Vec<_> = daemons.values().filter_map(|one| one.runs).collect();
+        let before = |one: &Daemon| one.before.as_ref()?.program;
+        let all = daemons.values().flat_map(|one| [one.runs, before(one)]);
+        let mut all: Vec<_> = all.flatten().collect();
         all.sort_unstable();
         all.dedup();
         all
@@ -88,23 +103,52 @@ impl Record {
 
     /// Only call this right before a daemon starts with another program. It counts once this
     /// returns, also after a power cut. If it fails, nothing has changed.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no daemon changes yet"))]
-    pub fn changed(&self, daemon: &str, runs: Option<Sum>) -> anyhow::Result<()> {
-        let now = Daemon { runs, failed: None };
-        self.update(|all| drop(all.insert(daemon.into(), now)))
+    pub fn changed(&self, daemon: &str, runs: Option<Sum>, asked: i64) -> anyhow::Result<()> {
+        self.update(|all| {
+            let one = all.entry(daemon.into()).or_default();
+            // The last one that was ready, and not one that never was.
+            let before = one.before.take().map_or(one.runs, |before| before.program);
+            let before = (before != runs).then_some(Before {
+                program: before,
+                asked,
+            });
+            *one = Daemon {
+                runs,
+                failed: None,
+                before,
+            };
+        })
+    }
+
+    /// Counts until the worker ends, even if it can't be saved. `own` is the worker's own program.
+    pub fn is_ready(&self, daemon: &str, own: Option<Sum>) -> anyhow::Result<()> {
+        self.update_anyway(|all| {
+            if let Some(one) = all.get_mut(daemon) {
+                one.before = None;
+                // It may have failed before someone had it try again.
+                let runs = one.runs.or(own);
+                one.failed = one.failed.take().filter(|last| last.program != runs);
+            }
+        })
+    }
+
+    /// Like [`Self::changed`], for a daemon whose new program `failed` because it was never ready.
+    pub fn went_back(&self, daemon: &str, failed: Failed) -> anyhow::Result<()> {
+        self.update(|all| {
+            if let Some(one) = all.get_mut(daemon)
+                && let Some(before) = one.before.take()
+            {
+                one.failed = Some(failed);
+                one.runs = before.program;
+            }
+        })
     }
 
     /// Counts until the worker ends, even if it can't be saved.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no daemon changes yet"))]
     pub fn failed(&self, daemon: &str, failed: Failed) -> anyhow::Result<()> {
-        let fail = |all: &mut Daemons| {
+        self.update_anyway(|all| {
             all.entry(daemon.into()).or_default().failed = Some(failed.clone());
-        };
-        let saved = self.update(fail);
-        if saved.is_err() {
-            fail(&mut self.daemons());
-        }
-        saved
+        })
     }
 
     /// Forgets daemons that don't exist any more.
@@ -118,6 +162,14 @@ impl Record {
 
     fn daemons(&self) -> MutexGuard<'_, Daemons> {
         self.daemons.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn update_anyway(&self, change: impl Fn(&mut Daemons)) -> anyhow::Result<()> {
+        let saved = self.update(&change);
+        if saved.is_err() {
+            change(&mut self.daemons());
+        }
+        saved
     }
 
     fn update(&self, change: impl FnOnce(&mut Daemons)) -> anyhow::Result<()> {
@@ -200,7 +252,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let record = Record::load(folder.path()).unwrap();
         assert_eq!(record.of("riley"), Daemon::default());
-        record.changed("riley", Some(ONE)).unwrap();
+        record.changed("riley", Some(ONE), 1).unwrap();
+        record.is_ready("riley", None).unwrap();
         record.failed("riley", failed(3)).unwrap();
         record.failed("alex", failed(4)).unwrap();
         // The power went while the next one was written.
@@ -210,10 +263,11 @@ mod tests {
         let riley = Daemon {
             runs: Some(ONE),
             failed: Some(failed(3)),
+            before: None,
         };
         assert_eq!(record.of("riley"), riley);
         assert_eq!(record.in_use(), [ONE]);
-        record.changed("riley", Some(TWO)).unwrap();
+        record.changed("riley", Some(TWO), 4).unwrap();
         record.forget(&["alex".into()]).unwrap();
         let record = Record::load(folder.path()).unwrap();
         // What failed before says nothing about this one.
@@ -223,17 +277,61 @@ mod tests {
         let file = folder.path().join(FILE);
         let mode = std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions());
         assert_eq!(mode & 0o777, 0o600);
-        record.changed("riley", None).unwrap();
+        record.changed("riley", None, 5).unwrap();
+        record.is_ready("riley", None).unwrap();
         assert_eq!(fs::read_to_string(file).unwrap(), "{}");
+    }
+
+    #[test]
+    fn a_daemon_that_was_never_ready_goes_back_to_one_that_was() {
+        const THREE: Sum = [3; 32];
+        let folder = tempfile::tempdir().unwrap();
+        let record = Record::load(folder.path()).unwrap();
+        record.changed("riley", Some(ONE), 1).unwrap();
+        record.is_ready("riley", None).unwrap();
+        record.changed("riley", Some(TWO), 2).unwrap();
+        record.changed("riley", Some(THREE), 3).unwrap();
+        // Also after the worker was ended there.
+        let record = Record::load(folder.path()).unwrap();
+        assert_eq!(record.in_use(), [ONE, THREE]);
+        let failed = Failed {
+            program: Some(THREE),
+            problem: "why".into(),
+            asked: 3,
+        };
+        record.went_back("riley", failed.clone()).unwrap();
+        let riley = Daemon {
+            runs: Some(ONE),
+            failed: Some(failed),
+            before: None,
+        };
+        assert_eq!(record.of("riley"), riley);
+        // It only goes back once.
+        record.went_back("riley", Failed::default()).unwrap();
+        assert_eq!(record.of("riley"), riley);
+        // What failed counts until it was ready after all, and no other program changes that.
+        record.is_ready("riley", None).unwrap();
+        assert_eq!(record.of("riley"), riley);
+        record.changed("riley", Some(THREE), 4).unwrap();
+        record.failed("riley", riley.failed.unwrap()).unwrap();
+        record.is_ready("riley", None).unwrap();
+        assert_eq!(record.of("riley").failed, None);
+        record.changed("riley", Some(ONE), 4).unwrap();
+        record.is_ready("riley", None).unwrap();
+        // And there is nothing to go back to where it goes back by itself.
+        record.changed("riley", Some(TWO), 4).unwrap();
+        record.changed("riley", Some(ONE), 5).unwrap();
+        assert_eq!(record.of("riley").before, None);
     }
 
     #[test]
     fn nothing_changes_if_it_cant_be_saved() {
         let folder = tempfile::tempdir().unwrap();
         let record = Record::load(folder.path()).unwrap();
-        record.changed("riley", Some(ONE)).unwrap();
+        record.changed("riley", Some(ONE), 1).unwrap();
+        record.is_ready("riley", None).unwrap();
         fs::create_dir(folder.path().join("agent-daemons.new")).unwrap();
-        record.changed("riley", Some(TWO)).unwrap_err();
+        record.changed("riley", Some(TWO), 2).unwrap_err();
         assert_eq!(record.of("riley").runs, Some(ONE));
         // Otherwise it would be tried again and again.
         record.failed("riley", failed(1)).unwrap_err();

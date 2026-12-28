@@ -75,6 +75,33 @@ new program answer a prompt in a copy of its sessions. The daemon's own files ch
 - The check could run while the old daemon goes on working. Then what people do meanwhile wouldn't be
   in the copy, so it could miss what breaks the new one.
 
+## Changing, and going back by itself
+
+The server says when a daemon changes, because only it knows whether someone's work would be lost. The
+worker does it at once, or at the daemon's next start if it doesn't run or the program isn't ready.
+
+- **The worker writes down which program each daemon runs** before it starts another one. So after a
+  crash at any point, the daemon goes on with one that understands its files, and nobody has to guess.
+- **What failed is only tried again if an administrator asks,** also after the worker has restarted. Each
+  try would interrupt that person.
+- **A new program counts once the daemon answers for the first time.** If it ends before that, or
+  doesn't answer for 2.5 minutes, the one from before comes back, after the same try on a copy, because
+  the files may have changed by then. The server only hears that the change failed. Time in which the
+  host can't reach the daemon's container doesn't count.
+- **If neither the new nor the old one can run, somebody has to look at it.** The person reads that in
+  their sessions, and administrators read why. The worker only tries again after an hour, because each
+  try copies all of the person's conversations. "Try again" or another choice works at once. On
+  a host that refuses the server's programs, neither reaches the worker, so there only the hour or a
+  new start of the worker helps.
+- **If a list from the server says nothing about programs, nothing changes.** Otherwise, a new
+  connection or a restore would send every daemon back to the worker's own program.
+- **A host that begins to refuse goes back to its own program** at the next start of its worker, also
+  without a list from the server. If its own can't go on with someone's files, that person's daemon
+  doesn't start. They read in their sessions that an administrator has to look at it, and
+  administrators read on the page "OpenCode on your hosts" why, and what helps. Neither the server's
+  program nor one that could damage their conversations runs there. The other one stays on the disk,
+  so taking the setting back helps.
+
 ## Consequences
 
 - The server's image and its database are some megabytes larger. So are backups.
