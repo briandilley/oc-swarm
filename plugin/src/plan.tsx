@@ -300,6 +300,9 @@ function Task(props: { task: PlanTask; plan: Plan; machine: Machine | undefined 
   const { task } = props
   const state = () => stateOfTask(task, props.plan)
   const problem = () => task.problem || (!task.session?.endedBecause && !task.session?.offline && task.session?.problem) || ""
+  const model = task.modelName ?? task.model
+  // Another shared model has the same connection.
+  const gone = task.replacedBy === task.connectionName ? model : task.connectionName
   const facts = (): [string, string][] => [
     ["Machine", [inLine(task.machineName), props.machine && aboutMachine(props.machine)].filter(Boolean).join(", ")],
     [
@@ -311,8 +314,8 @@ function Task(props: { task: PlanTask; plan: Plan; machine: Machine | undefined 
     [
       "Model",
       task.replacedBy
-        ? `${inLine(task.replacedModel ?? "")} from “${inLine(task.replacedBy)}”. You chose this after “${inLine(task.connectionName)}” was gone.`
-        : `${inLine(task.model)} from “${inLine(task.connectionName)}”`,
+        ? `${inLine(task.replacedModel ?? "")} from “${inLine(task.replacedBy)}”. You chose this after “${inLine(gone)}” was gone.`
+        : `${inLine(model)} from “${inLine(task.connectionName)}”`,
     ],
     ["Repository", task.repository ? inLine(task.repository) : "None, it starts with an empty folder"],
     ...(task.repository ? [["Branch", task.branch ? inLine(task.branch) : "The repository's usual one"] as [string, string]] : []),

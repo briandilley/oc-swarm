@@ -285,8 +285,8 @@ export function inWords(plan: Plan): string {
   return [`Plan ${id}, version ${version}, for ${count(tasks.length, "agent")}. ${state}`, ...tasks.map(aboutTask)].join("\n")
 }
 
-function aboutTask({ title, machineName, state, problem, session }: PlanTask, index: number) {
-  const name = `${index + 1}. ${nameOf(title)} on ${nameOf(machineName)}`
+function aboutTask({ title, machineName, model, modelName, replacedModel, state, problem, session }: PlanTask, index: number) {
+  const name = `${index + 1}. ${nameOf(title)} on ${nameOf(machineName)} with ${nameOf(replacedModel ?? modelName ?? model)}`
   if (session) return `${name}, session ${session.id}: ${visible(stateOf(session))}`
   const now = { waiting: "It hasn't started.", failed: "It can't start.", started: "Its session was deleted." }[state]
   return `${name}: ${[now, visible(problem)].filter(Boolean).join(" ")}`

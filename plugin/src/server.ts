@@ -174,7 +174,9 @@ export type PlanTask = {
   git: boolean
   connectionName: string
   model: string
-  /** What the person chose instead, after that connection was gone. */
+  /** For people, because the `model` of a shared model is only an ID. Older servers don't send it. */
+  modelName?: string
+  /** What the person chose instead, after that connection or its shared model was gone. */
   replacedBy: string | null
   replacedModel: string | null
   repository: string | null

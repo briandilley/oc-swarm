@@ -552,8 +552,8 @@ test("a plan of a local agent starts once Alex has read and approved it in the t
 
   // The local agent goes on with exactly these, without another question.
   const read = await used(local, "remote_plan_read", { plan: id, wait: 60 })
-  assert.match(read, /“Fix the parser” on “Linux containers”, session \S+: It is done/)
-  assert.match(read, /“Test it” on “Linux containers”, session \S+: It is done/)
+  assert.match(read, /“Fix the parser” on “Linux containers” with “test-model”, session \S+: It is done/)
+  assert.match(read, /“Test it” on “Linux containers” with “test-model”, session \S+: It is done/)
   const [, second] = (await alex("GET", `/delegations/${id}`)).tasks as { session: { id: string } }[]
   assert.match(await used(local, "remote_read", { session: second!.session.id }), /Agent: Test twice/)
   assert.match(await used(local, "remote_send", { session: second!.session.id, prompt: "More" }), /was sent/)
