@@ -1631,7 +1631,7 @@ test("without the plugin, OpenCode and its sessions are as before", async () => 
     // Only this stays, and nothing else has the token.
     assert.deepEqual(await readdir(dirname(laptop.account)), ["device.json"])
     const { token } = JSON.parse(await readFile(laptop.account, "utf8"))
-    const found = execFileSync("grep", ["-rlaF", token, laptop.home], { encoding: "utf8" })
+    const found = execFileSync("grep", ["-rlaF", "-e", token, laptop.home], { encoding: "utf8" })
     assert.deepEqual(found.trim().split("\n"), [laptop.account])
   } finally {
     await writeFile(laptop.settings, settings)
