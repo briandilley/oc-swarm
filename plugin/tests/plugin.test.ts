@@ -1073,7 +1073,8 @@ test("Riley has only a Claude plan, and goes on with a key from OpenCode when th
     await terminal.shows("New remote session")
     await terminal.command("claude: REFUSE")
     await terminal.shows("Your Claude login on this machine has ended", 90_000)
-
+    // The key belongs to OpenCode until the session itself says so too.
+    await terminal.shows("ctrl+o choose AI connection")
     await terminal.control("o")
     await terminal.shows("No other AI connection")
     await terminal.shows("This session needs another one to go on.")
@@ -1155,14 +1156,15 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
     await terminal.command("/swarm-chatgpt")
     await terminal.shows("Your ChatGPT accounts")
     await terminal.command("Sign in to another")
-    await add("Work")
+    // Not a name that Alex already has from the tests above.
+    await add("Office")
     const [, shown] = await terminal.shows(/on any device, and sign in there(?:\. It is in your clipboard too)?: (https:.*) If your browser says/, 60_000)
     await terminal.capture("chatgpt-link")
     await terminal.command("http://127.0.0.1:1234/auth/callback?code=1&state=other")
     await terminal.shows("That isn't the address of the page that opened")
     const address = await agree(shown!.replaceAll(" ", ""), "alex-work")
     await terminal.command(address.replace("http://", ""))
-    await terminal.shows("Agents can use Work now.", 60_000)
+    await terminal.shows("Agents can use Office now.", 60_000)
     await terminal.enter()
   } finally {
     await rm(noBrowser)
@@ -1173,8 +1175,8 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   await terminal.command("/swarm-new")
   await terminal.shows(/Linux containers Linux Online/)
   await terminal.enter()
-  await terminal.shows(/Which AI connection should it use\?.*ChatGPT.*Work/)
-  await terminal.command("Work")
+  await terminal.shows(/Which AI connection should it use\?.*ChatGPT.*Office/)
+  await terminal.command("Office")
   await terminal.shows("GPT-6.2 Sol")
   // Alex may have another connection with this name.
   await terminal.command("6.2 Sol")
@@ -1185,7 +1187,7 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   // At a limit, the session waits. Nothing offers another account.
   await swarm.atOpenAi("limit", { sub: "alex-work", how: "now" })
   await terminal.command("Hello seals")
-  await terminal.shows(/Your ChatGPT account "Work" has reached a limit of its plan\. .*Send your prompt again later/, 60_000)
+  await terminal.shows(/Your ChatGPT account "Office" has reached a limit of its plan\. .*Send your prompt again later/, 60_000)
   await terminal.capture("chatgpt-limit")
   assert.doesNotMatch(terminal.line(), /choose AI connection/)
   await swarm.atOpenAi("limit", { sub: "alex-work" })

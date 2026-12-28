@@ -725,6 +725,7 @@ async fn an_update_lets_people_use_their_plans_everywhere() {
         .database
         .run(
             "DROP VIEW usable_plans;
+             DROP TABLE unconfirmed_sign_outs;
              ALTER TABLE plans DROP COLUMN limited;
              ALTER TABLE plans RENAME TO claude_plans;
              ALTER INDEX plans_pkey RENAME TO claude_plans_pkey;
