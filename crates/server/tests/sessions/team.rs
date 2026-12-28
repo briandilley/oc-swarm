@@ -63,6 +63,14 @@ async fn agents_of_a_plan_write_to_each_other_across_hosts_and_to_nobody_else() 
     let (plan, sessions) = place.team(&laptop, tasks, 5).await;
     let alone = place.start("say: Ready").await;
     turn(&place, &alone, 0).await;
+    // Another person's agent, which looks for them too.
+    let mut new = place.new_session("team_list: {}\nsay: Ready");
+    new["aiConnectionId"] = place.for_alex().await.into();
+    let alex = &place.home.alex;
+    let theirs = done(alex.post("/sessions", new).await).await["id"].clone();
+    let path = format!("/sessions/{}", theirs.as_str().unwrap());
+    alex.wait_for(&path, |session| session["state"] == "idle")
+        .await;
 
     let listed = does(&place, &sessions[0], "team_list: {}").await.remove(0);
     let expected = [
@@ -104,6 +112,7 @@ async fn agents_of_a_plan_write_to_each_other_across_hosts_and_to_nobody_else() 
         json!(1),
         json!(-1),
         json!(id(&alone)),
+        theirs,
         json!(id(&sessions[1])),
         json!(Uuid::new_v4()),
     ];
@@ -125,6 +134,14 @@ async fn agents_of_a_plan_write_to_each_other_across_hosts_and_to_nobody_else() 
     let tools = asked.iter().filter(|(_, one)| one["tools"].is_array());
     for (_, one) in tools {
         assert!(!one["tools"].to_string().contains("team_"), "{one}");
+    }
+    let asked = place.asked.all();
+    let asked = asked.iter().filter(|(key, _)| key.contains(NEW_KEY));
+    let asked: Vec<_> = asked.map(|(_, one)| one.to_string()).collect();
+    assert!(asked.iter().any(|one| one.contains("team_list: {}")));
+    for one in asked {
+        assert!(!one.contains("team_send"), "{one}");
+        assert!(!one.contains("Fix the parser"), "{one}");
     }
 
     // Nothing is kept for an agent that can't be reached.
