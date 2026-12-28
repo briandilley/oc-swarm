@@ -21,6 +21,8 @@ export type Status = {
   setUp: boolean
   /** What to recognize the server by. Missing if browsers know its certificate. */
   fingerprint: string | null
+  /** The only address where passkeys work, if there is one. */
+  passkeysAt: string | null
   /** Only administrators can sign in, because the server was restored from a backup. */
   closed: boolean
   /** Only administrators hear when that backup was made. */
@@ -211,6 +213,22 @@ export type SignIn = {
   createdAt: string
   lastUsedAt: string
 }
+/** How someone can sign in. */
+export type Ways = {
+  password: boolean
+  passkeys: PasskeySummary[]
+  /** Whether they can change any of it now, or have to confirm that it's them. */
+  confirmed: boolean
+}
+export type PasskeySummary = {
+  id: string
+  name: string
+  serverName: string
+  /** The server has another name now if not. */
+  works: boolean
+  createdAt: string
+  lastUsedAt: string | null
+}
 export type Provider = "anthropic" | "openai" | "openrouter" | "compatible"
 /** The person's own. The server never sends the key back. */
 export type AiConnection = {
@@ -382,7 +400,7 @@ export async function open(method: string, path: string, body?: unknown, signal?
   if (!response.ok) {
     const answer = await response.json().catch(() => undefined)
     // Signed out elsewhere, so show the sign-in page.
-    if (response.status === 401 && path !== "/sign-in") client.invalidateQueries({ queryKey: ["/status"] })
+    if (response.status === 401 && path !== "/sign-in" && path !== "/sign-in/passkey") client.invalidateQueries({ queryKey: ["/status"] })
     throw new Problem(response.status, answer?.error ?? "The server gave an unexpected answer.")
   }
   return response

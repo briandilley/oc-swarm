@@ -166,7 +166,7 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
           <List size="sm" mt={4}>
             <List.Item>See your AI keys, or rename or disconnect the connections that use them</List.Item>
             <List.Item>Use administrator pages, even if you can</List.Item>
-            <List.Item>Change your password, or see where you're signed in to the swarm</List.Item>
+            <List.Item>Change how you sign in, or see where you're signed in to the swarm</List.Item>
             <List.Item>Connect other devices</List.Item>
           </List>
         </div>

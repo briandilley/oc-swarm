@@ -19,6 +19,7 @@ import {
   IconChartBar,
   IconChevronDown,
   IconDevices,
+  IconFingerprint,
   IconGitBranch,
   IconHistory,
   IconKey,
@@ -50,12 +51,13 @@ import { NotSetUp, SetUp, SignInPage, SignIns } from "./pages/sign-in"
 import { SharedTools } from "./pages/shared"
 import { TerminalsPage } from "./pages/terminals"
 import { Usage, UsageOfEveryone } from "./pages/usage"
+import { WaysToSignIn } from "./pages/ways"
 
 export function App() {
   const status = useApi<Status>("/status", 60)
   const { pathname } = useLocation()
 
-  if (pathname.startsWith("/setup/")) return <SetUp />
+  if (pathname.startsWith("/setup/")) return <SetUp passkeysAt={status.data?.passkeysAt ?? null} />
   if (status.isPending)
     return (
       <Center h="100vh">
@@ -71,9 +73,9 @@ export function App() {
       </Box>
     )
   if (!status.data.setUp) return <NotSetUp />
-  if (!status.data.user) return <SignInPage closed={status.data.closed} />
+  if (!status.data.user) return <SignInPage closed={status.data.closed} passkeysAt={status.data.passkeysAt} />
 
-  const { user, closed, backupMadeAt } = status.data
+  const { user, closed, backupMadeAt, passkeysAt } = status.data
   return (
     <Shell user={user}>
       {closed && <Closed backupMadeAt={backupMadeAt} />}
@@ -90,6 +92,7 @@ export function App() {
         <Route path="/ai" element={<AiConnections />} />
         <Route path="/git" element={<GitConnections />} />
         <Route path="/shared-tools" element={<SharedTools />} />
+        <Route path="/ways-to-sign-in" element={<WaysToSignIn passkeysAt={passkeysAt} />} />
         <Route path="/sign-ins" element={<SignIns />} />
         <Route path="/device" element={<ConnectDevice />} />
         {user.administrator && (
@@ -138,8 +141,8 @@ function Closed({ backupMadeAt }: { backupMadeAt: string | null }) {
           . Only administrators can sign in, and no work runs until you open it.
         </Text>
         <Text size="sm">
-          What was removed or changed since the backup is back, such as people, access, old passwords and disconnected AI
-          keys. First look through <Anchor component={Link} to="/people" size="sm">People</Anchor>, and remove whoever
+          What was removed or changed since the backup is back, such as people, access, old passwords and passkeys, and
+          disconnected AI keys. First look through <Anchor component={Link} to="/people" size="sm">People</Anchor>, and remove whoever
           shouldn't be there or be an administrator any more.
         </Text>
         <Text size="sm">
@@ -216,6 +219,9 @@ function Shell({ user, children }: { user: NonNullable<Status["user"]>; children
               </Menu.Item>
               <Menu.Item component={Link} to="/shared-tools" leftSection={<IconPlugConnected size={16} />}>
                 Tools you share
+              </Menu.Item>
+              <Menu.Item component={Link} to="/ways-to-sign-in" leftSection={<IconFingerprint size={16} />}>
+                How you sign in
               </Menu.Item>
               <Menu.Item component={Link} to="/sign-ins" leftSection={<IconDevices size={16} />}>
                 Where you're signed in

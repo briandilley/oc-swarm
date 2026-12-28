@@ -152,8 +152,8 @@ function PersonDetails({ person }: { person: Person }) {
       </>
     )
   else if (person.active)
-    aboutLink = "Create one if they forgot their password. The current password works until they use it."
-  else aboutLink = "They need a link to choose a password and sign in."
+    aboutLink = "Create one if they forgot their password or lost their passkeys. What they sign in with now works until they use the link, and then ends."
+  else aboutLink = "They need a link to choose how they sign in."
 
   return (
     <Page title={person.username} up={[{ to: "/people", label: "People" }]}>

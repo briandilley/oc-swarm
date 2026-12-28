@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Center, Loader, Paper, PasswordInput, Stack, Table, Text, TextInput, Title } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Center, Divider, Loader, Paper, PasswordInput, Stack, Table, Text, TextInput, Title } from "@mantine/core"
 import { useForm } from "@mantine/form"
 import { useDocumentTitle } from "@mantine/hooks"
 import type { ReactNode } from "react"
@@ -6,6 +6,7 @@ import { Link, useLocation, useNavigate } from "react-router"
 
 import { client, Problem, request, type SignIn, useApi, useChange } from "../api"
 import { List, Loaded, Page, Trouble, When } from "../parts"
+import { canUsePasskeys, create, prove } from "../passkeys"
 
 const SHORTEST_PASSWORD = 12
 
@@ -38,14 +39,14 @@ export const NotSetUp = () => (
   />
 )
 
-export function SignInPage({ closed }: { closed: boolean }) {
+export function SignInPage({ closed, passkeysAt }: { closed: boolean; passkeysAt: string | null }) {
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const form = useForm({ initialValues: { username: "", password: "" } })
-  const signIn = useChange((values: typeof form.values) => request("POST", "/sign-in", values), {
-    quiet: true,
-    done: () => pathname === "/sign-in" && navigate("/", { replace: true }),
-  })
+  const done = () => pathname === "/sign-in" && navigate("/", { replace: true })
+  const signIn = useChange((values: typeof form.values) => request("POST", "/sign-in", values), { quiet: true, done })
+  const withPasskey = useChange(() => prove("/sign-in/passkey"), { quiet: true, done })
+  const error = signIn.error ?? withPasskey.error
   return (
     <Card
       title="Sign in"
@@ -54,11 +55,16 @@ export function SignInPage({ closed }: { closed: boolean }) {
         "This server was restored from a backup. Until an administrator has opened it, only administrators can sign in."
       }
     >
-      <form onSubmit={form.onSubmit((values) => signIn.mutate(values))}>
+      <form
+        onSubmit={form.onSubmit((values) => {
+          withPasskey.reset()
+          signIn.mutate(values)
+        })}
+      >
         <Stack mt="lg">
-          {signIn.error && (
+          {error && (
             <Alert color="red" role="alert">
-              {signIn.error.message}
+              {error.message}
             </Alert>
           )}
           <TextInput
@@ -81,6 +87,32 @@ export function SignInPage({ closed }: { closed: boolean }) {
           <Button type="submit" loading={signIn.isPending}>
             Sign in
           </Button>
+          {canUsePasskeys(passkeysAt) ? (
+            <>
+              <Divider label="or" />
+              <Button
+                variant="default"
+                loading={withPasskey.isPending}
+                onClick={() => {
+                  signIn.reset()
+                  withPasskey.mutate()
+                }}
+              >
+                Sign in with a passkey
+              </Button>
+            </>
+          ) : (
+            passkeysAt &&
+            passkeysAt !== location.origin && (
+              <Text size="sm" c="dimmed">
+                To use a passkey, open{" "}
+                <Anchor href={passkeysAt} inherit style={{ overflowWrap: "anywhere" }}>
+                  {passkeysAt}
+                </Anchor>
+                .
+              </Text>
+            )
+          )}
         </Stack>
       </form>
     </Card>
@@ -88,11 +120,11 @@ export function SignInPage({ closed }: { closed: boolean }) {
 }
 
 /** Where a private link leads: the first administrator, or someone invited. */
-export function SetUp() {
+export function SetUp({ passkeysAt }: { passkeysAt: string | null }) {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const path = `/setup/${encodeURIComponent(pathname.slice("/setup/".length))}`
-  const invitation = useApi<{ username: string | null }>(path, 60 * 60)
+  const invitation = useApi<{ username: string | null; startsOver: boolean }>(path, 60 * 60)
   const form = useForm({
     initialValues: { username: "", password: "", repeated: "" },
     validate: {
@@ -101,16 +133,22 @@ export function SetUp() {
       repeated: (value, all) => (value === all.password ? null : "The two passwords don't match."),
     },
   })
+  const options = {
+    quiet: true,
+    done: () => {
+      client.clear()
+      navigate("/", { replace: true })
+    },
+  }
   const save = useChange(
     ({ username, password }: typeof form.values) => request("POST", path, { username, password }),
-    {
-      quiet: true,
-      done: () => {
-        client.clear()
-        navigate("/", { replace: true })
-      },
-    },
+    options,
   )
+  const usePasskey = useChange(async () => {
+    const credential = await create(`${path}/passkey`, { username: form.values.username })
+    await request("POST", `${path}/passkey`, { name: browser(navigator.userAgent), credential })
+  }, options)
+  const error = save.error ?? usePasskey.error
 
   if (invitation.isPending)
     return (
@@ -133,22 +171,29 @@ export function SetUp() {
   const invited = invitation.data.username
   return (
     <Card
-      title={invited ? "Choose a password" : "Set up this server"}
+      title={invited ? "Choose how you sign in" : "Set up this server"}
       about={
         invited ? (
           <>
             You'll sign in as <strong>{invited}</strong>.
+            {invitation.data.startsOver &&
+              " Your earlier password and passkeys stop working, and you're signed out everywhere else."}
           </>
         ) : (
           "Choose how you'll sign in. You'll be the first administrator."
         )
       }
     >
-      <form onSubmit={form.onSubmit((values) => save.mutate(values))}>
+      <form
+        onSubmit={form.onSubmit((values) => {
+          usePasskey.reset()
+          save.mutate(values)
+        })}
+      >
         <Stack mt="lg">
-          {save.error && (
+          {error && (
             <Alert color="red" role="alert">
-              {save.error.message}
+              {error.message}
             </Alert>
           )}
           {invited ? (
@@ -167,6 +212,34 @@ export function SetUp() {
               {...form.getInputProps("username")}
             />
           )}
+          {canUsePasskeys(passkeysAt) ? (
+            <>
+              <Button
+                loading={usePasskey.isPending}
+                onClick={() => {
+                  save.reset()
+                  usePasskey.mutate()
+                }}
+              >
+                Use a passkey
+              </Button>
+              <Text size="sm" c="dimmed">
+                Your device, password manager or security key signs you in. There's nothing to remember.
+              </Text>
+              <Divider label="or choose a password" />
+            </>
+          ) : (
+            passkeysAt &&
+            passkeysAt !== location.origin && (
+              <Text size="sm" c="dimmed">
+                To use a passkey instead, open this link at{" "}
+                <Anchor href={`${passkeysAt}${pathname}`} inherit style={{ overflowWrap: "anywhere" }}>
+                  {passkeysAt}
+                </Anchor>
+                .
+              </Text>
+            )
+          )}
           <PasswordInput
             label="Password"
             description={`At least ${SHORTEST_PASSWORD} characters`}
@@ -182,7 +255,7 @@ export function SetUp() {
             autoComplete="new-password"
             {...form.getInputProps("repeated")}
           />
-          <Button type="submit" loading={save.isPending}>
+          <Button type="submit" variant={canUsePasskeys(passkeysAt) ? "default" : "filled"} loading={save.isPending}>
             {invited ? "Save and sign in" : "Create administrator"}
           </Button>
         </Stack>
@@ -253,7 +326,7 @@ export function SignIns() {
 }
 
 /** Turns a browser's long self-description into something like "Firefox on macOS". */
-function browser(userAgent: string) {
+export function browser(userAgent: string) {
   const find = (names: [string, string][]) => names.find(([mark]) => userAgent.includes(mark))?.[1]
   // Order matters: Edge also claims to be Chrome, and Chrome to be Safari.
   const name = find([
