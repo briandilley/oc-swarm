@@ -461,3 +461,44 @@ async fn an_agent_stops_if_there_is_no_place_for_its_sandbox_any_more() {
     assert_eq!(texts(&entries), ["Back"]);
     assert!(riley.json(&session).await["stoppedBecause"].is_null());
 }
+
+/// With a new encryption key, the server deletes the saved keys. Nobody disconnected anything, so
+/// the prompt stays, but it can't take a place from anyone until it has an AI connection.
+#[tokio::test]
+async fn a_prompt_without_an_ai_connection_takes_no_place() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let room = async |there_is: bool| {
+        let limits = json!({ "maxRunning": if there_is { 9 } else { 0 } });
+        place.limit(&place.home.host, limits).await;
+    };
+    room(false).await;
+    let session = place.start("say: Later").await;
+    place.has_to_wait(&session).await;
+    let since = "SELECT waits_since::text FROM sessions";
+    let before = place.home.database.text(since).await;
+    // Like the server does it when it gets the new key.
+    let lose = "DELETE FROM ai_connections WHERE api_key IS NOT NULL";
+    place.home.database.run(lose).await;
+    room(true).await;
+    place.stays_stopped(&place.sandbox(&session).await).await;
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["waiting"][0]["text"], "say: Later");
+    for nothing in ["waits", "problem"] {
+        assert!(shown[nothing].is_null(), "{shown}");
+    }
+    let why = shown["stoppedBecause"].as_str().unwrap();
+    assert!(why.contains("Choose another one"), "{why}");
+    assert_eq!(place.home.database.text(since).await, before);
+
+    // With another one, it goes on where it was in the line.
+    let second = place.connect("Second").await;
+    let chosen = json!({ "aiConnectionId": second, "model": "test-model" });
+    done(
+        riley
+            .post(&format!("{session}/ai-connection"), chosen)
+            .await,
+    )
+    .await;
+    assert_eq!(texts(&turn(&place, &session, 0).await), ["Later"]);
+}

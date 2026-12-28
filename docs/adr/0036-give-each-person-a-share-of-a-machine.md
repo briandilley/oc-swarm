@@ -42,6 +42,8 @@ would have to try again and again, and whoever tries most often would win.
 - Nothing goes on that someone stopped. Stopping the session or its sandbox, losing access and
   disconnecting the host end the wait. An outage, a draining machine or a restore doesn't. After a
   restore, nothing goes on before an administrator opens the server.
+- A session that lost its AI connection with the server's encryption key takes no place. It keeps
+  its turn, and goes on once its owner chose another connection.
 - A new sandbox gets its slot at once, even if it can't run yet. The button that starts one is
   refused instead of waiting, because someone is there to press it again.
 - The server works out who is next each time, from what runs and who waits. It keeps no list

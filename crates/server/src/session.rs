@@ -309,7 +309,8 @@ impl Row {
         };
         let behind = row.is_behind(online, agents);
         let plan_problem = row.plan_problem();
-        let needs_connection = !row.has_connection() || row.unusable_plan().is_some();
+        let has_connection = row.has_connection();
+        let needs_connection = !has_connection || row.unusable_plan().is_some();
         let clone = row.clone.as_deref();
         let state = match (row.waiting, row.working || row.helping) {
             _ if ended_because.is_some() || !row.usable => State::Idle,
@@ -332,6 +333,8 @@ impl Row {
             _ if !online => {
                 Some("This machine is offline. The session continues once it is back.".into())
             }
+            // It needs an AI connection first, and `stopped_because` says so.
+            _ if row.waits_for.is_some() && !has_connection => None,
             _ if let Some(waits) = row.waits_for => Some(waits.explain()),
             _ if row.sandbox_wanted.as_deref() == Some("stopped") => Some(
                 if row.waiting {
@@ -389,7 +392,7 @@ impl Row {
             waits: row
                 .waits_since
                 .zip(row.waits_for)
-                .filter(|_| row.usable)
+                .filter(|_| row.usable && has_connection)
                 .map(|(since, r#for)| Waiting { since, r#for }),
             stopped_because,
             needs_connection: ended_because.is_none() && needs_connection,

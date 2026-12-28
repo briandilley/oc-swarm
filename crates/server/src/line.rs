@@ -148,6 +148,9 @@ impl Line {
              FROM sessions s JOIN sandboxes b ON b.id = sandbox_id
                  JOIN machines m ON m.id = b.machine_id
              WHERE host_id = $1 AND waits_since IS NOT NULL AND wanted <> 'deleted'
+                 -- Without an AI connection, it couldn't use a place. It keeps its turn.
+                 AND (ai_connection_id IS NOT NULL
+                     OR EXISTS (SELECT 1 FROM next_models n WHERE n.session_id = s.id))
                  AND EXISTS (SELECT 1 FROM runners r
                      WHERE r.machine_id = b.machine_id AND r.user_id = s.owner_id)
              ORDER BY waits_since, s.id",
