@@ -200,6 +200,20 @@ impl Place {
 
     /// Waits until the agent says something with this in it, and returns all entries until then.
     async fn hears(&self, person: &Browser, session: &str, expected: &str) -> Vec<Value> {
+        let said = |entry: &Value| {
+            entry["type"] == "text" && entry["text"].as_str().unwrap().contains(expected)
+        };
+        self.until(person, session, expected, said).await
+    }
+
+    /// Returns all entries of a session once there is one like this.
+    async fn until(
+        &self,
+        person: &Browser,
+        session: &str,
+        what: &str,
+        expected: impl Fn(&Value) -> bool,
+    ) -> Vec<Value> {
         let mut answer = person.get(&format!("{session}/entries")).await;
         let mut text = Vec::new();
         let read = async {
@@ -209,10 +223,7 @@ impl Place {
                 let whole = lines.rsplit_once('\n').map_or("", |(whole, _)| whole);
                 let entries = whole.lines().map(serde_json::from_str);
                 let entries: Vec<Value> = entries.map(Result::unwrap).collect();
-                let said = |entry: &Value| {
-                    entry["type"] == "text" && entry["text"].as_str().unwrap().contains(expected)
-                };
-                if entries.iter().any(said) {
+                if entries.iter().any(&expected) {
                     return entries;
                 }
             }
@@ -221,7 +232,7 @@ impl Place {
         match read {
             Ok(entries) => entries,
             Err(_) => panic!(
-                "nobody said {expected}: {}\n{}",
+                "never saw {what}: {}\n{}",
                 person.json(session).await,
                 String::from_utf8_lossy(&text)
             ),
@@ -651,6 +662,69 @@ async fn one_person_has_several_accounts_on_a_host() {
     timeout(Duration::from_secs(PATIENCE), closed)
         .await
         .unwrap();
+}
+
+/// The same as with any other AI connection.
+#[tokio::test]
+async fn an_agent_asks_first_stops_and_goes_on_after_a_restart() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let (plan, _) = place.sign_in(riley, "Mine", "riley").await;
+    let command = json!({ "command": "echo penguins > who.txt" });
+    let session = place
+        .start(riley, &plan, &format!("tool: shell {command}"))
+        .await;
+
+    // Nothing runs before Riley allows it.
+    let is_question = |entry: &Value| entry["type"] == "asks";
+    let entries = place.until(riley, &session, "a question", is_question);
+    let entries = entries.await;
+    let question = entries.iter().find(|entry| is_question(entry)).unwrap();
+    let question = question["id"].as_str().unwrap();
+    let shown = riley.json(&session).await;
+    let sandbox = format!("/sandboxes/{}", shown["sandboxId"].as_str().unwrap());
+    let look = "cat who.txt 2>/dev/null || echo nothing";
+    let found = Running::start(riley, &sandbox, look).await;
+    assert_eq!(found.output().await.trim(), "nothing");
+    let path = format!("{session}/questions/{question}");
+    done(riley.post(&path, json!({ "answer": "once" })).await).await;
+    place
+        .hears(riley, &session, "riley heard: tool: shell")
+        .await;
+    let found = Running::start(riley, &sandbox, look).await;
+    assert_eq!(found.output().await.trim(), "penguins");
+
+    // Riley stops it while OpenAI still thinks.
+    let waiting = async |expected: &[&str]| place.openai.wait_for("waiting", json!(expected)).await;
+    place.prompt(riley, &session, "wait, then stop").await;
+    waiting(&["riley"]).await;
+    done(riley.post(&format!("{session}/stop"), json!({})).await).await;
+    let idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    riley.wait_within(PATIENCE, &session, idle).await;
+    place.openai.ask("release", json!({ "sub": "riley" })).await;
+    waiting(&[]).await;
+
+    // Its daemon ends in the middle of the work. Nothing goes on by itself.
+    place.prompt(riley, &session, "wait, then break").await;
+    waiting(&["riley"]).await;
+    let host = format!("label=swarm.host={}", id(&place.home.host));
+    let image = "ancestor=node:24-alpine";
+    let daemon = docker(&["ps", "-q", "--filter", &host, "--filter", image]).await;
+    docker(&["kill", daemon.trim()]).await;
+    let shown = place.stopped(riley, &session).await;
+    let why = shown["stoppedBecause"].as_str().unwrap();
+    assert!(why.contains("Send a prompt"), "{why}");
+    place.openai.ask("release", json!({ "sub": "riley" })).await;
+
+    // The next daemon has the login and the conversation, without signing in again.
+    place.prompt(riley, &session, "Go on").await;
+    place.hears(riley, &session, "riley heard: Go on").await;
+    let seen = place.openai.seen().await;
+    let last = seen["requests"].as_array().unwrap().iter().rfind(|one| {
+        one["path"] == "/v1/responses" && one["body"].as_str().unwrap().contains("Go on")
+    });
+    assert!(last.unwrap()["body"].as_str().unwrap().contains("penguins"));
+    assert_eq!(seen["open"], json!(["riley"]));
 }
 
 /// Both accounts are in the same daemon, and agents can name any model for a subagent.
