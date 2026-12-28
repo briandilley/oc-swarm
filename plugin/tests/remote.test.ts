@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url"
 
 import { Swarm } from "../../web/tests/swarm.ts"
 import { agentOf } from "../src/native-session.ts"
-import { excerpt, marked } from "../src/remote.ts"
+import { excerpt, marked, stateOf } from "../src/remote.ts"
 import { progress, questions, start, VERSION } from "../src/server.ts"
 import { Cable } from "./cable.ts"
 import { Elsewhere } from "./elsewhere.ts"
@@ -988,6 +988,41 @@ test("a lost connection sends a file and its prompt once or not at all", async (
   assert.deepEqual(await copiesOf(contents), [])
 })
 
+/** Lets a sandbox fall asleep. After a day, not even a question that nobody answered keeps it awake. */
+async function fallsAsleep(remote: string) {
+  for (const [table, at] of [
+    ["sandboxes", "used_at"],
+    ["sessions", "active_at"],
+    ["session_questions", "asked_at"],
+  ])
+    swarm.database(`UPDATE ${table} SET ${at} = ${at} - interval '2 days'`)
+  await until("asleep", async () => (await alex("GET", `/sessions/${remote}`)).sandboxState === "asleep")
+}
+
+test("the answer to a prompt that wakes a sandbox up says so, and what ended there", async () => {
+  const session = await onMachine()
+  await session.send("$ sleep 98765 >/dev/null 2>&1 &")
+  await allow(session)
+  await session.ends(/^Agent: \[shell/)
+  await fallsAsleep(await session.remote())
+  // What local agents hear.
+  assert.match(
+    stateOf(await alex("GET", `/sessions/${await session.remote()}`)),
+    /^It is done\. Its sandbox is asleep, and the next prompt wakes it up\. These ended when it fell asleep: .*sleep/,
+  )
+  const says = "Your sandbox was asleep. It wakes up now, and your prompt starts by itself."
+  await session.send("Good morning")
+  await session.ends(new RegExp(`^Agent: ${says} These ended when it fell asleep: .*sleep.* \\| Good morning$`))
+  await session.send("And now")
+  await session.ends("Agent: And now")
+
+  // Another session in the same sandbox.
+  await fallsAsleep(await session.remote())
+  const other = await onMachine()
+  await other.send("Anew")
+  await other.ends(new RegExp(`^Agent: ${says}.* \\| Anew$`))
+})
+
 test("undoing touches no file here, and the next prompt says what it means", async () => {
   const [session, notes] = [await onMachine(), join(laptop.home, "project", "notes.txt")]
   await session.send("One")
@@ -1140,6 +1175,18 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   await terminal.shows("Changes in the sandbox")
   await terminal.escape()
   await terminal.shows("shift+tab agents")
+
+  const remote = swarm.database("SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1").trim()
+  await fallsAsleep(remote)
+  await terminal.shows("Your sandbox is asleep. Its files are safe. Your next prompt wakes it up.")
+  await terminal.capture("native-asleep")
+  await terminal.command("Good morning")
+  await terminal.shows("Your sandbox was asleep. It wakes up now, and your prompt starts by itself.")
+  assert.ok(!terminal.text().includes("Your sandbox is"), terminal.text())
+  await terminal.capture("native-waking")
+  await until("the answer", async () => terminal.text().split("Good morning").length === 3)
+  await terminal.hides("Your sandbox is")
+  await terminal.capture("native-awake")
   await terminal.neverShows(
     "Agent not found",
     terminal.command("/new").then(() => sleep(3_000)),
@@ -1148,7 +1195,7 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   assert.equal(ai.seen.slice(seen), "", "the local AI saw something of it")
   await terminal.command("On this computer")
   await until("the local AI", async () => ai.seen.length > seen)
-  assert.equal(sent(), 3)
+  assert.equal(sent(), 4)
   assert.ok(existsSync(join(laptop.home, "project", "started-here")))
   assert.ok(!existsSync(join(folder(), "started-here")), "an MCP server started for the machine")
   await terminal.close()

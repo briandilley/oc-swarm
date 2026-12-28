@@ -5,6 +5,7 @@ import { Plugin } from "@opencode/plugin/tui"
 import { Show } from "solid-js"
 
 import { ChangesPage } from "./changes.tsx"
+import { Asleep } from "./asleep.tsx"
 import { Banner } from "./banner.tsx"
 import { NewSessionPage, SessionPage } from "./session.tsx"
 import { Sessions } from "./sessions.tsx"
@@ -38,6 +39,7 @@ export default Plugin.define({
         ),
       }),
       slot({ append: "app", render: () => <Banner swarm={swarm} /> }),
+      slot({ append: "session.composer.top", render: () => <Asleep swarm={swarm} /> }),
       slot({
         append: "session.panel",
         render: (panel) => (

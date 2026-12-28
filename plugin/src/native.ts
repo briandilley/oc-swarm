@@ -59,6 +59,7 @@ const NOTHING = { total: undefined, noCache: undefined, cacheRead: undefined, ca
 const NEVER_FULL = 1_000_000_000
 /** How often to look for what other devices did, and whether an agent can still work, in milliseconds. */
 const OFTEN = 3_000
+const SOON = 2_000
 /** How long to wait at most before asking a server again that didn't answer. */
 const LONGEST_REST = 20_000
 
@@ -687,6 +688,14 @@ class Native {
     })
   }
 
+  /** Says why the agent takes a while, and what it doesn't find any more. Waits for that only for a moment. */
+  private async tellWaking(remote: string, emit: Emit) {
+    const now = await Promise.race([look(remote).catch(() => undefined), sleep(SOON, undefined, { ref: false })])
+    if (!now?.sandboxState) return
+    const goesOn = now.waits || now.problem ? "" : " It wakes up now, and your prompt starts by itself."
+    say(emit, `Your sandbox was asleep.${goesOn}${now.endedPrograms ? ` ${visible(now.endedPrograms)}` : ""}`)
+  }
+
   /** Passes the newest prompt on, and returns what happens after it, until the next one or the end. */
   private async turn(local: string, model: string, signal: AbortSignal, emit: Emit) {
     const prompts: string[] = []
@@ -717,6 +726,8 @@ class Native {
         "Not sent. What you undid is only gone here, and the remote agent still knows it. Send your prompt again to go on anyway.",
       )
     }
+    // Not again after a restart of OpenCode.
+    const isNew = bound?.prompt?.message !== last.id
     const [connection = "", ...rest] = model.split("/")
     const promptId = idFrom(`${local}/${last.id}`)
     const from = noteOf(last).entry
@@ -769,6 +780,7 @@ class Native {
     await this.bind(local, bound)
     this.working.add(local)
     if (!from) this.remember(local, { id: promptId, text: last.text })
+    if (!from && isNew) await this.tellWaking(bound.remote, emit)
     if (!(await this.stream(local, bound, { id: promptId, text: last.text }, signal, emit)))
       say(emit, "The agent stopped without an answer.")
   }

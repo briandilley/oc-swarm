@@ -725,6 +725,10 @@ with the reason, and the up arrow gets it back. OpenCode keeps no copy of the fi
 terminal keeps pictures that you paste from the clipboard, as long as your prompt is in its history. It does keep the
 conversation, and so whatever the agent quotes from a file.
 
+If nobody uses your sandbox for a while, it [goes to sleep](#unused-sandboxes-sleep). A line above the prompt says so, and names
+the programs that ended. Your next prompt wakes it up, and the answer starts by saying that, also in OpenCode's other
+apps.
+
 Remote agents can't see your other local files, and nothing in such a session runs on your computer. So `!` commands and your
 own commands are refused there, and OpenCode says so. An `@` is refused too, because it names something on your
 computer. To name a file on the machine, write its path without the `@`. `/diff` shows what the remote

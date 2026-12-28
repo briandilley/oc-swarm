@@ -131,6 +131,12 @@ export type Session = {
   offline: boolean
   /** The agent may have done more than the server knows about. */
   behind: boolean
+  /** Null if its sandbox doesn't sleep. Older servers say nothing about any of these. */
+  sandboxState?: "falling-asleep" | "asleep" | "waking" | null
+  /** The same in words, unless something else says more. */
+  sandboxNote?: string | null
+  /** What ran in its sandbox before that fell asleep, in words. */
+  endedPrograms?: string | null
   activeAt?: string
 }
 /** With the prompts and answers that haven't reached the agent yet. */

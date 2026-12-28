@@ -27,6 +27,7 @@ import {
   session,
   sessions,
 } from "./server.ts"
+import { sleeps } from "./state.ts"
 import { inLine, titleOf, visible } from "./text.ts"
 
 /** How long to find out whether something arrived, in milliseconds, like all times here. */
@@ -196,14 +197,17 @@ export async function read(id: string, left: AbortSignal): Promise<Conversation>
 }
 
 /** What a session does right now, in words. */
-export function stateOf({ state, stopping, stoppedBecause, endedBecause, problem, offline }: Session): string {
+export function stateOf(session: Session): string {
+  const { state, stopping, stoppedBecause, endedBecause, problem, offline } = session
   if (endedBecause) return `It can't continue. ${endedBecause}`
   if (offline) return "Its machine is offline."
   if (stopping) return "It is stopping."
   if (problem) return `It can't work right now. ${problem}`
   if (state === "asking") return "It waits for the person to answer a question. Only the person can do that."
   if (state === "notCloned") return "Its repository couldn't be cloned."
-  if (state === "idle") return stoppedBecause ? `It stopped. ${stoppedBecause}` : "It is done and waits for a prompt."
+  if (state === "idle" && stoppedBecause) return `It stopped. ${stoppedBecause}`
+  if (sleeps(session)) return `It is done. Its sandbox is asleep, and the next prompt wakes it up. ${session.endedPrograms ?? ""}`.trim()
+  if (state === "idle") return "It is done and waits for a prompt."
   return state === "cloning" ? "It clones its repository." : state === "starting" ? "It is starting." : "It is working."
 }
 

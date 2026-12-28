@@ -42,6 +42,10 @@ remote one wrote, but the settings in the folder allow its tools nothing.
 The session shows the model that the next prompt uses, also after another device chose it ([ADR
 0041](0041-a-new-model-waits-for-the-next-prompt.md)). Choosing one in OpenCode comes next.
 
+When a prompt wakes up a [sleeping sandbox](0045-unused-sandboxes-sleep.md), its answer says so first and names the
+programs that ended, because that reaches every client. Until then, only our part of the terminal can say that the sandbox
+is asleep. A plugin can't show that anywhere else without adding messages that nobody asked for.
+
 A command from Alex's settings can run something here before there is any prompt, and no hook sees that. So the plugin
 takes the names of all commands in a machine's folder, also of those that Alex adds later, and refuses them. As long as
 there is one that it hasn't taken yet, it sends nothing.

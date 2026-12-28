@@ -2,12 +2,17 @@ import type { Session } from "./server.ts"
 
 export type Tone = "muted" | "info" | "success" | "warning" | "error"
 
+/** Its sandbox does, and the next prompt wakes that up. */
+export const sleeps = ({ state, sandboxState }: Session) =>
+  state === "idle" && (sandboxState === "asleep" || sandboxState === "falling-asleep")
+
 /** The same words as in the server's web pages. */
 export function stateOf(session: Session): { label: string; tone: Tone } {
   if (session.endedBecause) return { label: "Ended", tone: "muted" }
   if (session.offline) return { label: "Offline", tone: "muted" }
   if (session.state === "notCloned") return { label: "Not cloned", tone: "error" }
   if (session.problem) return { label: "Waiting", tone: "warning" }
+  if (sleeps(session)) return { label: "Asleep", tone: "muted" }
   if (session.stopping) return { label: "Stopping", tone: "muted" }
   if (session.stoppedBecause && session.state === "idle") return { label: "Stopped", tone: "muted" }
   switch (session.state) {
