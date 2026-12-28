@@ -4,7 +4,7 @@ mod support;
 
 use std::time::Duration;
 
-use support::{Helper, IMAGE, TestDocker, TestQemu, reply, spec};
+use support::{Helper, IMAGE, TestAccounts, TestDocker, TestQemu, account_spec, reply, spec};
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
@@ -12,7 +12,10 @@ use swarm_protocol::{
         Upload, entry::Kind, helper_reply::Body, helper_request::Body as Request, left_out::Reason,
     },
 };
-use swarm_worker::{backend::Backend, qemu::image};
+use swarm_worker::{
+    backend::{Backend, Spec},
+    qemu::image,
+};
 use tokio::time::{sleep, timeout};
 
 struct Sandbox(Helper);
@@ -156,18 +159,24 @@ fn problem(body: Option<Body>) -> String {
 #[tokio::test]
 async fn in_containers() {
     let docker = TestDocker::new();
-    everything(&docker.backend, IMAGE).await;
+    everything(&docker.backend, spec(IMAGE)).await;
 }
 
 #[tokio::test]
 #[ignore = "needs /dev/kvm"]
 async fn in_virtual_machines() {
     let qemu = TestQemu::new();
-    everything(&qemu.backend, image::NAME).await;
+    everything(&qemu.backend, spec(image::NAME)).await;
 }
 
-async fn everything(backend: &dyn Backend, image: &str) {
-    let mut sandbox = spec(image);
+#[tokio::test]
+#[ignore = "directly_on_the_host.rs runs it"]
+async fn in_accounts() {
+    let accounts = TestAccounts::new();
+    everything(&accounts.backend, account_spec()).await;
+}
+
+async fn everything(backend: &dyn Backend, mut sandbox: Spec) {
     sandbox.memory_mb = 256;
     backend.create(&sandbox).await.unwrap();
     let sandbox = Sandbox(Helper::connect(backend, &sandbox.id).await);
@@ -396,7 +405,12 @@ async fn packs(sandbox: &Sandbox) {
     assert_eq!(all.last, Some(Body::Packed(packed)));
 
     // Nothing that only looks like files, wherever it starts.
-    for path in ["/proc", "/sys", "/dev/shm", "/proc/self/cwd/../proc/self"] {
+    for path in [
+        "/proc",
+        "/sys",
+        "/dev/shm",
+        "/proc/self/cwd/../../../../../proc/self",
+    ] {
         let path = path.into();
         let all = sandbox
             .pack(PackFolder {
@@ -562,10 +576,13 @@ async fn uploads(sandbox: &Sandbox) {
     let missing = sandbox.upload(new("missing/file"), b"").await;
     assert_eq!(problem(missing), "missing/file doesn't exist.");
     let refused = sandbox.upload(new("/etc/new"), b"").await;
-    assert_eq!(
-        problem(refused),
-        "You don't have permission to use /etc/new."
-    );
+    // The second one is where sandboxes can't change the system at all.
+    let expected = [
+        "You don't have permission to use /etc/new.",
+        "/etc/new can't be changed.",
+    ];
+    let refused = problem(refused);
+    assert!(expected.contains(&&*refused), "{refused}");
 
     // One that is canceled leaves nothing.
     let mut stream = sandbox.0.ask(Request::Upload(new("up/half"))).await;

@@ -8,8 +8,9 @@ use std::{
     collections::HashMap,
     fs::{self, File},
     hash::{DefaultHasher, Hash, Hasher},
-    io::Write,
+    io::{Read, Write},
     net::{Ipv4Addr, TcpListener},
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, LazyLock},
@@ -23,6 +24,7 @@ use swarm_protocol::{
     v1::{HelperReply, HelperRequest, NetworkKind, Run, helper_reply::Body, helper_request},
 };
 use swarm_worker::{
+    accounts::{Accounts, SOCKET},
     agents::Program,
     backend::{About, Activity, Backend, Failure, Folders, Found, HOME, Io, Readiness, Spec},
     claude::{Claude, Source},
@@ -31,6 +33,7 @@ use swarm_worker::{
     programs::AgentPrograms,
     qemu::{Layers, Qemu, image},
 };
+use tempfile::TempDir;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     process::Command,
@@ -41,6 +44,7 @@ use uuid::Uuid;
 
 pub const IMAGE: &str = "alpine:3.20";
 pub const PROXY: NetworkKind = NetworkKind::Proxy;
+pub const NORMAL: NetworkKind = NetworkKind::Normal;
 /// How long to wait for an answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Only for a step that uses up all memory. Before Linux in a virtual machine ends a program
@@ -231,16 +235,99 @@ impl Drop for TestQemu {
     }
 }
 
-/// Whether a test that works with both uses virtual machines instead of containers.
-pub fn on_qemu() -> bool {
+/// Accounts of this computer, on behalf of a host that only this test uses. Only works in the virtual
+/// machine that `directly_on_the_host.rs` starts, where the program for accounts is installed.
+pub struct TestAccounts {
+    pub host: String,
+    folder: TempDir,
+    pub backend: Accounts,
+}
+
+impl TestAccounts {
+    pub fn new() -> Self {
+        let host = format!("test-{}", Uuid::new_v4());
+        let folder = tempfile::tempdir().unwrap();
+        let backend = accounts(&host, folder.path());
+        Self {
+            host,
+            folder,
+            backend,
+        }
+    }
+
+    /// As after the worker has restarted.
+    pub fn another_worker(&self) -> Accounts {
+        accounts(&self.host, self.folder.path())
+    }
+}
+
+fn accounts(host: &str, folder: &Path) -> Accounts {
+    Accounts::new(folder.into(), host, Path::new(SOCKET), helpers())
+}
+
+/// One that [`TestAccounts`] can make.
+pub fn account_spec() -> Spec {
+    Spec {
+        network: NORMAL,
+        ..spec("")
+    }
+}
+
+impl Drop for TestAccounts {
+    fn drop(&mut self) {
+        let all = fs::read_dir(self.folder.path().join("sandboxes").join(&self.host));
+        for sandbox in all.into_iter().flatten().flatten() {
+            let id = sandbox.file_name().into_string().unwrap();
+            let mut said = String::new();
+            let done = UnixStream::connect(SOCKET).and_then(|mut program| {
+                writeln!(program, "1 delete {}", id.trim_start_matches('.'))?;
+                program.read_to_string(&mut said)
+            });
+            // A second panic would hide why the test failed.
+            if done.is_err() || said != "1 ok\n" {
+                eprintln!("Cleaning up failed: {done:?} {said}");
+            }
+        }
+    }
+}
+
+/// What makes the sandboxes of tests that work with all of them.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Docker,
+    Qemu,
+    Accounts,
+}
+
+fn kind() -> Kind {
     match std::env::var("SWARM_TEST_BACKEND").as_deref() {
-        Err(_) | Ok("docker") => false,
-        Ok("qemu") => true,
+        Err(_) | Ok("docker") => Kind::Docker,
+        Ok("qemu") => Kind::Qemu,
+        Ok("accounts") => Kind::Accounts,
         Ok(other) => panic!("there are no tests for {other}"),
     }
 }
 
-/// Containers or virtual machines, for a host that only this test uses.
+/// Whether such a test uses virtual machines.
+pub fn on_qemu() -> bool {
+    kind() == Kind::Qemu
+}
+
+/// Whether such a test uses accounts of this computer.
+pub fn on_the_host() -> bool {
+    kind() == Kind::Accounts
+}
+
+/// Who a sandbox's programs run as. In accounts, that is also the name of its folder.
+pub fn user_in(folders: &Folders) -> String {
+    let own = Path::new(&folders.workspace).parent().unwrap();
+    match own.file_name() {
+        Some(number) => number.to_str().unwrap().into(),
+        None => "1000".into(),
+    }
+}
+
+/// Containers, virtual machines or accounts, for a host that only this test uses.
 pub struct TestSandboxes {
     pub name: &'static str,
     image: &'static str,
@@ -252,11 +339,20 @@ pub struct TestSandboxes {
 enum Owner {
     Docker(TestDocker),
     Qemu(TestQemu),
+    Accounts(TestAccounts),
 }
 
 impl TestSandboxes {
     pub fn new() -> Self {
-        if on_qemu() {
+        if on_the_host() {
+            let accounts = TestAccounts::new();
+            Self {
+                name: "accounts",
+                image: "",
+                backend: Arc::new(accounts.another_worker()),
+                owner: Owner::Accounts(accounts),
+            }
+        } else if on_qemu() {
             let qemu = TestQemu::new();
             let worker = env!("CARGO_BIN_EXE_swarm-worker");
             let backend = Qemu::new(
@@ -289,6 +385,9 @@ impl TestSandboxes {
             // Linux itself needs a part of it.
             spec.memory_mb += 128;
         }
+        if on_the_host() {
+            spec.network = NORMAL;
+        }
         spec
     }
 
@@ -301,7 +400,7 @@ impl TestSandboxes {
         match &self.owner {
             Owner::Docker(docker) => docker.inside(id, script).await,
             // Nothing else leads there.
-            Owner::Qemu(_) => {
+            Owner::Qemu(_) | Owner::Accounts(_) => {
                 let helper = Helper::connect(&*self.backend, id).await;
                 let (stdout, stderr, _) = helper.shell(script).await;
                 (stdout + &stderr).trim().to_owned()
@@ -319,6 +418,7 @@ impl TestSandboxes {
                 // It ends itself too.
                 assert_eq!(reply(&mut helper.start(crash).await).await, None);
             }
+            Owner::Accounts(_) => panic!("everything there ends with the helper"),
         }
     }
 }

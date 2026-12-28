@@ -4,24 +4,25 @@
 mod support;
 
 use std::{
+    any::Any,
     collections::HashMap,
     fs::File,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use support::{Elsewhere, Helper, TestDocker, no_agents, spec};
+use support::{Elsewhere, Helper, TestDocker, TestSandboxes, no_agents, on_the_host, spec};
 use swarm_protocol::{
     HOST_AGENT_REQUESTS, HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS,
     SANDBOX_MODEL_REQUESTS,
     streams::{self, End, Stream},
     v1::{
-        self, Author, FromSandbox, Login, LoginRequest, Machine, NetworkKind, Sandbox, Sandboxes,
+        self, Author, FromSandbox, Login, LoginRequest, Machine, Sandbox, Sandboxes,
         sandbox::Wanted,
     },
 };
 use swarm_worker::{
-    backend::{Backend, Spec},
+    backend::{Backend, Folders, Spec},
     docker::Docker,
     keeper::Keeper,
     network::Network,
@@ -50,7 +51,10 @@ echo "gh $* with ${GH_TOKEN:-none}"
 type Asked = Arc<Mutex<Vec<(String, String, String)>>>;
 
 struct Home {
-    _docker: TestDocker,
+    /// Cleans up in the end.
+    _owner: Box<dyn Any + Send>,
+    name: &'static str,
+    backend: Arc<dyn Backend>,
     keeper: Keeper,
     _lock: watch::Sender<bool>,
     sandbox: Spec,
@@ -61,27 +65,50 @@ struct Home {
 
 impl Home {
     async fn new() -> Self {
+        if on_the_host() {
+            // That computer has `git` already.
+            let sandboxes = TestSandboxes::new();
+            let (name, backend) = (sandboxes.name, sandboxes.backend.clone());
+            let sandbox = sandboxes.spec();
+            return Self::with(sandboxes, name, backend, sandbox);
+        }
         let docker = TestDocker::new();
         let backend = Docker::new(&docker.host, support::helpers());
-        Self::with(docker, Arc::new(backend)).await
+        Self::in_containers(docker, Arc::new(backend)).await
     }
 
-    async fn with(docker: TestDocker, backend: Arc<dyn Backend>) -> Self {
+    async fn in_containers(docker: TestDocker, backend: Arc<dyn Backend>) -> Self {
         make_image().await;
-        let backends = HashMap::from([("docker", backend)]);
+        Self::with(docker, "docker", backend, spec(IMAGE))
+    }
+
+    fn with(
+        owner: impl Any + Send,
+        name: &'static str,
+        backend: Arc<dyn Backend>,
+        sandbox: Spec,
+    ) -> Self {
+        let backends = HashMap::from([(name, backend.clone())]);
         let (lock, unlocked) = watch::channel(false);
         let keeper = Keeper::start(backends, Network::new(100), unlocked, no_agents());
         let mut home = Self {
-            _docker: docker,
+            _owner: Box::new(owner),
+            name,
+            backend,
             keeper,
             _lock: lock,
-            sandbox: spec(IMAGE),
+            sandbox,
             login: Arc::default(),
             asked: Arc::default(),
             server: JoinSet::new(),
         };
         home.connect();
         home
+    }
+
+    /// Only known once it runs.
+    fn folders(&self) -> Folders {
+        self.backend.folders(&self.sandbox.id)
     }
 
     /// Replaces the connection to the server.
@@ -129,8 +156,8 @@ impl Home {
             machine_id: self.sandbox.machine.clone(),
             wanted: Wanted::Running.into(),
             has_run: false,
-            backend: "docker".into(),
-            image: IMAGE.into(),
+            backend: self.name.into(),
+            image: self.sandbox.image.clone(),
             cpu_millis: self.sandbox.cpu_millis,
             memory_mb: self.sandbox.memory_mb,
             author,
@@ -141,7 +168,7 @@ impl Home {
             machines: vec![Machine {
                 id: self.sandbox.machine.clone(),
                 network: Some(v1::Network {
-                    kind: NetworkKind::Proxy.into(),
+                    kind: self.sandbox.network.into(),
                     public: false,
                     destinations: destinations.iter().map(|&one| one.into()).collect(),
                 }),
@@ -285,9 +312,16 @@ async fn git_gets_the_login_only_for_its_own_host() {
     assert!(seen.contains("password=ghu_third\n"), "{seen}");
 
     // No file has any of them, also not in the memory that looks like files.
-    let left = home
-        .run("grep -rlE 'ghu_(first|second|third)' /workspace /home /tmp /var /etc /run /dev/shm /.swarm 2>/dev/null")
-        .await;
+    let Folders {
+        workspace,
+        home: own,
+        programs,
+    } = home.folders();
+    let search = format!(
+        "grep -rlE 'ghu_(first|second|third)' {workspace} {own} {programs} /home /tmp /var /etc /run \
+         /dev/shm 2>/dev/null"
+    );
+    let left = home.run(&search).await;
     assert_eq!(left, "");
 }
 
@@ -430,7 +464,8 @@ async fn ssh_works_for_the_user_of_a_sandbox() {
     let seen = home.run(connect).await;
     assert!(!seen.contains("No user exists"), "{seen}");
     assert!(seen.contains("software version stand-in"), "{seen}");
-    assert!(seen.contains("file /home/agent/.ssh/id_"), "{seen}");
+    let keys = format!("file {}/.ssh/id_", home.folders().home);
+    assert!(seen.contains(&keys), "{seen}");
     assert!(seen.contains("\nSSH-2.0-OpenSSH"), "{seen}");
 }
 
@@ -438,7 +473,7 @@ async fn ssh_works_for_the_user_of_a_sandbox() {
 async fn git_finds_its_login_and_a_name_in_folders_elsewhere() {
     let docker = TestDocker::new();
     let elsewhere = Elsewhere::new(&docker);
-    let home = Home::with(docker, Arc::new(elsewhere)).await;
+    let home = Home::in_containers(docker, Arc::new(elsewhere)).await;
     home.want(Some(Author {
         name: "Riley".into(),
         email: "riley@swarm.test".into(),

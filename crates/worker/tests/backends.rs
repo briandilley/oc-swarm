@@ -3,15 +3,18 @@
 
 mod support;
 
-use std::{sync::Arc, time::Duration};
+use std::{fs, sync::Arc, time::Duration};
 
-use support::{Helper, IMAGE, PROXY, Put, TestDocker, TestQemu, What, helpers, reply, spec};
+use support::{
+    Helper, IMAGE, PROXY, Put, TestAccounts, TestDocker, TestQemu, What, account_spec, helpers,
+    reply, spec, user_in,
+};
 use swarm_protocol::{
     GIT_SETTINGS,
-    v1::{AskFolders, Folders, helper_reply::Body, helper_request::Body as Request},
+    v1::{self, AskFolders, NetworkKind, helper_reply::Body, helper_request::Body as Request},
 };
 use swarm_worker::{
-    backend::{Backend, Condition, Failure, Found, Spec},
+    backend::{Backend, Condition, Failure, Folders, Found, Spec},
     docker::Docker,
     qemu::image,
 };
@@ -39,9 +42,10 @@ async fn condition(backend: &dyn Backend, id: &str) -> Option<Condition> {
 }
 
 /// `other` is the same backend on behalf of another host.
-async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
+async fn behaves(backend: &dyn Backend, other: &dyn Backend, new: impl Fn() -> Spec) {
     assert_eq!(backend.list().await.unwrap(), []);
-    let sandbox = spec(image);
+    let sandbox = new();
+    let network = sandbox.network;
     let id = &sandbox.id;
     backend.create(&sandbox).await.unwrap();
     let found = Found {
@@ -49,20 +53,30 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
         owner: "riley".into(),
         machine: "linux".into(),
         condition: Condition::Running,
-        network: PROXY,
+        network,
         problem: None,
     };
     assert_eq!(backend.list().await.unwrap(), [found]);
-    backend.start(id, PROXY).await.unwrap();
+    backend.start(id, network).await.unwrap();
+    let Folders { home, programs, .. } = backend.folders(id);
+    let user = user_in(&backend.folders(id));
+    let (names, named) = if user == "1000" {
+        (NAMES, NAMED.to_owned())
+    } else {
+        // An account of the computer has its own.
+        let names = "whoami; eval echo ~$(whoami); id -un; id -gn; id -G";
+        let name = format!("swarm-{user}");
+        (names, format!("{name}\n{home}\n{name}\n{name}\n{user}\n"))
+    };
 
     let helper = Helper::connect(backend, id).await;
     let greeting = helper.shell("echo hello; echo problem >&2; exit 3").await;
     assert_eq!(greeting, ("hello\n".into(), "problem\n".into(), 3));
 
-    assert_eq!(helper.shell(NAMES).await.0, NAMED);
+    assert_eq!(helper.shell(names).await.0, named);
 
     let search = helper
-        .shell("echo needle > file && /.swarm/rg needle")
+        .shell(&format!("echo needle > file && {programs}/rg needle"))
         .await;
     assert_eq!(search.0, "file:needle\n");
 
@@ -86,11 +100,13 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
     assert_eq!(helper.shell("ps -o args | grep '^sleep'").await.0, "");
 
     // What `git` and `gh` need to find a login. Nobody in there can change it.
-    let logins = "cat /.swarm/gitconfig; readlink /.swarm/bin/gh; echo $GIT_CONFIG_SYSTEM; \
-                  echo x 2>/dev/null >/.swarm/gitconfig || echo kept; \
-                  printf 'protocol=https\nhost=github.com\n\n' | /.swarm/helper git-login get";
-    let (found, problem, code) = helper.shell(logins).await;
-    let expected = format!("{GIT_SETTINGS}/.swarm/helper\n/.swarm/gitconfig\nkept\n");
+    let logins = format!(
+        "cd {programs}; cat gitconfig; realpath bin/gh; echo $GIT_CONFIG_SYSTEM; \
+         (echo x >gitconfig) 2>/dev/null || echo kept; \
+         printf 'protocol=https\nhost=github.com\n\n' | ./helper git-login get"
+    );
+    let (found, problem, code) = helper.shell(&logins).await;
+    let expected = format!("{GIT_SETTINGS}{programs}/helper\n{programs}/gitconfig\nkept\n");
     assert_eq!((found, code), (expected, 1));
     // This test takes the worker's place, and answers nothing.
     assert!(problem.contains("isn't connected"), "{problem}");
@@ -101,7 +117,7 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
     let after = activity(id).await.unwrap();
     assert!(after.cpu_time >= before.cpu_time);
 
-    let second = spec(image);
+    let second = new();
     backend.create(&second).await.unwrap();
     let started = Instant::now();
     backend.stop(id).await.unwrap();
@@ -117,10 +133,10 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
     assert!(backend.disk_use().await.unwrap().contains_key(id));
     let unaffected = condition(backend, &second.id).await;
     assert_eq!(unaffected, Some(Condition::Running));
-    backend.start(id, PROXY).await.unwrap();
+    backend.start(id, network).await.unwrap();
     assert_eq!(condition(backend, id).await, Some(Condition::Running));
     let helper = Helper::connect(backend, id).await;
-    assert_eq!(helper.shell(NAMES).await.0, NAMED);
+    assert_eq!(helper.shell(names).await.0, named);
 
     // Another host sharing the same system can't see or remove it.
     assert_eq!(other.list().await.unwrap(), []);
@@ -133,9 +149,12 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
         backend.delete(id).await.unwrap();
         assert_eq!(condition(backend, id).await, None);
     }
-    assert!(backend.start(id, PROXY).await.is_err());
+    assert!(backend.start(id, network).await.is_err());
 
-    let missing = spec("127.0.0.1:1/swarm-no-such-image:1");
+    let missing = Spec {
+        image: "127.0.0.1:1/swarm-no-such-image:1".into(),
+        ..new()
+    };
     let problem = backend.create(&missing).await.unwrap_err().describe();
     assert!(problem.contains("swarm-no-such-image"), "{problem}");
     assert_ne!(
@@ -147,14 +166,101 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
 #[tokio::test]
 async fn docker_behaves() {
     let (docker, other) = (TestDocker::new(), TestDocker::new());
-    behaves(&docker.backend, &other.backend, IMAGE).await;
+    behaves(&docker.backend, &other.backend, || spec(IMAGE)).await;
 }
 
 #[tokio::test]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
 async fn qemu_behaves() {
     let (qemu, other) = (TestQemu::new(), TestQemu::new());
-    behaves(&qemu.backend, &other.backend, image::NAME).await;
+    behaves(&qemu.backend, &other.backend, || spec(image::NAME)).await;
+}
+
+#[tokio::test]
+#[ignore = "directly_on_the_host.rs runs it"]
+async fn accounts_behave() {
+    let (accounts, other) = (TestAccounts::new(), TestAccounts::new());
+    behaves(&accounts.backend, &other.backend, account_spec).await;
+}
+
+/// With the real program for accounts, whose own tests look closer.
+#[tokio::test]
+#[ignore = "directly_on_the_host.rs runs it"]
+async fn accounts_isolate_sandboxes() {
+    let accounts = TestAccounts::new();
+    let worker = accounts.another_worker();
+    let backend = &worker;
+    let (sandbox, neighbor) = (account_spec(), account_spec());
+    backend.create(&sandbox).await.unwrap();
+    backend.create(&neighbor).await.unwrap();
+    let theirs = backend.folders(&neighbor.id).home;
+    let neighbors_helper = Helper::connect(backend, &neighbor.id).await;
+    let script = "echo secret > ~/file; echo secret > /tmp/file; echo secret > /dev/shm/file; \
+        chmod -R 777 ~; echo ready; exec sleep 1000";
+    let mut busy = neighbors_helper.start(script).await;
+    let ready = Some(Body::Stdout("ready\n".into()));
+    assert_eq!(reply(&mut busy).await, ready);
+
+    let helper = Helper::connect(backend, &sandbox.id).await;
+    for file in [&format!("{theirs}/file"), "/tmp/file", "/dev/shm/file"] {
+        let (seen, problem, code) = helper.shell(&format!("cat {file}")).await;
+        assert_eq!((&*seen, code), ("", 1), "{file}");
+        assert!(problem.contains("No such file"), "{problem}");
+    }
+    assert_eq!(helper.shell("pgrep -f 'sleep 100[0]'").await.0, "");
+
+    let user = user_in(&backend.folders(&sandbox.id));
+    let group = format!("/sys/fs/cgroup/swarm.slice/swarm-sandboxes.slice/swarm-{user}.service");
+    let limit = |name: &str| fs::read_to_string(format!("{group}/{name}")).unwrap();
+    let limits = ["cpu.max", "memory.max", "memory.swap.max", "pids.max"].map(limit);
+    let expected = ["50000 100000\n", "134217728\n", "0\n", "2048\n"];
+    assert_eq!(limits, expected);
+
+    // The most that it can end is itself.
+    let _ends = helper.start("setsid sleep 1001 & kill -9 -1").await;
+    assert!(helper.has_ended().await);
+    let stops = async |backend: &dyn Backend, id: &str| {
+        for _ in 0..100 {
+            if condition(backend, id).await == Some(Condition::Stopped) {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("it never stops");
+    };
+    stops(backend, &sandbox.id).await;
+    let kept = neighbors_helper
+        .shell("cat ~/file; pgrep sleep | wc -l")
+        .await
+        .0;
+    assert_eq!(kept, "secret\n1\n");
+    backend
+        .start(&sandbox.id, NetworkKind::Normal)
+        .await
+        .unwrap();
+    let helper = Helper::connect(backend, &sandbox.id).await;
+    helper.shell("echo kept > file; setsid sleep 1002 &").await;
+
+    // Nothing goes on without the worker, and the next one finds all of it.
+    let next = accounts.another_worker();
+    let count = async || {
+        let done = Command::new("pgrep").args(["-c", "-u", &user]).output();
+        String::from_utf8(done.await.unwrap().stdout).unwrap()
+    };
+    assert_ne!(count().await, "0\n");
+    assert_eq!(
+        condition(&next, &sandbox.id).await,
+        Some(Condition::Stopping)
+    );
+    drop(worker);
+    stops(&next, &sandbox.id).await;
+    assert_eq!(count().await, "0\n");
+    next.start(&sandbox.id, NetworkKind::Normal).await.unwrap();
+    let helper = Helper::connect(&next, &sandbox.id).await;
+    assert_eq!(
+        helper.shell("cat file; pgrep sleep | wc -l").await.0,
+        "kept\n0\n"
+    );
 }
 
 #[tokio::test]
@@ -376,7 +482,7 @@ async fn a_new_worker_brings_its_helper_to_a_sandbox_that_runs() {
     let new = Docker::new(&test.host, helpers());
     let helper = Helper::connect(&new, &sandbox.id).await;
     let answer = reply(&mut helper.ask(Request::AskFolders(AskFolders {})).await).await;
-    let usual = Folders {
+    let usual = v1::Folders {
         workspace: "/workspace".into(),
         home: "/home/agent".into(),
         programs: "/.swarm".into(),

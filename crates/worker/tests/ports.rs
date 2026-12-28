@@ -4,7 +4,7 @@ mod support;
 
 use std::time::Duration;
 
-use support::{Helper, TestSandboxes, reply};
+use support::{Helper, TestSandboxes, on_the_host, reply};
 use swarm_protocol::v1::{
     Connect, ListPorts, Port, Ports, helper_reply::Body, helper_request::Body as Request,
 };
@@ -91,6 +91,12 @@ async fn lists_what_can_be_reached_and_connects_to_it() {
         (3128, "The sandbox's proxy uses port 3128."),
         (3129, "Shared models use port 3129."),
     ] {
+        // On a computer that others share, the helper has neither.
+        let reason = if on_the_host() {
+            format!("Nothing answers on port {port}.")
+        } else {
+            reason.into()
+        };
         let own = Request::Connect(Connect { port });
         let refused = reply(&mut sandbox.helper.ask(own).await).await;
         let Some(Body::Problem(problem)) = refused else {

@@ -12,7 +12,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use support::{Helper, PROXY, TestDocker, TestSandboxes, helpers, no_agents, spec};
+use support::{Helper, TestDocker, TestSandboxes, helpers, no_agents, spec};
 use swarm_protocol::v1::{
     Agent, Limits, Machine, Network, NetworkKind, Sandbox, SandboxReports, Sandboxes,
     sandbox::Wanted, sandbox_report::Status,
@@ -46,7 +46,7 @@ fn list(backend: &str, all: &[(&Spec, Wanted)]) -> Sandboxes {
         machines: vec![Machine {
             id: "linux".into(),
             network: Some(Network {
-                kind: PROXY.into(),
+                kind: all[0].0.network.into(),
                 ..Default::default()
             }),
             ..Default::default()
@@ -95,7 +95,7 @@ async fn a_locked_host_stops_everything_until_the_server_answers() {
     keeper.want(list(&[(&first, Wanted::Running)]));
     wait_for(&keeper, &first.id, Status::Running).await;
     let stream = keeper.open(&first.id, &first.owner).await.unwrap();
-    let (_, _, code) = Helper::finish(stream, "echo kept > /workspace/file").await;
+    let (_, _, code) = Helper::finish(stream, "echo kept > file").await;
     assert_eq!(code, 0);
     assert!(keeper.open(&first.id, "alex").await.is_err());
 
@@ -122,7 +122,7 @@ async fn a_locked_host_stops_everything_until_the_server_answers() {
     keeper.want(list(&[(&first, Wanted::Running)]));
     wait_for(&keeper, &first.id, Status::Running).await;
     let stream = keeper.open(&first.id, &first.owner).await.unwrap();
-    let (contents, _, _) = Helper::finish(stream, "cat /workspace/file").await;
+    let (contents, _, _) = Helper::finish(stream, "cat file").await;
     assert_eq!(contents, "kept\n");
 
     // A worker that starts out locked doesn't need to hear from the server first.
@@ -148,7 +148,7 @@ async fn what_the_server_does_not_name_is_kept_until_it_says_so() {
         wait_for(&keeper, &sandbox.id, Status::Running).await;
     }
     let stream = keeper.open(&kept.id, &kept.owner).await.unwrap();
-    let (_, _, code) = Helper::finish(stream, "echo kept > /workspace/file; sync").await;
+    let (_, _, code) = Helper::finish(stream, "echo kept > file; sync").await;
     assert_eq!(code, 0);
 
     // As after restoring a backup. Another one that was removed makes no difference.
@@ -190,7 +190,7 @@ async fn what_the_server_does_not_name_is_kept_until_it_says_so() {
     keeper.want(wanted.clone());
     wait_for(&keeper, &kept.id, Status::Running).await;
     let stream = keeper.open(&kept.id, &kept.owner).await.unwrap();
-    let (contents, _, _) = Helper::finish(stream, "cat /workspace/file").await;
+    let (contents, _, _) = Helper::finish(stream, "cat file").await;
     assert_eq!(contents, "kept\n");
     assert!(keeper.reports().borrow().kept.is_empty());
 
@@ -362,9 +362,9 @@ async fn a_sandbox_that_should_be_closed_is_out_of_reach_at_once() {
             no_agents(),
         )
     };
-    let closed = list("stuck", &[(&sandbox, Wanted::Running)]);
-    let mut open = closed.clone();
-    open.machines[0].network.as_mut().unwrap().kind = NetworkKind::Normal.into();
+    let open = list("stuck", &[(&sandbox, Wanted::Running)]);
+    let mut closed = open.clone();
+    closed.machines[0].network.as_mut().unwrap().kind = NetworkKind::Proxy.into();
     let has = |keeper: &Keeper| {
         let report = keeper.reports().borrow().reports[0].clone();
         (report.network(), report.network_unknown)

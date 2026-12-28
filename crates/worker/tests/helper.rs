@@ -6,7 +6,8 @@ use std::{panic::AssertUnwindSafe, path::Path, time::Duration};
 
 use futures_util::{FutureExt, future::join_all};
 use support::{
-    Elsewhere, Helper, TestDocker, TestQemu, TestSandboxes, on_qemu, prepare, reply, spec,
+    Elsewhere, Helper, TestDocker, TestQemu, TestSandboxes, on_qemu, on_the_host, prepare, reply,
+    spec, user_in,
 };
 use swarm_protocol::{
     streams::{self, Stream},
@@ -43,6 +44,10 @@ impl Sandbox {
             id: sandbox.id,
             helper,
         }
+    }
+
+    fn folders(&self) -> Folders {
+        self.sandboxes.backend.folders(&self.id)
     }
 
     async fn inside(&self, script: &str) -> String {
@@ -143,9 +148,11 @@ async fn commands_run_side_by_side() {
     drop(ignored);
     sandbox.wait_until_quiet().await;
 
+    let folders = sandbox.folders();
+    let (workspace, user) = (&folders.workspace, user_in(&folders));
     assert_eq!(
         helper.shell("pwd; id -u; echo $HOME").await.0,
-        "/workspace\n1000\n/home/agent\n"
+        format!("{workspace}\n{user}\n{}\n", folders.home)
     );
     assert_eq!(helper.shell("kill -9 $$").await.2, 137);
     // What it leaves in the background keeps running and doesn't delay the end.
@@ -171,7 +178,7 @@ async fn commands_run_side_by_side() {
         ("no-such-program: not found\n", 127)
     );
     let problem = sandbox.problem(run(&["ls"], "missing")).await;
-    assert_eq!(problem, "/workspace/missing doesn't exist.");
+    assert_eq!(problem, format!("{workspace}/missing doesn't exist."));
 }
 
 #[tokio::test]
@@ -306,6 +313,14 @@ async fn ending_a_group_ends_what_its_commands_left_running() {
     let all = "sleep 1001 sleep 1002 sleep 1004 sleep 1005";
     assert_eq!(sleeping().await, all);
 
+    if on_the_host() {
+        // There is only one helper, and everything ends with it.
+        let groups = ["mine", "missing", ""].map(String::from).into();
+        let mut stream = sandbox.helper.ask(Request::End(End { groups })).await;
+        assert!(matches!(reply(&mut stream).await, Some(Body::Done(_))));
+        assert_eq!(sleeping().await, "sleep 1004 sleep 1005");
+        return;
+    }
     // Also by another helper, such as after the worker restarted.
     sandbox.crash_helpers().await;
     assert!(sandbox.helper.has_ended().await);
@@ -320,12 +335,14 @@ async fn ending_a_group_ends_what_its_commands_left_running() {
 #[tokio::test]
 async fn losing_the_helper_ends_its_commands_only() {
     let sandbox = Sandbox::new().await;
-    let mut command = sandbox.helper.start("echo ready; sleep 1000").await;
-    reply(&mut command).await;
-    sandbox.crash_helpers().await;
-    assert_eq!(reply(&mut command).await, None);
-    assert!(sandbox.helper.has_ended().await);
-    sandbox.wait_until_quiet().await;
+    if !on_the_host() {
+        let mut command = sandbox.helper.start("echo ready; sleep 1000").await;
+        reply(&mut command).await;
+        sandbox.crash_helpers().await;
+        assert_eq!(reply(&mut command).await, None);
+        assert!(sandbox.helper.has_ended().await);
+        sandbox.wait_until_quiet().await;
+    }
 
     // The same happens if the worker leaves.
     let helper = Helper::connect(&*sandbox.sandboxes.backend, &sandbox.id).await;
@@ -335,8 +352,9 @@ async fn losing_the_helper_ends_its_commands_only() {
     drop((command, helper));
     sandbox.wait_until_quiet().await;
     let left = sandbox.inside("pgrep -f '[h]elper serve' | wc -l").await;
-    // The question itself needs one in a virtual machine.
-    assert_eq!(left, if on_qemu() { "1" } else { "0" });
+    // The question itself needs one in a virtual machine, and an account always has one.
+    let has_one = on_qemu() || on_the_host();
+    assert_eq!(left, if has_one { "1" } else { "0" });
 }
 
 #[tokio::test]
@@ -347,18 +365,20 @@ async fn files_can_be_changed() {
     let large = vec![b'x'; 300_000];
     let written = sandbox.write("a/b/large", &[&large, &large, b"end"]).await;
     assert!(done(written));
-    let back = sandbox.read("/workspace/a/b/large").await;
+    let back = sandbox
+        .read(&format!("{}/a/b/large", sandbox.folders().workspace))
+        .await;
     assert!(back == [&large[..], &large, b"end"].concat());
     assert!(done(sandbox.write("empty", &[b""]).await));
     assert_eq!(sandbox.read("empty").await, b"");
 
     // Replacing keeps permissions and links.
     sandbox
-        .inside("cd /workspace; echo old > run; chmod 750 run; ln -s run link")
+        .inside("echo old > run; chmod 750 run; ln -s run link")
         .await;
     assert!(done(sandbox.write("link", &[b"new\n"]).await));
     let state = sandbox
-        .inside("cd /workspace; cat run; stat -c %a run; readlink link")
+        .inside("cat run; stat -c %a run; readlink link")
         .await;
     assert_eq!(state, "new\n750\nrun");
 
@@ -376,29 +396,28 @@ async fn files_can_be_changed() {
 
     // A sandbox that stopped halfway leaves something, and its next helper may have the
     // same process number.
-    let leave = "cd /workspace; helper=$(pgrep -f '[h]elper serve'); \
+    let leave = "helper=$(pgrep -f '[h]elper serve'); \
         for number in $(seq 0 20); do echo left > .swarm-$helper-$number; done";
     sandbox.inside(leave).await;
     assert!(done(sandbox.write("run", &[b"new\n"]).await));
     assert_eq!(sandbox.read("run").await, b"new\n");
-    sandbox.inside("rm /workspace/.swarm-*").await;
+    sandbox.inside("rm .swarm-*").await;
 
+    let not_allowed = if on_the_host() {
+        "/etc/passwd can't be changed."
+    } else {
+        "You don't have permission to use /etc/passwd."
+    };
     for (request, problem) in [
         (write("a"), "a is a folder."),
         (
             write("run/file"),
             "run/file isn't a folder, or is inside a file.",
         ),
-        (
-            write("/etc/passwd"),
-            "You don't have permission to use /etc/passwd.",
-        ),
+        (write("/etc/passwd"), not_allowed),
         (remove("missing", true), "missing doesn't exist."),
         (remove("a", false), "a isn't empty."),
-        (
-            remove("/etc/passwd", false),
-            "You don't have permission to use /etc/passwd.",
-        ),
+        (remove("/etc/passwd", false), not_allowed),
     ] {
         let seen = sandbox.problem(request).await;
         assert!(seen.starts_with(problem), "{seen}, not {problem}");
@@ -406,15 +425,15 @@ async fn files_can_be_changed() {
     for request in [remove("a", true), remove("link", false)] {
         assert!(done(reply(&mut sandbox.helper.ask(request).await).await));
     }
-    assert_eq!(sandbox.inside("ls -A /workspace").await, "empty\nrun");
+    assert_eq!(sandbox.inside("ls -A").await, "empty\nrun");
 }
 
 #[tokio::test]
 async fn removing_a_folder_never_follows_a_link_out_of_it() {
     let sandbox = Sandbox::new().await;
     // Go protects its folders like this.
-    let make = "cd /workspace; mkdir -p kept/deep one/a/b; echo kept > kept/deep/file;
-        echo x > one/a/b/file; ln -s /workspace/kept one/a/link; ln -s ../kept one/other;
+    let make = "mkdir -p kept/deep one/a/b; echo kept > kept/deep/file;
+        echo x > one/a/b/file; ln -s $PWD/kept one/a/link; ln -s ../kept one/other;
         ln -s kept whole; chmod 500 kept/deep one/a/b; chmod 000 one/a";
     sandbox.inside(make).await;
     let mut gone = remove("one", true);
@@ -422,7 +441,7 @@ async fn removing_a_folder_never_follows_a_link_out_of_it() {
         let removed = reply(&mut sandbox.helper.ask(request).await).await;
         assert!(matches!(removed, Some(Body::Done(_))), "{removed:?}");
     }
-    let left = "cd /workspace; ls -A; cat kept/deep/file; stat -c %a kept/deep";
+    let left = "ls -A; cat kept/deep/file; stat -c %a kept/deep";
     assert_eq!(sandbox.inside(left).await, "kept\nkept\n500");
 
     let problem = sandbox.problem(gone.clone()).await;
@@ -437,10 +456,11 @@ async fn removing_a_folder_never_follows_a_link_out_of_it() {
 #[tokio::test]
 async fn finds_out_where_a_path_really_leads() {
     let sandbox = Sandbox::new().await;
-    let make = "cd /workspace; mkdir -p one/a two; echo x > two/file; ln -s ../two one/two;
-        ln -s /workspace/two/new one/new; ln -s two/../a one/back; ln -s round one/round;
+    let make = "mkdir -p one/a two; echo x > two/file; ln -s ../two one/two;
+        ln -s $PWD/two/new one/new; ln -s two/../a one/back; ln -s round one/round;
         ln -s /proc/self/cwd one/self; ln -s missing/../../two/file one/through";
     sandbox.inside(make).await;
+    let workspace = sandbox.folders().workspace;
     for (path, real, folder) in [
         ("one", "/workspace/one", true),
         ("one/a/../two/file", "/workspace/two/file", false),
@@ -451,11 +471,12 @@ async fn finds_out_where_a_path_really_leads() {
         ("one/back", "/workspace/a", false),
         ("one/through", "/workspace/two/file", false),
         ("one/self/one/a", "/proc/self/cwd/one/a", true),
-        ("../../..", "/", true),
+        ("../../../../../..", "/", true),
     ] {
-        let request = Request::Resolve(Resolve { path: path.into() });
+        let here = |path: &str| path.replace("/workspace", &workspace);
+        let request = Request::Resolve(Resolve { path: here(path) });
         let found = reply(&mut sandbox.helper.ask(request).await).await;
-        let path = real.into();
+        let path = here(real);
         assert_eq!(found, Some(Body::Resolved(Resolved { path, folder })));
     }
     let round = Request::Resolve(Resolve {

@@ -5,7 +5,8 @@ mod support;
 use std::time::Duration;
 
 use support::{
-    Helper, IMAGE, OUT_OF_MEMORY_TIMEOUT, TestDocker, TestQemu, reply, reply_within, spec,
+    Helper, IMAGE, OUT_OF_MEMORY_TIMEOUT, TestAccounts, TestDocker, TestQemu, account_spec, reply,
+    reply_within, spec, user_in,
 };
 use swarm_protocol::{
     streams::{self, Stream},
@@ -15,7 +16,10 @@ use swarm_protocol::{
         helper_request::Body as Request,
     },
 };
-use swarm_worker::{backend::Backend, qemu::image};
+use swarm_worker::{
+    backend::{Backend, Folders, Spec},
+    qemu::image,
+};
 use tokio::time::{Instant, sleep, timeout};
 
 const MOST_KEPT: u64 = 512 * 1024;
@@ -24,6 +28,7 @@ const MOST_AHEAD: u64 = 256 * 1024;
 enum Host {
     Docker(TestDocker),
     Qemu(TestQemu),
+    Accounts(TestAccounts),
 }
 
 struct Sandbox {
@@ -37,21 +42,29 @@ impl Host {
         match self {
             Self::Docker(docker) => &docker.backend,
             Self::Qemu(qemu) => &qemu.backend,
+            Self::Accounts(accounts) => &accounts.backend,
         }
     }
 }
 
 impl Sandbox {
     async fn container() -> Self {
-        Self::on(Host::Docker(TestDocker::new()), IMAGE).await
+        Self::on(Host::Docker(TestDocker::new()), spec(IMAGE)).await
     }
 
     async fn virtual_machine() -> Self {
-        Self::on(Host::Qemu(TestQemu::new()), image::NAME).await
+        Self::on(Host::Qemu(TestQemu::new()), spec(image::NAME)).await
     }
 
-    async fn on(host: Host, image: &str) -> Self {
-        let mut sandbox = spec(image);
+    async fn account() -> Self {
+        Self::on(Host::Accounts(TestAccounts::new()), account_spec()).await
+    }
+
+    fn folders(&self) -> Folders {
+        self.host.backend().folders(&self.id)
+    }
+
+    async fn on(host: Host, mut sandbox: Spec) -> Self {
         sandbox.memory_mb = 256;
         host.backend().create(&sandbox).await.unwrap();
         let helper = Helper::connect(host.backend(), &sandbox.id).await;
@@ -249,8 +262,8 @@ fn id(id: &str) -> Which {
     Which::Id(id.into())
 }
 
-/// Runs the same test in a container and in a virtual machine.
-macro_rules! in_both {
+/// Runs the same test in a container, in a virtual machine and in an account of this computer.
+macro_rules! everywhere {
     ($($test:ident)*) => {
         mod containers {
             $(#[tokio::test]
@@ -265,10 +278,17 @@ macro_rules! in_both {
                 super::$test(super::Sandbox::virtual_machine().await).await;
             })*
         }
+        mod accounts {
+            $(#[tokio::test]
+            #[ignore = "directly_on_the_host.rs runs it"]
+            async fn $test() {
+                super::$test(super::Sandbox::account().await).await;
+            })*
+        }
     };
 }
 
-in_both! {
+everywhere! {
     programs_find_a_real_terminal
     closing_ends_only_what_was_started_there
     a_terminal_goes_on_while_nobody_looks
@@ -282,7 +302,7 @@ in_both! {
 
 #[tokio::test]
 async fn bash_greets_people_by_name() {
-    let sandbox = Sandbox::on(Host::Docker(TestDocker::new()), "debian:stable-slim").await;
+    let sandbox = Sandbox::on(Host::Docker(TestDocker::new()), spec("debian:stable-slim")).await;
     assert!(matches!(sandbox.try_start("one", "").await, Body::Done(_)));
     let mut page = sandbox.show(show("one", "page")).await.unwrap();
     let greeting = page.until("$ ").await;
@@ -296,21 +316,30 @@ async fn bash_greets_people_by_name() {
 }
 
 async fn programs_find_a_real_terminal(mut sandbox: Sandbox) {
+    let folders = sandbox.folders();
     let mut page = sandbox.start("one").await;
     assert_eq!(page.shown.from, 0);
     let seen = page.run("tty; stty size; echo $TERM; id -u; pwd").await;
-    let expected = "/dev/pts/0\n24 80\nxterm-256color\n1000\n/workspace\n";
-    assert!(seen.starts_with(expected), "{seen}");
+    let (user, workspace) = (user_in(&folders), &folders.workspace);
+    let expected = format!("\n24 80\nxterm-256color\n{user}\n{workspace}\n");
+    assert!(seen.contains("/dev/pts/"), "{seen}");
+    assert!(seen.contains(&expected), "{seen}");
+    // Where the folder has a long name, lines would take more than one row.
+    let short = "PS1='$ '";
+    page.run(short).await;
     // The same programs as commands and agents find, and `git` gets the same login.
     let find = "echo $PATH; echo $HOME; which git sh; env | grep ^GIT_ | sort";
     let (found, ..) = sandbox.helper.shell(find).await;
-    assert!(found.contains("/.swarm/helper git-login\n"), "{found}");
+    let login = format!("{}/helper git-login", folders.programs);
+    assert!(found.contains(&login), "{found}");
     let seen = page.run(find).await;
     assert!(seen.starts_with(&found), "{seen}, not {found}");
     // And the same way to the network.
     let proxy = "env | grep -i _proxy= | sort; echo end";
     let (found, ..) = sandbox.helper.shell(proxy).await;
-    assert_eq!(found.matches("=http://127.0.0.1:3128\n").count(), 4);
+    let has_proxy = !matches!(sandbox.host, Host::Accounts(_));
+    let count = found.matches("=http://127.0.0.1:3128\n").count();
+    assert_eq!(count, if has_proxy { 4 } else { 0 }, "{found}");
     let seen = page.run(proxy).await;
     assert!(seen.starts_with(&found), "{seen}, not {found}");
     // Nothing of its supervisor's, such as the socket to the helper.
@@ -391,10 +420,11 @@ async fn programs_find_a_real_terminal(mut sandbox: Sandbox) {
     sandbox.helper = Helper::connect(host, &sandbox.id).await;
     assert_eq!(sandbox.helper.shell(proxy).await.0, "end\n");
     let mut page = sandbox.start("two").await;
+    page.run(short).await;
     let seen = page.run(proxy).await;
     assert!(seen.starts_with("end\n"), "{seen}");
     let seen = page.run(find).await;
-    assert!(seen.contains("/.swarm/helper git-login"), "{seen}");
+    assert!(seen.contains(&login), "{seen}");
 }
 
 async fn closing_ends_only_what_was_started_there(sandbox: Sandbox) {
@@ -587,7 +617,8 @@ async fn endless_output_waits_for_its_page(sandbox: Sandbox) {
 
 async fn only_so_many_and_only_for_their_sign_in(sandbox: Sandbox) {
     let problem = sandbox.try_start("none", "missing").await;
-    let expected = Body::Problem("/workspace/missing doesn't exist.".into());
+    let workspace = sandbox.folders().workspace;
+    let expected = Body::Problem(format!("{workspace}/missing doesn't exist."));
     assert_eq!(problem, expected);
     sandbox.helper.shell("mkdir -p project").await;
     for number in 1..=8 {
@@ -609,7 +640,7 @@ async fn only_so_many_and_only_for_their_sign_in(sandbox: Sandbox) {
     let left = sandbox.list().await;
     assert_eq!(left.len(), 1);
     assert_eq!((left[0].id.as_str(), left[0].number), ("3", 3));
-    assert_eq!(left[0].folder, "/workspace/project");
+    assert_eq!(left[0].folder, format!("{workspace}/project"));
     assert!(left[0].idle_seconds < 60);
     assert!(page.run("echo here").await.starts_with("here\n"));
     // Free numbers are used again.
@@ -689,6 +720,11 @@ async fn everything_ends_with_the_helper(mut sandbox: Sandbox) {
     // As when the worker restarts.
     drop(page);
     let host = sandbox.host.backend();
+    if let Host::Accounts(_) = &sandbox.host {
+        // The whole sandbox ends with the worker there, so the next one starts it again.
+        host.stop(&sandbox.id).await.unwrap();
+        host.start(&sandbox.id, NetworkKind::Normal).await.unwrap();
+    }
     sandbox.helper = Helper::connect(host, &sandbox.id).await;
     sandbox.wait_until_sleeping("").await;
     assert!(sandbox.list().await.is_empty());
@@ -699,7 +735,11 @@ async fn running_out_of_memory_ends_only_what_used_it(sandbox: Sandbox) {
     // Linux ends any of these before the helper and the supervisors.
     let score = "cat /proc/self/oom_score_adj";
     let (command, ..) = sandbox.helper.shell(score).await;
-    assert_eq!(page.run(score).await, format!("{command}/workspace $ "));
+    let shown = page.run(score).await;
+    assert!(
+        shown.starts_with(&command) && shown.ends_with("workspace $ "),
+        "{shown}"
+    );
     let supervisor = page.run("cat /proc/$PPID/oom_score_adj").await;
     let own = |score: &str| -> i32 { score.lines().next().unwrap().parse().unwrap() };
     assert_eq!(own(&command) - own(&supervisor), 200);
