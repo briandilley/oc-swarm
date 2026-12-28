@@ -29,8 +29,13 @@ struct Place {
 
 impl Place {
     async fn new() -> Self {
+        Self::with_worker(&[]).await
+    }
+
+    /// With more settings for the worker.
+    async fn with_worker(settings: &[(&str, &str)]) -> Self {
         let models = ModelServer::start(Kind::Vllm, true).await;
-        let home = Home::on(set_up_with(&[(SETTING, &models.at)]).await, &[]).await;
+        let home = Home::on(set_up_with(&[(SETTING, &models.at)]).await, settings).await;
         Self::with(home, models, Value::Null).await
     }
 
@@ -264,6 +269,40 @@ async fn programs_use_a_model_that_only_their_host_reaches() {
     let one = home.alex.json(&list).await[0]["id"].clone();
     let one = format!("{list}/{}", one.as_str().unwrap());
     done(home.alex.delete(&one).await).await;
+    let (said, _, _) = command.ended().await;
+    assert!(
+        said.contains("can't use this shared model any more"),
+        "{said}"
+    );
+    place.running(0).await;
+}
+
+/// The other tests do the same with the proxy.
+#[tokio::test]
+async fn programs_use_models_with_the_normal_network_too() {
+    let place = Place::with_worker(&[("SWARM_TEST_NETWORK_CHECK", "on")]).await;
+    let home = &place.home;
+    home.choose_normal_network().await;
+    let sandbox = home.create("one").await;
+    let seen = home.wait_until(&sandbox, "running").await;
+    assert_eq!(seen["network"], "normal");
+    // Nothing leads there but this address.
+    let proxy = "env | grep -ic _proxy || true";
+    assert_eq!(home.inside(&sandbox, proxy).await, "0");
+    let list = "wget -qO- $SWARM_MODELS_URL/v1/models";
+    let list: Value = serde_json::from_str(&home.inside(&sandbox, list).await).unwrap();
+    assert_eq!(list["data"][0]["id"], "Coder");
+    let post = "POST /v1/chat/completions HTTP/1.0";
+    let ask = asks(post, "", &request("messages", "answer"));
+    let said = hears(&home.riley, &sandbox, &ask).await;
+    assert!(said.starts_with("HTTP/1.0 200 "), "{said}");
+    assert!(said.ends_with(ANSWER), "{said}");
+    assert_eq!(place.models.sent().len(), 1);
+
+    let endless = asks(post, "", &request("messages", "go on"));
+    let command = Running::start(&home.riley, &sandbox, &endless).await;
+    place.running(1).await;
+    done(home.alex.delete(&place.access).await).await;
     let (said, _, _) = command.ended().await;
     assert!(
         said.contains("can't use this shared model any more"),
