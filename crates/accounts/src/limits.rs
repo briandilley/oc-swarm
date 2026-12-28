@@ -22,8 +22,23 @@ const MB: u64 = 1 << 20;
 pub fn check(expected: &Limits) -> Result<(), String> {
     let groups = fs::read_to_string("/proc/self/cgroup");
     let groups = groups.map_err(|error| format!("Can't tell which limits apply: {error}."))?;
+    if has_old_groups(&groups) {
+        return Err(
+            "This computer uses the first version of cgroups, and limits for sandboxes need the \
+             second one. Start Linux with `systemd.unified_cgroup_hierarchy=1`, or update the system."
+                .into(),
+        );
+    }
     let slice = slice_of(&groups).ok_or_else(|| format!("This doesn't run in {SLICE}."))?;
     compare(&Path::new(GROUPS).join(slice), expected)
+}
+
+/// The old version has a line of its own for each kind of limit, also where both are in use.
+fn has_old_groups(groups: &str) -> bool {
+    let mut kinds = groups.lines().filter_map(|line| line.split(':').nth(1));
+    let limits = ["memory", "pids", "cpu"];
+    !groups.lines().any(|line| line.starts_with("0::"))
+        || kinds.any(|kinds| kinds.split(',').any(|kind| limits.contains(&kind)))
 }
 
 /// The slice's folder, from the line that Linux has for the version of groups that systemd uses today.
@@ -50,6 +65,14 @@ fn compare(slice: &Path, expected: &Limits) -> Result<(), String> {
         "CPUQuota",
         "%",
     )?;
+    // This one is there whenever the one for memory is, unless Linux doesn't count it.
+    if !slice.join("memory.swap.max").exists() {
+        return Err(
+            "Linux doesn't count here how much of the disk programs use as memory, so it can't limit \
+             that. Start it with `swapaccount=1`."
+                .into(),
+        );
+    }
     if number("memory.swap.max") != Some(0) {
         return Err(format!(
             "Sandboxes could use the computer's disk as memory, beyond their limit. Write \
@@ -122,7 +145,6 @@ mod tests {
         assert_eq!(with("", None), Ok(()));
         for (name, _) in GOOD {
             for text in [
-                None,
                 Some(""),
                 Some("max\n"),
                 Some("max 100000\n"),
@@ -132,7 +154,13 @@ mod tests {
                 assert!(problem.contains("systemctl daemon-reload"), "{problem}");
             }
         }
+        for name in ["memory.max", "pids.max", "cpu.max"] {
+            let problem = with(name, None).unwrap_err();
+            assert!(problem.contains("doesn't have the limit"), "{problem}");
+        }
         assert!(with("memory.swap.max", Some("4096\n")).is_err());
+        let problem = with("memory.swap.max", None).unwrap_err();
+        assert!(problem.contains("swapaccount=1"), "{problem}");
         assert!(with("cpu.max", Some("150000 0\n")).is_err());
         // As systemd writes a small one.
         assert_eq!(with("cpu.max", Some("15000 10000\n")), Ok(()));
@@ -185,6 +213,18 @@ mod tests {
         ] {
             assert_eq!(slice(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn knows_the_old_groups() {
+        let new = "0::/swarm.slice/swarm-sandboxes.slice/swarm-70001.service\n";
+        assert!(!has_old_groups(new));
+        // systemd's own, which has no limits.
+        assert!(!has_old_groups(&format!("1:name=systemd:/x\n{new}")));
+        assert!(has_old_groups(&format!("4:cpu,cpuacct:/x\n{new}")));
+        assert!(has_old_groups(&format!("7:memory:/x\n{new}")));
+        assert!(has_old_groups("3:pids:/x\n1:name=systemd:/x\n"));
+        assert!(has_old_groups(""));
     }
 
     /// Whoever installs both files as they are gets sandboxes that start.
