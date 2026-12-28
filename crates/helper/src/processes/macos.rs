@@ -12,8 +12,13 @@
 //! sandbox, because that goes by account.
 
 use std::{
-    collections::HashSet, ffi::OsString, io, os::unix::ffi::OsStringExt, path::PathBuf,
-    process::Command, time::Duration,
+    collections::HashSet,
+    ffi::OsString,
+    io,
+    os::unix::ffi::OsStringExt,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
 };
 
 use rustix::process::{Pid, getpid, getsid, getuid, setsid};
@@ -52,6 +57,13 @@ pub fn file(process: Pid) -> Option<PathBuf> {
         // It was replaced or deleted since. Unlike on Linux, a process can't change its name.
         None => name(process).map(PathBuf::from),
     }
+}
+
+/// Whether it only runs because the system does, and nobody here started it. macOS runs some of its own
+/// services in each account.
+pub fn is_system(file: &Path) -> bool {
+    let folders = ["/System/Library", "/usr/libexec", "/usr/sbin"];
+    folders.iter().any(|folder| file.starts_with(folder))
 }
 
 /// The first letters of its file's name.

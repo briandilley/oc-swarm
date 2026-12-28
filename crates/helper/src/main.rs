@@ -12,7 +12,6 @@ mod device;
 mod files;
 #[cfg(target_os = "linux")]
 mod handover;
-#[cfg(any(target_os = "linux", test))]
 mod kept;
 #[cfg(target_os = "macos")]
 mod libproc;
@@ -27,10 +26,8 @@ mod models;
 mod network;
 mod ports;
 mod processes;
-#[cfg(target_os = "linux")]
 mod programs;
 mod reach;
-#[cfg(target_os = "linux")]
 mod terminals;
 
 use std::{
@@ -152,14 +149,12 @@ async fn main() -> ExitCode {
         Some(commands::SUPERVISE) => commands::supervise(arguments.collect()).await,
         #[cfg(target_os = "linux")]
         Some(logins::GIT) => logins::git(arguments.next()).await,
-        #[cfg(target_os = "linux")]
         Some(terminals::SUPERVISE) => {
             let is_shell = arguments
                 .next()
                 .is_some_and(|kind| kind == terminals::SHELL);
             terminals::supervise(is_shell, arguments.collect()).await
         }
-        #[cfg(target_os = "linux")]
         Some(terminals::ENTER) => terminals::enter(&arguments.collect::<Vec<_>>()),
         #[cfg(target_os = "linux")]
         Some("boot") => boot::start(boot::boot),
@@ -337,13 +332,9 @@ async fn handle(mut stream: Stream) {
         Some(Body::Remove(remove)) => files::remove(&remove).await,
         Some(Body::AskFolders(_)) => Ok(helper_reply::Body::Folders(folders())),
         Some(Body::Resolve(resolve)) => files::resolve(&resolve.path).await,
-        #[cfg(target_os = "linux")]
         Some(Body::StartTerminal(start)) => terminals::start(start),
-        #[cfg(target_os = "linux")]
         Some(Body::ShowTerminal(show)) => terminals::show(show, &mut from, &mut replies).await,
-        #[cfg(target_os = "linux")]
         Some(Body::ListTerminals(list)) => Ok(terminals::list(list.with_programs)),
-        #[cfg(target_os = "linux")]
         Some(Body::EndTerminals(end)) => terminals::end(end).await,
         Some(Body::ListPorts(_)) => ports::list().await,
         _ => Err(Stop::Problem("This sandbox is too old for that.".into())),

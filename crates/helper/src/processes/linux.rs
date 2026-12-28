@@ -1,6 +1,11 @@
 //! Linux says everything about processes in `/proc`.
 
-use std::{collections::HashMap, fs, io, path::PathBuf, process::Command};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use rustix::process::{Pid, getpid, set_child_subreaper};
 
@@ -29,6 +34,12 @@ pub fn file(process: Pid) -> Option<PathBuf> {
         Some(name) => Some(file.with_file_name(name)),
         None => Some(file),
     }
+}
+
+/// Whether it only runs because the system does, and nobody here started it.
+pub fn is_system(_: &Path) -> bool {
+    // The files of those can't be seen from here.
+    false
 }
 
 /// What it calls itself.

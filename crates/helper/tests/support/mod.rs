@@ -2,9 +2,16 @@
 //! workspace and a home folder of its own. Needs neither Docker nor root, so it runs on Linux and macOS.
 #![allow(dead_code, reason = "each test program uses only a part")]
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    env::{current_exe, var},
+    fs::OpenOptions,
+    io::Write,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
-use rustix::process::{Pid, test_kill_process};
+use rustix::process::{Pid, getpid, setsid, test_kill_process};
 use swarm_protocol::{
     SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, SHARES_COMPUTER, WORKSPACE,
     streams::{self, End, Opener, Stream},
@@ -72,11 +79,11 @@ impl Sandbox {
         self.folder
     }
 
-    pub fn home(&self) -> std::path::PathBuf {
+    pub fn home(&self) -> PathBuf {
         self.folder.path().join("home")
     }
 
-    pub fn workspace(&self) -> std::path::PathBuf {
+    pub fn workspace(&self) -> PathBuf {
         self.folder.path().join("workspace")
     }
 
@@ -163,4 +170,59 @@ pub async fn left_of(processes: &[Pid]) -> Vec<Pid> {
         sleep(Duration::from_millis(50)).await;
     }
     left
+}
+
+/// Where the program below says which number it has.
+const NUMBERS: &str = "SWARM_TEST_NUMBERS";
+
+/// A part of other tests. It does what services do to outlive whoever started them: it starts a
+/// session of its own, and then its parent ends. Nothing that comes with macOS can stand for it,
+/// because macOS hides the environment of those.
+#[test]
+#[ignore = "only runs in other tests"]
+fn stays_behind() {
+    let numbers = var(NUMBERS).unwrap();
+    let note = |number: Pid| {
+        let file = OpenOptions::new().append(true).create(true).open(&numbers);
+        // In one piece, because several write there at once.
+        let line = format!("{}.\n", number.as_raw_nonzero());
+        file.unwrap().write_all(line.as_bytes()).unwrap();
+    };
+    match var("SWARM_TEST_STEP").as_deref() {
+        Ok("second") => {
+            setsid().unwrap();
+            next("third");
+        }
+        Ok("third") => {
+            note(getpid());
+            // Of its own session, where the first one has ended already.
+            let nap = std::process::Command::new("sleep")
+                .arg("600")
+                .spawn()
+                .unwrap();
+            note(Pid::from_child(&nap));
+            std::thread::sleep(Duration::from_secs(600));
+        }
+        _ => next("second"),
+    }
+}
+
+/// Goes on in another process, without waiting for it.
+fn next(step: &str) {
+    let mut next = std::process::Command::new(current_exe().unwrap());
+    next.args(["--exact", "support::stays_behind", "--ignored"])
+        .env("SWARM_TEST_STEP", step);
+    next.spawn().unwrap();
+}
+
+/// A script that leaves four processes behind, and then goes on for long.
+pub fn leave_behind(numbers: &Path) -> String {
+    let (numbers, program) = (numbers.display(), current_exe().unwrap());
+    format!(
+        "export {NUMBERS}={numbers}
+        sleep 600 & echo $!. >> {numbers}
+        sh -c 'nohup sleep 600 > /dev/null 2>&1 & echo $!. >> {numbers}'
+        {} --exact support::stays_behind --ignored > /dev/null",
+        program.display()
+    )
 }

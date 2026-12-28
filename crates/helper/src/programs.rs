@@ -20,7 +20,7 @@ pub fn running() -> Programs {
     let names = processes::all().filter_map(|process| {
         let file = processes::file(process)?;
         // The first one of a container goes on after a newer file replaced its own.
-        if file_name(&file) == own {
+        if file_name(&file) == own || processes::is_system(&file) {
             return None;
         }
         let name = name_of(&file, || processes::name(process))?;

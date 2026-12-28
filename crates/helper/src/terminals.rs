@@ -4,6 +4,14 @@
 //!
 //! Each terminal has a supervisor, like a command. Unlike there, everything that was started
 //! in a terminal ends with its shell. The worker can start a program in place of the shell.
+//! How to open one is in a file for each system.
+
+#[cfg(target_os = "linux")]
+#[path = "terminals/linux.rs"]
+mod system;
+#[cfg(target_os = "macos")]
+#[path = "terminals/macos.rs"]
+mod system;
 
 use std::{
     collections::VecDeque,
@@ -23,7 +31,6 @@ use std::{
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
     process::{Pid, Signal, WaitOptions, ioctl_tiocsctty, setsid, wait},
-    pty::{OpenptFlags, ioctl_tiocgptpeer, openpt, unlockpt},
     termios::{Winsize, tcsetwinsize},
 };
 use swarm_protocol::{
@@ -156,15 +163,14 @@ pub fn start(start: StartTerminal) -> Result<Body, Stop> {
     Ok(DONE)
 }
 
-/// The one that most people expect, or what every small image has.
 fn shell() -> Option<PathBuf> {
     let path = var_os("PATH").unwrap_or_default();
     let runs = |file: &PathBuf| {
         let found = file.metadata();
         found.is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
     };
-    let mut all = ["bash", "sh"]
-        .into_iter()
+    let mut all = system::SHELLS
+        .iter()
         .flat_map(|name| split_paths(&path).map(move |folder| folder.join(name)));
     all.find(runs)
 }
@@ -247,11 +253,7 @@ impl Terminal {
         folder: PathBuf,
         command: &[OsString],
     ) -> io::Result<(Arc<Self>, tokio::net::UnixStream, Child)> {
-        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
-        let screen = openpt(flags)?;
-        unlockpt(&screen)?;
-        // From the file itself. A name or number could belong to something else by then.
-        let inside = ioctl_tiocgptpeer(&screen, flags)?;
+        let (screen, inside) = system::open()?;
         fcntl_setfl(&screen, fcntl_getfl(&screen)? | OFlags::NONBLOCK)?;
         let size = allowed(start.size.unwrap_or_default());
         set_size(&screen, size)?;
@@ -464,7 +466,7 @@ impl Terminal {
         Some((looking, shown, redraw))
     }
 
-    /// Says whether it changed. Linux then tells the programs.
+    /// Says whether it changed. The system then tells the programs.
     fn resize(&self, state: &mut State, size: Option<TerminalSize>) -> bool {
         let size = size.map_or(state.size, allowed);
         let changed = size != state.size;
