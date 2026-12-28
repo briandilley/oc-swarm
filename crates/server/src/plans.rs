@@ -242,8 +242,11 @@ impl Plans {
             }
         }
         let agent = sqlx::query_scalar(
-            "INSERT INTO agents (host_id, owner_id, backend, cpu_millis, memory_mb)
-             SELECT id, $2, $3, agent_cpu_millis, agent_memory_mb FROM hosts WHERE id = $1
+            "INSERT INTO agents (host_id, owner_id, backend, cpu_millis, memory_mb,
+                 wanted_program)
+             SELECT id, $2, $3, agent_cpu_millis, agent_memory_mb,
+                 (SELECT program FROM host_targets t WHERE t.id = hosts.id AND ready)
+             FROM hosts WHERE id = $1
              ON CONFLICT (host_id, owner_id) DO UPDATE SET backend = agents.backend RETURNING id",
         )
         .bind(host)
