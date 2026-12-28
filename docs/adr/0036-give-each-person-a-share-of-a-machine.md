@@ -94,5 +94,8 @@ for the daemon and 130 MB for each of them.
   before it makes or starts a sandbox, in case the server is wrong about what is there.
 - The worker counts what is on the host. So a sandbox that never ran can't start after the
   number of slots went below what its owner has. One that has run always can.
+- A worker from before this change ignores shares and only keeps to the limits of the machine and
+  the host. The server's own check is enough then, with one small gap: a person's next sandbox may
+  start while their last one is still stopping. A newer worker waits until it has stopped.
 - An update gives an exception to everyone who has more than one sandbox on a machine, so that
   they can still run all of them.

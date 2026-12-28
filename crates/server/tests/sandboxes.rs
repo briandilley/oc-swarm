@@ -908,7 +908,7 @@ async fn each_person_has_a_share_of_a_machine() {
     assert_eq!(of_riley[0]["id"], id(&home.machine));
     assert_eq!(
         riley.get(&format!("{who}/shares")).await.status(),
-        StatusCode::NOT_FOUND
+        StatusCode::FORBIDDEN
     );
 
     // Only administrators decide, and only about people that there are.

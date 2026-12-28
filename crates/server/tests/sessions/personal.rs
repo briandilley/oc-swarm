@@ -53,7 +53,8 @@ async fn a_person_sets_up_a_machine_once() {
     assert_eq!(sandbox["personal"], true);
     let theirs = format!("{}/sandboxes", home.machine);
     assert_eq!(home.riley.json(&theirs).await.as_array().unwrap().len(), 1);
-    let known = json!([{ "id": id(&one), "unavailable": null }]);
+    let name = "Personal sandbox";
+    let known = json!([{ "id": id(&one), "name": name, "unavailable": null, "full": null }]);
     assert_eq!(home.riley.json(&home.machine).await["personal"], known);
     assert_eq!(home.riley.json("/machines").await[0]["personal"], known);
 
