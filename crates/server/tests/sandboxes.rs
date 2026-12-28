@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::time::Duration;
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
 use ed25519_dalek::SigningKey;
 use futures_util::future::join_all;
@@ -21,7 +21,8 @@ use support::{
 use swarm_protocol::v1::{
     Kept, NetworkKind, SandboxReport, SandboxReports, sandbox_report::Status, worker_message,
 };
-use tokio::time::Instant;
+use tempfile::TempDir;
+use tokio::{process::Command, time::Instant};
 
 const IMAGE: &str = "alpine:3.20";
 const MISSING: &str = "127.0.0.1:1/swarm-no-such-image:1";
@@ -1612,6 +1613,79 @@ async fn sandboxes_stop_when_their_host_is_cut_off() {
     done(home.riley.patch(&sandbox, start).await).await;
     home.wait_until(&sandbox, "running").await;
     assert_eq!(home.inside(&sandbox, "cat file").await, "kept");
+}
+
+/// Stands in for `caffeinate` on a Mac. Like that one, it ends once the process that it is given has.
+struct Awake(TempDir);
+
+impl Awake {
+    fn new() -> Self {
+        let awake = Self(tempfile::tempdir().unwrap());
+        let script = "#!/bin/sh\n[ \"$1 $2\" = '-i -w' ] || exit 1\necho $$ >> \"$0.starts\"\n\
+                      while kill -0 \"$3\"; do /bin/sleep 0.1; done\n";
+        fs::write(awake.program(), script).unwrap();
+        fs::set_permissions(awake.program(), fs::Permissions::from_mode(0o700)).unwrap();
+        awake
+    }
+
+    fn program(&self) -> PathBuf {
+        self.0.path().join("caffeinate")
+    }
+
+    /// The process number of each start.
+    fn starts(&self) -> Vec<String> {
+        let starts = fs::read_to_string(self.program().with_extension("starts"));
+        let starts = starts.unwrap_or_default();
+        starts.lines().map(String::from).collect()
+    }
+
+    /// Waits until it has started this often, and runs or doesn't.
+    async fn wait_until(&self, starts: usize, runs: bool) {
+        let since = Instant::now();
+        loop {
+            let all = self.starts();
+            if let Some(last) = all.last().filter(|_| all.len() == starts) {
+                let found = Command::new("kill").args(["-0", last]).output().await;
+                if found.unwrap().status.success() == runs {
+                    return;
+                }
+            }
+            let waited = since.elapsed();
+            assert!(waited < Duration::from_secs(20), "{all:?}, wanted {starts}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_mac_stays_awake_while_something_runs_also_after_a_crash() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    home.kill_worker().await;
+    // Elsewhere, a worker doesn't even look for the program. It would say that it is missing.
+    let log = home.worker_files.log.text();
+    assert!(!log.contains("awake"), "{log}");
+
+    let awake = Awake::new();
+    let program = awake.program().to_str().unwrap().to_owned();
+    let settings = &mut home.worker_files.settings;
+    settings.push(("SWARM_TEST_CAFFEINATE".into(), program));
+    home.start_worker_again().await;
+    awake.wait_until(1, true).await;
+    // Nobody is left to end it.
+    home.kill_worker().await;
+    awake.wait_until(1, false).await;
+    home.start_worker_again().await;
+    awake.wait_until(2, true).await;
+
+    let run = |running: bool| json!({ "running": running });
+    done(home.riley.patch(&sandbox, run(false)).await).await;
+    home.wait_until(&sandbox, "stopped").await;
+    awake.wait_until(2, false).await;
+    done(home.riley.patch(&sandbox, run(true)).await).await;
+    awake.wait_until(3, true).await;
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@
 //! sleep off for a Mac that is only a host.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::{Stdio, id},
 };
 
@@ -19,7 +19,16 @@ use tokio::{
 
 use crate::backend::{Failure, Problems};
 
-pub const CAFFEINATE: &str = "/usr/bin/caffeinate";
+const CAFFEINATE: &str = "/usr/bin/caffeinate";
+
+/// Only macOS has one. On Linux, whether the computer goes to sleep is up to its owner.
+pub fn program() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(stand_in) = std::env::var_os("SWARM_TEST_CAFFEINATE") {
+        return Some(stand_in.into());
+    }
+    cfg!(target_os = "macos").then(|| CAFFEINATE.into())
+}
 
 /// Runs until dropped, and the computer may sleep then. `reports` have to change now and then, also
 /// without news, because that is when this looks whether the program still runs.
@@ -69,7 +78,7 @@ fn start(program: &Path) -> Result<Child, Failure> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+    use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
 
     use rustix::process::{Pid, test_kill_process};
     use swarm_protocol::v1::SandboxReport;

@@ -325,9 +325,9 @@ async fn run(
     let (sender, offers) = watch::channel(offered(&backends).await);
     let mut offering = JoinSet::new();
     offering.spawn(keep_offering(backends.clone(), sender));
-    if cfg!(target_os = "macos") {
+    if let Some(program) = awake::program() {
         let reports = keeper.reports();
-        offering.spawn(async { awake::stay(reports, Path::new(awake::CAFFEINATE)).await });
+        offering.spawn(async move { awake::stay(reports, &program).await });
     }
     let stay = async {
         let mut removed = false;
