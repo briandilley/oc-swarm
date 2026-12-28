@@ -114,6 +114,9 @@ export class Swarm {
   server = ""
   readonly draft: () => Draft | undefined
   private readonly setDraft: (draft: Draft | undefined) => void
+  /** Lets the person go on typing on our page. OpenCode returns to where they were a moment
+   * after a dialog closed, and forgets the place if the next one opens before that. */
+  private refocus = nowhere
   /** What the person typed but didn't send, by session. */
   readonly unsent = new Map<string, string>()
   /** Prompts on their way, by session. */
@@ -180,6 +183,15 @@ export class Swarm {
     this.leave()
   }
 
+  /** Remembers how to go on typing on a page, until that page goes away. The next one may
+   * have come before that. */
+  typesHere = (focus: () => void) => {
+    this.refocus = focus
+    return () => {
+      if (this.refocus === focus) this.refocus = nowhere
+    }
+  }
+
   /** Shows the remote sessions, or signs in first. */
   open = () => this.signedInFirst(() => this.showSessions())
 
@@ -209,7 +221,7 @@ export class Swarm {
       const repository = await this.chooseRepository(local, this.draft()?.repository)
       const draft = this.draft()
       if (repository && draft) this.setDraft({ ...draft, local, repository: repository.address ? repository : undefined })
-    })
+    }).finally(() => this.refocus())
 
   /** Has the person choose another AI connection for a session that can't use its own. */
   reconnect = (id: string) =>
@@ -235,7 +247,7 @@ export class Swarm {
         if (!(error instanceof Problem) || isSignedOut(error)) throw error
         this.context.ui.toast.show({ title: `${connection.name} wasn't chosen`, message: error.message, variant: "error" })
       }
-    })
+    }).finally(() => this.refocus())
 
   /** Copies an API key from OpenCode to the server, where it becomes an AI connection. */
   addAccount = () =>
@@ -248,7 +260,7 @@ export class Swarm {
         label: { confirm: "Start a session", cancel: "Not now" },
       })
       if (now) await this.prepareSession(added)
-    })
+    }).finally(() => this.refocus())
 
   /** Has the person choose an account and confirm it. Nothing reads or sends a key before. */
   private async copyKey(): Promise<Choice | undefined> {
@@ -743,9 +755,9 @@ export class Swarm {
     )
     if (!all.length) {
       const copy = await this.context.ui.dialog.confirm({
-        title: "No AI connections yet",
+        title: except ? "No other AI connection" : "No AI connections yet",
         message:
-          "Agents need an AI service. You can copy an API key that you saved in OpenCode. " +
+          `${except ? "This session needs another one to go on" : "Agents need an AI service"}. You can copy an API key that you saved in OpenCode. ` +
           `Or enter one at ${this.server}/ai, then try again.`,
         label: { confirm: "Choose a key", cancel: "Cancel" },
       })
@@ -1017,6 +1029,9 @@ export class Swarm {
 }
 
 const seenIn = ({ storage }: Context) => storage.store("machines", { initial: { ids: [] as string[] } })
+
+/** OpenCode looks after its own prompt. */
+const nowhere = () => {}
 
 const footerOf = ({ machine: { state }, unavailable }: { machine: Machine; unavailable: string | null }) =>
   unavailable && state === "online" ? "Can't be used" : (STATES[state] ?? state)

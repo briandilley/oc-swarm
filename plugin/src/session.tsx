@@ -22,7 +22,6 @@ const FEW_LETTERS = 400
 export function NewSessionPage(props: { swarm: Swarm }) {
   const { swarm } = props
   const context = usePlugin()
-  let focus = () => {}
   context.keymap.layer(() => ({
     commands: [
       { bind: "escape", title: "Back to local work", run: swarm.leave },
@@ -30,7 +29,7 @@ export function NewSessionPage(props: { swarm: Swarm }) {
         bind: "ctrl+r",
         title: "Start with another repository",
         enabled: swarm.draft() !== undefined,
-        run: () => void swarm.changeRepository().then(() => focus()),
+        run: () => void swarm.changeRepository(),
       },
     ],
   }))
@@ -66,7 +65,7 @@ export function NewSessionPage(props: { swarm: Swarm }) {
               keep={(text) => swarm.unsent.set("", text)}
               send={(text) => swarm.begin(draft(), text)}
               unsure={swarm.unsure().has("")}
-              ready={(it) => (focus = it)}
+              ready={swarm.typesHere}
             />
           </>
         )}
@@ -421,6 +420,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             }}
             before={swarm.onItsWay(id)}
             unsure={swarm.unsure().has(id)}
+            ready={swarm.typesHere}
           />
         </Show>
         <Keys

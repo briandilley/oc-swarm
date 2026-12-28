@@ -791,6 +791,10 @@ async function laptopWithAccounts() {
 /** Goes from the command to the last question. */
 async function pickKey(terminal: Terminal, label: string, name = "") {
   await terminal.command("/swarm-add-account")
+  await chooseKey(terminal, label, name)
+}
+
+async function chooseKey(terminal: Terminal, label: string, name = "") {
   await terminal.shows("Which API key should be copied?")
   await terminal.type(label)
   await terminal.enter()
@@ -813,6 +817,21 @@ test("Alex copies an API key from OpenCode and works with it right away", async 
     await terminal.capture("copy-key")
     await terminal.command("yes")
     await terminal.shows("Copied was added")
+    await terminal.escape()
+
+    // The same key again, under another name.
+    await pickKey(terminal, "Work key", "Twice")
+    await terminal.command("yes")
+    await terminal.shows("Twice wasn't added")
+    await terminal.shows("You already added this key. Its connection is called Copied.")
+    await terminal.enter()
+
+    // Once it is disconnected, the key can come back.
+    const [{ id: gone }] = (await alex("GET", "/ai-connections")).filter(({ name }: { name: string }) => name === "Copied")
+    await alex("DELETE", `/ai-connections/${gone}`)
+    await pickKey(terminal, "Work key", "Copied")
+    await terminal.command("yes")
+    await terminal.shows("Copied was added")
     await terminal.shows("Start a remote session with it?")
 
     const find = async () => (await alex("GET", "/ai-connections")).find(({ name }: { name: string }) => name === "Copied")
@@ -820,9 +839,8 @@ test("Alex copies an API key from OpenCode and works with it right away", async 
     const [{ device: known }] = await devices()
     assert.deepEqual([provider, device], ["anthropic", known])
 
-    // Agents can use it. Only the stand-in for the service has another address.
-    const uses = (service: string) => swarm.database(`UPDATE ai_connections SET ${service} WHERE id = '${id}'`)
-    uses("provider = 'compatible', address = 'http://model.test/v1'")
+    // Agents can use it. From before the first one does, it leads to the stand-in for the service.
+    swarm.database(`UPDATE ai_connections SET provider = 'compatible', address = 'http://model.test/v1' WHERE id = '${id}'`)
     await terminal.enter()
     await terminal.shows(/Linux containers Linux Online/)
     await terminal.enter()
@@ -835,15 +853,22 @@ test("Alex copies an API key from OpenCode and works with it right away", async 
     await terminal.shows("New remote session")
     await terminal.command("With my own key")
     await terminal.shows(/● Ready .*With my own key/, 90_000)
-    await terminal.escape()
 
-    // The same key again, under another name.
-    uses("provider = 'anthropic', address = NULL")
-    await pickKey(terminal, "Work key", "Twice")
-    await terminal.command("yes")
-    await terminal.shows("Twice wasn't added")
-    await terminal.shows("You already added this key. Its connection is called Copied.")
-    await terminal.enter()
+    // After the same command in a session, what Alex types goes to the agent.
+    await terminal.control("p")
+    await terminal.command("Copy an API key")
+    await chooseKey(terminal, "Work key", "Never")
+    await terminal.escape()
+    await terminal.hides("Copy this key to the swarm?")
+    await terminal.command("Still here")
+    await terminal.shows(/Still here .*Still here/, 60_000)
+    // And back in local work, it goes to OpenCode's own prompt.
+    await terminal.escape()
+    await terminal.hides("Ask for something else")
+    await pickKey(terminal, "Work key", "Never")
+    await terminal.escape()
+    await terminal.hides("Copy this key to the swarm?")
+    await worksLocally(terminal)
 
     assert.doesNotMatch(terminal.raw, /planted/)
     await terminal.close()
@@ -1014,6 +1039,61 @@ test("Alex uses their own Claude plan", async () => {
   await terminal.command("Going on")
   await terminal.shows(/Going on .*Going on/)
   await terminal.close()
+})
+
+test("Riley has only a Claude plan, and goes on with a key from OpenCode when that ends", async () => {
+  for (const { id } of await riley("GET", "/ai-connections")) await riley("DELETE", `/ai-connections/${id}`)
+  const [person] = (await alex("GET", "/people")).filter((one: { username: string }) => one.username === "riley")
+  await riley("POST", `/machines/${machine}/set-up`)
+  await riley("POST", "/claude-plans", { machineId: machine })
+  await swarm.claude(person.id, "login")
+  while (!(await riley("GET", "/claude-plans"))[0].signedIn) await sleep(200)
+  // Before it is saved, so that the made-up key never goes to the real service.
+  swarm.database(`CREATE FUNCTION to_stand_in() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    NEW.provider := 'compatible'; NEW.address := 'http://model.test/v1'; RETURN NEW; END $$`)
+  swarm.database(`CREATE TRIGGER to_stand_in BEFORE INSERT ON ai_connections
+    FOR EACH ROW WHEN (NEW.device IS NOT NULL) EXECUTE FUNCTION to_stand_in()`)
+  const own = await laptopWithAccounts()
+  try {
+    const terminal = await own.opencode()
+    await riley("POST", "/device-requests/answer", { code: await askForCode(terminal), approve: true })
+    await terminal.shows("Remote sessions")
+    await terminal.hides("Your code is")
+    await terminal.escape()
+    await terminal.command("/swarm-new")
+    await terminal.shows(/Linux containers Linux Online/)
+    await terminal.enter()
+    await terminal.shows("Which AI connection should it use?")
+    await terminal.enter()
+    await terminal.shows("Model for Your Claude plan")
+    await terminal.command("Opus")
+    await terminal.shows("New remote session")
+    await terminal.command("claude: REFUSE")
+    await terminal.shows("Your Claude login on this machine has ended", 90_000)
+
+    await terminal.control("o")
+    await terminal.shows("No other AI connection")
+    await terminal.shows("This session needs another one to go on.")
+    await terminal.capture("no-other-connection")
+    await terminal.enter()
+    await chooseKey(terminal, "Work key", "Copied here")
+    await terminal.command("yes")
+    await terminal.shows("Model for Copied here")
+    await terminal.command("other-model")
+    await terminal.shows(/● Ready .* other-model/)
+    await terminal.command("Going on")
+    // The stand-in repeats what it was told.
+    await terminal.shows(/Going on .*Going on/)
+
+    const [session] = await riley("GET", "/sessions")
+    const [copied] = (await riley("GET", "/ai-connections")).filter((one: { name: string }) => one.name === "Copied here")
+    assert.deepEqual([session.aiConnectionId, session.model], [copied.id, "other-model"])
+    assert.doesNotMatch(terminal.raw, /planted/)
+    await terminal.close()
+  } finally {
+    swarm.database("DROP FUNCTION to_stand_in CASCADE")
+    await own.stop()
+  }
 })
 
 /** Does something while the connection to the server is broken in some way. */

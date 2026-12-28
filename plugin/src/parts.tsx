@@ -213,8 +213,9 @@ export function Composer(props: {
   before?: { text: string; done: Promise<void> } | undefined
   /** Whether the connection was lost while sending, so that nobody knows yet if it arrived. */
   unsure?: boolean
-  /** Hands out a way to go on typing, because several dialogs in a row lose the place. */
-  ready?: (focus: () => void) => void
+  /** Hands out a way to go on typing, because several dialogs in a row lose the place. Returns
+   * what to do once this is gone. */
+  ready?: (focus: () => void) => () => void
 }) {
   const context = usePlugin()
   const tone = useTone()
@@ -244,7 +245,7 @@ export function Composer(props: {
   const focus = () => void setTimeout(() => input && !input.isDestroyed && input.focus(), 1)
   onMount(() => {
     focus()
-    props.ready?.(focus)
+    if (props.ready) onCleanup(props.ready(focus))
     if (props.before) void wait(props.before.text, props.before.done)
   })
   return (
