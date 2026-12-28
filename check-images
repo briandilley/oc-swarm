@@ -1,0 +1,29 @@
+#!/bin/sh
+# Builds the images that ./deploy/start and ./deploy/upgrade build, and removes them again. The tests
+# of those scripts have a stand-in for Docker, so only this notices if an image lacks a file.
+# ./check runs it once at its end.
+set -eu
+cd "$(dirname "$0")"
+
+if ! docker info >/dev/null 2>&1; then
+  echo "SKIPPED: building the images of deploy/, because Docker isn't running here. Without that, nobody"
+  echo "knows whether ./deploy/start still works."
+  exit
+fi
+
+# Names of their own, so that a server on this computer keeps its images, and so does a second check.
+name=swarm-check-images-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+export SWARM_IMAGE=$name:server SWARM_PHONES_IMAGE=$name:phones
+trap 'docker image rm "$SWARM_IMAGE" "$SWARM_PHONES_IMAGE" >/dev/null 2>&1 || true' EXIT
+trap 'exit 1' HUP INT TERM
+
+if docker compose version >/dev/null 2>&1; then
+  docker compose -p "$name" -f deploy/compose.yaml -f deploy/phones.yaml build server phones
+else
+  # The same files. Not every computer that runs the tests has Compose.
+  docker build -t "$SWARM_IMAGE" -f deploy/Dockerfile .
+  docker build -t "$SWARM_PHONES_IMAGE" -f deploy/phones/Dockerfile .
+fi
+docker run --rm "$SWARM_IMAGE" --version
+docker image inspect "$SWARM_PHONES_IMAGE" >/dev/null
+echo "The images of deploy/ can be built."

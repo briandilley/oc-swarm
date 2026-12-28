@@ -1,6 +1,6 @@
 #!/bin/sh
-# Runs every check: formatting, linting and tests. Needs Rust with rustup, Node, OpenSSL and
-# Docker, and on Linux also QEMU and KVM for the tests of virtual machines.
+# Runs every check: formatting, linting, tests and building the images. Needs Rust with rustup, Node,
+# OpenSSL and Docker, and on Linux also QEMU and KVM for the tests of virtual machines.
 set -eu
 cd "$(dirname "$0")"
 
@@ -93,6 +93,9 @@ if [ -z "$no_machines" ]; then
   (cd web && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/starting" npm test -- starting)
   (cd plugin && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/plugin_machines" npm test)
 fi
+
+# What people install, which nothing above builds.
+./check-images
 
 if [ -n "$no_machines" ]; then
   echo
