@@ -31,6 +31,8 @@ mod phones_together;
 mod private;
 #[path = "sessions/programs.rs"]
 mod programs;
+#[path = "sessions/removals.rs"]
+mod removals;
 #[path = "sessions/shared.rs"]
 mod shared;
 #[path = "sessions/shared_models.rs"]

@@ -786,7 +786,7 @@ impl Hosts {
         let Some(name) = lock_host(&mut change, id).await? else {
             return Ok(());
         };
-        sqlx::query("SELECT 1 FROM machines WHERE host_id = $1 ORDER BY id FOR UPDATE")
+        sqlx::query("SELECT 1 FROM machines WHERE host_id = $1 ORDER BY id FOR NO KEY UPDATE")
             .bind(id)
             .execute(&mut *change)
             .await?;
@@ -1725,7 +1725,7 @@ pub async fn lock_host_of_machine(
 /// Also holds its host.
 async fn lock_machine(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Machine>> {
     lock_host_of_machine(change, id).await?;
-    let query = format!("{MACHINE} WHERE m.id = $1 FOR UPDATE OF m");
+    let query = format!("{MACHINE} WHERE m.id = $1 FOR NO KEY UPDATE OF m");
     sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(id)
         .fetch_optional(change)

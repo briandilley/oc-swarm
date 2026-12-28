@@ -275,7 +275,7 @@ impl Plans {
             return Ok(false);
         };
         // Before the sessions, so that none starts with it in the meantime.
-        sqlx::query("SELECT 1 FROM ai_connections WHERE id = $1 FOR UPDATE")
+        sqlx::query("SELECT 1 FROM ai_connections WHERE id = $1 FOR NO KEY UPDATE")
             .bind(id)
             .execute(&mut *change)
             .await?;
@@ -446,7 +446,7 @@ pub async fn forget(
     .execute(&mut *change)
     .await?;
     for query in [
-        "SELECT 1 FROM ai_connections WHERE id = $1 FOR UPDATE",
+        "SELECT 1 FROM ai_connections WHERE id = $1 FOR NO KEY UPDATE",
         "SELECT 1 FROM sessions WHERE ai_connection_id = $1
              OR id IN (SELECT session_id FROM next_models WHERE ai_connection_id = $1)
          ORDER BY id FOR UPDATE",

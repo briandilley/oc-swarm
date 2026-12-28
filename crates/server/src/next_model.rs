@@ -225,7 +225,7 @@ pub async fn change_ready(
         let mut change = pool.begin().await?;
         // Before the session, like everywhere else. Using it locks it too, and by then someone who
         // disconnects it could wait for the session.
-        sqlx::query("SELECT 1 FROM ai_connections WHERE id = $1 FOR KEY SHARE")
+        sqlx::query("SELECT 1 FROM ai_connections WHERE id = $1 FOR SHARE")
             .bind(connection)
             .execute(&mut *change)
             .await?;

@@ -452,7 +452,7 @@ pub async fn lock_owner(change: &mut PgConnection, id: Uuid) -> sqlx::Result<()>
 }
 
 async fn lock_person(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<(String, bool)>> {
-    sqlx::query_as("SELECT username, administrator FROM users WHERE id = $1 FOR UPDATE")
+    sqlx::query_as("SELECT username, administrator FROM users WHERE id = $1 FOR NO KEY UPDATE")
         .bind(id)
         .fetch_optional(change)
         .await

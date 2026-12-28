@@ -746,7 +746,7 @@ impl Sessions {
         // Before the sessions, so that none starts with it in the meantime.
         let found = sqlx::query(
             "SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 AND agent_id IS NULL
-                 AND provider <> 'shared' FOR UPDATE",
+                 AND provider <> 'shared' FOR NO KEY UPDATE",
         )
         .bind(connection)
         .bind(by.user_id)
