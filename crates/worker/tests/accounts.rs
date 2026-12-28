@@ -29,7 +29,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
     task::JoinSet,
-    time::sleep,
+    time::{sleep, timeout},
 };
 
 const NORMAL: NetworkKind = NetworkKind::Normal;
@@ -48,6 +48,8 @@ struct State {
     asked: Vec<String>,
     /// What it says to a request that starts with this word, instead of doing it.
     says: HashMap<&'static str, String>,
+    /// How long it takes to check the computer.
+    slow: Duration,
     /// A script that runs instead of the helper.
     helper: Option<&'static str>,
 }
@@ -133,6 +135,10 @@ async fn answer(mut worker: UnixStream, state: Arc<Mutex<State>>, folder: PathBu
     if let Some(said) = said {
         worker.write_all(said.as_bytes()).await.unwrap();
         return;
+    }
+    if words[0] == "check" {
+        let slow = state.lock().unwrap().slow;
+        sleep(slow).await;
     }
     let mut files = Vec::new();
     if words[0] == "start" {
@@ -430,6 +436,26 @@ async fn says_what_all_sandboxes_may_use_and_what_is_wrong_with_that() {
     program.state().says.clear();
     // An administrator sees right away that it's fine now.
     assert_eq!(backend.readiness().await.problem, None);
+}
+
+#[tokio::test]
+async fn a_busy_host_gets_time_to_check_itself() {
+    let program = StandIn::new();
+    program.state().slow = Duration::from_secs(6);
+    let backend = program.backend("one");
+    // What the worker gives each backend.
+    let ready = async || {
+        let ready = timeout(Duration::from_secs(5), backend.readiness()).await;
+        ready.unwrap()
+    };
+    let first = ready().await;
+    let problem = first.problem.unwrap();
+    assert!(problem.contains("takes too long"), "{problem}");
+    // The same check goes on, and its answer counts.
+    let second = ready().await;
+    assert_eq!(second.problem, None);
+    assert!(second.most.is_some());
+    assert_eq!(program.count("check"), 1);
 }
 
 #[tokio::test]

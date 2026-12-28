@@ -28,7 +28,9 @@ const VERSION: u32 = 1;
 /// That program gives none twice, and none outside of these.
 const NUMBERS: std::ops::RangeInclusive<u32> = 70_000..=99_998;
 /// For what only looks. Shorter than what the worker gives each backend to say how it is.
-const LONGEST_LOOK: Duration = Duration::from_secs(4);
+pub const LONGEST_LOOK: Duration = Duration::from_secs(4);
+/// How long checking the computer may take. The program itself gives up after about 30 seconds.
+const LONGEST_CHECK: Duration = Duration::from_secs(60);
 /// Longer than the program's own limit for one request, which is 10 minutes.
 const LONGEST_REQUEST: Duration = Duration::from_secs(610);
 /// Longer than sending the files and what systemd may take together.
@@ -50,6 +52,7 @@ const NO_ANSWER: &str = "The program that makes accounts for sandboxes ended wit
      that doesn't change in a minute, the host's logs say more: journalctl -u 'swarm-accounts@*'";
 const TOO_SLOW: &str = "The program that makes accounts for sandboxes takes too long on this host.";
 
+#[derive(Clone)]
 pub struct Program {
     socket: PathBuf,
 }
@@ -91,7 +94,7 @@ impl Program {
 
     /// Whether sandboxes could be made and started now, and what all of them may use together.
     pub async fn check(&self) -> Result<Limits, Failure> {
-        let lines = self.ask("check", LONGEST_LOOK).await?;
+        let lines = self.ask("check", LONGEST_CHECK).await?;
         Ok(limits(&lines)?)
     }
 
@@ -204,7 +207,7 @@ impl Program {
     }
 }
 
-fn too_slow() -> Failure {
+pub fn too_slow() -> Failure {
     Failure::Explained(TOO_SLOW.into())
 }
 

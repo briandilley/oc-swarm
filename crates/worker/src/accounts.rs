@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, anyhow, ensure};
 use async_trait::async_trait;
 pub use program::SOCKET;
-use program::{Account, Program, Size, Stage};
+use program::{Account, LONGEST_LOOK, Program, Size, Stage, too_slow};
 use relay::Relay;
 use swarm_protocol::{
     GIT_SETTINGS, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
@@ -27,6 +27,7 @@ use swarm_protocol::{
 };
 use tokio::{
     sync,
+    task::JoinSet,
     time::{Instant, timeout},
 };
 
@@ -72,8 +73,17 @@ pub struct Accounts {
     asked: sync::Mutex<Option<Instant>>,
     /// As of then.
     known: Mutex<HashMap<String, Account>>,
-    /// What all of them may use together, and when the program last said that it could start some.
-    fine: sync::Mutex<Option<(Instant, Limits)>>,
+    checks: sync::Mutex<Checks>,
+}
+
+/// Whether sandboxes could start here. Finding that out can take half a minute on a busy host, so it
+/// goes on after `readiness` has answered.
+#[derive(Default)]
+struct Checks {
+    /// At most one.
+    running: JoinSet<Result<Limits, Failure>>,
+    /// When the last one ended, and what all sandboxes may use together or what is wrong.
+    last: Option<(Instant, Result<Limits, String>)>,
 }
 
 impl Accounts {
@@ -90,7 +100,7 @@ impl Accounts {
             running: Mutex::default(),
             asked: sync::Mutex::default(),
             known: Mutex::default(),
-            fine: sync::Mutex::default(),
+            checks: sync::Mutex::default(),
         }
     }
 
@@ -136,14 +146,25 @@ impl Accounts {
 
     /// Whether sandboxes could start, unless that was fine only just now.
     async fn try_limits(&self) -> Result<Limits, Failure> {
-        let mut fine = self.fine.lock().await;
-        if let Some((_, limits)) = fine.filter(|(asked, _)| asked.elapsed() < ASK_EVERY) {
-            return Ok(limits);
+        let Checks { running, last } = &mut *self.checks.lock().await;
+        if running.is_empty() {
+            if let Some((ended, Ok(limits))) = last
+                && ended.elapsed() < ASK_EVERY
+            {
+                return Ok(*limits);
+            }
+            let program = self.program.clone();
+            running.spawn(async move { program.check().await });
         }
-        *fine = None;
-        let limits = self.program.check().await?;
-        *fine = Some((Instant::now(), limits));
-        Ok(limits)
+        if let Ok(Some(Ok(answer))) = timeout(LONGEST_LOOK, running.join_next()).await {
+            let answer = answer.map_err(|failure| failure.describe());
+            *last = Some((Instant::now(), answer));
+        }
+        // If it still runs, what the one before said counts.
+        match last {
+            Some((_, answer)) => answer.clone().map_err(Failure::Explained),
+            None => Err(too_slow()),
+        }
     }
 
     /// The accounts of this host's sandboxes. If the program doesn't answer, `readiness` says that,
