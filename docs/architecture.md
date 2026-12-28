@@ -539,6 +539,8 @@ sequenceDiagram
   computer knows the command and its settings.
 - After a lost connection, each side says which calls it knows. A call that one of them doesn't
   know has failed, and is never sent again.
+- An agent that has to stop hears nothing of its calls before the stop. An answer looks like any
+  other to it, and it would take one more step.
 
 ## How a preview travels
 

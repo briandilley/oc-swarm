@@ -119,6 +119,8 @@ struct Followed {
     used: Notify,
     /// The sessions whose agents may start any moment, and since when.
     starting: Mutex<HashMap<Uuid, Instant>>,
+    /// Calls that its agents still wait for, but that the server doesn't know any more.
+    lost_calls: Mutex<Vec<Uuid>>,
 }
 
 impl Followed {
@@ -787,7 +789,8 @@ impl Inner {
             let mut away_since = None;
             // Tries again for as long as the agent waits.
             while inner.shared_calls.is_going(agent.id, call)
-                && !inner.give_back(&agent, call, &returned).await
+                && (inner.has_to_stop(&agent, Some(session)).await
+                    || !inner.give_back(&agent, call, &returned).await)
             {
                 if lock(&inner.followed).contains_key(&agent.id) {
                     away_since = None;
@@ -807,10 +810,31 @@ impl Inner {
         given.is_ok_and(|answer| answer.status().is_success())
     }
 
-    /// After a daemon was away, ends the calls that it forgot, and answers those that the
-    /// server forgot. Doing one again could do something twice.
-    async fn compare_calls(&self, agent: &Agent, waiting: &[Uuid]) -> anyhow::Result<()> {
-        for call in self.shared_calls.compare(agent.id, waiting) {
+    /// Whether this session, or any of a daemon, still has to stop. The answer to a call looks to
+    /// an agent like any other, so it would take one more step before the stop arrives. The stop
+    /// itself ends its calls.
+    async fn has_to_stop(&self, agent: &Agent, session: Option<Uuid>) -> bool {
+        let found = sqlx::query(
+            "SELECT 1 FROM sessions WHERE agent_id = $1 AND ($2::uuid IS NULL OR id = $2)
+                 AND stopping AND NOT lost LIMIT 1",
+        )
+        .bind(agent.id)
+        .bind(session)
+        .fetch_optional(&self.pool)
+        .await;
+        // It waits if nobody can tell.
+        !matches!(found, Ok(None))
+    }
+
+    /// After a daemon was away, answers the calls that the server forgot. Doing one again could
+    /// do something twice. Nobody knows any more which session one belongs to, so all wait until
+    /// those that have to stop have done so.
+    async fn answer_lost_calls(&self, agent: &Agent, followed: &Followed) -> anyhow::Result<()> {
+        let calls = lock(&followed.lost_calls).clone();
+        if calls.is_empty() || self.has_to_stop(agent, None).await {
+            return Ok(());
+        }
+        for call in calls {
             let returned = Returned::problem(
                 "The swarm's server lost this call. Nobody knows whether it happened, so check \
                  that before you try again.",
@@ -819,6 +843,7 @@ impl Inner {
                 // The next connection starts with this again.
                 bail!("it can't take back a call that was lost");
             }
+            lock(&followed.lost_calls).retain(|lost| *lost != call);
         }
         Ok(())
     }
@@ -849,7 +874,10 @@ impl Inner {
         if session.is_none() && entry.get("type") == Some(&json!("calling")) {
             let ids = entry.remove("ids").unwrap_or_default();
             let waiting: Vec<Uuid> = serde_json::from_value(ids).unwrap_or_default();
-            return self.compare_calls(agent, &waiting).await;
+            // This also ends the calls that the daemon forgot.
+            *lock(&followed.lost_calls) = self.shared_calls.compare(agent.id, &waiting);
+            followed.more.notify_one();
+            return Ok(());
         }
         // Others only say that it is still there.
         let Some(session) = session else {
@@ -1137,6 +1165,7 @@ impl Inner {
             self.live.tell(session, added);
         }
         self.sign_out(agent, keys).await?;
+        self.answer_lost_calls(agent, followed).await?;
         self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
             "SELECT p.id, p.session_id, p.text, s.sandbox_id, s.folder, s.ai_connection_id, s.model,

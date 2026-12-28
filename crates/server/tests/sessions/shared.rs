@@ -21,6 +21,7 @@ use super::{
         home::docker,
     },
     turn, until,
+    usage::changed_daemon,
 };
 
 const AT_ONCE: Duration = Duration::from_secs(3);
@@ -648,4 +649,79 @@ async fn results_that_stand_still_are_in_nobodys_way() {
     let answer = uploads[0].read_exact(&mut first);
     timeout(AT_ONCE, answer).await.unwrap().unwrap();
     assert_eq!(&first, b"HTTP/1.1 404");
+}
+
+/// A daemon that says later that the server has everything, and takes a stop later. The server
+/// has to keep the order itself.
+const SLOW_TO_STOP: &str = r#"
+import slowHttp from "node:http"
+{
+    const { write } = slowHttp.ServerResponse.prototype
+    slowHttp.ServerResponse.prototype.write = function (line, ...rest) {
+        if (!String(line).includes('"type":"synced"')) return write.call(this, line, ...rest)
+        setTimeout(() => write.call(this, line), 3000)
+        return true
+    }
+    const { emit } = slowHttp.Server.prototype
+    slowHttp.Server.prototype.emit = function (name, request, ...rest) {
+        const isStop = name === "request" && request.url.endsWith("/stop")
+        if (!isStop) return emit.call(this, name, request, ...rest)
+        setTimeout(() => emit.call(this, name, request, ...rest), 2000)
+        return true
+    }
+}
+"#;
+
+/// The answer to a call looks to an agent like any other, and it would take one more step.
+#[tokio::test]
+async fn an_agent_that_has_to_stop_hears_nothing_of_its_calls() {
+    let daemon = changed_daemon(SLOW_TO_STOP);
+    let folder = daemon.path().to_str().unwrap();
+    let mut place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    laptop.share().await;
+    let steps = |place: &Place| {
+        let asked = place.asked.all().into_iter();
+        asked.filter(|(_, one)| one["tools"].is_array()).count()
+    };
+    let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    let work = "shared_browser_open: {}\nsay: Never";
+    let session = place.start(work).await;
+    let question = asks(&place, &session, 0).await;
+    let answer = json!({ "answer": "session" });
+    done(
+        place
+            .home
+            .riley
+            .post(&path(&session, &question), answer)
+            .await,
+    )
+    .await;
+    laptop.call().await;
+
+    let before = steps(&place);
+    let stop = format!("{session}/stop");
+    done(place.home.riley.post(&stop, json!({})).await).await;
+    place.home.riley.wait_within(60, &session, is_idle).await;
+    let entries = turn(&place, &session, 0).await;
+    let heard = format!("{:?}", results(&entries));
+    assert!(!heard.contains("This was stopped."), "{heard}");
+    assert!(of(&entries, "text").is_empty(), "{entries:?}");
+    assert_eq!(steps(&place), before);
+
+    // After a restore, the server doesn't know the call any more.
+    let after = last_number(&entries);
+    place.prompt(&session, work).await;
+    laptop.call().await;
+    let before = steps(&place);
+    place.home.server.process.kill().await.unwrap();
+    place.home.database.finish_restore().await;
+    place.home.start_server_again().await;
+    place.home.open().await;
+    place.home.riley.wait_within(60, &session, is_idle).await;
+    let entries = turn(&place, &session, after).await;
+    let heard = format!("{:?}", results(&entries));
+    assert!(!heard.contains("lost this call"), "{heard}");
+    assert!(of(&entries, "text").is_empty(), "{entries:?}");
+    assert_eq!(steps(&place), before);
 }
