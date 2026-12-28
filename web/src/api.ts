@@ -442,7 +442,53 @@ export type Session = {
   sandboxNote: string | null
   /** What ran in its sandbox before that fell asleep, in words. */
   endedPrograms: string | null
+  /** The plan for several agents that it started from, if any. */
+  delegation: string | null
 }
+/** What one agent of a plan does. Names stay after what they belong to is gone. */
+export type PlanTask = {
+  id: string
+  title: string
+  /** The first prompt of its session. */
+  brief: string
+  machineId: string | null
+  machineName: string
+  /** Missing if it gets a new one. */
+  sandboxName: string | null
+  /** Whether its sandbox has the person's Git connection right now. */
+  git: boolean
+  connectionName: string
+  model: string
+  repository: string | null
+  branch: string | null
+  /** MCP servers on the person's devices. */
+  tools: { device: string; name: string }[]
+  state: "waiting" | "started" | "failed"
+  /** Why it waits, failed or can't be approved. */
+  problem: string
+  /** What the person chose after its AI connection was gone. */
+  replacedBy: string | null
+  replacedModel: string | null
+  session: Session | null
+}
+/** Work for several agents that the person approves as a whole. The server calls it a delegation,
+ * because AI services have plans too. */
+export type AgentPlan = {
+  id: string
+  /** The one that runs or ran, or the newest. */
+  version: number
+  device: string
+  proposedAt: string
+  hours: number
+  messages: number
+  messagesSent: number
+  approvedAt: string | null
+  endsAt: string | null
+  endedAt: string | null
+  endedBecause: "refused" | "expired" | "owner" | "agent" | "time" | "restored" | null
+  tasks: PlanTask[]
+}
+export type OpenAgentPlan = AgentPlan & { mostHours: number; mostMessages: number }
 /** With the prompts and answers that haven't reached the agent yet. */
 export type OpenSession = Session & {
   used: SessionUsed

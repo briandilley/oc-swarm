@@ -47,6 +47,7 @@ import { usePromptFiles } from "../prompt-files"
 import { AddFiles, FileList, pasteFiles } from "./prompt-files"
 import { ChangesButton } from "./session-changes"
 import { ItemView, Prompt } from "./session-items"
+import { PlansWaiting } from "./plans"
 import { InTheWay } from "./sandboxes"
 import { QuestionCard } from "./session-questions"
 import { terminalsPath } from "./terminals"
@@ -64,7 +65,7 @@ const STATES: Record<Session["state"], { label: string; color: string }> = {
   idle: { label: "Ready", color: "green" },
 }
 
-function SessionState({ session }: { session: Session }) {
+export function SessionState({ session }: { session: Session }) {
   if (session.endedBecause)
     return (
       <Badge variant="light" color="gray">
@@ -108,11 +109,17 @@ export function Sessions() {
       title="Sessions"
       about="Your conversations with agents. Nobody else can see them in these pages."
       action={
-        <Button size="xs" component={Link} to="/sessions/new">
-          Start session
-        </Button>
+        <Group gap="xs">
+          <Button size="xs" variant="default" component={Link} to="/plans">
+            Plans for agents
+          </Button>
+          <Button size="xs" component={Link} to="/sessions/new">
+            Start session
+          </Button>
+        </Group>
       }
     >
+      <PlansWaiting />
       {missing.data && missing.data.length > 0 && (
         <Alert role="region" color="yellow" title="Some sessions may be missing" mb="md">
           The server was restored from a backup. Sessions from after it come back from these machines:
@@ -628,6 +635,14 @@ function Talk({ session }: { session: OpenSession }) {
               {" · "}
               <Anchor component={Link} to={terminalsPath(session.sandboxId, session.sharesSandbox ? session.id : "")}>
                 Open a terminal
+              </Anchor>
+            </>
+          )}
+          {session.delegation && (
+            <>
+              {" · "}
+              <Anchor component={Link} to={`/plans/${session.delegation}`}>
+                Part of a plan for agents
               </Anchor>
             </>
           )}

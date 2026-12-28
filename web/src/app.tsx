@@ -48,6 +48,7 @@ import { LoginPage } from "./pages/logins"
 import { MachinePage, Machines } from "./pages/machines"
 import { ModelServerPage, ModelServers, SharedModelPage } from "./pages/models"
 import { GroupPage, People, PersonPage } from "./pages/people"
+import { AgentPlanPage, AgentPlans } from "./pages/plans"
 import { ChatgptPrivacy } from "./pages/privacy"
 import { SandboxPage } from "./pages/sandbox"
 import { SetUpMachines } from "./pages/setup"
@@ -95,6 +96,8 @@ export function App() {
         <Route path="/sessions" element={<Sessions />} />
         <Route path="/sessions/new" element={<NewSession />} />
         <Route path="/sessions/:id" element={<SessionPage />} />
+        <Route path="/plans" element={<AgentPlans />} />
+        <Route path="/plans/:id" element={<AgentPlanPage />} />
         <Route path="/usage" element={<Usage />} />
         <Route path="/ai" element={<AiConnections />} />
         <Route path="/ai/claude" element={<NewClaudeSignIn />} />
@@ -204,7 +207,9 @@ function Shell({ user, children }: { user: NonNullable<Status["user"]>; children
   const isHere = (to: string) =>
     to === "/"
       ? pathname === "/" || pathname === "/set-up" || pathname.startsWith("/machines/") || pathname.startsWith("/sandboxes/")
-      : pathname.startsWith(to) || (to === "/people" && pathname.startsWith("/groups/"))
+      : pathname.startsWith(to) ||
+        (to === "/sessions" && pathname.startsWith("/plans")) ||
+        (to === "/people" && pathname.startsWith("/groups/"))
 
   return (
     <AppShell

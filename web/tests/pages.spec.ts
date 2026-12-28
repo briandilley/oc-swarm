@@ -1536,15 +1536,20 @@ async function device(path: string, body?: object, token = "") {
   return { status: response.status, answer: text ? JSON.parse(text) : undefined }
 }
 
-test("Riley's agent uses a tool of their laptop", async () => {
-  const { answer: started } = await device("/start", { name: "Riley's laptop" })
+/** Connects a device of Riley's without the pages, and returns its token. */
+async function connectDevice(name: string): Promise<string> {
+  const { answer: started } = await device("/start", { name })
   const allowed = await riley.evaluate(async (code) => {
     const headers = { "content-type": "application/json" }
     const body = JSON.stringify({ code, approve: true })
     return (await fetch("/api/device-requests/answer", { method: "POST", headers, body })).ok
   }, started.code)
   expect(allowed).toBe(true)
-  const { token } = (await device("/token", { secret: started.secret })).answer
+  return (await device("/token", { secret: started.secret })).answer.token
+}
+
+test("Riley's agent uses a tool of their laptop", async () => {
+  const token = await connectDevice("Riley's laptop")
   const opened = randomUUID()
   const tool = (name: string) => ({ name, description: "Does it", input: { type: "object", properties: {} } })
   const address = "https://mcp.example.com"
@@ -1601,6 +1606,90 @@ test("Riley's agent uses a tool of their laptop", async () => {
   await press(riley, "Delete")
   await dialog(riley).getByRole("button", { name: "Delete" }).click()
   await heading(riley, "Sessions")
+})
+
+test("Riley approves a plan for two agents, and ends it", async () => {
+  const token = await connectDevice("Riley's laptop")
+  const mine = async (path: string, name: string) => {
+    const all: { id: string; name: string }[] = (await device(path, undefined, token)).answer
+    return all.find((one) => one.name === name)!.id
+  }
+  // So small that both fit next to each other.
+  const sandboxes = { backend: "docker", image: "swarm-test-git-hosts", cpuMillis: 1000, memoryMb: 256 }
+  await changeMachine({ sandboxes: { ...sandboxes, cpuMillis: 250, memoryMb: 128 } })
+  const own = { machineId: await mine("/machines", "Linux containers"), aiConnectionId: await mine("/ai-connections", "Work"), model: "test-model" }
+  const tasks = [
+    { ...own, title: "Fix the parser", brief: "Old text" },
+    { ...own, title: "Write the tests", brief: "$ echo tested > tests.txt\nThe tests are done." },
+  ]
+  const { answer: proposed } = await device("/delegations", { id: randomUUID(), chat: "ses_local", tasks }, token)
+
+  // The page of sessions says that it waits.
+  await go(riley, "Sessions")
+  const waits = riley.getByRole("region", { name: "Plan for 2 agents waits for your approval" })
+  await waits.getByRole("link", { name: "Read it" }).click()
+  await heading(riley, "Plan for 2 agents")
+  const parser = riley.getByRole("region", { name: "Fix the parser" })
+  await expect(parser.getByText("Old text")).toBeVisible()
+  const approve = riley.getByRole("button", { name: "Approve and start" })
+  await expect(approve).toBeEnabled()
+
+  // It changes while Riley reads it. What nobody could see otherwise shows, and markup is only text.
+  tasks[0]!.brief = "The parser is **fixed**. <img src=x>\u202e\u200b"
+  const change = { id: randomUUID(), delegationId: proposed.id, chat: "ses_local", tasks }
+  expect((await device("/delegations", change, token)).answer.version).toBe(2)
+  await expect(riley.getByRole("alert")).toContainText("This plan was just changed", { timeout: 10_000 })
+  await expect(approve).toBeDisabled()
+  await expect(parser.getByText("The parser is **fixed**. <img src=x>⟨U+202E⟩⟨U+200B⟩", { exact: true })).toBeVisible()
+  await expect(parser.getByRole("img")).toHaveCount(0)
+  await expect(parser.getByText("test-model from “Work”")).toBeVisible()
+  await expect(approve).toBeEnabled()
+  await riley.screenshot({ path: "test-results/plan.png", fullPage: true })
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/plan-phone.png", fullPage: true })
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.setViewportSize({ width: 1280, height: 720 })
+
+  await riley.getByRole("textbox", { name: "Hours" }).fill("2")
+  await approve.click()
+  const runs = riley.getByRole("region", { name: "This plan runs" })
+  await expect(runs).toContainText("Ends by itself")
+  await expect(runs).toContainText("0 of 30 sent")
+  const tests = riley.getByRole("region", { name: "Write the tests" })
+  await expect(tests.getByText("Needs your answer")).toBeVisible({ timeout: 60_000 })
+  await riley.screenshot({ path: "test-results/plan-runs.png", fullPage: true })
+  // One that has to wait says why.
+  await riley.route("**/api/delegations/*", async (route) => {
+    const plan = await (await route.fetch()).json()
+    plan.tasks[1].session.problem = "This machine is full right now."
+    await route.fulfill({ json: plan })
+  })
+  await expect(tests.getByText("This machine is full right now.")).toBeVisible({ timeout: 10_000 })
+  await riley.unroute("**/api/delegations/*")
+  await expect(tests.getByText("This machine is full right now.")).toHaveCount(0)
+
+  // A session leads back to it.
+  await tests.getByRole("link", { name: "Open its session" }).click()
+  await riley.getByRole("link", { name: "Part of a plan for agents" }).click()
+  await press(riley, "End the plan")
+  await choose(dialog(riley), "End the plan")
+  await expect(riley.getByRole("region", { name: "This plan has ended" })).toContainText("You ended it.")
+  await expect(tests.getByText("Needs your answer")).toHaveCount(0)
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/plan-ended.png", fullPage: true })
+  await riley.getByRole("link", { name: "Plans for agents" }).click()
+  await expect(riley.getByRole("row", { name: /Plan for 2 agents Fix the parser, Write the tests Ended/ })).toBeVisible()
+
+  // Later tests start without these sessions.
+  const deleted = await riley.evaluate(async () => {
+    const all: { id: string; delegation: string | null }[] = await (await fetch("/api/sessions")).json()
+    const own = all.filter(({ delegation }) => delegation)
+    return Promise.all(own.map(async ({ id }) => (await fetch(`/api/sessions/${id}`, { method: "DELETE" })).status))
+  })
+  expect(deleted).toEqual([204, 204])
+  await changeMachine({ sandboxes })
+  expect((await device("/sign-out", {}, token)).status).toBe(204)
 })
 
 test("Riley sets up a machine, works there and resets it", async () => {
@@ -2711,7 +2800,7 @@ test("everyone can read what happens with their data, also before they sign in",
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/usage", "/hosts", "/shared-models", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
+  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/usage", "/hosts", "/shared-models", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
   let on = "/hosts"
   for (const name of ["Home server", "Tower", "Coder"]) {
     if (name === "Tower") on = "/shared-models"
