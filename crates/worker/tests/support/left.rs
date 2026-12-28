@@ -37,7 +37,17 @@ fn try_to_remove(host: &str) -> Result<(), String> {
     loop {
         let shown = docker(&["ps", "-a", "--filter", &filter, "--format", format], &[])?;
         let mut left: Vec<_> = shown.lines().map(str::to_owned).collect();
-        if left.is_empty() {
+        // Of a worker's check that was interrupted.
+        let images = docker(&["images", "-q", "--filter", &filter], &[])?;
+        if left.is_empty() && !images.is_empty() {
+            for image in images.lines() {
+                // The worker may be removing it too.
+                let gone = ["No such image", "does not exist", "unrecognized image"];
+                let normal = [&gone[..], &["conflict", NO_ANSWER]].concat();
+                docker(&["rmi", image], &normal)?;
+                left.push(format!("image {image}"));
+            }
+        } else if left.is_empty() {
             // Most tests never make one.
             let normal = ["not found", "has active endpoints"];
             docker(&["network", "rm", &network], &normal)?;

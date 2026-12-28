@@ -38,6 +38,10 @@ two can reach each other, this host can't have the normal network, and the page 
 and what to change. If they can reach the host's `127.0.0.1`, the page warns, also before
 someone chooses.
 
+What a check leaves behind, also one of an earlier worker, goes away in the background, and
+no sandbox waits for that. Docker sometimes refuses to remove a container, so the worker tries
+again until nothing is left. It never removes a network that a sandbox is connected to.
+
 Firewall rules can also go away without Docker noticing, for example when Debian's `nftables`
 service restarts. So while a sandbox has the normal network, the worker tries again every hour.
 The last result counts until there is a new one. Only a check that found them connected stops

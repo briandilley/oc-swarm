@@ -16,7 +16,7 @@ use swarm_protocol::v1::{
     sandbox_report::Status,
 };
 use swarm_worker::{
-    backend::{Backend, Spec},
+    backend::{Backend, Condition, Spec},
     docker::Docker,
     keeper::Keeper,
     network,
@@ -167,8 +167,7 @@ async fn every_start_sets_the_network_and_keeps_files() {
     assert_eq!(network_of(&docker, id).await, NORMAL);
     // Nothing of it is left once nobody needs it.
     backend.delete(id).await.unwrap();
-    let left = self::docker(&["network", "ls", "-q", "--filter", &format!("name={name}")]).await;
-    assert_eq!(left, "");
+    nothing_is_left(&docker.host).await;
 }
 
 /// Containers from before have the proxy's variables built in.
@@ -262,33 +261,14 @@ async fn the_worker_finds_out_what_docker_can_do() {
     // Nobody waits for it.
     let checking = found.normal_network.problem.clone().unwrap();
     assert!(checking.contains("still checking"), "{checking}");
-    // It gives up by itself if Docker takes longer than a minute.
-    let finds_out = async {
-        while found.normal_network.problem.as_ref() == Some(&checking) {
-            sleep(Duration::from_millis(100)).await;
-            found = docker.backend.readiness().await;
-        }
-    };
-    let waited = timeout(Duration::from_secs(120), finds_out).await;
-    assert!(waited.is_ok(), "it never finished");
+    finds_out(&docker.backend).await;
+    found = docker.backend.readiness().await;
     assert_eq!(found.normal_network.problem, None);
     if cfg!(target_os = "linux") {
         assert_eq!(found.normal_network.warning, None);
     }
     // It leaves nothing behind that nobody asked for.
-    let of = format!("label=swarm.host={}", docker.host);
-    let left = async |kind| self::docker(&[kind, "ls", "-q", "--filter", &of]).await;
-    assert_eq!(left("container").await, "");
-    let image = format!("swarm-check:{}", docker.host);
-    assert_eq!(self::docker(&["images", "-q", &image]).await, "");
-    // It says what it found before it removes the network.
-    let removed = async {
-        while !left("network").await.is_empty() {
-            sleep(Duration::from_millis(100)).await;
-        }
-    };
-    let waited = timeout(Duration::from_secs(60), removed).await;
-    assert!(waited.is_ok(), "the network is still there");
+    nothing_is_left(&docker.host).await;
 }
 
 /// Waits until a sandbox is like this, and returns everything it was reported to be before.
@@ -347,61 +327,93 @@ fn list(wanted: Wanted, network: NetworkKind, all: &[(&Spec, Option<Agent>)]) ->
     }
 }
 
-/// Docker, but it never answers anything about one container.
-struct StuckDocker {
+/// Between a worker and Docker.
+struct OddDocker {
     folder: TempDir,
-    /// Its whole ID.
-    on: Arc<Mutex<Option<String>>>,
+    rule: Arc<Mutex<Rule>>,
     _work: JoinSet<()>,
 }
 
-impl StuckDocker {
+/// What happens with a request, by its first line.
+type Rule = Box<dyn FnMut(&str) -> Then + Send>;
+
+enum Then {
+    PassOn,
+    NeverAnswer,
+    Refuse,
+}
+
+impl OddDocker {
+    /// Passes everything on at first.
     fn new() -> Self {
         let folder = TempDir::new().unwrap();
         let server = UnixListener::bind(folder.path().join("docker")).unwrap();
-        let on = Arc::new(Mutex::new(None::<String>));
-        let is_about = on.clone();
+        let rule: Arc<Mutex<Rule>> = Arc::new(Mutex::new(Box::new(|_| Then::PassOn)));
+        let current = rule.clone();
         let mut work = JoinSet::new();
         work.spawn(async move {
             let mut connections = JoinSet::new();
             loop {
-                let (ours, _) = server.accept().await.unwrap();
-                let is_about = is_about.clone();
-                connections.spawn(async move {
-                    let docker = UnixStream::connect("/var/run/docker.sock").await.unwrap();
-                    let (mut from, mut to) = ours.into_split();
-                    let (mut answers, mut asks) = docker.into_split();
-                    let ask = async {
-                        let mut some = vec![0; 64 * 1024];
-                        while let Ok(count @ 1..) = from.read(&mut some).await {
-                            let line = some[..count].split(|&byte| byte == b'\r').next().unwrap();
-                            let line = String::from_utf8_lossy(line).into_owned();
-                            let stuck = is_about.lock().unwrap().clone();
-                            if line.contains(" HTTP/1.1")
-                                && stuck.is_some_and(|id| line.contains(&id))
-                            {
-                                return pending().await;
-                            }
-                            if asks.write_all(&some[..count]).await.is_err() {
-                                break;
-                            }
-                        }
-                        let _ = asks.shutdown().await;
-                        pending().await
-                    };
-                    // Over once Docker closes it, which ends some of its answers.
-                    tokio::select! {
-                        () = ask => {}
-                        _ = tokio::io::copy(&mut answers, &mut to) => {}
-                    }
-                });
+                let (worker, _) = server.accept().await.unwrap();
+                connections.spawn(Self::pass_on(worker, current.clone()));
             }
         });
         Self {
             folder,
-            on,
+            rule,
             _work: work,
         }
+    }
+
+    async fn pass_on(mut worker: UnixStream, rule: Arc<Mutex<Rule>>) {
+        // What Docker says if it couldn't kill a container within ten seconds.
+        let problem = r#"{"message":"tried to kill container, but did not receive an exit event"}"#;
+        let refusal = format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{problem}",
+            problem.len()
+        );
+        let mut docker = UnixStream::connect("/var/run/docker.sock").await.unwrap();
+        let (mut request, mut answer) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
+        let mut asks = true;
+        // Over once Docker closes it, which ends some of its answers.
+        loop {
+            tokio::select! {
+                read = worker.read(&mut request), if asks => {
+                    let Ok(count @ 1..) = read else {
+                        asks = false;
+                        let _ = docker.shutdown().await;
+                        continue;
+                    };
+                    let request = &request[..count];
+                    let line = request.split(|&byte| byte == b'\r').next().unwrap();
+                    let line = String::from_utf8_lossy(line);
+                    let then = if line.contains(" HTTP/1.1") {
+                        rule.lock().unwrap()(&line)
+                    } else {
+                        Then::PassOn
+                    };
+                    let done = match then {
+                        Then::PassOn => docker.write_all(request).await,
+                        Then::NeverAnswer => pending().await,
+                        Then::Refuse => worker.write_all(refusal.as_bytes()).await,
+                    };
+                    if done.is_err() {
+                        break;
+                    }
+                }
+                read = docker.read(&mut answer) => {
+                    let Ok(count @ 1..) = read else { break };
+                    if worker.write_all(&answer[..count]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn follow(&self, rule: impl FnMut(&str) -> Then + Send + 'static) {
+        *self.rule.lock().unwrap() = Box::new(rule);
     }
 
     fn api(&self) -> bollard::Docker {
@@ -411,12 +423,160 @@ impl StuckDocker {
     }
 }
 
+/// What a host has, apart from its sandboxes.
+async fn left(host: &str) -> String {
+    let of = format!("label=swarm.host={host}");
+    let checks = ["ps", "-a", "--filter", &of, "--filter", "label=swarm.check"];
+    let format = ["--format", "{{.Names}} {{.State}}"];
+    let mut left = docker(&[&checks[..], &format[..]].concat()).await;
+    for kind in ["image", "network"] {
+        left += &docker(&[kind, "ls", "-q", "--filter", &of]).await;
+    }
+    left
+}
+
+/// Waits however long Docker takes for that.
+async fn nothing_is_left(host: &str) {
+    let gone = async {
+        while !left(host).await.is_empty() {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    if timeout(Duration::from_secs(120), gone).await.is_err() {
+        panic!("still there: {}", left(host).await);
+    }
+}
+
+/// Waits until a check has ended.
+async fn finds_out(backend: &Docker) {
+    let checks = async || {
+        let problem = backend.readiness().await.normal_network.problem;
+        problem.is_some_and(|problem| problem.contains("still checking"))
+    };
+    let ends = async {
+        while checks().await {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let ended = timeout(Duration::from_secs(120), ends).await;
+    assert!(ended.is_ok(), "it never finished");
+}
+
 #[tokio::test]
+async fn what_a_check_leaves_goes_away_although_docker_refuses() {
+    let (docker, odd) = (TestDocker::new(), OddDocker::new());
+    let worker = Docker::new(&docker.host, helpers()).at(odd.api());
+    // Nothing waits until this one is deleted.
+    let sandbox = spec(IMAGE);
+    worker.create(&sandbox).await.unwrap();
+    // Two containers, twice each.
+    let refusals = Arc::new(Mutex::new([
+        ("containers", 4),
+        ("images", 2),
+        ("networks", 2),
+    ]));
+    let still = refusals.clone();
+    odd.follow(move |line| {
+        let mut still = still.lock().unwrap();
+        let of = |kind: &str| line.starts_with("DELETE ") && line.contains(&format!("/{kind}/"));
+        match still.iter_mut().find(|(kind, _)| of(kind)) {
+            Some((_, times @ 1..)) => {
+                *times -= 1;
+                Then::Refuse
+            }
+            _ => Then::PassOn,
+        }
+    });
+    finds_out(&worker).await;
+    nothing_is_left(&docker.host).await;
+    assert!(
+        refusals
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, times)| *times == 0)
+    );
+    let list = worker.list().await.unwrap();
+    assert_eq!(list[0].condition, Condition::Running);
+}
+
+#[tokio::test]
+async fn a_worker_removes_only_what_an_earlier_ones_checks_left() {
+    let (test, neighbor, odd) = (TestDocker::new(), TestDocker::new(), OddDocker::new());
+    let earlier = Docker::new(&test.host, helpers()).at(odd.api());
+    odd.follow(|line| match line.starts_with("DELETE ") {
+        true => Then::Refuse,
+        false => Then::PassOn,
+    });
+    finds_out(&earlier).await;
+    let network = format!("swarm-{}", test.host);
+    let seen = left(&test.host).await;
+    assert_eq!(seen.matches("running").count(), 2, "{seen}");
+    drop(earlier);
+
+    // An image can bring our label along. And this one was connected, but hasn't started yet.
+    let make = async |host: &str, more: &[&str]| {
+        let host = format!("--label=swarm.host={host}");
+        let make = ["create", "--label=swarm.check=network", &host];
+        docker(&[&make[..], more, &[IMAGE, "sleep", "1000"]].concat()).await
+    };
+    let label = "--label=swarm.sandbox=one";
+    let sandbox = make(&test.host, &[label, "--network", &network]).await;
+    let theirs = make(&neighbor.host, &[]).await;
+    let is_there = async |id: &str| {
+        docker(&["ps", "-aq", "--no-trunc", "--filter", &format!("id={id}")]).await == id
+    };
+
+    let checks = async || {
+        let left = left(&test.host).await;
+        left.contains("running")
+    };
+    finds_out(&test.backend).await;
+    let gone = async {
+        while checks().await {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let gone = timeout(Duration::from_secs(120), gone).await;
+    assert!(gone.is_ok(), "still there: {}", left(&test.host).await);
+    // It has everything that it needs to start.
+    docker(&["start", &sandbox]).await;
+    let state = docker(&["inspect", "-f", "{{.State.Running}}", &sandbox]).await;
+    assert_eq!(state, "true");
+    assert!(is_there(&theirs).await);
+
+    // The network goes away with it, and the images that lost their name are gone too.
+    docker(&["rm", "-f", &sandbox]).await;
+    let next = Docker::new(&test.host, helpers());
+    finds_out(&next).await;
+    nothing_is_left(&test.host).await;
+    assert!(is_there(&theirs).await);
+}
+
+#[tokio::test]
+async fn sandboxes_start_while_a_check_can_not_be_removed() {
+    let (docker, odd) = (TestDocker::new(), OddDocker::new());
+    let worker = Docker::new(&docker.host, helpers()).at(odd.api());
+    odd.follow(|line| match line.starts_with("DELETE ") {
+        true => Then::NeverAnswer,
+        false => Then::PassOn,
+    });
+    let sandbox = normal();
+    // Docker's own time limit for the two containers would be four minutes.
+    let created = timeout(Duration::from_secs(180), worker.create(&sandbox)).await;
+    created.expect("it waits for the clean-up").unwrap();
+    assert_eq!(network_of(&docker, &sandbox.id).await, NORMAL);
+    assert_eq!(left(&docker.host).await.matches("running").count(), 2);
+}
+
+/// More than one thread, because the clean-up after it blocks one. An upload that the worker had
+/// begun would then stay half sent, and Docker waits for that before it removes the container.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_stuck_container_does_not_keep_the_others_open() {
     let docker = TestDocker::new();
-    let stuck_docker = StuckDocker::new();
+    let odd = OddDocker::new();
     let backend = Docker::new(&docker.host, helpers())
-        .at(stuck_docker.api())
+        .at(odd.api())
         .stopping_within(Duration::from_secs(10));
     let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
     let (_lock, unlocked) = watch::channel(false);
@@ -433,7 +593,10 @@ async fn one_stuck_container_does_not_keep_the_others_open() {
 
     let name = format!("swarm-{}", stuck.id);
     let whole_id = self::docker(&["inspect", "-f", "{{.Id}}", &name]).await;
-    *stuck_docker.on.lock().unwrap() = Some(whole_id);
+    odd.follow(move |line| match line.contains(&whole_id) {
+        true => Then::NeverAnswer,
+        false => Then::PassOn,
+    });
     want(PROXY);
     wait_for(&keeper, &other.id, (Status::Running, PROXY)).await;
     assert_eq!(network_of(&docker, &stuck.id).await, NORMAL);
@@ -465,11 +628,12 @@ async fn one_stuck_container_does_not_keep_the_others_open() {
     assert!(waited.await.is_ok(), "never measured");
 
     // It never gave up.
-    *stuck_docker.on.lock().unwrap() = None;
+    odd.follow(|_| Then::PassOn);
     wait_for(&keeper, &stuck.id, (Status::Running, PROXY)).await;
 }
 
-#[tokio::test]
+/// More than one thread, for the same reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn closing_a_machine_is_quick_and_opening_it_waits() {
     let docker = TestDocker::new();
     let backend: Arc<dyn Backend> = Arc::new(Docker::new(&docker.host, helpers()));

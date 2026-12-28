@@ -551,7 +551,7 @@ impl Backend for Docker {
                 Err(error) => return Err(explain(error)),
             }
         }
-        if self.containers(None).await?.is_empty() {
+        if self.containers(None).await?.iter().all(network::is_check) {
             self.network.remove(api).await;
         }
         Ok(())

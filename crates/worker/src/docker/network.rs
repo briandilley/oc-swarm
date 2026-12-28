@@ -2,6 +2,10 @@
 //! keeps them apart with firewall rules. Its settings can turn those off without saying so,
 //! so this tries whether it works before anyone relies on it.
 
+mod left;
+
+pub use left::is_check;
+
 use std::{
     collections::HashMap,
     net::Ipv4Addr,
@@ -20,8 +24,7 @@ use bollard::{
     },
     query_parameters::{
         CreateContainerOptions, CreateImageOptions, EventsOptions, InspectContainerOptions,
-        InspectNetworkOptions, ListContainersOptions, ListNetworksOptions, RemoveContainerOptions,
-        RemoveImageOptions,
+        InspectNetworkOptions, ListNetworksOptions,
     },
 };
 use futures_util::TryStreamExt;
@@ -86,6 +89,7 @@ pub struct Network {
     /// At most one check that nothing waits for.
     checking: Mutex<JoinSet<()>>,
     check_every: Duration,
+    cleaning: left::Cleaning,
 }
 
 struct Known {
@@ -125,6 +129,7 @@ impl Network {
             work: sync::Mutex::default(),
             checking: Mutex::default(),
             check_every,
+            cleaning: left::Cleaning::default(),
         })
     }
 
@@ -192,23 +197,21 @@ impl Network {
         self.valid()?.1.problem.filter(|found| found == NOT_APART)
     }
 
-    /// Checks a network that only exists for that, unless there is one already. Nobody may
-    /// ever need it, and Docker only has room for some.
-    async fn check_for_later(&self, api: &Api) {
-        let (network, new) = match self.find_or_make(api).await {
-            Ok(found) => found,
-            Err(failure) => return self.note_failure(&failure, None),
-        };
-        self.check(api, &network).await;
-        if new {
-            let _ = api.remove_network(&network).await;
+    /// The network goes away again if nobody needs it.
+    async fn check_for_later(self: &Arc<Self>, api: &Api) {
+        match self.find_or_make(api).await {
+            Ok(network) => self.check(api, &network).await,
+            Err(failure) => {
+                self.note_failure(&failure, None);
+                self.clean_up(api);
+            }
         }
     }
 
     /// Connects a container that doesn't run yet, and nothing if Docker can't keep it apart.
-    pub async fn connect(&self, api: &Api, container: &str) -> Result<(), Failure> {
+    pub async fn connect(self: &Arc<Self>, api: &Api, container: &str) -> Result<(), Failure> {
         let _only = self.work.lock().await;
-        let (network, _) = self.find_or_make(api).await?;
+        let network = self.find_or_make(api).await?;
         let checked = |known: &(Option<String>, _)| known.0.as_ref() == Some(&network);
         let mut known = self.valid().filter(checked);
         if known.is_none() {
@@ -229,14 +232,16 @@ impl Network {
     }
 
     /// Once no sandbox is left that could need it.
-    pub async fn remove(&self, api: &Api) {
+    pub async fn remove(self: &Arc<Self>, api: &Api) {
         let _only = self.work.lock().await;
-        // Docker refuses while anything uses it.
-        let _ = api.remove_network(&self.name()).await;
+        // Something that a check left can still use it.
+        if self.remove_if_unused(api).await.is_some() {
+            self.clean_up(api);
+        }
     }
 
-    /// Returns its ID, and whether it is new.
-    async fn find_or_make(&self, api: &Api) -> Result<(String, bool), Failure> {
+    /// Returns its ID.
+    async fn find_or_make(&self, api: &Api) -> Result<String, Failure> {
         let (name, bridge) = (self.name(), self.bridge());
         let options = HashMap::from([
             (CONNECTED.to_owned(), "false".to_owned()),
@@ -257,7 +262,7 @@ impl Network {
                          sandboxes and run: docker network rm {name}"
                     )));
                 }
-                return Ok((found.id.context("a network without an ID")?, false));
+                return Ok(found.id.context("a network without an ID")?);
             }
             Err(Error::DockerResponseServerError {
                 status_code: 404, ..
@@ -273,7 +278,7 @@ impl Network {
             ..Default::default()
         };
         match api.create_network(network).await {
-            Ok(made) => Ok((made.id, true)),
+            Ok(made) => Ok(made.id),
             Err(Error::DockerResponseServerError { message, .. })
                 if message.contains("address pools") =>
             {
@@ -288,7 +293,7 @@ impl Network {
     }
 
     /// Records what it finds.
-    async fn check(&self, api: &Api, network: &str) {
+    async fn check(self: &Arc<Self>, api: &Api, network: &str) {
         let check = Check {
             api,
             host: &self.host,
@@ -296,7 +301,7 @@ impl Network {
             secret: secret(),
         };
         let tried = timeout(CHECK_TIMEOUT, check.run(&self.programs)).await;
-        check.clean_up().await;
+        self.clean_up(api);
         let tried = tried.unwrap_or_else(|_| Err(anyhow!("it took too long").into()));
         match tried {
             Ok((outcome, watching)) => {
@@ -403,6 +408,11 @@ pub async fn any_is_dockers(bridges: &[String]) -> Result<bool, Failure> {
     Ok(names.any(|name| bridges.contains(&name)))
 }
 
+/// What the image of a host's checks is called.
+fn image(host: &str) -> String {
+    format!("swarm-check:{}", host.to_lowercase())
+}
+
 /// Two containers with nothing but our helper in them, and as confined as sandboxes.
 struct Check<'a> {
     api: &'a Api,
@@ -413,13 +423,8 @@ struct Check<'a> {
 }
 
 impl Check<'_> {
-    fn image(&self) -> String {
-        format!("swarm-check:{}", self.host.to_lowercase())
-    }
-
     /// Also returns something that ends as soon as the result may be out of date.
     async fn run(&self, programs: &Programs) -> Result<(NormalNetwork, JoinSet<()>), Failure> {
-        self.clean_up().await;
         self.make_image(programs).await?;
         // Docker says when it changes its settings, and nothing any more once it ends.
         let (mut watching, (started, mut seen)) = (JoinSet::new(), watch::channel(false));
@@ -470,7 +475,8 @@ impl Check<'_> {
         super::add(&mut files, &HELPER[1..], 0, Some(&helper))?;
         let options = CreateImageOptions {
             from_src: Some("-".into()),
-            repo: Some(self.image()),
+            repo: Some(image(self.host)),
+            changes: vec![format!("LABEL {HOST}={} {CHECK}=network", self.host)],
             ..Default::default()
         };
         let files = body_full(files.into_inner()?.into());
@@ -481,7 +487,7 @@ impl Check<'_> {
 
     async fn start(&self) -> Result<Tried, Failure> {
         let container = ContainerCreateBody {
-            image: Some(self.image()),
+            image: Some(image(self.host)),
             user: Some(format!("{USER}:{USER}")),
             entrypoint: Some([HELPER, "answer"].map(String::from).into()),
             cmd: Some(vec![PORT.to_string(), self.secret.clone()]),
@@ -557,33 +563,6 @@ impl Check<'_> {
             }
         }
         Ok(String::from_utf8_lossy(&text).into_owned())
-    }
-
-    /// Also after a check that was interrupted.
-    async fn clean_up(&self) {
-        let labels = vec![format!("{HOST}={}", self.host), CHECK.into()];
-        let options = ListContainersOptions {
-            all: true,
-            filters: Some(HashMap::from([("label".into(), labels)])),
-            ..Default::default()
-        };
-        let left = self.api.list_containers(Some(options)).await;
-        for id in left
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|one| one.id)
-        {
-            let options = RemoveContainerOptions {
-                force: true,
-                ..Default::default()
-            };
-            let _ = self.api.remove_container(&id, Some(options)).await;
-        }
-        let image = self.image();
-        let removed = self
-            .api
-            .remove_image(&image, None::<RemoveImageOptions>, None);
-        let _ = removed.await;
     }
 }
 
