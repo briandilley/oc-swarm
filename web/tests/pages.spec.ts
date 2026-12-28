@@ -2857,6 +2857,7 @@ test("Riley connects a device", async () => {
   for (const name of ["Work with your agents", "Give them things from this device", "Use your AI connections and plans"])
     await expect(question.getByRole("heading", { name, level: 4 })).toBeVisible()
   await expect(question.getByText("Read all your sessions")).toBeVisible()
+  await expect(question.getByText("See which MCP servers all your devices share with your agents")).toBeVisible()
   await expect(question.getByText("Start agents on those machines and tell them what to do")).toBeVisible()
   await expect(question.getByText("Allow what those agents ask before they do it")).toBeVisible()
   await expect(question.getByText("Open ports of your sandboxes on this device, where every program")).toBeVisible()
