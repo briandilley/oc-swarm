@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useState } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 
 import { type GitConnection, type Machine, request, type Sandbox, useApi, useChange } from "../api"
+import { GH_NEEDS, mayReach } from "../network"
 import { Loaded, NotFound, Page, Setting } from "../parts"
 import { RunButton, SandboxState } from "./sandboxes"
 import { isAt, Shown, terminalsPath } from "./terminals"
@@ -19,6 +20,8 @@ const TOOLS = {
     before: "Agents and other programs there can use it, also to publish your packages.",
     steps: ["Open the link that npm shows, and sign in there.", "Come back here. npm goes on by itself, so you don't have to press anything."],
     sites: ["npmjs.com"],
+    needs: ["registry.npmjs.org"],
+    unless: "This doesn't matter if you use another registry.",
     elsewhere: "This address isn't at npmjs.com. Only sign in there if you use that registry.",
   },
   gh: {
@@ -32,6 +35,8 @@ const TOOLS = {
       "Come back here. gh goes on by itself.",
     ],
     sites: ["github.com"],
+    needs: ["github.com", GH_NEEDS],
+    unless: "",
     elsewhere: "This address isn't at github.com. Don't sign in there or enter anything.",
   },
 } as const
@@ -58,6 +63,15 @@ function sentence(tool: Tool, login: Login | undefined) {
   if (login === "ended") return `Your ${title} login doesn't work any more.`
   if (login === "missing") return `This sandbox's image doesn't have ${title}.`
   return undefined
+}
+
+/** What signing in needs, but this machine doesn't allow. */
+function blocked(tool: Tool, sandbox: Sandbox, machine: Machine) {
+  const { title, needs, unless } = TOOLS[tool]
+  const missing = needs.filter((site) => !mayReach(sandbox, machine, site))
+  if (missing.length === 0) return undefined
+  const them = missing.length === 1 ? "it" : "them"
+  return `Signing in to ${title} doesn't work here, because sandboxes on this machine may not connect to ${missing.join(" and ")}. Ask an administrator to add ${them} to the machine's approved destinations. ${unless}`.trim()
 }
 
 function LoginState({ login }: { login: Login | undefined }) {
@@ -110,7 +124,7 @@ function ToolRow({ tool, sandbox, machine, note }: { tool: Tool; sandbox: Sandbo
   const login = asked.error ? "unknown" : asked.data
   const canSignIn = login && login !== "works" && login !== "missing"
   return (
-    <Setting title={title} about={[about, sentence(tool, login), canSignIn && note].filter(Boolean).join(" ")}>
+    <Setting title={title} about={[about, sentence(tool, login), canSignIn && (blocked(tool, sandbox, machine) ?? note)].filter(Boolean).join(" ")}>
       <Group gap="sm">
         <LoginState login={login} />
         {canSignIn && (
@@ -237,6 +251,11 @@ function SignIn({ sandbox, tool }: { sandbox: Sandbox; tool: Tool }) {
           <Alert color="blue">
             Your GitHub connection is on for this sandbox, so you probably don't need this. Signing in to gh is for pull
             requests in other people's projects.
+          </Alert>
+        )}
+        {machine.data && blocked(tool, sandbox, machine.data) && (
+          <Alert color="yellow" role="note">
+            {blocked(tool, sandbox, machine.data)}
           </Alert>
         )}
         {button(login === "works" ? "Sign in again" : `Sign in to ${title}`)}

@@ -1,4 +1,4 @@
-import type { NetworkKind, NetworkSettings } from "./api"
+import type { Machine, NetworkKind, NetworkSettings, Sandbox } from "./api"
 
 export const NETWORKS: Record<NetworkKind, string> = {
   normal: "Normal network",
@@ -16,4 +16,17 @@ export function describeNetwork({ network, publicInternet, destinations }: Netwo
       ? "Programs can't reach anything."
       : "Programs can only reach approved sites, and some tools need extra settings."
   return `${NETWORKS.proxy}. ${reach}`
+}
+
+/** What `gh` needs for nearly everything, unlike `git`. */
+export const GH_NEEDS = "api.github.com"
+
+/** Whether a sandbox may connect to a site over HTTPS. The host decides that in the same way. */
+export function mayReach(sandbox: Sandbox, machine: Machine, site: string) {
+  const { publicInternet, destinations } = machine
+  const fits = (destination: string) => {
+    const [name = "", port = "443"] = destination.split(":")
+    return port === "443" && (name.startsWith("*.") ? site.endsWith(name.slice(1)) : site === name)
+  }
+  return (sandbox.network ?? machine.network) === "normal" || publicInternet || destinations.some(fits)
 }

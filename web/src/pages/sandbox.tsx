@@ -17,10 +17,10 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 
-import { type GitConnection, type Machine, type NetworkSettings, request, type Sandbox, useApi, useChange } from "../api"
+import { type GitConnection, type Machine, request, type Sandbox, useApi, useChange } from "../api"
 import { type Command, MOST_AT_ONCE, useCommands } from "../commands"
 import { filesPage } from "../files"
-import { NETWORKS } from "../network"
+import { GH_NEEDS, mayReach, NETWORKS } from "../network"
 import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
 import { GitSwitch } from "./git"
 import { askToDelete, ResetButton, RunButton, SandboxState } from "./sandboxes"
@@ -133,7 +133,7 @@ function Git(props: { connection: GitConnection; sandbox: Sandbox; machine?: Mac
           {allowed ? `Any code in here can use your repositories at ${connection.name}.` : "Off"}
         </Text>
       </Group>
-      {allowed && machine && !mayReach({ ...machine, network: sandbox.network ?? machine.network }, GH_NEEDS) && (
+      {allowed && machine && !mayReach(sandbox, machine, GH_NEEDS) && (
         <Text size="sm" role="note">
           <b>gh</b> doesn't work here, because sandboxes on this machine may not connect to {GH_NEEDS}. Ask an administrator to add
           it to the machine's approved destinations.
@@ -141,18 +141,6 @@ function Git(props: { connection: GitConnection; sandbox: Sandbox; machine?: Mac
       )}
     </Stack>
   )
-}
-
-/** What `gh` needs for nearly everything, unlike `git`. */
-const GH_NEEDS = "api.github.com"
-
-/** Whether sandboxes may connect to a site over HTTPS. The host decides that in the same way. */
-function mayReach({ network, publicInternet, destinations }: NetworkSettings, site: string) {
-  const fits = (destination: string) => {
-    const [name = "", port = "443"] = destination.split(":")
-    return port === "443" && (name.startsWith("*.") ? site.endsWith(name.slice(1)) : site === name)
-  }
-  return network === "normal" || publicInternet || destinations.some(fits)
 }
 
 /** What it really has, which can still be another one than its machine. */

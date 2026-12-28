@@ -237,6 +237,15 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     await phone.getByRole("button", { name: "Cancel" }).click()
     await expect(phone).toHaveURL(/\/set-up$/)
     expect(await send("GET", `/sandboxes/${place}/terminals`)).toEqual([])
+    // What the machine doesn't allow is said before anyone tries.
+    await expect(containers.getByText("Signing in to gh doesn't work here")).toHaveCount(0)
+    await send("PATCH", `/hosts/${host}/machines/${linux}`, {
+      network: { network: "proxy", publicInternet: false, destinations: ["api.github.com"] },
+    })
+    await expect(containers).toContainText("because sandboxes on this machine may not connect to github.com. Ask an administrator to add it")
+    await phone.goto(`/sandboxes/${place}/logins/npm?from=set-up`)
+    await expect(phone.getByRole("note")).toContainText("may not connect to registry.npmjs.org.")
+    await phone.screenshot({ path: "test-results/phone-set-up-npm-blocked.png", fullPage: true })
     // An address can't start anything else.
     await phone.goto(`/sandboxes/${place}/logins/sh`)
     await expect(phone.getByText("Sign in to")).toHaveCount(0)
