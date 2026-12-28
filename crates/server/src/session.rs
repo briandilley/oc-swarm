@@ -252,7 +252,7 @@ impl Row {
         if goes_on
             && matches!(
                 self.stopped_because,
-                Some(Because::Owner | Because::Sandbox | Because::Unanswered)
+                Some(Because::Owner | Because::Sandbox | Because::Unanswered | Because::Silent)
             )
         {
             return None;
@@ -293,12 +293,16 @@ impl Row {
                 "Send a prompt to continue once it runs.",
             ),
             Because::Waited => (
-                "Your prompt waited a day for a free place on its machine, so it was taken back.",
+                "Your prompt waited a day and no agent could begin with it, so it was taken back.",
                 "Send it again if you still want it.",
             ),
             Because::Unanswered => (
                 "The agent asked you something and got no answer for a day. The question was taken \
                  back, and the sandbox went to sleep.",
+                "Your next prompt wakes it up, and the agent goes on.",
+            ),
+            Because::Silent => (
+                "Nothing was heard of the agent for a day, so its sandbox went to sleep.",
                 "Your next prompt wakes it up, and the agent goes on.",
             ),
         };

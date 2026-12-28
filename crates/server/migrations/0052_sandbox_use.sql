@@ -10,16 +10,19 @@ ALTER TABLE session_questions ADD COLUMN asked_at timestamptz NOT NULL DEFAULT n
 --
 -- An agent that asked something still counts as working. So once a question is too old, only
 -- something else can keep the sandbox in use. Until the server has caught up with a session, it
--- can't know what its agent does.
+-- can't know what its agent does. If nothing was heard of an agent for a day, such as because its
+-- daemon can't start, it doesn't count either, or it would keep the sandbox for ever.
 CREATE VIEW sandbox_uses AS
 SELECT b.id,
     greatest(b.used_at, (SELECT max(active_at) FROM sessions s WHERE s.sandbox_id = b.id)) AS last_used_at,
     EXISTS (SELECT 1 FROM sessions s
         WHERE s.sandbox_id = b.id AND NOT lost AND clone IS DISTINCT FROM 'failed'
-            AND (behind OR clone = 'waiting'
-                OR EXISTS (SELECT 1 FROM session_questions q WHERE q.session_id = s.id
+            AND (EXISTS (SELECT 1 FROM session_questions q WHERE q.session_id = s.id
                     AND (answer IS NOT NULL OR asked_at > now() - interval '1 day'))
-                OR (working OR helping
-                        OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))
-                    AND NOT EXISTS (SELECT 1 FROM session_questions q WHERE q.session_id = s.id))) AS in_use
+                OR active_at > now() - interval '1 day'
+                    AND (behind OR clone = 'waiting'
+                        OR (working OR helping
+                                OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))
+                            AND NOT EXISTS (
+                                SELECT 1 FROM session_questions q WHERE q.session_id = s.id)))) AS in_use
 FROM sandboxes b;

@@ -8,11 +8,15 @@ ALTER TABLE hosts
 -- it runs again. If someone stopped it, or lost it, there is none.
 ALTER TABLE sandboxes
     ADD COLUMN asleep_since timestamptz,
-    ADD COLUMN awake_until timestamptz;
+    ADD COLUMN awake_until timestamptz,
+    -- When something last went through a port that its owner opened. Counts as use only for a
+    -- while, because a page in a forgotten tab may load by itself.
+    ADD COLUMN previewed_at timestamptz;
 
--- The last one is new: nobody answered a question for a day, so its sandbox went to sleep.
+-- The last two are new. A sandbox went to sleep because nobody answered its agent for a day, or
+-- because nothing was heard of its agent for a day.
 ALTER TABLE sessions
     DROP CONSTRAINT sessions_stopped_because_check,
     ADD CONSTRAINT sessions_stopped_because_check CHECK (
         stopped_because IN ('access', 'revoked', 'outage', 'restart', 'restored', 'waited',
-            'memory', 'owner', 'sandbox', 'unanswered'));
+            'memory', 'owner', 'sandbox', 'unanswered', 'silent'));

@@ -265,6 +265,15 @@ async fn riley_opens_a_preview_and_the_program_sees_a_local_browser() {
     listen(&home, &sandbox, 8000).await;
     assert_eq!(later.get("/", &page).await.status(), StatusCode::OK);
 
+    // That counts as use of the sandbox for a while.
+    let is_noted = async {
+        let noted = "SELECT count(previewed_at)::text FROM sandboxes";
+        while home.database.text(noted).await != "1" {
+            sleep(Duration::from_millis(500)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), is_noted).await.unwrap();
+
     // All three places are taken, until one is closed.
     let now = riley.json("/previews").await;
     assert_eq!(now["available"], true);

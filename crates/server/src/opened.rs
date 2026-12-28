@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    convert::Infallible,
     io,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
@@ -44,6 +45,7 @@ const LONGEST_CONNECT: Duration = Duration::from_secs(20);
 /// How long it may take to hear that a port is closed after its sandbox is gone.
 const FIND_OUT_WHY: Duration = Duration::from_secs(1);
 const UNUSED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+const NOTE_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub struct OpenedPorts {
@@ -79,7 +81,7 @@ impl OpenedPorts {
         sandbox: Uuid,
         port: u16,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
-        let host = match self.sandboxes.host_of_running(by, sandbox).await? {
+        let host = match self.sandboxes.enter(by, sandbox).await? {
             Ok(host) => host,
             Err(denied) => return Ok(Err(denied)),
         };
@@ -98,7 +100,14 @@ impl OpenedPorts {
         }
         // Looks again, because they may have lost it since.
         let lost = self.lasting.clone().sandbox_lost(by.clone(), sandbox);
-        let opened = Opened::new(by.user_id, host, sandbox, port);
+        let opened = Arc::new(Opened::new(by.user_id, host, sandbox, port));
+        let note = note_use(self.sandboxes.clone(), opened.clone());
+        let lost = async {
+            tokio::select! {
+                why = lost => why,
+                never = note => match never {},
+            }
+        };
         Ok(self.all.open(opened, lost).map_err(Denied::Unavailable))
     }
 
@@ -165,6 +174,17 @@ impl OpenedPorts {
             Some(Body::Done(_)) => Ok(Ok(stream)),
             Some(Body::Problem(problem)) => Ok(Err(problem.chars().take(300).collect())),
             _ => Err(LOST_HOST.into()),
+        }
+    }
+}
+
+/// Tells the database now and then that someone uses it, so that the sandbox stays awake.
+async fn note_use(sandboxes: Sandboxes, opened: Arc<Opened>) -> Infallible {
+    loop {
+        sleep(NOTE_EVERY).await;
+        let used = lock(&opened.used).elapsed() < NOTE_EVERY;
+        if used && let Err(error) = sandboxes.note_preview(opened.sandbox).await {
+            tracing::warn!(%error, "can't note that an opened port is in use");
         }
     }
 }
@@ -247,11 +267,10 @@ impl All {
     /// Keeps it until it is closed, nobody used it for long, or `lost` says why it has to end.
     fn open(
         &self,
-        opened: Opened,
+        opened: Arc<Opened>,
         lost: impl Future<Output = Option<String>> + Send + 'static,
     ) -> Result<Uuid, String> {
         let id = Uuid::new_v4();
-        let opened = Arc::new(opened);
         let mut all = lock(&self.0);
         if all.values().filter(|one| one.counts_for(opened.by)).count() >= MOST_OPENED {
             return Err(format!(
@@ -416,8 +435,8 @@ mod tests {
     const SANDBOX: Uuid = Uuid::from_u128(4);
     const HOUR: Duration = Duration::from_secs(60 * 60);
 
-    fn port(by: Uuid) -> Opened {
-        Opened::new(by, HOST, SANDBOX, 3000)
+    fn port(by: Uuid) -> Arc<Opened> {
+        Arc::new(Opened::new(by, HOST, SANDBOX, 3000))
     }
 
     /// A stream, and its other end in the sandbox.

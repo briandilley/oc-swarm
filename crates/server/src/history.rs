@@ -94,14 +94,16 @@ pub async fn store(
         _ => None,
     };
     // What an agent did before a restore doesn't make it active now, or it would get its key without
-    // its owner. That ends once they go on.
+    // its owner. That ends once they go on. Neither does a title that comes just after the turn that
+    // it belongs to, which isn't new work.
     let past: Option<bool> = sqlx::query_scalar(
-        "UPDATE sessions s SET active_at = CASE WHEN past THEN active_at ELSE now() END,
+        "UPDATE sessions s SET active_at = CASE WHEN past OR late THEN active_at ELSE now() END,
              working = CASE WHEN past AND $2 THEN working ELSE coalesce($2, working) END,
              title = coalesce($3, title)
          FROM (
              SELECT o.id, after_restore IS NOT NULL AND NOT working AND NOT helping
-                 AND active_at < now() - interval '15 minutes' AS past
+                 AND active_at < now() - interval '15 minutes' AS past,
+                 $3::text IS NOT NULL AND NOT working AND NOT helping AS late
              FROM sessions o LEFT JOIN agents a ON a.id = agent_id WHERE o.id = $1
          ) found
          WHERE s.id = found.id RETURNING past",

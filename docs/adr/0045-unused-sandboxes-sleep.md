@@ -17,7 +17,8 @@ about access.
 | a prompt, also one that waits for a place | looking at files |
 | a repository that is being cloned | starting a terminal, and typing in one |
 | a command, an upload or a download | starting the sandbox by hand |
-| a question to its owner, for a day | |
+| a question to its owner, for a day | opening a port |
+| a preview or an opened port, for some hours | |
 
 - Typing is only known in the sandbox, so the server asks there right before it decides. Without an
   answer, the sandbox stays awake.
@@ -27,9 +28,16 @@ about access.
   Whoever needs one keeps the sandbox running for some hours.
 - While a host is offline, nothing is decided. After it returns, nothing falls asleep for a
   minute, and not before the server has heard what its agents did.
+- A page in a preview may load by itself, so what goes through opened ports counts only for as long as
+  people can keep a sandbox running, after the last other use.
+- A title that comes after its turn belongs to that turn.
 
 A question counts for a day only. A forgotten one would hold a place for ever otherwise, and by
 default people have only one. Then it is taken back, the session says so, and the next prompt goes on.
+
+The same is true for an agent of which nothing was heard for a day, such as because its daemon can't
+start. A prompt that no agent could begin with for a day is taken back too, as if it had waited for a
+place. That is also so if its host was offline, because nobody expects an agent to start days later. When a sandbox stays awake although nobody used it, the server's log says why.
 
 ## Sleeping is stopping
 

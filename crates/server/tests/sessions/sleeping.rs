@@ -616,3 +616,91 @@ async fn whatever_people_do_wakes_their_sandbox() {
     assert!(refusal.contains("running sandbox limit"), "{refusal}");
     assert_eq!(riley.json(&sandbox).await["state"], "asleep");
 }
+
+#[tokio::test]
+async fn a_title_that_comes_after_its_turn_isnt_use() {
+    let place = Place::new().await;
+    let sandbox = place.home.set_up_machine().await;
+    place.asked.3.lock().unwrap().push(LATE_TITLES.into());
+    place.asked.hold(true);
+    let session = place.start_in(&sandbox, "say: One", json!({})).await;
+    let entries = turn(&place, &session, 0).await;
+    assert!(of(&entries, "title").is_empty(), "{entries:?}");
+    place.an_hour_passes().await;
+    assert_eq!(place.uses(&sandbox).await, (false, false));
+    place.asked.hold(false);
+    until(&place, &session, 0, |all| !of(all, "title").is_empty()).await;
+    assert_eq!(place.uses(&sandbox).await, (false, false));
+}
+
+/// Such as one whose daemon can't start.
+#[tokio::test]
+async fn an_agent_that_says_nothing_for_a_day_keeps_no_sandbox_awake() {
+    let place = Place::sleepy().await;
+    let riley = &place.home.riley;
+    let sandbox = place.home.set_up_machine().await;
+    let session = place.start_in(&sandbox, "say: One", json!({})).await;
+    let after = last_number(&turn(&place, &session, 0).await);
+    let hours_ago = async |hours: i32| {
+        place.an_hour_passes().await;
+        let change = format!("UPDATE sessions SET active_at = now() - interval '{hours} hours'");
+        place.home.database.run(&change).await;
+    };
+
+    place.asked.hold(true);
+    place.prompt(&session, "say: Two|three").await;
+    place.wait_for_state(&session, "working").await;
+    // Its first words are there, so nothing else comes.
+    sleep(Duration::from_secs(3)).await;
+    hours_ago(23).await;
+    place.stays(&sandbox, "running").await;
+    hours_ago(25).await;
+    place.home.wait_until(&sandbox, "asleep").await;
+    let stopped = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    let shown = riley.wait_for(&session, stopped).await;
+    assert_eq!(
+        shown["stoppedBecause"],
+        "Nothing was heard of the agent for a day, so its sandbox went to sleep. Your next prompt \
+         wakes it up, and the agent goes on."
+    );
+    place.asked.hold(false);
+    place.prompt(&session, "say: Four").await;
+    let entries = until(&place, &session, after, |all| said(all).contains(&"Four")).await;
+    let after = last_number(&entries);
+    place.wait_for_state(&session, "idle").await;
+
+    // A prompt that never gets to its agent.
+    let never =
+        "CREATE FUNCTION never() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+        CREATE TRIGGER never BEFORE UPDATE OF sent ON session_prompts
+            FOR EACH ROW EXECUTE FUNCTION never()";
+    place.home.database.run(never).await;
+    place.prompt(&session, "say: Never").await;
+    hours_ago(23).await;
+    place.stays(&sandbox, "running").await;
+    hours_ago(25).await;
+    place.home.wait_until(&sandbox, "asleep").await;
+    let entries = until(&place, &session, after, |all| {
+        !of(all, "dropped").is_empty()
+    })
+    .await;
+    let why = of(&entries, "dropped")[0]["problem"].as_str().unwrap();
+    assert!(why.contains("waited a day"), "{why}");
+}
+
+#[tokio::test]
+async fn previews_keep_a_sandbox_awake_for_some_hours() {
+    let place = Place::sleepy().await;
+    let sandbox = place.home.set_up_machine().await;
+    place.home.wait_until(&sandbox, "running").await;
+    let used = async |hours: i32| {
+        let change = format!(
+            "UPDATE sandboxes SET previewed_at = now(), used_at = now() - interval '{hours} hours'"
+        );
+        place.home.database.run(&change).await;
+    };
+    used(8).await;
+    place.stays(&sandbox, "running").await;
+    used(9).await;
+    place.home.wait_until(&sandbox, "asleep").await;
+}

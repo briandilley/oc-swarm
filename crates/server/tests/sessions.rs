@@ -82,6 +82,8 @@ impl Asked {
 
 /// Among what the service refuses, this stands for all requests for a title.
 const TITLES: &str = "titles";
+/// This holds them back as long as replies are held.
+const LATE_TITLES: &str = "late titles";
 
 /// Each line of a prompt is one step, such as `shell: ls` or `say: Done`. It says that word
 /// by word, and a `|` splits a word. `<key>` and `<other key>` are said in two parts.
@@ -100,6 +102,10 @@ async fn answer(
     let refused = asked.3.lock().unwrap().clone();
     let whole = question.to_string();
     let is_title = !question["tools"].is_array();
+    if is_title && refused.iter().any(|one| one == LATE_TITLES) {
+        let mut held = asked.1.subscribe();
+        let _ = held.wait_for(|held| !held).await;
+    }
     let is_refused = |one: &String| whole.contains(one) || is_title && one == TITLES;
     if refused.iter().any(is_refused) {
         let error = json!({ "error": { "message": "Could not process image" } });

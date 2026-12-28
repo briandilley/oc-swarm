@@ -1105,6 +1105,14 @@ const BEFORE_SHARES: &str = "
         DROP COLUMN person_running, DROP COLUMN sandbox_agents;
     DELETE FROM _sqlx_migrations WHERE version = 41";
 
+/// The same for the one that lets sandboxes sleep. It also changes why sessions stop, and never
+/// comes before the one for shares.
+const BEFORE_SLEEP: &str = "
+    ALTER TABLE hosts DROP COLUMN idle_minutes, DROP COLUMN most_awake_hours;
+    ALTER TABLE sandboxes DROP COLUMN asleep_since, DROP COLUMN awake_until,
+        DROP COLUMN previewed_at;
+    DELETE FROM _sqlx_migrations WHERE version = 53";
+
 #[tokio::test]
 async fn an_update_leaves_everyone_what_they_have() {
     let mut home = Home::new().await;
@@ -1126,6 +1134,7 @@ async fn an_update_leaves_everyone_what_they_have() {
     home.wait_until(&sandboxes[0], "stopped").await;
 
     home.server.process.kill().await.unwrap();
+    home.database.run(BEFORE_SLEEP).await;
     home.database.run(BEFORE_SHARES).await;
     home.start_server_again().await;
     home.alex.wait_until_online(&home.host, true).await;
@@ -1174,6 +1183,7 @@ async fn shares_fit_into_a_database_with_newer_migrations() {
     ) one (what)";
     let new = database.text(everything).await;
     assert!(new.contains("machine_exceptions") && new.contains("busy_sessions"));
+    database.run(BEFORE_SLEEP).await;
     database.run(BEFORE_SHARES).await;
     assert_ne!(database.text(everything).await, new);
     let stopped = "

@@ -30,8 +30,12 @@ const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// Nobody wants an agent to start on something days later, and spend their money.
 const MOST_HOURS: i32 = 24;
 
-const TOO_OLD: &str = "The repository wasn't cloned, because this waited a day for a free place.";
-const NOT_READ: &str = "This waited a day for a free place. Send it again, and add its files again \
+const TOO_OLD: &str = "The repository wasn't cloned, because this waited a day.";
+/// Prompts that wait for a place, or for an agent daemon that can't start. `s` is the session.
+const TOO_LATE: &str = "coalesce(waits_since, CASE WHEN EXISTS (SELECT 1 FROM session_prompts p
+        WHERE p.session_id = s.id AND NOT p.sent) THEN active_at END)
+    < now() - make_interval(hours => $2)";
+const NOT_READ: &str = "This waited a day and no agent could begin with it. Send it again, and add its files again \
     if it had any.";
 
 /// Sandboxes on one machine all have the same size, so nobody goes ahead there. On another
@@ -418,26 +422,28 @@ impl Sessions {
     }
 
     async fn take_old_back(&self, host: Uuid) -> anyhow::Result<()> {
-        let old: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        let query = format!(
             "SELECT s.id, s.owner_id FROM sessions s JOIN agents a ON a.id = agent_id
-             WHERE host_id = $1 AND waits_since < now() - make_interval(hours => $2)",
-        )
-        .bind(host)
-        .bind(MOST_HOURS)
-        .fetch_all(&self.pool)
-        .await?;
+             WHERE host_id = $1 AND {TOO_LATE}"
+        );
+        let old: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(host)
+            .bind(MOST_HOURS)
+            .fetch_all(&self.pool)
+            .await?;
         for (session, owner) in old {
             let keys = self.agents.keys(owner).await?;
             let mut change = self.pool.begin().await?;
-            let still = sqlx::query(
-                "UPDATE sessions SET waits_since = NULL, waits_for = NULL, stopped_because = $3
-                 WHERE id = $1 AND waits_since < now() - make_interval(hours => $2)",
-            )
-            .bind(session)
-            .bind(MOST_HOURS)
-            .bind(Because::Waited)
-            .execute(&mut *change)
-            .await?;
+            let query = format!(
+                "UPDATE sessions s SET waits_since = NULL, waits_for = NULL, stopped_because = $3
+                 WHERE id = $1 AND {TOO_LATE}"
+            );
+            let still = sqlx::query(sqlx::AssertSqlSafe(query))
+                .bind(session)
+                .bind(MOST_HOURS)
+                .bind(Because::Waited)
+                .execute(&mut *change)
+                .await?;
             if still.rows_affected() == 0 {
                 continue;
             }

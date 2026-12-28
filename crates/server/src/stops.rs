@@ -41,6 +41,8 @@ pub enum Because {
     Waited,
     /// Nobody answered the agent for so long that its sandbox went to sleep. The same.
     Unanswered,
+    /// Nothing was heard of the agent for so long that its sandbox went to sleep. The same.
+    Silent,
 }
 
 /// Stops the sandboxes of everyone who may no longer use the machine they are on, and the

@@ -27,11 +27,14 @@ const LOOK_EVERY: Duration = Duration::from_secs(60);
 const LONGEST_WAKE: Duration = Duration::from_secs(45);
 const CHECK_EVERY: Duration = Duration::from_millis(300);
 
-/// Sandboxes that nobody used for long enough, as `b`.
+/// Sandboxes that nobody used for long enough, as `b`. What only goes through opened ports counts
+/// for as long as people can keep one running.
 const UNUSED: &str = "FROM sandboxes b JOIN sandbox_uses u ON u.id = b.id
         JOIN machines m ON m.id = b.machine_id JOIN hosts h ON h.id = m.host_id
     WHERE b.personal AND b.wanted = 'running' AND b.reported = 'running'
-        AND u.last_used_at < now() - make_interval(mins => h.idle_minutes)";
+        AND greatest(u.last_used_at, least(coalesce(b.previewed_at, u.last_used_at),
+                u.last_used_at + make_interval(hours => h.most_awake_hours)))
+            < now() - make_interval(mins => h.idle_minutes)";
 
 /// Why one of them still has to stay awake, or null. Also a prompt that its agent never got,
 /// because that would wait for the next one.
@@ -88,6 +91,15 @@ impl Sandboxes {
         .execute(&self.pool)
         .await?;
         self.host_of_running(by, id).await
+    }
+
+    /// Something goes through a port that the sandbox's owner opened.
+    pub async fn note_preview(&self, sandbox: Uuid) -> sqlx::Result<()> {
+        sqlx::query("UPDATE sandboxes SET previewed_at = now() WHERE id = $1")
+            .bind(sandbox)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Like [`Self::enter`], but first wakes the sandbox up if it sleeps, and waits until it runs.
@@ -265,8 +277,19 @@ impl Sandboxes {
         if asleep.rows_affected() == 0 {
             return Ok(false);
         }
-        // Only an agent whose question is too old can still be at work.
-        stop_in_sandboxes(&mut change, &[id], Because::Unanswered).await?;
+        // Only an agent that is silent for too long, or whose question is too old, can still be at
+        // work.
+        stop_in_sandboxes(&mut change, &[id], Because::Silent).await?;
+        sqlx::query(
+            "UPDATE sessions s SET stopped_because = $2
+             WHERE sandbox_id = $1 AND stopped_because = $3
+                 AND EXISTS (SELECT 1 FROM session_questions q WHERE q.session_id = s.id)",
+        )
+        .bind(id)
+        .bind(Because::Unanswered)
+        .bind(Because::Silent)
+        .execute(&mut *change)
+        .await?;
         change.commit().await?;
         Ok(true)
     }

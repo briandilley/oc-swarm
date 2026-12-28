@@ -191,7 +191,8 @@ impl Row {
             | Because::Owner
             | Because::Sandbox
             | Because::Waited
-            | Because::Unanswered => {
+            | Because::Unanswered
+            | Because::Silent => {
                 "It was stopped because its machine lost contact with the server or restarted."
             }
             Because::Restored => "It was stopped because the server was restored from a backup.",

@@ -353,8 +353,8 @@ while your hosts are offline.
 A personal sandbox that nobody used for 30 minutes stops by itself, so that its place is free.
 Its files stay, and the next prompt wakes it up. So do looking at its files, running a command
 and opening a terminal. Sleeping ends programs in it, such as a development server. Whoever
-needs one for longer chooses "Keep running" on the page of the sandbox, for up to 8 hours. You
-can change both times on the page of the host. Before this version, sandboxes ran until someone
+needs one for longer chooses "Keep running" on the page of the sandbox, for up to 8 hours. An open
+preview or port keeps it awake for that long too. You can change both times on the page of the host. Before this version, sandboxes ran until someone
 stopped them.
 
 ### Use virtual machines
@@ -557,6 +557,9 @@ can choose another connection and a model, and the conversation goes on in the s
 The new service then gets the whole conversation. If a machine is offline at that moment, an
 agent there may use the key until the machine is back or stops by itself. The page tells you,
 so that you can revoke the key at the service.
+
+If no agent could begin with a prompt for a day, for example because its host was offline, the
+prompt is taken back, and the session tells you to send it again.
 
 You can read your sessions while their host is offline. The page says so, and whether the
 agent may have done more than you see. The rest appears once the host is back. Nobody else
