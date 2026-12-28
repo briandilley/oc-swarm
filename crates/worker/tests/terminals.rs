@@ -100,8 +100,22 @@ impl Sandbox {
     }
 
     async fn list(&self) -> Vec<Terminal> {
-        match self.answer(Request::ListTerminals(ListTerminals {})).await {
+        match self
+            .answer(Request::ListTerminals(ListTerminals::default()))
+            .await
+        {
             Body::Terminals(all) => all.terminals,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The names of all programs in the sandbox.
+    async fn programs(&self) -> Vec<String> {
+        let list = ListTerminals {
+            with_programs: true,
+        };
+        match self.answer(Request::ListTerminals(list)).await {
+            Body::Terminals(all) => all.programs.unwrap().names,
             other => panic!("{other:?}"),
         }
     }
@@ -402,6 +416,8 @@ async fn closing_ends_only_what_was_started_there(sandbox: Sandbox) {
     sandbox
         .wait_until_sleeping("1001 1002 1003 1004 1005 1100 1200 ")
         .await;
+    // Each once, without arguments, shells and the helper itself.
+    assert_eq!(sandbox.programs().await, ["sleep"]);
     page.type_in("\x1a").await;
     page.until("Stopped").await;
     let busy = sandbox.end(id("one"), true).await;

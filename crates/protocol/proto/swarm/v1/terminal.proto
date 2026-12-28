@@ -69,10 +69,21 @@ message TerminalInput {
 // Another page shows this terminal now.
 message TerminalMoved {}
 
-message ListTerminals {}
+message ListTerminals {
+  // Also names the programs that run in the sandbox, in a terminal or not.
+  bool with_programs = 1;
+}
 
 message Terminals {
   repeated Terminal terminals = 1;
+  // Only if asked for. Helpers before version 36 never say this.
+  Programs programs = 2;
+}
+
+// Their file names and nothing else, because arguments may be secret. Each once, without shells
+// and the helper itself. Not all of them if there are many.
+message Programs {
+  repeated string names = 1;
 }
 
 message Terminal {

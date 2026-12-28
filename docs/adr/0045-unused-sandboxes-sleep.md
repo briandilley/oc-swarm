@@ -65,6 +65,11 @@ the sleep, the prompt wakes the sandbox as soon as its files are saved, and is a
 Everything that runs in the sandbox ends, such as a development server. Files stay, also those that a
 program saved just before.
 
+So that nobody wonders later, the server asks the sandbox for the names of its programs right before
+it falls asleep, and shows them to its owner until it runs again. These are the names of their files, at
+most 20, and never their arguments, which may be secret. They are deleted once it runs. Workers before
+version 36 don't know this question. Then the page only says that programs have ended.
+
 The agent daemon isn't in the sandbox. It stops by itself after 15 minutes without work, and saves its
 logins first, see [ADR 0033](0033-chatgpt-plans-are-each-persons-own-decision.md).
 

@@ -1759,12 +1759,17 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await expect(riley.getByText("Running", { exact: true })).toBeVisible()
   await press(riley, "Let it sleep")
   await expect(riley.getByText("Goes to sleep after 45 minutes")).toBeVisible()
+  await riley.getByRole("textbox", { name: "Command" }).fill("sleep 98765 >/dev/null 2>&1 &")
+  await riley.getByRole("textbox", { name: "Command" }).press("Enter")
+  await expect(riley.getByRole("article", { name: "sleep 98765" })).toContainText("Done")
   passHour()
   await expect(riley.getByText("Asleep", { exact: true })).toBeVisible({ timeout: 30_000 })
   await expect(riley.getByRole("button", { name: "Keep running" })).toHaveCount(0)
+  const ended = "These ended when it fell asleep: sleep."
+  await expect(riley.getByText(ended)).toBeVisible()
   await riley.screenshot({ path: "test-results/sandbox-asleep.png" })
   await riley.goto(notes)
-  await expect(riley.getByRole("note")).toHaveText("Your sandbox is asleep. Its files are safe. Your next prompt wakes it up.")
+  await expect(riley.getByRole("note")).toHaveText(`Your sandbox is asleep. Its files are safe. Your next prompt wakes it up. ${ended}`)
   await expect(riley.getByText("Asleep", { exact: true })).toBeVisible()
   await riley.screenshot({ path: "test-results/session-asleep.png" })
   // Looking at its files wakes it up, and so does opening a terminal.

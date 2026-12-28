@@ -16,7 +16,7 @@ use crate::{
     identity::SignedIn,
     sandboxes::{Denied, Sandboxes, lock_host_of},
     stops::{Because, stop_in_sandboxes},
-    terminals::are_quiet,
+    terminals::{Quiet, are_quiet},
 };
 
 /// Also how long nothing falls asleep after a host connects. Until then, the server hears what
@@ -200,16 +200,16 @@ impl Sandboxes {
 
     async fn let_one_sleep(&self, host: Uuid, one: &Unused) -> sqlx::Result<()> {
         let seconds = u64::from(one.idle_minutes.unsigned_abs()) * 60;
-        match are_quiet(self, host, one.id, one.owner_id, seconds).await {
-            Ok(true) => {}
-            Ok(false) => return Ok(()),
+        let programs = match are_quiet(self, host, one.id, one.owner_id, seconds).await {
+            Ok(Quiet::Yes(programs)) => programs,
+            Ok(Quiet::No) => return Ok(()),
             // Someone may be at work there.
             Err(reason) => {
                 tracing::warn!(sandbox = %one.id, reason, "can't tell whether someone uses a terminal");
                 return Ok(());
             }
-        }
-        if self.fall_asleep(host, one.id).await? {
+        };
+        if self.fall_asleep(host, one.id, programs).await? {
             tracing::info!(sandbox = %one.id, "nobody uses it, so it goes to sleep");
             self.hosts.sync_stopped(host);
         }
@@ -217,7 +217,12 @@ impl Sandboxes {
     }
 
     /// Returns whether nobody has used it in the meantime.
-    async fn fall_asleep(&self, host: Uuid, id: Uuid) -> sqlx::Result<bool> {
+    async fn fall_asleep(
+        &self,
+        host: Uuid,
+        id: Uuid,
+        programs: Option<Vec<String>>,
+    ) -> sqlx::Result<bool> {
         let mut change = self.pool.begin().await?;
         // Prompts and access need this one, people the second and agents the last. Whoever came
         // first is seen below, and everyone else finds it asleep.
@@ -230,11 +235,12 @@ impl Sandboxes {
         }
         let query = format!(
             "UPDATE sandboxes SET wanted = 'stopped', stopped_because = NULL, reported = NULL,
-                 problem = '', asleep_since = now(), awake_until = NULL
+                 problem = '', asleep_since = now(), awake_until = NULL, ended_programs = $2
              WHERE id IN (SELECT b.id {UNUSED} AND b.id = $1)"
         );
         let asleep = sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(id)
+            .bind(programs)
             .execute(&mut *change)
             .await?;
         if asleep.rows_affected() == 0 {
@@ -244,6 +250,19 @@ impl Sandboxes {
         stop_in_sandboxes(&mut change, &[id], Because::Unanswered).await?;
         change.commit().await?;
         Ok(true)
+    }
+}
+
+/// For the owner of a sandbox that sleeps. `programs` is missing if its worker is too old to say.
+/// Nothing if nothing ran.
+pub fn explain_ended(programs: Option<&[String]>) -> Option<String> {
+    match programs {
+        None => Some("Programs that ran in it have ended.".into()),
+        Some([]) => None,
+        Some(names) => Some(format!(
+            "These ended when it fell asleep: {}.",
+            names.join(", ")
+        )),
     }
 }
 

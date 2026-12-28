@@ -103,6 +103,7 @@ async fn what_people_do_in_a_sandbox_counts_as_use() {
     let place = Place::new().await;
     let riley = &place.home.riley;
     let sandbox = place.home.set_up_machine().await;
+    place.home.wait_until(&sandbox, "running").await;
     assert_eq!(place.uses(&sandbox).await, (false, true));
 
     // What an open page asks for by itself doesn't.
@@ -256,8 +257,18 @@ async fn an_unused_sandbox_sleeps_until_the_next_prompt() {
     drop(page);
     support::terminals::end(riley, &terminal, false).await;
 
+    // Its arguments may be secret, so nobody keeps them.
+    let start = "sleep 98765 >/dev/null 2>&1 &";
+    done(
+        riley
+            .post(&format!("{sandbox}/commands"), json!({ "command": start }))
+            .await,
+    )
+    .await;
     let shown = place.falls_asleep(&sandbox).await;
     assert!(shown["stoppedBecause"].is_null(), "{shown}");
+    let ended = "These ended when it fell asleep: sleep.";
+    assert_eq!(shown["endedPrograms"], ended);
     place.home.wait_until_ended(&sandbox).await;
     let asleep = |session: &Value| session["sandboxState"] == "asleep";
     let shown = riley.wait_for(&session, asleep).await;
@@ -266,6 +277,15 @@ async fn an_unused_sandbox_sleeps_until_the_next_prompt() {
     assert_eq!(
         shown["sandboxNote"],
         "Your sandbox is asleep. Its files are safe. Your next prompt wakes it up."
+    );
+    assert_eq!(shown["endedPrograms"], ended);
+    // Workers from before that don't name any.
+    let unknown = "UPDATE sandboxes SET ended_programs = NULL";
+    place.home.database.run(unknown).await;
+    let shown = riley.json(&session).await;
+    assert_eq!(
+        shown["endedPrograms"],
+        "Programs that ran in it have ended."
     );
     // Only personal ones sleep.
     let shown = riley.json(&other).await;
@@ -281,6 +301,7 @@ async fn an_unused_sandbox_sleeps_until_the_next_prompt() {
     let shown = place.home.riley.json(&session).await;
     assert!(shown["sandboxState"].is_null(), "{shown}");
     assert!(shown["sandboxNote"].is_null(), "{shown}");
+    assert!(shown["endedPrograms"].is_null(), "{shown}");
     let kept = place.home.inside(&sandbox, "cat /workspace/kept").await;
     assert_eq!(kept, "kept");
     place.stays(&sandbox, "running").await;
@@ -443,7 +464,11 @@ async fn people_and_administrators_choose_when_sandboxes_sleep() {
     };
     assert_eq!(set(riley, 5, 0).await.status(), StatusCode::FORBIDDEN);
     for (idle, most) in [(4, 8), (10_081, 8), (30, -1), (30, 169)] {
-        refused(set(alex, idle, most).await, StatusCode::BAD_REQUEST).await;
+        refused(
+            set(alex, idle, most).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
     }
 
     done(place.keep(&sandbox, 8).await).await;
@@ -525,7 +550,7 @@ async fn whatever_people_do_wakes_their_sandbox() {
 
     let command = Running::start(riley, &sandbox, "echo awake").await;
     let (output, _, code) = command.ended().await;
-    assert_eq!((output.trim(), code), ("awake", 0));
+    assert_eq!((output.trim(), code), ("awake", json!(0)));
     assert_eq!(riley.json(&sandbox).await["state"], "running");
 
     place.falls_asleep(&sandbox).await;
@@ -571,6 +596,6 @@ async fn whatever_people_do_wakes_their_sandbox() {
     done(alex.patch(&place.home.settings, shares).await).await;
     place.home.create("Own").await;
     let refusal = refused(riley.get(&files).await, StatusCode::CONFLICT).await;
-    assert!(refusal.contains("as many sandboxes"), "{refusal}");
+    assert!(refusal.contains("running sandbox limit"), "{refusal}");
     assert_eq!(riley.json(&sandbox).await["state"], "asleep");
 }

@@ -54,7 +54,7 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
         // One that sleeps has stopped already, but must not wake up again.
         "UPDATE sandboxes SET wanted = 'stopped', stopped_because = $1,
              reported = CASE WHEN wanted = 'stopped' THEN reported END, problem = '',
-             asleep_since = NULL, awake_until = NULL
+             asleep_since = NULL, awake_until = NULL, ended_programs = NULL
          WHERE id IN (
              SELECT id FROM sandboxes s
              WHERE (wanted = 'running' OR asleep_since IS NOT NULL) AND NOT EXISTS (
@@ -114,7 +114,7 @@ pub async fn stop_all_on(
     sqlx::query(
         "UPDATE sandboxes SET wanted = 'stopped', stopped_because = $2,
              reported = CASE WHEN wanted = 'stopped' THEN reported END, problem = '',
-             asleep_since = NULL, awake_until = NULL
+             asleep_since = NULL, awake_until = NULL, ended_programs = NULL
          WHERE id IN (
              SELECT s.id FROM sandboxes s JOIN machines m ON m.id = machine_id
              WHERE host_id = $1

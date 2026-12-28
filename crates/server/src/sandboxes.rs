@@ -27,6 +27,7 @@ use crate::{
     line::{Full, Line, Start, Waits},
     name::Name,
     people::lock_owner,
+    sleep::explain_ended,
     stops::{Because, stop_in_sandboxes, stop_without_access},
 };
 
@@ -68,6 +69,8 @@ pub struct Sandbox {
     pub network: Option<NetworkKind>,
     /// What it gets the next time it starts.
     machine_network: Option<NetworkKind>,
+    /// What ran in it before it fell asleep, in words. Only while it sleeps or wakes up.
+    ended_programs: Option<String>,
     /// Missing if it never goes to sleep by itself.
     sleeps: Option<Sleeps>,
 }
@@ -154,6 +157,7 @@ struct Row {
     machine_network: Option<NetworkKind>,
     asleep_since: Option<OffsetDateTime>,
     awake_until: Option<OffsetDateTime>,
+    ended_programs: Option<Vec<String>>,
     idle_minutes: i32,
     most_awake_hours: i32,
 }
@@ -211,6 +215,12 @@ impl Row {
             memory_mb: row.memory_mb,
             network: row.network,
             machine_network: row.machine_network,
+            ended_programs: match state {
+                State::FallingAsleep | State::Asleep | State::Waking => {
+                    explain_ended(row.ended_programs.as_deref())
+                }
+                _ => None,
+            },
             sleeps: row.personal.then_some(Sleeps {
                 idle_minutes: row.idle_minutes,
                 most_awake_hours: row.most_awake_hours,
@@ -1054,6 +1064,8 @@ impl Sandboxes {
                      network_unknown = s.network_unknown AND NOT known,
                      asleep_since = CASE WHEN s.wanted <> 'running' OR $3 <> 'running'
                          THEN s.asleep_since END,
+                     ended_programs = CASE WHEN s.wanted <> 'running' OR $3 <> 'running'
+                         THEN s.ended_programs END,
                      has_run = s.has_run OR $3 = 'running'
                  FROM (
                      SELECT m.id, tells_networks IS NOT FALSE AND NOT $6 AS known
@@ -1235,7 +1247,8 @@ pub async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Re
     sqlx::query(
         "UPDATE sandboxes SET wanted = $2, stopped_because = NULL, reported = NULL, problem = '',
              used_at = CASE WHEN $2 = 'running' THEN now() ELSE used_at END,
-             asleep_since = CASE WHEN $2 = 'running' THEN asleep_since END, awake_until = NULL
+             asleep_since = CASE WHEN $2 = 'running' THEN asleep_since END, awake_until = NULL,
+             ended_programs = CASE WHEN $2 = 'running' THEN ended_programs END
          WHERE id = $1",
     )
     .bind(id)

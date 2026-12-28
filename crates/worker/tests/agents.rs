@@ -480,7 +480,7 @@ async fn only_signing_in_to_claude_runs_next_to_a_daemon() {
     timeout(Duration::from_secs(60), running).await.unwrap();
 
     let list = async || {
-        let asked = Asked::List(ListTerminals {});
+        let asked = Asked::List(ListTerminals::default());
         match reply(&mut sign_in(&keeper, &agent.id, asked).await).await {
             Some(Body::Terminals(all)) => all.terminals.len(),
             other => panic!("{other:?}"),
@@ -547,7 +547,10 @@ async fn only_signing_in_to_claude_runs_next_to_a_daemon() {
     }
     // Nor for anyone else, or in a sandbox.
     for (id, owner) in [(&agent.id, "alex"), (&own.id, "riley")] {
-        for asked in [Asked::List(ListTerminals {}), start(ClaudeAccount::Plan)] {
+        for asked in [
+            Asked::List(ListTerminals::default()),
+            start(ClaudeAccount::Plan),
+        ] {
             let asked = ClaudeSignIn { body: Some(asked) };
             let refused = keeper.sign_in_to_claude(id, owner, asked).await;
             assert_eq!(refused.err().unwrap(), "This sandbox isn't running.");

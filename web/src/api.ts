@@ -65,6 +65,8 @@ export type Sandbox = {
   network: NetworkKind | null
   /** What it gets the next time it starts. */
   machineNetwork: NetworkKind | null
+  /** What ran in it before it fell asleep, in words. */
+  endedPrograms: string | null
   /** When it goes to sleep without use, and until when its owner keeps it running anyway. Null if it
    * never sleeps. */
   sleeps: (SleepTimes & { awakeUntil: string | null }) | null
@@ -436,6 +438,8 @@ export type Session = {
   sandboxState: "falling-asleep" | "asleep" | "waking" | null
   /** The same in words, unless something else says more. */
   sandboxNote: string | null
+  /** What ran in its sandbox before that fell asleep, in words. */
+  endedPrograms: string | null
 }
 /** With the prompts and answers that haven't reached the agent yet. */
 export type OpenSession = Session & {

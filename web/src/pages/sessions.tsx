@@ -683,8 +683,8 @@ function Talk({ session }: { session: OpenSession }) {
           )
         )}
         {session.state === "idle" && session.sandboxNote && !session.stoppedBecause && (
-          <Text size="sm" c="dimmed" role="note">
-            {session.sandboxNote}
+          <Text size="sm" c="dimmed" role="note" style={{ overflowWrap: "anywhere" }}>
+            {[session.sandboxNote, session.endedPrograms].filter(Boolean).join(" ")}
           </Text>
         )}
         {session.stoppedBecause && (

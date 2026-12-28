@@ -17,6 +17,8 @@ mod models;
 mod network;
 #[cfg(target_os = "linux")]
 mod ports;
+#[cfg(target_os = "linux")]
+mod programs;
 mod reach;
 #[cfg(target_os = "linux")]
 mod terminals;
@@ -247,7 +249,7 @@ async fn handle(mut stream: Stream, with_proxy: bool) {
         #[cfg(target_os = "linux")]
         Some(Body::ShowTerminal(show)) => terminals::show(show, &mut from, &mut replies).await,
         #[cfg(target_os = "linux")]
-        Some(Body::ListTerminals(_)) => Ok(terminals::list()),
+        Some(Body::ListTerminals(list)) => Ok(terminals::list(list.with_programs)),
         #[cfg(target_os = "linux")]
         Some(Body::EndTerminals(end)) => terminals::end(end).await,
         #[cfg(target_os = "linux")]

@@ -62,7 +62,9 @@ impl ClaudeSignIns {
         by: &SignedIn,
         plan: Uuid,
     ) -> sqlx::Result<Result<bool, Denied>> {
-        let listed = self.ask(by, plan, Asked::List(ListTerminals {})).await?;
+        let listed = self
+            .ask(by, plan, Asked::List(ListTerminals::default()))
+            .await?;
         let id = plan.to_string();
         Ok(listed.map(|answer| match answer {
             Body::Terminals(all) => all.terminals.iter().any(|one| one.id == id),

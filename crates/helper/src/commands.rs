@@ -466,7 +466,7 @@ fn supervisors(groups: &[String]) -> Vec<Pid> {
     processes().filter(is_one).collect()
 }
 
-fn processes() -> impl Iterator<Item = Pid> {
+pub fn processes() -> impl Iterator<Item = Pid> {
     let all = fs::read_dir("/proc").into_iter().flatten().flatten();
     all.filter_map(|process| Pid::from_raw(process.file_name().to_str()?.parse().ok()?))
 }

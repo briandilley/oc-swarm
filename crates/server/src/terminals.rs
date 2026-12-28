@@ -13,8 +13,8 @@ use swarm_protocol::{
     shares::Shares,
     streams::{self, Stream},
     v1::{
-        EndTerminals, HelperReply, HelperRequest, ListTerminals, ShowTerminal, StartTerminal,
-        TerminalInput, TerminalSize, end_terminals::Which, helper_reply::Body,
+        EndTerminals, HelperReply, HelperRequest, ListTerminals, Programs, ShowTerminal,
+        StartTerminal, TerminalInput, TerminalSize, end_terminals::Which, helper_reply::Body,
         helper_request::Body as Request,
     },
 };
@@ -40,6 +40,10 @@ const MOST_VIEWS: usize = 16;
 const SIGN_IN_WAITS_SECONDS: u32 = 15 * 60;
 /// The helper reads what is typed at once, so its host is gone or stuck after this long.
 const LONGEST_WRITE: Duration = Duration::from_secs(10);
+
+/// Of what ended when a sandbox fell asleep.
+const MOST_PROGRAMS: usize = 20;
+const LONGEST_PROGRAM: usize = 40;
 
 #[derive(Clone)]
 pub struct Terminals {
@@ -95,8 +99,12 @@ impl Terminals {
     }
 
     pub async fn list(&self, by: &SignedIn, sandbox: Uuid) -> sqlx::Result<Result<Body, Denied>> {
-        self.ask(by, sandbox, Request::ListTerminals(ListTerminals {}))
-            .await
+        self.ask(
+            by,
+            sandbox,
+            Request::ListTerminals(ListTerminals::default()),
+        )
+        .await
     }
 
     /// Returns the ID of the new terminal.
@@ -349,20 +357,40 @@ impl Drop for Shown {
     }
 }
 
-/// Whether nobody has typed in any terminal of a sandbox for this long. What programs show there
-/// doesn't count. Otherwise says why nobody knows.
+/// What runs in a sandbox, if nobody has typed in any terminal there for this long.
+pub enum Quiet {
+    No,
+    /// With the names of all programs, unless its worker is too old to say.
+    Yes(Option<Vec<String>>),
+}
+
+/// What programs show in a terminal doesn't count. Otherwise says why nobody knows.
 pub async fn are_quiet(
     sandboxes: &Sandboxes,
     host: Uuid,
     sandbox: Uuid,
     owner: Uuid,
     seconds: u64,
-) -> Result<bool, String> {
-    let list = Request::ListTerminals(ListTerminals {});
-    match sandboxes.hosts.ask(host, sandbox, owner, list).await? {
-        Body::Terminals(all) => Ok(all.terminals.iter().all(|one| one.idle_seconds >= seconds)),
-        _ => Err(LOST_HOST.into()),
+) -> Result<Quiet, String> {
+    let list = Request::ListTerminals(ListTerminals {
+        with_programs: true,
+    });
+    let Body::Terminals(all) = sandboxes.hosts.ask(host, sandbox, owner, list).await? else {
+        return Err(LOST_HOST.into());
+    };
+    if all.terminals.iter().any(|one| one.idle_seconds < seconds) {
+        return Ok(Quiet::No);
     }
+    // Any program in there can call itself anything.
+    let clean = |name: String| -> String {
+        let name = name.chars().filter(|one| !one.is_control());
+        name.take(LONGEST_PROGRAM).collect()
+    };
+    let names = |all: Programs| -> Vec<String> {
+        let names = all.names.into_iter().take(MOST_PROGRAMS).map(clean);
+        names.filter(|name| !name.is_empty()).collect()
+    };
+    Ok(Quiet::Yes(all.programs.map(names)))
 }
 
 async fn send(stream: &mut Stream, request: Request) -> io::Result<()> {

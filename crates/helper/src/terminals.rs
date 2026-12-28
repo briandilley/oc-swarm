@@ -52,6 +52,7 @@ use crate::{
         GRACE, code, descendants, end_descendants, receive_file, send_file, sooner, start_in,
     },
     kept::Kept,
+    programs,
 };
 
 pub const SUPERVISE: &str = "terminal";
@@ -168,7 +169,7 @@ fn shell() -> Option<PathBuf> {
     all.find(runs)
 }
 
-pub fn list() -> Body {
+pub fn list(with_programs: bool) -> Body {
     let describe = |one: &Arc<Terminal>| Listed {
         id: one.id.clone(),
         number: one.number,
@@ -177,7 +178,10 @@ pub fn list() -> Body {
     };
     let mut terminals: Vec<_> = lock(&ALL).iter().map(describe).collect();
     terminals.sort_by_key(|one| one.number);
-    Body::Terminals(Terminals { terminals })
+    Body::Terminals(Terminals {
+        terminals,
+        programs: with_programs.then(programs::running),
+    })
 }
 
 pub async fn end(end: EndTerminals) -> Result<Body, Stop> {

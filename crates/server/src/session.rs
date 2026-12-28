@@ -3,7 +3,9 @@
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::{agents::Agents, hosts::Hosts, line::Waits, plans::Usable, stops::Because};
+use crate::{
+    agents::Agents, hosts::Hosts, line::Waits, plans::Usable, sleep::explain_ended, stops::Because,
+};
 
 pub const NO_CONNECTION: &str =
     "The AI connection of this session was disconnected. Choose another one to continue.";
@@ -55,6 +57,8 @@ pub struct Session {
     sandbox_state: Option<Sleep>,
     /// The same for its owner, unless something else says more.
     sandbox_note: Option<&'static str>,
+    /// What ran in its sandbox before that fell asleep, in words.
+    ended_programs: Option<String>,
 }
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -138,6 +142,7 @@ pub struct Row {
     pub sandbox_wanted: Option<String>,
     pub sandbox_reported: Option<String>,
     pub asleep: bool,
+    ended_programs: Option<Vec<String>>,
     sandbox_problem: Option<String>,
     plan_id: Option<Uuid>,
     #[sqlx(flatten)]
@@ -166,7 +171,7 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         coalesce(plan_problem, '') AS plan_problem,
         a.reported AS agent_reported, a.problem AS agent_problem, b.wanted AS sandbox_wanted,
         b.reported AS sandbox_reported, b.problem AS sandbox_problem,
-        asleep_since IS NOT NULL AS asleep
+        asleep_since IS NOT NULL AS asleep, ended_programs
     FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id
         LEFT JOIN sandboxes b ON b.id = sandbox_id
         LEFT JOIN next_models n ON n.session_id = s.id
@@ -452,6 +457,8 @@ impl Row {
             behind: behind && row.usable,
             sandbox_state,
             sandbox_note,
+            ended_programs: sandbox_state
+                .and_then(|_| explain_ended(row.ended_programs.as_deref())),
         }
     }
 }

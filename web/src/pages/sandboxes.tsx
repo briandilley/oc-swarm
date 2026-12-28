@@ -41,6 +41,11 @@ export function SandboxState({ sandbox, offline }: { sandbox: Sandbox; offline: 
           {why}
         </Text>
       )}
+      {!offline && sandbox.endedPrograms && (
+        <Text size="sm" mt={4} maw={360} style={{ overflowWrap: "anywhere" }}>
+          {sandbox.endedPrograms}
+        </Text>
+      )}
     </>
   )
 }
