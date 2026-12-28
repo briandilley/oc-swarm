@@ -16,6 +16,7 @@ import { add, EMPTY, newest } from "../src/conversation.ts"
 import { machines, parseAddress, VERSION } from "../src/server.ts"
 import { inLine, plain, safe } from "../src/text.ts"
 import { Cable } from "./cable.ts"
+import { Elsewhere } from "./elsewhere.ts"
 import { Computer, freePort, type Terminal } from "./terminal.ts"
 
 let swarm: Swarm
@@ -2737,14 +2738,14 @@ test("an agent opens a page in the browser of the laptop, and only until Alex cl
     command: [process.execPath, program, "mcp", "--headless", "--browser", "chromium", "--no-sandbox"],
     environment: { PLAYWRIGHT_BROWSERS_PATH: browsers },
   }
-  await laptop.serves({ playwright, far: { type: "remote", url: "http://127.0.0.1:9/mcp", oauth: false } })
+  await laptop.serves({ playwright, far: { type: "remote", url: "http://alex:key@127.0.0.1:9/mcp", oauth: false } })
   try {
     const terminal = await laptop.opencode()
     await signIn(terminal)
     await terminal.escape()
     assert.deepEqual(await sharedNow(), [])
     await chooseToShare(terminal, "far")
-    await terminal.shows("“far” can't be shared yet")
+    await terminal.shows(/“far” can't be shared yet .*Its address has a name or a password in it/)
     await terminal.capture("share-far")
     await terminal.escape()
 
@@ -2830,6 +2831,95 @@ test("an agent opens a page in the browser of the laptop, and only until Alex cl
     await laptop.serves({})
     site.closeAllConnections()
     site.close()
+  }
+})
+
+test("an agent uses an MCP server at a web address, and Alex sees which one before it does", async () => {
+  const connection = await work()
+  const [there, old] = [await Elsewhere.start(), await Elsewhere.start()]
+  old.isNew = false
+  const key = "key-of-alex-4711"
+  there.key = key
+  const { origin } = new URL(there.url)
+  const tracker = { type: "remote", url: `${there.url}?token=in-the-address`, headers: { "X-Key": key }, oauth: false }
+  await laptop.serves({ tracker, old: { type: "remote", url: old.url, oauth: false } })
+  try {
+    const terminal = await laptop.opencode()
+    await signIn(terminal)
+    await terminal.escape()
+    // OpenCode's own client gets along with both, so they are like real ones.
+    for (; !there.asked("tools/list").length || !old.asked("tools/list").length; ) await sleep(100)
+    await chooseToShare(terminal, "tracker")
+    await terminal.shows("Is this the “tracker” that you mean?")
+    for (const part of ["From: ~/.config/opencode/opencode.json", "Headers: X-Key", "“in-the-a…” in it looks like a key"]) await terminal.shows(part)
+    assert.ok(terminal.text().replace(/[\s█▀▄│┃]+/g, "").includes(tracker.url))
+    assert.ok(!terminal.text().includes(key))
+    await terminal.capture("share-address")
+    await terminal.enter()
+    await terminal.shows("Agents get what you can do there, and that service can't tell them from you")
+    await terminal.capture("share-address-meaning")
+    await terminal.enter()
+    // Pressing enter all the time shares nothing.
+    await terminal.shows(/Share “tracker”\? .*Don't share/)
+    await terminal.enter()
+    await terminal.hides("Don't share")
+    const share = async (name: string) => {
+      await chooseToShare(terminal, name)
+      await terminal.shows(`Is this the “${name}” that you mean?`)
+      await terminal.enter()
+      await terminal.shows("Agents get what you can do there")
+      await terminal.enter()
+      await terminal.shows("Don't share")
+      await terminal.type("\x1b[B")
+      await terminal.enter()
+      await terminal.shows(`Your remote agents can use “${name}”`)
+    }
+    assert.deepEqual(await sharedNow(), [])
+    await share("tracker")
+    await untilShared("tracker")
+
+    const session = await startSession(connection, 'shared_tracker_echo: {"text":"hello"}', "shared_tracker_tell: {}", "Done.")
+    await terminal.shows("A remote agent needs your answer", 90_000)
+    assert.deepEqual(there.uses, [])
+    await terminal.control("y")
+    await terminal.shows(`This is a tool of the MCP server “tracker” at ${origin}, which you share from there.`)
+    await terminal.shows("can do what you can do at that address")
+    await terminal.capture("shared-address-question")
+    await decide(terminal, "s")
+    await until(session, ({ state }) => state === "idle")
+    const results = (await entriesOf(session)).filter(({ type }) => type === "result")
+    assert.deepEqual(results.map(({ text, failed }) => [failed ?? false, text.includes("You said hello") || text.includes("[secret]")]), [[false, true], [false, true]])
+    assert.deepEqual(there.uses, ["echo", "tell"])
+
+    // The connection breaks after a call arrived. Nobody repeats that.
+    there.instead.set("tools/call", (response) => response.destroy())
+    const calls = there.asked("tools/call").length
+    await alex("POST", `/sessions/${session}/prompts`, { id: randomUUID(), text: "shared_tracker_echo: {}\nThen not." })
+    await until(session, ({ state }) => state === "idle")
+    assert.match((await entriesOf(session)).filter(({ type }) => type === "result").at(-1)!.text, /Nobody knows whether this happened/)
+    assert.equal(there.asked("tools/call").length, calls + 1)
+
+    // One that speaks as before works too, until Alex stops sharing it.
+    await terminal.escape()
+    await share("old")
+    await untilShared("tracker", "old")
+    const other = await startSession(connection, 'shared_old_echo: {"text":"hello"}', "Done.")
+    await allow(other)
+    await until(other, ({ state }) => state === "idle")
+    assert.deepEqual(old.uses, ["echo"])
+    await chooseToShare(terminal, "tracker")
+    await terminal.shows("Stop sharing “tracker”?")
+    await terminal.enter()
+    await untilShared("old")
+
+    // Nothing but its origin ever left the laptop.
+    const kept = `${JSON.stringify(await entriesOf(session))}${JSON.stringify(await alex("GET", "/shared-tools"))}`
+    assert.ok(kept.includes(origin))
+    for (const one of [key, "in-the-address", `${origin}/`]) assert.ok(!kept.includes(one), one)
+  } finally {
+    await laptop.serves({})
+    there.stop()
+    old.stop()
   }
 })
 

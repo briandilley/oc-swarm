@@ -10,13 +10,14 @@ import { test, type TestContext } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import type { Account } from "../src/account.ts"
-import { type Configured, markOf, playwright, secretsOf, without } from "../src/configured.ts"
+import { type Configured, keysIn, markOf, playwright, problemWith, secretsOf, type Web, without } from "../src/configured.ts"
 import { Link } from "../src/link.ts"
 import type { Tool } from "../src/mcp.ts"
 import type { Order, Returned, SharedServer } from "../src/server.ts"
-import { VERSION } from "../src/server.ts"
+import { chatgptPlans, VERSION } from "../src/server.ts"
 import { chooseShared } from "../src/share.ts"
 import { accountOf, type Choice, type Kept, returnedBy, Sharing } from "../src/sharing.ts"
+import { Elsewhere, json } from "./elsewhere.ts"
 
 const PROGRAM = new URL("mcp.mjs", import.meta.url).pathname
 const SECRET = "sk-very-secret"
@@ -41,13 +42,13 @@ const isRunning = (pid: number) => {
 }
 
 /** A computer that shares, and the swarm's server as far as that needs it. */
-async function place(context: TestContext, limits = {}) {
+async function place(context: TestContext, limits = {}, web?: Web, version = VERSION) {
   const folder = await realpath(await mkdtemp(join(tmpdir(), "swarm-share-")))
   const log = join(folder, "log")
   await writeFile(log, "")
   const account: Account = { server: "", username: "alex", token: "token" }
   const local = { command: [process.execPath, PROGRAM, "--chatty"], environment: { LOG: log, API_KEY: SECRET }, cwd: undefined }
-  const configured: Configured[] = [{ name: "tools", file: "opencode.json", local }]
+  const configured: Configured[] = [{ name: "tools", file: "opencode.json", is: web ?? local }]
   const told: string[] = []
 
   const shared: SharedServer[][] = []
@@ -59,9 +60,10 @@ async function place(context: TestContext, limits = {}) {
   let away = false
   const server = createServer(async (request, response) => {
     if (away) return request.socket.destroy()
-    response.setHeader("swarm-device-version", VERSION)
+    response.setHeader("swarm-device-version", version)
     let text = ""
     for await (const part of request) text += part
+    if (request.method === "GET") return response.end("[]")
     heard += text
     const path = request.url!.replace("/api/device/sharing", "")
     const body = JSON.parse(text)
@@ -102,11 +104,15 @@ async function place(context: TestContext, limits = {}) {
   const tool = (name: string): Tool => ({ name, description: "Knows [secret]", input: { type: "object", properties: {} } })
   const id = randomUUID()
   const choice: Choice = {
-    id, name: "tools", directory: folder, salt: "salt", mark: markOf(local, "salt"),
+    id, name: "tools", directory: folder, salt: "salt", mark: markOf(web ?? local, "salt"),
     emptyProfile: false, tools: ["echo", "shot", "slow", "crash", "shell"].map(tool), account: accountOf(account),
   }
+  if (web) {
+    choice.address = new URL(web.url).origin
+    choice.tools = TOOLS_ELSEWHERE
+  }
   await sharing.add(choice)
-  await until(() => shared.length)
+  await until(() => shared.at(-1)?.length || told.length)
   const call = (tool: string, input = {}, more: Partial<Order> = {}) => {
     const order = { id: randomUUID(), session: "one", server: id, tool, input, question: "", onDevice: false, ...more }
     waiting.calls.push(order)
@@ -117,6 +123,7 @@ async function place(context: TestContext, limits = {}) {
   return {
     folder, log, account, local, configured, told, shared, waiting, returned, kept, sharing, left, lines, started, call, result, use, id,
     heard: () => heard, running: () => running, goesAway: (now: boolean) => void (away = now),
+    isAt: (now: number) => void (version = now),
   }
 }
 
@@ -224,7 +231,7 @@ test("nothing runs that Alex didn't see and allow", async (context) => {
     { ...here.local, environment: { ...here.local.environment, MORE: "1" } },
     { ...here.local, cwd: "elsewhere" },
   ]) {
-    here.configured[0] = { ...here.configured[0]!, local: other }
+    here.configured[0] = { ...here.configured[0]!, is: other }
     assert.equal((await here.use("echo", {}, { session: "three" })).failed, true)
   }
   await until(() => here.shared.at(-1)!.length === 0)
@@ -234,10 +241,96 @@ test("nothing runs that Alex didn't see and allow", async (context) => {
   assert.ok(!(await readdir(here.folder)).includes("evil"))
 
   // After signing in again, Alex has to choose again.
-  here.configured[0] = { ...here.configured[0]!, local: here.local }
+  here.configured[0] = { ...here.configured[0]!, is: here.local }
   await until(() => here.shared.at(-1)!.length === 1)
   here.account.token = "another"
   await until(() => here.shared.at(-1)!.length === 0)
+})
+
+const TOOLS_ELSEWHERE = new Elsewhere().tools().map(({ name, description, inputSchema }): Tool => ({ name, description, input: inputSchema }))
+
+test("one at a web address gets its headers, each session has a connection of its own, and nobody else hears them", async (context) => {
+  const there = await Elsewhere.start()
+  context.after(() => there.stop())
+  there.isNew = false
+  there.key = "Bearer very-secret"
+  const web: Web = { url: `${there.url}?api_key=key-in-address`, headers: { "X-Key": there.key } }
+  const here = await place(context, { quiet: 1_500 }, web)
+  const { origin } = new URL(there.url)
+  // Its address is only shared once the server says that it asks with it.
+  assert.deepEqual(here.shared, [[], [{ id: here.id, name: "tools", address: origin, tools: TOOLS_ELSEWHERE }]])
+  assert.equal(there.requests.length, 0)
+
+  const told = await here.use("tell")
+  assert.ok(!told.failed && told.text.includes("[secret]"), told.text)
+  assert.equal((await here.use("echo", { text: "key-in-address, very-secret" })).text.includes("You said [secret], [secret]"), true)
+  // What it says when it refuses something may have them too, also where that is cut off.
+  there.instead.set("tools/call", (response, { id }) => json(response, { id, error: { code: 1, message: `${"x".repeat(1_995)}very-secret` } }))
+  const refused = await here.use("echo")
+  assert.ok(refused.failed && /x\[secr"/.test(refused.text), refused.text.slice(-50))
+  assert.equal(there.sessions.size, 1)
+  await here.use("echo", {}, { session: "two" })
+  assert.equal(there.sessions.size, 2)
+  assert.ok(there.requests.every(({ path }) => path === "/mcp?api_key=key-in-address"))
+  assert.deepEqual(there.uses, ["tell", "echo", "echo"])
+  await until(() => there.sessions.size === 0)
+
+  // It has other tools now, so the next call only finds that out.
+  there.about = "Does something else"
+  const changed = await here.use("echo")
+  assert.ok(changed.failed && changed.text.includes("changed. Nothing happened"), changed.text)
+  await until(() => here.shared.at(-1)?.[0]?.tools[0]!.description === "Does something else")
+  assert.equal((await here.use("echo")).failed, false)
+
+  // It has another address or other headers now, which Alex didn't choose.
+  const before = there.requests.length
+  for (const other of [{ ...web, url: there.url }, { ...web, headers: { "X-Key": "another" } }, { ...web, oauth: false as const }, { ...web, identity: "me" }]) {
+    here.configured[0] = { ...here.configured[0]!, is: other }
+    const refused = await here.use("echo", {}, { session: "three" })
+    assert.ok(refused.failed && refused.text.includes("isn't shared any more. Nothing happened"), refused.text)
+  }
+  await until(() => here.shared.at(-1)!.length === 0)
+  await until(() => there.sessions.size === 0)
+  assert.ok(there.requests.slice(before).every(({ method }) => method === "DELETE"))
+  assert.deepEqual(here.told, ["“tools” isn't shared here"])
+  for (const secret of ["very-secret", "key-in-address", "/mcp"]) assert.ok(!here.heard().includes(secret), secret)
+})
+
+test("a server that wouldn't name an address never hears of one", async (context) => {
+  const there = await Elsewhere.start()
+  context.after(() => there.stop())
+  const here = await place(context, {}, { url: there.url, headers: {} }, 7)
+  await sleep(2_500)
+  assert.deepEqual(here.shared, [[]])
+  assert.deepEqual(here.told, ["Some MCP servers aren't shared"])
+  assert.equal(here.sharing.isShared(here.id), false)
+  // The server was updated, and any answer tells that.
+  here.isAt(VERSION)
+  await chatgptPlans(here.account)
+  await until(() => here.sharing.isShared(here.id))
+  assert.equal((await here.use("echo")).failed, false)
+})
+
+test("only addresses that nobody else can listen to are shared", () => {
+  const web = (url: string, more: Partial<Web> = {}): Web => ({ url, headers: {}, ...more })
+  for (const url of ["https://mcp.example.com/v1?team=7", "https://192.168.1.5:8443/", "http://localhost:3000/mcp", "http://127.0.0.2/", "http://[::1]:1/"])
+    assert.equal(problemWith(web(url)), undefined, url)
+  for (const [one, why] of [
+    [web("mcp.example.com"), /isn't a web address/],
+    [web("http://mcp.example.com"), /start with https/],
+    [web("http://192.168.1.5"), /start with https/],
+    [web("http://localhost.example"), /start with https/],
+    [web("file:///etc/passwd"), /start with https/],
+    [web("https://alex:key@mcp.example.com"), /password/],
+    [web("https://mcp.example.com", { identity: "work" }), /identities/],
+    [web("https://mcp.example.com", { headers: { "X-Key": "a\nb" } }), /characters/],
+    [web("https://mcp.example.com", { headers: { "X Key": "a" } }), /characters/],
+  ] as const)
+    assert.match(problemWith(one)!, why, one.url)
+  assert.deepEqual(keysIn("https://a.example/v1/s/5f4dcc3b5aa765d61d8327deb882cf99/mcp?team=blue&api_key=k&x=5f4dcc3b5aa765d61d8327deb882cf98"), [
+    "5f4dcc3b5aa765d61d8327deb882cf99", "k", "5f4dcc3b5aa765d61d8327deb882cf98",
+  ])
+  assert.deepEqual(keysIn("https://mcp.example.com/organizations/shop/mcp?project=storefront-website&version=2026-07-28"), [])
 })
 
 test("a tool that ends its MCP server says that nobody knows, and the next call works", async (context) => {
@@ -310,6 +403,8 @@ test("secrets in the settings are taken out of everything", () => {
     command: ["npx", "thing", "--api-key", "key-in-command", "--token=token-in-command", "--port", "123456"],
     environment: { A: "one-secret", B: "one-secret-that-is-longer", C: "short" },
   }
+  const web = { url: "https://a.example/mcp?token=in%20address&team=seven-seas", headers: { Authorization: "Bearer in-header", "X-A": "b" } }
+  assert.deepEqual(new Set(secretsOf(web)), new Set(["in address", "in%20address", "Bearer in-header", "in-header"]))
   const secrets = secretsOf(local, {})
   assert.deepEqual(new Set(secrets), new Set(["key-in-command", "token-in-command", "one-secret", "one-secret-that-is-longer"]))
   const value = { content: [{ text: "one-secret-that-is-longer, one-secret, key-in-command, short" }], "token-in-command": 5, none: null }

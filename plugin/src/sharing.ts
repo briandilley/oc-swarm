@@ -9,15 +9,31 @@ import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import type { Account } from "./account.ts"
-import { type Configured, folderOf, markOf, playwright, secretsOf, without } from "./configured.ts"
+import { type Configured, folderOf, isWeb, type Local, markOf, playwright, secretsOf, type Web, without } from "./configured.ts"
 import { Pace, type Link } from "./link.ts"
 import { Copy, Failure, type Result, type Tool } from "./mcp.ts"
-import { type Access, giveBack, type Order, orders, type Part, Problem, type Returned, share, stopSharing } from "./server.ts"
+import {
+  type Access,
+  giveBack,
+  HAS_ADDRESSES,
+  type Order,
+  orders,
+  type Part,
+  Problem,
+  type Returned,
+  share,
+  type SharedServer,
+  stopSharing,
+  versionAt,
+} from "./server.ts"
+import { WebCopy } from "./web.ts"
 
 /** An MCP server that the person shares from this computer. Has nothing of its settings. */
 export type Choice = {
   id: string
   name: string
+  /** The scheme, host and port, if it is at a web address. The rest may have a key in it. */
+  address?: string
   /** The folder where it starts, which the person saw. */
   directory: string
   /** Recognizes the settings that the person saw. */
@@ -54,6 +70,8 @@ const LONGEST_WAIT = 15_000
 const MOST_ALLOWED = 1_000
 /** The server's limits. */
 const LONGEST_TEXT = 100_000
+/** Of what an MCP server says when it refuses something. */
+const LONGEST_REASON = 2_000
 const MOST_IMAGES = 4
 const LARGEST_IMAGES = 6 * 1024 * 1024
 const IMAGES = ["image/png", "image/jpeg", "image/webp", "image/gif"]
@@ -61,9 +79,11 @@ const IMAGES = ["image/png", "image/jpeg", "image/webp", "image/gif"]
 const NOT_SHARED = "This isn't shared any more. Nothing happened."
 const CHANGED = "The settings of this MCP server changed on the device, so it isn't shared any more. Nothing happened."
 
+/** What an agent uses, wherever the MCP server is. */
+type Connection = Pick<Copy, "tools" | "use" | "end" | "ended">
 type Used = {
   choice: Choice
-  copy: Promise<Copy>
+  copy: Promise<Connection>
   /** Ends it, also while it starts. */
   stop: AbortController
   calls: number
@@ -162,15 +182,20 @@ export class Sharing {
       this.account = account
       // Most people share nothing, and the server doesn't have to hear that.
       if (!account || (!choices.length && !tried)) continue
-      const what = JSON.stringify([account.token, choices.map(({ id, name, tools }) => [id, name, tools])])
+      // Its first answer tells how new it is. Until then, those with an address wait.
+      const names = (versionAt(account.server) ?? 0) >= HAS_ADDRESSES
+      const known = choices.filter(({ address }) => names || !address)
+      const servers = known.map(({ id, name, address, tools }): SharedServer => ({ id, name, ...(address ? { address } : {}), tools }))
+      const what = JSON.stringify([account.token, servers])
       if (what === this.known) continue
       tried = true
       try {
-        const servers = choices.map(({ id, name, tools }) => ({ id, name, tools }))
         await this.outside.request(account, (access) => share(access, this.window, servers))
         this.heardAt = Date.now()
-        this.now = choices
+        this.now = known
         this.known = what
+        if (known.length < choices.length && (versionAt(account.server) ?? 0) < HAS_ADDRESSES)
+          this.tellOnce(account.server, "Some MCP servers aren't shared", NO_ADDRESSES)
       } catch (error) {
         const { status, message } = error instanceof Problem ? error : { status: 0, message: "" }
         // Another OpenCode shares. This one takes over once that closes.
@@ -196,9 +221,9 @@ export class Sharing {
     // OpenCode doesn't answer. Nothing starts before it does.
     if (!all) return settings.found.filter(({ id }) => choices.some((one) => one.id === id))
     const found = choices.filter((choice) => {
-      const local = all.find(({ name }) => name === choice.name)?.local
-      if (local && markOf(local, choice.salt) === choice.mark) return true
-      if (local) this.tellOnce(choice.id, `“${choice.name}” isn't shared here`, "It has other settings than when you chose it.")
+      const { is } = all.find(({ name }) => name === choice.name) ?? {}
+      if (is && markOf(is, choice.salt) === choice.mark) return true
+      if (is) this.tellOnce(choice.id, `“${choice.name}” isn't shared here`, "It has other settings than when you chose it.")
       return false
     })
     this.settings = { at: Date.now(), choices: key, found }
@@ -293,17 +318,18 @@ export class Sharing {
     // Whoever has only the token, on another computer, can't say that this happened here.
     if (order.onDevice && !this.outside.keep[0].allowed.includes(order.question))
       return problem("This device doesn't know that the person allowed this. Nothing happened.")
-    const local = await this.settingsOf(choice)
-    if (!local) return problem(CHANGED)
+    const is = await this.settingsOf(choice)
+    if (!is) return problem(CHANGED)
     if (stop.aborted) return problem(NOT_SHARED)
-    const used = this.copyFor(key, choice, local)
+    const used = this.copyFor(key, choice, is)
     used.calls += 1
-    const secrets = secretsOf(local)
+    const secrets = secretsOf(is)
     try {
       const copy = await used.copy
       return returnedBy(without(secrets, await copy.use(order.tool, order.input, stop)))
     } catch (error) {
-      if (error instanceof Failure) throw new Failure(without(secrets, error.message))
+      // Shortened last, so that no half of a secret stays.
+      if (error instanceof Failure) throw new Failure(without(secrets, error.message).slice(0, LONGEST_REASON).toWellFormed())
       throw error
     } finally {
       used.calls -= 1
@@ -314,12 +340,12 @@ export class Sharing {
   /** Right before it starts, because the settings may have changed a moment ago. */
   private async settingsOf(choice: Choice) {
     const all = await this.outside.configured().catch(() => [])
-    const local = all.find(({ name }) => name === choice.name)?.local
-    return local && markOf(local, choice.salt) === choice.mark ? local : undefined
+    const { is } = all.find(({ name }) => name === choice.name) ?? {}
+    return is && markOf(is, choice.salt) === choice.mark ? is : undefined
   }
 
   /** Each session has its own, so that one can't see what another does. */
-  private copyFor(key: string, choice: Choice, local: NonNullable<Configured["local"]>) {
+  private copyFor(key: string, choice: Choice, is: Local | Web) {
     const before = this.copies.get(key)
     if (before) return before
     if (this.copies.size >= this.limits.copies) {
@@ -330,12 +356,12 @@ export class Sharing {
     }
     const stop = new AbortController()
     const start = async () => {
-      const copy = await startCopy(choice, local, stop.signal)
+      const copy = await connect(choice, is, stop.signal)
       const over = () => copy.end()
       stop.signal.addEventListener("abort", over)
       try {
         // What the person allowed was for the tools that they know.
-        const tools = without(secretsOf(local), await copy.tools(stop.signal))
+        const tools = without(secretsOf(is), await copy.tools(stop.signal))
         if (JSON.stringify(tools) !== JSON.stringify(choice.tools)) {
           await this.change((kept) => {
             const known = kept.choices.find(({ id }) => id === choice.id)
@@ -370,9 +396,16 @@ export class Sharing {
 }
 
 const TOO_OLD = "The swarm's server is too old for that. Ask its administrator to update it."
+/** It would ask people without saying where a tool works. */
+export const NO_ADDRESSES = "The swarm's server is too old for MCP servers at a web address. Ask its administrator to update it."
 
-/** Starts one as the person chose it. */
-export async function startCopy({ directory, emptyProfile }: Pick<Choice, "directory" | "emptyProfile">, local: NonNullable<Configured["local"]>, left: AbortSignal) {
+type How = Pick<Choice, "directory" | "emptyProfile">
+
+/** Gets one ready as the person chose it. */
+export const connect = (how: How, is: Local | Web, left: AbortSignal): Promise<Connection> =>
+  isWeb(is) ? WebCopy.start(is, left) : startCopy(how, is, left)
+
+async function startCopy({ directory, emptyProfile }: How, local: Local, left: AbortSignal) {
   const { command, environment } = local
   const known = emptyProfile ? playwright(local) : undefined
   // It may read the files where it starts, and a browser can send those anywhere.

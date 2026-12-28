@@ -1,13 +1,14 @@
 // Asks the person which of their MCP servers remote agents may use. Nothing is shared before
-// they saw the exact command, where it comes from, and that it works outside the sandbox.
+// they saw the exact command or address, where it comes from, and that it works outside the sandbox.
 
 import type { Context } from "@opencode/plugin/tui/context"
 import { randomUUID } from "node:crypto"
 
 import type { Account } from "./account.ts"
-import { type Configured, folderOf, markOf, playwright, secretsOf, without } from "./configured.ts"
+import { type Configured, folderOf, isWeb, keysIn, type Local, markOf, playwright, problemWith, secretsOf, type Web, without } from "./configured.ts"
 import { Failure } from "./mcp.ts"
-import { accountOf, type Choice, type Sharing, startCopy } from "./sharing.ts"
+import { HAS_ADDRESSES, versionAt } from "./server.ts"
+import { accountOf, type Choice, connect, NO_ADDRESSES, type Sharing } from "./sharing.ts"
 import { inLine, visible } from "./text.ts"
 
 /** More doesn't fit in a small terminal, and nobody can agree to what they can't see. */
@@ -15,6 +16,8 @@ const LONGEST_COMMAND = 400
 /** The server's limit. */
 const MOST_TOOLS = 64
 const LONGEST_COMPLAINT = 400
+/** Enough of a key to recognize it. */
+const BEGINNING = 8
 
 export async function chooseShared(from: {
   context: Context
@@ -44,17 +47,18 @@ export async function chooseShared(from: {
     placeholder: "Search MCP servers",
     options: [...names].map((name) => {
       const before = shared.find((one) => one.name === name)
-      const { local } = configured.find((one) => one.name === name) ?? {}
-      const state = before ? (sharing.isShared(before.id) ? "Shared" : "Not shared here") : local ? "" : "Can't be shared yet"
-      return { title: inLine(name), value: name, description: local && commandOf(local.command), footer: state }
+      const { is } = configured.find((one) => one.name === name) ?? {}
+      const cant = is && isWeb(is) && problemWith(is)
+      const state = before ? (sharing.isShared(before.id) ? "Shared" : "Not shared here") : cant ? "Can't be shared yet" : ""
+      return { title: inLine(name), value: name, description: is && whereIs(is), footer: state }
     }),
   })
   if (name === undefined) return
 
-  const { local, file = "" } = configured.find((one) => one.name === name) ?? {}
+  const { is, file = "" } = configured.find((one) => one.name === name) ?? {}
   const before = shared.find((one) => one.name === name)
   let again = false
-  if (before && local && markOf(local, before.salt) !== before.mark) {
+  if (before && is && markOf(is, before.salt) !== before.mark) {
     const what = await dialog.select({
       title: `“${inLine(name)}” isn't what you shared`,
       options: [
@@ -76,27 +80,71 @@ export async function chooseShared(from: {
     return toast.show({ message: `Your remote agents can't use “${inLine(name)}” any more.`, variant: "success" })
   }
 
-  if (!local) {
-    const message =
-      "It isn't on this computer but at a web address, and only OpenCode has the sign-in for it. For now, agents can only " +
-      "use MCP servers that OpenCode starts here."
-    return dialog.alert({ title: `“${inLine(name)}” can't be shared yet`, message })
+  // It was just taken out of the settings.
+  if (!is) return
+  if (isWeb(is)) {
+    const why = (versionAt(account.server) ?? HAS_ADDRESSES) < HAS_ADDRESSES ? NO_ADDRESSES : problemWith(is)
+    if (why) return dialog.alert({ title: `“${inLine(name)}” can't be shared yet`, message: why })
   }
+  const about = { context, name: inLine(name), file: inLine(format.path(file)), directory }
+  const agreed = isWeb(is) ? await agreeToAddress(about, is) : await agreeToStart(about, is)
+  if (!agreed) return
+  const choice: Omit<Choice, "tools" | "mark"> = {
+    id: randomUUID(),
+    name,
+    ...(isWeb(is) ? { address: new URL(is.url).origin } : {}),
+    directory,
+    salt: randomUUID(),
+    ...agreed,
+    account: accountOf(account),
+  }
+  const mark = markOf(is, choice.salt)
+  let tools: Choice["tools"]
+  try {
+    const message = isWeb(is) ? `Asking “${inLine(name)}” for its tools…` : `Starting “${inLine(name)}” to see its tools…`
+    tools = await from.patiently(toolsOf(choice, is, from.left), message)
+  } catch (error) {
+    const { message, cause } = error as Failure
+    // Only shown here, because it may have secrets.
+    const why = typeof cause === "string" ? cause.trim().slice(-LONGEST_COMPLAINT) : cause instanceof Error ? cause.message : message
+    const [title, shown] = [isWeb(is) ? "can't be used" : "didn't start", visible(why)]
+    const fits = shown.length > LONGEST_COMPLAINT ? `${shown.slice(0, LONGEST_COMPLAINT)}…` : shown
+    return dialog.alert({ title: `“${inLine(name)}” ${title}`, message: fits })
+  }
+  if (!tools.length || tools.length > MOST_TOOLS) {
+    const message = tools.length
+      ? `It has ${tools.length} tools, and ${MOST_TOOLS} is the most that agents can get from one MCP server.`
+      : "It has no tools."
+    return dialog.alert({ title: `“${inLine(name)}” can't be shared`, message })
+  }
+  await sharing.add({ ...choice, mark, tools })
+  toast.show({
+    title: `Your remote agents can use “${inLine(name)}”`,
+    message: `It has ${tools.length} ${tools.length === 1 ? "tool" : "tools"}. Run /swarm-share again to stop sharing it.`,
+    variant: "success",
+  })
+}
+
+type About = { context: Context; name: string; file: string; directory: string }
+const label = { confirm: "Continue", cancel: "Cancel" }
+
+/** Shows what starts, and returns how the person wants it, if they do. */
+async function agreeToStart({ context, name, file, directory }: About, local: Local) {
+  const { dialog, format } = context.ui
   const known = playwright(local)
   const command = commandOf(local.command)
   const settings = Object.keys(local.environment).map(inLine).join(", ")
   const folder = known?.anywhere ? "An empty one" : inLine(format.path(folderOf(local, directory)))
   if (command.length + settings.length + folder.length > LONGEST_COMMAND) {
     const message = "Its command is too long to show here, and you should see what you share. Put it in a script, then try again."
-    return dialog.alert({ title: `“${inLine(name)}” can't be shared`, message })
+    return void (await dialog.alert({ title: `“${name}” can't be shared`, message }))
   }
   // In two parts, so that all of it fits on the screen.
-  const label = { confirm: "Continue", cancel: "Cancel" }
   const seen = await dialog.confirm({
-    title: `Is this the “${inLine(name)}” that you mean?`,
+    title: `Is this the “${name}” that you mean?`,
     message: [
       command,
-      `From: ${inLine(format.path(file))}`,
+      `From: ${file}`,
       `Folder: ${folder}`,
       ...(settings ? [`Settings: ${settings}`, "The values of those stay on this computer."] : []),
     ].join("\n\n"),
@@ -104,7 +152,7 @@ export async function chooseShared(from: {
   })
   if (!seen) return
   const agreed = await dialog.confirm({
-    title: `Share “${inLine(name)}” with your remote agents?`,
+    title: `Share “${name}” with your remote agents?`,
     message: [
       "Its tools work outside the sandbox, on this computer and in your network. Each session gets a copy of its own, and " +
         "asks you before it uses that for the first time. This only works while OpenCode is open.",
@@ -115,7 +163,7 @@ export async function chooseShared(from: {
   if (!agreed) return
   let emptyProfile = Boolean(known)
   if (!known) {
-    if (!(await sure(dialog, `Share “${inLine(name)}”?`, "Share it"))) return
+    if (!(await sure(dialog, `Share “${name}”?`, "Share it"))) return
   } else if (!known.isolated) {
     const profile = await dialog.select({
       title: "Which browser profile may agents use?",
@@ -138,37 +186,40 @@ export async function chooseShared(from: {
       emptyProfile = false
     }
   }
+  return { emptyProfile }
+}
 
-  const choice: Omit<Choice, "tools" | "mark"> = {
-    id: randomUUID(),
-    name,
-    directory,
-    salt: randomUUID(),
-    emptyProfile,
-    account: accountOf(account),
+/** The same for one at a web address. */
+async function agreeToAddress({ context, name, file }: About, { url, headers }: Web) {
+  const { dialog } = context.ui
+  // As it is really asked for, so that no other letters look like the ones that people know.
+  const address = inLine(new URL(url).href)
+  const names = Object.keys(headers).map(inLine).join(", ")
+  if (address.length + names.length > LONGEST_COMMAND) {
+    const message = "Its address and the names of its headers are too long to show here, and you should see what you share."
+    return void (await dialog.alert({ title: `“${name}” can't be shared`, message }))
   }
-  const mark = markOf(local, choice.salt)
-  let tools: Choice["tools"]
-  try {
-    tools = await from.patiently(toolsOf(choice, local, from.left), `Starting “${inLine(name)}” to see its tools…`)
-  } catch (error) {
-    const { message, cause } = error as Failure
-    // Only shown here, because it may have secrets.
-    const why = typeof cause === "string" ? cause.trim().slice(-LONGEST_COMPLAINT) : cause instanceof Error ? cause.message : message
-    return dialog.alert({ title: `“${inLine(name)}” didn't start`, message: visible(why) })
-  }
-  if (!tools.length || tools.length > MOST_TOOLS) {
-    const message = tools.length
-      ? `It has ${tools.length} tools, and ${MOST_TOOLS} is the most that agents can get from one MCP server.`
-      : "It has no tools."
-    return dialog.alert({ title: `“${inLine(name)}” can't be shared`, message })
-  }
-  await sharing.add({ ...choice, mark, tools })
-  toast.show({
-    title: `Your remote agents can use “${inLine(name)}”`,
-    message: `It has ${tools.length} ${tools.length === 1 ? "tool" : "tools"}. Run /swarm-share again to stop sharing it.`,
-    variant: "success",
+  const keys = keysIn(url).map((key) => `“${inLine(key.slice(0, BEGINNING))}…”`)
+  const seen = await dialog.confirm({
+    title: `Is this the “${name}” that you mean?`,
+    message: [
+      address,
+      `From: ${file}`,
+      ...(keys.length ? [`${keys.join(" and ")} in it looks like a key. The swarm and your agents don't get it.`] : []),
+      ...(names ? [`Headers: ${names}`, "The values of those only go to this address."] : []),
+    ].join("\n\n"),
+    label,
   })
+  if (!seen) return
+  const agreed = await dialog.confirm({
+    title: `Share “${name}” with your remote agents?`,
+    message:
+      "Agents get what you can do there, and that service can't tell them from you. Each session asks you before it uses " +
+      "it for the first time. This only works while OpenCode is open.",
+    label,
+  })
+  if (!agreed || !(await sure(dialog, `Share “${name}”?`, "Share it"))) return
+  return { emptyProfile: false }
 }
 
 const CANT_TELL =
@@ -188,10 +239,10 @@ async function sure(dialog: Context["ui"]["dialog"], title: string, share: strin
   return answer === true
 }
 
-async function toolsOf(choice: Pick<Choice, "directory" | "emptyProfile">, local: NonNullable<Configured["local"]>, left: AbortSignal) {
-  const copy = await startCopy(choice, local, left)
+async function toolsOf(choice: Pick<Choice, "directory" | "emptyProfile">, is: Local | Web, left: AbortSignal) {
+  const copy = await connect(choice, is, left)
   try {
-    return without(secretsOf(local), await copy.tools(left))
+    return without(secretsOf(is), await copy.tools(left))
   } finally {
     copy.end()
   }
@@ -200,3 +251,6 @@ async function toolsOf(choice: Pick<Choice, "directory" | "emptyProfile">, local
 /** The command so that people see where each part ends, and all that is in it. */
 const commandOf = (command: string[]) =>
   command.map((one) => (/^[\w@%+=:,./~-]+$/.test(one) ? one : JSON.stringify(inLine(one)))).join(" ")
+
+/** In a list, where a key in an address doesn't have to show. */
+const whereIs = (is: Local | Web) => (isWeb(is) ? inLine(URL.parse(is.url)?.origin ?? "") : commandOf(is.command))
