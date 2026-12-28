@@ -98,6 +98,7 @@ function SessionState({ session }: { session: Session }) {
 
 export function Sessions() {
   const sessions = useApi<Session[]>("/sessions")
+  const missing = useApi<string[]>("/sessions/missing")
   return (
     <Page
       title="Sessions"
@@ -108,6 +109,16 @@ export function Sessions() {
         </Button>
       }
     >
+      {missing.data && missing.data.length > 0 && (
+        <Alert role="region" color="yellow" title="Some sessions may be missing" mb="md">
+          The server was restored from a backup. Sessions from after it come back from these machines:
+          {missing.data.map((why) => (
+            <Text key={why} size="sm" mt="xs" style={{ overflowWrap: "anywhere" }}>
+              {why}
+            </Text>
+          ))}
+        </Alert>
+      )}
       <Loaded query={sessions}>
         {(all) =>
           all.length === 0 ? (

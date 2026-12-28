@@ -1210,6 +1210,22 @@ test("Riley adds files to prompts", async () => {
   await heading(riley, "Sessions")
 })
 
+test("Riley hears after a restore why sessions may be missing", async () => {
+  const why = [
+    "Linux containers: This is offline. They come back once it is online again.",
+    "Workshop: The worker on this host is too old to bring them back. Ask an administrator to update it.",
+  ]
+  await riley.route("**/api/sessions/missing", (route) => route.fulfill({ json: why }))
+  await riley.reload()
+  const notice = riley.getByRole("region", { name: "Some sessions may be missing" })
+  for (const one of why) await expect(notice.getByText(one)).toBeVisible()
+  await riley.screenshot({ path: "test-results/sessions-missing.png" })
+  await riley.unroute("**/api/sessions/missing")
+  await riley.reload()
+  await heading(riley, "Sessions")
+  await expect(notice).toBeHidden()
+})
+
 test("Riley starts from a Git repository", async () => {
   // Its machine gets an image with Git, and may reach the Git host.
   await changeMachine({
