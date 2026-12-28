@@ -33,6 +33,8 @@ actions! {
     DeviceSignedIn "device.signed_in" "Signed in a device"
     DeviceRefused "device.refused" "Refused a device"
     DeviceSignedOut "device.signed_out" "Signed out a device"
+    SharingStarted "device.sharing_started" "Started sharing tools of a device"
+    SharingStopped "device.sharing_stopped" "Stopped sharing tools of a device"
     HostAdded "host.added" "Added a host"
     HostRenamed "host.renamed" "Renamed a host"
     HostRemoved "host.removed" "Removed a host"

@@ -16,7 +16,7 @@ use super::{
     machines::{self, MachineView},
     prompt_files,
     request::{Body, FromDevice},
-    sessions,
+    sessions, sharing,
 };
 use crate::{
     access::Access,
@@ -27,6 +27,7 @@ use crate::{
     identity::{Identity, SignedIn},
     providers::{Provider, Service},
     sandboxes::Sandboxes,
+    sharing::Sharing,
     token::Token,
     vault::Secret,
 };
@@ -109,6 +110,7 @@ pub fn device_router() -> Router<App> {
         .merge(sessions)
         // Only takes files, which nobody can get back from here.
         .merge(prompt_files::router())
+        .merge(sharing::device_router())
         .layer(middleware::from_fn(check_version))
         // Everyone can leave, however old their device is.
         .route("/sign-out", post(sign_out))
@@ -192,8 +194,13 @@ async fn token(
     }))
 }
 
-async fn sign_out(State(identity): State<Identity>, by: SignedIn) -> Result<StatusCode, Problem> {
+async fn sign_out(
+    State(identity): State<Identity>,
+    State(sharing): State<Sharing>,
+    by: SignedIn,
+) -> Result<StatusCode, Problem> {
     identity.end_sign_in(&by, by.id).await?;
+    sharing.forget(by.user_id, by.id);
     Ok(StatusCode::NO_CONTENT)
 }
 

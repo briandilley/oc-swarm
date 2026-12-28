@@ -16,6 +16,7 @@ mod prompt_files;
 mod request;
 mod sandboxes;
 mod sessions;
+mod sharing;
 mod terminals;
 mod usage;
 
@@ -34,7 +35,7 @@ use crate::{
     access::Access, agents::Agents, ai::AiConnections, claude::ClaudePlans, database::Database,
     devices::Devices, files::Files, git::GitConnections, hosts::Hosts, identity::Identity,
     lasting::Lasting, people::People, prompt_files::PromptFiles, repositories::Clones,
-    sandboxes::Sandboxes, sessions::Sessions, terminals::Terminals, worker,
+    sandboxes::Sandboxes, sessions::Sessions, sharing::Sharing, terminals::Terminals, worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -70,6 +71,7 @@ struct App {
     prompt_files: PromptFiles,
     sandboxes: Sandboxes,
     sessions: Sessions,
+    sharing: Sharing,
     terminals: Terminals,
     address: Address,
 }
@@ -116,6 +118,7 @@ pub fn router(
         terminals: Terminals::new(sandboxes.clone(), lasting.clone()),
         lasting,
         sandboxes,
+        sharing: agents.sharing().clone(),
         agents,
         access,
         ai,
@@ -145,6 +148,7 @@ pub fn router(
         .merge(prompt_files::router())
         .merge(sandboxes::router())
         .merge(sessions::router())
+        .merge(sharing::router())
         .merge(terminals::router())
         .merge(usage::router())
         .fallback(async || Problem::NOT_FOUND)

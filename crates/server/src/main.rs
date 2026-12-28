@@ -33,6 +33,8 @@ mod sandboxes;
 mod session;
 mod sessions;
 mod settings;
+mod shared_calls;
+mod sharing;
 mod stops;
 mod terminals;
 mod token;
@@ -228,6 +230,7 @@ async fn prepare(
                 return Ok(false);
             }
             usage::set_time_zone(&database.pool, &time_zone).await?;
+            shared_calls::close_all(&database.pool).await?;
             print_setup_link(&identity, &url).await?;
             anyhow::Ok(true)
         };
@@ -247,6 +250,7 @@ async fn prepare(
     }
     database.mark_prepared();
     tracing::info!("database is ready");
+    tokio::spawn(async move { shared_calls::forget_old(&database.pool).await });
     Ok(())
 }
 

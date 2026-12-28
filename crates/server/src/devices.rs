@@ -103,6 +103,37 @@ impl Devices {
         Self { pool }
     }
 
+    /// What a device calls itself.
+    pub async fn name(&self, device: &SignedIn) -> sqlx::Result<Option<String>> {
+        sqlx::query_scalar("SELECT device FROM sign_ins WHERE id = $1 AND device IS NOT NULL")
+            .bind(device.id)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    /// Records whether a device shares any of its tools, if that is new. Administrators can
+    /// read that, but not what it shares. Closing OpenCode for a while changes nothing.
+    pub async fn note_sharing(&self, by: &SignedIn, shares: bool) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let changed = sqlx::query("UPDATE sign_ins SET shares = $2 WHERE id = $1 AND shares <> $2")
+            .bind(by.id)
+            .bind(shares)
+            .execute(&mut *change)
+            .await?;
+        if changed.rows_affected() == 1 {
+            let action = if shares {
+                Action::SharingStarted
+            } else {
+                Action::SharingStopped
+            };
+            Entry::new(action)
+                .by(&by.username)
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await
+    }
+
     /// Returns the code to show, and the secret that the device asks with.
     pub async fn start(&self, name: &DeviceName) -> sqlx::Result<(Code, Token)> {
         let (code, secret) = (Code::new(), Token::new());

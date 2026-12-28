@@ -34,6 +34,8 @@ use crate::{
     prompt_files::{PromptFiles, Ready},
     providers::Service,
     redact::Keys,
+    shared_calls::{self, SharedCalls, Wanted as WantedCall},
+    sharing::{Returned, Sharing},
     stops, usage,
 };
 
@@ -68,6 +70,10 @@ const MINUTES_TO_COUNT: i32 = 3;
 const MINUTES_TO_DELETE: i32 = 5;
 const GIVE_UP_EVERY: Duration = Duration::from_secs(10);
 
+const GIVE_BACK_EVERY: Duration = Duration::from_secs(1);
+/// How long the server keeps what a shared tool returned for a daemon that is away.
+const LONGEST_LOSS: Duration = Duration::from_secs(60);
+
 #[derive(Clone)]
 pub struct Agents(Arc<Inner>);
 
@@ -79,7 +85,9 @@ struct Inner {
     files: PromptFiles,
     /// The daemons it is connected to.
     followed: Mutex<HashMap<Uuid, Arc<Followed>>>,
-    live: Live,
+    live: Arc<Live>,
+    sharing: Sharing,
+    shared_calls: SharedCalls,
 }
 
 #[derive(Default)]
@@ -207,14 +215,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Agents {
     pub fn new(pool: PgPool, hosts: Hosts, ai: AiConnections, files: PromptFiles) -> Self {
+        let live = Arc::<Live>::default();
+        let sharing = Sharing::default();
+        let shared_calls =
+            SharedCalls::new(pool.clone(), ai.clone(), live.clone(), sharing.clone());
         Self(Arc::new(Inner {
+            live,
+            sharing,
+            shared_calls,
             folders: Folders::new(pool.clone(), hosts.clone()),
             pool,
             hosts,
             ai,
             files,
             followed: Mutex::default(),
-            live: Live::default(),
         }))
     }
 
@@ -274,6 +288,16 @@ impl Agents {
     /// What happens in all sessions right now.
     pub fn live(&self) -> &Live {
         &self.0.live
+    }
+
+    /// The tools that people share from their devices.
+    pub fn sharing(&self) -> &Sharing {
+        &self.0.sharing
+    }
+
+    /// Has the shared tools that a session uses look at once whether they may go on.
+    pub fn check_shared_calls(&self, session: Uuid) {
+        self.0.shared_calls.look(session);
     }
 
     /// Compares the workspace of a session with how it started, or says why it can't.
@@ -386,7 +410,7 @@ impl Agents {
 
 impl Inner {
     /// Ends when the connection does. The next look connects again.
-    async fn follow(&self, agent: &Agent, followed: &Followed) -> anyhow::Result<()> {
+    async fn follow(self: &Arc<Self>, agent: &Agent, followed: &Followed) -> anyhow::Result<()> {
         // Before it has any keys, so that nothing goes on in a deleted session.
         self.delete(agent, true).await;
         let deleting = async {
@@ -478,13 +502,15 @@ impl Inner {
         Ok(more)
     }
 
-    async fn listen(&self, agent: &Agent, followed: &Followed) -> anyhow::Result<()> {
+    async fn listen(self: &Arc<Self>, agent: &Agent, followed: &Followed) -> anyhow::Result<()> {
         // Those of connections that end in the meantime stay in here, because the agent may
         // still repeat them.
         let mut keys = Keys::default();
         keys.add(self.ai.keys(agent.owner_id).await?);
         // It may still have keys from before the server lost it.
         let mut sent = None;
+        let mut offered = None;
+        let mut offers = self.sharing.changes();
         let positions: Vec<(Uuid, i64)> = sqlx::query_as(
             "SELECT id, coalesce((SELECT max(source) FROM session_entries WHERE session_id = s.id), 0)
              FROM sessions s WHERE agent_id = $1 AND NOT lost",
@@ -511,6 +537,7 @@ impl Inner {
                     self.receive(agent, followed, &mut known, &keys, &line).await?;
                 }
                 () = followed.more.notified() => {
+                    self.offer_tools(agent, &mut offered).await?;
                     self.deliver(agent, followed, &mut keys, &mut sent).await?;
                     deliver.reset();
                 }
@@ -520,10 +547,12 @@ impl Inner {
                     self.deliver(agent, followed, &mut keys, &mut sent).await?;
                     deliver.reset();
                 }
+                _ = offers.changed() => self.offer_tools(agent, &mut offered).await?,
                 _ = deliver.tick() => {
                     if heard.elapsed() > SILENCE_TIMEOUT {
                         bail!("it stopped answering");
                     }
+                    self.offer_tools(agent, &mut offered).await?;
                     self.deliver(agent, followed, &mut keys, &mut sent).await?;
                     // However long that took, what the daemon says gets its turn too.
                     deliver.reset();
@@ -621,8 +650,93 @@ impl Inner {
         Ok(())
     }
 
-    async fn receive(
+    /// Gives a daemon the tools that its owner shares, if they are others than before.
+    async fn offer_tools(
         &self,
+        agent: &Agent,
+        offered: &mut Option<(usize, u64)>,
+    ) -> anyhow::Result<()> {
+        let owner = agent.owner_id;
+        let devices = self.sharing.devices(owner);
+        if !devices.is_empty() {
+            let signed_in: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM current_sign_ins WHERE id = ANY($1) AND user_id = $2",
+            )
+            .bind(&devices)
+            .bind(owner)
+            .fetch_all(&self.pool)
+            .await?;
+            for device in devices.iter().filter(|one| !signed_in.contains(one)) {
+                self.sharing.forget(owner, *device);
+            }
+        }
+        let version = self.sharing.version(owner);
+        if *offered == Some(version) {
+            return Ok(());
+        }
+        let body = json!({ "tools": self.sharing.offers(owner) });
+        let answer = self.ask(agent, "tools", &body).await?;
+        if !answer.status().is_success() {
+            bail!("it refused the shared tools");
+        }
+        *offered = Some(version);
+        Ok(())
+    }
+
+    /// Lets an agent use a shared tool, in the background.
+    fn use_shared(self: &Arc<Self>, agent: &Agent, session: Uuid, wanted: WantedCall) {
+        let whose = shared_calls::Agent {
+            id: agent.id,
+            owner: agent.owner_id,
+        };
+        let call = wanted.id;
+        if !self.shared_calls.begin(whose, session, call) {
+            return;
+        }
+        let (inner, agent) = (self.clone(), agent.clone());
+        tokio::spawn(async move {
+            let returned = inner.shared_calls.run(whose, session, wanted).await;
+            let mut away_since = None;
+            // Tries again for as long as the agent waits.
+            while inner.shared_calls.is_going(agent.id, call)
+                && !inner.give_back(&agent, call, &returned).await
+            {
+                if lock(&inner.followed).contains_key(&agent.id) {
+                    away_since = None;
+                } else if away_since.get_or_insert_with(Instant::now).elapsed() > LONGEST_LOSS {
+                    // Once it is back, it asks about this and hears that nobody knows.
+                    break;
+                }
+                sleep(GIVE_BACK_EVERY).await;
+            }
+            inner.shared_calls.finish(agent.id, call);
+        });
+    }
+
+    /// Hands over what a shared tool returned. Returns whether the daemon has it.
+    async fn give_back(&self, agent: &Agent, call: Uuid, returned: &Returned) -> bool {
+        let given = self.ask(agent, &format!("calls/{call}"), returned).await;
+        given.is_ok_and(|answer| answer.status().is_success())
+    }
+
+    /// After a daemon was away, ends the calls that it forgot, and answers those that the
+    /// server forgot. Doing one again could do something twice.
+    async fn compare_calls(&self, agent: &Agent, waiting: &[Uuid]) -> anyhow::Result<()> {
+        for call in self.shared_calls.compare(agent.id, waiting) {
+            let returned = Returned::problem(
+                "The swarm's server lost this call. Nobody knows whether it happened, so check \
+                 that before you try again.",
+            );
+            if !self.give_back(agent, call, &returned).await {
+                // The next connection starts with this again.
+                bail!("it can't take back a call that was lost");
+            }
+        }
+        Ok(())
+    }
+
+    async fn receive(
+        self: &Arc<Self>,
         agent: &Agent,
         followed: &Followed,
         known: &mut HashSet<Uuid>,
@@ -644,6 +758,11 @@ impl Inner {
             followed.more.notify_one();
             return Ok(());
         }
+        if session.is_none() && entry.get("type") == Some(&json!("calling")) {
+            let ids = entry.remove("ids").unwrap_or_default();
+            let waiting: Vec<Uuid> = serde_json::from_value(ids).unwrap_or_default();
+            return self.compare_calls(agent, &waiting).await;
+        }
         // Others only say that it is still there.
         let Some(session) = session else {
             return Ok(());
@@ -662,6 +781,20 @@ impl Inner {
             known.insert(session);
         }
         let mut entry = Value::Object(entry);
+        if number.is_none() && entry["type"] == "call" {
+            match serde_json::from_value(entry) {
+                Ok(wanted) => self.use_shared(agent, session, wanted),
+                Err(_) => tracing::warn!(agent = %agent.id, "an agent daemon sent a damaged call"),
+            }
+            return Ok(());
+        }
+        if number.is_none() && entry["type"] == "call-over" {
+            let call = entry["id"].as_str().and_then(|id| id.parse().ok());
+            if let Some(call) = call {
+                self.shared_calls.end(agent.id, call);
+            }
+            return Ok(());
+        }
         // A key can be split between their parts, so these are cleaned as a whole.
         if number.is_none() && (entry["type"] == "writing" || entry["type"] == "more") {
             self.live.write(session, &entry, keys);
@@ -819,7 +952,7 @@ impl Inner {
         let answers: Vec<(Uuid, String, String, String)> = sqlx::query_as(
             "SELECT session_id, q.id, answer, reason
              FROM session_questions q JOIN sessions s ON s.id = session_id
-             WHERE agent_id = $1 AND answer IS NOT NULL",
+             WHERE agent_id = $1 AND answer IS NOT NULL AND q.device IS NULL",
         )
         .bind(agent.id)
         .fetch_all(&self.pool)

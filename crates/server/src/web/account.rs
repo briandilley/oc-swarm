@@ -21,6 +21,7 @@ use crate::{
     database::Database,
     identity::{Attempt, Identity, Invited, SetUp, SignInSummary, SignedIn, parse_username},
     password::Password,
+    sharing::Sharing,
     terminals::Terminals,
     token::Token,
 };
@@ -224,11 +225,13 @@ async fn sign_ins(
 async fn end_sign_in(
     State(identity): State<Identity>,
     State(terminals): State<Terminals>,
+    State(sharing): State<Sharing>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
 ) -> Result<StatusCode, Problem> {
     identity.end_sign_in(&by, id).await?;
     terminals.end_later(by.user_id, Which::SignIn(id.to_string()));
+    sharing.forget(by.user_id, id);
     Ok(StatusCode::NO_CONTENT)
 }
 

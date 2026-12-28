@@ -8,7 +8,7 @@ use crate::{
     live::Update,
     prompt_files::{LISTED, Listed},
     redact::Keys,
-    usage,
+    shared_calls, usage,
 };
 
 pub const LONGEST_ID: usize = 200;
@@ -16,7 +16,12 @@ const LONGEST_TITLE: usize = 200;
 
 /// Keeps what an agent asks, and what became of it. A daemon that restarted doesn't
 /// know its questions any more, so nobody can answer them.
-pub async fn question(pool: &PgPool, session: Uuid, entry: Value) -> sqlx::Result<Vec<Update>> {
+///
+/// The server asks about shared tools itself. A daemon can't pretend to, or answer that.
+pub async fn question(pool: &PgPool, session: Uuid, mut entry: Value) -> sqlx::Result<Vec<Update>> {
+    if entry["kind"] == shared_calls::KIND {
+        entry["kind"] = "unknown".into();
+    }
     let mut change = pool.begin().await?;
     if !lock_session(&mut change, session).await? {
         return Ok(Vec::new());
@@ -39,7 +44,7 @@ pub async fn question(pool: &PgPool, session: Uuid, entry: Value) -> sqlx::Resul
         }
         Some("settled") => {
             let open =
-                sqlx::query("DELETE FROM session_questions WHERE session_id = $1 AND id = $2")
+                sqlx::query("DELETE FROM session_questions WHERE session_id = $1 AND id = $2 AND device IS NULL")
                     .bind(session)
                     .bind(&id)
                     .execute(&mut *change)
@@ -53,6 +58,7 @@ pub async fn question(pool: &PgPool, session: Uuid, entry: Value) -> sqlx::Resul
             let ids: Vec<&str> = ids.filter_map(Value::as_str).collect();
             let gone: Vec<String> = sqlx::query_scalar(
                 "DELETE FROM session_questions WHERE session_id = $1 AND NOT id = ANY($2)
+                     AND device IS NULL
                  RETURNING id",
             )
             .bind(session)
@@ -147,7 +153,7 @@ pub async fn lock_session(change: &mut PgConnection, session: Uuid) -> sqlx::Res
 
 /// Saves an entry of a session that is locked, unless it has this one already. Show it
 /// on open pages afterward.
-async fn add_entry(
+pub async fn add_entry(
     change: &mut PgConnection,
     session: Uuid,
     source: Option<i64>,

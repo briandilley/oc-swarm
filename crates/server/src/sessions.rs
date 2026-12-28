@@ -27,6 +27,7 @@ use crate::{
     repositories::{Clones, DISCONNECTED, Repository, STOPPED},
     sandboxes::{Denied, Sandboxes, delete_in},
     session::{NO_CONNECTION, Row, SESSION, Session},
+    shared_calls,
     stops::stop_one,
     usage,
 };
@@ -464,8 +465,15 @@ impl Sessions {
         };
         let mut change = self.pool.begin().await?;
         lock_session(&mut change, id).await?;
+        if !shared_calls::may_answer(&mut change, by, id, question, answer).await? {
+            return Ok(Denied::unavailable(
+                "Only the device that shares this tool can allow it, or you on the swarm's web \
+                 page.",
+            ));
+        }
         let answered = sqlx::query(
-            "UPDATE session_questions SET answer = $3, reason = $4
+            "UPDATE session_questions SET answer = $3, reason = $4,
+                 on_device = device IS NOT DISTINCT FROM $6
              WHERE session_id = $1 AND id = $2 AND answer IS NULL
                  AND EXISTS (
                      SELECT 1 FROM sessions WHERE id = $1 AND owner_id = $5 AND NOT stopping)",
@@ -475,6 +483,7 @@ impl Sessions {
         .bind(answer)
         .bind(reason)
         .bind(by.user_id)
+        .bind(by.id)
         .execute(&mut *change)
         .await?;
         if answered.rows_affected() == 0 {
@@ -482,8 +491,12 @@ impl Sessions {
                 "This was already answered, or the agent doesn't need an answer any more.",
             ));
         }
+        if matches!(answer, Answer::Session) {
+            shared_calls::allow_for_session(&mut change, id, question).await?;
+        }
         usage::wait(&mut change, id).await?;
         change.commit().await?;
+        self.agents.check_shared_calls(id);
         self.look(&row).await?;
         Ok(Ok(()))
     }
@@ -501,6 +514,7 @@ impl Sessions {
         let dropped = stop_in(&mut change, id, STOPPED, &keys).await?;
         change.commit().await?;
         self.clones.stop(id);
+        self.agents.check_shared_calls(id);
         self.agents.live().tell(id, dropped);
         self.look(&row).await?;
         Ok(Ok(()))
@@ -709,6 +723,7 @@ impl Sessions {
         }
         change.commit().await?;
         self.clones.stop(id);
+        self.agents.check_shared_calls(id);
         self.agents.live().forget(id);
         if let Some(host) = host {
             self.sandboxes.hosts.sync(host);
