@@ -682,7 +682,7 @@ test("Alex sees which shared tools an agent gets before they approve its plan", 
 
   const local = await chat()
   const list = (await allowed(local, "remote_list", {})).returned
-  assert.match(list, /Shared tools, as remote_plan takes them:\\n- “Browser” from “Desk”/)
+  assert.match(list, /Shared tools, as remote_plan takes them:\n- “Browser” from “Desk”/)
   assert.doesNotMatch(list, /mcp\.example\.com|open_page/)
   const task = (title: string, more: object) => ({ machine: MACHINE, connection: "Work", model: "test-model", title, prompt: title, ...more })
   const tasks = [task("Look at it", { shared_tools: [{ name: "Browser" }] }), task("Write it", {})]
@@ -1986,7 +1986,7 @@ test("every shared model needs an answer, because each can be on another compute
   swarm.askModel = new Models().ask
   const people = await alex("GET", "/people")
   const { id: person } = people.find(({ username }: { username: string }) => username === "alex")
-  const server = { name: "Tower", address: swarm.modelServer, key: "model-secret", mostRequests: 4, hostId: null }
+  const server = { name: "Attic", address: swarm.modelServer, key: "model-secret", mostRequests: 4, hostId: null }
   const tower = `/model-servers/${(await alex("POST", "/model-servers", server)).id}`
   for (const [name, model, protocol] of [
     ["Coder", "org/real-coder", "chat-completions"],
