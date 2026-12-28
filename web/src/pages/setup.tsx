@@ -2,9 +2,10 @@ import { Alert, Button, Checkbox, Group, Loader, Stack, Text } from "@mantine/co
 import { type ReactNode, useEffect, useState } from "react"
 import { Link, useSearchParams } from "react-router"
 
-import { type ClaudePlan, client, type Machine, request, type Sandbox, useApi } from "../api"
+import { type ClaudePlan, client, type GitConnection, type Machine, request, type Sandbox, useApi } from "../api"
 import { Empty, Loaded, openForm, Page, Section, Setting } from "../parts"
 import { PlanState } from "./ai"
+import { GitSwitch, settingUp } from "./git"
 import { GoesAway, RunButton, SandboxState } from "./sandboxes"
 
 /** Where people get their machines ready, once for each. Everything they see here comes from the
@@ -13,6 +14,8 @@ export function SetUpMachines() {
   const machines = useApi<Machine[]>("/machines", 2)
   const sandboxes = useApi<Sandbox[]>("/sandboxes", 2)
   const plans = useApi<ClaudePlan[]>("/claude-plans", 2)
+  const git = useApi<GitConnection[]>("/git-connections")
+  useEffect(settingUp.end, [])
   return (
     <Page
       title="Set up your machines"
@@ -29,7 +32,14 @@ export function SetUpMachines() {
                     <Pick machines={machines} />
                     {machines.flatMap((machine) =>
                       machine.personal.map(({ id }) => (
-                        <Card key={id} machine={machine} machines={machines} sandbox={sandboxes.find((one) => one.id === id)} plans={plans} />
+                        <Card
+                          key={id}
+                          machine={machine}
+                          machines={machines}
+                          sandbox={sandboxes.find((one) => one.id === id)}
+                          plans={plans}
+                          git={git.data}
+                        />
                       )),
                     )}
                   </>
@@ -116,10 +126,16 @@ function Pick({ machines }: { machines: Machine[] }) {
   )
 }
 
-type CardProps = { machine: Machine; machines: Machine[]; sandbox: Sandbox | undefined; plans: ClaudePlan[] }
+type CardProps = {
+  machine: Machine
+  machines: Machine[]
+  sandbox: Sandbox | undefined
+  plans: ClaudePlan[]
+  git: GitConnection[] | undefined
+}
 
 /** What is done and what is left on one machine. */
-function Card({ machine, machines, sandbox, plans }: CardProps) {
+function Card({ machine, machines, sandbox, plans, git }: CardProps) {
   const here = plans.filter((plan) => worksOn(plan, machine))
   // A login that nothing else here needs would stay on that computer without being noticed.
   const others = machines.filter((one) => one.id !== machine.id && isSetUp(one))
@@ -159,6 +175,7 @@ function Card({ machine, machines, sandbox, plans }: CardProps) {
           <Loader size="xs" aria-label="Loading" />
         )}
       </Setting>
+      {git && sandbox && <GitHub git={git} sandbox={sandbox} machine={machine} />}
       {machine.noAgents ? (
         <Setting title="Claude plan" about={machine.noAgents}>
           {null}
@@ -180,6 +197,45 @@ function Card({ machine, machines, sandbox, plans }: CardProps) {
       )}
     </Section>
   )
+}
+
+/** One connection serves all machines, and each sandbox may use it or not. */
+function GitHub({ git, sandbox, machine }: { git: GitConnection[]; sandbox: Sandbox; machine: Machine }) {
+  if (git.length === 0)
+    return (
+      <Setting
+        title="GitHub"
+        about="For your private repositories. You connect it once for all your machines. You can skip this and do it later."
+      >
+        <Button size="xs" component={Link} to="/git?from=set-up" aria-label={`Connect GitHub for ${machine.name}`}>
+          Connect GitHub
+        </Button>
+      </Setting>
+    )
+  return git.map(({ id, name, account, signedIn, sandboxes }) => {
+    const here = sandboxes.find((one) => one.id === sandbox.id)
+    // A new sandbox is missing until the next answer.
+    if (signedIn && !here) return null
+    return here && signedIn ? (
+      <Setting
+        key={id}
+        title={name}
+        about={`Connected as ${account}. Any code in this sandbox can read and change the repositories that you chose, while this is on.`}
+      >
+        <GitSwitch connection={id} sandbox={sandbox.id} allowed={here.allowed} label={`Use ${name} on ${machine.name}`} />
+      </Setting>
+    ) : (
+      <Setting
+        key={id}
+        title={name}
+        about={account ? "GitHub ended the login, so your sandboxes can't use it right now." : "You haven't finished connecting it."}
+      >
+        <Button size="xs" component={Link} to="/git?from=set-up" aria-label={`Sign in to ${name} for ${machine.name}`}>
+          Sign in
+        </Button>
+      </Setting>
+    )
+  })
 }
 
 const worksOn = (plan: ClaudePlan, machine: Machine) => plan.machines.some(({ id }) => id === machine.id)

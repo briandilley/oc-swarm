@@ -15,8 +15,8 @@ import {
 } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { notifications } from "@mantine/notifications"
-import { type ReactNode, useState } from "react"
-import { useNavigate, useSearchParams } from "react-router"
+import { type ReactNode, useEffect, useState } from "react"
+import { Link, useNavigate, useSearchParams } from "react-router"
 
 import { type Ended, type GitConnection, type GitReach, request, useApi, useChange } from "../api"
 import { confirm, Empty, Facts, Loaded, openForm, Page, Section, Setting, When } from "../parts"
@@ -32,14 +32,33 @@ const PROBLEMS: Record<string, string> = {
 const STILL_WORKS =
   "GitHub isn't answering, so a copy of the login could still work, for 8 hours at most. The server keeps trying to end it."
 
+/** Whether this tab came here to set up machines. GitHub always leads back to the same address,
+ * so that can't say it. */
+export const settingUp = {
+  begin: () => sessionStorage.setItem("setting-up", "yes"),
+  is: () => sessionStorage.getItem("setting-up") !== null,
+  end: () => sessionStorage.removeItem("setting-up"),
+}
+
 export function GitConnections() {
   const connections = useApi<GitConnection[]>("/git-connections", 10)
   const [asked] = useSearchParams()
   const navigate = useNavigate()
   const problem = PROBLEMS[asked.get("problem") ?? ""]
+  const cameHere = asked.get("from") === "set-up"
+  useEffect(() => {
+    if (cameHere) settingUp.begin()
+  }, [cameHere])
   return (
     <Page
       title="Git connections"
+      action={
+        (cameHere || settingUp.is()) && (
+          <Button size="xs" variant={connections.data?.some(({ signedIn }) => signedIn) ? "filled" : "default"} component={Link} to="/set-up">
+            Back to Set up your machines
+          </Button>
+        )
+      }
       about="With one, git and gh in your sandboxes can use your private repositories. Only you can see or use it, and administrators can't tell that you have any."
     >
       {problem && (

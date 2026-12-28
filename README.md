@@ -514,11 +514,12 @@ reach the AI services you chose. It holds your key in memory while you use it, a
 
 ### Private repositories at GitHub
 
-Open **Git connections** in the menu under your name and connect GitHub once. `git` and `gh`
-then work in all your personal sandboxes, also in later ones, if the machine's image has them.
-The one from [Add a host](#add-a-host) does. GitHub leads you through three pages, where you
-create an app that belongs only to you, allow it to act for you, and choose the repositories
-that it may use. This also works if GitHub can't reach your server.
+Open **Git connections** in the menu under your name and connect GitHub once. **Set up your
+machines** also leads there and back, and has a switch for each machine. `git` and `gh` then
+work in all your personal sandboxes, also in later ones, if the machine's image has them. The
+one from [Add a host](#add-a-host) does. GitHub leads you through three pages, where you create
+an app that belongs only to you, allow it to act for you, and choose the repositories that it
+may use. This also works if GitHub can't reach your server.
 
 **Any code in a sandbox that has the connection can read and change all of these
 repositories, and open, approve and merge pull requests there.** You can turn it off for each

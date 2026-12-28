@@ -125,6 +125,37 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     await expect(containers.getByText("Signed in", { exact: true })).toBeVisible()
     await picture("set-up-done")
 
+    // GitHub is connected once, and then each machine can have it or not.
+    await buildBox.getByRole("link", { name: "Connect GitHub for Build box" }).click()
+    await riley.getByRole("button", { name: "Connect GitHub", exact: true }).click()
+    await expect(riley.getByRole("heading", { name: "Create GitHub App" })).toBeVisible()
+    await riley.goto("/set-up")
+    await expect(buildBox.getByRole("link", { name: "Connect GitHub for Build box" })).toBeVisible()
+    await buildBox.getByRole("link", { name: "Connect GitHub for Build box" }).click()
+    await riley.getByRole("button", { name: "Connect GitHub", exact: true }).click()
+    for (const page of ["Create GitHub App", "Authorize", "Install"]) {
+      await expect(riley.getByRole("heading", { name: page })).toBeVisible()
+      await riley.getByRole("link", { name: "Go on" }).click()
+    }
+    await expect(riley.getByRole("region", { name: "What it reaches" })).toContainText("riley-example/shop")
+    await picture("set-up-github-back")
+    await riley.getByRole("link", { name: "Back to Set up your machines" }).click()
+    const [onBox, onLinux] = ["Build box", "Linux containers"].map((name) => riley.getByRole("switch", { name: `Use GitHub on ${name}` }))
+    await expect(onBox!).toBeChecked()
+    await tabTo(onBox!)
+    await riley.keyboard.press("Space")
+    await expect(onBox!).not.toBeChecked()
+    await expect(onLinux!).toBeChecked()
+    await riley.reload()
+    await expect(onLinux!).toBeChecked()
+    await expect(onBox!).not.toBeChecked()
+    await picture("set-up-github")
+    // Someone who only wants to see the connection isn't sent back.
+    await riley.goto("/git")
+    await expect(riley.getByRole("region", { name: "What it reaches" })).toBeVisible()
+    await expect(riley.getByRole("link", { name: "Back to Set up your machines" })).toHaveCount(0)
+    await riley.goto("/set-up")
+
     // The login stays while another machine needs it.
     await buildBox.getByRole("button", { name: "Remove Build box" }).click()
     await expect(dialog).toContainText("No session works in it.", { timeout: 30_000 })
