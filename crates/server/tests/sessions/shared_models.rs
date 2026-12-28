@@ -285,20 +285,23 @@ async fn a_session_goes_on_after_it_lost_its_shared_model() {
     assert_eq!(of(&entries, "text")[0]["text"], "On with it");
     assert!(place.last_question().contains("Half"));
 
-    // Before the agent got a prompt, which is then taken back.
-    let daemon = place.daemon().await;
-    docker(&["pause", &daemon]).await;
+    // Before the agent got a prompt, which is then taken back. In one step, because the server
+    // would otherwise send it at once.
+    let lose = "CREATE FUNCTION lose_model() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+             DELETE FROM shared_models WHERE name = 'Writer'; RETURN NULL; END $$;
+         CREATE TRIGGER lose_model AFTER INSERT ON session_prompts
+             FOR EACH ROW EXECUTE FUNCTION lose_model()";
+    place.home.database.run(lose).await;
     let before = last_number(&entries);
     place.prompt(&session, "say: Too late").await;
-    done(place.home.alex.delete(&writer.path).await).await;
-    docker(&["unpause", &daemon]).await;
     let is_dropped = |entries: &[Value]| !of(entries, "dropped").is_empty();
     let entries = until(&place, &session, before, is_dropped).await;
     let dropped = of(&entries, "dropped")[0];
     assert!(dropped.to_string().contains(GONE), "{dropped}");
     let shown = place.wait_for_state(&session, "idle").await;
     assert_eq!(shown["modelName"], "Writer");
-    assert!(!place.last_question().contains("Too late"));
+    let mut asked = place.asked.all().into_iter();
+    assert!(asked.all(|(_, question)| !question.to_string().contains("Too late")));
 }
 
 #[tokio::test]
