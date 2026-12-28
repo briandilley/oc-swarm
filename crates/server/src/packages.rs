@@ -7,12 +7,13 @@
 //! gets everything from here.
 //!
 //! What stays open: npm's signature says nothing about which packages another one needs, and doesn't
-//! help if someone publishes in OpenCode's name. The builder checks where a package was built.
+//! help if someone publishes in OpenCode's name. The builder checks where a package was built, and
+//! [`check_origins`] whether that is OpenCode's own place.
 
 mod archive;
 mod lock;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -34,19 +35,25 @@ use p256::{
 };
 use reqwest::{Client, StatusCode, redirect};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, value::RawValue};
 use sha2::{Digest, Sha512};
 use time::{OffsetDateTime, macros::datetime};
 use tokio::{sync::Semaphore, task::spawn_blocking, time::timeout};
 use url::Url;
 
-use self::lock::{Ours, needed_claude_of};
+use self::lock::{FROM_OPENCODE, Ours, needed_claude_of};
 pub use self::lock::{Package, is_name};
 use crate::providers::public_tls;
 
 const HOST: &str = "registry.npmjs.org";
 /// The package that says the most about a version of OpenCode. All others have the same number.
 const OPENCODE: &str = "@opencode/core";
+/// Where OpenCode builds its releases. Which branch or tag follows after the name.
+const WORKFLOWS: [&str; 2] = [
+    "https://github.com/anomalyco/opencode/.github/workflows/release.yml@refs/",
+    // For the packages with numbers of their own.
+    "https://github.com/anomalyco/opencode/.github/workflows/release-process-daemon.yml@refs/",
+];
 /// The packages that we have tested.
 const OURS: &str = include_str!("../../../agent/package-lock.json");
 /// As long as a label of a program can say.
@@ -115,7 +122,7 @@ pub enum Problem {
     Refused(String),
 }
 
-type Told<T> = Result<T, Problem>;
+pub type Told<T> = Result<T, Problem>;
 
 /// A version of OpenCode.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -203,9 +210,43 @@ impl Approved {
     pub fn others(&self) -> &[String] {
         &self.others
     }
+
+    /// The ones from OpenCode that we haven't tested. Each has to prove where it was built.
+    pub fn needs_origin(&self) -> Vec<Package> {
+        let is_other = |one: &&Package| {
+            let name = format!("{} {}", one.name, one.number);
+            one.name.starts_with(FROM_OPENCODE) && self.others.contains(&name)
+        };
+        self.packages.values().filter(is_other).cloned().collect()
+    }
+
+    /// Whether OpenCode's own releases built all of these. `origins` has the workflow of each, or
+    /// nothing if it proves none.
+    pub fn check_origins(&self, origins: &[Origin]) -> Told<()> {
+        for package in self.needs_origin() {
+            let is_it = |one: &&Origin| one.name == package.name && one.number == package.number;
+            let from = origins.iter().find(is_it).and_then(|one| one.from.as_ref());
+            let Some(from) = from else {
+                return Err(refused(&package, "doesn't prove where it was built"));
+            };
+            if !WORKFLOWS.iter().any(|known| from.starts_with(known)) {
+                return Err(refused(&package, "wasn't built by OpenCode's own releases"));
+            }
+        }
+        Ok(())
+    }
 }
 
-/// How the server speaks to npm's registry.
+/// Which workflow built a package, after the builder has checked the proof.
+#[derive(Debug, Deserialize)]
+pub struct Origin {
+    name: String,
+    number: String,
+    from: Option<String>,
+}
+
+/// How the server speaks to npm's registry. Cheap to clone.
+#[derive(Clone)]
 pub struct Registry {
     client: Client,
     at: Url,
@@ -294,7 +335,7 @@ const ARCHIVE: Limit = Limit {
 
 const EVERYTHING: &str = "application/json";
 /// Without what only people read. This is what npm asks for when it chooses packages.
-const SHORT: &str = "application/vnd.npm.install-v1+json";
+pub const SHORT: &str = "application/vnd.npm.install-v1+json";
 
 impl Job {
     /// The newest version of each kind that OpenCode publishes. They can be older than ours.
@@ -353,14 +394,14 @@ impl Job {
                 "This version needs too many packages that the swarm wasn't tested with.".into(),
             ));
         }
-        stream::iter(&needed.others)
-            .map(async |one: &Package| {
+        stream::iter(needed.others.clone())
+            .map(|one| async move {
                 let described = self.describe(&one.name, &one.number).await;
                 let description = described.map_err(|problem| match problem {
-                    Problem::Missing => refused(one, "isn't at the registry"),
+                    Problem::Missing => refused(&one, "isn't at the registry"),
                     other => other,
                 })?;
-                self.check_signature(one, &description).await
+                self.check_signature(&one, &description).await
             })
             .buffer_unordered(MOST_AT_ONCE)
             .try_collect::<()>()
@@ -394,6 +435,17 @@ impl Job {
             Ok(packed)
         })
         .await?
+    }
+
+    /// What there is about where a package was built, for the builder. Nothing in there is checked.
+    pub async fn statements(&self, package: &Package) -> Told<Box<RawValue>> {
+        let Package { name, number, .. } = package;
+        let path = format!("-/npm/v1/attestations/{}@{number}", escaped(name));
+        let found = self.get(&path, EVERYTHING, &DESCRIPTION).await;
+        parse(&found.map_err(|problem| match problem {
+            Problem::Missing => refused(package, "doesn't say where it was built"),
+            other => other,
+        })?)
     }
 
     async fn describe(&self, name: &str, number: &str) -> Told<Description> {

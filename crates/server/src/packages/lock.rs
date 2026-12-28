@@ -22,7 +22,7 @@ const LONGEST_NUMBER: usize = 100;
 const FOLDER: &str = "node_modules/";
 /// The packages of OpenCode that our agent daemon names itself.
 const NAMED: [&str; 3] = [OPENCODE, "@opencode/plugin", "@opencode/sdk"];
-const FROM_OPENCODE: &str = "@opencode/";
+pub const FROM_OPENCODE: &str = "@opencode/";
 /// OpenCode doesn't publish these with its releases, so they have numbers of their own.
 const OWN_NUMBERS: &str = "@opencode/pty";
 /// What else the build starts by its name.

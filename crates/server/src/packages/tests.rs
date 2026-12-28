@@ -26,15 +26,16 @@ use super::{
     *,
 };
 
-const NEXT: &str = "2.7.0";
+pub const NEXT: &str = "2.7.0";
 
 type Answers = Arc<Mutex<HashMap<String, (StatusCode, HeaderMap, Bytes)>>>;
 
 /// Changes a lock file.
 type Change<'a> = &'a dyn Fn(&mut Value);
 
-struct Place {
-    registry: Registry,
+/// A registry of our own.
+pub struct Place {
+    pub registry: Registry,
     answers: Answers,
     asked: Arc<Mutex<Vec<String>>>,
     /// Works, but only for what was published before 2025.
@@ -59,7 +60,17 @@ async fn serve(
 
 impl Place {
     /// Has everything for the next version of OpenCode.
-    async fn new() -> Self {
+    pub async fn new() -> Self {
+        let place = Self::empty().await;
+        for name in from_opencode() {
+            place.publish(&name);
+        }
+        let times = json!({ "time": { NEXT: "2026-12-28T10:00:00.000Z" } });
+        place.put("@opencode%2fcore", times.to_string());
+        place
+    }
+
+    pub async fn empty() -> Self {
         let answers = Answers::default();
         let asked = Arc::<Mutex<Vec<String>>>::default();
         let (all, log) = (answers.clone(), asked.clone());
@@ -80,26 +91,20 @@ impl Place {
             key_of("now", &key, None),
             key_of("old", &old, Some(datetime!(2025-01-29 00:00 UTC))),
         ];
-        let place = Self {
+        Self {
             registry: Registry::at(at, keys.into()).unwrap(),
             answers,
             asked,
             old,
             key,
-        };
-        for name in from_opencode() {
-            place.publish(&name);
         }
-        let times = json!({ "time": { NEXT: "2026-12-28T10:00:00.000Z" } });
-        place.put("@opencode%2fcore", times.to_string());
-        place
     }
 
-    fn put(&self, path: &str, body: impl Into<Bytes>) {
+    pub fn put(&self, path: &str, body: impl Into<Bytes>) {
         self.put_with(path, StatusCode::OK, &[], body);
     }
 
-    fn put_with(
+    pub fn put_with(
         &self,
         path: &str,
         status: StatusCode,
@@ -118,7 +123,12 @@ impl Place {
         let archive = archive_of(name);
         let one = package(name);
         self.put(&one.path(), archive);
-        self.describe(&one, &[("now", &self.key)], &one.integrity);
+        self.sign(&one);
+        self.put(&statements_of(&one), r#"{"attestations":[]}"#);
+    }
+
+    pub fn sign(&self, one: &Package) {
+        self.describe(one, &[("now", &self.key)], &one.integrity);
     }
 
     /// Signed for this checksum by these.
@@ -139,7 +149,7 @@ impl Place {
         self.put(&path, about.to_string());
     }
 
-    fn asked(&self) -> Vec<String> {
+    pub fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
 
@@ -165,11 +175,11 @@ fn reason<T: std::fmt::Debug>(told: Told<T>) -> String {
     }
 }
 
-fn next() -> Version {
+pub fn next() -> Version {
     Version::parse(NEXT).unwrap()
 }
 
-fn archive_of(name: &str) -> Vec<u8> {
+pub fn archive_of(name: &str) -> Vec<u8> {
     let about = json!({ "name": name, "version": NEXT }).to_string();
     pack(&[entry(b'0', "package/package.json", about.as_bytes())])
 }
@@ -178,7 +188,13 @@ fn integrity_of(archive: &[u8]) -> String {
     format!("sha512-{}", BASE64_STANDARD.encode(Sha512::digest(archive)))
 }
 
-fn package(name: &str) -> Package {
+/// Where the registry has what proves where a package was built.
+pub fn statements_of(one: &Package) -> String {
+    let name = escaped(&one.name);
+    format!("-/npm/v1/attestations/{name}@{}", one.number)
+}
+
+pub fn package(name: &str) -> Package {
     Package {
         name: name.into(),
         number: NEXT.into(),
@@ -187,7 +203,7 @@ fn package(name: &str) -> Package {
 }
 
 /// Everything that comes with a release of OpenCode.
-fn from_opencode() -> Vec<String> {
+pub fn from_opencode() -> Vec<String> {
     let ours: Value = serde_json::from_str(OURS).unwrap();
     let tested = ours["packages"]["node_modules/@opencode/core"]["version"].clone();
     let all = ours["packages"].as_object().unwrap().iter();
@@ -206,7 +222,7 @@ fn set(lock: &mut Value, place: &str, one: &Package) {
 }
 
 /// As npm writes it for the next version.
-fn lock() -> Value {
+pub fn lock() -> Value {
     let mut lock: Value = serde_json::from_str(OURS).unwrap();
     for name in from_opencode() {
         set(&mut lock, &format!("node_modules/{name}"), &package(&name));
@@ -518,6 +534,62 @@ async fn a_lock_file_names_only_what_belongs_to_this_version() {
     let told = job.approve(lock().to_string().as_bytes(), &other).await;
     assert!(reason(told).contains("with this version"));
     assert!(place.asked().is_empty());
+}
+
+#[tokio::test]
+async fn only_opencodes_own_releases_count() {
+    let place = Place::new().await;
+    let approved = place.approve(&lock()).await.unwrap();
+    let release =
+        "https://github.com/anomalyco/opencode/.github/workflows/release.yml@refs/heads/dev";
+    let with = |name: &str, from: Option<&str>| -> Vec<Origin> {
+        let all = approved.needs_origin().into_iter().map(|one| Origin {
+            name: one.name.clone(),
+            number: one.number.clone(),
+            from: if one.name == name {
+                from.map(String::from)
+            } else {
+                Some(release.into())
+            },
+        });
+        all.collect()
+    };
+    let sdk = "@opencode/sdk";
+    assert_eq!(approved.needs_origin().len(), from_opencode().len());
+    assert_eq!(approved.check_origins(&with(sdk, Some(release))), Ok(()));
+    let daemon = release.replace("release.yml", "release-process-daemon.yml");
+    assert_eq!(approved.check_origins(&with(sdk, Some(&daemon))), Ok(()));
+    for other in [
+        "https://github.com/somebody/opencode/.github/workflows/release.yml@refs/heads/dev",
+        "https://github.com/anomalyco/other/.github/workflows/release.yml@refs/heads/dev",
+        "https://github.com/anomalyco/opencode/.github/workflows/test.yml@refs/heads/dev",
+        "https://github.com/anomalyco/opencode/.github/workflows/release.yml",
+        "https://evil.test/anomalyco/opencode/.github/workflows/release.yml@refs/heads/dev",
+        "",
+    ] {
+        let told = reason(approved.check_origins(&with(sdk, Some(other))));
+        assert_eq!(
+            told,
+            "@opencode/sdk 2.7.0 wasn't built by OpenCode's own releases."
+        );
+    }
+    let mut others = with(sdk, None);
+    let unproven = "@opencode/sdk 2.7.0 doesn't prove where it was built.";
+    assert_eq!(reason(approved.check_origins(&others)), unproven);
+    others.retain(|one| one.name != sdk);
+    assert_eq!(reason(approved.check_origins(&others)), unproven);
+    for one in &mut others {
+        one.number = "2.6.0".into();
+    }
+    assert!(reason(approved.check_origins(&others)).contains("doesn't prove"));
+
+    // The registry has nothing that the builder could check.
+    let job = place.registry.start();
+    assert!(job.statements(&package(sdk)).await.is_ok());
+    let at = statements_of(&package(sdk));
+    place.answers.lock().unwrap().remove(&at);
+    let told = reason(job.statements(&package(sdk)).await.map(|_| ()));
+    assert_eq!(told, "@opencode/sdk 2.7.0 doesn't say where it was built.");
 }
 
 #[tokio::test]
