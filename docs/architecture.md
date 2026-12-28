@@ -638,7 +638,7 @@ the web pages, in `plugin/src/conversation.ts`. So are the words for questions a
   `plugin/src/link.ts`. Web pages use the same code for the session they show. Attempts get
   rarer, up to every 15 to 30 seconds, or 90 in the background. Each waits a bit longer by
   chance, so that not all clients return at once. They start over when the person presses a
-  key, when the computer wakes up, and when any request gets through.
+  key, also during an attempt, when the computer wakes up, and when any request gets through.
 - An interruption shows once it has lasted six seconds, so a restart of the server doesn't.
 - A connection can also go silent without ending. A request without an answer in ten seconds
   counts as lost, and so does a session's stream that says nothing for 40. The server says

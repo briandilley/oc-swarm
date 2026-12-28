@@ -1477,9 +1477,10 @@ test("Alex returns after the connection was lost, and everything is there once",
   await terminal.shows("Can't reach")
   await terminal.enter()
 
-  // The laptop has another network now. Its old connections stay silent.
+  // The laptop has another network now. Its old connections stay silent. Enter came just before
+  // that, so its attempt ends after 10 seconds, and the next one begins up to 15 later.
   cable.change()
-  await terminal.shows("A remote agent needs your answer", 25_000)
+  await terminal.shows("A remote agent needs your answer")
   assert.equal(terminal.notifications().length, 0)
   await terminal.control("y")
   await terminal.shows(/The agent wants to run this .*echo later/)

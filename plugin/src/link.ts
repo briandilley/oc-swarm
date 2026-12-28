@@ -102,6 +102,9 @@ export class Link {
     for (const go of [...this.resting]) go()
   }
 
+  /** Whether the person did something after this time, while there was trouble. */
+  hurriedAfter = (time: number) => this.hurriedAt > time
+
   /** Tries everything again now that waits, or that heard nothing since then. */
   private renew(since: number) {
     for (const stream of [...this.streams]) {
@@ -149,6 +152,8 @@ export class Pace {
   private readonly usual: number
   private readonly longest: number
   private wait: number
+  /** When the last wait ended, and the attempt after it began. */
+  private began = Date.now()
 
   constructor(link: Link, usual: number, longest: number) {
     this.link = link
@@ -157,8 +162,12 @@ export class Pace {
   }
 
   async rest(worked: boolean, left: AbortSignal) {
-    this.wait = worked ? this.usual : Math.min(Math.max(this.wait * 2, SOON), this.longest)
+    // They can't end an attempt that is under way, so it is the wait after it that starts over.
+    const hurried = this.link.hurriedAfter(this.began)
+    if (worked) this.wait = this.usual
+    else this.wait = Math.min(Math.max(hurried ? this.usual : this.wait * 2, SOON), this.longest)
     // By chance a bit longer, so that not all clients of a server return at the same moment.
     if (await this.link.rest(this.wait * (1 + Math.random() / 2), left)) this.wait = this.usual
+    this.began = Date.now()
   }
 }

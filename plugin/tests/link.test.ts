@@ -99,6 +99,29 @@ test("attempts get rarer, not all clients try together, and a reason to hurry st
   await pass(100)
 })
 
+test("a key that is pressed during an attempt counts for the wait after it", async (context) => {
+  const pass = clock(context)
+  const left = new AbortController()
+  context.mock.method(Math, "random", () => 0)
+  const pace = new Pace(link, 5_000, 60_000)
+  link.failed(Date.now())
+  const wait = async () => {
+    const [before, rested] = [Date.now(), pace.rest(false, left.signal)]
+    let over = false
+    void rested.then(() => (over = true))
+    while (!over) await pass(100)
+    return Date.now() - before
+  }
+  assert.deepEqual([await wait(), await wait()], [10_000, 20_000])
+  await pass(3_000)
+  link.hurry()
+  await pass(7_000)
+  assert.equal(await wait(), 5_000)
+  // Only once.
+  await pass(10_000)
+  assert.equal(await wait(), 10_000)
+})
+
 test("after sleeping, everything is asked again at once and nothing looks lost", async (context) => {
   const pass = clock(context)
   const left = new AbortController()
