@@ -320,7 +320,7 @@ async fn no_route_leads_to_what_someone_else_has() {
             "reply" => json!({ "decision": "once" }),
             _ => json!({ "title": "Alex was here" }),
         };
-        if path.starts_with("/api/session/{}") {
+        if path.contains("/session/{}") {
             let part = if path.contains("/form/") {
                 &form
             } else {
