@@ -80,9 +80,15 @@ impl Installation {
             "POSTGRES_USER=swarm",
             "-e",
             "POSTGRES_PASSWORD=test",
+            // Nobody needs it after a power cut. With many tests at once, waiting for the disk
+            // would hold up everything else on this computer.
+            "-e",
+            "POSTGRES_INITDB_ARGS=--no-sync",
             "-p",
             "127.0.0.1::5432",
             "postgres:17-alpine",
+            "-c",
+            "fsync=off",
         ])
         .await;
         let container = Container(container);
