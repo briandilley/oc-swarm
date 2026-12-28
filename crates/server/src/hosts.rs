@@ -1029,6 +1029,12 @@ impl Hosts {
         self.say_changed();
     }
 
+    /// The same for one host, where someone stopped a sandbox and its agents have to stop too.
+    pub fn sync_stopped(&self, host: Uuid) {
+        self.access_changed.send_replace(());
+        self.sync(host);
+    }
+
     /// Has everything that depends on a sandbox look again whether it is still there, before the
     /// host hears of a change.
     pub fn say_changed(&self) {
@@ -1040,7 +1046,7 @@ impl Hosts {
         self.changed.subscribe()
     }
 
-    /// Says whenever someone may have gained or lost access to a machine.
+    /// Says whenever agents may have to stop, for example because someone lost access.
     pub fn access_changes(&self) -> watch::Receiver<()> {
         self.access_changed.subscribe()
     }

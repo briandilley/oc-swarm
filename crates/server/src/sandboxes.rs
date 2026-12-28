@@ -27,7 +27,7 @@ use crate::{
     name::Name,
     people::lock_owner,
     sessions::AGENT,
-    stops::{Because, stop_without_access},
+    stops::{Because, stop_in_sandboxes, stop_without_access},
 };
 
 /// What personal sandboxes are called.
@@ -148,7 +148,7 @@ impl Row {
         let stopped_because = row.stopped_because.map(|reason| match reason {
             Because::Access => "It was stopped because you lost access to its machine.",
             Because::Revoked => "It was stopped because an administrator disconnected its machine.",
-            Because::Outage | Because::Restart => {
+            Because::Outage | Because::Restart | Because::Owner | Because::Sandbox => {
                 "It was stopped because its machine lost contact with the server or restarted."
             }
             Because::Restored => "It was stopped because the server was restored from a backup.",
@@ -570,7 +570,11 @@ impl Sandboxes {
             Err(denied) => return Ok(Err(denied)),
         };
         change.commit().await?;
-        self.hosts.sync(host);
+        if running {
+            self.hosts.sync(host);
+        } else {
+            self.hosts.sync_stopped(host);
+        }
         Ok(Ok(()))
     }
 
@@ -612,6 +616,9 @@ impl Sandboxes {
             }
         }
         want(change, id, if running { "running" } else { "stopped" }).await?;
+        if !running {
+            stop_in_sandboxes(change, &[id], Because::Owner).await?;
+        }
         Ok(Ok(found.host_id))
     }
 
@@ -835,6 +842,7 @@ impl Sandboxes {
         // Everyone locks sandboxes in this order.
         reports.sort_by_key(|report| Uuid::parse_str(&report.id).ok());
         let mut gone = Vec::new();
+        let mut failed = Vec::new();
         // All at once, or people would see some sandboxes as they were before this report.
         let mut change = self.pool.begin().await?;
         lock_host(&mut change, host).await?;
@@ -866,18 +874,19 @@ impl Sandboxes {
                 }
             }
             let network = NetworkKind::told(report.network());
-            sqlx::query(
+            let before: Option<Option<String>> = sqlx::query_scalar(
                 "UPDATE sandboxes s SET reported = $3, problem = $4,
                      network = CASE WHEN known THEN $5 ELSE s.network END,
-                     network_unknown = network_unknown AND NOT known,
-                     has_run = has_run OR $3 = 'running'
+                     network_unknown = s.network_unknown AND NOT known,
+                     has_run = s.has_run OR $3 = 'running'
                  FROM (
                      SELECT m.id, tells_networks IS NOT FALSE AND NOT $6 AS known
                      FROM machines m JOIN hosts h ON h.id = host_id WHERE host_id = $2
-                 ) m
-                 WHERE s.id = $1 AND m.id = machine_id
-                     AND ((reported, problem) IS DISTINCT FROM ($3, $4)
-                         OR known AND (s.network IS DISTINCT FROM $5 OR network_unknown))",
+                 ) m, sandboxes before
+                 WHERE s.id = $1 AND before.id = s.id AND m.id = s.machine_id
+                     AND ((s.reported, s.problem) IS DISTINCT FROM ($3, $4)
+                         OR known AND (s.network IS DISTINCT FROM $5 OR s.network_unknown))
+                 RETURNING before.reported",
             )
             .bind(id)
             .bind(host)
@@ -885,8 +894,12 @@ impl Sandboxes {
             .bind(&problem)
             .bind(network)
             .bind(report.network_unknown)
-            .execute(&mut *change)
+            .fetch_optional(&mut *change)
             .await?;
+            // Otherwise it may still run, while its host is too busy to say so.
+            if reported == "failed" && before.flatten().as_deref() == Some("preparing") {
+                failed.push(id);
+            }
             sqlx::query(
                 "UPDATE agents SET reported = $3, problem = $4 WHERE id = $1 AND host_id = $2
                      AND (reported, problem) IS DISTINCT FROM ($3, $4)",
@@ -898,6 +911,8 @@ impl Sandboxes {
             .execute(&mut *change)
             .await?;
         }
+        // The host locks out everyone else who changes them in another order.
+        stop_in_sandboxes(&mut change, &failed, Because::Sandbox).await?;
         change.commit().await?;
         // Each on its own, because this also locks its sessions, which come after all sandboxes.
         for id in gone {

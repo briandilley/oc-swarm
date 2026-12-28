@@ -120,8 +120,8 @@ export async function endGroups(sandbox: string, groups: string[]) {
 }
 
 /** Follows all links on the way, also if there is nothing at the end. */
-export async function resolvePath(sandbox: string, path: string): Promise<Resolved> {
-  const { socket, replies } = await ask(sandbox, { resolve: { path } })
+export async function resolvePath(sandbox: string, path: string, signal?: AbortSignal): Promise<Resolved> {
+  const { socket, replies } = await ask(sandbox, { resolve: { path } }, signal)
   socket.setTimeout(LONGEST_SILENCE, () => socket.destroy())
   try {
     for await (const { resolved, problem } of replies) {

@@ -201,11 +201,25 @@ impl Row {
                 "The agent stopped because its machine lost contact with the server or restarted.",
                 "Send a prompt to continue.",
             ),
+            Because::Owner => (
+                "The agent stopped because you stopped its sandbox.",
+                "Your next prompt starts it again.",
+            ),
+            Because::Sandbox => (
+                "The agent stopped because its sandbox can't start again.",
+                "Send a prompt to continue once it runs.",
+            ),
+        };
+        let why = match (&self.stopped_because, &self.sandbox_problem) {
+            (Some(Because::Sandbox), Some(problem)) if !problem.is_empty() => {
+                format!("The agent stopped. Its sandbox can't start again: {problem}")
+            }
+            _ => why.into(),
         };
         Some(if online && !self.waiting {
             format!("{why} {next}")
         } else {
-            why.into()
+            why
         })
     }
 
@@ -262,6 +276,13 @@ impl Row {
             }
             _ if failed(&row.sandbox_reported) => row.sandbox_problem,
             _ if failed(&row.agent_reported) => row.agent_problem,
+            State::Working | State::Asking
+                if row.sandbox_reported.as_deref() == Some("preparing") =>
+            {
+                Some(
+                    "The sandbox of this session is starting again. The agent waits for it.".into(),
+                )
+            }
             _ => plan_problem,
         };
         Session {

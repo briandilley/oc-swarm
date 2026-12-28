@@ -768,7 +768,7 @@ async fn interruptions_end_all_work_in_a_shared_sandbox_and_nothing_else() {
                 place.home.kill_worker().await;
                 place.home.start_worker_again().await;
             }
-            // Its owner can do that too. Then the agents see that their commands ended.
+            // Its owner can do that too, and then all agents in there stop.
             _ => {
                 let stop = json!({ "running": false });
                 done(place.home.riley.patch(&sandbox, stop).await).await;
@@ -776,9 +776,9 @@ async fn interruptions_end_all_work_in_a_shared_sandbox_and_nothing_else() {
             }
         }
         for session in &sessions {
-            if ends != "stopped" {
-                stopped_because(&place, session).await;
-            }
+            let reason = stopped_because(&place, session).await;
+            let by_owner = reason.contains("you stopped its sandbox");
+            assert_eq!(by_owner, ends == "stopped", "{reason}");
             place.wait_for_state(session, "idle").await;
         }
 

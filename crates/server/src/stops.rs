@@ -7,6 +7,7 @@
 //! - Losing access doesn't replace a reason that is there already.
 //! - A daemon that started again only counts if nothing else stopped the agent.
 //! - Owners know that they stopped it themselves, so that adds no reason and keeps an old one.
+//!   Stopping its sandbox does add one, because its other sessions stop with it.
 //! - A session without its machine has ended, which says more than any of these.
 //!
 //! A new prompt takes the reason away, because the agent goes on.
@@ -26,8 +27,12 @@ pub enum Because {
     Revoked,
     /// The host was without the server for too long, or restarted.
     Outage,
-    /// The agent daemon started again. Doesn't happen to sandboxes.
+    /// The agent daemon started again. Doesn't happen to sandboxes, like the next two.
     Restart,
+    /// The owner stopped its sandbox.
+    Owner,
+    /// Its sandbox crashed and can't start again.
+    Sandbox,
     /// The server was restored from a backup.
     Restored,
 }
@@ -127,6 +132,32 @@ pub async fn stop_on_machine(change: &mut PgConnection, machine: Uuid) -> sqlx::
              ORDER BY id FOR UPDATE)",
     )
     .bind(machine)
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
+/// For sandboxes that were stopped or can't run any more. Without this, their agents would wait
+/// for them. Also stops agents that seem idle, see above.
+pub async fn stop_in_sandboxes(
+    change: &mut PgConnection,
+    sandboxes: &[Uuid],
+    because: Because,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sessions s SET working = false, helping = false, stopping = true,
+             stopped_because = CASE WHEN unfinished THEN coalesce(stopped_because, $2)
+                 ELSE stopped_because END
+         FROM (
+             SELECT id, id IN (SELECT id FROM working_sessions) AS unfinished FROM sessions
+             WHERE sandbox_id = ANY($1) AND NOT stopping AND NOT lost AND agent_id IS NOT NULL
+                 AND id IN (SELECT id FROM open_sessions UNION SELECT id FROM working_sessions)
+             ORDER BY id FOR UPDATE
+         ) found
+         WHERE found.id = s.id",
+    )
+    .bind(sandboxes)
+    .bind(because)
     .execute(change)
     .await?;
     Ok(())

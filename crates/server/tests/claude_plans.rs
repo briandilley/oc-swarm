@@ -1268,3 +1268,45 @@ async fn a_picture_that_anthropic_refuses_ends_no_session() {
         assert_eq!(said.contains("Hello"), turns == 2, "{said}");
     }
 }
+
+/// Claude Code works in steps of its own, and asks Anthropic right after it got a result.
+#[tokio::test]
+async fn claude_code_gets_no_result_while_the_sandbox_is_gone() {
+    let (place, plan) = Place::signed_in().await;
+    let session = place.start(&plan, "Hello").await;
+    place.said(&session, 1).await;
+    let command = json!({ "command": "sleep 4251" });
+    let subagent = json!({
+        "agent": "general", "description": "Helps", "prompt": format!("claude: TOOL shell {command}")
+    });
+    for (count, prompt) in [
+        (1, format!("claude: TOOL subagent {subagent}")),
+        (2, format!("claude: TOOL shell {command}")),
+    ] {
+        place.prompt(&session, &prompt).await;
+        place.allow_question(&session, count).await;
+    }
+    let shown = place.home.riley.json(&session).await;
+    let sandbox = format!("/sandboxes/{}", shown["sandboxId"].as_str().unwrap());
+    let sleeping = "ps -o args | grep -c '^sleep 4251'; true";
+    let both = async {
+        while place.home.inside(&sandbox, sleeping).await != "2" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), both).await.unwrap();
+
+    // It never comes back, so nobody tells the agent to stop either.
+    let results =
+        "cat ~/.swarm-daemon/claude/config/projects/*/*.jsonl | grep -c tool_result; true";
+    let before = place.in_daemon(results).await;
+    let container = place.home.container(&sandbox).await;
+    docker(&["rm", "-fv", &container]).await;
+    sleep(Duration::from_secs(8)).await;
+    assert_eq!(place.in_daemon(results).await, before);
+    let stop = format!("{session}/stop");
+    done(place.home.riley.post(&stop, json!({})).await).await;
+    let idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    place.home.riley.wait_within(PATIENCE, &session, idle).await;
+    assert_eq!(place.in_daemon(results).await, before);
+}

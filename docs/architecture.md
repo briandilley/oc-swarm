@@ -249,6 +249,12 @@ the server keeps them encrypted. See
 - When a user disconnects an AI connection, its daemons lose the key first and then stop its
   sessions. The server answers once they confirm, or after ten seconds with the machines that
   didn't. It doesn't wait for hosts that are offline. A daemon that connects again first gets the exact list of keys it may have.
+- Nothing puts the worker and the daemon in order, so a sandbox may stop before its agent hears
+  that it has to. The daemon therefore checks before each request to an AI service that the sandbox
+  is still there, and waits otherwise. See
+  [ADR 0021](adr/0021-interrupted-work-waits-for-its-owner.md).
+- When someone stops their own sandbox, or it can't start again after a crash, the server stops
+  its agents too.
 - If one of several machines on a host is lost, only the agents there stop. The daemon goes
   on for the user's other sessions.
 - When the outage limit passes, the worker stops the daemons along with the sandboxes.

@@ -18,6 +18,7 @@ import { Guidances } from "./guidance"
 import { Refused } from "./helper"
 import type { Place } from "./ids"
 import { Interrupted } from "./interrupted"
+import { present } from "./present"
 import type { Reply } from "./questions"
 import { Refusals } from "./refusals"
 import { sandboxes } from "./sandbox"
@@ -65,6 +66,7 @@ const opencode = OpenCode.create({
     claude.plugin,
     guidances.plugin,
     interrupted.plugin,
+    present,
     usage.plugin,
     refusals.plugin,
     shared.plugin,

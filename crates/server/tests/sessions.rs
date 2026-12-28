@@ -70,6 +70,9 @@ impl Asked {
     }
 }
 
+/// Among what the service refuses, this stands for all requests for a title.
+const TITLES: &str = "titles";
+
 /// Each line of a prompt is one step, such as `shell: ls` or `say: Done`. It says that word
 /// by word, and a `|` splits a word. `<key>` and `<other key>` are said in two parts.
 async fn answer(
@@ -86,7 +89,9 @@ async fn answer(
     };
     let refused = asked.3.lock().unwrap().clone();
     let whole = question.to_string();
-    if refused.iter().any(|one| whole.contains(one)) {
+    let is_title = !question["tools"].is_array();
+    let is_refused = |one: &String| whole.contains(one) || is_title && one == TITLES;
+    if refused.iter().any(is_refused) {
         let error = json!({ "error": { "message": "Could not process image" } });
         return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     }
@@ -3030,4 +3035,130 @@ async fn a_restore_ends_all_work_and_takes_back_what_no_agent_read() {
         let shown = place.wait_for_state(session, "idle").await;
         assert_eq!(shown["stoppedBecause"], Value::Null);
     }
+}
+
+/// A daemon that hears of every stop only once this file is there, as if the server were slow.
+const SLOW_TO_HEAR: &str = r#"
+import { existsSync as toldAlready } from "node:fs"
+import { Server as SlowServer } from "node:http"
+{
+    const emit = SlowServer.prototype.emit
+    SlowServer.prototype.emit = function (name, request, ...rest) {
+        if (name !== "request" || !request.url.endsWith("/stop"))
+            return emit.call(this, name, request, ...rest)
+        const look = () => toldAlready("/tmp/tell")
+            ? emit.call(this, name, request, ...rest)
+            : setTimeout(look, 50)
+        look()
+        return true
+    }
+}
+"#;
+
+/// Someone loses their sandbox, and their agent only hears later that it has to stop.
+#[tokio::test]
+async fn an_agent_that_lost_its_sandbox_asks_for_nothing_more() {
+    let daemon = usage::changed_daemon(SLOW_TO_HEAR);
+    let folder = daemon.path().to_str().unwrap();
+    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    // So that it still wants one with every prompt.
+    place.asked.3.lock().unwrap().push(TITLES.into());
+    let work = "subagent: shell: sleep 4247; say: Never helped\nshell: sleep 4248\nsay: Never said";
+    let session = place.start(work).await;
+    let sandbox = place.sandbox(&session).await;
+    let all_ask = |entries: &[Value]| of(entries, "asks").len() == 2;
+    let entries = until(&place, &session, 0, all_ask).await;
+    for question in of(&entries, "asks") {
+        allow(&place, &session, question).await;
+    }
+    wait_for_sleeping(&place, &sandbox, "2").await;
+    // It reads this with its next step.
+    place.prompt(&session, "say: Never read").await;
+    let arrived = |entries: &[Value]| of(entries, "prompt").len() == 2;
+    until(&place, &session, 0, arrived).await;
+    place.asked.3.lock().unwrap().clear();
+    let asked = place.asked.all().len();
+
+    let me = person(&place.home.alex, "riley").await;
+    set_access(&place.home.alex, &place.home.settings, &me, false).await;
+    place.home.wait_until(&sandbox, "stopped").await;
+    sleep(Duration::from_secs(3)).await;
+    let more = place.asked.all().split_off(asked);
+    assert!(more.is_empty(), "{more:?}");
+
+    let daemon = place.daemon().await;
+    docker(&["exec", &daemon, "touch", "/tmp/tell"]).await;
+    assert!(stopped_because(&place, &session).await.contains("access"));
+    let entries = turn(&place, &session, 0).await;
+    assert!(of(&entries, "text").is_empty(), "{entries:?}");
+    assert_eq!(place.asked.all().len(), asked);
+}
+
+#[tokio::test]
+async fn an_agent_stops_when_its_owner_stops_the_sandbox() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let session = place.start("shell: sleep 4249\nsay: Never said").await;
+    let question = asks(&place, &session, 0).await;
+    allow(&place, &session, &question).await;
+    let sandbox = place.sandbox(&session).await;
+    wait_for_sleeping(&place, &sandbox, "1").await;
+    let asked = place.asked.all().len();
+
+    done(riley.patch(&sandbox, json!({ "running": false })).await).await;
+    let reason = stopped_because(&place, &session).await;
+    assert!(reason.contains("you stopped its sandbox"), "{reason}");
+    assert!(reason.contains("next prompt starts it again"), "{reason}");
+    place.home.wait_until(&sandbox, "stopped").await;
+    let entries = turn(&place, &session, 0).await;
+    assert!(of(&entries, "text").is_empty(), "{entries:?}");
+    assert_eq!(place.asked.all().len(), asked);
+
+    place.prompt(&session, "shell: hostname\nsay: Back").await;
+    let after = last_number(&entries);
+    let question = asks(&place, &session, after).await;
+    allow(&place, &session, &question).await;
+    let next = turn(&place, &session, after).await;
+    assert_eq!(of(&next, "text")[0]["text"], "Back");
+    assert_eq!(riley.json(&session).await["stoppedBecause"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_agent_waits_for_a_sandbox_that_crashed() {
+    let place = Place::new().await;
+    let work = "shell: sleep 4240\nread: /etc/hostname\nsay: Went on";
+    let session = place.start(work).await;
+    let sandbox = place.sandbox(&session).await;
+    let begin = async |after: i64| {
+        let question = asks(&place, &session, after).await;
+        allow(&place, &session, &question).await;
+        wait_for_sleeping(&place, &sandbox, "1").await;
+    };
+    begin(0).await;
+    place.home.kill_sandbox(&sandbox).await;
+    let entries = turn(&place, &session, 0).await;
+    let results = of(&entries, "result");
+    let failed: Vec<_> = results.iter().map(|result| &result["failed"]).collect();
+    // The command is lost, but not what came next.
+    assert_eq!(failed.last().unwrap(), &&json!(false), "{results:?}");
+    assert_eq!(of(&entries, "text")[0]["text"], "Went on");
+    if on_qemu() {
+        return;
+    }
+
+    // Now it can't start again.
+    let after = last_number(&entries);
+    place.prompt(&session, work).await;
+    begin(after).await;
+    let asked = place.asked.all().len();
+    let container = place.home.container(&sandbox).await;
+    // Containers only start where they work, and that has to be a folder.
+    let block = "mv /workspace /away && touch /workspace";
+    docker(&["exec", "-u", "0", &container, "sh", "-c", block]).await;
+    docker(&["kill", &container]).await;
+    let reason = stopped_because(&place, &session).await;
+    assert!(reason.contains("can't start again: "), "{reason}");
+    let entries = turn(&place, &session, after).await;
+    assert!(of(&entries, "text").is_empty(), "{entries:?}");
+    assert_eq!(place.asked.all().len(), asked);
 }
