@@ -114,8 +114,15 @@ async fn state(State(app): State<App>, by: SignedIn) -> Result<Json<PhonesState>
     Ok(Json(PhonesState {
         waits: phones.waits(by.user_id),
         certificate,
-        unencrypted: phones.unencrypted().await?.is_some_and(|(on, _)| on),
+        unencrypted: allows_unencrypted(phones).await?,
     }))
+}
+
+/// Also not if the server lost its address in a private network since an administrator allowed them.
+async fn allows_unencrypted(phones: &Phones) -> sqlx::Result<bool> {
+    let port = phones.own_port.as_ref();
+    let is_private = port.is_some_and(|port| !port.unencrypted_urls().is_empty());
+    Ok(is_private && phones.unencrypted().await?.is_some_and(|(on, _)| on))
 }
 
 /// Where the app finds the server. Nothing while the certificate for phones isn't there yet. The two kinds
@@ -160,7 +167,7 @@ async fn offer(
 ) -> Result<Json<Offered>, Problem> {
     let phones = phones(&app)?;
     let unencrypted = wanted.unencrypted;
-    if unencrypted && !phones.unencrypted().await?.is_some_and(|(on, _)| on) {
+    if unencrypted && !allows_unencrypted(phones).await? {
         return Err(Problem::conflict(
             "Phones without encryption aren't allowed here. An administrator can change that.",
         ));

@@ -440,6 +440,16 @@ async fn a_public_address_or_a_domain_needs_encryption() {
     add_unencrypted(&alex).await;
     server.stop().await;
 
+    // Without that address, nobody can add one, but an administrator can still sign out the others.
+    let server = home.start("203.0.113.7").await;
+    let alex = sign_in(&server).await;
+    assert_eq!(alex.json("/phones").await["unencrypted"], false);
+    let answer = alex.post("/phones/code", wanted()).await;
+    assert_eq!(answer.status(), StatusCode::CONFLICT);
+    let shown = json!({ "on": true, "phones": 1 });
+    assert_eq!(alex.json(UNENCRYPTED).await, shown);
+    server.stop().await;
+
     // Behind a proxy, which has the certificate.
     let mut command = command(&home.database.url());
     command
