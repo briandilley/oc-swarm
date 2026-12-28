@@ -178,7 +178,8 @@ export class Whole {
       const FilePart = root.lookupType("swarm.v1.FilePart")
       for (let last = !run.input; !last; ) {
         const part = await message(FilePart)
-        child.stdin.write(part.contents)
+        // An empty part is a list here, which nothing can write.
+        if (part.contents.length) child.stdin.write(part.contents)
         last = part.last
       }
       return void child.stdin.end()
