@@ -14,6 +14,7 @@ Everything else comes from documentation or code, and says so. No trial used a r
   and go while OpenCode runs.
 - Neither the token nor the model server's address has to be in OpenCode's settings, and other
   plugins don't see them in its hooks.
+- OpenCode gives up after 300 seconds unless the provider says otherwise, also while a hook works.
 - Passing requests on unread isn't safe. Model servers fetch pictures from any address in a
   request, and Ollama may read another model's name than we do.
 - The local address in a sandbox can use the connection that `git` logins use. It needs neither
@@ -56,10 +57,9 @@ Tried with plain OpenCode and a plugin that has a server part:
 Any plugin runs as the person, though. It can read the file with the device's token, as any
 program of theirs can. A project's settings alone can't.
 
-Our plugin only has a `./tui` part today, which is listed in `cli.json`. A plugin that was only
-listed there added no models. According to OpenCode's documentation, a package with both parts
-belongs in `opencode.json`, and its `./tui` part then loads by itself. So everyone has to move one
-line. Whether listing it in both files loads it twice wasn't tried.
+Our plugin only has a `./tui` part today, which is listed in `cli.json`. Its server part would never
+load from there, without any error. Listed only in `opencode.json`, both parts loaded. Listed in both
+files, each part loaded once, and each command was there once. #72 moves it.
 
 ## Errors, waiting and stopping in OpenCode
 
@@ -71,8 +71,8 @@ All tried, except where noted.
 | Error 503, and our `retry` hook says no | The session ends at once with the message from the answer. |
 | Error 403 | Ends at once with the message. |
 | Connection breaks in the middle | The text so far stays. OpenCode would repeat the request, unless our hook says no. |
-| No headers for longer than `headerTimeout` | `Timed out waiting for response headers`. The default is 300 seconds (code). `false` turns it off. |
-| Session stopped | The connection to the stand-in closed within 50 ms in `opencode run`, and within 8 ms in the SDK. |
+| No headers for longer than `headerTimeout` | `Timed out waiting for response headers`, by default after 300 seconds. |
+| Session stopped in the middle of an answer | The connection to the stand-in closed within 50 ms in `opencode run`, and within 8 ms in the SDK. |
 
 A new session sends two requests about 2 ms apart: the prompt and one for a title. Both take a
 place at the model server.
@@ -89,26 +89,53 @@ place at the model server.
 | Prompt too long | not tried | **cut off without an error** | error 400 that OpenCode understands |
 | Unknown model name | not tried | error 404 | ignored if it has only one model |
 
-**Ollama's context is a trap.** `/api/show` said 8,192, which is the most that the model can have.
-Ollama's documentation says that it uses 4,096 on computers with less than 24 GB of graphics
-memory. A prompt of about 30,000 words got an ordinary answer, with 2,050 tokens counted. An
-agent would forget its task without anyone noticing. Ollama's own API has `num_ctx` and
-`truncate: false` for each request (code, not tried), and the others don't. So our model class can
-ask for exactly the published context, and for an error instead of a cut.
+### Ollama's context
+
+`/api/show` says how much a model can have at most. Ollama uses less, by default 4,096 on computers with
+less than 24 GB of graphics memory (documentation), and cuts what doesn't fit. A prompt of about 30,000
+words got an ordinary answer, with 2,050 tokens counted. An agent would forget its task without
+anyone noticing. `serving_context_length` in `/api/show` has the real number, but only if
+`OLLAMA_CONTEXT_LENGTH` is set.
+
+Tried with `qwen3:1.7b`, which can use tools:
+
+| Request | What happens |
+| --- | --- |
+| Own API, too long | cut: 12,017 tokens became 4,098, status 200 |
+| Own API, too long, `truncate: false` | status 400 at once: `request (12017 tokens) exceeds the available context size (8192 tokens), try increasing it` |
+| Chat Completions, too long, with or without `truncate: false` | cut to 2,050, status 200 |
+| Own API, the answer gets longer than the context, `shift: false` | ends there, with `done_reason: length` |
+| `num_ctx` other than the loaded one | the model loads again |
+
+**Loading again** took about 5 seconds each time, for a model of 1.4 GB that was in memory as a file. Large
+models take far longer. It happens on every change, in both directions: with Ollama's default of 4,096,
+taking turns between the own API with 16,384 and Chat Completions loaded the model each time. A request with
+another `num_ctx` also waited until the running answer had ended. With `OLLAMA_CONTEXT_LENGTH=16384`, both
+protocols used the same loaded model, and nothing loaded again.
+
+So everyone has to use one context for a model, and that is the published one. The page should suggest
+setting `OLLAMA_CONTEXT_LENGTH` to the same number, and Ollama's own API.
+
+Two requests with the same context also ran one after the other: Ollama only works on one at a time unless it
+is told otherwise. The number of requests at once on our page has to fit that.
 
 Ollama recommends at least 64,000 tokens for coding tools. Ollama also lists models that run at
 ollama.com, marked with `remote_host`. Those aren't local, and the page has to say so.
 
-The model was `smollm2:135m`, which can't use tools, so tools with a real model are still
-untested. Ollama refused requests with tools on all four paths, each in that protocol's own form, and
-answered Chat Completions and `/api/chat` without tools. All three protocols of llama.cpp streamed a
-real answer. The first bytes came after
-about 3 ms, before the first word. When a request was dropped, llama.cpp's place was free half a
+**A real tool call:** with `qwen3:1.7b`, `opencode run` ran a shell command through Ollama's own API and our
+model class, and told what it printed, in two of two tries. It took over three minutes each, because the first
+prompt has about 21 KB and this ran without a graphics card.
+
+The first trial used `smollm2:135m`, which can't use tools. Ollama refused requests with tools on all
+four paths, each in that protocol's own form, and answered Chat Completions and `/api/chat` without
+tools. All three protocols of llama.cpp streamed a real answer. The first bytes came after about
+3 ms, before the first word. When a request was dropped, llama.cpp's place was free half a
 second later.
 
-**Downloads:** Ollama's archive twice (1.76 GB each, because of a mistake in the script), the model
-(271 MB) and llama.cpp's image twice (886 MB each, as Docker counts it). Containers, volume and
-image are gone again.
+**Downloads:** in the first round, Ollama's archive twice (1.76 GB each, because of a mistake in the
+script), a model (271 MB) and llama.cpp's image twice (886 MB each, as Docker counts it). In the second
+round, each thing once: Ollama's archive (1.76 GB), `qwen3:1.7b` (1.36 GB), `Qwen2.5-0.5B-Instruct`
+(1.0 GB) and vLLM's image for processors (1.84 GB, 5.77 GB unpacked).
 
 ## What a request may contain
 
@@ -124,8 +151,8 @@ image are gone again.
 - **Tools that the model server runs itself**, such as web search or MCP servers by address. Only
   tools that the program itself runs may pass.
 - **`previous_response_id`**, which refers to an answer that may be someone else's.
-- **`keep_alive`, and a `num_ctx` above the published context.** Either could fill the graphics
-  memory for everyone.
+- **`keep_alive`, and any `num_ctx` other than the published context.** The first could keep the graphics
+  memory full, the second makes the model load again for everyone.
 
 Only these paths are needed, each with `POST`: `/v1/chat/completions`, `/v1/messages`,
 `/v1/responses` and `/api/chat`. The lists use `GET /v1/models`, `GET /api/tags`, `POST /api/show`
@@ -187,18 +214,171 @@ where rented servers get credentials, `0.0.0.0/8`, multicast and broadcast. In a
 Names have to be looked up for each connection, and the address that was checked is the one to
 connect to. The proxy and the check of AI keys do it like that.
 
-## Time limits and slow readers
+## Long waits
 
-- Node's `fetch` gives up after 300 seconds without headers or without new data (documentation), and
-  so could anything between. OpenCode's own limits are 300 and 900 seconds.
-- Someone may wait in line for longer, and a large model may take minutes to load. So our server
-  should answer the plugin and the daemon at once, in a frame of its own: a line every 15 seconds
-  while it waits, then the status and headers, then the body unchanged. Our hook makes an ordinary
-  answer of it. In the trial, OpenCode waited without trouble while comments came in.
+Someone may wait in line for longer than 300 seconds, and a large model may take minutes to load. Tried
+with waits of 330 and 420 seconds:
+
+- OpenCode's limit of 300 seconds until the headers also counts while our hook works. `headerTimeout: false`
+  only counts at the provider. At a model, OpenCode ignores it without saying so.
+- Node's `fetch`, which the daemon uses, gave up after 300 seconds by itself. OpenCode's own `fetch`, in Bun,
+  did so after 360, unless it's called with `timeout: false`, which only Bun knows.
+- So our server should answer the plugin and the daemon at once, in a frame of its own: a line every 15
+  seconds while it waits, then the status and headers, then the body unchanged. Our hook makes an ordinary
+  answer of it, also of an error. With the frame and the provider's setting, `opencode run` waited for 420 seconds
+  and the SDK for 330, and then showed the answer.
+- **Stopping while waiting** only reaches our request if the hook is written in the Effect form of OpenCode's
+  plugin API, which tells it. Then the request ended within 11 ms in `opencode run` and 4 ms in the SDK. In the
+  form with promises, it stayed open, and would have kept its place in line.
+- OpenCode doesn't end the request for the title when a session is stopped, in either form.
 - Programs in a sandbox get no such frame, because they expect the plain protocol. They wait
   without headers for as long as they want.
+
+## Slow readers
+
 - Nothing has to be stored to pass an answer on. If the reader is slow, the next part isn't read,
   and the model server waits too. But then that reader keeps a place. Someone who takes nothing
   for a minute should lose it.
 - Requests have to be read completely before they wait, to check them. That needs a limit for each
   one (32 MB) and for all together (256 MB).
+
+## The design
+
+Agreed on 27 December 2026. What the ticket says under "Agreed" counts wherever this seems to say
+something else. The third slice needs #72.
+
+### Tables
+
+| Table | What it has |
+| --- | --- |
+| `model_servers` | Who added it, name, address, encrypted key, the host it is reached from (empty for the swarm server), and how many requests it handles at once |
+| `shared_models` | Its server, the name there, the name that people see, protocol, context, longest answer, tools, pictures, whether it is published, and an own lower number of requests at once |
+| `model_grants` | A model, and a person, a group or everyone. A view combines them, like `runners` does for machines |
+| `model_limits` | For one person and one model, requests at once and per minute. Empty at first |
+| `users.may_add_models` | Whether an administrator lets this person add model servers |
+| `sessions` | A shared model, as the alternative to an AI connection |
+
+The line of waiting requests isn't in the database, because requests end with the server anyway.
+
+### Messages
+
+- **Server to host:** `OpenModel` with the address, next to `OpenSandbox`. A host whose worker is older
+  gets none, and the page says that it needs an update.
+- **Sandbox or agent daemon to server:** the name `models.swarm`, next to `logins.swarm`. It has places
+  of its own, for each sandbox and for each host, so `git` never waits for a model.
+- **Plugin or daemon to server:** the server answers at once with the frame described above. The
+  request says which session it belongs to and whether it is for a title. Both sides use the Effect
+  form of the hook, and `headerTimeout: false` at the provider, see "Long waits".
+- **Programs in a sandbox:** the plain protocol, at a port on `127.0.0.1` that is the same everywhere.
+  `SWARM_MODELS_URL` has the address. Nothing sets `ANTHROPIC_BASE_URL` or similar, because that would
+  redirect someone's own tools. `GET /v1/models` and `GET /api/tags` list what the owner may use, and
+  the server answers those itself.
+
+### Which requests are refused
+
+Those under "What a request may contain", with status 400 and the protocol's own form of an error.
+The text names the part and says what to do, for example: "OpenCode Swarm doesn't pass on
+`messages[2].content[1].image_url`, because the model server would fetch it from its own network. Send
+the picture itself as a `data:` address."
+
+| Protocol | Form of an error |
+| --- | --- |
+| Chat Completions, Responses | `{"error": {"message", "type": "invalid_request_error", "param", "code"}}` |
+| Anthropic Messages | `{"type": "error", "error": {"type": "invalid_request_error", "message"}}` |
+| Ollama's own | `{"error": "..."}` |
+
+A model that isn't there and one that the person may not use give the same error 404. Too many
+waiting requests give 429, and a model server that doesn't answer gives 503. Errors of the model server
+pass without its key and address. The text about a prompt that is too long stays, because OpenCode
+needs it to shorten the conversation.
+
+If two servers have a model with the same name, the second needs another name for people. Only then
+does the server change something in a request: the value of `model`.
+
+### Taking turns
+
+- Each model server has one line. A free place goes to the person whose last turn is the longest ago,
+  among those with a request that the model's own number and their own limits allow. Someone new comes
+  first. Within one person, the oldest request goes first.
+- One person may use every place while nobody else waits.
+- **A title doesn't cost a turn.** A new session asks for its title right after its prompt. The
+  prompt's turn also covers one title of the same session, once. It gets the next place that is free,
+  at the latest when that prompt's answer has ended, and doesn't count as its owner's last turn. So
+  the next step of the agent waits no longer than without a title. If the prompt's request leaves the
+  line, its title goes too, because OpenCode doesn't end that by itself. A title may only take 30
+  seconds at the model, so that nobody gains much by calling everything a title. This only holds for the plugin
+  and the daemon. Requests from sandboxes can't say it.
+- Someone over their limit per minute waits in line. A person can have 32 requests waiting, and more
+  are refused.
+- A place is free again when the answer ends, whoever asked leaves, or takes nothing for a minute.
+- After a restart of the server, running requests end and their sessions pause. Requests that were
+  still waiting can be sent again by the plugin and the daemon, because nothing had happened yet.
+- Of #31, only the words and how it looks fit. Its line is for sandboxes, is in the database, and
+  counts something else.
+
+### What the server and the worker refuse to reach
+
+Both check for themselves, at each connection, and connect to the very address that they checked.
+Both add a header that says "from the swarm to a model server", and the swarm's own server refuses
+everything with it. That also catches the swarm behind another name or a reverse proxy, and stops
+circles.
+
+- **The worker** checks the address, reads the beginning of the request, lets only the known paths
+  pass, and one request for each stream. Besides Docker's containers and the addresses above, it
+  refuses the swarm's own services on that host: the server that it is connected to, and
+  whatever the swarm opens there, such as previews.
+- **The server** does the same for its own computer: loopback, its own addresses and ports, and its
+  database.
+- `http` only works to private addresses, and the page warns that prompts and the key travel
+  unencrypted. Public addresses need `https`. The page says that this isn't meant for sharing a
+  personal key of an AI service.
+
+### What people see
+
+- **Page "Shared models":** the servers with what they offer, a form for models entered by hand,
+  publishing, who may use a model, limits, and who is waiting. It warns if a context is below 64,000
+  tokens, if an address is unencrypted, and if a model really runs at ollama.com. For Ollama it
+  suggests Ollama's own API.
+- **Before opening a host's loopback:** "Whoever may add model servers can make the swarm ask
+  services that only listen on this computer." The right to add servers says the same on its page.
+- **OpenCode:** "Shared local models" in `/models`. While waiting: "Waiting for a free place (2nd)".
+  Offline: "The server of this model doesn't answer. Try again, or choose another model." The session
+  keeps its work, and nothing goes on by itself.
+
+### Slices
+
+Each one is useful and can be tested by itself.
+
+1. The updated requirements, then adding a server that the swarm server reaches, the list of its
+   models, publishing, access, and the right to add servers.
+2. Requests through the server with Chat Completions: the checks, taking turns, and ending when access
+   goes. Tested as a device.
+3. The models in the plugin's part in OpenCode's server, which #72 adds: local sessions.
+4. The agent daemon: remote sessions, pausing and going on.
+5. The local address in sandboxes, in containers and virtual machines.
+6. Servers on a host's own loopback.
+7. Anthropic Messages, OpenAI Responses and Ollama's own API.
+8. Limits for each person, and showing the line.
+
+### Security borders and their tests
+
+| Border | Test |
+| --- | --- |
+| The address and key stay on the server | Marked ones, searched for in OpenCode's files, the daemon, the sandbox, errors and logs |
+| Only published models, with access | Double names in every spelling, and losing access in the middle of an answer |
+| No way into the private network | Addresses of pictures, redirects and unknown paths, with a listener that must never hear anything |
+| Addresses that are never allowed | Each kind, from the server and from a host, also behind a name that changes |
+| The worker doesn't rely on the server | A test server sends unknown paths, a second request and refused addresses |
+| A sandbox can't pass for another | Two owners on one host, in containers and virtual machines |
+| `git` never waits for models | A login while every place for models is taken |
+
+### Files that others change too
+
+| Ticket | Files |
+| --- | --- |
+| #54 | `links.rs`, `helper/src/main.rs`, `sandbox.proto`, `backend.rs`. Its check for Docker's addresses is needed here |
+| #33 | `protocol/src/lib.rs`, `connection.rs`, `worker.rs`, `web.rs`, `main.rs`. The backup has to include the new tables |
+| #31 | `sessions.rs`, `agents.rs`, `lasting.rs`, `people.tsx`, `plugin/src/session.tsx` |
+| #44 | `agents.rs`, `lasting.rs`, `sandbox.proto`, `agent/src/main.ts`, `ai.tsx` |
+| #72 | The plugin's server part, `package.json` and the README. It also moves the plugin's line to `opencode.json` |
+| Several | `api.ts`, `plugin/src/server.ts`, `pages.spec.ts`. Previews have to refuse the new port too |
