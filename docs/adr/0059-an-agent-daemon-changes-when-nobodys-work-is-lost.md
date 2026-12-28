@@ -23,13 +23,15 @@ daemon, so a prompt is either seen by the change or waits for it.
 | A command that an agent waits for, or that it left running on purpose | no |
 | Signing in to or out of a plan | no |
 
-An agent that is silent for a day counts as done. A daemon that doesn't run changes at its next
+Whoever signs in has 15 minutes for that, and their daemon doesn't change until those are over, also if
+they are done sooner. An agent that is silent for a day counts as done. A daemon that doesn't run changes at its next
 start, and new daemons start with what was chosen.
 
 **A prompt waits for 10 minutes at most.** Otherwise the daemon of a busy person would never change.
 So while others of their agents finish, new prompts to idle sessions wait for up to 7 minutes. The
 change itself has 3 more. Its session says why it waits. After that, whatever runs gets the prompt,
-and the server tries again an hour later. Prompts to an agent at work never wait for others, and
+and the server tries again an hour later. If the change takes longer, the prompt waits until a daemon
+answers, so it never gets lost. Prompts to an agent at work never wait for others, and
 neither does what agents of a plan write to each other. Where a question or a command is in the way,
 waiting wouldn't help, so nothing waits.
 
