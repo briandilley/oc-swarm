@@ -18,70 +18,79 @@ export function WaysToSignIn({ passkeysAt }: { passkeysAt: string | null }) {
       about="With a passkey, your device, password manager or security key signs you in. There's nothing to remember, and no other site can trick you out of it."
     >
       <Loaded query={ways}>
-        {({ password, passkeys, confirmed }) => (
-          <>
-            {!confirmed && (
-              <Confirm password={password} passkey={usable && passkeys.some(({ works }) => works)} passkeysAt={passkeysAt} />
-            )}
-            <Section
-              title="Passkeys"
-              action={
-                usable && (
-                  <Button size="xs" disabled={!confirmed} onClick={() => openForm("Add a passkey", <Add />)}>
-                    Add passkey
-                  </Button>
-                )
-              }
-            >
-              <Stack>
-                {!usable && <WhyNot passkeysAt={passkeysAt} />}
-                {passkeys.length > 0 ? (
-                  <List head={["Name", "Added", "Last used", ""]} minWidth={600}>
-                    {passkeys.map((passkey) => (
-                      <Passkey key={passkey.id} passkey={passkey} confirmed={confirmed} />
-                    ))}
-                  </List>
-                ) : (
-                  usable && <Empty>No passkeys yet.</Empty>
-                )}
-                {!password && passkeys.filter(({ works }) => works).length === 1 && (
-                  <Text size="sm">
-                    This is your only way to sign in. Add a passkey on another device too, in case you lose this one.
-                  </Text>
-                )}
-              </Stack>
-            </Section>
-            <Section title="Password">
-              <Setting
-                title={password ? "You have a password" : "You have no password"}
-                about={
-                  password
-                    ? "You can remove it once you have a passkey. If you forget it, ask an administrator for a new link."
-                    : "Nobody can guess or steal one. If you lose your passkeys, ask an administrator for a new link."
+        {({ password, passkeys, confirmed }) => {
+          const working = passkeys.filter(({ works }) => works)
+          return (
+            <>
+              {!confirmed && (
+                <Confirm password={password} passkey={usable && working.length > 0} passkeysAt={passkeysAt} />
+              )}
+              <Section
+                title="Passkeys"
+                action={
+                  usable && (
+                    <Button size="xs" disabled={!confirmed} onClick={() => openForm("Add a passkey", <Add />)}>
+                      Add passkey
+                    </Button>
+                  )
                 }
               >
-                {password && (
-                  <Button
-                    variant="default"
-                    // Nobody can sign in with a passkey that doesn't work here.
-                    disabled={!confirmed || !passkeys.some(({ works }) => works)}
-                    loading={removePassword.isPending}
-                    onClick={() =>
-                      confirm({
-                        title: "Remove your password?",
-                        text: "From then on, you only sign in with passkeys. If you lose them all, you need a new link from an administrator.",
-                        action: "Remove password",
-                        run: removePassword.mutate,
-                      })
-                    }
-                  >
-                    Remove password
-                  </Button>
-                )}
-              </Setting>
-            </Section>
-          </>
-        )}
+                <Stack>
+                  {!usable && <WhyNot passkeysAt={passkeysAt} />}
+                  {passkeys.length > 0 ? (
+                    <List head={["Name", "Added", "Last used", ""]} minWidth={600}>
+                      {passkeys.map((passkey) => (
+                        <Passkey
+                          key={passkey.id}
+                          passkey={passkey}
+                          confirmed={confirmed}
+                          needed={!password && working.every(({ id }) => id === passkey.id)}
+                        />
+                      ))}
+                    </List>
+                  ) : (
+                    usable && <Empty>No passkeys yet.</Empty>
+                  )}
+                  {!password && working.length === 1 && (
+                    <Text size="sm">Add a passkey on another device too, in case you lose the one that works.</Text>
+                  )}
+                </Stack>
+              </Section>
+              <Section title="Password">
+                <Setting
+                  title={password ? "You have a password" : "You have no password"}
+                  about={
+                    password
+                      ? `${
+                          working.length > 0
+                            ? "You can remove it, because you have a passkey."
+                            : "It's your only way to sign in, so you can't remove it."
+                        } If you forget it, ask an administrator for a new link.`
+                      : "Nobody can guess or steal one. If you lose your passkeys, ask an administrator for a new link."
+                  }
+                >
+                  {password && working.length > 0 && (
+                    <Button
+                      variant="default"
+                      disabled={!confirmed}
+                      loading={removePassword.isPending}
+                      onClick={() =>
+                        confirm({
+                          title: "Remove your password?",
+                          text: "From then on, you only sign in with passkeys. If you lose them all, you need a new link from an administrator.",
+                          action: "Remove password",
+                          run: removePassword.mutate,
+                        })
+                      }
+                    >
+                      Remove password
+                    </Button>
+                  )}
+                </Setting>
+              </Section>
+            </>
+          )
+        }}
       </Loaded>
     </Page>
   )
@@ -209,7 +218,12 @@ function Add() {
   )
 }
 
-function Passkey({ passkey, confirmed }: { passkey: PasskeySummary; confirmed: boolean }) {
+function Passkey({ passkey, confirmed, needed }: {
+  passkey: PasskeySummary
+  confirmed: boolean
+  /** They couldn't sign in here any more without it, or can't already. */
+  needed: boolean
+}) {
   const { id, name, serverName, works, createdAt, lastUsedAt } = passkey
   const path = `/passkeys/${id}`
   const remove = useChange(() => request("DELETE", path))
@@ -254,32 +268,38 @@ function Passkey({ passkey, confirmed }: { passkey: PasskeySummary; confirmed: b
           >
             Rename
           </Button>
-          <Button
-            size="xs"
-            variant="default"
-            disabled={!confirmed}
-            loading={remove.isPending}
-            aria-label={`Remove ${name}`}
-            onClick={() =>
-              confirm({
-                title: `Remove ${name}?`,
-                text: (
-                  <>
-                    Nobody can sign in with it any more. Your device may still offer it until you delete it there too.
-                    Browsers that are signed in stay signed in. You can end that under{" "}
-                    <Anchor href="/sign-ins" inherit>
-                      Where you're signed in
-                    </Anchor>
-                    .
-                  </>
-                ),
-                action: "Remove",
-                run: remove.mutate,
-              })
-            }
-          >
-            Remove
-          </Button>
+          {needed ? (
+            <Text size="sm" c="dimmed" maw={180}>
+              {works ? "Can't be removed, because it's your only way to sign in" : "Can't be removed before you have a way to sign in here"}
+            </Text>
+          ) : (
+            <Button
+              size="xs"
+              variant="default"
+              disabled={!confirmed}
+              loading={remove.isPending}
+              aria-label={`Remove ${name}`}
+              onClick={() =>
+                confirm({
+                  title: `Remove ${name}?`,
+                  text: (
+                    <>
+                      Nobody can sign in with it any more. Your device may still offer it until you delete it there too.
+                      Browsers that are signed in stay signed in. You can end that under{" "}
+                      <Anchor href="/sign-ins" inherit>
+                        Where you're signed in
+                      </Anchor>
+                      .
+                    </>
+                  ),
+                  action: "Remove",
+                  run: remove.mutate,
+                })
+              }
+            >
+              Remove
+            </Button>
+          )}
         </Group>
       </Table.Td>
     </Table.Tr>
