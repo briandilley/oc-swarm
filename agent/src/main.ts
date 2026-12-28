@@ -132,7 +132,9 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
     response.writeHead(204).end()
   } else if (kind === "chatgpt" && id && more === "begin") {
     const { port } = body as { port?: number | null }
-    send(response, 200, await chatgpt.begin(id, port))
+    // As it is. The daemon made all of this link, without any key or login. Its random parts can look
+    // like one by chance, and nobody could sign in with a link that has something removed.
+    sendText(response, 200, JSON.stringify(await chatgpt.begin(id, port)))
   } else if (kind === "chatgpt" && id && more === "finish") {
     const { address } = body as { address: string }
     send(response, 200, await chatgpt.finish(id, address))
@@ -175,15 +177,17 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
 }
 
 /**
- * Everything that the server hears goes through here. Models can write half a character, and
- * cutting a text can leave one. JSON has a form for that, which the server can't read. So this
- * is `toWellFormed()` for the JSON, where it also reaches the names of fields.
+ * Everything that the server hears goes through here, except a link to sign in. Models can write
+ * half a character, and cutting a text can leave one. JSON has a form for that, which the server
+ * can't read. So this is `toWellFormed()` for the JSON, where it also reaches the names of fields.
  */
 const toText = (body: object) =>
   redact(JSON.stringify(body).replace(/\\(?:u(d[89a-f]..)|.)/g, (escaped, half) => (half ? "\ufffd" : escaped)))
 
-const send = (response: http.ServerResponse, status: number, body: object) =>
-  response.writeHead(status, { "content-type": "application/json" }).end(toText(body))
+const send = (response: http.ServerResponse, status: number, body: object) => sendText(response, status, toText(body))
+
+const sendText = (response: http.ServerResponse, status: number, json: string) =>
+  response.writeHead(status, { "content-type": "application/json" }).end(json)
 
 /** Answers with one line of JSON for each entry, until the server leaves. */
 async function follow(sessions: Sessions, after: Positions, response: http.ServerResponse) {

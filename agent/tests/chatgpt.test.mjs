@@ -195,6 +195,25 @@ test("a person signs in to two accounts", async () => {
   for (const id of [HOME_PLAN, WORK_PLAN]) await daemon.plan(id, signedIn)
 })
 
+test("a link arrives as it was made, whatever keys and logins look like", async () => {
+  // Its random parts can look like a login at GitHub by chance, about once in 60,000 links. The daemon's
+  // own ID is in it too, so this one always does.
+  await daemon.begin(HOME_PLAN)
+  await daemon.kill()
+  const host = `gho_${"a".repeat(36)}`
+  writeFileSync(join(daemon.folder, "host"), host)
+  await daemon.start()
+  // Services without keys take any word, also one that is in every link.
+  const service = { id: "one", provider: "compatible", address: "http://127.0.0.1:9/v1", key: "callback", models: ["test"] }
+  await daemon.ask("connections", { services: [service], plan: false, chatgpt: [HOME_PLAN] })
+  const { address } = await daemon.begin(HOME_PLAN, { port: 50_123 })
+  const asked = new URL(address).searchParams
+  assert.equal(asked.get("ext_agent_host_id"), host)
+  assert.equal(asked.get("redirect_uri"), "http://127.0.0.1:50123/auth/callback")
+  // What turns the answer into a login stays in the daemon.
+  assert.equal(asked.has("code_verifier"), false)
+})
+
 test("only the right answer signs in, and only once", async () => {
   const { address } = await daemon.begin(HOME_PLAN)
   const back = openai.signIn(address, RILEY)
