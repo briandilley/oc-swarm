@@ -163,6 +163,13 @@ impl Links {
         (!closes).then_some(running)
     }
 
+    /// All agent daemons that run.
+    pub fn agents(&self) -> Vec<String> {
+        let running = self.running.borrow();
+        let agents = running.iter().filter(|(_, sandbox)| sandbox.agent);
+        agents.map(|(id, _)| id.clone()).collect()
+    }
+
     /// Opens a stream to one person's running sandbox, for their agent. Boxed because
     /// connecting an agent leads here again.
     pub fn open_for(

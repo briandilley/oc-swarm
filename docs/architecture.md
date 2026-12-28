@@ -227,7 +227,8 @@ sequenceDiagram
    in memory, so a page that opens in the middle shows what is there so far.
 6. The daemon stops when none of the user's sessions there were active for 15 minutes. It
    keeps the sessions, and the next prompt starts it again. It stays while an agent or one
-   of its subagents works or waits for an answer.
+   of its subagents works or waits for an answer. Before the worker stops a daemon, or ends
+   itself, the daemon finishes renewing its logins. The worker waits up to 40 seconds for that.
 
 If the owner chose another model or AI connection meanwhile, the next prompt waits until the agent
 and its subagents are done. Then the server changes the model, says so in the history, and hands

@@ -37,6 +37,8 @@ const HEADERS = [
   ...["accept-language", "accept-encoding", "sec-fetch-mode", "user-agent"],
 ]
 const LONGEST = 1024 * 1024
+/** In milliseconds. Longer than it takes to stop a daemon that doesn't wait for this. */
+const LATE = 8_000
 
 const secret = (kind) => `${kind}-${SECRET}-${randomUUID()}`
 const json = (response, status, body) =>
@@ -51,7 +53,8 @@ export class OpenAI {
   codes = new Map()
   /** How long a login is valid, in seconds. */
   lifetime = 3600
-  /** What happens instead of an answer, by path. "lost" does the work, but never answers. */
+  /** What happens instead of an answer, by path. "lost" does the work, but never answers. "late" does
+   * it at once, and answers after a while. */
   trouble = {}
   /** Whether the same account gets the same client again. OpenAI doesn't say if it does. */
   knowsClients = false
@@ -196,6 +199,10 @@ export class OpenAI {
     if (typeof trouble === "number") return json(response, trouble, { detail: "Try again later" })
     if (trouble === "away") return request.socket.destroy()
     if (trouble === "lost") response = { writeHead: () => ({ end: () => request.socket.destroy() }) }
+    if (trouble === "late") {
+      const real = response
+      response = { writeHead: (...head) => ({ end: (body) => setTimeout(() => real.writeHead(...head).end(body), LATE) }) }
+    }
     const host = request.headers.host
     if (host === "auth.openai.com" && path === "/api/accounts/oauth/token") return this.token(form, response)
     if (host === "auth.openai.com" && path === "/api/accounts/oauth/revoke") return this.revoke(form, response)

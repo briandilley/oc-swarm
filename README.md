@@ -268,7 +268,9 @@ host connected and opens no ports. If you use a certificate from your own author
 `--ca-file` to `join` instead.
 
 To keep the worker running, have a service manager start it with the computer, and again
-whenever it ends, for whatever reason. For systemd, that is `Restart=always`. Containers go on
+whenever it ends, for whatever reason. For systemd, that is `Restart=always`. Also have it end
+before Docker does, such as with `After=docker.service`, and give it at least a minute for that. People's
+logins to ChatGPT are then saved, even if one is just being renewed. Containers go on
 without a worker, so nobody can stop them from the server's pages until one is back. Those with
 the normal network stop by themselves after the host's outage limit.
 

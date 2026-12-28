@@ -100,9 +100,19 @@ const opencode = OpenCode.create({
   },
 })
 
+let isEnding = false
+
 async function serve(sessions: Sessions, request: http.IncomingMessage, response: http.ServerResponse) {
   const [, kind, id, more] = (request.url ?? "").split("/")
   const body = await read(request)
+  if (kind === "end") {
+    // From the worker, which stops this daemon as soon as it has the answer.
+    isEnding = true
+    await chatgpt.end()
+    return void response.writeHead(204).end()
+  }
+  // As if it had stopped already. The server asks the next daemon again.
+  if (isEnding) return void response.destroy()
   if (kind === "connections") {
     const { services, plan, chatgpt: plans } = body as { services: Connection[]; plan: boolean; chatgpt?: string[] }
     await Effect.runPromise(connections.set(services))

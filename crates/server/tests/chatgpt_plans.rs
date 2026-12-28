@@ -12,6 +12,7 @@ use support::{
     browser::{Browser, PASSWORD, done, person, refused, set_access},
     commands::Running,
     home::{Home, docker, id},
+    worker::signal,
 };
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -737,6 +738,54 @@ async fn an_agent_asks_first_stops_and_goes_on_after_a_restart() {
     });
     assert!(last.unwrap()["body"].as_str().unwrap().contains("penguins"));
     assert_eq!(seen["open"], json!(["riley"]));
+}
+
+/// With each renewal, OpenAI ends the login before. So whoever stops the daemon has to wait for the
+/// new one.
+#[tokio::test]
+async fn a_login_survives_a_worker_that_ends_while_it_is_renewed() {
+    let mut place = Place::new().await;
+    let (plan, _) = place.sign_in(&place.home.riley, "Mine", "riley").await;
+    let session = place.start(&place.home.riley, &plan, "Hello").await;
+    let riley = &place.home.riley;
+    place.hears(riley, &session, "riley heard: Hello").await;
+    let renewals = async || {
+        let seen = place.openai.seen().await;
+        let requests = seen["requests"].as_array().unwrap().iter();
+        let bodies = requests.filter_map(|one| one["body"].as_str());
+        bodies
+            .filter(|body| body.contains("grant_type=refresh_token"))
+            .count()
+    };
+    assert_eq!(renewals().await, 0);
+
+    // OpenAI doesn't take the login any more, so the daemon renews it for the next prompt.
+    let late = json!({ "/api/accounts/oauth/token": "late" });
+    let refusals = json!([[401, "token_expired"]]);
+    let settings = json!({ "trouble": late, "refusals": refusals });
+    place.openai.ask("set", settings).await;
+    place.prompt(riley, &session, "Go on").await;
+    let begins = async {
+        while renewals().await == 0 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(PATIENCE), begins)
+        .await
+        .unwrap();
+    signal(&place.home.worker, "-TERM").await;
+    let ended = timeout(Duration::from_secs(40), place.home.worker.wait()).await;
+    assert!(ended.expect("it didn't end").unwrap().success());
+
+    place.openai.ask("set", json!({ "trouble": {} })).await;
+    (place.home.worker, place.home.worker_files.log) = place.home.worker_files.run_logged();
+    let riley = &place.home.riley;
+    place.stopped(riley, &session).await;
+    place.prompt(riley, &session, "Are you there?").await;
+    place
+        .hears(riley, &session, "riley heard: Are you there?")
+        .await;
+    assert_eq!(place.openai.seen().await["open"], json!(["riley"]));
 }
 
 /// Both accounts are in the same daemon, and agents can name any model for a subagent.

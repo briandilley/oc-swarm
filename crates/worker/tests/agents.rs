@@ -25,7 +25,7 @@ use swarm_protocol::{
 };
 use swarm_worker::{
     agents::{self, Program},
-    backend::{Backend, Spec},
+    backend::{Backend, Condition, Spec},
     claude::{Claude, Source},
     docker::Docker,
     keeper::Keeper,
@@ -188,6 +188,118 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
     let after = get("started").await;
     assert_ne!(before, after);
     assert!(!after.contains("Error"), "{after}");
+}
+
+/// Takes a while to save something once it hears that it has to end, or crashes then.
+const SAVES: &str = r#"
+import { appendFileSync, existsSync, readFileSync } from "node:fs"
+import http from "node:http"
+const file = "/home/agent/saved"
+let crashes = false
+http.createServer((request, response) => {
+  if (request.url === "/end") {
+    if (crashes) process.exit(3)
+    return setTimeout(() => {
+      appendFileSync(file, "saved ")
+      response.writeHead(204).end()
+    }, 4000)
+  }
+  if (request.url === "/crash-later") crashes = true
+  response.end(existsSync(file) ? readFileSync(file) : "nothing")
+}).listen(Number(process.env.PORT), "127.0.0.1")
+"#;
+
+#[tokio::test]
+async fn an_agent_daemon_saves_its_logins_before_it_stops() {
+    let docker = TestDocker::new();
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("agent-daemon.mjs"), SAVES).unwrap();
+    let backend = Arc::new(Docker::new(&docker.host, support::helpers()));
+    let backends = HashMap::from([("docker", backend.clone() as Arc<dyn Backend>)]);
+    let (_lock, unlocked) = watch::channel(false);
+    let program = Program {
+        folders: vec![folder.path().into()],
+        claude: support::no_claude(),
+    };
+    let keeper = Keeper::start(backends, network::Network::new(100), unlocked, program);
+    let id = spec(support::IMAGE).id;
+    let want = |wanted: Wanted| {
+        keeper.want(Sandboxes {
+            sandboxes: vec![Sandbox {
+                id: id.clone(),
+                owner_id: "riley".into(),
+                wanted: wanted.into(),
+                backend: "docker".into(),
+                cpu_millis: 500,
+                memory_mb: 256,
+                agent: Some(Agent::default()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    };
+    let get = async |path: &str| {
+        let ask = async {
+            loop {
+                let Ok(mut stream) = keeper.open_agent(&id, "riley").await else {
+                    sleep(Duration::from_millis(200)).await;
+                    continue;
+                };
+                let request =
+                    format!("GET /{path} HTTP/1.1\r\nHost: agent\r\nConnection: close\r\n\r\n");
+                stream.write_all(request.as_bytes()).await.unwrap();
+                stream.flush().await.unwrap();
+                let mut answer = String::new();
+                stream.read_to_string(&mut answer).await.unwrap();
+                let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+                return body.to_owned();
+            }
+        };
+        timeout(Duration::from_secs(60), ask).await.unwrap()
+    };
+    let stops = async || {
+        let is_stopped = async || {
+            let found = backend.list().await.unwrap();
+            found.iter().any(|one| one.condition == Condition::Stopped)
+        };
+        let stops = async {
+            while !is_stopped().await {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        timeout(Duration::from_secs(30), stops).await.unwrap();
+    };
+
+    want(Wanted::Running);
+    assert_eq!(get("").await, "nothing");
+    // Nobody uses it any more.
+    want(Wanted::Stopped);
+    assert!(keeper.open_agent(&id, "riley").await.is_err());
+    stops().await;
+    want(Wanted::Running);
+    assert_eq!(get("").await, "saved ");
+
+    // The next prompt can come before it has stopped.
+    want(Wanted::Stopped);
+    sleep(Duration::from_secs(1)).await;
+    want(Wanted::Running);
+    let both = async {
+        while get("").await != "saved saved " {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), both).await.unwrap();
+
+    // One that can't save anything still stops.
+    get("crash-later").await;
+    want(Wanted::Stopped);
+    stops().await;
+
+    // The worker is about to end, and the daemon with it.
+    want(Wanted::Running);
+    assert_eq!(get("").await, "saved saved ");
+    keeper.end_agents().await;
+    assert_eq!(get("").await, "saved saved saved ");
 }
 
 #[tokio::test]

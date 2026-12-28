@@ -136,7 +136,9 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
         .with_writer(stderr)
         .init();
     let folder = virtual_machines(&settings.state_dir);
-    let work = async {
+    let runs = matches!(settings.command, Command::Run);
+    let (end, ending) = oneshot::channel();
+    let mut work = Box::pin(async {
         match settings.command {
             Command::Join {
                 server,
@@ -146,7 +148,7 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
             Command::Run => {
                 let state = State::load(&settings.state_dir)?;
                 let _only = state::claim(&settings.state_dir)?;
-                run(state, &settings.state_dir).await
+                run(state, &settings.state_dir, ending).await
             }
             Command::Move { server } => move_to(&settings.state_dir, server).await,
             Command::PrepareImage {
@@ -170,7 +172,7 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
                 unreachable!("handled before")
             }
         }
-    };
+    });
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut asked_to_end = async || {
@@ -180,13 +182,22 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
         }
     };
     tokio::select! {
-        result = work => return result,
+        result = &mut work => return result,
         () = asked_to_end() => {}
     }
-    // Its virtual machines turn themselves off now. They would go on without this process,
-    // but whoever ends it may then turn off the computer.
+    let save = async {
+        if runs {
+            let _ = end.send(());
+            let _ = work.await;
+        } else {
+            drop(work);
+        }
+        // Its virtual machines turn themselves off now. They would go on without this process,
+        // but whoever ends it may then turn off the computer.
+        qemu::wait_until_saved(&folder).await;
+    };
     tokio::select! {
-        () = qemu::wait_until_saved(&folder) => {}
+        () = save => {}
         () = asked_to_end() => {}
     }
     Ok(())
@@ -262,7 +273,8 @@ async fn read_line() -> anyhow::Result<String> {
     Ok(line.await??)
 }
 
-async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
+/// Goes on until `ending`, and then has agent daemons save their logins.
+async fn run(mut state: State, folder: &Path, ending: oneshot::Receiver<()>) -> anyhow::Result<()> {
     let host = state.settings.host_id.clone();
     let host = &host.context("settings.json is incomplete. Join again with a new code")?;
     let lock = Lock::new(Record::new(folder.join("last-answer")));
@@ -295,72 +307,84 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
     let (sender, offers) = watch::channel(offered(&backends).await);
     let mut offering = JoinSet::new();
     offering.spawn(keep_offering(backends.clone(), sender));
-    let mut removed = false;
-    let mut wait = FIRST_RETRY;
-    loop {
-        let failure = match connection::open(&state, "", &lock, &offers).await {
-            Ok((connection, welcome)) => {
-                tracing::info!(host = welcome.host_name, "online");
-                wait = FIRST_RETRY;
-                for earlier in welcome.removed_host_ids {
-                    if let Some(index) = state
-                        .settings
-                        .earlier_host_ids
-                        .iter()
-                        .position(|id| *id == earlier)
+    let stay = async {
+        let mut removed = false;
+        let mut wait = FIRST_RETRY;
+        loop {
+            let failure = match connection::open(&state, "", &lock, &offers).await {
+                Ok((connection, welcome)) => {
+                    tracing::info!(host = welcome.host_name, "online");
+                    wait = FIRST_RETRY;
+                    for earlier in welcome.removed_host_ids {
+                        if let Some(index) = state
+                            .settings
+                            .earlier_host_ids
+                            .iter()
+                            .position(|id| *id == earlier)
+                        {
+                            state.settings.earlier_host_ids.remove(index);
+                            let (old, folder) = (backends_of(&earlier)?, folder.to_owned());
+                            cleaning.spawn(async move {
+                                clear_out(old, true).await;
+                                if let Err(error) = state::forget_earlier(&folder, &earlier) {
+                                    tracing::warn!(
+                                        error = format!("{error:#}"),
+                                        "can't save settings"
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    connection
+                        .stay(&lock, &usage, &keeper, offers.clone())
+                        .await
+                }
+                Err(failure) => failure,
+            };
+            match failure {
+                Failure::Rejected(reason) => {
+                    tracing::error!("{reason}");
+                    wait = REJECTED_RETRY;
+                }
+                Failure::Removed => {
+                    tracing::error!(
+                        "an administrator removed this host, so its sandboxes are deleted. To join \
+                         again, create a code in web settings and run: swarm-worker join <server address>"
+                    );
+                    if !removed {
+                        cleaning.spawn(clear_out(backends.clone(), true));
+                    }
+                    removed = true;
+                    wait = REJECTED_RETRY;
+                }
+                Failure::Lost(error) => {
+                    if let Some((server, known)) = connection::moved(&state.settings.server).await {
+                        tracing::info!(%server, "the server uses HTTPS now");
+                        state::move_server(folder, &server, Some(known.clone()))?;
+                        state.settings.server = server;
+                        state.settings.fingerprint = Some(known);
+                        continue;
+                    }
+                    tracing::warn!(error = format!("{error:#}"), "offline, connecting again");
+                    // Someone may have entered another address meanwhile.
+                    if let Ok(saved) = State::load(folder)
+                        && saved.settings.host_id == state.settings.host_id
                     {
-                        state.settings.earlier_host_ids.remove(index);
-                        let (old, folder) = (backends_of(&earlier)?, folder.to_owned());
-                        cleaning.spawn(async move {
-                            clear_out(old, true).await;
-                            if let Err(error) = state::forget_earlier(&folder, &earlier) {
-                                tracing::warn!(error = format!("{error:#}"), "can't save settings");
-                            }
-                        });
+                        state.settings.server = saved.settings.server;
                     }
                 }
-                connection
-                    .stay(&lock, &usage, &keeper, offers.clone())
-                    .await
             }
-            Err(failure) => failure,
-        };
-        match failure {
-            Failure::Rejected(reason) => {
-                tracing::error!("{reason}");
-                wait = REJECTED_RETRY;
-            }
-            Failure::Removed => {
-                tracing::error!(
-                    "an administrator removed this host, so its sandboxes are deleted. To join \
-                     again, create a code in web settings and run: swarm-worker join <server address>"
-                );
-                if !removed {
-                    cleaning.spawn(clear_out(backends.clone(), true));
-                }
-                removed = true;
-                wait = REJECTED_RETRY;
-            }
-            Failure::Lost(error) => {
-                if let Some((server, known)) = connection::moved(&state.settings.server).await {
-                    tracing::info!(%server, "the server uses HTTPS now");
-                    state::move_server(folder, &server, Some(known.clone()))?;
-                    state.settings.server = server;
-                    state.settings.fingerprint = Some(known);
-                    continue;
-                }
-                tracing::warn!(error = format!("{error:#}"), "offline, connecting again");
-                // Someone may have entered another address meanwhile.
-                if let Ok(saved) = State::load(folder)
-                    && saved.settings.host_id == state.settings.host_id
-                {
-                    state.settings.server = saved.settings.server;
-                }
-            }
+            // Spread out, so that hosts don't all return at once after an outage.
+            sleep(wait.mul_f64(0.5 + random_fraction() / 2.0)).await;
+            wait = (wait * 2).min(SLOWEST_RETRY);
         }
-        // Spread out, so that hosts don't all return at once after an outage.
-        sleep(wait.mul_f64(0.5 + random_fraction() / 2.0)).await;
-        wait = (wait * 2).min(SLOWEST_RETRY);
+    };
+    tokio::select! {
+        ended = stay => ended,
+        _ = ending => {
+            keeper.end_agents().await;
+            Ok(())
+        }
     }
 }
 

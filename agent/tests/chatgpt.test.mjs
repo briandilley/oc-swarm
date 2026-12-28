@@ -327,6 +327,34 @@ test("a prompt waits until a daemon that started again has what it needs", async
   assert.deepEqual(await answers(), [gone, gone])
 })
 
+test("a daemon that is about to stop finishes a renewal, and begins no other", async () => {
+  openai.lifetime = 0
+  await daemon.signIn(HOME_PLAN, RILEY)
+  await daemon.plan(HOME_PLAN, (plan) => plan.signedIn)
+  await daemon.signIn(WORK_PLAN, RILEY_AT_WORK)
+  await daemon.plan(WORK_PLAN, (plan) => plan.signedIn)
+  Object.assign(openai, { trouble: { [TOKEN]: "late" }, lifetime: 3600 })
+  const old = daemon.read(HOME_PLAN)
+  const work = daemon.read(WORK_PLAN)
+  await daemon.lookAgain(HOME_PLAN, WORK_PLAN)
+  await until(() => openai.sessions.get(old.tokens.refresh).over)
+  // Twice, as when the worker ends while it stops an idle daemon.
+  const ends = [daemon.ask("end", null), daemon.ask("end", null)]
+  for (const { status } of await Promise.all(ends)) assert.equal(status, 204)
+  const renewed = daemon.read(HOME_PLAN)
+  assert.notEqual(renewed.tokens.refresh, old.tokens.refresh)
+  assert.ok(openai.open().includes(renewed.tokens.refresh))
+  // Nothing else gets through any more, or it could start another one.
+  await assert.rejects(daemon.lookAgain(WORK_PLAN))
+  assert.deepEqual(daemon.read(WORK_PLAN), work)
+
+  openai.trouble = {}
+  await daemon.kill()
+  await daemon.start()
+  await daemon.allow(HOME_PLAN, WORK_PLAN)
+  for (const plan of [HOME_PLAN, WORK_PLAN]) await daemon.plan(plan, signedIn)
+})
+
 test("signing out ends one login, here and at OpenAI", async () => {
   // Also if they never got as far as signing in.
   assert.deepEqual(await daemon.signOut(THIRD_PLAN), { status: 200, body: { confirmed: true } })

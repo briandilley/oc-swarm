@@ -180,6 +180,7 @@ export class Logins {
   private host: Promise<string> | undefined
   /** Only one at a time, because they look at each other. */
   private last: Promise<unknown> = Promise.resolve()
+  private isEnding = false
 
   constructor(
     private readonly say: (message: string) => void,
@@ -190,8 +191,18 @@ export class Logins {
   of = (id: string) => {
     if (!ID.test(id)) throw new Error("that isn't the ID of a plan")
     let login = this.all.get(id)
-    if (!login) this.all.set(id, (login = new Login(id, this.say, () => this.changed(id))))
+    if (!login) this.all.set(id, (login = new Login(id, this.say, () => this.changed(id), () => this.isEnding)))
     return login
+  }
+
+  /**
+   * For a daemon that is about to stop. Begins no more renewals, and returns once those that
+   * OpenAI knows of are saved. A login that was replaced there and not saved here would be lost.
+   */
+  end = async () => {
+    this.isEnding = true
+    await this.last
+    await Promise.all([...this.all.values()].map((login) => login.settled()))
   }
 
   /** The plans that something is saved for here, whether or not the server knows them. */
@@ -259,6 +270,7 @@ class Login {
     readonly id: string,
     private readonly say: (message: string) => void,
     private readonly changed: () => void,
+    private readonly isEnding: () => boolean,
   ) {
     this.file = join(FOLDER, `${id}.json`)
     this.loaded = this.load()
@@ -269,6 +281,12 @@ class Login {
     await this.loaded
     return !!this.saved.tokens
   }
+
+  /** Returns once nothing changes it any more, and tries again to save what couldn't be saved. */
+  settled = () =>
+    this.alone(async () => {
+      if (this.isUnsaved) await this.write(this.saved).catch(this.keepUnsaved)
+    })
 
   /** Whether there was one that OpenAI ended. */
   hasEnded = () => !this.saved.tokens && !!this.saved.account && !this.saved.asks
@@ -457,11 +475,13 @@ class Login {
   /**
    * With each renewal, OpenAI replaces the login and ends the one before. So if this daemon dies
    * right between that and saving the new one, only the ended one is left. Then OpenAI says so
-   * the next time, and the person signs in again.
+   * the next time, and the person signs in again. Whoever stops it on purpose waits for that, see
+   * {@link Logins.end}.
    */
   private renew = async (old: Tokens) => {
     const { client, tokens } = this.saved
     if (!client || tokens !== old) return
+    if (this.isEnding()) throw new Unreachable("this daemon is about to stop")
     const answer = await post(TOKEN, {
       grant_type: "refresh_token",
       client_id: client,

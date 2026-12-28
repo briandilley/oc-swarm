@@ -15,8 +15,8 @@ use swarm_protocol::{
 };
 use tokio::{
     fs::File,
-    io::{AsyncRead, AsyncReadExt},
-    time::{Instant, sleep},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    time::{Instant, sleep, timeout},
 };
 
 use crate::{
@@ -52,6 +52,9 @@ const TOO_OLD: &str = "This machine is too old for that.";
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// Includes the time a daemon takes to start.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(40);
+/// Longer than a daemon waits for OpenAI to renew a login, which is 30 seconds. Without virtual
+/// machines, it also has to fit into the 90 seconds that systemd gives a worker to end.
+const LONGEST_END: Duration = Duration::from_secs(40);
 
 /// Where to find the daemon's program.
 #[derive(Clone)]
@@ -84,6 +87,34 @@ pub async fn keep_running(links: Arc<Links>, id: String, program: Program) {
         );
         sleep(RETRY_AFTER).await;
     }
+}
+
+/// Call this before stopping a daemon on purpose, while it is still connected. It then has saved
+/// its logins, and doesn't renew them any more. OpenAI ends the old login with each renewal, so
+/// one that stops in the middle of that would lose it.
+pub async fn end(links: &Arc<Links>, id: &str) {
+    let ended = timeout(LONGEST_END, ask_to_end(links, id)).await;
+    if let Err(error) = ended.unwrap_or_else(|late| Err(late.into())) {
+        let reason = format!("{error:#}");
+        tracing::warn!(
+            agent = id,
+            reason,
+            "can't say whether an agent daemon saved its logins"
+        );
+    }
+}
+
+async fn ask_to_end(links: &Arc<Links>, id: &str) -> anyhow::Result<()> {
+    let mut stream = open(links, id).await?;
+    let request =
+        "POST /end HTTP/1.1\r\nHost: agent\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    stream.write_all(request.as_bytes()).await?;
+    stream.flush().await?;
+    let mut answer = String::new();
+    stream.take(1024).read_to_string(&mut answer).await?;
+    let status = answer.lines().next().unwrap_or_default();
+    anyhow::ensure!(status.contains(" 204 "), "it answered with {status:?}");
+    Ok(())
 }
 
 /// The next daemon tells whoever lost their work if `out_of_memory` ended the one before it.
@@ -340,21 +371,26 @@ async fn reply(stream: &mut Stream) -> anyhow::Result<Option<Body>> {
 /// Connects to a daemon, which may still be starting.
 pub async fn connect(links: &Arc<Links>, id: &str) -> Result<Stream, String> {
     let deadline = Instant::now() + ANSWER_TIMEOUT;
-    let connect = HelperRequest {
-        body: Some(helper_request::Body::Connect(Connect {
-            port: AGENT_PORT.into(),
-        })),
-    };
     loop {
-        if let Ok(mut stream) = links.open(id).await
-            && streams::write(&mut stream, &connect).await.is_ok()
-            && let Ok(Some(Body::Done(_))) = reply(&mut stream).await
-        {
+        if let Ok(stream) = open(links, id).await {
             return Ok(stream);
         }
         if Instant::now() > deadline {
             return Err("Your agent on this machine isn't answering.".into());
         }
         sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Connects to a daemon that has started.
+async fn open(links: &Arc<Links>, id: &str) -> anyhow::Result<Stream> {
+    let connect = Connect {
+        port: AGENT_PORT.into(),
+    };
+    let mut stream = ask(links, id, helper_request::Body::Connect(connect)).await?;
+    match reply(&mut stream).await? {
+        Some(Body::Done(_)) => Ok(stream),
+        Some(Body::Problem(problem)) => anyhow::bail!(problem),
+        _ => anyhow::bail!("unexpected answer from the helper"),
     }
 }

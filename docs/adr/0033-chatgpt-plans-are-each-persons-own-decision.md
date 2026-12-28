@@ -83,7 +83,10 @@ server, because the server doesn't know that.
 - A person signs in once for each account and host. The login is in a file of its own that only
   their daemon can read. It isn't encrypted, because its key would have to be next to it.
 - The daemon renews each login itself. OpenAI ends the old one with that. If the daemon dies
-  before it saved the new one, the person has to sign in again.
+  before it saved the new one, the person has to sign in again. So the worker lets it finish that
+  before it stops an idle daemon, and before it ends itself, such as for an update or when the
+  computer shuts down. A crash, a power cut or the host's outage limit can still end it in the
+  middle. The outage limit doesn't wait, because it has to stop everything at once.
 - Signing out ends the login at OpenAI and deletes it on the host. It is deleted even if
   OpenAI doesn't confirm that. The person then hears at once where to end it in ChatGPT, and
   the page repeats that until they say that they did. The daemon keeps a note of it, without

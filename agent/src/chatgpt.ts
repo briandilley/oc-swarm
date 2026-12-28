@@ -58,6 +58,12 @@ export class ChatGPT {
     this.redact = this.logins.redact
   }
 
+  /** For a daemon that is about to stop. What it can't do any more is no problem of a plan. */
+  end = async () => {
+    this.tell = undefined
+    await this.logins.end()
+  }
+
   /** Which plans may be used here. All others stay unused, whatever is here of them. */
   allow = async (ids: string[]) => {
     for (const [id, { next }] of this.wanted) {

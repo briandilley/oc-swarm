@@ -156,6 +156,12 @@ impl Keeper {
         agents::sign_in_to_claude(&self.links, id, asked).await
     }
 
+    /// Has all agent daemons save their logins, because they end once this is dropped.
+    pub async fn end_agents(&self) {
+        let agents = self.links.agents();
+        join_all(agents.iter().map(|id| agents::end(&self.links, id))).await;
+    }
+
     /// Sandboxes can ask for logins through this until it closes.
     pub fn reach_server(&self, opener: Opener) {
         self.links.reach_server(opener);
@@ -222,6 +228,8 @@ enum Kind {
     Creates,
     /// Waits until a sandbox has saved its files.
     Saves,
+    /// Waits until an agent daemon has saved its logins, and stops it. It stays connected for that.
+    Ends,
     Other,
 }
 
@@ -409,6 +417,10 @@ impl Work {
         self.daemons.retain(|id, _| running.contains_key(id));
         for (id, Running { agent, author, .. }) in running {
             if agent {
+                // It would start again just before its container stops.
+                if self.is_ending(&id) {
+                    continue;
+                }
                 let (links, daemon) = (self.links.clone(), self.daemon.clone());
                 self.daemons.entry(id).or_insert_with_key(|id| {
                     let mut work = JoinSet::new();
@@ -425,6 +437,27 @@ impl Work {
                 });
             }
         }
+    }
+
+    /// Stops a sandbox or an agent daemon in the background.
+    fn stop(&mut self, id: String, backend: Arc<dyn Backend>) {
+        let (links, of) = (self.links.clone(), id.clone());
+        let daemon = self.daemons.remove(&id);
+        let kind = match daemon {
+            Some(_) => Kind::Ends,
+            None => Kind::Saves,
+        };
+        self.start(id, kind, async move {
+            if let Some(daemon) = daemon {
+                agents::end(&links, &of).await;
+                drop(daemon);
+            }
+            backend.stop(&of).await
+        });
+    }
+
+    fn is_ending(&self, id: &str) -> bool {
+        self.busy.get(id).is_some_and(|job| job.kind == Kind::Ends)
     }
 
     fn finished(&mut self, done: Finished, list: &Option<Sandboxes>) {
@@ -459,7 +492,9 @@ impl Work {
             let wanted = wanted.get(id.as_str());
             let keep = match job.kind {
                 Kind::Creates => wanted == Some(&Wanted::Running),
-                Kind::Saves => wanted != Some(&Wanted::Deleted) && !removed.contains(id),
+                Kind::Saves | Kind::Ends => {
+                    wanted != Some(&Wanted::Deleted) && !removed.contains(id)
+                }
                 Kind::Other => true,
             };
             if !keep {
@@ -614,12 +649,11 @@ impl Work {
                 },
             );
         }
-        self.running.send_replace(running);
-        let before = std::mem::take(&mut self.kept);
+        let kept = std::mem::take(&mut self.kept);
         for (name, (found, backend)) in lists {
             let Ok(found) = found else {
                 // They are still there, but it may be busy.
-                let same = before.iter().filter(|one| one.backend == name);
+                let same = kept.iter().filter(|one| one.backend == name);
                 self.kept.extend(same.cloned());
                 continue;
             };
@@ -629,6 +663,8 @@ impl Work {
                 }
             }
         }
+        running.extend(before.into_iter().filter(|(id, _)| self.is_ending(id)));
+        self.running.send_replace(running);
     }
 
     /// The server doesn't know everything after it was restored from a backup. So a sandbox that
@@ -664,7 +700,7 @@ impl Work {
                 name,
                 "stopping a sandbox that the server doesn't know"
             );
-            self.start(id, Kind::Saves, async move { backend.stop(&of).await });
+            self.stop(id, backend);
         }
     }
 
@@ -745,10 +781,12 @@ impl Work {
         }
         self.sizes.remove(&id);
         self.set(&id, Status::Preparing, "");
+        if matches!(step, Step::Stop) {
+            return self.stop(id, backend);
+        }
         let still_saves = found.is_some_and(|found| found.condition == Condition::Stopping);
         let kind = match step {
             Step::Create { .. } => Kind::Creates,
-            Step::Stop => Kind::Saves,
             Step::Start if still_saves => Kind::Saves,
             _ => Kind::Other,
         };
@@ -780,9 +818,8 @@ impl Work {
                     }
                     backend.start(&id, network).await
                 }
-                Step::Stop => backend.stop(&id).await,
                 Step::Delete => backend.delete(&id).await,
-                Step::None(_) | Step::Running(_) | Step::Fail(_) => Ok(()),
+                Step::None(_) | Step::Running(_) | Step::Fail(_) | Step::Stop => Ok(()),
             }
         });
     }
