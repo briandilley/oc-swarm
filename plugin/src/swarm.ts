@@ -560,8 +560,12 @@ export class Swarm {
     return now.sandboxId ? { id: now.sandboxId, name: `${titleOf(now)} on ${now.machineName}` } : undefined
   }
 
-  /** Where OpenCode was opened, also while the person looks at a session from elsewhere. */
-  private folder = () => (this.context.location ?? this.context.data.location.default()).directory
+  /** Where the person works on this computer. In a remote session, OpenCode names the empty folder of its machine, so
+   * this is where they opened OpenCode. */
+  private folder = () => {
+    const { data, location } = this.context
+    return ((!this.native() && location) || data.location.default()).directory
+  }
 
   /** Shows the person's ChatGPT accounts, or signs them in to one. */
   chatgpt = () =>
@@ -1271,11 +1275,11 @@ export class Swarm {
 
   /** Reads the repository of the local session or folder where the person works. */
   private lookHere() {
-    const { data, location, ui } = this.context
+    const { data, ui } = this.context
     const place = this.here() ? this.before : ui.router.current()
     const session = place.type === "session" ? data.session.get(place.sessionID) : undefined
-    const { directory } = session?.location ?? location ?? data.location.default()
-    return localRepository(directory, this.stopped.signal)
+    const local = session?.metadata?.swarm ? undefined : session
+    return localRepository(local?.location.directory ?? this.folder(), this.stopped.signal)
   }
 
   /** Has no address if the person wants an empty folder. */

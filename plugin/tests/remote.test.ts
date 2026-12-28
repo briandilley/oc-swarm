@@ -2120,6 +2120,20 @@ test("undoing touches no file here, and the next prompt says what it means", asy
   await session.ends("Agent: Go on")
 })
 
+test("Alex can share their MCP servers also while a remote session is on the screen", async () => {
+  await laptop.configure({ ...localAi, mcp: { servers: { marks: { type: "local", command: ["touch", "started-here"] } } } })
+  // As `/swarm` leaves the folder of a machine, where all of them are off.
+  await mkdir(folder(), { recursive: true })
+  const off = { type: "local", command: ["none"], disabled: true }
+  await writeFile(join(folder(), "opencode.json"), JSON.stringify({ mcp: { servers: { marks: off } } }))
+  laptop.run("service", "restart")
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await terminal.command("/swarm-share")
+  await terminal.shows(/Which MCP server should your remote agents use\? .*marks/)
+  await terminal.close()
+})
+
 test("in the terminal, /swarm opens a machine in a tab, and /new goes back to this computer", async () => {
   await mkdir(join(laptop.home, "project"), { recursive: true })
   // An MCP server that leaves a mark where it starts.
