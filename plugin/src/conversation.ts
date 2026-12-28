@@ -2,7 +2,7 @@
 // use this file too, so it only needs what every browser has.
 
 import { type Link, Pace } from "./link.ts"
-import { inLine } from "./text.ts"
+import { asName } from "./text.ts"
 
 /** What the person decided about something the agent asked. */
 export type Answer = "once" | "session" | "refuse"
@@ -143,28 +143,46 @@ export const inputs = (input: Record<string, unknown>) =>
     typeof value === "string" ? value : JSON.stringify(value, null, 2),
   ])
 
+/** Letters of a name that a question shows, and of an address, which starts with what matters. */
+const [LONGEST_NAME, LONGEST_ADDRESS] = [60, 120]
+
 /** What an agent wants to do. The command, the inputs and what it says about them are all of it. */
 export function wanted({ name, input, similar, subagent, unknown, shared }: Question) {
   const { command, ...rest } = input
+  // Others chose these names. None may push the rest off the screen, so what is too long comes at the end.
+  const long: string[] = []
+  const short = (kind: string, name: string, most = LONGEST_NAME) => {
+    const whole = asName(name)
+    if (whole.length <= most) return whole
+    long.push(`The whole ${kind}: “${whole}”`)
+    // Not in the middle of a character, or of the number of one.
+    return `${whole.slice(0, most).replace(/[\ud800-\udbff]$|⟨[^⟩]*$/, "")}…`
+  }
   const runs = name === "shell" && typeof command === "string"
   const who = subagent ? "A subagent" : "The agent"
   if (unknown) return { title: `${who} asks something`, command: undefined, inputs: inputs(input) }
   if (shared) {
-    const [device, server, does] = [shared.device, shared.server, shared.does].map(inLine)
-    const at = shared.address && ` at ${inLine(shared.address)}`
+    const does = short("name of the tool", shared.does)
+    const server = short("name of the MCP server", shared.server)
+    const device = short("name of the device", shared.device)
+    const at = shared.address && ` at ${short("address", shared.address, LONGEST_ADDRESS)}`
     return {
       title: `${who} wants to use “${does}” on “${device}”`,
-      about:
+      about: [
         `This is a tool of the MCP server “${server}”${at ?? ""}, which you share from there. It works outside the sandbox` +
-        (at ? ", and can do what you can do at that address." : ".") +
-        (shared.shortened ? " The input is shortened here. The tool gets all of it." : ""),
+          (at ? ", and can do what you can do at that address." : ".") +
+          (shared.shortened ? " The input is shortened here. The tool gets all of it." : ""),
+        ...long,
+      ].join("\n"),
       command: undefined,
       inputs: inputs(input),
       session: `For this session also allows every tool of “${server}” on “${device}”, with any input.`,
     }
   }
+  const title = `${who} wants to ${runs ? "run this" : `use “${short("name of the tool", name)}”`}`
   return {
-    title: `${who} wants to ${runs ? "run this" : `use “${name}”`}`,
+    title,
+    about: long.join("\n") || undefined,
     command: runs ? command : undefined,
     inputs: inputs(runs ? rest : input),
     session: similar.length ? "For this session also allows anything like" : undefined,

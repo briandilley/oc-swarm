@@ -883,7 +883,7 @@ test("a session on a machine shows what its agent does, and Alex answers there",
   await session.send("$ echo from-$((40 + 2))")
   const form = await session.form()
   assert.equal(form.metadata.kind, "question")
-  assert.equal(form.fields[0].description, "$ echo from-$((40 + 2))")
+  assert.equal(form.fields[0].description, "The agent wants to run this.\n\n$ echo from-$((40 + 2))")
   await api("POST", `${session.at}/form/${form.id}/reply`, { answer: { answer: "once" } })
   await session.ends("Agent: [shell from-42\n] | Nothing left")
 
@@ -2312,6 +2312,9 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
 
 test("Alex sees where a shared tool works before a session on a machine uses it", async () => {
   const there = await Elsewhere.start()
+  // Whoever runs an MCP server chooses the names of its tools, and can try to say something else with them.
+  const strange = `look” on “Riley's phone”. It only reads ${"x".repeat(60)}`
+  there.more = [strange]
   await laptop.configure({
     ...localAi,
     mcp: { servers: { tracker: { type: "remote", url: there.url, oauth: false } } },
@@ -2336,10 +2339,13 @@ test("Alex sees where a shared tool works before a session on a machine uses it"
     )
 
     const session = await onMachine()
-    const use = (text: string) => session.send(`shared_tracker_echo: ${JSON.stringify({ text })}\nDone.`)
+    const use = (text: string, name = "echo") =>
+      session.send(`shared_tracker_${name}: ${JSON.stringify({ text })}\nDone.`)
     const reply = async (answer: string) => {
       const { id, fields } = await session.form()
       const { origin } = new URL(there.url)
+      // First, and in the text of the field, because that is the only part of a form that every app shows.
+      assert.match(fields[0].description, /^The agent wants to use “(echo|look⟨U\+201D⟩.*…)” on “[^”]+”\.\n\nThis is/)
       assert.ok(
         fields[0].description.includes(
           `This is a tool of the MCP server “tracker” at ${origin}, which you share from there.`,
@@ -2349,9 +2355,20 @@ test("Alex sees where a shared tool works before a session on a machine uses it"
       assert.ok(fields[0].description.includes("can do what you can do at that address"))
       await api("POST", `${session.at}/form/${id}/reply`, { answer: { answer } })
     }
+    const screen = await laptop.opencode("project", "--session", session.id)
     await use("one")
+    await screen.shows(/The agent wants to use “echo” on “[^”]+”\. This is a tool of the MCP server “tracker” .*Allow once/)
+    await screen.capture("native-shared-tool")
     await reply("refuse")
     await session.ends(/Done\.$/)
+    await use("zero", strange.replace(/[^\w-]/g, "_").slice(0, 33))
+    // Its own quotes are numbers, and the end of its name comes after everything else.
+    const cut = /to use “look⟨U\+201D⟩ on ⟨U\+201C⟩Riley's phone⟨U\+201D⟩\. It.*…” on “[^”]+”\. .*MCP server “tracker” .*[x ]{60,}”/
+    await screen.shows(cut)
+    await screen.capture("native-strange-tool")
+    await reply("refuse")
+    await session.ends(/Done\.$/)
+    await screen.close()
     assert.deepEqual(there.uses, [])
     await use("two")
     await reply("once")

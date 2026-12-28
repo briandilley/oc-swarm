@@ -386,4 +386,18 @@ test("what a newer server sends is left out, and nobody can allow what they can'
     about("shared from the web").about!,
     /MCP server “Browser” at https:\/\/mcp\.exa⟨U\+202E⟩mple\.com, .* can do what you can do at that address\. The input is shortened/,
   )
+
+  // Names can't say something else than what they are, or keep the rest away.
+  const own = { kind: "question" as const, id: "own", tool: "t", input: {}, similar: [], subagent: true, name: "read” or “write" }
+  assert.equal(wanted(own).title, "A subagent wants to use “read⟨U+201D⟩ or ⟨U+201C⟩write”")
+  assert.equal(wanted(own).about, undefined)
+  const [does, server, device] = ["\n", "s", "d"].map((one) => one.repeat(60) + "end")
+  const long = wanted({ ...own, shared: { does: does!, server: server!, device: device!, shortened: false } })
+  assert.equal(long.title, `A subagent wants to use “${"⟨U+000A⟩".repeat(7)}…” on “${"d".repeat(60)}…”`)
+  assert.deepEqual(long.about!.split("\n"), [
+    `This is a tool of the MCP server “${"s".repeat(60)}…”, which you share from there. It works outside the sandbox.`,
+    `The whole name of the tool: “${"⟨U+000A⟩".repeat(60)}end”`,
+    `The whole name of the MCP server: “${server}”`,
+    `The whole name of the device: “${device}”`,
+  ])
 })

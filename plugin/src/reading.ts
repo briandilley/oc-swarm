@@ -12,8 +12,8 @@ export function beginningOf(text: string) {
   let room = FITS
   for (const line of text.split("\n")) {
     if (room <= 0) break
-    // Many letters of other languages take the place of two.
-    const width = /[^\x20-\x7e]/.test(line) ? WIDTH / 2 : WIDTH
+    // Many letters of other languages take the place of two. Those that our own texts have don't.
+    const width = /[^\x20-\x7e“”⟨⟩…]/.test(line) ? WIDTH / 2 : WIDTH
     const most = room * width
     // Not in the middle of a character.
     found.push(line.length > most ? line.slice(0, most).replace(/[\ud800-\udbff]$/, "") : line)

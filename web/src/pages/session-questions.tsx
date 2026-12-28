@@ -29,7 +29,7 @@ export function QuestionCard(props: { question: Question; session: Session; answ
     >
       <Stack gap="xs" p="sm">
         <Group gap="xs">
-          <Title order={2} size="h5">
+          <Title order={2} size="h5" style={{ overflowWrap: "anywhere" }}>
             {title}
           </Title>
           {question.subagent && (
@@ -39,7 +39,7 @@ export function QuestionCard(props: { question: Question; session: Session; answ
           )}
         </Group>
         {about && (
-          <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+          <Text size="sm" style={{ overflowWrap: "anywhere", whiteSpace: "pre-line" }}>
             {about}
           </Text>
         )}

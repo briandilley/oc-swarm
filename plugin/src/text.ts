@@ -12,6 +12,9 @@ export const visible = (text: string) => text.replace(HIDDEN, number)
 /** The same for a name or a pattern, where another line would look like another one. */
 export const inLine = (text: string) => visible(text).replace(/[\t\n]/g, number)
 
+/** The same for a name that a sentence has in “quotes”, which it could end by itself to say something else. */
+export const asName = (name: string) => inLine(name).replace(/[“”„‟«»"]/g, number)
+
 // What makes a terminal do something instead of showing it, and what reorders text.
 const COMMANDS = /\u001b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)|[ -/]*[0-~])/g
 const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g

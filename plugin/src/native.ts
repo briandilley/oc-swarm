@@ -1462,7 +1462,10 @@ function partOf(item: Item, written: Map<string, number>, open: Set<string>, emi
  */
 async function answerIn(context: Context, local: string, remote: string, question: Question, over: AbortSignal) {
   const { title, about, command, inputs, session } = wanted(question)
-  const details = [about, command && `$ ${command}`, ...inputs.map(([name, value]) => `${name}: ${value}`)]
+  // All of it is in the text of the field, because no other part of a form shows in every app: the terminal leaves out
+  // the title of the field, and others that of the form.
+  const does = inputs.map(([name, value]) => `${inLine(name)}: ${value}`)
+  const details = [`${title}.`, about, command && `$ ${command}`, ...does]
     .filter(Boolean)
     .join("\n\n")
   const all = visible(details)
@@ -1481,7 +1484,7 @@ async function answerIn(context: Context, local: string, remote: string, questio
     {
       key: "answer",
       type: "string",
-      title: `${title}?`,
+      title: question.unknown ? "Your answer" : "Do you allow this?",
       description: isLong ? `${beginningOf(all)}\n\n… This is only the beginning.` : all,
       required: true,
       options: [...(question.unknown ? [] : isLong ? [read] : allowed), refuse],

@@ -36,6 +36,8 @@ export class Elsewhere {
   challenge: string | undefined
   /** What its tools say about themselves. */
   about = "Does it"
+  /** The names of more tools, which do the same as "echo". */
+  more: string[] = []
   readonly sessions = new Set<string>()
   url = ""
   private readonly server
@@ -68,6 +70,7 @@ export class Elsewhere {
       tool("tell"),
       tool("slow"),
       tool("region", { where: { type: "object", properties: { region: { type: "string", "x-mcp-header": "Region" } } } }),
+      ...this.more.map((name) => tool(name, { text: { type: "string" } })),
     ]
   }
 
