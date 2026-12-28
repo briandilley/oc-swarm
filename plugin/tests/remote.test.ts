@@ -2714,6 +2714,37 @@ test("a lost connection sends a file and its prompt once or not at all", async (
   assert.deepEqual(await copiesOf(contents), [])
 })
 
+test("a session whose AI connection is gone sends nothing until Alex chose another one", async () => {
+  const lost = await connectAi(alex, "Lost")
+  const offer = (model: string) =>
+    api("POST", `/rpc/oc-swarm/offer?location[directory]=${encodeURIComponent(folder())}`, { input: { model } })
+  await onMachine()
+  await offer(modelOf("test-model", lost))
+  const session = await onMachine({ model: { providerID: "swarm", id: modelOf("test-model", lost) } })
+  await session.send("$ sleep 600\nNever said")
+  await allow(session)
+  const remote = await session.remote()
+  await becomes(remote, "working")
+  await alex("DELETE", `/ai-connections/${lost}`)
+  await session.ends(/^Problem: .*disconnected/)
+  await becomes(remote, "idle")
+  await session.send("Too early")
+  await session.ends(/^Problem: .*disconnected/)
+  assert.equal(promptsIn(remote), 1)
+
+  // Also a choice in the list needs an answer, because another service gets the whole conversation.
+  await offer(modelOf("other-model"))
+  await inTheList(session, modelOf("other-model"))
+  await choose(session, modelOf("other-model"))
+  await session.send("Going on")
+  assert.match(await settle(session, "change"), /^Go on with other-model \(Work\)\?[^]*\nChange the model,Don't send the prompt$/)
+  const lines = await session.ends(/Now with other-model \(Work\)\. \| Going on$/)
+  assert.ok(!lines.some((line) => line.startsWith("Agent:") && /Never said|Too early/.test(line)), lines.join("\n"))
+  const { aiConnectionId, model } = await alex("GET", `/sessions/${remote}`)
+  assert.deepEqual([aiConnectionId, model], [connection, "other-model"])
+  assert.equal(promptsIn(remote), 2)
+})
+
 /** The smallest picture there is. */
 const DOT =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
