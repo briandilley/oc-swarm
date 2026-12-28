@@ -15,8 +15,9 @@ use super::{
     Place, allow, asks,
     files::{arrived, pictures, png},
     id, last_number, of, path,
+    personal::latest_in,
     support::{
-        browser::{Browser, audit, done, person, refused, sent_file, set_access},
+        browser::{Browser, audit, done, person, refused, send_file, sent_file, set_access},
         home::docker,
     },
     turn, until,
@@ -518,6 +519,55 @@ async fn no_shared_call_happens_twice() {
     // Nobody else learns that the session exists.
     let theirs = place.home.alex.get(&session).await;
     assert_eq!(theirs.status(), StatusCode::NOT_FOUND, "{}", id(&session));
+}
+
+/// Someone may have taken that back after the backup.
+#[tokio::test]
+async fn a_restore_forgets_what_was_allowed_and_calls_no_device() {
+    let mut place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    laptop.share().await;
+    let session = place.start("shared_browser_open: {}\nsay: Never").await;
+    let question = asks(&place, &session, 0).await;
+    let (riley, answer) = (&place.home.riley, json!({ "answer": "session" }));
+    done(riley.post(&path(&session, &question), answer).await).await;
+    let call = laptop.call().await;
+    assert_eq!(place.home.database.count("shared_approvals").await, "1");
+
+    place.home.server.process.kill().await.unwrap();
+    place.home.database.finish_restore().await;
+    assert_eq!(place.home.database.count("shared_approvals").await, "0");
+    place.home.start_server_again().await;
+    let next = json!({ "window": laptop.window, "running": [call["id"]] });
+    let refusals = [
+        laptop.post("/sharing/next", next).await,
+        laptop.announce(laptop.servers("Does it")).await,
+        laptop.give(&call, text("Too late")).await,
+        send_file(&place.home.riley, Uuid::new_v4(), "a.txt", "a").await,
+    ];
+    for refusal in refusals {
+        let reason = refused(refusal, StatusCode::CONFLICT).await;
+        assert!(reason.contains("closed"), "{reason}");
+    }
+    place.home.open().await;
+    let refusal = laptop.announce(laptop.servers("Does it")).await;
+    assert_eq!(refusal.status(), StatusCode::UNAUTHORIZED);
+
+    // The same tools of the same laptop, but it is another device now.
+    let mut again = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    again.server = laptop.server;
+    again.share().await;
+    let before = latest_in(&place, &session).await;
+    let prompt = "shared_browser_open: {}\nsay: Done";
+    place.prompt(&session, prompt).await;
+    let question = asks(&place, &session, before).await;
+    done(again.answer(&session, &question, "once").await).await;
+    let call = again.call().await;
+    done(again.give(&call, text("Opened")).await).await;
+    let entries = turn(&place, &session, before).await;
+    assert_eq!(of(&entries, "text").last().unwrap()["text"], "Done");
+    let unknown = "shared_calls WHERE outcome = 'unknown'";
+    assert_eq!(place.home.database.count(unknown).await, "1");
 }
 
 #[tokio::test]

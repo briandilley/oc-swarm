@@ -16,7 +16,7 @@ use crate::{
     hosts::Hosts,
     identity::SignedIn,
     redact::Keys,
-    sessions::stop_in,
+    sessions::{drop_unsent, stop_in},
     stops::{Because, stop_all_on},
     vault::{Secret, Vault, from_hex},
 };
@@ -163,6 +163,8 @@ pub fn check(
 /// What people read when something has to wait for [`open`].
 pub const CLOSED: &str = "This server was restored from a backup, and is closed until an \
     administrator opens it.";
+const NOT_READ: &str = "The server was restored from a backup before the agent read this. Send it \
+    again, and add its files again if it had any.";
 const NOT_CLONED: &str = "The server was restored from a backup before the repository was copied.";
 
 /// Ends whatever could let someone in who was signed out after the backup was made. Browsers and
@@ -192,7 +194,9 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
         stop_all_on(&mut change, host, Because::Restored).await?;
     }
     for (session, owner) in waiting {
-        stop_in(&mut change, session, NOT_CLONED, &secrets[&owner]).await?;
+        let keys = &secrets[&owner];
+        drop_unsent(&mut change, session, keys, NOT_READ).await?;
+        stop_in(&mut change, session, NOT_CLONED, keys).await?;
         sqlx::query("UPDATE sessions SET stopped_because = $2 WHERE id = $1")
             .bind(session)
             .bind(Because::Restored)
@@ -201,9 +205,12 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
     }
     for query in [
         "DELETE FROM device_requests",
+        // Also ends what people allowed for the tools of a device, which they may have taken back.
         "DELETE FROM sign_ins",
         "DELETE FROM setup_links",
         "DELETE FROM host_codes",
+        // Their pages are gone, and nobody can add them to a prompt any more.
+        "DELETE FROM prompt_files WHERE prompt_id IS NULL",
         // The server may have used up these logins since. Using one again could end the current one.
         "UPDATE git_connections SET access_token = NULL, access_ends_at = NULL,
              renewal_token = NULL, renewed_at = NULL",

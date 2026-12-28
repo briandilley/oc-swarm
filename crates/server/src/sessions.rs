@@ -874,6 +874,23 @@ pub async fn stop_using(
     Ok(dropped)
 }
 
+/// Takes back what no agent has read yet, with its files. `problem` says why, if its owner
+/// didn't do that.
+pub async fn drop_unsent(
+    change: &mut sqlx::PgConnection,
+    session: Uuid,
+    keys: &Keys,
+    problem: &str,
+) -> sqlx::Result<Vec<Update>> {
+    let unsent: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM session_prompts WHERE session_id = $1 AND NOT sent FOR UPDATE",
+    )
+    .bind(session)
+    .fetch_all(&mut *change)
+    .await?;
+    drop_prompts(change, session, &unsent, keys, problem).await
+}
+
 /// Ends the work in a session that is locked. `not_cloned` tells its owner why there is no
 /// repository, if it still waits for that. Returns what to show on open pages.
 pub async fn stop_in(
@@ -882,13 +899,7 @@ pub async fn stop_in(
     not_cloned: &str,
     keys: &Keys,
 ) -> sqlx::Result<Vec<Update>> {
-    let unsent: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM session_prompts WHERE session_id = $1 AND NOT sent FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_all(&mut *change)
-    .await?;
-    let dropped = drop_prompts(change, id, &unsent, keys, "").await?;
+    let dropped = drop_unsent(change, id, keys, "").await?;
     sqlx::query(
         "UPDATE sessions SET clone = 'failed', clone_problem = $2
          WHERE id = $1 AND clone = 'waiting'",

@@ -95,13 +95,16 @@ Until then:
 - Only administrators can sign in, and only in a browser. Everything that let someone in ended with
   the restore: sign-ins, devices, personal links and codes for hosts.
 - Nothing works. All sandboxes and agents were stopped, and prompts that no agent had read were taken
-  back. Administrators can't start anything either.
+  back, together with files that still waited here. The history says so, because people have to send
+  them again. Administrators can't start anything either.
+- No device gets a call for a tool that it shares, and its results are refused. What people had
+  allowed for a whole session went with the sign-ins of their devices, because they may have taken
+  it back since. So agents ask again.
 - Hosts connect and report, but delete nothing. It may be the wrong backup, and the next one could
   know what this one doesn't. A host that was removed before the backup hears only that the server
   doesn't know it, because after "removed" it would delete everything.
 - Administrators can change people, groups, access and machines, and have hosts join again. Everything
   else is refused. A new kind of request is refused too, until someone allows it in `web.rs`.
-
 - The server doesn't get or end logins at GitHub. The ones from the backup are deleted, because each
   one works only until the next, and trying an old one could end the login that works now. So
   everyone who connected GitHub signs in there again. Connections that people had already ended are

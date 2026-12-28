@@ -26,7 +26,9 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
     backend::on_qemu,
-    browser::{Browser, PASSWORD, add_machine, audit, done, person, refused, set_access},
+    browser::{
+        Browser, PASSWORD, add_machine, audit, done, person, refused, sent_file, set_access,
+    },
     git::{self, GitHost},
     home::{Home, docker, id},
     worker::{create_code, signal},
@@ -2975,7 +2977,12 @@ async fn a_restore_ends_all_work_and_takes_back_what_no_agent_read() {
     // The daemon doesn't take this one any more.
     let daemon = place.daemon().await;
     docker(&["pause", &daemon]).await;
-    place.prompt(&waiting, "say: Never read").await;
+    let riley = &place.home.riley;
+    let file = sent_file(riley, "notes.txt", "Read this").await;
+    let never = json!({ "text": "say: Never read", "files": [file] });
+    done(riley.post(&format!("{waiting}/prompts"), never).await).await;
+    sent_file(riley, "unsent.txt", "Not this").await;
+    assert_eq!(place.home.database.count("prompt_files").await, "2");
     place.home.server.process.kill().await.unwrap();
     docker(&["kill", &daemon]).await;
     place.home.database.finish_restore().await;
@@ -2997,8 +3004,16 @@ async fn a_restore_ends_all_work_and_takes_back_what_no_agent_read() {
     }
     let entries = until(&place, &waiting, 0, |entries| {
         !of(entries, "dropped").is_empty()
-    });
-    assert_eq!(of(&entries.await, "text").len(), 1);
+    })
+    .await;
+    assert_eq!(of(&entries, "text").len(), 1);
+    let prompt = of(&entries, "prompt").pop().unwrap();
+    assert_eq!(prompt["files"][0]["name"], "notes.txt");
+    let why = of(&entries, "dropped")[0]["problem"].as_str().unwrap();
+    assert!(why.contains("add its files again"), "{why}");
+    for table in ["prompt_files", "prompt_file_parts"] {
+        assert_eq!(place.home.database.count(table).await, "0", "{table}");
+    }
     sleep(Duration::from_secs(3)).await;
     assert_eq!(place.asked.all().len(), asked);
     for session in [&waiting, &working] {

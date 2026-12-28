@@ -315,6 +315,12 @@ mod tests {
             (Method::POST, "/sandboxes/1/terminals/2/show", false),
             (Method::POST, "/terminal-input/1", false),
             (Method::POST, "/device/sessions", false),
+            (Method::PUT, "/prompt-files/1", false),
+            (Method::PUT, "/device/prompt-files/1", false),
+            // Would pass calls on to devices.
+            (Method::POST, "/device/sharing", false),
+            (Method::POST, "/device/sharing/next", false),
+            (Method::POST, "/device/sharing/results/1", false),
             // Reaches others outside.
             (Method::POST, "/device/ai-connections", false),
             (Method::POST, "/git-connections", false),
