@@ -17,6 +17,7 @@ const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 const proto = (name: string) => readFileSync(here(`../../crates/protocol/proto/swarm/v1/${name}.proto`), "utf8")
 const { root } = protobuf.parse(proto("sandbox"))
 protobuf.parse(proto("terminal"), root)
+protobuf.parse(proto("ports"), root)
 const HelperReply = root.lookupType("swarm.v1.HelperReply")
 
 type Reply = { stdout: Uint8Array } | { stderr: Uint8Array } | { exit: number }
