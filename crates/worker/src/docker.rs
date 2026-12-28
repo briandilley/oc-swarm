@@ -5,9 +5,15 @@ mod network;
 
 pub use network::any_is_dockers;
 
-use std::{collections::HashMap, io, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    io::{self, Read},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
-use anyhow::{Context, anyhow};
+use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 use bollard::{
     Docker as Api, body_full,
@@ -19,15 +25,16 @@ use bollard::{
         HostConfigLogConfig,
     },
     query_parameters::{
-        CreateContainerOptions, CreateImageOptions, InspectContainerOptions, InspectImageOptions,
+        ContainerArchiveInfoOptions, CreateContainerOptions, CreateImageOptions,
+        DownloadFromContainerOptions, InspectContainerOptions, InspectImageOptions,
         ListContainersOptions, RemoveContainerOptions, StatsOptions, StopContainerOptions,
         UploadToContainerOptions,
     },
 };
 use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
-use swarm_protocol::{GIT_SETTINGS, NO_PROXY, v1::NetworkKind};
+use swarm_protocol::{GIT_SETTINGS, NO_PROXY, names, v1::NetworkKind};
 use tokio::{
-    sync::OnceCell,
+    sync::{Mutex, OnceCell},
     time::{Instant, sleep, timeout},
 };
 use tokio_util::io::StreamReader;
@@ -64,6 +71,8 @@ pub struct Docker {
     api: OnceCell<Api>,
     host: String,
     programs: Programs,
+    /// Held while the user in a sandbox gets its name.
+    naming: Arc<Mutex<()>>,
     network: Arc<network::Network>,
     /// Called whenever there is a sandbox with the normal network.
     guard: Box<dyn Fn() + Send + Sync>,
@@ -79,6 +88,7 @@ impl Docker {
             host: host.into(),
             network: network::Network::new(host, programs.clone(), network::CHECK_EVERY),
             programs,
+            naming: Arc::default(),
             guard: Box::new(|| {}),
             stop_timeout: STOP_TIMEOUT,
         }
@@ -279,6 +289,27 @@ impl Docker {
         }
         Ok(())
     }
+
+    /// Gives the user in a container a name, before that starts. `new` means that nothing ever
+    /// ran in it. A sandbox works without a name too, so problems only go to the log.
+    async fn name_user(&self, container: &str, new: bool) {
+        let Ok(api) = self.api().await else {
+            return;
+        };
+        let (api, container) = (api.clone(), container.to_owned());
+        // This can be dropped at any moment, for example when the host locks itself, and Docker
+        // would still save the file. So that goes on by itself, and the next start waits for it.
+        // Otherwise it could replace what someone changed in the sandbox since.
+        let alone = self.naming.clone().lock_owned().await;
+        let work = tokio::spawn(async move {
+            if let Err(error) = name_user(&api, &container, new).await {
+                let error = format!("{error:#}");
+                tracing::warn!(container, error, "can't give the user in a sandbox a name");
+            }
+            drop(alone);
+        });
+        let _ = work.await;
+    }
 }
 
 #[async_trait]
@@ -395,6 +426,8 @@ impl Backend for Docker {
             }
         };
         self.fill(&created.id, true).await?;
+        // Certainly new, because it was made just now and only starts after this.
+        self.name_user(&created.id, true).await;
         self.set_network(&created.id, sandbox.network).await?;
         api.start_container(&created.id, None)
             .await
@@ -410,6 +443,7 @@ impl Backend for Docker {
         if state.and_then(|state| state.running) == Some(true) {
             return Ok(());
         }
+        self.name_user(&container, false).await;
         self.set_network(&container, network).await?;
         let started = self.api().await?.start_container(&container, None).await;
         started.map(drop).map_err(explain)
@@ -617,6 +651,102 @@ fn add(
     let contents = contents.unwrap_or_default();
     header.set_size(contents.len() as u64);
     archive.append_data(&mut header, path, contents)
+}
+
+async fn name_user(api: &Api, container: &str, new: bool) -> anyhow::Result<()> {
+    if !new && link_target(api, container, "/etc").await?.is_some() {
+        bail!("/etc is a link");
+    }
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut changed = false;
+    for (path, complete) in names::FILES {
+        // Docker looks for all of these in the container's own files.
+        let target = link_target(api, container, path).await?;
+        if target.is_some() && !new {
+            bail!("{path} is a link, which someone in the sandbox may have made");
+        }
+        let found = read_small(api, container, target.as_deref().unwrap_or(path)).await;
+        let found = found.with_context(|| format!("can't read {path}"))?;
+        // With the same owner and rights, so that nobody can read or change more than before.
+        let (mut header, contents) = found.unwrap_or_else(|| {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_uid(0);
+            header.set_gid(0);
+            (header, Vec::new())
+        });
+        if let Some(contents) = complete(&contents) {
+            header.set_size(contents.len() as u64);
+            archive.append_data(&mut header, &path[1..], contents.as_slice())?;
+            changed = true;
+        }
+    }
+    if changed {
+        let into = UploadToContainerOptions {
+            path: "/".into(),
+            ..Default::default()
+        };
+        // Replaces a link instead of following it.
+        let archive = body_full(archive.into_inner()?.into());
+        api.upload_to_container(container, Some(into), archive)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Where a link in a container leads, as a path in there. Nothing if it isn't a link.
+async fn link_target(api: &Api, container: &str, path: &str) -> Result<Option<String>, Error> {
+    let options = ContainerArchiveInfoOptions { path: path.into() };
+    match api
+        .get_container_archive_info(container, Some(options))
+        .await
+    {
+        Ok(found) => Ok(Some(found.link_target).filter(|target| !target.is_empty())),
+        Err(error) if is_missing(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Reads a file in a container, without trusting it to be one. Nothing if it is missing.
+async fn read_small(
+    api: &Api,
+    container: &str,
+    path: &str,
+) -> anyhow::Result<Option<(tar::Header, Vec<u8>)>> {
+    // What an archive adds.
+    const MORE: usize = 8 * 1024;
+    let options = DownloadFromContainerOptions { path: path.into() };
+    let mut download = Box::pin(api.download_from_container(container, Some(options)));
+    let mut archive = Vec::new();
+    loop {
+        match download.try_next().await {
+            Ok(Some(part)) => archive.extend(part),
+            Ok(None) => break,
+            Err(error) if is_missing(&error) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        if archive.len() > names::LARGEST + MORE {
+            bail!("it is too large");
+        }
+    }
+    let mut archive = tar::Archive::new(archive.as_slice());
+    let mut file = archive.entries()?.next().context("it is gone")??;
+    if file.header().entry_type() != tar::EntryType::Regular {
+        bail!("it isn't a file");
+    }
+    let mut contents = Vec::new();
+    file.read_to_end(&mut contents)?;
+    Ok(Some((file.header().clone(), contents)))
+}
+
+fn is_missing(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::DockerResponseServerError {
+            status_code: 404,
+            ..
+        }
+    )
 }
 
 fn is_conflict(error: &Error) -> bool {

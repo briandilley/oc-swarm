@@ -44,7 +44,7 @@ done
 # The tests run the programs themselves.
 cargo build --workspace --locked
 ./crates/helper/build
-for image in alpine:3.20 node:24-alpine alpine/git:2.49.1; do
+for image in alpine:3.20 node:24-alpine alpine/git:2.49.1 debian:stable-slim; do
   docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"
 done
 cargo test --workspace --locked

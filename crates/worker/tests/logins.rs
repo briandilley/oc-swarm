@@ -345,3 +345,18 @@ async fn commits_have_the_chosen_name() {
     home.want(None);
     wait_for("Own\n").await;
 }
+
+/// It looks up its user before anything else.
+#[tokio::test]
+async fn ssh_works_for_the_user_of_a_sandbox() {
+    let home = Home::new().await;
+    home.want(None);
+    // A stand-in inside the sandbox, which says hello and keeps what it is told.
+    let connect = "(echo SSH-2.0-stand-in; sleep 2) | timeout 5 nc -l -p 2222 > told &
+        sleep 0.5; ssh -v -o BatchMode=yes -p 2222 git@127.0.0.1 2>&1; wait; head -n 1 told";
+    let seen = home.run(connect).await;
+    assert!(!seen.contains("No user exists"), "{seen}");
+    assert!(seen.contains("software version stand-in"), "{seen}");
+    assert!(seen.contains("file /home/agent/.ssh/id_"), "{seen}");
+    assert!(seen.contains("\nSSH-2.0-OpenSSH"), "{seen}");
+}

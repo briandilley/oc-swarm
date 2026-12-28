@@ -288,6 +288,11 @@ Some things to know about the normal network:
 - Images for virtual machines from an older version only work with the proxy. Run
   `swarm-worker prepare-image` once more.
 
+Everything in a sandbox runs as the user with the number 1000. If the image has no name for it, it
+is called `agent`. Otherwise its name stays, but its home folder becomes `/home/agent`, which is
+also what `HOME` says. Programs that ask for the user's home, such as `ssh`, then no longer find
+what the image keeps in the old one, such as `.ssh`. Put that in `/home/agent` in your image.
+
 ### Use virtual machines
 
 On a Linux host, sandboxes can also be small virtual machines. Each has its own Linux,

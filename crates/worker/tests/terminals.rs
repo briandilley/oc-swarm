@@ -251,6 +251,21 @@ in_both! {
     running_out_of_memory_ends_only_what_used_it
 }
 
+#[tokio::test]
+async fn bash_greets_people_by_name() {
+    let sandbox = Sandbox::on(Host::Docker(TestDocker::new()), "debian:stable-slim").await;
+    assert!(matches!(sandbox.try_start("one", "").await, Body::Done(_)));
+    let mut page = sandbox.show(show("one", "page")).await.unwrap();
+    let greeting = page.until("$ ").await;
+    assert!(
+        greeting.contains("agent@sandbox:/workspace$ "),
+        "{greeting}"
+    );
+    let seen = page.run("whoami; getent passwd 1000").await;
+    let expected = "agent\nagent:x:1000:1000::/home/agent:/bin/sh\n";
+    assert!(seen.contains(expected), "{seen}");
+}
+
 async fn programs_find_a_real_terminal(mut sandbox: Sandbox) {
     let mut page = sandbox.start("one").await;
     assert_eq!(page.shown.from, 0);

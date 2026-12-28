@@ -3,15 +3,36 @@
 
 mod support;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
-use support::{Helper, IMAGE, PROXY, TestDocker, TestQemu, reply, spec};
+use support::{Helper, IMAGE, PROXY, Put, TestDocker, TestQemu, What, helpers, reply, spec};
 use swarm_protocol::{GIT_SETTINGS, v1::helper_reply::Body};
 use swarm_worker::{
     backend::{Backend, Condition, Failure, Found},
+    docker::Docker,
     qemu::image,
 };
-use tokio::{process::Command, time::Instant};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    process::Command,
+    sync::Notify,
+    task::JoinSet,
+    time::{Instant, sleep, timeout},
+};
+
+/// Who the user in a sandbox is, for programs that ask.
+const NAMES: &str = "whoami; eval echo ~$(whoami); id -un; id -gn; grep :1000: /etc/passwd /etc/group; \
+    stat -c '%a %u %g' /etc/passwd /etc/group";
+const NAMED: &str = "agent\n/home/agent\nagent\nagent\n\
+    /etc/passwd:agent:x:1000:1000::/home/agent:/bin/sh\n/etc/group:agent:x:1000:\n\
+    644 0 0\n644 0 0\n";
 
 async fn condition(backend: &dyn Backend, id: &str) -> Option<Condition> {
     let all = backend.list().await.unwrap();
@@ -40,6 +61,8 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
     let helper = Helper::connect(backend, id).await;
     let greeting = helper.shell("echo hello; echo problem >&2; exit 3").await;
     assert_eq!(greeting, ("hello\n".into(), "problem\n".into(), 3));
+
+    assert_eq!(helper.shell(NAMES).await.0, NAMED);
 
     let search = helper
         .shell("echo needle > file && /.swarm/rg needle")
@@ -99,6 +122,8 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
     assert_eq!(unaffected, Some(Condition::Running));
     backend.start(id, PROXY).await.unwrap();
     assert_eq!(condition(backend, id).await, Some(Condition::Running));
+    let helper = Helper::connect(backend, id).await;
+    assert_eq!(helper.shell(NAMES).await.0, NAMED);
 
     // Another host sharing the same system can't see or remove it.
     assert_eq!(other.list().await.unwrap(), []);
@@ -182,7 +207,7 @@ async fn docker_isolates_sandboxes() {
 
     // The first process cleans up after others, and can't be killed from inside.
     inside("(sleep 0.1 &) ; kill -9 1").await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    sleep(Duration::from_millis(500)).await;
     assert_eq!(inside("grep -l 'State:.Z' /proc/[0-9]*/status").await, "");
 
     inside("head -c 20000000 /dev/urandom > /workspace/large").await;
@@ -251,4 +276,216 @@ async fn docker_refuses_images_with_volumes() {
         panic!("volumes should be refused");
     };
     assert!(problem.contains("volumes"), "{problem}");
+}
+
+async fn docker(args: &[&str]) -> String {
+    let done = Command::new("docker").args(args).output().await.unwrap();
+    assert!(done.status.success(), "{done:?}");
+    String::from_utf8(done.stdout).unwrap()
+}
+
+fn file(path: &'static str, mode: u32, contents: &str) -> Put {
+    (path, mode, What::File(contents.into()))
+}
+
+#[tokio::test]
+async fn docker_keeps_the_names_of_an_image() {
+    let test = TestDocker::new();
+    let sandbox = spec("node:24-alpine");
+    test.backend.create(&sandbox).await.unwrap();
+    let show = "cat /etc/passwd /etc/group";
+    let before = docker(&["run", "--rm", &sandbox.image, "sh", "-c", show]).await;
+    let line = |home: &str| format!("node:x:1000:1000::{home}:/bin/sh\n");
+    assert!(before.contains(&line("/home/node")), "{before}");
+    let expected = before.replace(&line("/home/node"), &line("/home/agent"));
+    assert_eq!(test.inside(&sandbox.id, show).await, expected.trim());
+    assert_eq!(test.inside(&sandbox.id, "whoami").await, "node");
+}
+
+#[tokio::test]
+async fn docker_names_the_user_in_older_sandboxes() {
+    let test = TestDocker::new();
+    let sandbox = spec(IMAGE);
+    let id = &sandbox.id;
+    test.backend.create(&sandbox).await.unwrap();
+    let start_with = async |files: &[Put]| {
+        test.backend.stop(id).await.unwrap();
+        test.put(id, files);
+        test.backend.start(id, PROXY).await.unwrap();
+    };
+    let inside = async |script: &str| test.inside(id, script).await;
+
+    // The name is taken, and nobody but root may read one of the files.
+    let users = "root:x:0:0::/root:/bin/sh\nagent:x:100:100::/:/bin/false";
+    let private = file("etc/group", 0o600, "root:x:0:\n");
+    start_with(&[file("etc/passwd", 0o644, users), private]).await;
+    let ours = "agent-2:x:1000:1000::/home/agent:/bin/sh";
+    assert_eq!(
+        inside("whoami; cat /etc/passwd").await,
+        format!("agent-2\n{users}\n{ours}")
+    );
+    assert_eq!(inside("stat -c '%a %u' /etc/group").await, "600 0");
+
+    // Someone in the sandbox may have made these links, if the image lets them.
+    let secret = || file("etc/secret", 0o600, "secret:x:1:1::/:\n");
+    let link = ("etc/passwd", 0o777, What::Link("secret"));
+    start_with(&[secret(), link]).await;
+    let look = "whoami 2>&1; readlink /etc/passwd; stat -c '%a %u %s' /etc/secret";
+    let untouched = "whoami: unknown uid 1000\nsecret\n600 0 17";
+    assert_eq!(inside(look).await, untouched);
+    docker(&[
+        "exec",
+        "-u",
+        "0",
+        &format!("swarm-{id}"),
+        "rm",
+        "/etc/passwd",
+    ])
+    .await;
+
+    // It starts without a name, and gets one as soon as that is possible.
+    let large = "x:x:1:1::/:\n".repeat(20_000);
+    start_with(&[file("etc/passwd", 0o644, &large)]).await;
+    assert!(inside("whoami").await.contains("unknown uid"));
+    start_with(&[file("etc/passwd", 0o644, "")]).await;
+    assert_eq!(inside("whoami").await, "agent");
+}
+
+#[tokio::test]
+async fn docker_follows_links_that_came_with_an_image() {
+    let test = TestDocker::new();
+    let first = spec(IMAGE);
+    test.backend.create(&first).await.unwrap();
+    test.backend.stop(&first.id).await.unwrap();
+    let users = "root:x:0:0::/root:/bin/sh\nriley:x:5:5::/:/bin/sh\n";
+    let link = |path, target| (path, 0o777, What::Link(target));
+    test.put(
+        &first.id,
+        &[
+            file("store/users", 0o444, users),
+            link("store/link", "/store/users"),
+            // More steps up than there are, which would leave the container if anything did.
+            link("etc/passwd", "../../../../store/link"),
+            link("etc/group", "/nowhere"),
+        ],
+    );
+    let image = format!("swarm-test:{}", first.id);
+    docker(&["commit", &format!("swarm-{}", first.id), &image]).await;
+    let second = spec(&image);
+    let created = test.backend.create(&second).await;
+    let look = "id; cat /etc/passwd; stat -c '%F %a %u' /etc/passwd /etc/group; cat /store/users";
+    let seen = test.inside(&second.id, look).await;
+    test.backend.delete(&second.id).await.unwrap();
+    docker(&["rmi", &image]).await;
+    created.unwrap();
+    let ours = "agent:x:1000:1000::/home/agent:/bin/sh\n";
+    let expected = format!(
+        "uid=1000(agent) gid=1000(agent) groups=1000(agent)\n{users}{ours}\
+         regular file 444 0\nregular file 644 0\n{users}"
+    );
+    assert_eq!(seen, expected.trim());
+}
+
+/// Between a worker and Docker. Holds the next file for a container back for a while, and still
+/// passes it on if the worker has given up on it by then, as a busy Docker would.
+struct SlowDocker {
+    folder: tempfile::TempDir,
+    hold: Arc<AtomicBool>,
+    late: Arc<Notify>,
+    _work: JoinSet<()>,
+}
+
+impl SlowDocker {
+    const HOLDS: Duration = Duration::from_secs(4);
+
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let listener = UnixListener::bind(folder.path().join("socket")).unwrap();
+        let (hold, late) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
+        let mut work = JoinSet::new();
+        let (holds, is_late) = (hold.clone(), late.clone());
+        work.spawn(async move {
+            while let Ok((worker, _)) = listener.accept().await {
+                tokio::spawn(Self::pass_on(worker, holds.clone(), is_late.clone()));
+            }
+        });
+        Self {
+            folder,
+            hold,
+            late,
+            _work: work,
+        }
+    }
+
+    async fn pass_on(worker: UnixStream, hold: Arc<AtomicBool>, late: Arc<Notify>) {
+        let docker = std::env::var("DOCKER_HOST").unwrap_or_default();
+        let docker = docker
+            .strip_prefix("unix://")
+            .unwrap_or("/var/run/docker.sock");
+        let docker = UnixStream::connect(docker).await.unwrap();
+        let (mut from_worker, mut to_worker) = worker.into_split();
+        let (mut from_docker, mut to_docker) = docker.into_split();
+        tokio::spawn(async move { tokio::io::copy(&mut from_docker, &mut to_worker).await });
+        let mut part = vec![0; 64 * 1024];
+        while let Ok(length @ 1..) = from_worker.read(&mut part).await {
+            let mut request = part[..length].to_vec();
+            let held = request.starts_with(b"PUT ") && hold.swap(false, Ordering::SeqCst);
+            if held {
+                // The rest of it comes at once.
+                let rest = from_worker.read_to_end(&mut request);
+                let _ = timeout(Duration::from_millis(200), rest).await;
+                sleep(Self::HOLDS).await;
+            }
+            to_docker.write_all(&request).await.unwrap();
+            if held {
+                sleep(Duration::from_millis(500)).await;
+                late.notify_one();
+            }
+        }
+    }
+
+    fn api(&self) -> bollard::Docker {
+        let socket = self.folder.path().join("socket");
+        // Both old and new Dockers have this one.
+        let version = bollard::ClientVersion {
+            major_version: 1,
+            minor_version: 44,
+        };
+        bollard::Docker::connect_with_unix(socket.to_str().unwrap(), 60, &version).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_start_never_undoes_a_change() {
+    let slow = SlowDocker::new();
+    let mut test = TestDocker::new();
+    test.backend = Docker::new(&test.host, helpers()).at(slow.api());
+    let sandbox = spec(IMAGE);
+    let id = &sandbox.id;
+    test.backend.create(&sandbox).await.unwrap();
+    test.backend.stop(id).await.unwrap();
+    // This image lets everybody change the file.
+    let users = "root:x:0:0::/root:/bin/sh\n";
+    test.put(id, &[file("etc/passwd", 0o666, users)]);
+
+    slow.hold.store(true, Ordering::SeqCst);
+    let start = timeout(Duration::from_secs(1), test.backend.start(id, PROXY));
+    assert!(start.await.is_err());
+    assert!(!slow.hold.load(Ordering::SeqCst), "it didn't get that far");
+    test.backend.start(id, PROXY).await.unwrap();
+    let change = "sed 's/^agent:/riley:/' /etc/passwd > new && cat new > /etc/passwd; whoami";
+    assert_eq!(test.inside(id, change).await, "riley");
+    timeout(SlowDocker::HOLDS * 2, slow.late.notified())
+        .await
+        .unwrap();
+    assert_eq!(test.inside(id, "whoami").await, "riley");
+
+    // It also stays with the next start.
+    test.backend.stop(id).await.unwrap();
+    test.backend.start(id, PROXY).await.unwrap();
+    let ours = "riley:x:1000:1000::/home/agent:/bin/sh";
+    let seen = test
+        .inside(id, "cat /etc/passwd; stat -c '%a' /etc/passwd")
+        .await;
+    assert_eq!(seen, format!("{users}{ours}\n666"));
 }
