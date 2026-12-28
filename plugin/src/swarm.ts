@@ -13,6 +13,7 @@ import type { Server } from "./certificate.ts"
 import { PRIVACY } from "./chatgpt.ts"
 import { configured } from "./configured.ts"
 import type { Answer, Question } from "./conversation.ts"
+import { detailsOf } from "./details.ts"
 import { type Dropped, onDrop } from "./drop.ts"
 import { AddedFiles, NEVER_ARRIVED } from "./files.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
@@ -393,6 +394,19 @@ export class Swarm {
     if (id) return this.show("changes", { id, from: "native" })
     this.context.ui.toast.show({ message: "This opens in a remote session, once its agent has a prompt." })
   }
+
+  /** Says in what state the session on the screen is, what it uses, and where it is on the web. */
+  details = () =>
+    this.signedInFirst(async () => {
+      const id = this.native()?.remote
+      if (!id) return this.context.ui.toast.show({ message: "This opens in a remote session, once its agent has a prompt." })
+      const now = await this.patiently(this.ask((access) => session(access, id)))
+      const { dialog } = this.context.ui
+      const read = dialog.alert({ title: titleOf(now), message: detailsOf(now, this.server) })
+      // Addresses only work in one piece.
+      dialog.set({ size: "xlarge" })
+      await read
+    })
 
   /** Asks the plugin's other part, which OpenCode starts for each folder when it is first needed. */
   private async inServer<T>(ask: (state: ReturnType<typeof this.stateRpc>) => Promise<T>): Promise<T> {

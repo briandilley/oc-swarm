@@ -1,0 +1,34 @@
+import { modelNameOf, type OpenSession } from "./server.ts"
+import { stateOf } from "./state.ts"
+import { inLine } from "./text.ts"
+import { inWords, tokensOf } from "./used.ts"
+
+/** What OpenCode itself doesn't show of a remote session, and where the rest is. */
+export function detailsOf(now: OpenSession, server: string) {
+  const why = now.endedBecause ?? now.problem ?? now.stoppedBecause ?? now.stoppedNote ?? now.sandboxNote
+  const { label } = stateOf(now)
+  const isUsed = now.used && tokensOf(now.used) > 0
+  const lines: [name: string, value: string | false | null | undefined][] = [
+    ["State", why ? `${label}. ${why}` : label],
+    ["Machine", now.machineName],
+    ["Repository", now.repository ?? "None, it began with an empty folder"],
+    ["Branch", now.repository && (now.branch ?? "The usual one of the repository")],
+    ["Model", modelNameOf(now)],
+    ["Next prompt", now.next && `${modelNameOf(now.next)} (${now.next.connection})`],
+    ["Used so far", isUsed && inWords(now.used!)],
+  ]
+  const links = [
+    ["This session on the web", `${server}/sessions/${now.id}`],
+    now.sandboxId &&
+      !now.endedBecause && ["Its sandbox, with files and terminals", `${server}/sandboxes/${now.sandboxId}`],
+    now.machineId && ["Your sandboxes on this machine", `${server}/machines/${now.machineId}`],
+  ].filter(Boolean) as [string, string][]
+  return [
+    lines
+      .filter(([, value]) => value)
+      .map(([name, value]) => `${name}: ${inLine(value as string)}`)
+      .join("\n"),
+    // Each address has a line of its own, so that a terminal can open it.
+    ...links.map(([name, address]) => `${name}:\n${address}`),
+  ].join("\n\n")
+}

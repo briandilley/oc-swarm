@@ -870,8 +870,11 @@ OpenCode on your phone.
 
 Remote agents can't see your other local files, and nothing in such a session runs on your computer. So `!` commands and your
 own commands are refused there, and OpenCode says so. An `@` is refused too, because it names something on your
-computer. To name a file on the machine, write its path without the `@`. `/diff` shows what the remote
-agent changed. `/swarm-pages` lists all your sessions on the swarm's own pages, and `/swarm-new` starts one there.
+computer. To name a file on the machine, write its path without the `@`.
+
+`/diff` shows what the remote agent changed. `/swarm-details` shows the state of the session, its repository, its model and
+what it used, with links to its web pages. `/swarm-pages` lists all your sessions on the swarm's own pages, and `/swarm-new`
+starts one there.
 
 If a session can't go on, a line above the prompt says why and what helps. For a repository that couldn't be cloned, that is
 `/swarm-clone`, which tries again.
