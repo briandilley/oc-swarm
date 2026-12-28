@@ -14,6 +14,7 @@ mod machines;
 mod passkeys;
 mod people;
 mod ports;
+mod previews;
 mod problem;
 mod prompt_files;
 mod request;
@@ -26,9 +27,9 @@ mod usage;
 use axum::{
     Router,
     extract::{DefaultBodyLimit, FromRef, Request, State},
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::get,
 };
 use swarm_protocol::{WORKER_PATH, address::is_this_computer};
@@ -47,9 +48,11 @@ use crate::{
     hosts::Hosts,
     identity::Identity,
     lasting::Lasting,
+    opened::OpenedPorts,
     people::People,
     plans::Plans,
     ports::Ports,
+    previews::{Addresses, Previews},
     prompt_files::PromptFiles,
     repositories::Clones,
     sandboxes::Sandboxes,
@@ -71,6 +74,7 @@ pub struct Address {
     pub url: Url,
     /// What to recognize it by, if it made its certificate itself.
     pub fingerprint: Option<String>,
+    pub previews: Addresses,
 }
 
 #[derive(Clone, FromRef)]
@@ -91,12 +95,19 @@ struct App {
     lasting: Lasting,
     people: People,
     ports: Ports,
+    previews: Previews,
     prompt_files: PromptFiles,
     sandboxes: Sandboxes,
     sessions: Sessions,
     sharing: Sharing,
     terminals: Terminals,
     address: Address,
+}
+
+/// What answers at the server's ports.
+pub struct Apps {
+    pub swarm: Router,
+    pub previews: Vec<Router>,
 }
 
 pub fn router(
@@ -107,7 +118,7 @@ pub fn router(
     git: GitConnections,
     prompt_files: PromptFiles,
     address: Address,
-) -> Router {
+) -> Apps {
     let access = Access::new(database.pool.clone(), hosts.clone());
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
     let agents = Agents::new(
@@ -132,7 +143,10 @@ pub fn router(
     let views = Views::default();
     let claude_sign_ins =
         ClaudeSignIns::new(hosts.clone(), plans.clone(), lasting.clone(), views.clone());
+    let opened = OpenedPorts::new(sandboxes.clone(), lasting.clone());
+    let previews = Previews::new(opened, address.previews.clone());
     let app = App {
+        previews: previews.clone(),
         sessions: Sessions::new(
             database.pool.clone(),
             sandboxes.clone(),
@@ -182,6 +196,7 @@ pub fn router(
         .merge(passkeys::router())
         .merge(people::router())
         .merge(ports::router())
+        .merge(previews::router())
         .merge(prompt_files::router())
         .merge(sandboxes::router())
         .merge(sessions::router())
@@ -191,7 +206,7 @@ pub fn router(
         .layer(middleware::from_fn_with_state(app.clone(), while_closed))
         .fallback(async || Problem::NOT_FOUND)
         .method_not_allowed_fallback(async || Problem::NOT_FOUND);
-    Router::new()
+    let swarm = Router::new()
         .nest("/api", api)
         .merge(git::returning())
         .route(WORKER_PATH, get(worker::connect))
@@ -200,7 +215,14 @@ pub fn router(
         .layer(middleware::from_fn_with_state(app.clone(), protect))
         .route("/live", get(StatusCode::OK))
         .route("/ready", get(ready))
-        .with_state(app)
+        .with_state(app);
+    let places = 0..previews.addresses.ports.len();
+    Apps {
+        swarm,
+        previews: places
+            .map(|n| previews::place(previews.clone(), n))
+            .collect(),
+    }
 }
 
 async fn ready(State(database): State<Database>) -> (StatusCode, &'static str) {
@@ -249,16 +271,18 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
 async fn protect(
     State(cookies): State<Cookies>,
     State(git): State<GitConnections>,
+    State(previews): State<Previews>,
     request: Request,
     next: Next,
 ) -> Response {
-    let reads = [Method::GET, Method::HEAD].contains(request.method());
     // Devices never send where a request came from. They don't use cookies either, which
     // are what another site could misuse.
     let from_device = request.uri().path().starts_with(DEVICE_PATH);
     let mut response = if !cookies.secure && !to_this_computer(&request) {
         Problem::NEEDS_HTTPS.into_response()
-    } else if !reads && !from_device && !from_our_page(&request) {
+    } else if let Some(swarm) = where_previews_are(&request, &previews.addresses) {
+        swarm
+    } else if !from_device && from_elsewhere(&request) {
         Problem::OTHER_SITE.into_response()
     } else {
         next.run(request).await
@@ -279,6 +303,11 @@ async fn protect(
     for (name, value) in [
         (header::REFERRER_POLICY, "same-origin"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        // A preview or another site can't keep a hold on a window of ours.
+        (
+            HeaderName::from_static("cross-origin-opener-policy"),
+            "same-origin",
+        ),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
@@ -293,17 +322,51 @@ async fn protect(
 }
 
 /// The name or address that this server was asked for, with its port.
-fn host(request: &Request) -> Option<&str> {
-    match request.headers().get(header::HOST) {
+fn host<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Option<&'a str> {
+    match headers.get(header::HOST) {
         Some(host) => host.to_str().ok(),
         // HTTP/2 has it here instead.
-        None => request.uri().authority().map(|host| host.as_str()),
+        None => uri.authority().map(|host| host.as_str()),
     }
+}
+
+/// Browsers share cookies between all ports of a host. So no browser may use the swarm where
+/// previews are, and people who go there are sent on. Hosts and scripts have no cookies.
+fn where_previews_are(request: &Request, previews: &Addresses) -> Option<Response> {
+    let headers = request.headers();
+    let mode = headers.get("sec-fetch-mode");
+    if mode.is_none() && !headers.contains_key(header::COOKIE) {
+        return None;
+    }
+    let mut swarm = previews.swarm_instead_of(host(headers, request.uri())?)?;
+    Some(if mode.is_some_and(|mode| mode == "navigate") {
+        swarm.set_path(request.uri().path());
+        swarm.set_query(request.uri().query());
+        Redirect::to(swarm.as_str()).into_response()
+    } else {
+        Problem::OTHER_SITE.into_response()
+    })
+}
+
+/// Whether another site makes this request, although only our pages may. Other sites can't see
+/// what they read anyway, but previews are other sites on the same computer, so this doesn't rely
+/// on that alone.
+fn from_elsewhere(request: &Request) -> bool {
+    if ![Method::GET, Method::HEAD].contains(request.method()) {
+        return !from_our_page(request);
+    }
+    if request.uri().path() == WORKER_PATH {
+        // Browsers always say this for a WebSocket. Hosts don't.
+        return request.headers().contains_key(header::ORIGIN);
+    }
+    let site = request.headers().get("sec-fetch-site");
+    request.uri().path().starts_with("/api/")
+        && site.is_some_and(|site| site == "cross-site" || site == "same-site")
 }
 
 /// Without HTTPS, only browsers on this computer may use the server.
 fn to_this_computer(request: &Request) -> bool {
-    host(request)
+    host(request.headers(), request.uri())
         .and_then(|host| Url::parse(&format!("http://{host}")).ok())
         .is_some_and(|url| is_this_computer(&url))
 }
@@ -321,7 +384,7 @@ fn from_our_page(request: &Request) -> bool {
     }
     // Older browsers.
     let origin = text("origin").and_then(|origin| origin.split_once("://"));
-    origin.is_some_and(|(_, host)| Some(host) == self::host(request))
+    origin.is_some_and(|(_, host)| Some(host) == self::host(request.headers(), request.uri()))
 }
 
 #[cfg(test)]

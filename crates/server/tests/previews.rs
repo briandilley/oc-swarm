@@ -1,0 +1,496 @@
+//! Previews: the real server, worker and sandboxes, with a program in there that tells what it
+//! gets and tries what a hostile one would.
+
+mod support;
+
+use std::time::Duration;
+
+use reqwest::{Client, Response, StatusCode, redirect::Policy};
+use serde_json::{Value, json};
+use support::{
+    browser::{Browser, PASSWORD, done, person, refused, set_access},
+    home::Home,
+    terminals::Page,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::{Instant, sleep, timeout},
+};
+
+const PORTS: &[(&str, &str)] = &[("SWARM_PREVIEW_PORTS", "0,0,0")];
+const SOON: Duration = Duration::from_secs(2);
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Answers one request on its input and output. Shows what it got, unless the path asks for more.
+const PROGRAM: &str = r#"
+end=$(printf '\r')
+all=
+while IFS= read -r line; do
+  line=${line%"$end"}
+  [ -n "$line" ] || break
+  all="$all$line
+"
+done
+say() { printf '%s\r\n' "$@"; }
+case $all in
+  *[Uu]pgrade:\ websocket*)
+    say "HTTP/1.1 101 Switching Protocols" "Connection: Upgrade" "Upgrade: websocket" ""
+    exec cat ;;
+  "GET /endless "*)
+    say "HTTP/1.1 200 OK" "Connection: close" ""
+    while echo tick; do sleep 0.1; done ;;
+  "GET /hostile "*)
+    say "HTTP/1.1 200 OK" "Content-Length: 4" "Set-Cookie: theirs=1; Path=/" \
+      "Set-Cookie: preview=planted; Path=/" "Set-Cookie:  PREVIEW =planted" \
+      "Cache-Control: max-age=31536000, immutable" "Alt-Svc: h3=\"evil.test:443\"" \
+      "Service-Worker-Allowed: /" "Connection: X-Secret" "X-Secret: 1" "" ok ;;
+  "GET /away "*) say "HTTP/1.1 302 Found" "Location: http://localhost:3000/next?a=b" "Content-Length: 0" "" ;;
+  "GET /trick "*) say "HTTP/1.1 302 Found" "Location: http://localhost:3000//evil.test/" "Content-Length: 0" "" ;;
+  "GET /nonsense "*) echo nonsense ;;
+  *) say "HTTP/1.1 200 OK" "Content-Type: text/plain" "Content-Length: ${#all}" ""; printf %s "$all" ;;
+esac
+"#;
+
+async fn place() -> (Home, String) {
+    let home = Home::with_both(&[], PORTS).await;
+    let sandbox = ready(&home, "Tests").await;
+    (home, sandbox)
+}
+
+/// A running sandbox with the program on port 3000.
+async fn ready(home: &Home, name: &str) -> String {
+    home.use_image("alpine:3.20").await;
+    let sandbox = home.create(name).await;
+    home.wait_until(&sandbox, "running").await;
+    listen(home, &sandbox, 3000).await;
+    sandbox
+}
+
+async fn listen(home: &Home, sandbox: &str, port: u16) {
+    let script = format!(
+        "cat > /tmp/program <<'END'\n{PROGRAM}\nEND\n\
+         setsid nc -lk -p {port} -e sh /tmp/program </dev/null >/dev/null 2>&1 &"
+    );
+    home.inside(sandbox, &script).await;
+    let listens = |list: &Value| {
+        let mut ports = list["ports"].as_array().unwrap().iter();
+        ports.any(|one| one["number"] == port)
+    };
+    home.riley
+        .wait_for(&format!("{sandbox}/ports"), listens)
+        .await;
+}
+
+/// The part of Riley's browser that shows previews.
+struct Preview {
+    client: Client,
+    /// Without a slash at the end.
+    origin: String,
+    id: String,
+    cookie: String,
+}
+
+async fn ask(by: &Browser, sandbox: &str, port: u16) -> (String, String) {
+    let path = format!("{sandbox}/previews");
+    let answer = done(by.post(&path, json!({ "port": port })).await).await;
+    let text = |name: &str| answer[name].as_str().unwrap().to_owned();
+    (text("id"), text("url"))
+}
+
+impl Preview {
+    async fn open(by: &Browser, sandbox: &str, port: u16) -> Self {
+        let (id, url) = ask(by, sandbox, port).await;
+        Self::follow(id, &url).await
+    }
+
+    async fn follow(id: String, url: &str) -> Self {
+        let client = Client::builder().redirect(Policy::none());
+        let client = client.build().unwrap();
+        let (origin, _) = url.split_once("/.swarm-preview/").unwrap();
+        let first = client.get(url).send().await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let next = first.headers()["refresh"].to_str().unwrap();
+        let next = next.strip_prefix("0; url=").unwrap();
+        let next = client.get(format!("{origin}{next}")).send().await.unwrap();
+        assert_eq!(next.status(), StatusCode::SEE_OTHER);
+        assert_eq!(next.headers()["location"], "/");
+        let cookie = next.headers()["set-cookie"].to_str().unwrap();
+        assert!(cookie.contains("HttpOnly; SameSite=Lax"), "{cookie}");
+        Self {
+            client,
+            origin: origin.into(),
+            id,
+            cookie: cookie.split(';').next().unwrap().into(),
+        }
+    }
+
+    async fn get(&self, path: &str, headers: &[(&str, &str)]) -> Response {
+        let request = self.client.get(format!("{}{path}", self.origin));
+        let request = request.header("cookie", format!("a=1; {}; b=2", self.cookie));
+        let request = headers.iter().fold(request, |request, (name, value)| {
+            request.header(*name, *value)
+        });
+        request.send().await.unwrap()
+    }
+
+    /// A connection that goes on in both directions.
+    async fn web_socket(&self, origin: &str) -> (TcpStream, String) {
+        let host = self.origin.strip_prefix("http://").unwrap();
+        let mut stream = TcpStream::connect(host).await.unwrap();
+        let request = format!(
+            "GET /live HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive, Upgrade\r\n\
+             Upgrade: websocket\r\nOrigin: {origin}\r\nCookie: {}\r\n\r\n",
+            self.cookie
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let next = timeout(PATIENCE, stream.read_u8()).await.unwrap();
+            head.push(next.unwrap());
+        }
+        let head = String::from_utf8(head).unwrap();
+        (stream, head.lines().next().unwrap().into())
+    }
+
+    async fn echoing(&self) -> TcpStream {
+        let (mut stream, status) = self.web_socket(&self.origin).await;
+        assert!(status.contains("101"), "{status}");
+        stream.write_all(b"hello").await.unwrap();
+        let mut answer = [0; 5];
+        let echo = timeout(PATIENCE, stream.read_exact(&mut answer)).await;
+        echo.unwrap().unwrap();
+        assert_eq!(&answer, b"hello");
+        stream
+    }
+
+    /// Opens two connections, one quiet and one in the middle of an answer.
+    async fn busy(&self) -> (TcpStream, Response) {
+        let mut endless = self.get("/endless", &[]).await;
+        assert!(endless.chunk().await.unwrap().is_some());
+        (self.echoing().await, endless)
+    }
+
+    async fn is_closed(&self) {
+        let answer = self.get("/", &[]).await;
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+        assert!(answer.text().await.unwrap().contains("preview is closed"));
+    }
+}
+
+/// Checks that both end now.
+async fn cut((mut quiet, mut endless): (TcpStream, Response)) {
+    let since = Instant::now();
+    let ends = async {
+        let read = quiet.read(&mut [0; 16]).await;
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+        while let Ok(Some(_)) = endless.chunk().await {}
+    };
+    timeout(SOON, ends).await.expect("connections go on");
+    assert!(since.elapsed() < SOON);
+}
+
+#[tokio::test]
+async fn riley_opens_a_preview_and_the_program_sees_a_local_browser() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    let (id, url) = ask(riley, &sandbox, 3000).await;
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    let first = reqwest::get(&url).await.unwrap();
+    assert_eq!(
+        first.headers()["clear-site-data"],
+        r#""cookies", "storage", "cache""#
+    );
+    let preview = Preview::follow(id, &url).await;
+    // The link worked once.
+    let again = preview.client.get(&url).send().await.unwrap();
+    assert_eq!(again.status(), StatusCode::GONE);
+
+    let own = [
+        ("origin", preview.origin.clone()),
+        ("referer", format!("{}/page", preview.origin)),
+        ("sec-fetch-site", "same-origin".into()),
+    ];
+    let own: Vec<_> = own.iter().map(|(name, value)| (*name, &**value)).collect();
+    let answer = preview.get("/a%20b?c=d", &own).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    let seen = answer.text().await.unwrap().to_lowercase();
+    for line in [
+        "get /a%20b?c=d http/1.1",
+        "host: localhost:3000",
+        "origin: http://localhost:3000",
+        "referer: http://localhost:3000/page",
+        "cookie: a=1; b=2",
+    ] {
+        assert!(seen.lines().any(|one| one == line), "no {line} in\n{seen}");
+    }
+    let secret = preview.cookie.to_lowercase();
+    assert!(!seen.contains(secret.split_once('=').unwrap().1), "{seen}");
+    preview.echoing().await;
+    let away = preview.get("/away", &[]).await;
+    assert_eq!(away.headers()["location"], "/next?a=b");
+
+    // Another port of the same sandbox is next to it, and keeps what the first one stored.
+    listen(&home, &sandbox, 5173).await;
+    let (_, second) = ask(riley, &sandbox, 5173).await;
+    assert!(!second.starts_with(&preview.origin));
+    let answer = preview.client.get(&second);
+    let answer = answer.header("cookie", &preview.cookie).send().await;
+    let forget = answer.unwrap().headers()["clear-site-data"].clone();
+    assert_eq!(forget, r#""storage", "cache""#);
+    // The same port again is the same preview.
+    let (id, same) = ask(riley, &sandbox, 3000).await;
+    assert!(id == preview.id && same.starts_with(&preview.origin));
+    let answer = preview.client.get(&same);
+    let answer = answer.header("cookie", &preview.cookie).send().await;
+    let headers = answer.unwrap().headers().clone();
+    assert!(!headers.contains_key("clear-site-data"));
+    assert_eq!(preview.get("/", &[]).await.status(), StatusCode::OK);
+
+    // Nobody listens there yet, so the page tries again until someone does.
+    let later = Preview::open(riley, &sandbox, 8000).await;
+    let page = [("sec-fetch-mode", "navigate")];
+    let answer = later.get("/", &page).await;
+    assert_eq!(answer.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(answer.headers()["refresh"], "2");
+    let text = answer.text().await.unwrap();
+    assert!(text.contains("Nothing answers on port 8000."), "{text}");
+    listen(&home, &sandbox, 8000).await;
+    assert_eq!(later.get("/", &page).await.status(), StatusCode::OK);
+
+    // All three places are taken, until one is closed.
+    let path = format!("{sandbox}/previews");
+    let full = riley.post(&path, json!({ "port": 9000 })).await;
+    let problem = refused(full, StatusCode::CONFLICT).await;
+    assert!(problem.contains("3 previews open already"), "{problem}");
+    done(riley.delete(&format!("/previews/{}", later.id)).await).await;
+    later.is_closed().await;
+    ask(riley, &sandbox, 9000).await;
+
+    let audit = home.alex.json("/audit").await.to_string();
+    assert!(!audit.contains("review"), "{audit}");
+    let log = home.server.log();
+    assert!(!log.contains("a%20b") && !log.contains(&second), "{log}");
+}
+
+#[tokio::test]
+async fn a_hostile_preview_stays_alone() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    let preview = Preview::open(riley, &sandbox, 3000).await;
+
+    // What the program says about more than its own page.
+    let answer = preview.get("/hostile", &[]).await;
+    let headers = answer.headers();
+    let cookies: Vec<_> = headers.get_all("set-cookie").iter().collect();
+    assert_eq!(cookies, ["theirs=1; Path=/"]);
+    assert_eq!(headers["cache-control"], "private, no-cache");
+    for name in ["alt-svc", "service-worker-allowed", "x-secret"] {
+        assert!(!headers.contains_key(name), "{name}");
+    }
+    let trick = preview.get("/trick", &[]).await;
+    assert_eq!(
+        trick.headers()["location"],
+        "http://localhost:3000//evil.test/"
+    );
+    let nonsense = preview.get("/nonsense", &[]).await;
+    assert_eq!(nonsense.status(), StatusCode::BAD_GATEWAY);
+
+    // Other sites, such as an old page of another sandbox at another port.
+    let fetch = [("sec-fetch-mode", "cors"), ("sec-fetch-dest", "empty")];
+    let frame = [("sec-fetch-mode", "navigate"), ("sec-fetch-dest", "iframe")];
+    let click = [
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+    ];
+    for site in ["cross-site", "same-site"] {
+        let from =
+            |more: [(&'static str, &'static str); 2]| [("sec-fetch-site", site), more[0], more[1]];
+        for (how, expected) in [
+            (fetch, StatusCode::FORBIDDEN),
+            (frame, StatusCode::FORBIDDEN),
+            (click, StatusCode::OK),
+        ] {
+            let answer = preview.get("/", &from(how)).await;
+            assert_eq!(answer.status(), expected, "{site} {how:?}");
+        }
+    }
+    for origin in ["http://127.0.0.1:1", "http://evil.test", "null"] {
+        let (_, status) = preview.web_socket(origin).await;
+        assert!(status.contains("403"), "{origin}: {status}");
+        let answer = preview.get("/", &[("origin", origin)]).await;
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    }
+    let worker = [
+        ("service-worker", "script"),
+        ("sec-fetch-site", "same-origin"),
+    ];
+    let answer = preview.get("/worker.js", &worker).await;
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    // A name that someone made point here, and the swarm's own.
+    let port = preview.origin.rsplit(':').next().unwrap();
+    for host in ["evil.test", "localhost", "192.168.1.20"] {
+        let host = format!("{host}:{port}");
+        let answer = preview.get("/", &[("host", &host)]).await;
+        assert_eq!(answer.status(), StatusCode::MISDIRECTED_REQUEST, "{host}");
+    }
+    let other = Preview {
+        client: preview.client.clone(),
+        origin: preview.origin.clone(),
+        id: String::new(),
+        cookie: "preview=guessed".into(),
+    };
+    other.is_closed().await;
+
+    // The swarm never answers a browser where previews are.
+    let swarm = home.server.url.rsplit(':').next().unwrap();
+    let there = format!("http://127.0.0.1:{swarm}");
+    let sign_in = json!({ "username": "riley", "password": PASSWORD });
+    let request = preview.client.post(format!("{there}/api/sign-in"));
+    let request = request.header("sec-fetch-site", "same-origin");
+    let request = request.header("sec-fetch-mode", "cors").json(&sign_in);
+    let answer = request.send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    assert!(!answer.headers().contains_key("set-cookie"));
+    let request = preview.client.get(format!("{there}//evil.test/?a=b"));
+    let request = request.header("sec-fetch-mode", "navigate");
+    let answer = request.send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+    let to = answer.headers()["location"].to_str().unwrap();
+    assert_eq!(to, format!("{}//evil.test/?a=b", home.server.url));
+    // Hosts and scripts go on.
+    let answer = reqwest::get(format!("{there}/api/status")).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    // Nor does it tell another site anything, even with Riley's sign-in.
+    for site in ["cross-site", "same-site"] {
+        let request = riley.client.get(format!("{}/api{sandbox}", riley.url));
+        let answer = request.header("sec-fetch-site", site).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            answer.headers()["cross-origin-opener-policy"],
+            "same-origin"
+        );
+    }
+    riley.json(&sandbox).await;
+}
+
+#[tokio::test]
+async fn only_the_owner_opens_previews() {
+    let (home, sandbox) = place().await;
+    let path = format!("{sandbox}/previews");
+    let port = json!({ "port": 3000 });
+    let answer = home.alex.post(&path, port.clone()).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let stranger = Browser::new(&home.server, "");
+    let answer = stranger.post(&path, port.clone()).await;
+    assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+    let device = format!("{}/api/device{path}", home.riley.url);
+    let answer = home.riley.client.post(device).json(&port).send().await;
+    assert!(!answer.unwrap().status().is_success());
+    for wrong in [json!({}), json!({ "port": 0 }), json!({ "port": 70_000 })] {
+        let answer = home.riley.post(&path, wrong).await;
+        assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    // The helper's own way to the internet.
+    let own = home.riley.post(&path, json!({ "port": 3128 })).await;
+    let problem = refused(own, StatusCode::CONFLICT).await;
+    assert!(problem.contains("uses port 3128 itself"), "{problem}");
+    // Also not from Riley's other browser, which has its own.
+    let preview = Preview::open(&home.riley, &sandbox, 3000).await;
+    let phone = Browser::new(&home.server, "phone");
+    done(phone.sign_in("riley", PASSWORD).await).await;
+    for other in [&home.alex, &phone] {
+        let answer = other.delete(&format!("/previews/{}", preview.id)).await;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    }
+    let on_phone = Preview::open(&phone, &sandbox, 3000).await;
+    assert_ne!(on_phone.cookie, preview.cookie);
+    done(phone.post("/sign-out", Value::Null).await).await;
+    timeout(SOON, async {
+        while on_phone.get("/", &[]).await.status() != StatusCode::FORBIDDEN {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(preview.get("/", &[]).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn losing_the_sandbox_cuts_previews_at_once() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    let account = person(&home.alex, "riley").await;
+    let again = async || {
+        done(riley.patch(&sandbox, json!({ "running": true })).await).await;
+        home.wait_until(&sandbox, "running").await;
+        listen(&home, &sandbox, 3000).await;
+    };
+
+    let preview = Preview::open(riley, &sandbox, 3000).await;
+    let busy = preview.busy().await;
+    set_access(&home.alex, &home.settings, &account, false).await;
+    cut(busy).await;
+    preview.is_closed().await;
+    set_access(&home.alex, &home.settings, &account, true).await;
+    home.wait_until(&sandbox, "stopped").await;
+    again().await;
+    // It has to be opened again.
+    preview.is_closed().await;
+
+    let preview = Preview::open(riley, &sandbox, 3000).await;
+    let busy = preview.busy().await;
+    done(riley.patch(&sandbox, json!({ "running": false })).await).await;
+    cut(busy).await;
+    preview.is_closed().await;
+    home.wait_until(&sandbox, "stopped").await;
+    again().await;
+
+    // Showing another sandbox, whose program would get the cookies of this one.
+    let preview = Preview::open(riley, &sandbox, 3000).await;
+    let busy = preview.busy().await;
+    let other = ready(&home, "Other").await;
+    let next = Preview::open(riley, &other, 3000).await;
+    cut(busy).await;
+    preview.is_closed().await;
+    assert_ne!(next.origin, preview.origin);
+    assert_ne!(next.cookie, preview.cookie);
+
+    let busy = next.busy().await;
+    done(riley.delete(&format!("/previews/{}", next.id)).await).await;
+    cut(busy).await;
+
+    let preview = Preview::open(riley, &sandbox, 3000).await;
+    let busy = preview.busy().await;
+    done(riley.post("/sign-out", Value::Null).await).await;
+    cut(busy).await;
+    preview.is_closed().await;
+}
+
+#[tokio::test]
+async fn a_page_with_many_connections_leaves_room_for_the_rest() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    let preview = Preview::open(riley, &sandbox, 3000).await;
+    let mut all = Vec::new();
+    for _ in 0..64 {
+        all.push(preview.echoing().await);
+    }
+    let since = Instant::now();
+    let answer = preview.get("/", &[]).await;
+    assert_eq!(answer.status(), StatusCode::BAD_GATEWAY);
+    let text = answer.text().await.unwrap();
+    assert!(text.contains("64 connections open already"), "{text}");
+    assert!(since.elapsed() >= Duration::from_secs(9));
+
+    // Terminals and commands go on.
+    let (_, mut terminal) = Page::new(riley, &sandbox).await;
+    assert!(terminal.run(riley, "echo here").await.starts_with("here\n"));
+    // Whoever waits gets the next free place.
+    let free = async {
+        sleep(Duration::from_secs(1)).await;
+        all.pop();
+    };
+    let (answer, ()) = tokio::join!(preview.get("/", &[]), free);
+    assert_eq!(answer.status(), StatusCode::OK);
+}

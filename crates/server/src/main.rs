@@ -25,7 +25,6 @@ mod listen;
 mod live;
 mod logins;
 mod name;
-#[allow(dead_code, reason = "previews and forwards come next and use it")]
 mod opened;
 mod own_usage;
 mod password;
@@ -33,6 +32,7 @@ mod people;
 mod picture;
 mod plans;
 mod ports;
+mod previews;
 mod prompt_files;
 mod providers;
 mod redact;
@@ -56,8 +56,8 @@ mod zip;
 
 use std::{
     future::pending,
-    io::{IsTerminal, read_to_string, stderr, stdin, stdout},
-    net::TcpListener,
+    io::{self, IsTerminal, read_to_string, stderr, stdin, stdout},
+    net::{SocketAddr, TcpListener},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -65,15 +65,18 @@ use std::{
 
 use ai::AiConnections;
 use anyhow::{Context, bail};
+use axum::Router;
 use axum_server::{Handle, accept::NoDelayAcceptor, tls_rustls::RustlsConfig};
 use backup::Task;
 use certificate::OwnCertificate;
 use clap::Parser;
 use database::{Database, is_too_new};
+use futures_util::future::try_join_all;
 use git::GitConnections;
 use hosts::Hosts;
 use identity::{Identity, parse_username, passkeys::Passkeys};
 use listen::Listener;
+use previews::Addresses;
 use prompt_files::PromptFiles;
 use settings::Settings;
 use time::OffsetDateTime;
@@ -81,6 +84,7 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     time::sleep,
 };
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{
     filter::{LevelFilter, Targets},
     layer::SubscriberExt,
@@ -144,6 +148,17 @@ async fn main() -> anyhow::Result<()> {
         _ => None,
     };
     let fingerprint = own.as_ref().map(OwnCertificate::fingerprint);
+    if !settings.preview_ports.is_empty() && own.is_none() && settings.url.scheme() == "https" {
+        bail!("SWARM_PREVIEW_PORTS only works with a certificate that the server makes itself");
+    }
+    // Another certificate, so that hosts and devices never take a preview for the server.
+    let preview_tls = match &own {
+        Some(own) => {
+            let own = own_tls(own.for_previews()?)?;
+            Some(Listener::new(own, settings.url.clone(), None))
+        }
+        None => None,
+    };
     let passkeys = Passkeys::at(database.pool.clone(), &settings.url, own.is_some())?;
     let identity = Identity::new(database.pool.clone(), passkeys);
     let tls = match (own, settings.tls_cert, settings.tls_key) {
@@ -152,9 +167,21 @@ async fn main() -> anyhow::Result<()> {
         _ => None,
     };
     let tls = tls.map(|tls| Listener::new(tls, settings.url.clone(), fingerprint.clone()));
-    let listener = TcpListener::bind(settings.listen)
-        .with_context(|| format!("can't listen on {}", settings.listen))?;
-    listener.set_nonblocking(true)?;
+    let previews = settings.preview_ports.iter();
+    let previews = previews.map(|port| listen_on((settings.listen.ip(), *port).into()));
+    let previews = previews.collect::<anyhow::Result<Vec<_>>>()?;
+    let preview_ports = previews
+        .iter()
+        .map(|listener| Ok(listener.local_addr()?.port()));
+    let preview_addresses = Addresses {
+        ports: preview_ports.collect::<anyhow::Result<_>>()?,
+        secure: settings.url.scheme() == "https",
+        network: Addresses::network(&settings.certificate_names),
+    };
+    let listener = listen_on(settings.listen)?;
+    if !preview_addresses.ports.is_empty() {
+        tracing::info!(ports = ?preview_addresses.ports, "previews");
+    }
     tracing::info!(address = %listener.local_addr()?, "server started");
 
     let ai = AiConnections::new(database.pool.clone(), vault.clone())?;
@@ -183,32 +210,27 @@ async fn main() -> anyhow::Result<()> {
     let address = web::Address {
         url: settings.url,
         fingerprint,
+        previews: preview_addresses,
     };
     let files = PromptFiles::new(database.pool.clone(), vault);
     let app = web::router(database.clone(), identity, hosts, ai, git, files, address);
-    let app = app.into_make_service();
-    let handle = Handle::new();
-    let stop = stop_requested()?;
+    let mut all = vec![(listener, tls, app.swarm)];
+    for (listener, app) in previews.into_iter().zip(app.previews) {
+        all.push((listener, preview_tls.clone(), app));
+    }
+    let stop = CancellationToken::new();
+    let serve = try_join_all(
+        all.into_iter()
+            .map(|(listener, tls, app)| serve(listener, tls, app, stop.clone())),
+    );
+    let requested = stop_requested()?;
     tokio::spawn({
-        let handle = handle.clone();
+        let stop = stop.clone();
         async move {
-            stop.await;
-            handle.graceful_shutdown(Some(STOP_TIMEOUT));
+            requested.await;
+            stop.cancel();
         }
     });
-    // Both send small messages at once instead of waiting to fill a packet.
-    let serve = async {
-        match tls {
-            Some(tls) => {
-                let server = axum_server::from_tcp(listener)?.acceptor(tls);
-                server.handle(handle).serve(app).await
-            }
-            None => {
-                let server = axum_server::from_tcp(listener)?.acceptor(NoDelayAcceptor);
-                server.handle(handle).serve(app).await
-            }
-        }
-    };
     let failed = async {
         match prepared.await {
             Ok(Err(error)) => error,
@@ -216,7 +238,7 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     tokio::select! {
-        served = serve => served?,
+        served = serve => drop(served?),
         error = failed => return Err(error),
     }
     database.pool.close().await;
@@ -285,6 +307,34 @@ async fn run(
         }
     }
     Ok(())
+}
+
+fn listen_on(address: SocketAddr) -> anyhow::Result<TcpListener> {
+    let listener =
+        TcpListener::bind(address).with_context(|| format!("can't listen on {address}"))?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+async fn serve(
+    listener: TcpListener,
+    tls: Option<Listener>,
+    app: Router,
+    stop: CancellationToken,
+) -> io::Result<()> {
+    let handle = Handle::new();
+    let stopping = handle.clone();
+    tokio::spawn(async move {
+        stop.cancelled().await;
+        stopping.graceful_shutdown(Some(STOP_TIMEOUT));
+    });
+    let app = app.into_make_service();
+    let server = axum_server::from_tcp(listener)?.handle(handle);
+    // Both send small messages at once instead of waiting to fill a packet.
+    match tls {
+        Some(tls) => server.acceptor(tls).serve(app).await,
+        None => server.acceptor(NoDelayAcceptor).serve(app).await,
+    }
 }
 
 async fn tls(cert: PathBuf, key: PathBuf) -> anyhow::Result<RustlsConfig> {

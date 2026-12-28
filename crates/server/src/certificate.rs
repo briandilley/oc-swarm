@@ -2,7 +2,12 @@
 //! browsers know. It follows from the key, the names and the date alone. So it needs no other
 //! file, and is exactly the same after a restart, or people's browsers would warn them again.
 
-use std::{fs, net::IpAddr, path::Path, sync::Arc};
+use std::{
+    fs,
+    net::{IpAddr, Ipv4Addr},
+    path::Path,
+    sync::Arc,
+};
 
 use anyhow::{Context, anyhow};
 use p256::{
@@ -63,6 +68,28 @@ impl OwnCertificate {
         Ok(Self {
             key: Key::new(key),
             names: all,
+        })
+    }
+
+    /// For the addresses of previews. Its key follows from this one, so there is no other file. It
+    /// changes when the server gets another address, and this one stays as it is.
+    pub fn for_previews(&self) -> anyhow::Result<Self> {
+        let mut secret = Sha256::new();
+        secret.update(b"OpenCode Swarm previews");
+        secret.update(self.key.secret.to_bytes());
+        let key = SigningKey::from_slice(&secret.finalize());
+        let key = key.map_err(|_| anyhow!("can't make a key for the certificate of previews"))?;
+        let addresses = self.names.iter().filter_map(|name| {
+            let address: Ipv4Addr = name.to_str().parse().ok()?;
+            Some(ServerName::from(if address.is_loopback() {
+                IpAddr::from(address)
+            } else {
+                address.to_ipv6_mapped().into()
+            }))
+        });
+        Ok(Self {
+            key: Key::new(key),
+            names: addresses.collect(),
         })
     }
 

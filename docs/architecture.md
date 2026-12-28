@@ -107,7 +107,8 @@ to an address of a container. Hosts open no ports.
    [ADR 0040](adr/0040-passkeys-belong-to-one-address.md).
 
 `SWARM_OPEN_TO=computer` limits all this to the server's own computer, which is also how it
-starts on a computer with a public address. With `SWARM_URL`, a proxy or your own certificate
+starts on a computer with a public address. Eight more ports only show [previews](#how-a-preview-travels).
+With `SWARM_URL`, a proxy or your own certificate
 takes the place of ours, and nobody needs a fingerprint.
 
 ## Where sessions work
@@ -508,6 +509,25 @@ sequenceDiagram
 - After a lost connection, each side says which calls it knows. A call that one of them doesn't
   know has failed, and is never sent again.
 
+## How a preview travels
+
+```mermaid
+flowchart LR
+  page["Riley's swarm page<br/>https://192.168.1.20:8080"] -->|"opens a port, gets a link"| server["Server"]
+  preview["Riley's preview<br/>https://[::ffff:c0a8:114]:28080"] <-->|"requests, WebSockets"| server
+  server <-->|"through the worker,<br/>one stream for each"| helper["Sandbox helper"]
+  helper <--> program["Development server<br/>localhost:5173"]
+```
+
+1. The helper lists the ports that programs listen on. Nothing opens by itself.
+2. Riley opens one. The server remembers which browser may see it, and gives a link that works once.
+3. The preview has another host than the swarm, so browsers keep the two apart. The server changes
+   what each side says about its address, and keeps its own cookie to itself.
+4. As soon as Riley closes it, signs out or loses the sandbox, every connection breaks.
+
+Why it is safe, and what isn't, is in
+[ADR 0038](adr/0038-previews-have-an-address-of-their-own.md).
+
 ## How OpenCode connects
 
 The plugin runs in OpenCode's terminal interface, next to the user's local work. It
@@ -636,6 +656,7 @@ Claude, npm or `gh` from the page, which says so before anything opens there.
 - [The server makes its own certificate](adr/0022-the-server-makes-its-own-certificate.md)
 - [Claude plans stay in the agent daemon](adr/0023-claude-plans-stay-in-the-agent-daemon.md)
 - [Terminals stay in the sandbox helper](adr/0027-terminals-stay-in-the-sandbox-helper.md)
+- [Previews have an address of their own](adr/0038-previews-have-an-address-of-their-own.md)
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)
 - [ChatGPT plans on a host are each person's own decision](adr/0033-chatgpt-plans-are-each-persons-own-decision.md)

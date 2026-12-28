@@ -11,6 +11,7 @@ use std::{
 };
 
 use swarm_protocol::{
+    PROXY_PORT,
     streams::{self, Stream},
     v1::{Connect, HelperReply, HelperRequest, helper_reply::Body, helper_request},
 };
@@ -74,6 +75,12 @@ impl OpenedPorts {
         sandbox: Uuid,
         port: u16,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
+        // The helper listens there, and the list leaves it out too.
+        if port == PROXY_PORT {
+            return Ok(Err(Denied::Unavailable(format!(
+                "The sandbox uses port {PROXY_PORT} itself. Choose another one."
+            ))));
+        }
         let host = match self.sandboxes.host_of_running(by, sandbox).await? {
             Ok(host) => host,
             Err(denied) => return Ok(Err(denied)),
@@ -86,12 +93,14 @@ impl OpenedPorts {
     }
 
     /// Cuts everything that goes through it.
-    pub fn close(&self, by: &SignedIn, id: Uuid) {
-        if let Some(opened) = self.all.get(id)
-            && opened.by == by.user_id
-        {
+    pub fn close(&self, id: Uuid) {
+        if let Some(opened) = self.all.get(id) {
             opened.closed.cancel();
         }
+    }
+
+    pub fn is_open(&self, id: Uuid) -> bool {
+        self.all.get(id).is_some()
     }
 
     /// Whoever asks has to know that this belongs to the person who opened it.

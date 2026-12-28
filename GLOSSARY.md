@@ -99,6 +99,9 @@ _Avoid_: Quota
 **Terminal**: A shell in a **User**'s own **Sandbox** that they use from a browser. It goes on while no page shows it, and ends with their **Sign-in**, or a day after they last used it.
 _Avoid_: Session, console
 
+**Preview**: A program in a **User**'s own **Sandbox**, such as a development server, that they see in their browser at an address apart from the swarm's. Opening it covers whatever listens on that port.
+_Avoid_: Tunnel, share
+
 **Normal network**: What an **Administrator** can choose for a **Machine** so that its **Sandboxes** connect like any program on the **Host**, also to the home network and the **Host**. They are still kept apart from each other.
 _Avoid_: Open network, bridge
 

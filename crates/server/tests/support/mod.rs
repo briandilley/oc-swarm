@@ -212,6 +212,10 @@ impl Server {
     }
 
     pub async fn run(mut command: Command) -> Self {
+        // With previews, browsers only use the server by this name.
+        let mut settings = command.as_std().get_envs();
+        let previews = settings.any(|(name, _)| name == "SWARM_PREVIEW_PORTS");
+        let host = if previews { "localhost" } else { "127.0.0.1" };
         let mut process = command.stderr(Stdio::inherit()).spawn().unwrap();
         let output = Output::follow(process.stdout.take().unwrap());
         let mut server = Self {
@@ -221,7 +225,7 @@ impl Server {
         };
         let line = server.wait_for_line("server started").await;
         let (_, port) = line.trim().rsplit_once(':').unwrap();
-        server.url = format!("http://127.0.0.1:{port}");
+        server.url = format!("http://{host}:{port}");
         server
     }
 

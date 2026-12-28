@@ -46,8 +46,9 @@ export class Swarm {
   setupLink = ""
 
   /** Runs the server for this computer only, or for the network with a database of its own.
-   * Both have a certificate that the server makes itself, like after `./deploy/start`. */
-  static async start(forNetwork = false, database = forNetwork ? "network" : "") {
+   * Both have a certificate that the server makes itself, like after `./deploy/start`. With an
+   * address, it also has previews. */
+  static async start(forNetwork = false, database = forNetwork ? "network" : "", address?: string) {
     if (!process.env.TEST_PAGES_DATABASE) throw new Error("run the tests with ./check, which starts PostgreSQL")
     const swarm = new Swarm()
     if (database) {
@@ -58,7 +59,8 @@ export class Swarm {
     if (onQemu) await mkdir(join(shared, "qemu/images"), { recursive: true })
     swarm.folder = await mkdtemp(join(onQemu ? shared : tmpdir(), "swarm-pages-"))
     const port = await freePort()
-    swarm.url = forNetwork ? `https://127.0.0.1:${port}` : `http://localhost:${port}`
+    swarm.url = forNetwork ? `https://${address ?? "127.0.0.1"}:${port}` : `http://localhost:${port}`
+    const ip = !address || address === "localhost" ? "127.0.0.1" : address
     const [key, certificateKey] = [join(swarm.folder, "encryption-key"), join(swarm.folder, "certificate-key")]
     await writeFile(key, "5e".repeat(32))
     await writeFile(certificateKey, "c7".repeat(32))
@@ -66,9 +68,10 @@ export class Swarm {
       SWARM_TEST_GITHUB: await swarm.startGitHub(),
       DATABASE_URL: swarm.databaseUrl,
       SWARM_ENCRYPTION_KEY_FILE: key,
-      SWARM_LISTEN: `127.0.0.1:${port}`,
+      SWARM_LISTEN: `${ip}:${port}`,
       SWARM_URL: swarm.url,
-      SWARM_CERTIFICATE_NAMES: "localhost,127.0.0.1",
+      SWARM_CERTIFICATE_NAMES: `localhost,127.0.0.1${ip === "127.0.0.1" ? "" : `,${ip}`}`,
+      ...(address && { SWARM_PREVIEW_PORTS: "0,0,0,0" }),
       SWARM_CERTIFICATE_KEY_FILE: certificateKey,
     }
     swarm.server = { child: swarm.run("swarm-server", [], env), env }

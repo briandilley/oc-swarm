@@ -72,7 +72,7 @@ impl Installation {
 async fn started(command: Command) -> Server {
     let mut server = Server::run(command).await;
     server.wait_for_line("database is ready").await;
-    server.url = server.url.replace("http://127.0.0.1", "https://localhost");
+    server.url = format!("https://localhost:{}", port(&server));
     server
 }
 
@@ -104,7 +104,11 @@ async fn set_up(server: &Server) -> Browser {
 
 /// The certificate that a client gets who looks for this name or address.
 async fn certificate(server: &Server, name: &str) -> Vec<u8> {
-    let url = format!("https://{name}:{}/live", port(server));
+    certificate_at(server, &format!("{name}:{}", port(server))).await
+}
+
+async fn certificate_at(server: &Server, host: &str) -> Vec<u8> {
+    let url = format!("https://{host}/live");
     let answer = browser(server).client.get(url).send().await.unwrap();
     let info: &TlsInfo = answer.extensions().get().unwrap();
     info.peer_certificate().unwrap().to_vec()
@@ -489,4 +493,67 @@ async fn a_host_follows_its_server_to_another_address_but_no_other_server() {
     let alex = browser(&server);
     done(alex.sign_in("alex", PASSWORD).await).await;
     alex.wait_until_online(&page, true).await;
+}
+
+/// The port of the only preview place.
+async fn preview_port(server: &Server) -> String {
+    let line = server.wait_for_line("previews").await;
+    let (_, port) = line.trim().rsplit_once('[').unwrap();
+    port.trim_end_matches(']').into()
+}
+
+#[tokio::test]
+async fn previews_have_an_address_and_a_certificate_of_their_own() {
+    let home = Installation::new().await;
+    let start = async |names: &str| {
+        let mut command = home.command(names, "127.0.0.1:0");
+        command.env("SWARM_PREVIEW_PORTS", "0");
+        let server = started(command).await;
+        let preview = preview_port(&server).await;
+        let preview = certificate_at(&server, &format!("127.0.0.1:{preview}")).await;
+        let swarm = certificate(&server, "localhost").await;
+        (server, swarm, preview)
+    };
+    let (server, swarm, preview) = start(NAMES).await;
+    let fingerprint = fingerprint_of(&server).await;
+    // The address as browsers get it: 192.168.1.20, written as IPv6.
+    let mapped = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 168, 1, 20];
+    let has = |certificate: &[u8]| certificate.windows(16).any(|part| part == mapped);
+    assert!(has(&preview) && !has(&swarm));
+
+    let port = preview_port(&server).await;
+    let at = async |host: &str| {
+        let request = browser(&server).client;
+        let request = request.get(format!("https://127.0.0.1:{port}/"));
+        let answer = request.header("host", host).send().await.unwrap();
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    };
+    let (status, text) = at(&format!("[::ffff:c0a8:114]:{port}")).await;
+    assert_eq!(status, 403);
+    assert!(text.contains("This preview is closed"), "{text}");
+    for host in ["192.168.1.20", "home-server.local", "[::ffff:c0a8:114]"] {
+        // The last one is right, but not on this port.
+        let port = if host.starts_with('[') { "1" } else { &port };
+        assert_eq!(at(&format!("{host}:{port}")).await.0, 421, "{host}");
+    }
+
+    // Browsers end connections like this while a person reads their warning.
+    let before = server.log();
+    for port in [&port, self::port(&server)] {
+        for _ in 0..50 {
+            let refuses = reqwest::get(format!("https://127.0.0.1:{port}/")).await;
+            assert!(refuses.unwrap_err().is_connect());
+        }
+    }
+    assert_eq!(server.log(), before);
+    server.stop().await;
+
+    // A restart changes nothing. Another address only changes the certificate of previews, and
+    // the one that people get who open the swarm by its address.
+    let (server, again, same) = start(NAMES).await;
+    assert!(again == swarm && same == preview);
+    server.stop().await;
+    let (server, again, moved) = start(&NAMES.replace("1.20", "1.21")).await;
+    assert!(again == swarm && moved != preview);
+    assert_eq!(fingerprint_of(&server).await, fingerprint);
 }

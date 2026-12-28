@@ -44,6 +44,11 @@ pub struct Settings {
     #[arg(long, env = "SWARM_CERTIFICATE_KEY_FILE")]
     pub certificate_key_file: Option<PathBuf>,
 
+    /// More ports on the same address, separated by commas. Each can show a program that runs in a
+    /// sandbox. People need to reach them under the same numbers
+    #[arg(long, env = "SWARM_PREVIEW_PORTS", value_delimiter = ',')]
+    pub preview_ports: Vec<u16>,
+
     /// File containing the key that protects saved secrets, as 64 hexadecimal digits
     #[arg(long, env = "SWARM_ENCRYPTION_KEY_FILE")]
     pub encryption_key_file: Option<PathBuf>,
