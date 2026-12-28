@@ -9,6 +9,11 @@ ALTER TABLE machines
     ADD COLUMN person_sandboxes integer NOT NULL DEFAULT 2, ADD COLUMN person_running integer NOT NULL DEFAULT 1,
     ADD CHECK (person_running BETWEEN 0 AND person_sandboxes);
 
+-- How many agents may work at once in one sandbox. NULL means no limit, as before. New machines
+-- start with a number.
+ALTER TABLE machines ADD COLUMN sandbox_agents integer CHECK (sandbox_agents > 0);
+ALTER TABLE machines ALTER COLUMN sandbox_agents SET DEFAULT 4;
+
 -- People who may have more or less than that. It stays when they lose access.
 CREATE TABLE machine_exceptions (
     machine_id uuid NOT NULL REFERENCES machines ON DELETE CASCADE,
@@ -32,7 +37,7 @@ HAVING count(*) > least(person_sandboxes, person_running);
 -- it goes on by itself.
 ALTER TABLE sessions
     ADD COLUMN waits_since timestamptz,
-    ADD COLUMN waits_for text CHECK (waits_for IN ('share', 'room', 'draining')),
+    ADD COLUMN waits_for text CHECK (waits_for IN ('share', 'room', 'draining', 'agents')),
     ADD CHECK ((waits_since IS NULL) = (waits_for IS NULL)),
     DROP CONSTRAINT sessions_stopped_because_check,
     ADD CONSTRAINT sessions_stopped_because_check
@@ -54,3 +59,12 @@ WHERE NOT lost AND agent_id IS NOT NULL AND (stopping
                 OR wanted = 'running'
                     AND (EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
                         OR EXISTS (SELECT 1 FROM session_questions q WHERE q.session_id = s.id)))));
+
+-- Sessions with an agent that is at work or about to be. One that waits for its owner's answer
+-- isn't.
+CREATE VIEW busy_sessions AS
+SELECT s.id, sandbox_id
+FROM sessions s
+WHERE NOT lost AND waits_since IS NULL AND clone IS DISTINCT FROM 'failed'
+    AND (working OR helping OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))
+    AND NOT EXISTS (SELECT 1 FROM session_questions q WHERE q.session_id = s.id AND answer IS NULL);

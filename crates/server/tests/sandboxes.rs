@@ -963,6 +963,7 @@ async fn the_worker_keeps_everyone_to_their_share() {
 
 /// Undoes the migration that added shares, for a server that wasn't updated yet.
 const BEFORE_SHARES: &str = "
+    DROP VIEW busy_sessions;
     CREATE OR REPLACE VIEW active_sessions AS
     SELECT s.id, agent_id, ai_connection_id, model
     FROM sessions s LEFT JOIN sandboxes b ON b.id = sandbox_id
@@ -979,7 +980,7 @@ const BEFORE_SHARES: &str = "
     ALTER TABLE sessions DROP COLUMN waits_since, DROP COLUMN waits_for;
     DROP TABLE machine_exceptions;
     ALTER TABLE machines DROP COLUMN max_sandboxes, DROP COLUMN person_sandboxes,
-        DROP COLUMN person_running;
+        DROP COLUMN person_running, DROP COLUMN sandbox_agents;
     DELETE FROM _sqlx_migrations WHERE version = 41";
 
 #[tokio::test]
@@ -1016,6 +1017,12 @@ async fn an_update_leaves_everyone_what_they_have() {
     let exceptions = "SELECT string_agg(concat_ws(' ', username, sandboxes, running), ', ')
          FROM machine_exceptions JOIN users u ON u.id = user_id";
     assert_eq!(home.database.text(exceptions).await, "riley 3 3");
+    // Any number of agents could work in a sandbox. Only new machines start with fewer.
+    let agents = "SELECT coalesce(sandbox_agents, 0)::text FROM machines ORDER BY name = 'New'";
+    assert_eq!(home.database.text(agents).await, "0");
+    add_machine(&home.alex, &home.host, "New", "linux").await;
+    let agents = format!("{agents} DESC LIMIT 1");
+    assert_eq!(home.database.text(&agents).await, "4");
     // Alex has a free slot now, like everyone, but no place to run another.
     let more = json!({ "name": "More" });
     let new = home.riley.post(&list, more.clone()).await;

@@ -296,3 +296,48 @@ async fn a_prompt_waits_for_a_day_at_most() {
     assert_eq!(texts(&turn(&place, &session, after).await), ["Now"]);
     assert!(riley.json(&session).await["stoppedBecause"].is_null());
 }
+
+#[tokio::test]
+async fn only_some_agents_work_in_a_sandbox_at_once() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let personal = place.home.set_up_machine().await;
+    let mut one = shares(9, 9);
+    one["sandboxAgents"] = 1.into();
+    let change = json!({ "shares": one });
+    done(place.home.alex.patch(&place.home.settings, change).await).await;
+    place.asked.hold(true);
+    let first = place.start_in(&personal, "say: One|!", json!({})).await;
+    place.wait_for_state(&first, "working").await;
+    let second = place.start_in(&personal, "say: Two|!", json!({})).await;
+    let third = place.start_in(&personal, "say: Three", json!({})).await;
+    for waiting in [&second, &third] {
+        let why = place.has_to_wait(waiting).await;
+        assert!(why.starts_with("As many agents as possible"), "{why}");
+    }
+    let machine = riley.json(&place.home.machine).await;
+    assert_eq!(machine["personal"][0]["full"]["for"], "agents");
+    // The one at work takes more. So does another sandbox.
+    place.prompt(&first, "say: More").await;
+    assert!(riley.json(&first).await["waits"].is_null());
+    turn(&place, &place.start("say: Elsewhere").await, 0).await;
+
+    done(riley.post(&format!("{first}/stop"), json!({})).await).await;
+    place.wait_for_state(&second, "working").await;
+    place.has_to_wait(&third).await;
+    place.asked.hold(false);
+    turn(&place, &second, 0).await;
+    turn(&place, &third, 0).await;
+
+    // One that waits for Riley makes place for another. Both may work once it has its answer.
+    let asks = place.start_in(&personal, "shell: echo hi\nsay: Done", json!({}));
+    let asks = asks.await;
+    let shown = place.wait_for_state(&asks, "asking").await;
+    assert!(shown["waits"].is_null());
+    place.asked.hold(true);
+    let fourth = place.start_in(&personal, "say: Four|!", json!({})).await;
+    place.wait_for_state(&fourth, "working").await;
+    allowed_turn(&place, &asks, 0).await;
+    place.asked.hold(false);
+    turn(&place, &fourth, 0).await;
+}

@@ -74,6 +74,8 @@ pub struct Shares {
     /// For each person without an exception.
     pub person_sandboxes: i32,
     pub person_running: i32,
+    /// How many agents may work at once in one sandbox. Nothing means no limit.
+    pub sandbox_agents: Option<i32>,
 }
 
 impl Shares {
@@ -89,6 +91,8 @@ impl Shares {
     pub fn problem(&self) -> Option<&'static str> {
         if self.max_sandboxes.is_some_and(|most| most < 0) {
             Some(NEGATIVE)
+        } else if self.sandbox_agents.is_some_and(|most| most < 1) {
+            Some("At least one agent has to be able to work in a sandbox.")
         } else {
             self.person().problem()
         }
@@ -99,7 +103,12 @@ impl Shares {
             Some(most) => count(most),
             None => "Any number of sandboxes".into(),
         };
-        format!("{all}. Each person: {}", self.person().describe())
+        let agents = self.sandbox_agents.map(|most| {
+            let agents = if most == 1 { "agent" } else { "agents" };
+            format!(". {most} {agents} at work in each sandbox")
+        });
+        let person = self.person().describe();
+        format!("{all}. Each person: {person}{}", agents.unwrap_or_default())
     }
 }
 

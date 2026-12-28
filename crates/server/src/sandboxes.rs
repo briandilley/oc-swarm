@@ -409,7 +409,7 @@ impl Sandboxes {
             .bind(ids)
             .fetch_all(&self.pool)
             .await?;
-        let mut lines = self.lines(machines).await?;
+        let lines = self.lines(machines).await?;
         let mut all: HashMap<Uuid, Vec<Personal>> = HashMap::new();
         for row in rows {
             let Some(machine) = machines.iter().find(|one| one.id == row.machine_id) else {
@@ -417,12 +417,17 @@ impl Sandboxes {
             };
             // One that runs has its place already.
             let need = need(row.cpu_millis, row.memory_mb);
-            let need = (row.wanted != "running").then_some(need);
-            let line = lines.get_mut(&machine.host_id);
+            let start = Start {
+                owner: of.user_id,
+                sandbox: (row.wanted != "running").then_some(need),
+                agent: None,
+                works_in: Some(row.id),
+            };
+            let line = lines.get(&machine.host_id);
             all.entry(machine.id).or_default().push(Personal {
                 id: row.id,
                 unavailable: self.why_closed(machine).map(String::from),
-                full: line.and_then(|line| line.why_full(machine, of.user_id, need)),
+                full: line.and_then(|line| line.why_full(machine, &start)),
             });
         }
         Ok(all)
@@ -452,7 +457,10 @@ impl Sandboxes {
             return Ok(Denied::unavailable(reason));
         }
         Ok(
-            match self.set_running_in(change, by, id, true, agent).await? {
+            match self
+                .set_running_in(change, by, id, true, agent, true)
+                .await?
+            {
                 Ok(_) => Ok((id, machine, None)),
                 Err(Denied::Full(full)) => Ok((id, machine, Some(full.waits))),
                 Err(denied) => Err(denied),
@@ -487,6 +495,7 @@ impl Sandboxes {
             owner: by.user_id,
             sandbox: Some(need),
             agent,
+            works_in: None,
         };
         let full = line.join(&machine, &start).err();
         let id: Option<Uuid> = sqlx::query_scalar(
@@ -541,13 +550,21 @@ impl Sandboxes {
         machines: &[Machine],
     ) -> sqlx::Result<Vec<Opening>> {
         let restored = self.hosts.are_closed().await?;
-        let mut lines = self.lines(machines).await?;
+        let lines = self.lines(machines).await?;
         let opening = |machine: &Machine| {
             let closed = restored.then_some(backup::CLOSED);
             let closed = closed.or_else(|| self.why_closed(machine));
             let closed = closed.map(String::from);
-            let need = need(machine.sandboxes.cpu_millis, machine.sandboxes.memory_mb);
-            let Some(line) = lines.get_mut(&machine.host_id) else {
+            let start = Start {
+                owner: of.user_id,
+                sandbox: Some(need(
+                    machine.sandboxes.cpu_millis,
+                    machine.sandboxes.memory_mb,
+                )),
+                agent: None,
+                works_in: None,
+            };
+            let Some(line) = lines.get(&machine.host_id) else {
                 return Opening::default();
             };
             let unavailable = closed.or_else(|| line.why_no_more(machine, of.user_id));
@@ -555,7 +572,7 @@ impl Sandboxes {
                 room: line
                     .room(machine, of.user_id)
                     .filter(|_| unavailable.is_none()),
-                full: line.why_full(machine, of.user_id, Some(need)),
+                full: line.why_full(machine, &start),
                 unavailable,
             }
         };
@@ -595,7 +612,7 @@ impl Sandboxes {
         let mut change = self.pool.begin().await?;
         lock_host_of(&mut change, id).await?;
         let changed = self
-            .set_running_in(&mut change, by, id, running, None)
+            .set_running_in(&mut change, by, id, running, None, false)
             .await?;
         let host = match changed {
             Ok(host) => host,
@@ -610,7 +627,8 @@ impl Sandboxes {
         Ok(Ok(()))
     }
 
-    /// Like `create_in`, for one that exists. Returns its host.
+    /// Like `create_in`, for one that exists. `works` says whether one more agent goes to work
+    /// there. Returns its host.
     pub async fn set_running_in(
         &self,
         change: &mut PgConnection,
@@ -618,13 +636,14 @@ impl Sandboxes {
         id: Uuid,
         running: bool,
         agent: Option<Need>,
+        works: bool,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
         let Some(found) = lock(change, by, id).await? else {
             return Ok(Err(Denied::Missing));
         };
         // It has its place already, but the agent daemon beside it may have none.
         let runs = found.wanted == "running";
-        if running && runs && agent.is_none() {
+        if running && runs && agent.is_none() && !works {
             return Ok(Ok(found.host_id));
         }
         if running {
@@ -647,6 +666,7 @@ impl Sandboxes {
                 owner: by.user_id,
                 sandbox: (!runs).then(|| need(found.cpu_millis, found.memory_mb)),
                 agent,
+                works_in: works.then_some(id),
             };
             let mut line = Line::on(change, &self.hosts, found.host_id).await?;
             if let Err(full) = line.join(&machine, &start) {

@@ -12,7 +12,7 @@ use std::{
 
 use sqlx::PgConnection;
 use swarm_protocol::capacity::Need;
-use tokio::time::timeout;
+use tokio::time::sleep;
 use uuid::Uuid;
 
 use crate::{
@@ -50,6 +50,8 @@ pub enum Waits {
     Room,
     /// The machine takes nothing new.
     Draining,
+    /// Enough agents work in the sandbox already.
+    Agents,
 }
 
 impl Waits {
@@ -66,6 +68,10 @@ impl Waits {
             Self::Draining => {
                 "This machine is draining, so nothing new starts there. Your prompt starts by \
                  itself once that ends."
+            }
+            Self::Agents => {
+                "As many agents as possible already work in this sandbox. Your prompt starts by \
+                 itself once one of them is done."
             }
         };
         format!("{why} To take it back, stop the session.")
@@ -90,6 +96,8 @@ pub struct Start {
     pub sandbox: Option<Need>,
     /// Nothing if its agent daemon runs already, or isn't needed.
     pub agent: Option<Need>,
+    /// The sandbox that was there before, if one more agent goes to work in it.
+    pub works_in: Option<Uuid>,
 }
 
 /// Everyone who waits on a host, and what is left once those had their turn who can start.
@@ -97,6 +105,8 @@ pub struct Line {
     capacity: Capacity,
     /// Agent daemons that are about to start.
     daemons: HashSet<Uuid>,
+    /// How many agents work in each sandbox, or are about to.
+    agents: HashMap<Uuid, i64>,
     /// Machines where someone waits for room, so nobody may go ahead of them.
     machines: HashSet<Uuid>,
     /// Someone has waited for so long that nobody on the whole host may go ahead of them.
@@ -159,9 +169,18 @@ impl Line {
             .into_iter()
             .map(|one: Machine| (one.id, one))
             .collect();
+        let agents: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT sandbox_id, count(*) FROM busy_sessions JOIN sandboxes b ON b.id = sandbox_id
+                 JOIN machines m ON m.id = b.machine_id
+             WHERE host_id = $1 GROUP BY sandbox_id",
+        )
+        .bind(host)
+        .fetch_all(&mut *change)
+        .await?;
         let mut line = Self {
             capacity: Capacity::measure(change, hosts, &[host]).await?,
             daemons: HashSet::new(),
+            agents: agents.into_iter().collect(),
             machines: HashSet::new(),
             everywhere: false,
             waiting: Vec::new(),
@@ -177,6 +196,7 @@ impl Line {
                 owner: row.owner_id,
                 sandbox: (!runs).then(|| need(row.cpu_millis, row.memory_mb)),
                 agent: (!row.has_agent).then_some(AGENT),
+                works_in: Some(row.sandbox_id),
             };
             let waits = if machine.takes_new_work() {
                 match line.join(machine, &start) {
@@ -211,22 +231,27 @@ impl Line {
         self.capacity.room(machine, person)
     }
 
-    /// Why a sandbox would have to wait behind everyone else, if so. Takes no place.
-    pub fn why_full(&self, machine: &Machine, owner: Uuid, sandbox: Option<Need>) -> Option<Full> {
-        self.refusal(machine, owner, sandbox.as_ref(), None)
-    }
-
-    fn refusal(
-        &self,
-        machine: &Machine,
-        owner: Uuid,
-        sandbox: Option<&Need>,
-        agent: Option<&Need>,
-    ) -> Option<Full> {
+    /// Why something would have to wait behind everyone else, if so. Takes no place.
+    pub fn why_full(&self, machine: &Machine, start: &Start) -> Option<Full> {
+        let work = start.works_in.and_then(|sandbox| {
+            let most = machine.shares.sandbox_agents?;
+            let agents = self.agents.get(&sandbox).copied().unwrap_or_default();
+            (agents >= most.into()).then(|| Full {
+                waits: Waits::Agents,
+                whole_host: false,
+                reason: "As many agents as possible already work in this sandbox.".into(),
+            })
+        });
+        if work.is_some() {
+            return work;
+        }
+        let sandbox = start.sandbox.as_ref();
+        let agent = start.agent.as_ref();
+        let agent = agent.filter(|_| !self.daemons.contains(&start.owner));
         if sandbox.is_none() && agent.is_none() {
             return None;
         }
-        let full = self.capacity.why_full(machine, owner, sandbox, agent);
+        let full = self.capacity.why_full(machine, start.owner, sandbox, agent);
         full.or_else(|| {
             let held = self.everywhere || self.machines.contains(&machine.id);
             held.then(|| Full {
@@ -239,9 +264,7 @@ impl Line {
 
     /// Takes a place behind everyone else. If there is none, says why.
     pub fn join(&mut self, machine: &Machine, start: &Start) -> Result<(), Full> {
-        let agent = start.agent.filter(|_| !self.daemons.contains(&start.owner));
-        let full = self.refusal(machine, start.owner, start.sandbox.as_ref(), agent.as_ref());
-        if let Some(full) = full {
+        if let Some(full) = self.why_full(machine, start) {
             // Whoever waits for something of their own holds up nobody else.
             if full.waits == Waits::Room {
                 self.machines.insert(machine.id);
@@ -251,9 +274,13 @@ impl Line {
         if let Some(sandbox) = &start.sandbox {
             self.capacity.add_sandbox(machine, start.owner, sandbox);
         }
-        if let Some(agent) = &agent {
+        if let Some(agent) = &start.agent
+            && self.daemons.insert(start.owner)
+        {
             self.capacity.add_agent(machine.host_id, agent);
-            self.daemons.insert(start.owner);
+        }
+        if let Some(sandbox) = start.works_in {
+            *self.agents.entry(sandbox).or_default() += 1;
         }
         Ok(())
     }
@@ -263,12 +290,18 @@ impl Sessions {
     /// Lets prompts go on while a host is connected, as soon as there is room for them.
     pub async fn let_in_always(&self, host: Uuid) -> Infallible {
         let mut changes = self.sandboxes.hosts.changes();
+        let mut done = self.agents.done();
         loop {
             changes.borrow_and_update();
+            done.borrow_and_update();
             if let Err(error) = self.let_in(host).await {
                 tracing::warn!(%host, error = format!("{error:#}"), "can't let prompts go on yet");
             }
-            let _ = timeout(LOOK_EVERY, changes.changed()).await;
+            tokio::select! {
+                _ = changes.changed() => {}
+                _ = done.changed() => {}
+                () = sleep(LOOK_EVERY) => {}
+            }
         }
     }
 

@@ -395,9 +395,17 @@ impl Sessions {
             return Ok(Denied::unavailable("This machine is offline."));
         }
         let agent = needs_agent(&mut change, host, by.user_id).await?;
+        // An agent that is at work, or waits for an answer, takes more prompts.
+        let works: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM busy_sessions WHERE id = $1)
+                 OR EXISTS (SELECT 1 FROM working_sessions WHERE id = $1)",
+        )
+        .bind(id)
+        .fetch_one(&mut *change)
+        .await?;
         let started = self
             .sandboxes
-            .set_running_in(&mut change, by, sandbox, true, agent)
+            .set_running_in(&mut change, by, sandbox, true, agent, !works)
             .await?;
         let waits = match started {
             Ok(_) => None,
@@ -806,7 +814,7 @@ impl Sessions {
         // The sandbox runs already, but there has to be room for the agent daemon.
         let room = self
             .sandboxes
-            .set_running_in(&mut change, by, sandbox, true, agent)
+            .set_running_in(&mut change, by, sandbox, true, agent, false)
             .await?;
         if let Err(denied) = room {
             return Ok(Err(denied));

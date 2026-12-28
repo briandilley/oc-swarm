@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use swarm_protocol::v1::{self, sandbox::Wanted};
 use tokio::{
-    sync::Notify,
+    sync::{Notify, watch},
     time::{Instant, interval, sleep, sleep_until, timeout},
 };
 use uuid::Uuid;
@@ -91,6 +91,8 @@ struct Inner {
     live: Arc<Live>,
     sharing: Sharing,
     shared_calls: SharedCalls,
+    /// Changes when one is done or waits for its owner, so that another can go to work.
+    done: watch::Sender<()>,
 }
 
 #[derive(Default)]
@@ -232,7 +234,13 @@ impl Agents {
             ai,
             files,
             followed: Mutex::default(),
+            done: watch::Sender::default(),
         }))
+    }
+
+    /// Says whenever another agent may be able to go to work in a sandbox.
+    pub fn done(&self) -> watch::Receiver<()> {
+        self.0.done.subscribe()
     }
 
     /// What has to stay out of a person's sessions.
@@ -838,6 +846,8 @@ impl Inner {
             return Ok(());
         }
         keys.clean(&mut entry);
+        let kind = entry["type"].as_str().unwrap_or_default();
+        let done = ["ended", "helping", "asks"].contains(&kind);
         let added = match (number, entry["type"].as_str().unwrap_or_default()) {
             (Some(number), _) => {
                 let added = history::store(&self.pool, session, number, entry).await?;
@@ -888,6 +898,9 @@ impl Inner {
             _ => Vec::new(),
         };
         self.live.tell(session, added);
+        if done {
+            self.done.send_replace(());
+        }
         Ok(())
     }
 
@@ -976,6 +989,7 @@ impl Inner {
             return Ok(false);
         }
         stops::has_stopped(&self.pool, one.id).await?;
+        self.done.send_replace(());
         lock(&followed.stopped).remove(&one.id);
         Ok(true)
     }

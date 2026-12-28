@@ -495,7 +495,7 @@ pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
         h.draining AS host_draining, backend, image, cpu_millis, memory_mb,
         network, public_internet, destinations, h.backends AS host_backends, tells_networks,
         m.max_running, m.max_cpu_millis, m.max_memory_mb, m.max_storage_mb,
-        max_sandboxes, person_sandboxes, person_running
+        max_sandboxes, person_sandboxes, person_running, sandbox_agents
     FROM machines m JOIN hosts h ON h.id = host_id";
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -947,13 +947,14 @@ impl Hosts {
             // Along with the running ones, which the database compares them to.
             sqlx::query(
                 "UPDATE machines SET max_sandboxes = $2, max_running = $3, person_sandboxes = $4,
-                     person_running = $5 WHERE id = $1",
+                     person_running = $5, sandbox_agents = $6 WHERE id = $1",
             )
             .bind(id)
             .bind(shares.max_sandboxes)
             .bind(limits.max_running)
             .bind(shares.person_sandboxes)
             .bind(shares.person_running)
+            .bind(shares.sandbox_agents)
             .execute(&mut *change)
             .await?;
             let (new, old) = (shares.describe(), machine.shares.describe());
