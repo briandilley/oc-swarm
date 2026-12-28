@@ -590,7 +590,8 @@ impl Sharing {
                         name,
                         description: format!(
                             "[Runs on the device \"{}\" of the person you work for, not in \
-                             your sandbox. They may have to allow it first.] {}",
+                             your sandbox. Files that it names are there too, so you can't \
+                             read them. The person may have to allow it first.] {}",
                             one.name, tool.description
                         ),
                         input: tool.input.clone(),
