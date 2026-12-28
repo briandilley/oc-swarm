@@ -348,7 +348,7 @@ async fn virtual_machines_can_have_the_normal_network() {
     let name = run(&helper, "name").await;
     let (name, time) = split_time(&name);
     assert_eq!(name, "198.51.100.1");
-    assert!((2000..4000).contains(&time), "{time} ms");
+    assert!((1000..4000).contains(&time), "{time} ms");
     let both = run(&helper, "both").await;
     let (both, time) = split_time(&both);
     assert_eq!(both, "198.51.100.1");
@@ -392,11 +392,10 @@ async fn everyday_tools_need_no_settings_in_virtual_machines() {
     let _names = serve().await;
     let _services = tools::Services::start(&image, OWN.0).await;
     let (_, helper) = place.sandbox().await;
-    // Only the first question waits for the silent name server. So each tool has to be faster
-    // than that, or it waits for something too.
+    // Only the first question waits for the silent name server.
     let first = run(&helper, "name").await;
     let (_, waited) = split_time(&first);
-    assert!(waited >= 2000, "{waited} ms");
+    assert!(waited >= 1000, "{waited} ms");
     tools::work(&helper, Duration::from_secs(2)).await;
 }
 

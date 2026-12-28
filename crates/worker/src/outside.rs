@@ -3,17 +3,17 @@
 //! they may lead, whatever the virtual machine says, and makes the real connections.
 
 use std::{
-    collections::HashMap,
     ffi::OsStr,
     fs,
     future::pending,
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use swarm_protocol::{
     NAME_SERVER, VM_NETWORK_CONNECTIONS,
     parts::{LARGEST_PART, pass_on, read_part, write_part},
@@ -24,8 +24,9 @@ use sysinfo::Networks;
 use tokio::{
     io::{AsyncWriteExt, split},
     net::{TcpStream, UdpSocket},
-    sync::Semaphore,
-    time::{Instant, timeout},
+    sync::{Semaphore, mpsc},
+    task::JoinSet,
+    time::{Instant, timeout, timeout_at},
 };
 
 use crate::{docker::any_is_dockers, network::is_same_network};
@@ -37,11 +38,15 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const QUIET_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 /// The same for names. Programs often ask for each from a new address.
 const NAMES_QUIET_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a name server may take before the next one is asked.
-const NAME_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long one that didn't answer is only asked after the others. Otherwise, every question
-/// would wait for it again.
-const SILENT_TIME: Duration = Duration::from_secs(60);
+/// How long a name server may take before the next one is asked too.
+const NAME_PATIENCE: Duration = Duration::from_secs(1);
+/// Programs ask again or give up after this.
+const NAME_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long another name server is asked first after it had to step in. Otherwise, every
+/// question would wait for the silent one again.
+const INSTEAD_TIME: Duration = Duration::from_secs(60);
+/// How many names one virtual machine can look up at once. Each may need a few open files.
+const MOST_LOOKUPS: usize = 32;
 const NAME_PORT: u16 = 53;
 /// How many of the host's name servers are used, as in its own programs.
 const MOST_NAME_SERVERS: usize = 3;
@@ -58,36 +63,69 @@ pub struct Outside {
 #[derive(Clone)]
 pub struct Places {
     free: Arc<Semaphore>,
-    /// When each name server last didn't answer this virtual machine. Not shared with others,
-    /// because it can cause that with strange questions.
-    silent: Arc<Mutex<HashMap<SocketAddr, Instant>>>,
+    lookups: Arc<Semaphore>,
+    /// The name server that answered when the first one didn't, and since when. Not shared with
+    /// other virtual machines, because one can cause that with strange questions.
+    instead: Arc<Mutex<Option<(SocketAddr, Instant)>>>,
 }
 
 impl Default for Places {
     fn default() -> Self {
         Self {
             free: Arc::new(Semaphore::new(VM_NETWORK_CONNECTIONS)),
-            silent: Arc::default(),
+            lookups: Arc::new(Semaphore::new(MOST_LOOKUPS)),
+            instead: Arc::default(),
         }
     }
 }
 
 impl Places {
-    /// Whoever was silent just now comes last.
+    fn instead(&self) -> MutexGuard<'_, Option<(SocketAddr, Instant)>> {
+        let mut instead = self.instead.lock().unwrap_or_else(PoisonError::into_inner);
+        instead.take_if(|(_, since)| since.elapsed() >= INSTEAD_TIME);
+        instead
+    }
+
+    /// Whoever stepped in comes first.
     fn in_order(&self, servers: &[SocketAddr]) -> Vec<SocketAddr> {
-        let silent = self.silent.lock().unwrap_or_else(PoisonError::into_inner);
+        let instead = self.instead().map(|(server, _)| server);
         let mut servers = servers.to_vec();
-        servers.sort_by_key(|server| {
-            let last = silent.get(server);
-            last.is_some_and(|last| last.elapsed() < SILENT_TIME)
-        });
+        servers.sort_by_key(|server| Some(*server) != instead);
         servers
     }
 
-    fn was_silent(&self, server: SocketAddr) {
-        let mut silent = self.silent.lock().unwrap_or_else(PoisonError::into_inner);
-        silent.retain(|_, last| last.elapsed() < SILENT_TIME);
-        silent.insert(server, Instant::now());
+    fn answered(&self, server: SocketAddr, servers: &[SocketAddr]) {
+        let mut instead = self.instead();
+        if servers.first() == Some(&server) {
+            *instead = None;
+        } else if instead.is_none_or(|(last, _)| last != server) {
+            *instead = Some((server, Instant::now()));
+        }
+    }
+
+    /// Asks one of the `servers` after the other, and then all once more, because questions and
+    /// answers can get lost. The first answer counts, also a late one.
+    async fn look_up(&self, question: &[u8], servers: &[SocketAddr]) -> Option<Vec<u8>> {
+        let give_up = Instant::now() + NAME_TIMEOUT;
+        let order = self.in_order(servers);
+        let mut asked = FuturesUnordered::new();
+        for (step, next) in order.chunks(1).chain([&order[..]]).enumerate() {
+            asked.extend(next.iter().map(|server| ask_one(*server, question)));
+            let is_last = step == order.len();
+            let until = if is_last {
+                give_up
+            } else {
+                Instant::now() + NAME_PATIENCE
+            };
+            // Ends at once if all have refused.
+            while let Ok(Some(answer)) = timeout_at(until, asked.next()).await {
+                if let Ok((server, answer)) = answer {
+                    self.answered(server, servers);
+                    return Some(answer);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -149,9 +187,14 @@ impl Outside {
                 (false, None) => Ok(()),
             };
         }
+        // Long answers come this way.
+        let (to, limit) = match names {
+            true => (places.in_order(&to), 2 * NAME_PATIENCE),
+            false => (to, CONNECT_TIMEOUT),
+        };
         let mut found = None;
         for to in to {
-            let connecting = timeout(CONNECT_TIMEOUT, TcpStream::connect(to));
+            let connecting = timeout(limit, TcpStream::connect(to));
             if let Ok(Ok(connection)) = connecting.await {
                 found = Some(connection);
                 break;
@@ -206,37 +249,61 @@ async fn exchange(stream: Stream, to: SocketAddr) -> io::Result<()> {
     }
 }
 
-/// Asks the host's name servers, and passes the answers on.
+/// Asks the host's name servers, and passes the answers on. No question waits for another one.
 async fn ask(stream: Stream, servers: &[SocketAddr], places: &Places) -> io::Result<()> {
     let (mut from, mut to) = split(stream);
-    let mut question = vec![0; LARGEST_PART];
-    let mut answer = vec![0; 2 + LARGEST_PART];
-    loop {
-        let read = read_part(&mut from, &mut question);
-        let Ok(length) = timeout(NAMES_QUIET_TIMEOUT, read).await else {
-            return Ok(());
-        };
-        let length = length?;
-        if length == 0 {
-            return Ok(());
-        }
-        for server in places.in_order(servers) {
-            let asked = async {
-                let socket = open_socket(server).await?;
-                socket.send(&question[..length]).await?;
-                socket.recv(&mut answer[2..]).await
+    let (answers, mut answered) = mpsc::channel::<Vec<u8>>(1);
+    let asking = async move {
+        let mut lookups = JoinSet::new();
+        let mut question = vec![0; LARGEST_PART];
+        loop {
+            let read = read_part(&mut from, &mut question);
+            let Ok(length) = timeout(NAMES_QUIET_TIMEOUT, read).await else {
+                return Ok(());
             };
-            match timeout(NAME_TIMEOUT, asked).await {
-                Ok(Ok(length @ 1..)) => {
-                    write_part(&mut to, &mut answer, length).await?;
-                    break;
-                }
-                // It refused, which takes no time.
-                Ok(_) => {}
-                Err(_) => places.was_silent(server),
+            let length = length?;
+            if length == 0 {
+                return Ok(());
             }
+            let place = places.lookups.clone().acquire_owned().await;
+            let place = place.map_err(io::Error::other)?;
+            let (places, answers) = (places.clone(), answers.clone());
+            let (question, servers) = (question[..length].to_vec(), servers.to_vec());
+            while lookups.try_join_next().is_some() {}
+            lookups.spawn(async move {
+                let answer = places.look_up(&question, &servers).await;
+                drop(place);
+                if let Some(answer) = answer {
+                    let _ = answers.send(answer).await;
+                }
+            });
         }
+    };
+    let passing = async {
+        let mut part = vec![0; 2 + LARGEST_PART];
+        while let Some(answer) = answered.recv().await {
+            part[2..2 + answer.len()].copy_from_slice(&answer);
+            write_part(&mut to, &mut part, answer.len()).await?;
+        }
+        Ok(())
+    };
+    tokio::select! {
+        ended = asking => ended,
+        ended = passing => ended,
     }
+}
+
+/// Fails at once if the server refuses, and waits for as long as it is silent.
+async fn ask_one(server: SocketAddr, question: &[u8]) -> io::Result<(SocketAddr, Vec<u8>)> {
+    let socket = open_socket(server).await?;
+    socket.send(question).await?;
+    let mut answer = vec![0; LARGEST_PART];
+    let length = socket.recv(&mut answer).await?;
+    if length == 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    answer.truncate(length);
+    Ok((server, answer))
 }
 
 /// Only gets answers from there.
@@ -329,6 +396,8 @@ fn name_servers_in(settings: &str) -> Vec<SocketAddr> {
 
 #[cfg(test)]
 mod tests {
+    use swarm_protocol::streams::{End, connect, refuse};
+
     use super::*;
 
     #[test]
@@ -369,5 +438,58 @@ mod tests {
              nameserver fd00::1\nnameserver fe80::1%eth0\nnameserver\n";
         assert_eq!(found(settings), ["192.168.1.1:53", "[fd00::1]:53"]);
         assert_eq!(found(""), ["127.0.0.1:53"]);
+    }
+
+    /// As when the first name server is switched off, and the network loses something.
+    #[tokio::test]
+    async fn a_lost_answer_ends_no_lookup() {
+        let bind = async || UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let (silent, good) = (bind().await, bind().await);
+        let servers = [&silent, &good].map(|server| server.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut question, mut answers) = ([0; 10], false);
+            loop {
+                let (length, from) = good.recv_from(&mut question).await.unwrap();
+                if answers {
+                    good.send_to(&question[..length], from).await.unwrap();
+                }
+                answers = true;
+            }
+        });
+        let (near, far) = tokio::io::duplex(1024);
+        let (opener, work) = connect(near, End::Near(1, 0), refuse);
+        tokio::spawn(work);
+        let asked = move |stream| async move {
+            let _ = ask(stream, &servers, &Places::default()).await;
+        };
+        tokio::spawn(connect(far, End::Far(1, 0), asked).1);
+        let (mut from, mut to) = split(opener.open().await.unwrap());
+
+        // Two at once, as programs ask for both kinds of address.
+        for question in [b"\0\x01a", b"\0\x01b"] {
+            write_part(&mut to, &mut question.to_owned(), 1)
+                .await
+                .unwrap();
+        }
+        let mut part = vec![0; LARGEST_PART];
+        let mut answers = Vec::new();
+        for _ in 0..2 {
+            // Programs give up after that.
+            let read = timeout(NAME_TIMEOUT, read_part(&mut from, &mut part)).await;
+            let length = read.expect("no answer").unwrap();
+            answers.push(part[..length].to_vec());
+        }
+        answers.sort();
+        assert_eq!(answers, [b"a", b"b"]);
+
+        // The next one doesn't even ask the silent one.
+        while silent.try_recv(&mut [0; 10]).is_ok() {}
+        write_part(&mut to, &mut b"\0\x01c".to_owned(), 1)
+            .await
+            .unwrap();
+        assert_eq!(read_part(&mut from, &mut part).await.unwrap(), 1);
+        assert_eq!(part[0], b'c');
+        let asked = silent.try_recv(&mut [0; 10]);
+        assert_eq!(asked.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 }
