@@ -209,11 +209,38 @@ The answers are only in memory. OpenCode has no way to save them for one chat, a
 No tool can answer what a remote agent asks, share MCP servers, sign in or out, or add an AI connection.
 No tool, form or message has the device's token.
 
+### OpenCode's own tools don't open them
+
+To OpenCode, a remote session is one like any other. It has tools with which an agent can work with other sessions, and
+since 2.7.0, scripts of an agent can also call a part of its API. Our questions wouldn't come up there. So in every folder
+that isn't a machine's, the plugin looks at each call of an agent before it runs:
+
+- **It refuses what names a remote session:** one that belongs to a machine, lies in a machine's folder, or is a child
+  of such a session. It doesn't matter which tool or which part of the API it is, so this also holds for new ones.
+- **A call of the API that could be about any session is refused too,** unless it names another one, or we know that this
+  part is about no session. So what a later OpenCode adds stays closed until we have looked at it. Two things that agents
+  could do there have to go through OpenCode's own tools: long texts for a new session or an automation, because OpenCode
+  only shows the plugin the first 500 characters, and changing an automation, because only its ID is there. Without a
+  machine's folder on this computer, none of this is refused.
+- **It takes remote sessions out of what OpenCode's own tools find.** With a setting of OpenCode, those can search all sessions.
+- **The agent hears why** something was refused, and that it can use our tools, or leave it to Alex.
+
+What Alex does in the terminal, on a phone or in another client doesn't go through these hooks, and nobody's settings
+change. An automation of OpenCode doesn't get further than an agent, also if Alex made it. Its script is refused like one of
+an agent. What it sends to a remote session is a notice to OpenCode and not a prompt, so it stays on this computer.
+
+`plugin/tests/local-agents.test.ts` tries it with a real OpenCode. The one that the plugin is tested with is older than
+2.7.0, so `npm run test:newer` runs the same with that version. `./check` has both.
+
 ### What this doesn't protect against
 
-A local agent has no sandbox. If it may run commands, it can read the token's file, or answer the question itself
-through OpenCode. [ADR 0017](0017-devices-sign-in-with-a-code.md) accepts that for every program on Alex's
-computer. The question stops an agent that makes a mistake or follows something it read, as long as it only uses its tools.
+A local agent has no sandbox. If it may run commands or read Alex's own files, it can read the token's file, and with
+commands it can also answer the question itself through OpenCode. [ADR 0017](0017-devices-sign-in-with-a-code.md) accepts
+that for every program on Alex's computer. All of this stops an agent that makes a mistake or follows something it read,
+as long as it only uses the tools that OpenCode has for sessions, and ours.
+
+An agent can still list the sessions of OpenCode through the API, with the titles of remote ones. A plugin can't take these
+out of that list.
 
 What a remote agent wrote comes into a chat that has no sandbox. It arrives between two random marks, and is called
 information. That helps a careful AI and enforces nothing. The chat's own permissions stay as they are.

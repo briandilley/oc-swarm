@@ -38,6 +38,7 @@ Most need Docker, PostgreSQL and built programs, which `./check` prepares. It sh
 | `plugin/`, always | | "Plugin" below | plugin `npm`, `plugin`, `phones`, `plans`, `remote`, `shared-models`, and all again with `npm run test:newer` |
 | its `signin*`, `account.ts`, `certificate.ts`, `swarm.ts` for connecting | ADR 0017, 0022, deep.md "Trust" and "Secrets" | Does the server prove its key before anything is sent? | |
 | its `native*`, `remote.ts`, `answer.ts`, `turn.tsx`, `tools.ts` | ADR 0042, `docs/research/local-agents.md` | Can a local agent get what a remote one wrote, or the other way round, without its person? | |
+| its `apart.ts` | ADR 0042 | Can an agent of this computer reach a remote session with a new tool or route of OpenCode? | plugin `local-agents` |
 | its `keys.ts`, `accounts.ts`, `careful.ts`, `drop.ts`, `attached.ts` | ADR 0032, 0034 | Is anything read or sent that the person didn't choose? | |
 | `web/` | ADR 0010, 0012 | Does the server check the same thing itself? Mantine first. Does it work on a phone? Is it only for administration, setup and looking after agents? Does it or a test in it import a new file from outside `web/`? Then `deploy/Dockerfile` needs a `COPY` for that, or the image can't be built | `npm test` in `web/` (all of it), `./check-images` |
 | `deploy/`, `update`, `version`, `release`, workflows | ADR 0022, 0064, 0065, 0066, `docs/releasing.md` | "Publishing" below | `./check-images`, `./check-ready-made`, `./check-update`, server `backup`, `new_host` |

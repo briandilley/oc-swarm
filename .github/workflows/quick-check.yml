@@ -62,7 +62,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run check
-          ls tests/*.test.ts | grep -vE '/(npm|phones|plans|plugin|remote|shared-models)\.' | xargs node --test
+          ls tests/*.test.ts | grep -vE '/(local-agents|npm|phones|plans|plugin|remote|shared-models)\.' | xargs node --test
 
   mac:
     name: A Mac as a host
