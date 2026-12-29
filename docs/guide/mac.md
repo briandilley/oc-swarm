@@ -33,10 +33,11 @@ one is emptied after its sandbox, and only the same person gets it again. This i
   many more can be made, as soon as one is used up.
 - **Only a person can remove them,** in Terminal on the Mac itself. We haven't tried that yet, so the commands aren't here.
 
-Some of our tests run with Docker Desktop on a Mac with an Intel processor. On one with Apple silicon, we have
-built the worker, but **nobody has used one as a host yet, or tried the service below on any Mac.**
+We followed this guide on a Mac Studio with Apple silicon, macOS 15 and Docker Desktop 4.15, up to an agent that worked in a sandbox
+there. The AI was a stand-in. **Nobody has tried the service in step 3 on any Mac yet.** We ran the worker by hand instead.
 
-- Nobody has tried everyday tools such as SSH or a database's client through the [proxy](hosts.md#choose-how-sandboxes-connect) on a Mac.
+- Through the [proxy](hosts.md#choose-how-sandboxes-connect), Git got files from GitHub over HTTPS, and SSH reached GitHub. Nobody has tried a
+  database's client there.
 - Older versions of Docker, such as 20, have no IPv6 in containers. Programs in there can't listen on `::1`, as some development
   servers do.
 
