@@ -44,31 +44,32 @@ must_be_out() {
   esac
 }
 
-# What root owns at $1, unless it is a file that has another name somewhere, or one that others can't read, such as a
-# backup or a key. $2 is how far find goes, which never follows a link, and the rest is what it does with each.
-of_root() {
-  at=$1 how_far=$2
-  shift 2
-  find -P "$at" "$how_far" -user root -perm -004 \( -type d -o -type l -o -type f -links 1 \) "$@"
-}
-
 # Earlier versions left files of root here after sudo, and the owner can't change those. Whoever else may write here chooses
 # what is in this folder, so root only gives back what is Git's and really in here. The update says if that wasn't enough.
 give_back() {
   top=$(pwd -P)
   # shellcheck disable=SC2086 # One word for each part.
   tracked=$($as git -c core.quotePath=off ls-files; $as git -c core.quotePath=off ls-tree -r -d --name-only HEAD) || return 0
-  of_root . -xdev -print 2>/dev/null | while IFS= read -r one; do
-    case $one in
-      ./.git | ./.git/*) ;;
-      ./*) printf '%s\n' "$tracked" | grep -Fxq -e "${one#./}" || continue ;;
-      *) continue ;;
-    esac
-    folder=${one%/*}
-    # Someone could put a link there meanwhile. From inside of the folder, that changes nothing any more.
-    (cd -P "$folder" && [ "$(pwd -P)" = "$top${folder#.}" ] &&
-      of_root "./${one##*/}" -prune -exec chown -h "$owner:" {} \;) 2>/dev/null || true
-  done
+  # Not a file that has another name somewhere, or one that others can't read. find never follows a link.
+  set -- -user root -perm -004 \( -type d -o -type l -o -type f -links 1 \)
+  # Nothing in a folder that the owner can't enter, whatever the files in there allow. And never the server's keys and
+  # settings, downloads and backups.
+  find -P . -xdev \( -type d ! -user "$owner" ! -perm -001 -o -path ./deploy/secrets -o -path ./deploy/downloads \
+    -o -path ./deploy/.env -o -name '*.backup' -o -name '.oc-swarm.*' \) -prune -o "$@" -print 2>/dev/null |
+    while IFS= read -r one; do
+      case $one in
+        ./.git | ./.git/*) ;;
+        ./*) printf '%s\n' "$tracked" | grep -Fxq -e "${one#./}" || continue ;;
+        *) continue ;;
+      esac
+      # Whoever has the folder can delete the backups in it.
+      [ ! -d "$one" ] || [ -L "$one" ] || [ -z "$(find -P "$one" -name '*.backup' 2>/dev/null)" ] || continue
+      folder=${one%/*}
+      # Someone could put a link or another folder there meanwhile. From inside of it, that changes nothing any more.
+      (cd -P "$folder" && [ "$(pwd -P)" = "$top${folder#.}" ] &&
+        [ -n "$(find -P . -prune \( -user "$owner" -o -perm -001 \))" ] &&
+        find -P "./${one##*/}" -prune "$@" -exec chown -h "$owner:" {} \;) 2>/dev/null || true
+    done
 }
 
 # With sudo, Git works in someone's own copy too. Root would get some of its files then, and they couldn't update it any

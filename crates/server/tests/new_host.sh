@@ -193,16 +193,34 @@ first_half() {
   ln -s $outside $in_git/folder
   ln $outside/named $in_git/name
   (umask 077 && echo backup > $in_git/backup)
+  # Others may read these files, but not enter their folder.
+  install -d -m 700 $in_git/closed
+  mkdir $in_git/backups /home/alex/oc-swarm/deploy/downloads
+  for one in .git/closed/file .git/backups/one.backup deploy/downloads/file; do echo root > /home/alex/oc-swarm/$one; done
+  blob=$(copy "rev-parse HEAD:version")
+  for one in secrets/encryption-key downloads/file; do copy "update-index --add --cacheinfo 100644,$blob,deploy/$one"; done
+  stay_roots() {
+    for one in .git/name .git/backup .git/closed .git/closed/file .git/backups .git/backups/one.backup deploy/secrets \
+      deploy/secrets/encryption-key deploy/downloads deploy/downloads/file; do
+      [ "$(stat -c %U /home/alex/oc-swarm/$one)" = root ] || wrong "someone got root's $one"
+    done
+  }
   units=/home/alex/oc-swarm/crates/worker/systemd
   mv $units /home/alex/units
   ln -s $outside $units
   fails "Files of this copy were changed" '' sudo ./update
   [ -z "$(find $outside ! -user root)" ] || wrong "something outside belongs to $(find $outside ! -user root -printf '%u: %p ')"
-  [ "$(stat -c %U $in_git/name $in_git/backup | sort -u)" = root ] || wrong "someone got a file of root"
-  [ "$(stat -c %U $in_git/link)$(find $in_git -user root | wc -l)" = alex2 ] || wrong "not everything else was given back"
+  stay_roots
+  [ "$(stat -c %U $in_git/link)$(find $in_git -user root | wc -l)" = alex6 ] || wrong "not everything else was given back"
+  # The keys stay root's too if someone has opened their folder.
+  chmod 755 /home/alex/oc-swarm/deploy/secrets
+  fails "Files of this copy were changed" '' sudo ./update
+  stay_roots
+  chmod 700 /home/alex/oc-swarm/deploy/secrets
   rm $units $in_git/link $in_git/folder $in_git/name $in_git/backup
-  rm -r $outside
+  rm -r $outside $in_git/closed $in_git/backups /home/alex/oc-swarm/deploy/downloads
   mv /home/alex/units $units
+  copy "reset -q"
   is_alexs
   rm $in_git/FETCH_HEAD
   (cd /home/alex/oc-swarm && SUDO_UID=$(id -u alex) git fetch -q origin)
