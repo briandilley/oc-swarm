@@ -12,6 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import { forPhones, load } from "./account.ts"
 import { allow, takeBack } from "./allowed.ts"
+import { keepApart } from "./apart.ts"
 import { type Attached, AttachedFiles } from "./attached.ts"
 import { careful } from "./careful.ts"
 import { change, isSameService, nameIn, partsOf, questionFor, whyFixed } from "./change-model.ts"
@@ -220,17 +221,30 @@ export const shut = ({ session, permission }: Context) =>
 /**
  * For every folder that isn't a machine's. A remote session can end up here, such as with /cd. What
  * a remote agent wrote must not reach agents that work on this computer, or services that they use.
+ * Those agents can't use remote sessions either, except with our own tools, which ask the person.
  */
-async function keepOut({ session, permission, command }: Context) {
+async function keepOut(context: Context) {
+  const { session, permission, command } = context
   // Only those. Any other one can go to a machine and come back with what an agent wrote there.
   const known = new Set<string>()
+  /** Whether one of these parents is, without reading what is in them. */
+  const isBelow = async (parentID?: string): Promise<boolean> => {
+    if (!parentID || known.has(parentID)) return Boolean(parentID)
+    const parent = await session.get({ sessionID: parentID as never }).catch((error) => {
+      if (error?._tag !== "SessionNotFoundError") throw error
+    })
+    if (!parent) return false
+    return Boolean(parent.metadata?.swarm || (await machineAt(parent.location.directory))) || isBelow(parent.parentID)
+  }
   const isRemote = async (sessionID: string) => {
     if (known.has(sessionID)) return true
-    const { metadata } = await session.get({ sessionID: sessionID as never })
-    if (!metadata?.swarm && !(await hasRemote(session, sessionID))) return false
+    const { metadata, location, parentID } = await session.get({ sessionID: sessionID as never })
+    const isOne = metadata?.swarm || (await machineAt(location.directory)) || (await hasRemote(session, sessionID))
+    if (!isOne && !(await isBelow(parentID))) return false
     known.add(sessionID)
     return true
   }
+  const apart = keepApart(context, isRemote)
   const refuse = async ({ sessionID }: { sessionID: string }) => {
     if (await isRemote(sessionID))
       throw refusal(
@@ -255,10 +269,14 @@ async function keepOut({ session, permission, command }: Context) {
       }),
     () =>
       permission.hook("evaluate", async (event) => {
-        if (event.effect === "deny" || !(await isRemote(event.sessionID))) return
+        if (event.effect === "deny") return
+        const why = (await isRemote(event.sessionID)) ? NOT_LOCAL : await apart.refusal(event)
+        if (!why) return
         event.effect = "deny"
-        event.message = NOT_LOCAL
+        event.message = why
       }),
+    apart.before,
+    apart.after,
   )
 }
 

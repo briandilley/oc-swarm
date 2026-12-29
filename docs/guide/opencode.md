@@ -153,7 +153,11 @@ The agent in a local chat can work with your remote sessions too. Write, for exa
 
 - **It asks you** before it starts something on a machine with one of your AI connections, and before it reads a session that you started.
   Your answer counts for that chat until OpenCode restarts.
-- **Questions of remote agents still come to you alone.** Your local agent can't answer them.
+- **Questions of remote agents still come to you alone.** Your local agent has no tool that answers them, and OpenCode's own tools for
+  sessions don't work with remote ones. It only sees their titles.
+- **An agent that may run commands on your computer can do there whatever you can,** also with your remote sessions. OpenCode allows
+  commands unless a rule says otherwise. To be asked before each one, add
+  `{ "action": "shell", "resource": "*", "effect": "ask" }` to `permissions` in `opencode.json`.
 - The remote agent gets only the prompt, which says that a local agent wrote it. The AI service of the local chat sees whatever
   its agent reads there.
 - One chat can start 5 sessions, and have 3 at work at once.

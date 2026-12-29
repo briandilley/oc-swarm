@@ -1,7 +1,7 @@
 // What both parts of the plugin know about a remote session that is a normal one in OpenCode.
 
 import { createHash } from "node:crypto"
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, sep } from "node:path"
 
 import { Rpc } from "@opencode/plugin/rpc"
@@ -69,6 +69,13 @@ export async function machineAt(directory: string) {
   const from = relative(root, await realpath(directory).catch(() => directory))
   return from && !from.startsWith("..") && !isAbsolute(from) ? from.split(sep)[0] : undefined
 }
+
+/** Whether anyone opened a session on a machine here. */
+export const hasMachines = () =>
+  readdir(ROOT).then(
+    (names) => names.length > 0,
+    (error) => error.code !== "ENOENT",
+  )
 
 /** How `/swarm-stop` begins its answer if the agent was at work. */
 export const YOU_STOPPED = "You stopped the agent."

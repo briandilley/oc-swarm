@@ -11,7 +11,8 @@
   },
   "scripts": {
     "check": "tsc",
-    "test": "node --test tests/*.test.ts"
+    "test": "node --test tests/*.test.ts",
+    "test:newer": "npm ci --prefix newer --no-audit --no-fund --loglevel=error && TEST_OPENCODE=newer node --test tests/local-agents.test.ts"
   },
   "devDependencies": {
     "@lydell/node-pty": "1.1.0",

@@ -102,6 +102,8 @@ docker exec "$postgres" createdb -U postgres plugin
 (cd web && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/pages" npm test)
 # Runs a stock OpenCode of its own, apart from the one you use.
 (cd plugin && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/plugin" npm test)
+# What agents of a computer can't do with remote sessions, with a newer OpenCode, whose packages only this uses.
+(cd plugin && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/plugin" npm run test:newer)
 if [ -z "$no_machines" ]; then
   docker exec "$postgres" createdb -U postgres starting
   docker exec "$postgres" createdb -U postgres plugin_machines
