@@ -1756,6 +1756,7 @@ async fn problems_are_explained() {
     let code = create_code(&alex, &host).await;
     let files = TestHost::new();
     assert!(files.join(&server.url, &code, &[]).await.status.success());
+    alex.wait_until_online(&host, false).await;
     let mut worker = files.run();
     alex.wait_until_online(&host, true).await;
     let settings = add_machine(&alex, &host, "Linux containers", "linux").await;

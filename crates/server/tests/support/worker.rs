@@ -134,6 +134,8 @@ pub async fn running_host(
         .collect();
     let joined = host.join(&server.url, &code, &[]).await;
     assert!(joined.status.success(), "{joined:?}");
+    // Joining connects for a moment too, and says nothing yet about what the host can do.
+    browser.wait_until_online(&path, false).await;
     let (worker, log) = host.run_logged();
     host.log = log;
     browser.wait_until_online(&path, true).await;
