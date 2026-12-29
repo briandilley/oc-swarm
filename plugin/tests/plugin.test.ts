@@ -406,7 +406,7 @@ test("the token isn't saved in a folder that leads elsewhere", async () => {
   await terminal.command("/swarm")
   await terminal.shows("Enter the address of the server.")
   await terminal.command(swarm.url)
-  await terminal.shows("isn't your own folder")
+  await terminal.says("Connect to your swarm", "isn't your own folder")
   await terminal.close()
 })
 
