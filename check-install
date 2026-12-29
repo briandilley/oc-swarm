@@ -328,12 +328,14 @@ version_of_worker() {
 
 # --- The steps -----------------------------------------------------------------------------------------------------
 
-# Docker Hub has the database, and the machines get it from there.
-docker image inspect postgres:17-alpine >/dev/null 2>&1 || docker pull -q postgres:17-alpine
-hub=127.0.0.1:$(cat "$state/registry")/library/postgres:17-alpine
-docker tag postgres:17-alpine "$hub"
-docker push -q "$hub" > "$said" 2>&1 || wrong "the database can't be pushed"
-docker image rm "$hub" >/dev/null
+# Docker Hub has the database, and what agents start from. The machines get both from there.
+for image in postgres:17-alpine node:24-alpine; do
+  docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"
+  hub=127.0.0.1:$(cat "$state/registry")/library/$image
+  docker tag "$image" "$hub"
+  docker push -q "$hub" > "$said" 2>&1 || wrong "$image can't be pushed"
+  docker image rm "$hub" >/dev/null
+done
 
 # OpenCode as npm has it, with the checksum in the plugin's lock file. $OPENCODE is where the machines find it.
 arch=x64

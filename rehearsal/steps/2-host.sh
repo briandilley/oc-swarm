@@ -49,7 +49,8 @@ containers=$(field '.machines[0].id')
 ask server PUT "/hosts/$attic/machines/$containers/access/person-$alex"
 wait_for "the host offers Docker" 'try_to_ask server PATCH "/hosts/$attic/machines/$containers" "{\"network\":{\"network\":\"normal\"},
   \"sandboxes\":{\"backend\":\"docker\",\"image\":\"swarm-tools\",\"cpuMillis\":500,\"memoryMb\":256}}"'
-ask server POST "/machines/$containers/sandboxes" '{"name":"Shop"}'
+# As on the page "Set up", because sessions work in the sandbox that this makes.
+ask server POST "/machines/$containers/set-up"
 shop=$(field .id)
 wait_for "the sandbox runs" 'try_to_ask server GET "/sandboxes/$shop" && [ "$(field .state)" = running ]'
 as_root attic "docker exec \$(docker ps -q --filter label=swarm.sandbox=$shop) sh -c 'echo kept > /workspace/note'" ||
