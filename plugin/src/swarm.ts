@@ -66,7 +66,7 @@ import { stateOf } from "./state.ts"
 import { chooseShared } from "./share.ts"
 import { accountOf, type Kept, Sharing } from "./sharing.ts"
 import { isSharedId } from "./speaks.ts"
-import { inFours, plain, titleOf } from "./text.ts"
+import { inFours, plain, shortened, titleOf } from "./text.ts"
 import { keepUnread } from "./unread.ts"
 
 export const ID = "oc-swarm"
@@ -103,6 +103,11 @@ const NOT_ADDED = "The connection was lost before the key arrived, so nothing wa
 const LONGEST_NAME = 60
 
 const LOOKING = "Looking at your local repository…"
+/** How much OpenCode's large dialogs have for the text of a row, and how much of a title is always there. */
+const ROW = 78
+const SHORTEST_TITLE = 20
+/** While the person searches, OpenCode shows this where the state was. */
+const REMOTE = "Remote sessions"
 const EMPTY_FOLDER: Repository = { address: "", branch: "" }
 /** What someone without any other AI connection can choose. */
 const NEW_KEY: Choice = { id: "", name: "" }
@@ -260,14 +265,20 @@ export class Swarm {
     const [all, earlier] = await this.patiently(Promise.all([this.ask(machines), this.ask(sessions)]))
     if (!all.length && !earlier.length) return this.tell(...NO_MACHINES)
     const waits = (one: Session) => stateOf(one).tone === "warning"
-    const row = (one: Session) => ({
-      title: titleOf(one),
-      value: { session: one },
-      description: one.machineName,
-      footer: stateOf(one).label,
-      category: waits(one) ? "Needs you" : "Remote sessions",
-    })
-    const chosen = await this.context.ui.dialog.select<{ session: Session } | Place>({
+    const { dialog } = this.context.ui
+    const row = (one: Session) => {
+      const { label } = stateOf(one)
+      // OpenCode would cut off what comes after a long title.
+      const room = ROW - one.machineName.length - Math.max(label.length, REMOTE.length) - 2
+      return {
+        title: shortened(titleOf(one), Math.max(room, SHORTEST_TITLE)),
+        value: { session: one },
+        description: one.machineName,
+        footer: label,
+        category: waits(one) ? "Needs you" : REMOTE,
+      }
+    }
+    const choice = dialog.select<{ session: Session } | Place>({
       title: "Remote agents",
       placeholder: "Search machines and sessions",
       options: [
@@ -285,6 +296,8 @@ export class Swarm {
         ...earlier.filter((one) => !waits(one)).map(row),
       ],
     })
+    dialog.set({ size: "large" })
+    const chosen = await choice
     if (!chosen) return
     if ("session" in chosen) return this.openNative(chosen.session)
     const { machine, id, unavailable } = chosen

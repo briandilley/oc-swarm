@@ -841,6 +841,9 @@ test("an agent of a plan has the title of its task everywhere", async () => {
   await until("the result in the chat", async () => (await local.heard("Sort the words on Linux containers is done")) === 1)
   await terminal.command("/swarm-plan")
   await terminal.shows(/● Running .*Sort the words .*Count them/)
+  // Next to the panel, the line above the prompt takes another one instead of leaving something out.
+  await terminal.capture("plan-beside")
+  assert.doesNotMatch(terminal.text(), /2 agents: [^\n]*(\.\.\.|…)/)
   await terminal.escape()
   await terminal.hides("● Running")
 
@@ -1005,6 +1008,13 @@ test("a session gets the title of its remote one, and keeps one from Alex", asyn
     await terminal.shows("New session")
     swarm.database(`UPDATE sessions SET title = 'Named later' WHERE id = '${id}'`)
     await terminal.shows("Named later")
+
+    // The list of `/swarm` always has room for the machine.
+    swarm.database(`UPDATE sessions SET title = 'Named later, with ${"many ".repeat(20)}words' WHERE id = '${id}'`)
+    await terminal.command("/swarm")
+    await terminal.shows(/Named later, with many [^…]*… Linux containers Ready/)
+    await terminal.capture("long-title")
+    await terminal.escape()
     await terminal.close()
   } finally {
     swarm.title = usual

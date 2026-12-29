@@ -30,8 +30,8 @@ function Line({ swarm, chat }: { swarm: Swarm; chat: string }) {
   return (
     <Show when={current.value?.plan}>
       {(plan) => (
-        <box flexDirection="row" height={1} gap={2} paddingLeft={3} paddingRight={2} marginBottom={1} flexShrink={0} {...useClick(() => void swarm.plans())}>
-          <text fg={needsPerson(plan()) ? tone("warning") : context.theme.text.muted} wrapMode="none" truncate flexShrink={1}>
+        <box flexDirection="row" gap={2} paddingLeft={3} paddingRight={2} marginBottom={1} flexShrink={0} {...useClick(() => void swarm.plans())}>
+          <text fg={needsPerson(plan()) ? tone("warning") : context.theme.text.muted} wrapMode="word" flexShrink={1}>
             {summary(plan())}
           </text>
           <text fg={context.theme.text.muted} flexShrink={0}>

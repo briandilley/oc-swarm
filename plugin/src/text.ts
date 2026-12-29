@@ -54,6 +54,12 @@ export const inFours = (fingerprint: string) => fingerprint.match(/.{1,4}/g)?.jo
 
 export const titleOf = ({ title }: { title: string }) => title.replace(/\s+/g, " ").trim() || "New session"
 
+/** Only the beginning of a long name. */
+export const shortened = (text: string, most: number) => {
+  const characters = [...text]
+  return characters.length > most ? `${characters.slice(0, most - 1).join("").trimEnd()}…` : text
+}
+
 export const bytes = (amount: number) => {
   if (amount < 1024 ** 3) return `${Math.round(amount / 1024 ** 2)} MB`
   const gigabytes = amount / 1024 ** 3
