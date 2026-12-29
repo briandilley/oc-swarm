@@ -3823,6 +3823,7 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
 
   await terminal.command("/swarm-details")
   await terminal.shows(/State: Ready Machine: Linux containers Repository: None, .* Model: test-model/)
+  await terminal.shows(/OpenCode Swarm: development on the server/)
   await terminal.shows(/This session on the web: http:\/\/localhost:\d+\/sessions\/[\w-]{36} /)
   await terminal.capture("native-details")
   await terminal.escape()

@@ -88,9 +88,9 @@ export function App() {
   if (status.data.phones && pathname.startsWith("/auth/connect/")) return <PhoneLink />
   if (!status.data.user) return <SignInPage status={status.data} />
 
-  const { user, closed, backupMadeAt } = status.data
+  const { user, closed, backupMadeAt, version } = status.data
   return (
-    <Shell user={user}>
+    <Shell user={user} version={version}>
       {closed && <Closed backupMadeAt={backupMadeAt} />}
       <Routes>
         <Route path="/" element={<Machines administrator={user.administrator} />} />
@@ -208,7 +208,7 @@ function Closed({ backupMadeAt }: { backupMadeAt: string | null }) {
   )
 }
 
-function Shell({ user, children }: { user: NonNullable<Status["user"]>; children: ReactNode }) {
+function Shell({ user, version, children }: { user: NonNullable<Status["user"]>; version?: string; children: ReactNode }) {
   const [open, menu] = useDisclosure()
   const { pathname } = useLocation()
   const navigate = useNavigate()
@@ -268,6 +268,12 @@ function Shell({ user, children }: { user: NonNullable<Status["user"]>; children
               <Menu.Item leftSection={<IconLogout size={16} />} onClick={() => signOut.mutate()}>
                 Sign out
               </Menu.Item>
+              {version && (
+                <>
+                  <Menu.Divider />
+                  <Menu.Label style={{ overflowWrap: "anywhere" }}>OpenCode Swarm {version}</Menu.Label>
+                </>
+              )}
             </Menu.Dropdown>
           </Menu>
         </Group>

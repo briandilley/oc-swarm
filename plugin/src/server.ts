@@ -388,6 +388,10 @@ export const removeChatgpt = (access: Access, id: string) => ask<void>(access, "
 const account = (id: string) => `/chatgpt-plans/${encodeURIComponent(id)}`
 
 export const sessions = (access: Access) => ask<Session[]>(access, "GET", "/sessions")
+/** Which version of the swarm the server is. Older ones don't say. */
+export const swarmVersion = async (access: Access) =>
+  (await ask<{ version?: string }>(access, "GET", "/version", { anyVersion: true }).catch(() => undefined))?.version
+
 export const session = (access: Access, id: string) => ask<OpenSession>(access, "GET", at(id))
 export const create = (access: Access, body: NewSession) => ask<{ id: string }>(access, "POST", "/sessions", { body })
 /** The server takes each ID only once, however often it arrives. */

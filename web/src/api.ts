@@ -31,6 +31,8 @@ export type Status = {
   closed: boolean
   /** Only administrators hear when that backup was made. */
   backupMadeAt: string | null
+  /** Which version of the swarm the server is. Missing until someone is signed in. */
+  version?: string
   user: { username: string; administrator: boolean; mayAddModels: boolean } | null
 }
 /** `direct` says whether new sandboxes there run directly on the host. */

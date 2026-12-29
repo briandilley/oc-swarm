@@ -32,6 +32,7 @@ use crate::{
     name::Name,
     password::Password,
     phones::Phones,
+    settings::VERSION,
     sharing::Sharing,
     sign_in_provider::SignInProvider,
     terminals::Terminals,
@@ -81,6 +82,10 @@ struct Status {
     /// When that backup was made. Only administrators need to know.
     #[serde(with = "time::serde::rfc3339::option")]
     backup_made_at: Option<OffsetDateTime>,
+    /// Which version of the swarm runs here. Only for people who are signed in, because others could
+    /// look up what is wrong with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<&'static str>,
     user: Option<User>,
 }
 
@@ -109,10 +114,12 @@ async fn status(
 ) -> Result<Json<Status>, Problem> {
     let closed_for = backup::closed_for(&database.pool).await?;
     let administrator = signed_in.as_ref().is_ok_and(|by| by.administrator);
+    let version = signed_in.is_ok().then_some(VERSION);
     Ok(Json(Status {
         phones: phones.is_some(),
         closed: closed_for.is_some(),
         backup_made_at: closed_for.filter(|_| administrator),
+        version,
         set_up: identity.is_set_up().await?,
         fingerprint: address.fingerprint,
         passkeys_at: identity.passkeys.map(|passkeys| passkeys.address),

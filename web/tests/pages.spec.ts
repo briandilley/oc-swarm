@@ -122,6 +122,7 @@ test("Alex sets up the server and signs in", async () => {
   await heading(alex, "Your machines")
 
   await press(alex, "Account: alex")
+  await expect(alex.getByRole("menu").getByText("OpenCode Swarm development")).toBeVisible()
   await alex.getByRole("menuitem", { name: "Sign out" }).click()
   await heading(alex, "Sign in")
   await alex.getByLabel("Username").fill("alex")

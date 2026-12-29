@@ -5,6 +5,7 @@ import { hostname } from "node:os"
 import { setTimeout as sleep } from "node:timers/promises"
 import { createSignal } from "solid-js"
 
+import { versionsWith } from "./about.ts"
 import { openAccounts } from "./accounts.ts"
 import { type Account, forget, isMissing, load, prepare, save } from "./account.ts"
 import { allow } from "./allowed.ts"
@@ -56,6 +57,7 @@ import {
   signOut,
   start,
   type Started,
+  swarmVersion,
   Unknown,
   versionAt,
   whereIs,
@@ -393,9 +395,11 @@ export class Swarm {
     this.signedInFirst(async () => {
       const id = this.native()?.remote
       if (!id) return this.context.ui.toast.show({ message: "This opens in a remote session, once its agent has a prompt." })
-      const now = await this.patiently(this.ask((access) => session(access, id)))
+      const [now, swarm] = await this.patiently(
+        Promise.all([this.ask((access) => session(access, id)), this.ask(swarmVersion).then((server) => versionsWith(server))]),
+      )
       const { dialog } = this.context.ui
-      const read = dialog.alert({ title: titleOf(now), message: detailsOf(now, this.server) })
+      const read = dialog.alert({ title: titleOf(now), message: detailsOf(now, this.server, swarm) })
       // Addresses only work in one piece.
       dialog.set({ size: "xlarge" })
       await read

@@ -95,6 +95,7 @@ pub const OWN: &[&str] = &[
     "GET /api/device/sessions",
     "GET /api/device/shared-models",
     "GET /api/device/shared-tools",
+    "GET /api/device/version",
     "POST /api/device/shared-models/api/chat",
     "POST /api/device/shared-models/v1/chat/completions",
     "POST /api/device/shared-models/v1/messages",

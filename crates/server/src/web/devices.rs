@@ -29,6 +29,7 @@ use crate::{
     plans::Plans,
     providers::{Provider, Service},
     sandboxes::Sandboxes,
+    settings,
     sharing::Sharing,
     token::Token,
     vault::Secret,
@@ -112,6 +113,7 @@ pub fn device_router() -> Router<App> {
         .route("/machines", get(list_machines))
         .route("/ai-connections", get(ai_connections).post(add_connection))
         .route("/ai-connections/{id}/models", get(ai::models))
+        .route("/version", get(version))
         .route("/chatgpt-plans", get(chatgpt::list).post(chatgpt::add))
         .route("/chatgpt-plans/{id}", delete(chatgpt::sign_out))
         .route("/chatgpt-plans/{id}/start", post(chatgpt::start))
@@ -159,6 +161,18 @@ pub fn phones_router() -> Router<App> {
         .method_not_allowed_fallback(async || Problem::NOT_FOUND)
         .layer(middleware::from_fn(check_version))
         .layer(Extension(FromDevice))
+}
+
+#[derive(Serialize)]
+struct Version {
+    version: &'static str,
+}
+
+/// Which version of the swarm runs here, which has nothing to do with the number above. The plugin
+/// says how to get the same one.
+async fn version(_: SignedIn) -> Json<Version> {
+    let version = settings::VERSION;
+    Json(Version { version })
 }
 
 async fn list_machines(
