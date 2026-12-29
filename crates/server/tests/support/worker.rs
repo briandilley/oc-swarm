@@ -238,6 +238,15 @@ impl FakeWorker {
         ServerMessage::decode(bytes).unwrap().body
     }
 
+    /// What the server says about its version when it refuses this worker.
+    pub async fn version_in_refusal(&mut self, hello: WorkerHello) -> String {
+        self.send(worker_message::Body::Hello(hello)).await;
+        match self.receive().await.unwrap() {
+            server_message::Body::Rejected(rejected) => rejected.server_version,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
     /// Says hello and returns why the server refused, if it did.
     pub async fn introduce(&mut self, hello: WorkerHello) -> Result<(), Reason> {
         self.send(worker_message::Body::Hello(hello)).await;

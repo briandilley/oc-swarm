@@ -242,7 +242,7 @@ async fn join(
             println!("This host joined the swarm as {}.", welcome.host_name);
             Ok(())
         }
-        Err(Failure::Rejected(reason)) => {
+        Err(Failure::Rejected { reason, .. }) => {
             joining.abandon()?;
             bail!(reason)
         }
@@ -283,6 +283,13 @@ async fn read_line() -> anyhow::Result<String> {
         let _ = sender.send(stdin().read_line(&mut line).map(|_| line));
     });
     Ok(line.await??)
+}
+
+/// For whoever updates this host. Nothing here needs it, so the worker goes on without.
+fn note_server_version(folder: &Path, version: &str) {
+    if let Err(error) = state::note_server_version(folder, version) {
+        tracing::warn!("can't note the server's version: {error:#}");
+    }
 }
 
 /// Goes on until `ending`, and then has agent daemons save their logins.
@@ -340,11 +347,7 @@ async fn run(
             let failure = match connection::open(&state, "", &lock, &offers).await {
                 Ok((connection, welcome)) => {
                     tracing::info!(host = welcome.host_name, "online");
-                    // Nothing here needs it, so the host goes on without.
-                    if let Err(error) = state::note_server_version(folder, &welcome.server_version)
-                    {
-                        tracing::warn!("can't note the server's version: {error:#}");
-                    }
+                    note_server_version(folder, &welcome.server_version);
                     wait = FIRST_RETRY;
                     for earlier in welcome.removed_host_ids {
                         if let Some(index) = state
@@ -373,7 +376,13 @@ async fn run(
                 Err(failure) => failure,
             };
             match failure {
-                Failure::Rejected(reason) => {
+                Failure::Rejected {
+                    reason,
+                    server_version,
+                } => {
+                    if let Some(version) = server_version {
+                        note_server_version(folder, &version);
+                    }
                     tracing::error!("{reason}");
                     wait = REJECTED_RETRY;
                 }

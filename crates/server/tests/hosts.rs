@@ -302,6 +302,14 @@ async fn incompatible_versions_are_explained() {
     hello.protocol_version = OLDEST_WORKER - 1;
     let answer = worker.introduce(hello).await;
     assert_eq!(answer, Err(Reason::ProtocolVersion));
+    // Whoever updates that host has to know to which version. Nobody else hears it.
+    let mut worker = FakeWorker::connect(&server).await;
+    let mut hello = worker.hello(&key, "");
+    hello.protocol_version = OLDEST_WORKER - 1;
+    assert!(!worker.version_in_refusal(hello).await.is_empty());
+    let mut worker = FakeWorker::connect(&server).await;
+    let hello = worker.hello(&key, "");
+    assert_eq!(worker.version_in_refusal(hello).await, "");
 
     // The code wasn't used up, so an updated worker can join.
     let mut worker = FakeWorker::connect(&server).await;

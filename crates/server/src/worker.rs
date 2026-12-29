@@ -399,6 +399,10 @@ async fn reject(
     let rejected = Rejected {
         reason: reason.into(),
         protocol_version: PROTOCOL_VERSION,
+        server_version: match reason {
+            Reason::ProtocolVersion => VERSION.into(),
+            _ => String::new(),
+        },
     };
     send(socket, server_message::Body::Rejected(rejected)).await
 }

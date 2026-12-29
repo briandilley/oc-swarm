@@ -59,7 +59,11 @@ const LOCKED: &str = "this host locked before the server answered";
 
 pub enum Failure {
     /// The server answered, and won't let this host in.
-    Rejected(&'static str),
+    Rejected {
+        reason: &'static str,
+        /// Only if it says that because of the versions.
+        server_version: Option<String>,
+    },
     /// An administrator removed this host for good.
     Removed,
     Lost(anyhow::Error),
@@ -391,7 +395,10 @@ fn refused(lock: &Lock, rejected: &Rejected) -> Failure {
         // The outage limit still applies.
         _ => {}
     }
-    Failure::Rejected(explain(rejected.reason(), rejected.protocol_version))
+    Failure::Rejected {
+        reason: explain(rejected.reason(), rejected.protocol_version),
+        server_version: Some(rejected.server_version.clone()).filter(|version| !version.is_empty()),
+    }
 }
 
 fn explain(reason: Reason, server_version: u32) -> &'static str {
@@ -457,6 +464,7 @@ mod tests {
             let rejected = Rejected {
                 reason: reason.into(),
                 protocol_version: PROTOCOL_VERSION,
+                server_version: String::new(),
             };
             refused(&lock, &rejected);
             assert_eq!(lock.is_locked(), locks, "{reason:?}");

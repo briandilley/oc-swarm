@@ -138,6 +138,8 @@ message Rejected {
   Reason reason = 1;
   // The version the server speaks, so the worker can say which side is older.
   uint32 protocol_version = 2;
+  // As in Welcome, and only if the versions don't fit. Otherwise a worker that is too old would never hear it.
+  string server_version = 3;
 }
 
 // Sent by the worker every few seconds.
