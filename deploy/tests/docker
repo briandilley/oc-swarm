@@ -17,10 +17,13 @@ case "$*" in
   "ps "*) ;;
   "pull "*) for last; do :; done; touch "$(image "$last")" ;;
   "tag "*) cp "$(image "$2")" "$(image "$3")" ;;
-  "image rm "*) rm "$(image "$3")" ;;
+  "image rm "*)
+    [ ! -e "$(image "$3").used" ] || { echo "conflict: unable to delete $3 (cannot be forced)" >&2; exit 1; }
+    rm "$(image "$3")" ;;
   "image inspect "* | "inspect "*)
     for last; do :; done
     [ -e "$(image "$last")" ] || { echo "No such image: $last" >&2; exit 1; }
-    case "$*" in *image.revision*) cat "$here/commit" ;; esac ;;
+    # How many names it has, for the images of a test that has written that down.
+    case "$*" in *image.revision*) cat "$here/commit" ;; *"len .RepoTags"*) cat "$(image "$last")" ;; esac ;;
   *) echo "The test knows no docker $*" >&2; exit 64 ;;
 esac

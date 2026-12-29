@@ -286,15 +286,24 @@ To get newer tools anyway: $(either "docker build --pull -t swarm-tools - < depl
     fail "The image swarm-tools can't be made, as it says above. The worker runs. To try only this again, run $do_host"
 }
 
-# Those that this script gave a newer one for. Docker keeps an image as long as a container uses it.
+# Deletes the images that this script gave a newer one for, and prints those that stay. Docker keeps an image as long as a
+# container uses it. $1 can be what runs Docker as someone else.
+delete_old_tools() {
+  while read -r one; do
+    names=$("$@" docker image inspect -f '{{len .RepoTags}}' "$one" 2>&1 </dev/null) || :
+    case $names in
+      0) "$@" docker image rm "$one" >/dev/null 2>&1 </dev/null || echo "$one" ;;
+      # Somebody has deleted it, or given it a name since.
+      *[Nn]"o such"* | [1-9]*) ;;
+      # Docker doesn't answer.
+      *) echo "$one" ;;
+    esac
+  done < "$place/tools-before"
+}
+
 remove_old_tools() {
   [ -f "$place/tools-before" ] || return 0
-  : > "$out/tools-before"
-  while read -r one; do
-    # Not one that somebody has given a name since.
-    [ "$(docker image inspect -f '{{len .RepoTags}}' "$one" 2>/dev/null)" = 0 ] || continue
-    docker image rm "$one" >/dev/null 2>&1 || echo "$one" >> "$out/tools-before"
-  done < "$place/tools-before"
+  delete_old_tools > "$out/tools-before"
   if [ -s "$out/tools-before" ]; then
     as_root install -m 644 "$out/tools-before" "$place/tools-before" || :
     echo "Sandboxes here still use older tools, so that image stays too. An update removes it once nothing uses it."
@@ -350,6 +359,9 @@ remove() {
     echo "Stopping the worker. With virtual machines, this can take some minutes."
     remove_service
   fi
+  older=
+  # Nobody would know them any more after this.
+  [ ! -f "$place/tools-before" ] || older=$(delete_old_tools as_host | tr '\n' ' ')
   as_root rm -rf "$place"
   echo
   echo "The worker and its service are gone from this computer. This stays:"
@@ -364,8 +376,8 @@ remove() {
   echo "- Containers of sandboxes and agents, if there are any. This shows them, and deletes them with their files:
     docker ps --all --filter label=swarm.host${id:+=$id}
     docker ps --all --quiet --filter label=swarm.host${id:+=$id} | xargs -r docker rm --force
-- Images, such as swarm-tools, and what Docker keeps from building:
-    docker image rm swarm-tools
+- Images, such as swarm-tools${older:+ and older ones of it}, and what Docker keeps from building:
+    docker image rm swarm-tools${older:+ ${older% }}
     docker builder prune"
 }
 

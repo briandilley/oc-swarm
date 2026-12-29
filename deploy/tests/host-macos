@@ -270,7 +270,16 @@ says "nobody can use them any more: 1 in containers"
 is_at 1.2.7
 rm "$here/containers/one"
 echo "the server has removed this host" >> "$log"
+# Older images of swarm-tools: one that nothing uses, one that a sandbox uses, one that somebody gave a name, and one that is gone.
+old_tools() {
+  for one in free used; do echo 0 > "$here/images/sha256_$one"; done
+  touch "$here/images/sha256_used.used"; echo 1 > "$here/images/sha256_named"
+  printf 'sha256:%s\n' free used named gone > "$lib/tools-before"
+}
+old_tools
 works '' --remove
+says "docker image rm swarm-tools sha256:used "
+[ ! -e "$here/images/sha256_free" ] && [ -e "$here/images/sha256_used" ] && [ -e "$here/images/sha256_named" ] || wrong "not the right images are gone"
 says "The worker and its service are gone from this computer."
 says "docker ps --all --filter label=swarm.host=host-1"
 [ ! -e "$lib" ] && [ ! -e "$unit" ] && [ ! -d "$here/launchd/service" ] || wrong "something is still there"
@@ -288,6 +297,15 @@ says "This host is online."
 is_at 1.2.7
 is "what is there" "$(ls "$lib" | wc -l | tr -d ' ')" 2
 is "who it is" "$(sed -n 's/.*"host_id":"\([^"]*\)".*/\1/p' "$state/settings.json")" host-1
+
+step "removal while Docker doesn't answer"
+old_tools
+touch "$here/docker-stopped"
+works 'remove
+' --remove
+says "an unknown number, because Docker doesn't answer, in containers"
+says "docker image rm swarm-tools sha256:free sha256:used sha256:named sha256:gone "
+[ -e "$here/images/sha256_free" ] && [ ! -e "$lib" ] || wrong "not the right things are gone"
 
 step "what ran as root"
 cut -d ' ' -f 1,2 "$here/as-root" | sed "s|$here|…|" | sort | uniq -c

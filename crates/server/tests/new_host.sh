@@ -607,8 +607,23 @@ second_half() {
   is_online "$host" || wrong "it was removed without an answer"
   ask DELETE "/hosts/$host"
   wait_for '[ -z "$(docker ps -aq --filter "label=swarm.host=$host" --filter label=swarm.sandbox)" ]' 120
+  # Older images of swarm-tools: one that nothing uses, one that a sandbox uses, and one that somebody gave a name.
+  made=$(docker create swarm-tools true)
+  for one in free used named; do
+    id=$(docker commit -c "LABEL older=$one" "$made")
+    echo "$id" >> $place/tools-before
+    eval "$one=$id"
+  done
+  docker rm "$made" > /dev/null
+  docker tag "$named" theirs
+  docker create --name uses-it "$used" true > /dev/null
   works '' ./deploy/host --remove
   cat "$said"
+  ! docker image inspect "$free" > /dev/null 2>&1 || wrong "the older image that nothing uses stays"
+  grep -qx " *docker image rm swarm-tools $used" "$said" || wrong "it doesn't show exactly the image that is used"
+  docker image inspect "$used" "$named" > /dev/null || wrong "an image is gone that it may not delete"
+  docker rm uses-it > /dev/null
+  docker image rm "$used" theirs > /dev/null
   [ ! -e $place ] && [ ! -e /etc/systemd/system/swarm-worker.service ] || wrong "something is left"
   [ -z "$(process | grep -v '^0$')" ] || wrong "it still runs"
   [ -d $state ] || wrong "the state is gone"
