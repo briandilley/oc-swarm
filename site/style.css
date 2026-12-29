@@ -113,6 +113,7 @@ section > p:not(.notice) { max-width: 44rem; }
 .rows > div:first-child { border-top: 0; padding-top: 0; }
 .rows > div:last-child { padding-bottom: 0; }
 dd { margin: 0; color: var(--quiet); max-width: 44rem; }
+dd p + p { margin-top: 0.6rem; }
 .stack { display: grid; gap: 1.4rem; align-content: center; }
 .stack dd { margin-top: 0.3rem; }
 

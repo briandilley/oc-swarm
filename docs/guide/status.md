@@ -6,6 +6,13 @@ stand-ins for services that need someone's own account. This page says which is 
 ## Tried for real
 
 - The server and hosts on Linux with an x86 processor, with sandboxes in Docker and in QEMU
+- The [program `oc-swarm`](setup.md#1-install-the-server) with everything as it was published in 0.1.0-beta.11, on new computers with
+  Ubuntu 24.04 and an x86 processor. They were virtual machines. The install command, the server, a second person, a host on another
+  computer, `oc-swarm status` and `oc-swarm backup` worked as the guides say
+- `oc-swarm adopt` there, for a server and its host from a copy of the source with 0.1.0-beta.10, and then `oc-swarm update` to beta.11. The
+  people, the host, a sandbox with its file, and the server's fingerprint stayed
+- Installing the program with Homebrew on macOS and Linux, each with an Intel and an ARM processor, on GitHub's computers
+- The install command on two real Macs, one with Intel and one with Apple silicon, and then only `oc-swarm --version` and `oc-swarm status`
 - From a [copy of the source](from-source.md): installing betas on Ubuntu 22.04 with an x86 processor, in a virtual machine with the real downloads: the server, a host and a sandbox.
   Server and host came back after a restart of the computer
 - Updating that server and its host to a newer beta with the real downloads, also after both were built from source. The sandbox went on,
@@ -20,7 +27,8 @@ stand-ins for services that need someone's own account. This page says which is 
   the AI was a stand-in
 - The service that starts the worker on that Mac, also again after a crash
 - OpenCode 2.6.7 on Linux and macOS, with the plugin. 2.7.0 only in automatic tests on Linux
-- Installing the plugin with one command, from npm on a Mac and from GitHub on Linux
+- Installing the plugin with one command, from npm on a Mac and on Linux, and from GitHub on Linux. The one from npm on Linux also connected to
+  a server with the same published version
 - Building and trying a newer OpenCode version from the real npm registry
 - Sign-in with Keycloak, Authentik and Authelia
 - Previews and phones behind Caddy and nginx
@@ -32,7 +40,7 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 - **An agent in the swarm with a real AI.** That goes for API keys, for Claude and ChatGPT plans, and for shared local models
 - Connecting a real GitHub account
-- The program `oc-swarm`: starting a server, adding a host, updating both, going back, backups, and taking over a server from a copy of the source.
+- The program `oc-swarm` bringing itself to a newer version, restoring a backup, moving to another computer, and removing a server or a host.
   Our tests run it with real servers and Docker, but the versions that it got were made up and came from the same computer
 - Going back by itself if a new version of the server or of a host can't start. These versions were made up for the test
 - Updates of the plugin, by itself or with a command. They were tested with stand-ins for npm and GitHub on the same computer
@@ -41,8 +49,8 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 ## Not tried yet
 
 - Installing a stable version, or updating to one. None is out yet
-- Linux computers with an ARM processor, as a server or a host. Each version has downloads for them. Of those, only the server has run, and
-  only on a Mac
+- Linux computers with an ARM processor, as a server or a host. Each version has downloads for them. Of those, the
+  server has only run on a Mac, and the program was only installed with Homebrew
 - `oc-swarm host` on Fedora and other systems with SELinux, and with Docker as a snap
 - A restart of a Mac that is a host, a Mac with a server on another computer, and `oc-swarm host` on a Mac with a published version
 - A database's client through the proxy, with a Mac as the host
