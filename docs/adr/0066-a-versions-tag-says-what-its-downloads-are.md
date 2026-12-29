@@ -54,6 +54,11 @@ from which commit. That notices a version whose lines someone wrote by hand. It 
   that has only those newer gets the downloads of the version before. Images are then compared with the commit of the tag. With other
   changes, they build, and say why.
   `--build` always builds.
+- `main` and `develop` get a commit before its version is out, by half an hour or more. Whoever cloned in between would build everything.
+  So for a new server or host, `./deploy/start` and `./deploy/host` first bring a copy that nobody has touched back to the newest version that
+  is out. We decided against a longer command in the guides, because people copy the short one from anywhere, and nobody knows that they cloned
+  at a bad moment. A script that changes its own copy is unusual, so it leaves everything alone if it isn't sure. Once there is a server,
+  its copy only changes with `./update` and `./deploy/upgrade`.
 - Images keep the names that they had when they were built here. So everything else in `deploy/` works the same for both, also going back.
 - Files that someone carries to a computer without the internet come together with the copy of the repository. Whoever could change them there
   could change the scripts too. The checksums beside the images only find damage.

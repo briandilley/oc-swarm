@@ -46,7 +46,7 @@ service `swarm-worker`. It also gets the image `swarm-tools`, which sandboxes ca
 **Building instead of downloading:** with `--build`, or if your copy of the repository has changes that are in no published version, Docker builds the
 worker and `swarm-tools`. That needs 6 GB of free space, and Docker's part for building, which Docker's own packages have. With those of Debian
 or Ubuntu, also install `docker-buildx`. It took 7 minutes on a computer with 4 processors and 4 GB of memory, and can take much longer on
-a small one.
+a small one. A new copy that nobody changed [takes the newest version that is out](server.md#build-it-yourself) instead.
 
 **Without the internet,** a host can [take everything from a folder](server.md#without-the-internet).
 

@@ -65,6 +65,10 @@ Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
 This also happens by itself if your copy has changes that are in no published version, for example your own. Newer guides alone don't count.
 Each script says which of the two it does, and why.
 
+**In a new copy,** the newest changes may not be a finished version yet. For a new server or host, `./deploy/start` and `./deploy/host` then take
+the newest version that is out, and say so. With `--build`, they build what is there. They never do this if you changed something in the copy, if
+it belongs to another user, such as with `sudo` in your own, or once there is a server.
+
 ## Without the internet
 
 On a computer with the internet and Docker, get the repository, and download everything into it:

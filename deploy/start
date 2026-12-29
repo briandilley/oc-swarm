@@ -2,6 +2,7 @@
 # Starts the server and its database, then waits until they are ready.
 # After updating the source, use ./upgrade instead. Settings are in the environment or in .env here.
 # What isn't here yet, it downloads, or builds if this copy has changes that are in no published version.
+# For a new server, a copy that is just as it was cloned goes back to the newest version first.
 #   ./start --build
 # always builds it. ./upgrade also does that for a server that is here already.
 #   ./start --check
@@ -16,6 +17,7 @@ case ${1-} in
   --build) from_source=yes && shift ;;
 esac
 
+[ -n "$check" ] || [ $# != 0 ] || take_finished_version start "server builder ${phones:+phones}"
 make_secrets
 # Something ended ./restore or ./upgrade, and starting the database goes on with that.
 if [ -d secrets/restoring ] || [ -f secrets/going-back ]; then start_database; fi

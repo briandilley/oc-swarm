@@ -132,6 +132,45 @@ first_half() {
   fails "The code isn't part of it" '' ./deploy/host $server a-code
   [ ! -e $place ] && [ ! -e $state ] || wrong "something is there already"
 
+  step "a new copy between two versions"
+  copy() { runuser -l alex -c "cd oc-swarm && git -c user.name=Alex -c user.email=alex@swarm.test $*"; }
+  # The version before knows nothing of this. It only says how it was started, and what someone typed.
+  printf '%s\n' '#!/bin/sh' 'read -r code; echo "older: $* $code"' > /home/alex/oc-swarm/deploy/host
+  arch=$(docker version --format '{{.Server.Arch}}')
+  { echo "OpenCode Swarm 1.2.4"; echo; for part in worker tools; do
+    echo "download $part $arch sha256:$(printf x | sha256sum | cut -d ' ' -f 1) 1000000"; done; } > /tmp/message
+  chmod a+r /tmp/message
+  copy "commit -qam Older"
+  copy "tag -a -F /tmp/message v1.2.4"
+  copy "checkout -q v1.2.3 -- deploy/host"
+  copy "commit -qam Newer"
+  copy "branch -M main"
+  copy "init -q --bare ../origin.git"
+  copy "remote add origin ../origin.git"
+  copy "push -q origin main"
+  newest=$(copy "rev-parse HEAD")
+  stays() {
+    fails "server doesn't answer" '' "${as-}" ./deploy/host https://127.0.0.1:1 "$@"
+    ! grep -q "Taking version" "$said" && [ "$(copy "rev-parse HEAD")" = "$newest" ] || wrong "the copy was changed"
+  }
+  stays --build
+  # As root, Git would leave files that Alex can't change.
+  as=sudo
+  stays
+  as=
+  [ -z "$(find /home/alex/oc-swarm ! -user alex)" ] || wrong "not all of the copy is Alex's any more"
+  # Whoever has one of these had a host here before.
+  for one in $place $state; do mkdir $one; stays; rmdir $one; done
+  works 'the code
+' ./deploy/host $server --fingerprint 3f9a --no-tools
+  says "Taking version 1.2.4, because"
+  says "older: $server --fingerprint 3f9a --no-tools the code"
+  [ "$(copy "rev-parse HEAD")" = "$(copy "rev-parse v1.2.4^{commit}")" ] || wrong "the copy has another version"
+  copy "remote remove origin"
+  copy "tag -d v1.2.4" > /dev/null
+  copy "reset -q --hard v1.2.3"
+  rm -r /home/alex/origin.git
+
   step "a new host"
   host=$(ask POST /hosts -d '{"name":"Tower"}' | jq -r .id)
   shown=$(ask POST "/hosts/$host/code")

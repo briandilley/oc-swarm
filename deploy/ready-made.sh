@@ -42,6 +42,46 @@ changed. Tell the maintainers." ;;
   [ ! -f "downloads/$SWARM_VERSION-$arch/checksums" ] || carried=downloads/$SWARM_VERSION-$arch
 }
 
+# Whether this computer has nothing of a server yet. If Docker can't say so, it counts as having one.
+no_server_yet() {
+  [ ! -e secrets/encryption-key ] || return 1
+  there=$(docker ps -aq --filter "label=com.docker.compose.project=$project" 2>/dev/null) && [ -z "$there" ] || return 1
+  there=$(docker volume ls -q --filter "label=com.docker.compose.project=$project" 2>/dev/null) && [ -z "$there" ] || return 1
+  there=$(docker image ls -q "$image" 2>/dev/null) && [ -z "$there" ]
+}
+
+# main and develop get their commits some time before those are a version. Whoever clones in between would build
+# everything. So a copy that is exactly as it came goes back to the newest version that is out, and this starts the
+# script of that one instead. $1 is the script, $2 the parts that it needs, and the rest are its arguments.
+# If anything isn't sure, the copy stays as it is.
+take_finished_version() {
+  script=$1 parts=$2
+  shift 2
+  # Only once, whatever the other script does.
+  [ -z "${from_source-}${SWARM_TOOK_VERSION-}" ] || return 0
+  case $SWARM_VERSION in unknown | *changed) return 0 ;; *+*) ;; *) return 0 ;; esac
+  # With sudo, Git works in someone's own copy too, but then they couldn't change these files any more.
+  # shellcheck disable=SC3067 # All shells that run this know -O.
+  [ -O .. ] && [ -O ../.git ] || return 0
+  follows=$(../version --follows) || return 0
+  branch=main
+  [ "$follows" != beta ] || branch=develop
+  # Not one with commits of its own, and not an older one that someone chose.
+  here=$(git rev-parse --verify -q HEAD) &&
+    [ "$here" = "$(git rev-parse --verify -q "refs/remotes/origin/$branch")" ] || return 0
+  no_server_yet || return 0
+  finished=$(../version --newest "$follows" 2>/dev/null) || return 0
+  # It would be built too if it has no downloads for this computer.
+  # shellcheck disable=SC2086 # One word for each part.
+  (SWARM_VERSION=$finished && choose_source $parts && [ -z "$why" ]) >/dev/null 2>&1 || return 0
+  # Unlike --hard, this stops if it would replace a file of someone.
+  git reset -q --keep "refs/tags/v$finished" 2>/dev/null || return 0
+  echo "Taking version $finished, because what came after it isn't a finished version yet. To build that instead, end this, run
+git pull, and then the same command with --build."
+  # Git has replaced this file by now, so nothing here may run any more.
+  exec env SWARM_TOOK_VERSION=yes "./$script" "$@"
+}
+
 sum_of() {
   echo "$downloads" | awk -v part="$1" '$1 == part { print $2 }'
 }

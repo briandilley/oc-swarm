@@ -649,6 +649,170 @@ async fn a_new_server_is_downloaded_or_nothing_starts() {
     assert!(builder.exists());
 }
 
+/// A branch gets its commits some time before they are a version.
+#[tokio::test]
+async fn a_new_copy_goes_back_to_the_newest_version_that_is_out() {
+    let home = Installation::new().await;
+    home.has_downloads();
+    home.write("deploy/gone", "");
+    home.comes_from_git().await;
+    home.git("switch -q -c develop").await;
+    let head = async || home.git("rev-parse HEAD").await;
+    let push = async |contents: &str| {
+        home.write("deploy/notes", contents);
+        home.git("add -A").await;
+        home.git("commit -q -m Next").await;
+        home.git("push -q origin HEAD:refs/heads/main HEAD:refs/heads/develop")
+            .await;
+    };
+    let publish = async |version: &str, file: &str, contents: &str, program: &str| {
+        home.publish_beta_with(version, file, contents, |commit| {
+            home.build_downloads(version, commit, program, "amd64")
+        })
+        .await;
+        home.git("fetch -q origin").await;
+        let to = format!("reset -q --hard v{version}");
+        home.git(&to).await;
+        head().await
+    };
+    let image = home.path("stand-in/images/oc-swarm-server:local");
+    fs::remove_file(&image).unwrap();
+
+    // Nothing gets here, so that no server is left for the next one.
+    let nothing_comes = "case \"$1 $*\" in \"pull \"* | *\" build \"*) exit 1 ;; esac";
+    let start = async |arguments: &[&str], docker: &str| {
+        let _ = fs::remove_file(home.path("deploy/secrets/encryption-key"));
+        home.break_docker(&format!("{docker}\n{nothing_comes}"));
+        let ended = home.run("start", arguments).await;
+        assert!(!ended.worked, "{}", ended.text);
+        ended.text
+    };
+    let stays = async |why: &str, arguments: &[&str], docker: &str| {
+        let before = (head().await, home.git("status --porcelain -b").await);
+        let said = start(arguments, docker).await;
+        assert!(
+            said.contains("Building the server from source"),
+            "{why}: {said}"
+        );
+        assert!(!said.contains("Taking version"), "{why}: {said}");
+        let after = (head().await, home.git("status --porcelain -b").await);
+        assert_eq!(before, after, "{why}");
+    };
+
+    push("zero").await;
+    stays("no version yet", &[], "").await;
+
+    let program = home.program("first", "");
+    let first = publish("0.1.0-beta.1", "deploy/notes", "one", &program).await;
+    home.git("rm -q deploy/gone").await;
+    push("two").await;
+    let newest = head().await;
+    stays("--build", &["--build"], "").await;
+    home.write("deploy/notes", "mine");
+    stays("a changed file", &[], "").await;
+    home.git("commit -q -a -m Mine").await;
+    stays("an own commit", &[], "").await;
+    home.git("reset -q --hard origin/develop").await;
+    home.git("switch -q -c mine").await;
+    stays("another branch", &[], "").await;
+    home.git("switch -q --detach").await;
+    stays("no branch", &[], "").await;
+    home.git("switch -q develop").await;
+    home.git("update-ref -d refs/remotes/origin/develop").await;
+    stays("no branch at the other end", &[], "").await;
+    home.git("fetch -q origin").await;
+    stays(
+        "a container",
+        &[],
+        "[ \"$1\" != ps ] || { echo 0123; exit; }",
+    )
+    .await;
+    stays(
+        "a volume",
+        &[],
+        "[ \"$1\" != volume ] || { echo swarm; exit; }",
+    )
+    .await;
+    stays("Docker says nothing", &[], "[ \"$1\" != ps ] || exit 1").await;
+    let files = home.path("stand-in/files/v0.1.0-beta.1");
+    let hidden = home.path("stand-in/hidden");
+    fs::rename(&files, &hidden).unwrap();
+    stays("a version that isn't out yet", &[], "").await;
+    fs::rename(&hidden, &files).unwrap();
+    // The version has one with this name.
+    home.write("deploy/gone", "mine");
+    stays("a file in the way", &[], "").await;
+    assert_eq!(home.read("deploy/gone"), "mine");
+    fs::remove_file(home.path("deploy/gone")).unwrap();
+
+    // With the key of a server, whatever Docker says.
+    let key = "deploy/secrets/encryption-key";
+    home.write(key, "0123");
+    home.break_docker(nothing_comes);
+    let there = home.run("start", &[]).await;
+    assert!(!there.text.contains("Taking version"), "{}", there.text);
+    assert_eq!(head().await, newest);
+    fs::remove_file(home.path(key)).unwrap();
+
+    // Now nothing is in the way. Settings and other files stay.
+    home.break_docker("");
+    home.write("deploy/mine", "mine");
+    let settings = home.read("deploy/.env") + "SWARM_TIME_ZONE=Europe/Berlin\n";
+    home.write("deploy/.env", &settings);
+    let started = home.run("start", &[]).await;
+    assert!(started.worked, "{}", started.text);
+    let says = "Taking version 0.1.0-beta.1, because";
+    assert_eq!(started.text.matches(says).count(), 1, "{}", started.text);
+    assert!(
+        started
+            .text
+            .contains("Downloading the server, version 0.1.0-beta.1.")
+    );
+    assert_eq!(home.runs(), program);
+    assert_eq!(head().await, first);
+    assert_eq!(home.git("symbolic-ref --short HEAD").await, "develop");
+    assert_eq!(home.read("deploy/mine"), "mine");
+    assert!(home.read("deploy/.env").contains("Europe/Berlin"));
+    fs::remove_file(home.path("deploy/mine")).unwrap();
+}
+
+/// The version that it goes back to can be from before a script knew about this.
+#[tokio::test]
+async fn a_new_copy_starts_the_script_of_an_older_version_once() {
+    let home = Installation::new().await;
+    home.has_downloads();
+    home.comes_from_git().await;
+    home.git("switch -q -c develop").await;
+    let now = home.read("deploy/start");
+    let version = "0.1.0-beta.1";
+    home.publish_beta_with(
+        version,
+        "deploy/start",
+        "#!/bin/sh\necho \"older: $# $PWD\"\n",
+        |commit| home.build_downloads(version, commit, "none", "amd64"),
+    )
+    .await;
+    home.git("fetch -q origin").await;
+    home.git("reset -q --hard v0.1.0-beta.1").await;
+    home.write("deploy/start", &now);
+    home.write("deploy/new", "");
+    home.git("add -A").await;
+    home.git("commit -q -m Next").await;
+    home.git("push -q origin develop").await;
+    fs::remove_file(home.path("stand-in/images/oc-swarm-server:local")).unwrap();
+
+    let started = home.run("start", &[]).await;
+    assert!(started.worked, "{}", started.text);
+    assert_eq!(
+        started.text.matches("older: 0 ").count(),
+        1,
+        "{}",
+        started.text
+    );
+    assert_eq!(started.text.matches("Taking version").count(), 1);
+    assert!(!home.path("deploy/new").exists());
+}
+
 /// Guides come out without a version, so most copies are some commits after the newest one.
 #[tokio::test]
 async fn newer_guides_change_nothing_about_a_server() {

@@ -463,6 +463,12 @@ check_docker
 exec 9< ./host
 ! command -v flock >/dev/null || flock -n 9 || fail "This runs already, in another terminal."
 check_others
+# The same as for a new server. If there is one with this copy, the copy has to stay as it is.
+if [ -n "$server" ] && [ ! -e "$place" ] && [ ! -e "$unit" ] && [ ! -e "$state" ]; then
+  set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again}
+  [ -n "$tools" ] || set -- "$@" --no-tools
+  take_finished_version host "worker ${tools:+tools}" "$@"
+fi
 choose_way
 look_at_state
 now=$(installed)
