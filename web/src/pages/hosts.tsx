@@ -17,7 +17,7 @@ import {
 } from "@mantine/core"
 import { useDisclosure } from "@mantine/hooks"
 import { modals } from "@mantine/modals"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 
 import {
@@ -397,25 +397,46 @@ function ModelAddresses({ host, all }: { host: Host; all: HostAddress[] }) {
 
 const GET_FILES = "git clone https://github.com/briandilley/oc-swarm.git\ncd oc-swarm"
 
-function ByHand({ command }: { command: string }) {
+function Another({ way, children }: { way: string; children: ReactNode }) {
   const [opened, { toggle }] = useDisclosure(false)
   return (
     <div>
       <Anchor component="button" type="button" size="sm" onClick={toggle} aria-expanded={opened}>
-        On a Mac, or by hand
+        {way}
       </Anchor>
       <Collapse expanded={opened}>
         <Stack gap="xs" mt="xs">
-          <Text size="sm">
-            Build the worker there first, as the guide says. Then run this instead, and enter the same code. A worker that you start
-            by hand also needs something that keeps it running.
-          </Text>
-          <ToCopy label="Command by hand" value={command} />
+          {children}
         </Stack>
       </Collapse>
     </div>
   )
 }
+
+function ByHand({ command }: { command: string }) {
+  return (
+    <Another way="On a Mac, or by hand">
+      <Text size="sm">
+        Build the worker there first, as the guide says. Then run this instead, and enter the same code. A worker that you start
+        by hand also needs something that keeps it running.
+      </Text>
+      <ToCopy label="Command by hand" value={command} />
+    </Another>
+  )
+}
+
+/** For people who change the source, and for a server that somebody built from it. */
+function FromSource({ command }: { command: string }) {
+  return (
+    <Another way="From a copy of the source">
+      <Text size="sm">For people who change the swarm themselves. Run these instead, and enter the same code.</Text>
+      <ToCopy label="Get the source, if it isn't there yet" value={GET_FILES} />
+      <ToCopy label="Command in that copy" value={command} />
+    </Another>
+  )
+}
+
+type JoinCode = { code: string; install?: string; command: string; fromSource: string; byHand: string }
 
 function HostDetails({ host }: { host: HostWithDetails }) {
   const path = `/hosts/${host.id}`
@@ -424,19 +445,33 @@ function HostDetails({ host }: { host: HostWithDetails }) {
   const change = useChange((body: { draining: boolean }) => request("PATCH", path, body))
   const revoke = useChange(() => request("POST", `${path}/revoke`))
   const remove = useChange(() => request("DELETE", path), { done: () => navigate("/hosts") })
-  const createCode = useChange(() => request<{ code: string; command: string; byHand: string }>("POST", `${path}/code`), {
-    done: ({ code, command, byHand }) =>
+  const createCode = useChange(() => request<JoinCode>("POST", `${path}/code`), {
+    done: ({ code, install, command, fromSource, byHand }) => {
+      // Without this, it would only update a host that has joined.
+      const whole = (command: string) => (host.joined ? `${command} --join-again` : command)
       reveal({
         title: `Code for ${host.name}`,
         about: "On the host, which needs Linux, run these commands and enter the code when it asks. The code works once, for one hour, and won't be shown again.",
         items: [
-          { label: "Get the swarm's files, if they aren't there yet", value: GET_FILES },
-          // Without this, it would only update a host that has joined.
-          { label: "Command", value: host.joined ? `${command} --join-again` : command },
+          ...(install
+            ? [
+                { label: "Get the program oc-swarm in this server's version", value: install },
+                { label: "Command", value: whole(command) },
+              ]
+            : [
+                { label: "Get the swarm's files, if they aren't there yet", value: GET_FILES },
+                { label: "Command", value: whole(fromSource) },
+              ]),
           { label: "Code", value: code },
         ],
-        more: <ByHand command={byHand} />,
-      }),
+        more: (
+          <>
+            {install && <FromSource command={whole(fromSource)} />}
+            <ByHand command={byHand} />
+          </>
+        ),
+      })
+    },
   })
 
   return (

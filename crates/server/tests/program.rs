@@ -426,6 +426,21 @@ async fn whoever_may_not_use_docker_hears_that_and_not_that_there_is_nothing() {
     let status = home.works(&["status"]).await;
     assert!(status.contains(&format!("{as_root} status")), "{status}");
     assert!(!status.contains("Nothing of the swarm"), "{status}");
+
+    // A host needs root anyway. sudo doesn't look where someone's own programs are, so it gets the whole path. The
+    // places to download from are in this user's folder, which root doesn't read.
+    home.installation
+        .write("bin/sudo", "#!/bin/sh\necho \"as root: $*\"\n");
+    let sudo = home.installation.path("bin/sudo");
+    fs::set_permissions(sudo, fs::Permissions::from_mode(0o755)).unwrap();
+    let host = ["host", "https://192.168.1.20:8080", "--fingerprint", "3f9a"];
+    let said = home.works(&host).await;
+    assert!(
+        said.contains("as root: -H env SWARM_IMAGES_FROM="),
+        "{said}"
+    );
+    let command = format!("{} {}\n", home.program.display(), host.join(" "));
+    assert!(said.ends_with(&command), "{said}");
 }
 
 #[tokio::test]
@@ -438,7 +453,11 @@ async fn a_program_without_downloads_says_so_before_it_changes_anything() {
         .write("bin/sudo", "#!/bin/sh\necho 'It asked for a password'\n");
     let sudo = home.installation.path("bin/sudo");
     fs::set_permissions(sudo, fs::Permissions::from_mode(0o755)).unwrap();
-    for command in [&["update"][..], &["update", "beta"]] {
+    for command in [
+        &["host"][..],
+        &["host", "https://192.168.1.20:8080"],
+        &["update"],
+    ] {
         let ended = home.installation.run_program(&own, command).await;
         let text = &ended.text;
         assert!(!ended.worked, "{text}");

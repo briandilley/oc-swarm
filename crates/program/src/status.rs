@@ -3,11 +3,9 @@
 use std::{fs, path::Path, process::Command};
 
 use crate::{
-    Computer, Server, answer, is_refused_by_docker, release::Release, server_of_others,
+    Computer, Server, answer, host, is_refused_by_docker, release::Release, server_of_others,
     settings::Settings, system,
 };
-
-const WORKER: &str = "/usr/local/lib/swarm-worker/swarm-worker";
 
 pub fn show(computer: &Computer, release: &Release) -> anyhow::Result<()> {
     println!("oc-swarm {}", release.version());
@@ -87,16 +85,10 @@ fn newest_backup(folder: &Path) -> Option<String> {
 }
 
 fn about_host() -> Option<Vec<String>> {
-    if !Path::new(WORKER).exists() {
+    if !host::is_here() {
         return None;
     }
-    let version = answer(Command::new(WORKER).arg("--version")).unwrap_or_default();
-    let version = version
-        .trim()
-        .rsplit(' ')
-        .next()
-        .unwrap_or_default()
-        .to_owned();
+    let version = host::version().unwrap_or_else(|| "unknown".into());
     let runs = answer(Command::new("systemctl").args(["is-active", "swarm-worker"])).is_some();
     let runs = if runs { "runs" } else { "doesn't run" };
     let mut lines = vec![format!("Host: its worker {runs}, version {version}")];

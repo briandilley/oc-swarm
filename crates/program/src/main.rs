@@ -2,6 +2,7 @@
 //! `deploy/`, which it carries. ADR 0069 says why.
 
 mod github;
+mod host;
 mod release;
 mod scripts;
 mod settings;
@@ -58,6 +59,12 @@ enum Task {
         /// The program from before starts the new one with this, so it always has to work.
         #[arg(long, hide = true)]
         rest: bool,
+    },
+    /// Make this computer a host, with the command from the host's page. For more: oc-swarm host --help
+    #[command(disable_help_flag = true)]
+    Host {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        arguments: Vec<OsString>,
     },
     /// Say what runs on this computer, and which version
     Status,
@@ -370,6 +377,7 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
             start_server(computer, &release, option.as_slice())
         }
         Some(Task::Update { to, rest }) => update::update(computer, &release, to.as_deref(), rest),
+        Some(Task::Host { arguments }) => host::run(computer, &release, &arguments),
         Some(Task::Status) => status::show(computer, &release),
         Some(Task::Settings { setting }) => {
             let Some(setting) = setting else {

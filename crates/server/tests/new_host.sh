@@ -276,7 +276,7 @@ first_half() {
   host=$(ask POST /hosts -d '{"name":"Tower"}' | jq -r .id)
   shown=$(ask POST "/hosts/$host/code")
   code=$(echo "$shown" | jq -r .code)
-  command=$(echo "$shown" | jq -r .command)
+  command=$(echo "$shown" | jq -r .fromSource)
   fails "didn't join" 'a-wrong-code
 ' "$command"
   [ -z "$(ls $place)" ] && [ ! -e /etc/systemd/system/swarm-worker.service ] || wrong "something is there already"
@@ -629,7 +629,7 @@ second_half() {
   wait_for 'is_online "$host"'
   before=$(systemctl show -p MainPID --value my-swarm)
   fails "as the service my-swarm" '' ./deploy/host
-  fails "as the service my-swarm" '' "$(echo "$shown" | jq -r .command)"
+  fails "as the service my-swarm" '' "$(echo "$shown" | jq -r .fromSource)"
   [ "$(systemctl show -p MainPID --value my-swarm)" = "$before" ] && is_online "$host" || wrong "it was changed"
   systemctl disable -q --now my-swarm
   # In a terminal, and with nothing that would start it again.
@@ -652,7 +652,137 @@ second_half() {
   says "it isn't connected, as before"
   systemctl start server
   wait_for 'is_online "$host"' 90
+
+  with_the_program
   step "done"
+}
+
+# Without any source, as the host's page says. Files here stand in for what GitHub says. A program of a test has its version
+# at its end, and its worker and server only say that they are for development.
+with_the_program() {
+  step "a host with the program oc-swarm"
+  ask DELETE "/hosts/$host"
+  wait_for 'journalctl -q -o cat -u swarm-worker | grep -q "removed this host"' 60
+  works '' ./deploy/host --remove
+  rm -r $state /home/alex/oc-swarm
+  mkdir /home/alex/oc-swarm && chown alex: /home/alex/oc-swarm
+  arch=$(/usr/bin/docker version --format '{{.Server.Arch}}')
+  files=/tests/files
+  rm -rf $files
+  mkdir -p $files/about/git/ref/tags $files/about/git/tags $files/about/compare
+  cat > /tests/files.mjs <<'END'
+import { createReadStream } from "node:fs"
+import { createServer } from "node:http"
+createServer((request, response) => {
+  const file = createReadStream(`/files${decodeURIComponent(request.url)}`)
+  file.on("error", () => response.writeHead(404).end()).on("open", () => file.pipe(response))
+}).listen(9000, "127.0.0.1")
+END
+  docker run -d --name files --network host -v $files:/files:ro -v /tests/files.mjs:/files.mjs:ro node:24-alpine node /files.mjs > /dev/null
+  commit() { printf '%040d' "$(echo "$1" | tr -d .)"; }
+  # Leaves the program in /tests/programs/$1.
+  release() {
+    new_worker "$1"
+    folder=$files/v$1
+    mkdir -p "$folder" "/tests/programs/$1"
+    worker=$folder/oc-swarm-worker-linux-$arch.tar.gz program=$folder/oc-swarm-linux-$arch.tar.gz
+    tar -C /tests/next -czf "$worker" .
+    line() { echo "download $1 $arch sha256:$(sha256sum < "$2" | cut -d ' ' -f 1) $(wc -c < "$2")"; }
+    lines=$(line worker "$worker"; line server "$worker")
+    { cat /tests/oc-swarm; printf '\n# release for tests\nversion %s\ncommit %s\n%s\n' "$1" "$(commit "$1")" "$lines"; } > "/tests/programs/$1/oc-swarm"
+    chmod 755 "/tests/programs/$1/oc-swarm"
+    tar -C "/tests/programs/$1" -czf "$program" oc-swarm
+    jq -n --arg sha "tag-$1" '{ object: { type: "tag", sha: $sha } }' > "$files/about/git/ref/tags/v$1"
+    jq -n --arg tag "v$1" --arg sha "$(commit "$1")" --arg message "OpenCode Swarm $1
+
+$lines
+$(line program "$program")" '{ tag: $tag, message: $message, object: { type: "commit", sha: $sha } }' > "$files/about/git/tags/tag-$1"
+    # Whatever came before is part of it.
+    for older in $versions; do
+      echo '{ "status": "ahead" }' > "$files/about/compare/$(commit "$older")...$(commit "$1")?per_page=1"
+      echo '{ "status": "behind" }' > "$files/about/compare/$(commit "$1")...$(commit "$older")?per_page=1"
+    done
+    versions="$versions $1"
+    chmod -R a+rX $files
+  }
+  versions=''
+  release 1.3.0
+  install -m 755 /tests/programs/1.3.0/oc-swarm /usr/local/bin/oc-swarm
+  for one in SWARM_FILES_FROM=http://127.0.0.1:9000 SWARM_RELEASES_FROM=http://127.0.0.1:9000/about; do
+    works '' oc-swarm settings $one
+  done
+
+  host=$(ask POST /hosts -d '{"name":"Attic"}' | jq -r .id)
+  shown=$(ask POST "/hosts/$host/code")
+  command=$(echo "$shown" | jq -r .command)
+  code=$(echo "$shown" | jq -r .code)
+  fails "The code isn't part of it" '' "$command $code"
+  ! grep -qF -- "$code" "$said" || wrong "it shows the code"
+  works '' oc-swarm host --help
+  says "oc-swarm host <server> [--fingerprint <fingerprint>]"
+  works "$code
+" "$command --no-tools"
+  cat "$said"
+  says "Downloading the worker, version 1.3.0."
+  says "This host is online."
+  says "To update it later: oc-swarm update"
+  ! grep -q "deploy/" "$said" || wrong "it names a script"
+  is_online "$host" || wrong "it isn't online"
+  [ "$(cat $state/server-version)" = development ] || wrong "the worker doesn't keep the version of its server"
+  works '' oc-swarm status
+  says "Host: its worker runs"
+
+  # Nothing that is out fits such a server.
+  before=$(process)
+  release 1.3.1
+  works '' oc-swarm update
+  says "Somebody built the server from source, as version development"
+  [ "$(process)" = "$before" ] || wrong "the worker was changed"
+
+  # As if the server had that version. The worker writes down the real one again once it is online.
+  printf 1.3.1 > $state/server-version
+  works '' oc-swarm update
+  cat "$said"
+  says "This program has version 1.3.1 now. Before, it was 1.3.0."
+  says "Downloading the worker, version 1.3.1."
+  [ "$(/usr/local/bin/oc-swarm --version)" = "oc-swarm 1.3.1" ] || wrong "the program is still the old one"
+  [ "$(stat -c '%U %a' /usr/local/bin/oc-swarm)" = "root 755" ] || wrong "the program belongs to someone else now"
+  [ "$(process)" != "$before" ] || wrong "the old worker still runs"
+  is_online "$host" || wrong "it isn't online"
+
+  # A newer program, for a server that isn't as new.
+  release 1.3.2
+  release 1.3.3
+  install -m 755 /tests/programs/1.3.3/oc-swarm /usr/local/bin/oc-swarm
+  before=$(process)
+  printf 1.3.2 > $state/server-version
+  works '' oc-swarm host
+  cat "$said"
+  says "The server has version 1.3.2, so this gets the program of that version for the host."
+  says "The worker has version 1.3.2."
+  [ "$(/usr/local/bin/oc-swarm --version)" = "oc-swarm 1.3.3" ] || wrong "the program went back"
+  [ "$(process)" != "$before" ] || wrong "the old worker still runs"
+  is_online "$host" || wrong "it isn't online"
+
+  # A worker from before it kept that, and one that doesn't work.
+  before=$(process)
+  rm $state/server-version
+  works '' oc-swarm update
+  says "is too old to know that. So this brings it to version 1.3.3"
+  [ "$(process)" != "$before" ] || wrong "the old worker still runs"
+  cp /tests/next/swarm-worker /tests/kept
+  printf '#!/bin/sh\n[ "$1" != --version ] || exit 0\necho "it is broken"\nexit 1\n' > /tests/next/swarm-worker
+  release 1.3.4
+  printf 1.3.4 > $state/server-version
+  fails "The worker from before runs again, and this host is online." '' oc-swarm update
+  says "The host wasn't updated, as it says above. To try again: oc-swarm update"
+  is_online "$host" || wrong "it isn't online"
+  mv /tests/kept /tests/next/swarm-worker
+
+  fails 'type remove:' '' oc-swarm host --remove
+  works 'remove
+' oc-swarm host --remove
+  [ ! -e $place ] || wrong "something is left"
 }
 
 if [ -f /root/known ]; then

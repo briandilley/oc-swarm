@@ -189,7 +189,10 @@ async fn hosts_join_with_the_shown_command_and_accept_no_other_server() {
     let shown = done(alex.post(&format!("{page}/code"), Value::Null).await).await;
     let known = fingerprint_of(&server).await;
     let whole = format!("https://192.168.1.20:8080 --fingerprint {known}");
-    assert_eq!(shown["command"], format!("./deploy/host {whole}"));
+    assert_eq!(shown["command"], format!("oc-swarm host {whole}"));
+    assert_eq!(shown["fromSource"], format!("./deploy/host {whole}"));
+    // Nobody published the server of a test.
+    assert_eq!(shown["install"], Value::Null);
     assert_eq!(shown["byHand"], format!("swarm-worker join {whole}"));
     let code = shown["code"].as_str().unwrap();
 

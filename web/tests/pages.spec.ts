@@ -141,6 +141,21 @@ test("Alex joins a host and adds machines", async () => {
   await heading(alex, "Home server")
   await expect(alex.getByText("Not joined yet")).toBeVisible()
 
+  // A version that everybody can get, which the server of these tests isn't.
+  const install = "curl -fsSL https://ocswarm.com/install | sh -s -- 0.1.0"
+  await alex.route("**/api/hosts/*/code", async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...(await response.json()), install } })
+  })
+  await press(alex, "Create a code")
+  await expect(dialog(alex).getByText(install)).toBeVisible()
+  await expect(dialog(alex).getByText(`oc-swarm host ${swarm.url}`)).toBeVisible()
+  await expect(dialog(alex).getByText("./deploy/host")).toBeHidden()
+  await dialog(alex).getByRole("button", { name: "From a copy of the source" }).click()
+  await expect(dialog(alex).getByText(`./deploy/host ${swarm.url}`)).toBeVisible()
+  await dialog(alex).getByRole("button", { name: "Done" }).click()
+  await alex.unroute("**/api/hosts/*/code")
+
   await press(alex, "Create a code")
   await expect(dialog(alex).getByText("git clone https://github.com/briandilley/oc-swarm.git")).toBeVisible()
   await expect(dialog(alex).getByText(`./deploy/host ${swarm.url}`)).toBeVisible()

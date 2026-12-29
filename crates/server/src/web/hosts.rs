@@ -22,6 +22,7 @@ use crate::{
     limits::{AgentSizeChange, LimitsChange, NEGATIVE, OwnShare, Share, SharesChange, TakenView},
     name::Name,
     sandboxes::{MachineUsage, Networks, Sandboxes, Unowned},
+    settings::VERSION,
     sleep::SleepTimes,
 };
 
@@ -283,8 +284,13 @@ async fn delete_unowned(
 #[serde(rename_all = "camelCase")]
 struct JoinCode {
     code: String,
-    /// In a copy of this project, on Linux.
+    /// Gets the program `oc-swarm` in this server's version. Missing if nobody published that one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    install: Option<String>,
+    /// With that program, on Linux.
     command: String,
+    /// The same in a copy of this project, for people who change it.
+    from_source: String,
     /// Where someone has built the worker themselves.
     by_hand: String,
 }
@@ -303,9 +309,23 @@ async fn create_code(
     let server = format!("{server}{}", fingerprint.unwrap_or_default());
     Ok(Json(JoinCode {
         code: code.ok_or(Problem::NOT_FOUND)?.reveal().to_owned(),
-        command: format!("./deploy/host {server}"),
+        install: install_command(VERSION),
+        command: format!("oc-swarm host {server}"),
+        from_source: format!("./deploy/host {server}"),
         by_hand: format!("swarm-worker join {server}"),
     }))
+}
+
+/// The host gets the version of its server, and not a newer one that the server may not understand.
+fn install_command(version: &str) -> Option<String> {
+    let (number, beta) = match version.split_once("-beta.") {
+        Some((number, beta)) => (number, Some(beta)),
+        None => (version, None),
+    };
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|one| one.is_ascii_digit());
+    let is_published =
+        number.split('.').count() == 3 && number.split('.').chain(beta).all(is_number);
+    is_published.then(|| format!("curl -fsSL https://ocswarm.com/install | sh -s -- {version}"))
 }
 
 #[derive(Deserialize)]
@@ -474,4 +494,31 @@ async fn remove_exception(
 ) -> Result<StatusCode, Problem> {
     let saved = hosts.set_exception(&by, machine, person, None);
     saved.await?.or_problem("person", "")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_versions_that_everybody_can_get_have_a_command() {
+        for version in ["0.1.0", "0.1.0-beta.12"] {
+            let command = install_command(version).unwrap();
+            assert!(
+                command.ends_with(&format!(" | sh -s -- {version}")),
+                "{command}"
+            );
+        }
+        for version in [
+            "development",
+            "unknown",
+            "0.1.0+3",
+            "0.1.0-beta.2+3.changed",
+            "0.1",
+            "1.2.x",
+            "1.2.3; rm",
+        ] {
+            assert_eq!(install_command(version), None, "{version}");
+        }
+    }
 }

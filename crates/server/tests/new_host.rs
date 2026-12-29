@@ -68,6 +68,17 @@ fn one_command_makes_a_host_and_updates_and_removes_it() {
     ] {
         fs::copy(source.join(name), project.join(name)).unwrap();
     }
+    let program = files.join("oc-swarm");
+    let from = programs.join("oc-swarm");
+    assert!(
+        from.exists(),
+        "cargo build -p swarm-program has to run first"
+    );
+    run(
+        "strip",
+        &["--strip-debug", "-o", text(&program), text(&from)],
+    );
+    make_executable(&program);
     let images = files.join("images.tar");
     let registry = "docker image inspect registry:2 > /dev/null 2>&1 || docker pull -q registry:2";
     run("sh", &["-c", registry]);

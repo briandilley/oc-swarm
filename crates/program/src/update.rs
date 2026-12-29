@@ -1,4 +1,5 @@
-//! Brings this program and then the server to a newer version. Nothing starts that by itself.
+//! Brings everything on this computer to a newer version: this program, then the server, and then the host. Nothing starts
+//! that by itself.
 
 use std::{
     env, fs,
@@ -11,22 +12,26 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Computer, Server, check_docker,
-    github::{GitHub, NO_CURL, Version, curl},
-    not_of_others,
+    github::{GitHub, NO_CURL, Version, curl, is_version},
+    host, not_of_others,
     release::Release,
     scripts::Scripts,
     settings::Settings,
     system,
 };
 
-const INSTALL: &str = "curl -fsSL https://ocswarm.com/install | sh";
+pub const INSTALL: &str = "curl -fsSL https://ocswarm.com/install | sh";
 /// Nothing in there is larger. Without a limit, a small file could fill the disk.
 const LARGEST: u64 = 200 << 20;
 
 /// What people can ask for.
 enum Wanted {
-    Newest { beta: bool },
+    Newest {
+        beta: bool,
+    },
     Exactly(String),
+    /// Only a host is here, and this is what its server has.
+    OfServer(String),
 }
 
 /// `rest` is for a program that the one from before has just started. Every later version has to understand that.
@@ -43,23 +48,53 @@ pub fn update(
         );
     }
     not_of_others(computer)?;
+    // A server's own user has to do it, and that one may use Docker.
+    if host::is_here() && !computer.has_server() {
+        let arguments: Vec<_> = wanted
+            .map(Into::into)
+            .into_iter()
+            .chain(rest.then(|| "--rest".into()))
+            .collect();
+        host::with_docker(computer, "update", &arguments)?;
+    }
     computer.make_folder()?;
     let _only_one = system::lock(&computer.folder.join("update.lock"))?
         .context("An update runs already, in another terminal. Nothing was changed.")?;
     let github = GitHub::of(computer)?;
+    if !rest && host::is_here() {
+        host::ask_for_root()?;
+    }
     if !rest
         && let Some(wanted) = wanted_by(computer, release, wanted)?
         && let Some(program) = update_program(computer, release, &github, &wanted)?
     {
-        // The new one brings the server to its own version, with its own scripts.
+        // The new one brings the server and the host to its own version, with its own scripts.
         let mut command = std::process::Command::new(&program);
         let error = system::become_command(command.args(["update", "--rest"]));
         return Err(anyhow::Error::from(error).context(format!(
-                "The new program {} doesn't start. The server runs as before. Install it again:\n  {INSTALL}",
+                "The new program {} doesn't start. The server and the host run as before. Install it again:\n  {INSTALL}",
                 program.display()
             )));
     }
-    update_server(computer, release, &github)
+    let had = host::is_here().then(host::version_of_server).flatten();
+    if update_server(computer, release, &github)? {
+        wait_for_worker(release, had.as_deref());
+    }
+    if host::is_here() {
+        host::update(computer, release, &github)?;
+    }
+    Ok(())
+}
+
+/// The host here may belong to the server that was just updated. Its worker hears the new version once it is back.
+fn wait_for_worker(release: &Release, had: Option<&str>) {
+    for _ in 0..20 {
+        let now = host::is_here().then(host::version_of_server).flatten();
+        if now.is_none() || now.as_deref() != had || now.as_deref() == Some(release.version()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 /// Remembers the choice between stable versions and betas. Without one, a beta follows betas.
@@ -76,6 +111,11 @@ fn wanted_by(
             return Ok(Some(Wanted::Exactly(
                 version.trim_start_matches('v').into(),
             )));
+        }
+        // Then this program follows the server of the host, or stays if nobody knows that one's version.
+        None if host::is_here() && !computer.has_server() => {
+            let version = host::version_of_server().filter(|version| is_version(version));
+            return Ok(version.map(Wanted::OfServer));
         }
         None => match fs::read_to_string(&file).unwrap_or_default().trim() {
             "stable" => false,
@@ -99,7 +139,7 @@ fn update_program(
 ) -> anyhow::Result<Option<PathBuf>> {
     let here = release.version();
     let (name, kind) = match wanted {
-        Wanted::Exactly(name) => (name.clone(), None),
+        Wanted::Exactly(name) | Wanted::OfServer(name) => (name.clone(), None),
         Wanted::Newest { beta } => {
             let kind = if *beta { "beta" } else { "stable version" };
             let Some(name) = github.newest(*beta)? else {
@@ -119,6 +159,12 @@ fn update_program(
     let version = github.version(&name)?;
     // An older server can't use a newer database, and a beta can have more than a stable version that came out later.
     if !github.has_all(release.commit(), &version.commit)? {
+        if matches!(wanted, Wanted::OfServer(_)) {
+            println!(
+                "This program keeps {here}, because its server has {name}, which doesn't have all of that."
+            );
+            return Ok(None);
+        }
         let Some(kind) = kind else {
             bail!(
                 "Version {here} has something that {name} doesn't have, so this doesn't go back to it. Nothing was changed."
@@ -155,7 +201,11 @@ fn update_program(
 }
 
 /// Downloads the program into a folder that only this user can change, and checks it before anything runs.
-fn get_program(computer: &Computer, github: &GitHub, version: &Version) -> anyhow::Result<PathBuf> {
+pub fn get_program(
+    computer: &Computer,
+    github: &GitHub,
+    version: &Version,
+) -> anyhow::Result<PathBuf> {
     let Some(download) = version.download(system::PROGRAM, system::PROCESSOR)? else {
         bail!(
             "Version {} has no program oc-swarm for this kind of computer. Nothing was changed.",
@@ -243,10 +293,10 @@ fn unpack(archive: &[u8]) -> anyhow::Result<Vec<u8>> {
     bail!("It has no program");
 }
 
-/// The script makes a backup first, and goes back by itself.
-fn update_server(computer: &Computer, release: &Release, github: &GitHub) -> anyhow::Result<()> {
+/// The script makes a backup first, and goes back by itself. Returns whether anything changed.
+fn update_server(computer: &Computer, release: &Release, github: &GitHub) -> anyhow::Result<bool> {
     if !computer.has_server() {
-        return Ok(());
+        return Ok(false);
     }
     check_docker()?;
     let here = release.version();
@@ -267,12 +317,14 @@ fn update_server(computer: &Computer, release: &Release, github: &GitHub) -> any
         }
         println!("The server has version {here} already.");
         scripts.remove_others(computer);
-        return Ok(());
+        return Ok(false);
     }
     if let Some((version, commit)) = &there
         && !github.has_all(commit, release.commit())?
     {
-        bail!("The server has version {version}, which isn't all in {here}. So it stays as it is.");
+        bail!(
+            "The server has version {version}, which isn't all in {here}. So it stays as it is, and so does the host."
+        );
     }
     println!("\nBringing the server to version {here}, after a backup.");
     let scripts = Scripts::own(computer, release)?;
@@ -281,7 +333,7 @@ fn update_server(computer: &Computer, release: &Release, github: &GitHub) -> any
     if !status.success() {
         let version = there.map_or_else(|| "from before".into(), |(version, _)| version);
         bail!(
-            "\nThe server stays at version {version}, as it says above. This program has version {here} \
+            "\nThe server stays at version {version}, as it says above, and so does the host. This program has version {here} \
              already, and goes on with the server as it is. To try again: oc-swarm update"
         );
     }
@@ -294,5 +346,5 @@ fn update_server(computer: &Computer, release: &Release, github: &GitHub) -> any
             computer.folder.join("backups").display()
         );
     }
-    Ok(())
+    Ok(true)
 }

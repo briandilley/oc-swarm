@@ -112,8 +112,12 @@ pub fn become_command(command: &mut Command) -> io::Error {
     command.exec()
 }
 
+/// Where `deploy/host` puts the worker, and where that keeps what it knows, which only its user can read.
+pub const WORKER: &str = "/usr/local/lib/swarm-worker/swarm-worker";
+pub const HOST_FOLDER: &str = "/var/lib/swarm-worker";
+
 /// Whoever is root already needs no sudo, and may not have it.
-fn as_root(program: &str) -> Command {
+pub fn as_root(program: &str) -> Command {
     if is_root() {
         return Command::new(program);
     }
@@ -148,6 +152,18 @@ pub fn with_sudo() -> String {
     } else {
         format!("sudo {program}")
     }
+}
+
+/// Starts this program again as root, in root's own home, and with these settings. Only returns if that can't start.
+pub fn become_root(settings: &[(&str, String)], arguments: &[std::ffi::OsString]) -> io::Error {
+    let mut command = Command::new("sudo");
+    command.args(["-H", "env"]);
+    command.args(
+        settings
+            .iter()
+            .map(|(name, value)| format!("{name}={value}")),
+    );
+    become_command(command.arg(this_program()).args(arguments))
 }
 
 /// How the files of a version call this system and its processor.

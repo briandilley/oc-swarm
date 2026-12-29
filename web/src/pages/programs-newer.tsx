@@ -80,8 +80,8 @@ export function NewerVersions({ programs }: { programs: HostPrograms }) {
         {((tries.builder === "missing" && !tries.restarts) || tries.builder === "unfitting") && (
           <Text size="sm" c="dimmed">
             {tries.builder === "missing"
-              ? "This server can't build other versions right now, because its builder isn't running. Run ./deploy/start on the server to start it. If that doesn't help, restart the container \"builder\"."
-              : "This server can't build other versions right now, because its builder is from another version of the swarm. Run ./deploy/start on the server to update it."}
+              ? "This server can't build other versions right now, because its builder isn't running. To start it, run oc-swarm server on the server, or ./deploy/start in a copy of the source. If that doesn't help, restart the container \"builder\"."
+              : "This server can't build other versions right now, because its builder is from another version of the swarm. To update it, run oc-swarm server on the server, or ./deploy/start in a copy of the source."}
           </Text>
         )}
         <Group gap="sm">
