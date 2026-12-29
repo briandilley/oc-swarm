@@ -35,8 +35,8 @@ choose_source() {
   # Whatever else the message says, only whole lines of this form count.
   downloads=$(downloads_of "$SWARM_VERSION" |
     sed -nE "s/^download ([a-z]+) $arch sha256:([0-9a-f]{64}) ([0-9]{1,12})\$/\1 \2 \3/p") || downloads=
-  for part; do
-    case $(echo "$downloads" | grep -c "^$part ") in
+  for each; do
+    case $(echo "$downloads" | grep -c "^$each ") in
       0) why="version $SWARM_VERSION has no download for this computer${arch:+ ($arch)}" ;;
       1) ;;
       *) fail "Stop: the tag of version $SWARM_VERSION names two downloads for one part, and no real version does. Nothing was
@@ -116,7 +116,7 @@ say_source() {
   elif [ -n "$carried" ]; then
     echo "Taking $name from $shown/$carried, version $SWARM_VERSION."
   else
-    for part; do total=$((total + $(size_of "$part"))); done
+    for each; do total=$((total + $(size_of "$each"))); done
     echo "Downloading $name, version $SWARM_VERSION. That is up to $(((total + 999999) / 1000000)) MB."
   fi
 }
@@ -136,7 +136,7 @@ name_of() {
     builder) echo "The part that tries other versions of OpenCode" ;;
     phones) echo "The part for phones" ;;
     tools) echo "The image swarm-tools" ;;
-    worker) echo "The worker" ;;
+    worker | macworker) echo "The worker" ;;
   esac
 }
 
@@ -169,18 +169,18 @@ load_carried() {
 # Images by the names of their parts. They only get their usual names once all of them are here.
 download_images() {
   [ -z "$carried" ] || load_carried
-  for part; do
-    [ -n "$carried" ] || pull "$part"
-    from=$(label_of revision "$(downloaded "$part")")
-    [ "$from" = "$SWARM_COMMIT" ] || fail "Stop: $(name_of "$part") was built from another commit than $(either "this copy has" "version $SWARM_VERSION"), so it wasn't used.
+  for each; do
+    [ -n "$carried" ] || pull "$each"
+    from=$(label_of revision "$(downloaded "$each")")
+    [ "$from" = "$SWARM_COMMIT" ] || fail "Stop: $(name_of "$each") was built from another commit than $(either "this copy has" "version $SWARM_VERSION"), so it wasn't used.
 Tell the maintainers.$(either " To build from source instead, add --build." "")"
   done
-  for part; do
-    docker tag "$(downloaded "$part")" "$(image_of "$part")" || fail "Docker can't name the image of version $SWARM_VERSION."
+  for each; do
+    docker tag "$(downloaded "$each")" "$(image_of "$each")" || fail "Docker can't name the image of version $SWARM_VERSION."
   done
   if [ -n "$carried" ]; then set -- server builder phones tools; fi
   # Otherwise, Docker would keep each version under this name.
-  for part; do docker image rm "$(downloaded "$part")" >/dev/null 2>&1 || :; done
+  for each; do docker image rm "$(downloaded "$each")" >/dev/null 2>&1 || :; done
 }
 
 # The image swarm-tools can be someone's own, and then nothing here may replace it. What it says about itself isn't enough,
@@ -251,14 +251,17 @@ has_image() {
 
 # Those that aren't there yet.
 missing_parts() {
-  for part in server builder ${phones:+phones}; do
-    has_image "$(image_of "$part")" || echo "$part"
+  for each in server builder ${phones:+phones}; do
+    has_image "$(image_of "$each")" || echo "$each"
   done
 }
 
 # Gets a file of the release into $2, and only leaves it there if it is the right one.
 download_file() {
-  file=oc-swarm-$1-linux-$arch.tar.gz
+  case $1 in
+    macworker) file=oc-swarm-worker-macos-$arch.tar.gz ;;
+    *) file=oc-swarm-$1-linux-$arch.tar.gz ;;
+  esac
   if [ -n "$carried" ]; then
     cp "$carried/$file" "$2" || fail "$(name_of "$1") isn't in $shown/$carried."
   else

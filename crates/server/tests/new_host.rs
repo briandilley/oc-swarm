@@ -56,6 +56,7 @@ fn one_command_makes_a_host_and_updates_and_removes_it() {
         "update",
         "version",
         "deploy/host",
+        "deploy/host-linux.sh",
         "deploy/start",
         "deploy/backup",
         "deploy/restore",

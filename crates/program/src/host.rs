@@ -74,7 +74,7 @@ pub fn with_docker(
     command: &str,
     arguments: &[OsString],
 ) -> anyhow::Result<()> {
-    if system::is_root() || !is_refused_by_docker() {
+    if !system::ROOT_HAS_DOCKER || system::is_root() || !is_refused_by_docker() {
         return Ok(());
     }
     println!("You may not use Docker here, so this runs as root, and may ask for your password.");
@@ -105,6 +105,13 @@ pub fn run(
     let is = |name: &str| arguments.iter().any(|one| one == name);
     let only_reads = is("--help") || is("-h");
     if !only_reads && !is("--remove") {
+        // Goes away with ticket #51, once somebody has tried it there.
+        if cfg!(target_os = "macos") {
+            bail!(
+                "This program can't make a Mac a host yet. Nothing was changed. The host's page shows another way, under \"On a \
+                 Mac, or by hand\"."
+            );
+        }
         needs_downloads(release)?;
         with_docker(computer, "host", arguments)?;
     }

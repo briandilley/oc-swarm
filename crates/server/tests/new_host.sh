@@ -114,8 +114,8 @@ first_half() {
   fails "Docker without root" '' DOCKER_HOST=unix:///run/user/1000/docker.sock ./deploy/host $server
   # Computers that this one isn't.
   instead() { printf '#!/bin/sh\n%s\n' "$2" > "/usr/local/bin/$1" && chmod +x "/usr/local/bin/$1"; }
-  instead uname 'echo Darwin'
-  fails 'under "On a Mac, or by hand"' '' ./deploy/host $server
+  instead uname 'echo FreeBSD'
+  fails "A host needs Linux or macOS. Nothing was changed." '' ./deploy/host $server
   instead uname '[ "$1" = -s ] && echo Linux || echo armv7l'
   fails "this Linux is for armv7l" '' ./deploy/host $server
   rm /usr/local/bin/uname

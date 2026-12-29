@@ -30,6 +30,8 @@ const FILES: &[Carried] = carried! {
     "deploy/common.sh"
     "deploy/compose.yaml"
     "deploy/host"
+    "deploy/host-linux.sh"
+    "deploy/host-macos.sh"
     "deploy/own-certificate.yaml"
     "deploy/phones-port.yaml"
     "deploy/phones.yaml"
@@ -41,6 +43,7 @@ const FILES: &[Carried] = carried! {
     "deploy/sign-in-link"
     "deploy/start"
     "deploy/upgrade"
+    "crates/worker/launchd/swarm-worker.plist"
     "crates/worker/systemd/swarm-worker.service"
 };
 

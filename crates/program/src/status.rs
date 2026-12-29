@@ -89,10 +89,13 @@ fn about_host() -> Option<Vec<String>> {
         return None;
     }
     let version = host::version().unwrap_or_else(|| "unknown".into());
-    let runs = answer(Command::new("systemctl").args(["is-active", "swarm-worker"])).is_some();
-    let runs = if runs { "runs" } else { "doesn't run" };
+    let runs = if system::worker_runs() {
+        "runs"
+    } else {
+        "doesn't run"
+    };
     let mut lines = vec![format!("Host: its worker {runs}, version {version}")];
-    lines.push("What it says: sudo journalctl -u swarm-worker".into());
+    lines.push(format!("What it says: {}", system::WORKER_LOG));
     Some(lines)
 }
 
