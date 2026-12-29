@@ -26,7 +26,8 @@ name=swarm-check-ready-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 folder=$(mktemp -d)
 files=
 trap '[ -z "$files" ] || kill "$files" 2>/dev/null || true
-  here rm -fv "$name-docker" "$name" >/dev/null 2>&1 || true
+  here rm -fv "$name-files" "$name-docker" "$name" >/dev/null 2>&1 || true
+  here image rm "$name-person" >/dev/null 2>&1 || true
   here buildx rm "$name" >/dev/null 2>&1 || true
   rm -rf "$folder"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -88,8 +89,9 @@ curl -fsS -o /dev/null -H 'accept: application/vnd.oci.image.index.v1+json' "htt
 
 echo "Starting a second Docker."
 # In the network of the registry, because Docker only takes one without HTTPS on its own computer.
-mkdir "$folder/docker"
+mkdir "$folder/docker" "$folder/home"
 docker run -d --privileged --name "$name-docker" --network "container:$name" -v "$folder/docker:/run/second" \
+  -v "$folder/home:$folder/home" \
   "${SWARM_TEST_DOCKER:-docker:28.1.1-dind}" dockerd --host=unix:///run/second/docker.sock --group="$(id -g)" >/dev/null
 unset BUILDX_BUILDER
 export DOCKER_HOST="unix://$folder/docker/docker.sock"
@@ -223,6 +225,62 @@ try 'choose_source tools; download_images tools' || wrong "swarm-tools can't be 
 in_licenses swarm-tools '^git .*snapshot'
 docker run --rm --network none swarm-tools gh --version
 docker image rm swarm-tools >/dev/null
+
+echo "With the program oc-swarm, and without any source."
+# The same person in the network of the second Docker, because its ports are there and not here. They have what people
+# need for the program: Docker with Compose, and curl.
+person_image=${SWARM_TEST_DOCKER:-docker:28.1.1-dind}
+printf 'FROM %s\nRUN apk add --no-cache curl iproute2 util-linux-misc\n' "$person_image" | here build -q -t "$name-person" - >/dev/null
+here run -d --name "$name-files" --network "container:$name" -v "$folder:$folder" --user "$(id -u):$(id -g)" \
+  node:24-alpine node "$folder/files.mjs" "$folder/files" "$folder/home/port" >/dev/null
+until [ -s "$folder/home/port" ]; do sleep 0.1; done
+here image inspect postgres:17-alpine >/dev/null 2>&1 || here pull -q postgres:17-alpine
+here save postgres:17-alpine | docker load -q >/dev/null
+person() {
+  here run --rm --network "container:$name" --user "$(id -u):$(id -g)" -e HOME="$folder/home" \
+    -v "$folder/docker:$folder/docker" -v "$folder/home:$folder/home" -v "$folder/oc-swarm:/usr/local/bin/oc-swarm:ro" \
+    -w "$folder/home" -e DOCKER_HOST="$DOCKER_HOST" -e DOCKER_CONFIG="$folder/home/.docker" -e SWARM_IMAGES_FROM -e SWARM_IMAGE -e SWARM_PROJECT \
+    -e SWARM_FILES_FROM="http://127.0.0.1:$(cat "$folder/home/port")" -e SWARM_OPEN_TO=computer \
+    --entrypoint env "$name-person" "$@" > "$folder/said" 2>&1
+}
+build_program() {
+  SWARM_VERSION=$1 SWARM_COMMIT=$commit SWARM_DOWNLOADS=$2 cargo build --locked --quiet --release -p swarm-program --target "$target" &&
+    cp "target/$target/release/oc-swarm" "$folder/oc-swarm"
+}
+target=$(uname -m)-unknown-linux-musl
+rustup target add "$target" >/dev/null 2>&1 || true
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER
+# CI has both kinds of processors by then, and this computer has one.
+{ cat "$lines"; sed 's/ amd64 / other /; s/ arm64 / amd64 /; s/ other / arm64 /' "$lines"; } > "$folder/both"
+sed 1d "$folder/both" > "$folder/fewer"
+! build_program 9.9.9 "$folder/fewer" 2> "$folder/said" || wrong "a program was built that lacks a download"
+says "There is no download for"
+build_program 9.9.9 "$folder/both" 2> "$folder/said" || wrong "the program can't be built"
+[ -z "$(ldd "$folder/oc-swarm" 2>/dev/null | grep '=>')" ] || wrong "the program needs libraries of this computer"
+person oc-swarm --version || wrong "the program doesn't start"
+[ "$(cat "$folder/said")" = "oc-swarm 9.9.9" ] || wrong "it has another version"
+person oc-swarm server || wrong "the server doesn't start"
+cat "$folder/said"
+says "Downloading the server, version 9.9.9."
+says "/setup/"
+says "OpenCode Swarm is ready at http://localhost:8080"
+! grep -qE 'deploy/|versions/' "$folder/said" || wrong "it names a script"
+person oc-swarm status || wrong "it doesn't say what runs"
+says "Server: runs, version 9.9.9"
+person oc-swarm settings SWARM_TIME_ZONE=Asia/Tokyo && person oc-swarm server || wrong "it doesn't start with a setting"
+docker inspect "$(docker ps -q --filter "label=com.docker.compose.service=server")" | grep -q SWARM_TIME_ZONE=Asia/Tokyo ||
+  wrong "Compose doesn't read the settings"
+person oc-swarm backup || wrong "there is no backup"
+says "Backup made: $folder/home/.local/share/oc-swarm/backups/oc-swarm-"
+key=$(cat "$folder/home/.local/share/oc-swarm/secrets/encryption-key")
+# Someone types into a terminal.
+printf 'remove\ndelete\n' > "$folder/home/typed"
+person sh -c 'script -qec "oc-swarm remove" /dev/null < typed' || wrong "it can't be removed"
+says "All data of the server is deleted"
+[ -z "$(docker ps -aq)$(docker volume ls -q)" ] || wrong "something of the server is left"
+[ -n "$key" ] && ! grep -rqF "$key" "$folder/home" || wrong "the key is still there"
+[ -n "$(ls "$folder"/home/.local/share/oc-swarm/backups)" ] || wrong "the backup is gone"
 
 echo "A computer without the internet."
 "$folder/copy/deploy/download" > "$folder/said" 2>&1 || wrong "the files can't be put together"
