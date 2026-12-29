@@ -73,10 +73,10 @@ first.
    [normal network](hosts.md#choose-how-sandboxes-connect) again although you took it away. Each host's page
    also shows which [model servers it reaches](shared-models.md#share-models-that-run-on-a-host), and an address that
    you removed is back too.
-5. Whoever changed their password, removed a passkey or unlinked an account since the backup should get
+6. Whoever changed their password, removed a passkey or unlinked an account since the backup should get
    a new sign-in link, under "People". The old ones work until they use it, and the link already works
    while the server is closed.
-6. Press "Open the server".
+7. Press "Open the server".
 
 Passkeys only work if the server still has the same name. Otherwise, people sign in with their
 password or need a new link. If you can't sign in yourself, run `oc-swarm sign-in-link <username>`.
