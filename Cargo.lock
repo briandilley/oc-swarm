@@ -4172,6 +4172,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "swarm-program"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "rustix",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "swarm-protocol"
 version = "0.0.0"
 dependencies = [

@@ -1,9 +1,9 @@
-// The build scripts of the server and the worker are this file. It gives them `SWARM_VERSION`, which
-// they show to people.
+// The build scripts of the server and the worker are this file, and that of `oc-swarm` uses it. It gives them
+// `SWARM_VERSION`, which they show to people.
 
 use std::{env, process::Command};
 
-fn main() {
+pub fn main() {
     println!("cargo:rerun-if-env-changed=SWARM_VERSION");
     // Images are built without Git, and get it from `./version` outside.
     let given = env::var("SWARM_VERSION").unwrap_or_default();
