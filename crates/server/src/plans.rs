@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, types::Json};
+use swarm_protocol::ACCOUNTS;
 use time::{OffsetDateTime, macros::format_description};
 use uuid::Uuid;
 
@@ -237,7 +238,7 @@ impl Plans {
         // Before it counts as one that runs.
         if let Some(agent) = needs_agent(change, host, by.user_id).await? {
             let capacity = Capacity::measure(change, &self.hosts, &[host]).await?;
-            if let Some(reason) = capacity.agent_refusal(host, &agent) {
+            if let Some(reason) = capacity.agent_refusal(host, place == ACCOUNTS, &agent) {
                 return Ok(Err(Denied::Unavailable(reason)));
             }
         }

@@ -619,6 +619,12 @@ impl Machine {
         }
     }
 
+    /// Whether the daemon of somebody who has none there yet would run directly on the host.
+    pub fn puts_agents_on_host(&self) -> bool {
+        self.place_on_host(None)
+            .is_ok_and(|place| place == ACCOUNTS)
+    }
+
     fn place_on_host(&self, has: Option<&str>) -> Result<&str, String> {
         let on_host = self.host_backends.iter().find(|one| one.agents);
         if has == Some(ACCOUNTS) {

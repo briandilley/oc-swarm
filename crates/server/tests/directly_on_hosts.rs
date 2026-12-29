@@ -434,6 +434,38 @@ async fn an_agent_gets_a_container_where_there_are_some() {
     assert!(tower.no_agents().await.contains("Docker isn't running."));
 }
 
+/// It takes from the same as the sandboxes beside it.
+#[tokio::test]
+async fn an_agent_like_that_counts_for_the_limits_of_the_host() {
+    let tower = Tower::with("macos").await;
+    let with = |memory_mb| Backend {
+        most: Some(Limits {
+            memory_mb: Some(memory_mb),
+            ..Default::default()
+        }),
+        ..on_a_mac("")
+    };
+    let mut worker = tower.connect(1, "", vec![with(1000)]).await;
+    done(tower.allow("elsewhere").await).await;
+    done(tower.network("normal").await).await;
+    done(tower.choose(ACCOUNTS).await).await;
+    // An agent has 1 GB, and a sandbox 128 MB.
+    let reason = refused(tower.sign_in_to_claude().await, StatusCode::CONFLICT).await;
+    let limit = "memory limit for sandboxes that run directly";
+    assert!(reason.contains(limit), "{reason}");
+
+    let backends = vec![with(1200)];
+    let more = worker_message::Body::Backends(Backends { backends });
+    worker.send(more).await;
+    let has_more = |host: &Value| host["backends"][0]["most"]["memoryMb"] == 1200;
+    tower.alex.wait_for(&tower.host, has_more).await;
+    done(tower.sign_in_to_claude().await).await;
+    tower.create("One").await;
+    let shown = tower.riley.json(&tower.machine).await;
+    let reason = shown["full"]["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains(limit), "{shown}");
+}
+
 /// Nothing keeps an agent to its allowed destinations there, whatever a host says.
 #[tokio::test]
 async fn an_agent_never_runs_like_that_on_linux() {

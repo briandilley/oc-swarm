@@ -22,8 +22,9 @@ one is emptied after its sandbox, and only the same person gets it again. This i
   again. Other locked files are fine. We don't know of a tool that does this by itself.
 - **macOS doesn't limit the memory or the processor time of these sandboxes.** The size of a machine only counts when the swarm decides
   whether another sandbox may start. A single one can slow down the whole Mac, and nothing ends it by itself. Stop it on the page then.
-- **An agent takes an account too,** if the Mac has no Docker. It only reaches the AI services that its owner connected, and
-  sandboxes can't read its files, also not those of the same person. Where Docker works, a new agent gets a container instead.
+- **An agent takes an account too,** if the Mac has no Docker. It counts towards what this Mac's settings allow, like a sandbox. It
+  only reaches the AI services that its owner connected, and sandboxes can't read its files, also not those of the same person. Where
+  Docker works, a new agent gets a container instead.
 - **Claude Code can take as much memory as it wants there.** For an agent directly on a Mac, the size on the host's page only limits
   the part of OpenCode.
 - **It depends on a tool that Apple calls deprecated.** macOS keeps an agent to those services with `sandbox-exec`. If an update of macOS changes

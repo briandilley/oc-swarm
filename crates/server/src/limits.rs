@@ -360,6 +360,8 @@ struct OnHost {
     /// more, and nobody should wait for that in vain.
     direct_limits: v1::Limits,
     direct_taken: Taken,
+    /// Whether the agent daemon of each person runs like that too.
+    agents: HashMap<Uuid, bool>,
     online: bool,
 }
 
@@ -415,8 +417,8 @@ impl Capacity {
         .bind(ACCOUNTS)
         .fetch_all(&mut *change)
         .await?;
-        let agents: Vec<(Uuid, i32, i32, bool, bool)> = sqlx::query_as(
-            "SELECT host_id, cpu_millis, memory_mb, id IN (SELECT id FROM active_agents),
+        let agents: Vec<(Uuid, Uuid, i32, i32, bool, bool)> = sqlx::query_as(
+            "SELECT host_id, owner_id, cpu_millis, memory_mb, id IN (SELECT id FROM active_agents),
                  backend = $2
              FROM agents WHERE host_id = ANY($1)",
         )
@@ -452,6 +454,7 @@ impl Capacity {
                 },
                 direct_limits: direct.map(Into::into).unwrap_or_default(),
                 direct_taken: Taken::default(),
+                agents: HashMap::new(),
                 online: from_host.is_some(),
             };
             all.hosts.insert(id, host);
@@ -481,10 +484,11 @@ impl Capacity {
                 }
             }
         }
-        for (host, cpu_millis, memory_mb, active, direct) in agents {
-            if let Some(host) = all.hosts.get_mut(&host).filter(|_| direct) {
+        for (host, owner, cpu_millis, memory_mb, active, direct) in agents {
+            if let Some(host) = all.hosts.get_mut(&host) {
+                host.agents.insert(owner, direct);
                 // It has one of the accounts there, also while it doesn't run.
-                host.direct_taken.sandboxes += 1;
+                host.direct_taken.sandboxes += u64::from(direct);
             }
             if !active {
                 continue;
@@ -495,7 +499,7 @@ impl Capacity {
                 new: false,
                 agent: true,
             };
-            all.add_agent(host, &agent);
+            all.add_agent(host, direct, &agent);
         }
         Ok(all)
     }
@@ -512,21 +516,28 @@ impl Capacity {
         }
     }
 
-    /// Leaves room for an agent daemon on a host.
-    pub fn add_agent(&mut self, host: Uuid, agent: &Need) {
-        if let Some(host) = self.hosts.get_mut(&host) {
-            host.taken.add(agent);
+    /// Leaves room for an agent daemon on a host. `direct` as in [`Self::has_direct_agent`].
+    pub fn add_agent(&mut self, host: Uuid, direct: bool, agent: &Need) {
+        let host = self.hosts.get_mut(&host);
+        for taken in host.into_iter().flat_map(|host| host.taken_by(direct)) {
+            taken.add(agent);
         }
     }
 
+    /// Whether the agent daemon of a person runs directly on a machine's host, or will.
+    pub fn has_direct_agent(&self, machine: &Machine, person: Uuid) -> bool {
+        let host = self.hosts.get(&machine.host_id);
+        let known = host.and_then(|host| host.agents.get(&person).copied());
+        known.unwrap_or_else(|| machine.puts_agents_on_host())
+    }
+
     /// Why an agent daemon doesn't fit on a host, if so. It doesn't count for any machine.
-    pub fn agent_refusal(&self, host: Uuid, agent: &Need) -> Option<String> {
+    pub fn agent_refusal(&self, host: Uuid, direct: bool, agent: &Need) -> Option<String> {
         let host = self.hosts.get(&host)?;
-        Some(
-            host.limits
-                .reached(&host.taken, agent)?
-                .explain(Whose::Host),
-        )
+        let direct = direct.then_some((Whose::Direct, &host.direct_limits, &host.direct_taken));
+        let all = [(Whose::Host, &host.limits, &host.taken)];
+        let mut all = direct.into_iter().chain(all);
+        all.find_map(|(whose, limits, taken)| Some(limits.reached(taken, agent)?.explain(whose)))
     }
 
     /// Why this person can't have another sandbox on a machine, even if it doesn't run yet.
@@ -555,11 +566,13 @@ impl Capacity {
         sandbox: Option<&Need>,
         agent: Option<&Need>,
     ) -> Option<Full> {
+        let has_direct_agent = self.has_direct_agent(machine, person);
         let mut all = self.all_limits(machine, person);
         all.find_map(|(whose, limits, mut taken)| {
             let is_host = matches!(whose, Whose::Host);
             // The daemon counts for no machine.
-            let agent = agent.filter(|_| is_host);
+            let is_direct = has_direct_agent && matches!(whose, Whose::Direct);
+            let agent = agent.filter(|_| is_host || is_direct);
             let reached = match (sandbox, agent) {
                 (Some(sandbox), agent) => {
                     if let Some(agent) = agent {

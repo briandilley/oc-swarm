@@ -310,7 +310,8 @@ impl Line {
         if let Some(agent) = &start.agent
             && self.daemons.insert(start.owner)
         {
-            self.capacity.add_agent(machine.host_id, agent);
+            let direct = self.capacity.has_direct_agent(machine, start.owner);
+            self.capacity.add_agent(machine.host_id, direct, agent);
         }
         if let Some(sandbox) = start.works_in {
             *self.agents.entry(sandbox).or_default() += 1;
