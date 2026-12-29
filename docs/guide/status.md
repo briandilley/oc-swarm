@@ -8,6 +8,7 @@ stand-ins for services that need someone's own account. This page says which is 
 - The server and hosts on Linux with an x86 processor, with sandboxes in Docker and in QEMU
 - `./deploy/host` on Debian 13, with everything downloaded and built: a new host, updates, and removing it
 - OpenCode 2.6.7 on Linux and macOS, with the plugin
+- Installing the plugin from GitHub with one command, on Linux
 - Building and trying a newer OpenCode version from the real npm registry
 - Sign-in with Keycloak, Authentik and Authelia
 - Previews and phones behind Caddy and nginx
@@ -20,8 +21,7 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - **An agent in the swarm with a real AI.** That goes for API keys, for Claude and ChatGPT plans, and for shared local models
 - Connecting a real GitHub account
 - Updating to a stable version or a beta. None has been published yet
-- Installing and updating the plugin with OpenCode's own commands, which were tested with a Git repository on the same computer instead
-  of GitHub
+- Updates of the plugin, by itself or with a command. They were tested with a Git repository on the same computer instead of GitHub
 - OpenCode Mobile on an iPhone, which was tried by hand with a stand-in for the swarm
 
 ## Not tried yet

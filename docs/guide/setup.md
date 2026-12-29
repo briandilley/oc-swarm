@@ -204,10 +204,10 @@ If the model server runs on one of your hosts, it [doesn't have to listen in the
 
 Each person does this on their own computer, with macOS or Linux, Git and [OpenCode](https://opencode.ai/).
 
-1. Install the plugin. OpenCode gets it from this repository:
+1. Install the plugin. OpenCode gets it from this repository, and later [updates it by itself](opencode.md#keep-it-up-to-date):
 
    ```sh
-   opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'
+   opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#main::path:plugin'
    ```
 
 2. If OpenCode is open, close it.

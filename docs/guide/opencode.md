@@ -21,7 +21,7 @@ native to [OpenCode](https://opencode.ai/), and has no fork of it:
 You need Git and OpenCode on macOS or Linux, tested with version 2.6.7. Install the plugin with one command:
 
 ```sh
-opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'
+opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#main::path:plugin'
 ```
 
 If OpenCode is open, close it. Then:
@@ -255,46 +255,58 @@ choose another model.
 
 ## Keep it up to date
 
-OpenCode looks for a new version of the plugin when it starts, and then once a day. It doesn't install it before you say so:
+**The plugin updates itself.** OpenCode looks for a new version when its background service starts, such as after you turned on your computer,
+and then once a day. It installs the new version without a message. An OpenCode that is open goes on with the one before, so close it and
+open it again to use the new one.
 
-1. Run `/plugins`, and move to `oc-swarm` under **Server** with the arrow keys. If there is a new version, it says **update available**.
-   Press Ctrl+R to look again.
-2. Press Ctrl+U to update.
-3. Close OpenCode and open it again.
+This means that new code arrives on your computer without asking you. If you don't want that, [be asked first](#be-asked-first). The plugin can
+also get newer than your server. Small differences do no harm. If the server is too old, OpenCode says that it "is too old for the swarm's
+plugin in this OpenCode", and that its administrator has to update it. If the plugin is too old, it says that too. After an update of the
+server, you may have to approve OpenCode again, because it can do more than before.
 
-In another terminal, this does the same. Run it in the folder where you have OpenCode open. In any other folder, it can say
-**No plugin updates available** although there is one:
+**To update at once,** run this in another terminal, in the folder where you have OpenCode open. Then open OpenCode again:
 
 ```sh
 opencode plugin update
 ```
 
-**The version of your server:** `/swarm-details` in a remote session shows the version of the server and of your plugin. If they differ,
-it also has a command that gives your plugin the server's version. To find it, the plugin fetches the list of commits from GitHub. Without
-GitHub, it may only say something like `commit af79cc89`. If the command takes you to a version that isn't the newest, the plugin stays
-there. To get new ones again, change its address as [below](#stable-versions-or-betas).
+In any other folder, it can say **No plugin updates available** although there is one.
 
-Update the plugin along with the server. Small differences do no harm. If the two are too different to work together, OpenCode says which one to update. After an update of the server, you may have to
-approve OpenCode again, because it can do more than before.
+**To get the version of your server,** run `/swarm-details` in a remote session. It shows the version of the server and of your plugin. If they
+differ, it also has a command that gives your plugin the server's version. To find it, the plugin fetches the list of commits from GitHub.
+Without GitHub, it may only say something like `commit af79cc89`. If the command takes you to a version that isn't the newest, the plugin
+stays there. To get new ones again, [change its address](#change-the-address).
 
-### Stable versions or betas
+### Be asked first
 
-**No version is out yet,** so for now you get the newest state of the branch.
+Install the plugin with an address that names no branch:
+
+```sh
+opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'
+```
+
+OpenCode then only says that there is a new version, and you install it:
+
+1. Run `/plugins`, and move to `oc-swarm` under **Server** with the arrow keys. If there is a new version, it says **update available**.
+2. Press Ctrl+U to update.
+3. Close OpenCode and open it again.
+
+### Change the address
 
 | Address | You get |
 | --- | --- |
-| `git+https://github.com/briandilley/oc-swarm.git#path:plugin` | Stable versions, when you update |
-| `git+https://github.com/briandilley/oc-swarm.git#main::path:plugin` | Stable versions. OpenCode installs new ones by itself |
-| `git+https://github.com/briandilley/oc-swarm.git#develop::path:plugin` | Betas. OpenCode installs new ones by itself |
+| `git+https://github.com/briandilley/oc-swarm.git#main::path:plugin` | Stable versions, by themselves |
+| `git+https://github.com/briandilley/oc-swarm.git#path:plugin` | Stable versions, when you say so |
+| `git+https://github.com/briandilley/oc-swarm.git#develop::path:plugin` | Betas, by themselves |
 
-To change, add the new address and remove the old one, then open OpenCode again:
+**No version is out yet,** so for now you get the newest commit of `main` or `develop`.
+
+To change, add the new address and remove the old one, then open OpenCode again. This changes from stable versions to betas:
 
 ```sh
 opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#develop::path:plugin'
-opencode plugin remove 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'
+opencode plugin remove 'git+https://github.com/briandilley/oc-swarm.git#main::path:plugin'
 ```
-
-If OpenCode installs new versions by itself, it does so when it starts or within a day, and your plugin can be newer than your server.
 
 **With a copy of this repository,** run `./update` there, then `opencode service restart`.
 
@@ -304,7 +316,7 @@ If OpenCode installs new versions by itself, it does so when it starts or within
 2. Remove the plugin with the address that you installed it with. `opencode plugin list` shows it in a folder where you have OpenCode open:
 
    ```sh
-   opencode plugin remove 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'
+   opencode plugin remove 'git+https://github.com/briandilley/oc-swarm.git#main::path:plugin'
    ```
 
    If you use a copy of this repository, delete its line from `opencode.json` instead.

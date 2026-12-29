@@ -141,10 +141,11 @@ It needs Docker and a copy of this repository, and nothing else has to be instal
 **5. Connect OpenCode.** On your own computer, install the plugin:
 
 ```sh
-opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'
+opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#main::path:plugin'
 ```
 
-If OpenCode is open, close it and open it again. [Keep it up to date](docs/guide/opencode.md#keep-it-up-to-date) says how to update it.
+If OpenCode is open, close it and open it again. New versions of the plugin
+[install themselves](docs/guide/opencode.md#keep-it-up-to-date), or ask you first if you like that more.
 
 ## Your first agent
 

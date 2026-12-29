@@ -87,8 +87,10 @@ The server, the worker, the web pages and OpenCode's plugin show the same. Progr
 
 ## OpenCode's plugin
 
-`opencode plugin add` takes the newest commit of a branch, not the newest version. So whatever is merged into `main` reaches people's
-OpenCode right away, also before it has a number. Only merge there what should be published.
+**A merge into `main` installs itself on people's computers.** OpenCode follows the newest commit of the branch, not the newest version. It
+looks whenever its service starts and once a day, and asks nobody. That is also so before the commit has a number, and if its check fails
+later. `develop` does the same for everyone who has betas. So only merge what may run on their computers at once, and never try something
+out on these branches.
 
-**At the first stable version,** delete the sentence "No version is out yet" under **Stable versions or betas** in
-[OpenCode](guide/opencode.md#stable-versions-or-betas). The commands stay the same.
+**At the first stable version,** delete the sentence "No version is out yet" under **Change the address** in
+[OpenCode](guide/opencode.md#change-the-address). The commands stay the same.

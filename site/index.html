@@ -377,7 +377,8 @@ cd oc-swarm
     <li><strong>Invite people.</strong> Each gets a private link and chooses how they sign in.</li>
     <li><strong>Connect OpenCode.</strong> On your own computer, install the plugin. If OpenCode is open, close it. Then run
       <code>opencode</code> and type <code>/swarm</code>. <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/setup.md#7-connect-opencode-on-your-laptop">The guide</a> has the rest.
-      <div class="commands whole"><pre tabindex="0" aria-label="Command"><code>opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'</code></pre></div></li>
+      New versions of the plugin install themselves, or ask you first if you like that more.
+      <div class="commands whole"><pre tabindex="0" aria-label="Command"><code>opencode plugin add 'git+https://<wbr>github.com/<wbr>briandilley/<wbr><span>oc-swarm.git</span><wbr>#main::path:plugin'</code></pre></div></li>
   </ol>
   <p><a class="button" href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/setup.md">Each step with pictures</a></p>
 </section>
@@ -394,12 +395,12 @@ cd oc-swarm
     <div>
       <dt>Tried for real</dt>
       <dd>The server and hosts on Linux with an x86 processor, with sandboxes in Docker and in QEMU. OpenCode 2.6.7 on Linux and macOS, with
-        the plugin.</dd>
+        the plugin. Installing the plugin from GitHub with one command, on Linux.</dd>
     </div>
     <div>
       <dt>Only with a stand-in</dt>
       <dd>An agent in the swarm with a real AI, whether by API key, Claude or ChatGPT plan, or shared local model. Connecting a real GitHub
-        account. OpenCode Mobile on an iPhone. Installing and updating the plugin with OpenCode's own commands.</dd>
+        account. OpenCode Mobile on an iPhone. Updates of the plugin.</dd>
     </div>
     <div>
       <dt>Not tried yet</dt>

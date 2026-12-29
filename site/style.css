@@ -171,6 +171,7 @@ thead th, td { color: var(--quiet); }
 .commands pre { overflow-x: auto; padding: 1.2rem 1.4rem; line-height: 1.8; }
 /* One command, which shows all of itself and leaves room for its button. */
 .commands.whole pre { padding-right: 7.5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.commands.whole span { white-space: nowrap; }
 .commands code { padding: 0; background: none; }
 .commands button { position: absolute; right: 0.7rem; bottom: 0.7rem; padding: 0.5rem 1rem; background: var(--yellow); color: var(--ink); }
 .commands button:hover { background: #f4f1e2; }

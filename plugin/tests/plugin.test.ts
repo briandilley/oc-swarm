@@ -1405,6 +1405,7 @@ test("without the plugin, OpenCode and its sessions are as before", async () => 
 
 test("one command installs the plugin from the repository, updates it and removes it", async () => {
   await work()
+  /** What people give to OpenCode. With `main::`, it follows that branch by itself. */
   const from = (more = "") => `git+file://${laptop.home}/repository#${more}path:plugin`
   const publish = async (version: string) => {
     await writeFile(join(laptop.home, "repository/plugin/src/new.ts"), `// ${version}\n`)
@@ -1438,8 +1439,8 @@ test("one command installs the plugin from the repository, updates it and remove
   await publish("0.1.0")
   try {
     await laptop.configure({ plugins: [] })
-    assert.match(laptop.shell(`opencode plugin add '${from()}'`), /installed and added to/)
-    assert.deepEqual(await plugins(), [from()])
+    assert.match(laptop.shell(`opencode plugin add '${from("main::")}'`), /installed and added to/)
+    assert.deepEqual(await plugins(), [from("main::")])
     let terminal = await laptop.opencode()
     await signIn(terminal)
     await startHere(terminal, "Work", "test-model")
@@ -1456,29 +1457,28 @@ test("one command installs the plugin from the repository, updates it and remove
     await terminal.capture("installed-version")
     await terminal.escape()
 
-    // OpenCode has the project open, and changes the plugin's server part right away.
+    // A new version installs itself when OpenCode's service starts.
+    await terminal.close()
     await publish("0.2.0")
-    const update = await commandFor("0.2.0")
-    assert.equal(update, `cd ${laptop.home}/project && opencode plugin update '${from()}'`)
-    assert.match(laptop.shell(update), /Updated Server plugin "oc-swarm"/)
+    laptop.run("service", "restart")
+    terminal = await laptop.opencode()
+    const newest = laptop.git("repository", "rev-parse", "--short=7", "HEAD").trim()
+    await eventually("the new version is there", () => laptop.runIn("project", "plugin", "list").includes(newest))
+    await terminal.capture("installed-by-itself")
+    assert.deepEqual(await plugins(), [from("main::")])
     await terminal.close()
     terminal = await laptop.opencode()
     await says(terminal, "0.2.0")
 
-    // The same without leaving OpenCode.
+    // At once, for whoever doesn't want to wait a day. OpenCode has the project open.
     await publish("0.3.0")
-    await terminal.command("/new")
-    await terminal.shows("Build · Test Nobody")
-    await terminal.command("/plugins")
-    await terminal.shows("check for updates")
-    await terminal.shows(/TUI oc-swarm Server oc-swarm/)
-    await terminal.type("\x1b[B")
-    await terminal.control("r")
-    await terminal.shows(/update available.* update ctrl\+u/)
-    await terminal.capture("installed-update")
-    await terminal.control("u")
-    await terminal.hides("update available")
-    await terminal.hides("updating")
+    const update = await commandFor("0.3.0")
+    assert.equal(update, `cd ${laptop.home}/project && opencode plugin update '${from("main::")}'`)
+    assert.match(laptop.shell(update), /Updated Server plugin "oc-swarm"/)
+    // A terminal that is open goes on with the one that it has.
+    await terminal.hides("in this plugin")
+    await terminal.command("/swarm-details")
+    await terminal.shows("development on the server, 0.2.0 in this plugin")
     await terminal.close()
     terminal = await laptop.opencode()
     await says(terminal, "0.3.0")
@@ -1505,6 +1505,25 @@ test("one command installs the plugin from the repository, updates it and remove
     await terminal.close()
     assert.match(laptop.shell(`opencode plugin remove '${from("v0.1.0::")}'`), /removed from/)
     assert.deepEqual(await plugins(), [join(laptop.home, "plugin")])
+
+    // Without the branch, OpenCode asks first.
+    await laptop.configure({ plugins: [] })
+    laptop.shell(`opencode plugin add '${from()}'`)
+    await publish("0.4.0")
+    laptop.run("service", "restart")
+    terminal = await laptop.opencode()
+    await terminal.command("/plugins")
+    await terminal.shows(/TUI oc-swarm Server oc-swarm/)
+    await terminal.type("\x1b[B")
+    await terminal.shows(/update available.* update ctrl\+u/)
+    await terminal.capture("installed-update")
+    await terminal.control("u")
+    await terminal.hides("update available")
+    await terminal.hides("updating")
+    await terminal.close()
+    terminal = await laptop.opencode()
+    await says(terminal, "0.4.0")
+    await terminal.close()
   } finally {
     await laptop.reset()
   }

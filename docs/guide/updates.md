@@ -1,6 +1,6 @@
 # Update the swarm
 
-Update in this order: the server, then each host, then the plugin in everyone's OpenCode.
+Update in this order: the server, then each host. The plugin in everyone's OpenCode updates itself.
 
 ## The server
 
@@ -77,9 +77,15 @@ that. It doesn't change images for virtual machines either. To make a newer one,
 
 ## The plugin
 
-In OpenCode, run `/plugins`, move to `oc-swarm` under **Server**, and press Ctrl+U if it says **update available**. Then close OpenCode and
-open it again. If the server has another version, `/swarm-details` shows the command for exactly that one.
-[Keep it up to date](opencode.md#keep-it-up-to-date) has the rest, such as betas and copies of this repository.
+It updates itself when OpenCode's background service starts, and then once a day. Close OpenCode and open it again to use the new version.
+To update at once, run this in the folder where you have OpenCode open:
+
+```sh
+opencode plugin update
+```
+
+If the server has another version, `/swarm-details` shows the command for exactly that one.
+[Keep it up to date](opencode.md#keep-it-up-to-date) has the rest, such as being asked first, betas, and copies of this repository.
 
 ## OpenCode for agents
 
