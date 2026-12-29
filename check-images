@@ -15,6 +15,8 @@ fi
 # Names of their own, so that a server on this computer keeps its images, and so does a second check.
 name=swarm-check-images-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 export SWARM_IMAGE=$name:server SWARM_PHONES_IMAGE=$name:phones SWARM_BUILDER_IMAGE=$name:builder
+SWARM_VERSION=$(./version)
+export SWARM_VERSION SWARM_COMMIT=0123456789abcdef
 folder=$(mktemp -d)
 trap 'docker rm -fv "$name" >/dev/null 2>&1 || true
   docker volume rm "$name" >/dev/null 2>&1 || true
@@ -26,11 +28,14 @@ if docker compose version >/dev/null 2>&1; then
   docker compose -p "$name" -f deploy/compose.yaml -f deploy/phones.yaml build server builder phones
 else
   # The same files. Not every computer that runs the tests has Compose.
-  docker build -t "$SWARM_IMAGE" -f deploy/Dockerfile .
+  docker build -t "$SWARM_IMAGE" --build-arg SWARM_VERSION --build-arg SWARM_COMMIT -f deploy/Dockerfile .
   docker build -t "$SWARM_BUILDER_IMAGE" --target builder -f deploy/Dockerfile .
   docker build -t "$SWARM_PHONES_IMAGE" -f deploy/phones/Dockerfile .
 fi
-docker run --rm "$SWARM_IMAGE" --version
+docker run --rm "$SWARM_IMAGE" --version | grep -Fx "swarm-server $SWARM_VERSION"
+# How `./deploy/upgrade` finds the source of a server.
+label=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$SWARM_IMAGE")
+[ "$label" = "$SWARM_COMMIT" ]
 docker image inspect "$SWARM_PHONES_IMAGE" >/dev/null
 echo "The images of deploy/ can be built."
 

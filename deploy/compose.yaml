@@ -3,6 +3,10 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+      # Which source this is. The scripts here know it.
+      args:
+        SWARM_VERSION: ${SWARM_VERSION:-}
+        SWARM_COMMIT: ${SWARM_COMMIT:-}
     image: ${SWARM_IMAGE:-oc-swarm-server:local}
     restart: unless-stopped
     environment:

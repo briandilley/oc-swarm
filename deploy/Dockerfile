@@ -31,6 +31,9 @@ COPY crates crates
 # The server compares the packages of other OpenCode versions with ours.
 COPY agent/package-lock.json agent/
 COPY --from=pages /src/web/dist web/dist
+# From `./version`, because Git's folder isn't here.
+ARG SWARM_VERSION=
+ENV SWARM_VERSION=$SWARM_VERSION
 RUN cargo build --release --locked -p swarm-server
 
 # What the container `builder` needs: the source and the tests of the agent daemon, and the program
@@ -63,5 +66,9 @@ COPY --from=agent /agent-daemon.mjs.gz /agent-daemon.mjs.gz
 # A new volume gets the owner of this folder, and the server makes a socket there.
 COPY --from=builder-files --chown=65532:65532 /run/builder /run/builder
 ENV SWARM_AGENT_PROGRAM=/agent-daemon.mjs.gz
+# `./upgrade` reads from these which source fits the server that runs.
+ARG SWARM_VERSION=
+ARG SWARM_COMMIT=
+LABEL org.opencontainers.image.version=$SWARM_VERSION org.opencontainers.image.revision=$SWARM_COMMIT
 USER 65532:65532
 ENTRYPOINT ["/swarm-server"]

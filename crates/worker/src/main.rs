@@ -54,7 +54,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(5);
 
 /// OpenCode Swarm host worker. Runs on each host and connects it to the server.
 #[derive(Parser)]
-#[command(version)]
+#[command(version = env!("SWARM_VERSION"))]
 struct Settings {
     /// Folder for this host's private key and settings
     #[arg(long, env = "SWARM_STATE_DIR", default_value = "/var/lib/swarm-worker")]

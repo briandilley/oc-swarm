@@ -138,7 +138,7 @@ pub async fn open(
     let locked = lock.is_locked();
     let hello = WorkerHello {
         protocol_version: PROTOCOL_VERSION,
-        worker_version: env!("CARGO_PKG_VERSION").into(),
+        worker_version: env!("SWARM_VERSION").into(),
         platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         public_key: public_key.into(),
         signature: signature.to_bytes().into(),

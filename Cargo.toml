@@ -3,7 +3,9 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+# The tags in Git have the real number, and `./version` says it. `crates/protocol/version.rs` gives it to
+# the programs.
+version = "0.0.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false

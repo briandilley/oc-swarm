@@ -81,7 +81,7 @@ async fn host_joins_with_a_code_and_shows_its_status() {
     let shown = alex.wait_until_online(&page, true).await;
     let platform = shown["platform"].as_str().unwrap();
     assert!(platform.contains(std::env::consts::ARCH));
-    assert_eq!(shown["workerVersion"], "0.1.0");
+    assert_eq!(shown["workerVersion"], "development");
     let open = Command::new("lsof")
         .args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p"])
         .arg(worker.id().unwrap().to_string())

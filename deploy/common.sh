@@ -64,6 +64,18 @@ fi
 # As in compose.yaml.
 database_image=postgres:17-alpine
 
+# Which version this source is, for the images that are built from it.
+SWARM_VERSION=$(../version 2>/dev/null) || SWARM_VERSION=unknown
+SWARM_COMMIT=
+[ "$SWARM_VERSION" = unknown ] || SWARM_COMMIT=$(git rev-parse HEAD)
+export SWARM_VERSION SWARM_COMMIT
+
+# What an image says about itself: `version` or `revision`, which is the commit. Nothing if it is from
+# before there were versions. Also works for a container.
+label_of() {
+  docker inspect -f "{{index .Config.Labels \"org.opencontainers.image.$1\"}}" "$2" 2>/dev/null || true
+}
+
 # Not every command needs all files. Without this, Compose advises to remove the container for phones.
 export COMPOSE_IGNORE_ORPHANS=true
 

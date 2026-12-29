@@ -7,10 +7,13 @@ use url::{Host, Url};
 
 use crate::{backup::Task, previews::Second, site};
 
+/// Which version of the swarm this is. See `./version` at the top of the repository.
+pub const VERSION: &str = env!("SWARM_VERSION");
+
 /// Settings the server needs before it can start. Administrators manage
 /// everything else in web settings.
 #[derive(clap::Parser)]
-#[command(version, about = "OpenCode Swarm central server")]
+#[command(version = VERSION, about = "OpenCode Swarm central server")]
 pub struct Settings {
     /// Address and port to listen on
     #[arg(long, env = "SWARM_LISTEN", default_value = "127.0.0.1:8080")]
