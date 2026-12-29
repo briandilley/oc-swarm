@@ -13,7 +13,7 @@ import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
 import { PRIVACY } from "./chatgpt.ts"
 import { configured } from "./configured.ts"
-import { askForServer } from "./connect.tsx"
+import type { askForServer } from "./connect.tsx"
 import type { Answer, Question } from "./conversation.ts"
 import { detailsOf } from "./details.ts"
 import { type Dropped, keepWhole, onDrop } from "./drop.ts"
@@ -169,8 +169,12 @@ export class Swarm {
   /** Ports of the person's sandboxes that are open on this computer. */
   readonly ports: Ports
 
-  constructor(context: Context) {
+  /** Asks for the address of a server. It comes from outside, because Node runs the tests of this file and can't load a .tsx. */
+  private readonly askForServer: typeof askForServer
+
+  constructor(context: Context, ask: typeof askForServer) {
     this.context = context
+    this.askForServer = ask
     const [lost, setLost] = createSignal(false)
     this.lost = lost
     this.link = new Link(setLost)
@@ -1259,7 +1263,7 @@ export class Swarm {
     let { server: address } = before
     let problem: string | undefined
     for (;;) {
-      const found = await askForServer(this.context, this.stopped.signal, {
+      const found = await this.askForServer(this.context, this.stopped.signal, {
         address,
         isNew: !before.server,
         problem,
