@@ -103,6 +103,9 @@ pub const NAME_SERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 53);
 /// Where the helper offers its HTTP proxy, inside the sandbox only.
 pub const PROXY_PORT: u16 = 3128;
 
+/// Why that proxy refuses what an administrator could approve. It has other reasons too.
+pub const NOT_APPROVED: &str = "it isn't an approved destination for this machine.";
+
 /// Says what in a sandbox needs this port for the swarm itself, if anything does. Nobody can open
 /// such a port, and lists leave it out. All such ports belong here.
 pub fn own_port(port: u16, with_proxy: bool) -> Option<String> {

@@ -16,7 +16,7 @@ use std::{
 
 use rustix::process::geteuid;
 use swarm_protocol::{
-    LOGINS, PROXY_PORT,
+    LOGINS, NOT_APPROVED, PROXY_PORT,
     streams::{read, write},
     v1::{Login, LoginRequest},
 };
@@ -245,7 +245,8 @@ fn needs_login(arguments: &[OsString]) -> bool {
     }
 }
 
-/// Asks our proxy, if `gh` will use that. Only the worker knows what the machine allows.
+/// Asks our proxy, if `gh` will use that. Only the worker knows what the machine allows. An approval doesn't help if the
+/// name leads to a private network.
 async fn is_api_refused() -> bool {
     let is = |name: &str, value: &str| var(name).is_ok_and(|one| one == value);
     let ours = format!("http://127.0.0.1:{PROXY_PORT}");
@@ -257,7 +258,7 @@ async fn is_api_refused() -> bool {
         let mut stream = TcpStream::connect(("127.0.0.1", PROXY_PORT)).await?;
         open(&mut stream, &format!("{GITHUB_API}:443")).await
     });
-    matches!(answer.await, Ok(Ok(head)) if head.starts_with("HTTP/1.1 403 "))
+    matches!(answer.await, Ok(Ok(head)) if head.starts_with("HTTP/1.1 403 ") && head.contains(NOT_APPROVED))
 }
 
 /// Whether someone gave this `gh` a login, which then counts.

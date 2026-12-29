@@ -18,6 +18,7 @@ use nix::{
     sys::socket::SockaddrStorage,
 };
 use swarm_protocol::{
+    NOT_APPROVED,
     address::is_public,
     parts::pass_on,
     streams::{self, Stream, pass_answer},
@@ -419,7 +420,7 @@ impl Network {
             return refused(if policy.public {
                 "sandboxes can't send mail directly."
             } else {
-                "it isn't an approved destination for this machine."
+                NOT_APPROVED
             });
         }
         #[cfg(debug_assertions)]

@@ -15,6 +15,7 @@ use support::{Elsewhere, Helper, TestDocker, TestSandboxes, no_agents, on_the_ho
 use swarm_protocol::{
     HOST_AGENT_REQUESTS, HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS,
     SANDBOX_MODEL_REQUESTS,
+    address::is_public,
     streams::{self, End, Stream},
     v1::{
         self, Author, FromSandbox, Login, LoginRequest, Machine, Sandbox, Sandboxes,
@@ -90,7 +91,11 @@ impl Home {
     ) -> Self {
         let backends = HashMap::from([(name, backend.clone())]);
         let (lock, unlocked) = watch::channel(false);
-        let keeper = Keeper::start(backends, Network::new(100), unlocked, no_agents());
+        // Like in a network with an address of its own for it, which no sandbox may reach. So nothing here needs the internet.
+        let network = Network::with_names(100, is_public, |name| {
+            (name == "api.github.com").then_some(Some([10, 1, 2, 3].into()))
+        });
+        let keeper = Keeper::start(backends, network, unlocked, no_agents());
         let mut home = Self {
             _owner: Box::new(owner),
             name,
