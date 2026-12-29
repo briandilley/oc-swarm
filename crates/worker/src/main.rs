@@ -165,7 +165,7 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
                 disk_gb,
             } => {
                 let folder = virtual_machines(&settings.state_dir);
-                let (worker, programs) = (std::env::current_exe()?, Programs(folders()));
+                let (worker, programs) = (own_file()?, Programs(folders()));
                 let files = files.as_deref();
                 image::prepare(&folder, &worker, &programs, &name, files, disk_gb).await?;
                 println!("Ready. Choose {name} as the image on a machine's settings page.");
@@ -420,9 +420,16 @@ fn stand_ins(mut network: Network) -> Network {
     network
 }
 
+/// This program itself. A link may lead to it, and to another version later. Linux says where
+/// the link led at the start, but macOS only names the link.
+fn own_file() -> std::io::Result<PathBuf> {
+    let named = std::env::current_exe()?;
+    Ok(named.canonicalize().unwrap_or(named))
+}
+
 /// Where to find the programs that run in sandboxes.
 fn folders() -> Vec<PathBuf> {
-    let folder = std::env::current_exe().unwrap_or_default();
+    let folder = own_file().unwrap_or_default();
     let folder = folder.parent().unwrap_or(Path::new("."));
     match std::env::var_os("SWARM_HELPER_DIR") {
         Some(chosen) => vec![chosen.into()],
@@ -441,7 +448,7 @@ fn backends(host: &str, folder: &Path, outside: &Arc<Outside>) -> anyhow::Result
     let docker = Docker::new(host, folders()).guarded_by(move || guard.keep());
     let docker: Arc<dyn Backend> = Arc::new(docker);
     // Also where it can't work, because it says why.
-    let worker = std::env::current_exe()?;
+    let worker = own_file()?;
     let qemu = Arc::new(Qemu::new(
         virtual_machines(folder),
         host,
@@ -520,4 +527,35 @@ fn random_fraction() -> f64 {
     let mut byte = [0];
     getrandom::fill(&mut byte).expect("the system can't supply random numbers");
     f64::from(byte[0]) / 255.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As after an update, when a link leads to the version that runs.
+    #[test]
+    fn programs_are_beside_the_worker_and_not_beside_a_link_to_it() {
+        let place = tempfile::tempdir().unwrap();
+        let link = place.path().join("swarm-worker");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &link).unwrap();
+        let of_link = std::process::Command::new(&link)
+            .args([
+                "--exact",
+                "tests::says_its_folder",
+                "--nocapture",
+                "--ignored",
+            ])
+            .output()
+            .unwrap();
+        let real = folders()[0].display().to_string();
+        let said = String::from_utf8_lossy(&of_link.stdout).into_owned();
+        assert!(said.contains(&format!("folder: {real}\n")), "{said}");
+    }
+
+    #[test]
+    #[ignore = "only for the test above, which runs it through a link"]
+    fn says_its_folder() {
+        println!("\nfolder: {}", folders()[0].display());
+    }
 }
