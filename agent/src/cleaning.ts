@@ -53,6 +53,7 @@ const FIELDS: Record<Names<Said>, Form> = {
   type: "word",
   name: "word",
   id: "id",
+  follows: "id",
   model: "model",
   input: "free",
   ...all("text", [
@@ -123,8 +124,9 @@ export class Cleaning {
     return Object.fromEntries(entries)
   }
 
-  private field(form: Form, value: unknown) {
+  private field(form: Form, value: unknown): unknown {
     if (form === "free") return this.free(value)
+    if (form === "id" && Array.isArray(value)) return value.map((one) => this.field(form, one))
     if (typeof value !== "string" || form === "text") return this.fields(value)
     if ((form === "word" && WORDS.has(value)) || (form === "model" && this.isModel(value))) return value
     const start = (form === "id" && OUR_START.exec(value)?.[0]) || ""

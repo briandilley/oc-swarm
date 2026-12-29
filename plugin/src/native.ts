@@ -22,6 +22,7 @@ import {
   EMPTY,
   type Entry,
   follow,
+  isEarly,
   type Item,
   NO_PICTURES,
   type Question,
@@ -1434,7 +1435,8 @@ class Native {
       if (number && number <= seen) {
         if (entry.type === "prompt" && entry.id === prompt.entry) begun = true
         // A command that still ran is shown again, together with what it returned.
-        for (const item of conversation.items) if (item.kind !== "tool" || item.result) written.set(item.id, Infinity)
+        for (const item of conversation.items)
+          if ((item.kind !== "tool" || item.result) && !isEarly(conversation, item)) written.set(item.id, Infinity)
         return
       }
       if (entry.type === "prompt") {
@@ -1464,6 +1466,8 @@ class Native {
         return finish(number)
       }
       for (const item of conversation.items) {
+        // OpenCode only adds at the end.
+        if (isEarly(conversation, item)) continue
         if (item.kind !== "question") partOf(item, written, open, emit, `${account.server}/sessions/${bound.remote}`)
         else if (item.settled) forms.get(item.id)?.abort()
         else if (!forms.has(item.id)) {

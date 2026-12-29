@@ -287,7 +287,9 @@ export class Swarm {
       const all: string[] = (typeof content === "string" ? content : content[0].text).split("\n")
       // OpenCode writes something above what another agent should do.
       const lines = all.slice(Math.max(0, all.findIndex((line) => /^[$&@] /.test(line))))
-      const line: string = tools ? (lines[done] ?? "Nothing left") : this.title
+      const whole: string = tools ? (lines[done] ?? "Nothing left") : this.title
+      // What comes before an arrow is said in the same reply as the tool after it.
+      const [, says, line = ""] = /^(?:(.*) → )?(.*)$/s.exec(whole)!
       const send = (delta: object, finish_reason: string | null = null) => {
         const chunk = { id: "x", created: 1, model: "test", object: "chat.completion.chunk" }
         const usage = finish_reason ? { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 } : undefined
@@ -305,6 +307,7 @@ export class Swarm {
               ? ["shell", { command: rest, background: true }]
             : ["subagent", { agent: "general", description: "Helps", prompt: rest }]
         const inputs = name === "shell" ? input.command.split(" ‖ ").map((command: string) => ({ ...input, command })) : [input]
+        if (says) send({ content: says })
         for (const [index, input] of inputs.entries()) {
           const call = { name, arguments: JSON.stringify(input) }
           send({ tool_calls: [{ index, id: `call-${done + index}`, type: "function", function: call }] })

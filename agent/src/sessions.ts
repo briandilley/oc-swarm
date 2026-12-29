@@ -13,7 +13,7 @@ import { PROVIDER as CLAUDE } from "./claude-context"
 import type { ClaudePlans } from "./claude-plans"
 import { Background, type Commands, isOfCommand, isQuiet, type Notice, type Running, wakesFor } from "./commands"
 import { type Connections, connectionOf, model, name } from "./connections"
-import { type Entry, type Message, type Problem, type Question, type Settled, toEntry } from "./entries"
+import { type Entry, type Message, type Problem, type Question, type Settled, keepOpen, toEntry } from "./entries"
 import type { Attached, Files, PromptFile } from "./files"
 import type { Guidances } from "./guidance"
 import { folderOf, idOf, isOurs, type Place, sandboxOf, sessionID, workspaceID } from "./ids"
@@ -588,6 +588,7 @@ export class Sessions {
       const tells = Effect.forever(Effect.flatMap(Queue.take(told), send))
       const log = (id: string) => {
         let unsummed: Problem | undefined
+        const open = new Set<string>()
         /** The commands that ended since the last turn. */
         let ended: string[] = []
         return Stream.runForEach(
@@ -604,7 +605,8 @@ export class Sessions {
                 // After the prompt that was interrupted, which would say that all is well.
                 Effect.andThen(Effect.suspend(() => (this.interrupted.hasEnded(id) ? send({ session: id, type: "restarted", outOfMemory: memory.endedLast }) : Effect.void))),
               )
-            const entry = "durable" in event && toEntry(event, this.redact, unsummed)
+            keepOpen(open, event)
+            const entry = "durable" in event && toEntry(event, this.redact, unsummed, open)
             if (!entry) return Effect.void
             const says = entry.type === "started" && ended.length ? { ...entry, after: ended } : entry
             // An agent at work reads of those that end meanwhile, so they don't wake it.

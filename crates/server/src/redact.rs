@@ -22,7 +22,7 @@ const LOGIN_REMOVED: &str = "[login removed]";
 /// a key. The names in here stay. The same as in `agent/src/cleaning.ts`, without what is only in
 /// answers. A field that is missing here is cleaned with its name and everything in it, which can
 /// damage it but never shows a key.
-const FIELDS: [&str; 40] = [
+const FIELDS: [&str; 41] = [
     "after",
     "answer",
     "bytes",
@@ -32,6 +32,7 @@ const FIELDS: [&str; 40] = [
     "daemon",
     "failed",
     "files",
+    "follows",
     "from",
     "helping",
     "id",
@@ -200,6 +201,10 @@ impl Keys {
                         ("input", _) => self.clean_all(&mut value),
                         ("type" | "name", Value::String(word)) if WORDS.contains(&&**word) => {}
                         ("id", Value::String(id)) => value = self.clean_id(id).into(),
+                        ("follows", Value::Array(ids)) => {
+                            let ids = ids.iter().filter_map(Value::as_str);
+                            value = ids.map(|id| self.clean_id(id)).collect();
+                        }
                         _ => self.clean(&mut value),
                     }
                     (name, value)
@@ -320,7 +325,10 @@ mod tests {
         let keys = keys(&["thinking", "commands", "sessions", "completed", "subagent"]);
         let same = [
             json!({ "type": "thinking", "id": "thinking-msg_1-0", "text": "Hm" }),
-            json!({ "type": "tool", "id": "msg_1-call_1", "name": "subagent" }),
+            json!({
+                "type": "tool", "id": "msg_1-call_1", "name": "subagent",
+                "follows": ["thinking-msg_1-0", "text-msg_1-1"]
+            }),
             json!({
                 "type": "commands", "daemon": "one", "outOfMemory": false,
                 "commands": [{ "id": "sh_1", "command": "sleep 1", "onPurpose": true }]

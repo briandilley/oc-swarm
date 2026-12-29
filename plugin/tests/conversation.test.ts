@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { add, EMPTY, type Entry, inLineAt } from "../src/conversation.ts"
+import { add, EMPTY, type Entry, inLineAt, isEarly } from "../src/conversation.ts"
 
 test("a prompt that an agent had read before a restore shows once, where it was read", () => {
   const entries: Entry[] = [
@@ -18,6 +18,30 @@ test("a prompt that an agent had read before a restore shows once, where it was 
       ["First", undefined],
     ],
   )
+})
+
+test("a text stands above the tools that came after its start, also if it ended later", () => {
+  const ids = (...entries: Entry[]) => add(EMPTY, entries).items.map(({ id }) => id)
+  const tool = (id: string, ...follows: string[]): Entry => ({ type: "tool", id, name: "read", follows })
+  const text = (id: string): Entry => ({ type: "text", id, text: id })
+  const thinking: Entry = { type: "thinking", id: "thinking-1", text: "Hm" }
+  assert.deepEqual(
+    ids(text("text-0"), tool("a", "thinking-1", "text-1"), tool("b", "thinking-1", "text-1"), thinking, text("text-1"), text("text-2")),
+    ["text-0", "thinking-1", "text-1", "a", "b", "text-2"],
+  )
+  // While it is written, too.
+  assert.deepEqual(ids(tool("a", "text-1"), { type: "writing", texts: [{ id: "text-1", text: "Now" }] }), ["text-1", "a"])
+  // An older daemon doesn't say it.
+  assert.deepEqual(ids({ type: "tool", id: "a", name: "read" }, text("text-1")), ["a", "text-1"])
+
+  const early = (...entries: Entry[]) => {
+    const all = add(EMPTY, entries)
+    return all.items.filter((item) => isEarly(all, item)).map(({ id }) => id)
+  }
+  assert.deepEqual(early({ type: "started" }, tool("a", "text-1"), tool("b")), ["a"])
+  assert.deepEqual(early({ type: "started" }, tool("a", "text-1"), text("text-1")), [])
+  // The agent was stopped, so nothing is missing any more.
+  assert.deepEqual(early({ type: "started" }, tool("a", "text-1"), { type: "ended" }), [])
 })
 
 test("a message from another agent isn't the person's prompt", () => {

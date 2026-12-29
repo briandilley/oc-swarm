@@ -24,7 +24,8 @@ export type Entry = { number?: number } & (
   /** With `pictures`, the service refused some, and the agent asked again without them. */
   | { type: "retry"; problem: string; pictures?: true }
   | { type: "text" | "thinking"; id: string; text: string }
-  | { type: "tool"; id: string; name: string }
+  /** With the texts that the agent began before it, and whose entries come later. Older daemons don't say. */
+  | { type: "tool"; id: string; name: string; follows?: string[] }
   | { type: "input"; id: string; input: unknown }
   | { type: "result"; id: string; failed: boolean; text: string }
   /** The agent uses this from here on, because its owner chose it. The connection by its name. */
@@ -197,6 +198,8 @@ export type Tool = {
   result?: { failed: boolean; text: string }
   /** The turn ended before it did. */
   left?: true
+  /** The texts that the agent began before it. */
+  follows?: string[]
   /** Whether it waits for its owner to allow it, or what they answered. */
   asked?: "waiting" | Settled | undefined
 }
@@ -355,6 +358,11 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
   const items = [...before.items]
   let { working, ready, place, limited } = before
   const find = (id: string) => items.findLastIndex((item) => item.id === id)
+  /** A text belongs above the tools that the agent only used after it had begun that. */
+  const addText = (text: Text) => {
+    const index = items.findIndex((item) => item.kind === "tool" && item.follows?.includes(text.id))
+    items.splice(index < 0 ? items.length : index, 0, text)
+  }
   const changeTool = (id: string, more: Partial<Tool>) => {
     const index = find(id)
     const tool = items[index]
@@ -383,7 +391,7 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
       for (const [id, text] of texts) {
         const index = find(id)
         const item = items[index]
-        if (!item) items.push({ kind: kindOf(id), id, text, writing: true })
+        if (!item) addText({ kind: kindOf(id), id, text, writing: true })
         // It may have been finished in the meantime.
         else if (isWriting(item)) items[index] = { ...item, text }
       }
@@ -437,9 +445,9 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         break
       case "text":
       case "thinking": {
-        const item: Item = { kind: entry.type, id: entry.id, text: entry.text, writing: false }
+        const item: Text = { kind: entry.type, id: entry.id, text: entry.text, writing: false }
         const index = find(entry.id)
-        if (index < 0) items.push(item)
+        if (index < 0) addText(item)
         else items[index] = item
         break
       }
@@ -449,9 +457,12 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         if (item && isWriting(item)) items[index] = { ...item, text: item.text + entry.text }
         break
       }
-      case "tool":
-        items.push({ kind: "tool", id: entry.id, name: entry.name, asked: askedFor(entry.id) })
+      case "tool": {
+        const { id, name, follows } = entry
+        const known = Array.isArray(follows) && follows.every(isText)
+        items.push({ kind: "tool", id, name, asked: askedFor(id), ...(known && { follows }) })
         break
+      }
       case "dropped": {
         const index = find(entry.id)
         const prompt = items[index]
@@ -495,6 +506,10 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
   }
   return { ...before, items, working, ready, place, limited }
 }
+
+/** Whether a text is still to come that belongs above this. Nothing comes any more after the end of a turn. */
+export const isEarly = ({ items, working }: Conversation, item: Item) =>
+  item.kind === "tool" && working && Boolean(item.follows?.some((id) => !items.some((one) => one.id === id)))
 
 /** Says what became of the pictures that came since the agent last did something. */
 function markPictures(items: Item[], from: "shown" | "refused", to: "shown" | "refused") {

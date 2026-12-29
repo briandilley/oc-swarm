@@ -19,8 +19,9 @@ export type Entry =
   /** The service failed, and the agent will ask it again. With `pictures`, without those. */
   | { type: "retry"; problem: string; pictures?: true }
   | { type: "text" | "thinking"; id: string; text: string }
-  /** The agent chose a tool. What to do with it follows. */
-  | { type: "tool"; id: string; name: string }
+  /** The agent chose a tool. What to do with it follows. With the texts that it began before and that aren't finished
+   * yet, because some services only end those after the tools. Their entries come later. */
+  | { type: "tool"; id: string; name: string; follows?: string[] }
   | { type: "input"; id: string; input: unknown }
   | { type: "result"; id: string; failed: boolean; text: string }
   /** A prompt was taken back before the agent read it. */
@@ -50,6 +51,24 @@ export const LONGEST_TEXT = 100_000
 /** The same for the parts of a text while it is written and for all of it. */
 export const textID = (type: "text" | "thinking", data: { assistantMessageID: string; ordinal: number }) =>
   `${type}-${data.assistantMessageID}-${data.ordinal}`
+
+/** Keeps the IDs of the texts that aren't finished, in the order in which the agent began them. */
+export function keepOpen(open: Set<string>, event: ExperimentalSessionLogOutput) {
+  switch (event.type) {
+    case "session.text.started":
+      return void open.add(textID("text", event.data))
+    case "session.reasoning.started":
+      return void open.add(textID("thinking", event.data))
+    case "session.text.ended":
+      return void open.delete(textID("text", event.data))
+    case "session.reasoning.ended":
+      return void open.delete(textID("thinking", event.data))
+    // The agent writes them again, or never does.
+    case "session.retry.scheduled":
+    case "session.execution.started":
+      return open.clear()
+  }
+}
 
 /** Services may use the same ID again in another reply. */
 export const toolID = (data: { assistantMessageID: string; id: string }) => `${data.assistantMessageID}-${data.id}`
@@ -113,12 +132,14 @@ const plain = (contents: Contents = []) =>
 
 /**
  * `redact` removes keys. That comes before cutting a text, which could leave half of one.
- * `unsummed` is why OpenCode couldn't sum up the conversation in this turn, if it tried.
+ * `unsummed` is why OpenCode couldn't sum up the conversation in this turn, if it tried, and `open` has the texts
+ * that the agent hasn't finished.
  */
 export function toEntry(
   event: ExperimentalSessionLogOutput,
   redact: (text: string) => string,
   unsummed?: Problem,
+  open: ReadonlySet<string> = new Set(),
 ): Entry | undefined {
   const cut = (long: string) => {
     const text = redact(long)
@@ -159,7 +180,7 @@ export function toEntry(
         ? { type: "thinking", id: textID("thinking", event.data), text: cut(event.data.text) }
         : undefined
     case "session.tool.input.started":
-      return { type: "tool", id: toolID(event.data), name: event.data.name }
+      return { type: "tool", id: toolID(event.data), name: event.data.name, ...(open.size && { follows: [...open] }) }
     case "session.tool.called": {
       const short = JSON.stringify(event.data.input, (_, value) => (typeof value === "string" ? cut(value) : value))
       return { type: "input", id: toolID(event.data), input: JSON.parse(short) }

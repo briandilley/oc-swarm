@@ -61,7 +61,7 @@ const MESSAGES: Said[] = [
   { session, n: 3, type: "started", after: ["sleep 1"] },
   { session, n: 4, type: "thinking", id: "thinking-msg_2-0", text: "Hm" },
   { session, n: 5, type: "text", id: "text-msg_2-1", text: "Yes" },
-  { session, n: 6, type: "tool", id: "msg_2-call_1", name: "subagent" },
+  { session, n: 6, type: "tool", id: "msg_2-call_1", name: "subagent", follows: ["thinking-msg_2-0", "text-msg_2-1"] },
   { session, n: 7, type: "input", id: "msg_2-call_1", input: { command: "ls", count: 3 } },
   { session, n: 8, type: "result", id: "msg_2-call_1", failed: false, text: "a" },
   { session, n: 9, type: "retry", problem: "Busy", pictures: true },

@@ -1444,6 +1444,42 @@ test("an answer goes on where it was after the connection was lost, and everythi
   assert.deepEqual(lines.slice(answer.length + 1), ["Alex: Meanwhile", "Agent: Meanwhile"])
 })
 
+test("what an agent says before it uses a tool stands above that, whenever a session is opened", async () => {
+  // The stand-in goes on with the line after as many as there were results.
+  const prompt = "Looking → $ echo one ‖ echo two\n\nAgain → $ echo three\nDone"
+  const answer = "Agent: Looking | [shell one\n] | [shell two\n] | Again | [shell three\n] | Done"
+  /** Allows all of it on the web page. */
+  const finishes = async (remote: string) => {
+    for (let asked = 0; asked < 3; asked++) {
+      const all = async () => questions(JSON.parse(await readFile(laptop.account, "utf8")))
+      const question = await until("the question", async () => (await all()).find(({ sessionId }) => sessionId === remote))
+      const { id } = question
+      await alex("POST", `/sessions/${remote}/questions/${encodeURIComponent(id)}`, { answer: "once" })
+      await until("the answer", async () => (await all()).every((one) => one.id !== id))
+    }
+    await becomes(remote, "idle")
+  }
+  const opened = async (remote: string) => {
+    const session = await onMachine({ metadata: { swarm: { remote, machine } } })
+    assert.equal((await api("POST", `/rpc/oc-swarm/follow${inFolder()}`, { input: { session: session.id } })).status, 200)
+    return session
+  }
+  const session = await onMachine()
+  await session.send(prompt)
+  await session.form()
+  const remote = await session.remote()
+  await finishes(remote)
+  await session.ends(answer)
+  await (await opened(remote)).ends(answer)
+
+  const other = await startOf(alex, prompt)
+  await becomes(other, "asking")
+  const meanwhile = await opened(other)
+  await meanwhile.form()
+  await finishes(other)
+  await meanwhile.ends(answer)
+})
+
 test("two computers and a browser show the same session, and any of them can continue it", async () => {
   const session = await onMachine()
   await session.send("$ echo first\nOne is done")
