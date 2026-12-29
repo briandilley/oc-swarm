@@ -9,8 +9,9 @@ where the keys are.
 
 ## Where things are
 
-- The scripts of each version are in a folder of their own. They get there all at once, and are compared with what the program carries before each
-  use.
+- The scripts of each version are in a folder of their own. They get there all at once. Before each use, the program compares its own with what it
+  carries, and repairs them. It doesn't carry those of older versions, so it recognizes them by the version and commit that they name. Whoever could
+  change them can change the program's folder anyway, with the keys in it.
 - The keys, settings and backups are beside these folders. So an update doesn't touch them, and an older version can go on with them.
 - A server's image says which version it is. After a failed update, the older image is back, and the program uses the scripts that belong to it,
   although it is newer itself. Nothing else has to remember which one counts.

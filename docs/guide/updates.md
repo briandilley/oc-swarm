@@ -57,7 +57,7 @@ A version such as `0.1.0-beta.2+3.af79cc89` was [built from a copy of the source
 
 ## The hosts
 
-Update the server first, because a worker that is newer can't connect to it. Then run this on each host:
+Update the server first, because a host gets the version of its server. Then run this on each host:
 
 ```sh
 oc-swarm update
