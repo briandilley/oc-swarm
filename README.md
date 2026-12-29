@@ -69,8 +69,8 @@ So you keep your habits, your theme and your keys, and new OpenCode versions rea
 another company. Nothing ever switches to something more expensive by itself. With local models, no AI company sees your prompts
 or your code.
 
-**You see what your agents use:** tokens, time worked and an estimated cost, by day, model, repository and session. Administrators see
-daily totals for each person, but never their sessions.
+**You see what your agents use:** tokens and an estimated cost by day, model, repository and session, and how long they worked.
+Administrators see daily totals for each person, but never their sessions.
 
 ![Alex's page Usage, with what their agents used in 30 days, what stands out, and a bar for each day](docs/pictures/usage.png)
 
