@@ -27,6 +27,13 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
   const works = createMemo(() => context.data.session.status(local) === "running")
   createEffect(on(works, () => void refresh(), { defer: true }))
 
+  // Once more of the answer is there, the agent may be past what this says it waits for.
+  const said = createMemo(
+    () => context.data.session.message.list(local).findLast((one) => one.type === "assistant")?.content.length,
+  )
+  const getsReady = () => ["cloning", "starting"].includes(current.value?.state ?? "")
+  createEffect(on(said, () => getsReady() && void refresh(), { defer: true }))
+
   const [slow, setSlow] = createSignal(false)
   const isStarting = createMemo(() => current.value?.state === "starting")
   createEffect(() => {

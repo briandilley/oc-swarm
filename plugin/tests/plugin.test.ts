@@ -1871,8 +1871,12 @@ test("a remote agent starts from the repository that Alex works in", async () =>
   await terminal.capture("not-cloned")
   execFileSync("git", ["-C", join(swarm["folder"], "shop"), "branch", "sale"])
   await terminal.command("/swarm-clone")
-  await cloned()
+  await terminal.shows("Cloning the repository…", 60_000)
+  await swarm.finishClone()
   await terminal.shows(/The agent wants to run this\. .*cat README\.md .*Allow once/, 90_000)
+  // An agent that asks something is past that. This doesn't wait until the terminal looks for news the next time.
+  await sleep(1_000)
+  assert.ok(!terminal.text().includes("Cloning the repository…"), terminal.text())
   await terminal.answer("\r")
   const [{ id }] = await alex("GET", "/sessions")
   await until(id, ({ state }) => state === "idle")
