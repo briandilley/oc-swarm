@@ -25,9 +25,21 @@ room, prompts wait for their turn.
 
 ## See what is used
 
-**Usage** shows each person what their own agents used: tokens, an estimated cost, and time. Administrators see daily totals for each
-person under **People** > **What agents use**, but never sessions, or when somebody works. Everyone sees on their own page exactly
-what administrators see about them.
+**Usage** shows each person what their own agents used in the last 7, 30 or 90 days: tokens, an estimated cost, and time.
+
+![Alex's own usage, with what stands out and a bar for each day](../pictures/usage.png)
+
+Below that, tables show the same for each day, model, AI connection, machine, repository and session. Only models and AI connections have
+no time. **Export as CSV** at the end of the page downloads everything for a spreadsheet.
+
+**The cost is an estimate** with the prices of that day. It leaves out Claude and ChatGPT plans, which aren't billed for tokens, shared
+models, and models that have no known price. Claude plans also report less input than they really used.
+
+**Administrators** see daily totals for each person under **People** > **What agents use**, but never sessions, or when somebody works.
+Everyone sees on their own page exactly what administrators see about them. Their totals usually end with yesterday, so that nobody can
+see when somebody works today, and can differ a little from the total at the top of a person's own page.
+
+![What an administrator sees of everyone's usage](../pictures/usage-people.png)
 
 **The audit log** has sign-ins and changes to access.
 

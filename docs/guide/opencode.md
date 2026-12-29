@@ -85,6 +85,9 @@ your answer, a question shows exactly what it wants to do. Allow it once, for th
 
 - **`/swarm-details`** shows the state of the session, its repository, its model and what it used, with links to its web pages.
   It also says which version of the swarm the server and your plugin have.
+
+  ![The details of a remote session, with its tokens and their estimated cost](../pictures/opencode-usage.png)
+
 - **If a session can't go on,** a line above the prompt says why and what helps. For a repository that couldn't be cloned, that is
   `/swarm-clone`, which tries again.
 

@@ -284,6 +284,37 @@
     <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/ai.md">AI connections</a> explains each kind, and
     <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/shared-models.md">Shared models</a> how to add your own.</p>
 </section>
+
+<section id="usage">
+  <h2>See what your agents use</h2>
+  <p><strong>You see what your agents use:</strong> tokens, time worked and an estimated cost, by day, model, repository and session.
+    Administrators see daily totals for each person, but never their sessions.</p>
+  <div class="split picture-first">
+    <figure>
+      <a class="shot" href="pictures/usage.png" style="--wide:2400;--high:1504;--x:504;--y:344;--w:920;--h:310">
+        <img src="pictures/usage.png" width="2400" height="1504" loading="lazy"
+          alt="Alex's web page Usage for 30 days: 126.4 million tokens, an estimated $18.35 without AI plans, and 27 hours of work. Two things stand out, a day with far more tokens than usual and a Claude plan at its limit. Below are bars for each day.">
+      </a>
+      <figcaption>What Alex's own agents used in 30 days.</figcaption>
+    </figure>
+    <div class="stack">
+      <figure>
+        <a class="shot" href="pictures/opencode-usage.png" style="--wide:1926;--high:1248;--x:72;--y:372;--w:830;--h:362">
+          <img src="pictures/opencode-usage.png" width="1926" height="1248" loading="lazy"
+            alt="The details of a remote session in OpenCode: it is ready, on the Linux tower, with the model claude-sonnet-5-6. So far it used 48.7K tokens, an estimated $0.10.">
+        </a>
+        <figcaption><code>/swarm-details</code> says what one session used.</figcaption>
+      </figure>
+      <figure>
+        <a class="shot" href="pictures/usage-people.png" style="--wide:2400;--high:1066;--x:504;--y:396;--w:650;--h:440">
+          <img src="pictures/usage-people.png" width="2400" height="1066" loading="lazy"
+            alt="The web page What agents use, where an administrator sees the tokens and the estimated cost of four people, and nothing about their sessions.">
+        </a>
+        <figcaption>What an administrator sees of everyone.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
 </div>
 
 <div class="trail long" aria-hidden="true"><svg viewBox="0 0 1120 325"><path d="M1160 70C970 10 790 130 560 74S190 20 -40 84"/></svg><svg class="load phone" viewBox="0 0 200 330"><path class="rope" d="M100 104V120"/><g transform="translate(100 118) rotate(4)" stroke="#17160f" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"><rect x="-29" y="0" width="58" height="104" rx="11" fill="#2b3440"/><path d="M-14 34l9 8-9 8M2 52h13" fill="none" stroke="#fffdf2"/><path d="M-7 90h14" fill="none" stroke="#e9e6d6"/></g><use href="#bee-left" transform="translate(100 76) rotate(-2) scale(0.84)"/></svg></div>

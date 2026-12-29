@@ -212,6 +212,7 @@ try {
   await stills("day")
   if (wanted(FILM)) await film()
   await stills("plan")
+  await stills("usage")
 } finally {
   await browser.close()
 }

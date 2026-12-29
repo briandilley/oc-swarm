@@ -31,6 +31,8 @@ const MODELS = [
   ["gpt-oss 120B", "gpt-oss:120b", 131_072],
   ["Devstral Small 24B", "devstral:24b", 131_072],
 ] as const
+/** A model with a price, which is in dollars for a million tokens. */
+const PAID = { model: "claude-sonnet-5-6", input: 2, output: 10 }
 /** With Node and Git, for the tests of the greenhouse. The Git host below made its certificate itself. */
 const IMAGE = "swarm-pictures"
 const DOCKERFILE = `FROM alpine:3.22
@@ -188,7 +190,8 @@ class Scene {
   }
 }
 
-async function setUp() {
+/** `localAi` is where Riley's paid model answers. */
+async function setUp(localAi: number) {
   execFileSync("docker", ["build", "-q", "-t", IMAGE, "-"], { input: DOCKERFILE })
   swarm = await Swarm.start(false, "pictures")
   stopSwarm = () => swarm.stop()
@@ -203,7 +206,7 @@ async function setUp() {
   await swarm.joinHost(host, (await alex("POST", `/hosts/${host}/code`)).code)
   const repository = join(folder, "greenhouse")
   const at = new URL(REPOSITORY).hostname
-  swarm["worker"]!.env.SWARM_TEST_SERVICE += `,${at}=127.0.0.1:${await startGitHost(repository)}`
+  swarm["worker"]!.env.SWARM_TEST_SERVICE += `,${at}=127.0.0.1:${await startGitHost(repository)},ai.test=127.0.0.1:${localAi}`
   await swarm.stopWorker()
   swarm.startWorker()
   await until("the host", async () => (await alex("GET", `/hosts/${host}`)).online)
@@ -242,7 +245,6 @@ async function setUp() {
 }
 
 try {
-  const { repository, ids } = await setUp()
   const local = createWebServer(async (request, response) => {
     let body = ""
     for await (const part of request) body += part
@@ -250,6 +252,7 @@ try {
   })
   servers.push(local)
   const localAi = await port(local)
+  const { repository, ids } = await setUp(localAi)
   const { computer: first, access } = await laptop(repository, localAi)
   const shared = (await aiConnections(access)).find(({ name }) => name === SHARED)!
   const all = (await alex("GET", "/model-servers"))[0].models as { id: string; name: string }[]
@@ -257,8 +260,8 @@ try {
   assert.equal((await machines(access)).length, 2)
 
   /** Has an agent work before Riley opens OpenCode, and waits until it is that far. */
-  const works = async (story: Story, on: string, model: string, state: string) => {
-    const wants = { machineId: ids[on], aiConnectionId: shared.id, model: modelId(model), text: story.prompt }
+  const works = async (story: Story, on: string, model: string, state: string, connection = shared.id) => {
+    const wants = { machineId: ids[on], aiConnectionId: connection, model: connection === shared.id ? modelId(model) : model, text: story.prompt }
     const { id } = await riley("POST", "/sessions", { ...wants, repository: REPOSITORY, branch: "main" })
     let now: { state: string; title: string } | undefined
     await until(`${story.title}: ${state}`, async () => {
@@ -396,13 +399,37 @@ try {
   })
   await plan.terminal.escape()
   // Until the chat knows of the approval too, the command opens the page again.
-  await plan.terminal.shows(/\/swarm-plan(?! to read it)/)
+  // The agent has named the command too, so that alone says nothing.
+  await plan.terminal.shows(/2 agents: .*\/swarm-plan/)
   await plan.terminal.command("/swarm-plan")
   // The panel looks at the plan every few seconds, and the page before it can be a moment ahead.
   await plan.terminal.shows(/● Working · Linux tower .*● Needs your answer · Test VMs .*enter open/)
   await plan.terminal.shows("A remote agent needs your answer")
   await plan.take("opencode-plan")
   await plan.save()
+  await first.closeAll()
+
+  // What a session used. Only the big services have known prices, and nothing here may ever reach those. So this one is at
+  // an address of its own, and its cost is entered as the server would have saved it for a key at Anthropic.
+  const { id: paid } = await riley("POST", "/ai-connections", { name: "Paid key", provider: "compatible", address: "https://ai.test/v1", key: "sk-secret" })
+  swarm!.database(`UPDATE ai_connections SET address = 'http://ai.test/v1' WHERE id = '${paid}'`)
+  const costly = await works(STORIES.EMPTY, TOWER, PAID.model, "idle", paid)
+  // Each reply counts, and so does the title.
+  const answers = `SELECT coalesce(sum(answers), 0) FROM usage WHERE session_id = '${costly}'`
+  await until("all that it used", () => Number(swarm.database(answers)) > STORIES.EMPTY.replies.length)
+  swarm!.database(`UPDATE usage SET provider = 'anthropic', unpriced = false, cost = (input * ${PAID.input} + output * ${PAID.output}) / 1e6
+    WHERE session_id = '${costly}'`)
+  const usage = new Scene("usage", first)
+  await usage.ready()
+  await usage.terminal.command("/swarm")
+  await usage.terminal.shows(STORIES.EMPTY.title)
+  await usage.terminal.type(STORIES.EMPTY.title)
+  await usage.terminal.enter()
+  await usage.terminal.shows("the sensors have power.")
+  await usage.terminal.command("/swarm-details")
+  await usage.terminal.shows(/Used so far: \S+ tokens, an estimated \$/)
+  await usage.take("opencode-usage")
+  await usage.save()
   await first.closeAll()
   assert.deepEqual(ai.unknown, [])
 } finally {

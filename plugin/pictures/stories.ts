@@ -117,4 +117,23 @@ const PLAN: Story = {
   ],
 }
 
-export const STORIES = { FLAKY, CHARTS, SENSORS, FROST, PLAN, HUMIDITY, SHOW_HUMIDITY }
+/** With a model that costs something, for the picture of what a session used. */
+const EMPTY: Story = {
+  prompt: "What does the dashboard say while there are no readings? Suggest something more helpful.",
+  title: "Improve the empty dashboard",
+  replies: [
+    { says: "I'll look at what it says now.", uses: [["read", { path: "src/dashboard.ts" }], ["read", { path: "src/readings.ts" }], ["read", { path: "README.md" }]] },
+    {
+      says: "It only says “No readings in the last hour”. Nobody learns from that what to do.",
+      uses: [
+        [
+          "edit",
+          { path: "src/dashboard.ts", oldString: "No readings in the last hour", newString: "No readings in the last hour. Check that the sensors have power." },
+        ],
+      ],
+    },
+    { says: "Without readings, the dashboard now also says to check that the sensors have power." },
+  ],
+}
+
+export const STORIES = { FLAKY, CHARTS, SENSORS, FROST, PLAN, HUMIDITY, SHOW_HUMIDITY, EMPTY }

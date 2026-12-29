@@ -18,6 +18,7 @@ import { createServer } from "vite"
 
 import { alex, entries, NOW, PLAN, riley, SESSION } from "./data.ts"
 import * as setup from "./setup.ts"
+import * as usage from "./usage.ts"
 
 type Picture = {
   as: Record<string, unknown>
@@ -86,6 +87,9 @@ const PICTURES: Record<string, Picture> = {
       await page.getByRole("combobox", { name: "Where to use it" }).blur()
     },
   },
+  // Down to the bars. The tables below them are long.
+  usage: { as: { ...alex, ...usage.answers }, path: "/usage", shows: "What stands out", height: 752 },
+  "usage-people": { as: { ...alex, ...usage.answers }, path: "/people/usage", shows: "riley" },
   "phone-session": { as: riley, path: `/sessions/${SESSION}`, shows: "Allow for this session", phone: true },
   "phone-sessions": { as: riley, path: "/sessions", shows: "Fix the flaky readings test", phone: true },
 
