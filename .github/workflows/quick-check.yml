@@ -55,11 +55,11 @@ jobs:
       - name: Plugin
         if: ${{ !cancelled() }}
         working-directory: plugin
-        # The others need a server and hosts.
+        # The others need a server and hosts, or a whole OpenCode.
         run: |
           npm ci --no-audit --no-fund
           npm run check
-          ls tests/*.test.ts | grep -vE '/(phones|plans|plugin|remote|shared-models)\.' | xargs node --test
+          ls tests/*.test.ts | grep -vE '/(npm|phones|plans|plugin|remote|shared-models)\.' | xargs node --test
 
   rust:
     name: Server and worker

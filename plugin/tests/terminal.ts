@@ -1,11 +1,12 @@
 import pty, { type IPty } from "@lydell/node-pty"
 import xterm from "@xterm/headless"
-import { execFileSync } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { type AddressInfo, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
+import { promisify } from "node:util"
 
 const plugin = new URL("..", import.meta.url).pathname
 const opencode = join(plugin, "node_modules/.bin/opencode")
@@ -124,6 +125,12 @@ export class Computer {
   /** Runs what the person copied into another terminal, and returns everything that it says. */
   shell(command: string) {
     return execFileSync("/bin/sh", ["-c", `{ ${command}; } 2>&1`], { cwd: this.home, env: this.env, encoding: "utf8", timeout: PATIENCE })
+  }
+
+  /** The same in a folder, for commands that need something from the test's own process meanwhile. */
+  async shellIn(folder: string, command: string) {
+    const options = { cwd: join(this.home, folder), env: this.env, timeout: 2 * PATIENCE }
+    return (await promisify(execFile)("/bin/sh", ["-c", `{ ${command}; } 2>&1`], options)).stdout
   }
 
   /** Saves accounts in OpenCode, in the form that it exports them. */
