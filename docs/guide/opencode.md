@@ -303,7 +303,7 @@ OpenCode then only says that there is a new version, and you install it:
 | `git+https://github.com/briandilley/oc-swarm.git#path:plugin` | Stable versions, when you say so |
 | `git+https://github.com/briandilley/oc-swarm.git#develop::path:plugin` | Betas, by themselves |
 
-**No version is out yet,** so for now you get the newest commit of `main` or `develop`.
+**No stable version is out yet,** so for now you get the newest commit of `main` instead.
 
 To change, add the new address and remove the old one, then open OpenCode again. This changes from stable versions to betas:
 

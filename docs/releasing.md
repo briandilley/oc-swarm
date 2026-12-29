@@ -143,5 +143,5 @@ looks whenever its service starts and once a day, and asks nobody. That is also 
 later. `develop` does the same for everyone who has betas. So only merge what may run on their computers at once, and never try something
 out on these branches.
 
-**At the first stable version,** delete the sentence "No version is out yet" under **Change the address** in
+**At the first stable version,** delete the sentence "No stable version is out yet" under **Change the address** in
 [OpenCode](guide/opencode.md#change-the-address). The commands stay the same.
