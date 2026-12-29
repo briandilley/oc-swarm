@@ -3,6 +3,7 @@
 
 use std::{
     fs,
+    io::{Read, Write},
     net::{TcpListener, UdpSocket},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
@@ -49,6 +50,31 @@ pub struct Installation {
 pub struct Ended {
     pub worked: bool,
     pub text: String,
+}
+
+/// Offers the files in this folder like GitHub does for releases. `./update` asks whether they are there.
+fn serve(folder: PathBuf) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            let mut connection = connection.unwrap();
+            let mut asked = [0; 2000];
+            let length = connection.read(&mut asked).unwrap_or(0);
+            let asked = String::from_utf8_lossy(&asked[..length]).into_owned();
+            let name = asked.split(' ').nth(1).unwrap_or_default();
+            let (status, file) = match fs::read(folder.join(name.trim_start_matches('/'))) {
+                Ok(file) => ("200 OK", file),
+                Err(_) => ("404 Not Found", Vec::new()),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                file.len()
+            );
+            let _ = connection.write_all(&[head.as_bytes(), &file].concat());
+        }
+    });
+    address
 }
 
 /// Runs a program as in a terminal. A shell that starts these tests in the background has them
@@ -359,11 +385,8 @@ impl Installation {
     /// Where `deploy` finds downloads from now on.
     pub fn has_downloads(&self) {
         fs::create_dir_all(self.path("stand-in/registry")).unwrap();
-        let files = self.path("stand-in/files");
-        let settings = format!(
-            "SWARM_IMAGES_FROM=registry.test\nSWARM_FILES_FROM=file://{}\n",
-            files.display()
-        );
+        let files = serve(self.path("stand-in/files"));
+        let settings = format!("SWARM_IMAGES_FROM=registry.test\nSWARM_FILES_FROM={files}\n");
         self.write("deploy/.env", &settings);
     }
 
