@@ -303,6 +303,11 @@ impl Registry {
         self.ours.opencode()
     }
 
+    #[cfg(test)]
+    pub fn claude_package(&self) -> Package {
+        self.ours.claude_package()
+    }
+
     /// For one look, or for building one version. All of it together has a limit.
     pub fn start(&self) -> Job {
         Job {
@@ -430,6 +435,7 @@ impl Job {
             .map(|one| format!("{} {}", one.name, one.number))
             .collect();
         let all = needed.tested.into_iter().chain(needed.others);
+        let all = all.chain([self.ours.claude_package()]);
         Ok(Approved {
             packages: all.map(|one| (one.path(), one)).collect(),
             others: others.into_iter().collect(),

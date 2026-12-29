@@ -59,11 +59,10 @@ FROM scratch AS host
 COPY --from=worker /host /
 
 # What the container `builder` needs: the source and the tests of the agent daemon, and the program
-# from above. The daemon's packages come later, for whichever version someone tries.
+# from above. The daemon's packages come later, for whichever version someone tries. So does Anthropic's,
+# whose license doesn't let anyone pass it on: nothing of it may be in an image that others download.
 FROM agent AS builder-source
-# Anthropic's license doesn't let anyone pass this on. So each installation gets its own from npm.
-RUN node -e 'import("./tests/anthropic.mjs").then((all) => all.getPackage())' && \
-  mv node_modules/.cache ../claude && rm -rf node_modules
+RUN rm -rf node_modules
 
 FROM node:24-alpine AS builder-files
 RUN apk add --no-cache git openssl

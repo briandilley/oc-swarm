@@ -68,6 +68,8 @@ fi
 # that the test gives the server has them from npm's cache.
 cp agent/older/package.json agent/older/package-lock.json "$folder"
 npm ci --prefix "$folder" --os=linux --libc=musl --ignore-scripts --no-audit --no-fund --loglevel=error
+# Anthropic's, which no lock file names.
+npm cache add "$(sed -n 's/^ *"\(https:.*claude-agent-sdk-.*tgz\)";/\1/p' crates/worker/src/claude.rs)"
 SWARM_TEST_PACKAGES=$(npm config get cache)/_cacache/content-v2/sha512
 export SWARM_TEST_PACKAGES
 cargo test -p swarm-server --bin swarm-server --locked -- --ignored --nocapture --test-threads=1 \

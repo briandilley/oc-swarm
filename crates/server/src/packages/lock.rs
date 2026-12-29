@@ -28,6 +28,8 @@ const OWN_NUMBERS: &str = "@opencode/pty";
 /// What else the build starts by its name.
 const STARTED: [&str; 5] = ["env", "node", "npm", "npx", "sh"];
 const CLAUDE: &str = "@anthropic-ai/claude-agent-sdk";
+/// Of its version in `crates/worker/src/claude.rs`. Change both together.
+const CLAUDE_INTEGRITY: &str = "sha512-mAe4zIFRL9BejcFHQVc+D0gxrMR/7mDt5GgdekfWB2DNWZebHoeGhgP2R3rZ/BcEZnW10nSGV2IwWyywwZw83Q==";
 /// All that npm writes about a package that comes from a registry under its own name.
 const KNOWN: [&str; 20] = [
     "bin",
@@ -163,6 +165,16 @@ impl Ours {
 
     pub fn claude(&self) -> &str {
         &self.claude
+    }
+
+    /// The tests of agents with a Claude plan need this one, and no lock file has it. Its license
+    /// doesn't let us pass it on, so our images come without it too.
+    pub fn claude_package(&self) -> Package {
+        Package {
+            name: CLAUDE.into(),
+            number: self.claude.clone(),
+            integrity: CLAUDE_INTEGRITY.into(),
+        }
     }
 
     /// What builds the agent daemon, which are npm's `dev` entries.

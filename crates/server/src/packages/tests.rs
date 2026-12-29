@@ -263,6 +263,21 @@ async fn a_new_version_comes_from_the_registry_unchanged() {
     assert_eq!(place.asked().len(), before);
 }
 
+/// The tests of an agent need Anthropic's package, and no lock file names it.
+#[tokio::test]
+async fn anthropics_package_comes_too_and_only_the_one_that_hosts_have() {
+    let place = Place::new().await;
+    let approved = place.approve(&lock()).await.unwrap();
+    let claude = place.registry.ours.claude_package();
+    // Hosts take the same one.
+    let worker = include_str!("../../../worker/src/claude.rs");
+    assert!(worker.contains(&format!("\"https://{HOST}/{}\"", claude.path())));
+    let job = place.registry.start();
+    place.put(&claude.path(), archive_of("another"));
+    let changed = reason(job.archive(&approved, &claude.path()).await);
+    assert!(changed.contains("has changed"), "{changed}");
+}
+
 #[tokio::test]
 async fn a_changed_package_is_refused() {
     let place = Place::new().await;

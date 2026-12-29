@@ -38,6 +38,19 @@ fn older() -> Version {
     Version::parse(number.as_str().unwrap()).unwrap()
 }
 
+/// From npm's own cache.
+fn archive_of(cache: &str, one: &Package) -> std::io::Result<Vec<u8>> {
+    let sum = one.integrity.strip_prefix("sha512-").unwrap();
+    let sum = BASE64_STANDARD.decode(sum).unwrap();
+    let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+    fs::read(format!(
+        "{cache}/{}/{}/{}",
+        &sum[..2],
+        &sum[2..4],
+        &sum[4..]
+    ))
+}
+
 /// npm's registry, as far as both lock files know it. The archives are from npm's own cache.
 async fn registry() -> Place {
     let place = Place::empty().await;
@@ -78,12 +91,8 @@ async fn registry() -> Place {
                 json!({ "tarball": text("resolved"), "integrity": text("integrity") });
             let list = lists.entry(name.into()).or_default();
             list.insert(one.number.clone(), described);
-            let sum = one.integrity.strip_prefix("sha512-").unwrap();
-            let sum = BASE64_STANDARD.decode(sum).unwrap();
-            let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
-            let file = format!("{cache}/{}/{}/{}", &sum[..2], &sum[2..4], &sum[4..]);
             // Those for other kinds of computers aren't there, and nobody asks for them.
-            if let Ok(archive) = fs::read(file) {
+            if let Ok(archive) = archive_of(&cache, &one) {
                 place.put(&one.path(), archive);
             }
             place.sign(&one);
@@ -94,6 +103,11 @@ async fn registry() -> Place {
             }
         }
     }
+    let claude = place.registry.claude_package();
+    place.put(
+        &claude.path(),
+        archive_of(&cache, &claude).expect("run ./check-images"),
+    );
     for (name, versions) in lists {
         let latest = versions.keys().next_back().unwrap().clone();
         let list = json!({ "name": name, "dist-tags": { "latest": latest }, "versions": versions });

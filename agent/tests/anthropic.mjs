@@ -11,13 +11,13 @@ const here = (path) => fileURLToPath(new URL(path, import.meta.url))
 const worker = readFileSync(here("../../crates/worker/src/claude.rs"), "utf8")
 const setting = (name) => new RegExp(`const ${name}: &str =\\s*"([^"]+)"`).exec(worker)[1]
 
-/** Returns the path of the part that the daemon uses. */
-export async function getPackage() {
+/** Returns the path of the part that the daemon uses. It can come through another registry, such as the server's. */
+export async function getPackage(registry) {
   const [address, sum, part] = ["PACKAGE", "PACKAGE_SUM", "PART"].map(setting)
   const folder = here("../node_modules/.cache")
   const path = `${folder}/${sum}.mjs`
   if (existsSync(path)) return path
-  const answer = await fetch(address)
+  const answer = await fetch(registry ? new URL(new URL(address).pathname, registry) : address)
   if (!answer.ok) throw new Error(`the registry answered with ${answer.status}`)
   const packed = Buffer.from(await answer.arrayBuffer())
   if (createHash("sha256").update(packed).digest("hex") !== sum) throw new Error("this is another package")

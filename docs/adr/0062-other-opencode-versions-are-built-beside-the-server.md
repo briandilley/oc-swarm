@@ -69,9 +69,9 @@ fails refuses it. Administrators can't see who uses a plan, so the page says to 
   whoever has it is root on that computer.
 - **Leaving the builder running between versions.** Then a mistake in cleaning up would be enough to
   mix two of them.
-- **Sending Anthropic's package through the server.** The tests need it. It belongs to the swarm's version and
-  not to OpenCode's, so it is in the image already, and the server has one thing less to let through.
-  Its license doesn't allow passing it on, so an image that others download couldn't have it.
+- **Having Anthropic's package in the image.** The tests need it, and we did that while every installation built its own
+  image. Its license doesn't allow passing it on, so an image that others download can't have it. Now the server gives
+  it to the builder with the other packages, from npm. It only takes the one with the checksum that it knows.
 
 ## Consequences
 

@@ -9,12 +9,12 @@
 // it without the signal that opens Node's debugger, and with a Node that nobody can read, which has
 // Linux keep others of the same user out.
 
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import http from "node:http"
 import net from "node:net"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { gzipSync } from "node:zlib"
 
 import { labelOf } from "./label.mjs"
@@ -31,8 +31,6 @@ const TRIES = 3
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
 /** The program of this version of the swarm, which was tested. */
 const TESTED = here("../target/sandbox/agent-daemon.mjs")
-/** The part of Anthropic's package that the tests need. The image has it. */
-const CLAUDE = here("../claude")
 
 /** Waits for a version to try, for as long as it takes. If the server isn't there, it asks again. */
 async function nextJob() {
@@ -115,10 +113,21 @@ async function getPackages(job, folder) {
   // npm compares each package with its checksum in the lock file.
   if (!(await npm(["ci"], agent)).works) return false
   rmSync(process.env.npm_config_cache, { recursive: true, force: true })
-  const cache = join(agent, "node_modules/.cache")
-  mkdirSync(cache, { recursive: true })
-  for (const file of readdirSync(CLAUDE)) copyFileSync(join(CLAUDE, file), join(cache, file))
-  return true
+  return getClaude(agent)
+}
+
+/** Anthropic's package, for the tests. Its license doesn't let us pass it on, so the image comes without it. */
+async function getClaude(agent) {
+  const { getPackage } = await import(pathToFileURL(join(agent, "tests/anthropic.mjs")))
+  for (let tries = 1; ; tries++) {
+    try {
+      return Boolean(await getPackage(process.env.npm_config_registry))
+    } catch (error) {
+      console.error(error)
+      if (tries === TRIES) return false
+      await sleep(5000)
+    }
+  }
 }
 
 /** How often something here ended for lack of memory: Linux did that, also for the whole computer, or Node by itself. */
@@ -158,7 +167,6 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => process.exit(0))
   if (process.argv[2] === "check") {
     // While the image is built, so that one that lacks something never gets to anyone.
-    if (!readdirSync(CLAUDE).length) throw new Error("Anthropic's package is missing")
     console.log(`builds for the source ${labelOf(TESTED).source}`)
   } else {
     await build(await nextJob())
