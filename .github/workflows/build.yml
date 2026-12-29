@@ -5,7 +5,8 @@
 # images, and only copies what was built. Nobody can find these images by a name before the version is published.
 #
 # It leaves one artifact for the release, `release-files`: the hosts' program for each kind of processor, and
-# oc-swarm-downloads.txt with the checksum of everything. Those lines go into the version's tag.
+# oc-swarm-downloads.txt with the checksum of everything. Those lines go into the version's tag. The plugin for npm is
+# an artifact of its own, `plugin`.
 name: Build
 
 on:
@@ -62,6 +63,30 @@ jobs:
           # It is packed already.
           compression-level: 0
           retention-days: 7
+
+  # The plugin for OpenCode as npm gives it to people. It is only source, so nothing is compiled.
+  plugin:
+    name: Pack the plugin for npm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: node plugin/npm/pack.mjs "$VERSION" "$COMMIT" "$RUNNER_TEMP/plugin"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin
+          path: ${{ runner.temp }}/plugin
+          if-no-files-found: error
 
   push:
     name: Put the images into the registry
