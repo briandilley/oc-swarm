@@ -45,7 +45,9 @@ function find(host, url) {
     return api(url, "/briandilley/oc-swarm", versions)
   }
   if (host === "registry.npmjs.org") {
-    const found = npm(url, lines("newest"), (version, name) => read("npm", version, name))
+    // Older versions had no plugin there.
+    const versions = lines("newest").filter((version) => existsSync(at("npm", version)))
+    const found = npm(url, versions, (version, name) => read("npm", version, name))
     if (found !== undefined) return found
   }
   const path = normalize(decodeURIComponent(url.split("?")[0]))
