@@ -384,6 +384,16 @@ else
   remove_phones
 fi
 
+# Then the server isn't back after the computer restarts. With only its socket enabled, Docker waits until someone uses it.
+# Without root or with Docker Desktop, another service matters.
+boot_note=
+case ${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || :)} in
+  "" | unix:///var/run/docker.sock | unix:///run/docker.sock)
+    [ "$(systemctl is-enabled docker.service 2>/dev/null || :)" != disabled ] ||
+      boot_note="Docker doesn't start with this computer, so the server won't be back after a restart. This changes that:
+  sudo systemctl enable docker" ;;
+esac
+# Tells ./restore that the backup is loaded, so nothing that can take a while comes after this.
 rm -rf secrets/restored
 echo "OpenCode Swarm is ready at ${url%/}"
 fingerprint=$(echo "$status" | sed -n 's/.*"fingerprint":"\([0-9a-f]*\)".*/\1/p')
@@ -395,15 +405,6 @@ if [ -n "$fingerprint" ] && [ "$open_to" != computer ]; then
   echo
   echo "  $fingerprint" | sed 's/[0-9a-f]\{4\}/& /g'
 fi
-# Then the server isn't back after the computer restarts. With only its socket enabled, Docker waits until someone uses it.
-# Without root or with Docker Desktop, another service matters.
-boot_note=
-case ${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || :)} in
-  "" | unix:///var/run/docker.sock | unix:///run/docker.sock)
-    [ "$(systemctl is-enabled docker.service 2>/dev/null || :)" != disabled ] ||
-      boot_note="Docker doesn't start with this computer, so the server won't be back after a restart. This changes that:
-  sudo systemctl enable docker" ;;
-esac
 for one in "$note" "$boot_note" "$builder_note" "$phones_note"; do
   if [ -n "$one" ]; then
     echo
