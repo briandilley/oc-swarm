@@ -1,0 +1,278 @@
+#!/bin/sh
+# Tries the whole way of someone who uses oc-swarm, from the install command to its removal, in new virtual machines and
+# with nothing public. Two versions, A and B, are built the way CI builds them. The machines reach nothing but stand-ins
+# for GitHub, the registries and ocswarm.com, which have the real names there. So this runs what people really type.
+#   ./check-install                      builds both, and does all steps, in the order of their names
+#   ./check-install --build              only builds, into target/install, which later runs use as long as it is there
+#   ./check-install --steps 1-install 5  only these, with what is built. Some need others before them
+# It needs Linux with Docker, QEMU, KVM, Node and OpenSSL. rehearsal/stand-ins.mjs says what the machines find.
+#
+# Each step is a file in rehearsal/steps, which this reads. It uses what comes below, under "For the steps". To look
+# around in a machine after something went wrong, set KEEP=yes. This then waits, and says how.
+set -eu
+cd "$(dirname "$0")"
+source=$PWD
+
+A=0.9.0-beta.1 B=0.9.0-beta.2
+only_build='' steps=$(cd rehearsal/steps && ls)
+case ${1-} in
+  "") ;;
+  --build) only_build=yes ;;
+  --steps)
+    shift
+    # The start of a name is enough.
+    steps=$(for one; do (cd rehearsal/steps && ls "$one"*) || exit 1; done) ;;
+  *) echo "See the first lines of ./check-install." >&2; exit 1 ;;
+esac
+
+skip() {
+  echo "SKIPPED: everything from installing oc-swarm to its removal, because $1."
+  exit
+}
+[ "$(uname)" = Linux ] || skip "this isn't Linux"
+docker info >/dev/null 2>&1 || skip "Docker isn't running here"
+command -v "qemu-system-$(uname -m)" >/dev/null && command -v qemu-img >/dev/null || skip "QEMU isn't installed"
+[ -r /dev/kvm ] && [ -w /dev/kvm ] || skip "/dev/kvm is missing or not allowed"
+
+name=swarm-check-install-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+built=$source/target/install
+folder=$(mktemp -d)
+said=$folder/said
+processes=
+clean_up() {
+  code=$?
+  trap '' HUP INT TERM
+  trap - EXIT
+  if [ "$code" != 0 ] && [ -n "${KEEP-}" ]; then
+    echo "The machines still run. End this with Ctrl+C. To run something as root in one, such as server, use another terminal:
+  curl -sS --unix-socket $folder/control --data-binary 'docker ps -a' http://control/run/server"
+    trap : INT TERM
+    sleep 7200 || :
+  fi
+  # shellcheck disable=SC2086 # One word for each.
+  [ -z "$processes" ] || kill $processes 2>/dev/null || :
+  docker rm -fv "$name" >/dev/null 2>&1 || :
+  docker image rm "$name" >/dev/null 2>&1 || :
+  docker buildx rm "$name" >/dev/null 2>&1 || :
+  rm -rf "$folder"
+  exit "$code"
+}
+trap clean_up EXIT
+trap 'exit 1' HUP INT TERM
+
+wrong() {
+  echo "WRONG: $1" >&2
+  [ ! -f "$said" ] || tail -n 60 "$said" >&2
+  exit 1
+}
+
+# Skopeo is on GitHub's computers, and rarely on others.
+mkdir -p "$folder/bin" "$built"
+if ! command -v skopeo >/dev/null; then
+  cat > "$folder/bin/skopeo" <<END
+#!/bin/sh
+exec docker run --rm --network host --user "\$(id -u):\$(id -g)" -e HOME=/tmp -v "$built:$built:ro" quay.io/skopeo/stable:v1.13.3 "\$@"
+END
+  chmod +x "$folder/bin/skopeo"
+fi
+PATH=$folder/bin:$PATH
+
+# What a version was built from. Both are from this source, and only their number is different.
+commit_of() {
+  printf %s "$1" | openssl dgst -sha1 | sed 's/.* //'
+}
+
+# The same as build.yml does, for the kind of processor that this computer has.
+build() {
+  [ ! -f "$built/$1/done" ] || return 0
+  echo "Building $1. This takes a while."
+  rm -rf "${built:?}/$1"
+  docker buildx inspect "$name" >/dev/null 2>&1 ||
+    docker buildx create --name "$name" --driver docker-container --driver-opt image=moby/buildkit:buildx-stable-1 >/dev/null
+  BUILDX_BUILDER=$name deploy/ready-made/build "$1" "$(commit_of "$1")" "$built/$1" > "$said" 2>&1 || wrong "$1 can't be built"
+  touch "$built/$1/done"
+}
+build "$A"
+build "$B"
+[ -z "$only_build" ] || exit 0
+
+echo "Starting the stand-ins."
+state=$folder/internet
+mkdir -p "$state/releases" "$state/hosts/ocswarm.com"
+site/build "$state/hosts/ocswarm.com" >/dev/null
+docker run -d --name "$name" -p 127.0.0.1::5000 registry:2 >/dev/null
+port=$(docker port "$name" 5000/tcp | head -n 1)
+printf %s "${port##*:}" > "$state/registry"
+tries=0
+until curl -fsS -o /dev/null "http://127.0.0.1:$(cat "$state/registry")/v2/" 2>/dev/null; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 60 ] || wrong "the registry doesn't start"
+  sleep 1
+done
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj "/CN=Stand-ins of ./check-install" \
+  -keyout "$folder/ca.key" -out "$folder/ca.crt" 2>/dev/null
+# Every name that the machines know, besides each other.
+NAMES="github.com release-assets.githubusercontent.com api.github.com ocswarm.com ghcr.io registry-1.docker.io registry.npmjs.org"
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=github.com \
+  -keyout "$state/key.pem" -out "$folder/request" 2>/dev/null
+echo "subjectAltName=$(for one in $NAMES; do printf 'DNS:%s,' "$one"; done | sed 's/,$//')" > "$folder/names"
+openssl x509 -req -in "$folder/request" -CA "$folder/ca.crt" -CAkey "$folder/ca.key" -CAcreateserial -days 30 \
+  -extfile "$folder/names" -out "$state/cert.pem" 2>/dev/null
+node rehearsal/stand-ins.mjs "$state" > "$folder/stand-ins" 2>&1 &
+processes=$!
+tries=0
+until grep -q ready "$folder/stand-ins"; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 100 ] || { cat "$folder/stand-ins" >&2; wrong "the stand-ins don't start"; }
+  sleep 0.1
+done
+
+echo "Making a new computer."
+mkdir "$folder/image" "$folder/disks"
+cp rehearsal/machine.Dockerfile "$folder/image/Dockerfile"
+cp rehearsal/obey.sh rehearsal/typing.sh "$folder/ca.crt" "$folder/image/"
+docker build -q -t "$name" "$folder/image" > "$said" 2>&1 || wrong "the computer can't be made"
+# Only root can give files to other users.
+docker run --rm --network none -v "$folder/disks:/out" "$name" sh -c "set -e; PATH=/usr/sbin:/usr/bin; mkdir /disk
+  tar -C / --one-file-system --exclude=./disk --exclude=./out -cf - . | tar -C /disk -xpf -
+  cd /disk; mkdir -p proc sys dev run tmp; chmod 1777 tmp; rm -f etc/resolv.conf etc/hostname
+  { echo 127.0.0.1 localhost; for one in $NAMES; do echo \"10.0.2.100 \$one\"; done; } > etc/hosts
+  cp /boot/vmlinuz-* /out/kernel; cp /boot/initrd.img-* /out/initrd
+  mkfs.ext4 -q -d /disk /out/disk 24G; chown $(id -u):$(id -g) /out/*" > "$said" 2>&1 || wrong "its disk can't be made"
+
+# --- For the steps -------------------------------------------------------------------------------------------------
+
+# machine <name>: turns on a new computer, or the same one again after turn_off. It has the user alex, who may use Docker
+# and sudo without a password, and it has no Git. It is 192.168.77.1, .2 and so on for the others, in the order of their
+# first start. address_of says it.
+machine() {
+  if ! number=$(number_of "$1"); then
+    echo "$1" >> "$folder/machines"
+    number=$(number_of "$1")
+    qemu-img create -q -f qcow2 -b "$folder/disks/disk" -F raw "$folder/disks/$1"
+  fi
+  console=ttyS0 kind=
+  [ "$(uname -m)" != aarch64 ] || console=ttyAMA0 kind="-machine virt"
+  pipe="cmd:node $source/rehearsal/pipe.mjs $state"
+  # Its first card has no way out to anything but the stand-ins.
+  # shellcheck disable=SC2086 # Two words, or none.
+  "qemu-system-$(uname -m)" $kind -enable-kvm -cpu host -m "${MEMORY:-4096}" -smp 4 -nodefaults -no-reboot -display none \
+    -kernel "$folder/disks/kernel" -initrd "$folder/disks/initrd" \
+    -append "root=/dev/vda rw quiet console=$console systemd.hostname=$1" -serial "file:$folder/console-$1" \
+    -drive "file=$folder/disks/$1,format=qcow2,if=virtio,cache=unsafe" \
+    -netdev "user,id=internet,restrict=on,guestfwd=tcp:10.0.2.100:443-$pipe/internet,guestfwd=tcp:10.0.2.100:81-$pipe/control" \
+    -device "virtio-net-pci,netdev=internet,mac=52:54:00:00:00:0$number" \
+    -netdev "stream,id=link,server=off,addr.type=unix,addr.path=$state/link" \
+    -device "virtio-net-pci,netdev=link,mac=52:54:00:00:01:0$number" > "$folder/qemu-$1" 2>&1 &
+  echo $! > "$folder/process-$1"
+  processes="$processes $!"
+  LONGEST=180 as_root "$1" "systemctl is-system-running --wait >/dev/null; docker info >/dev/null" || {
+    cat "$folder/qemu-$1" >&2
+    tail -n 30 "$folder/console-$1" >&2
+    wrong "the computer $1 doesn't start"
+  }
+}
+number_of() {
+  [ -f "$folder/machines" ] && grep -nFx "$1" "$folder/machines" | cut -d : -f 1 | grep .
+}
+address_of() {
+  echo "192.168.77.$(number_of "$1")"
+}
+
+# turn_off <name>: as someone would, and waits until it is off. Its disk stays.
+turn_off() {
+  LONGEST=5 as_root "$1" "systemctl --no-block poweroff" || :
+  tries=0
+  while kill -0 "$(cat "$folder/process-$1")" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 120 ] || wrong "the computer $1 doesn't turn off"
+    sleep 1
+  done
+}
+
+# as_root <machine> <command>: what it says is in the file $said, and its result is the command's.
+as_root() {
+  code=$(printf '%s\n' "$2" | curl -sS -m "${LONGEST:-900}" --unix-socket "$state/control" --data-binary @- \
+    -o "$said" -D - "http://control/run/$1" 2>"$folder/problem" | tr -d '\r' | sed -n 's/^x-code: //Ip')
+  [ -n "$code" ] || { echo "No answer from $1: $(cat "$folder/problem")" > "$said"; code=99; }
+  return "$code"
+}
+
+# on <machine> <command>: the same as alex, who has just signed in.
+on() {
+  as_root "$1" "$(printf 'cat > /run/typed <<"END OF COMMAND"\n%s\nEND OF COMMAND\nchmod 644 /run/typed\nexec runuser -l alex -c "bash -l /run/typed"\n' "$2")"
+}
+
+# typing <machine> <text> <command>: the same in a terminal, with somebody who types a line of that text each time that
+# something asks for one. \n is Enter.
+typing() {
+  on "$1" "$(printf 'cat > ~/.command <<"END OF TYPED"\n%s\nEND OF TYPED\nexec /usr/local/sbin/typing.sh ~/.command '"'%s'" "$3" "$2")"
+}
+
+# works <machine> <command>, and fails <machine> <words> <command>, which has to say those words.
+works() {
+  echo "  $1: $2"
+  on "$1" "$2" || wrong "on $1, this failed: $2"
+}
+fails() {
+  echo "  $1, which has to fail: $3"
+  ! on "$1" "$3" || wrong "on $1, this worked: $3"
+  says "$2"
+}
+
+# says <words>: whether the last command said that, in whichever lines.
+says() {
+  tr '\r\n' '  ' < "$said" | tr -s ' ' | grep -qF -- "$1" || wrong "it doesn't say: $1"
+}
+
+# publish <version> [<folder>]: from now on, this is the newest one that is out. Without a folder, it is the one that was
+# built with that number. Another one has the same files as target/install/0.9.0-beta.1.
+publish() {
+  from=${2:-$built/$1} to=$state/releases/$1
+  if [ ! -d "$to" ]; then
+    mkdir "$to"
+    SWARM_PLAIN_REGISTRY=yes deploy/ready-made/push "$from" "127.0.0.1:$(cat "$state/registry")/briandilley/oc-swarm" \
+      > "$folder/lines" 2> "$said" || wrong "$1 can't be pushed"
+    # CI has both kinds of processors, and this computer has one. The program wants to know a download for each.
+    sed 's/ amd64 / other /; s/ arm64 / amd64 /; s/ other / arm64 /' "$folder/lines" | cat "$folder/lines" - > "$to/oc-swarm-downloads.txt"
+    cp "$from"/oc-swarm-worker-linux-*.tar.gz "$to/"
+    deploy/ready-made/program "$1" "${COMMIT:-$(commit_of "$1")}" "$to/oc-swarm-downloads.txt" "$to" \
+      > "$folder/lines" 2> "$said" || wrong "the program of $1 can't be built"
+    cat "$folder/lines" >> "$to/oc-swarm-downloads.txt"
+  fi
+  { echo "$1"; grep -vFx "$1" "$state/newest" 2>/dev/null || :; } > "$state/newest.new"
+  mv "$state/newest.new" "$state/newest"
+}
+
+# trouble <part of an address> <changed | short | cut | busy>: what machines get from there is wrong until no_trouble.
+trouble() {
+  echo "$1 $2" >> "$state/trouble"
+}
+no_trouble() {
+  rm -f "$state/trouble"
+}
+
+# asked <part of an address>: whether a machine asked for that since the last forget_asked.
+asked() {
+  grep -qF -- "$1" "$state/asked" 2>/dev/null
+}
+forget_asked() {
+  rm -f "$state/asked"
+}
+
+# --- The steps -----------------------------------------------------------------------------------------------------
+
+# Docker Hub has the database, and the machines get it from there.
+docker image inspect postgres:17-alpine >/dev/null 2>&1 || docker pull -q postgres:17-alpine
+hub=127.0.0.1:$(cat "$state/registry")/library/postgres:17-alpine
+docker tag postgres:17-alpine "$hub"
+docker push -q "$hub" > "$said" 2>&1 || wrong "the database can't be pushed"
+docker image rm "$hub" >/dev/null
+
+publish "$A"
+for step in $steps; do
+  echo "== $step"
+  # shellcheck disable=SC1090 # Each of them.
+  . "rehearsal/steps/$step"
+done
+echo "Everything works, from the install command to: ${step%.sh}."

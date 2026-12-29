@@ -10,6 +10,7 @@ import http from "node:http"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { after, before, beforeEach, describe, test } from "node:test"
+import { page, spoil } from "../../rehearsal/github.mjs"
 
 const SCRIPT = readFileSync(join(import.meta.dirname, "../install"), "utf8")
 /** Everything that it may need. So a test notices a tool that not everybody has. */
@@ -59,38 +60,13 @@ const linesOf = (version, change) => {
   files["oc-swarm-downloads.txt"] = change(files["oc-swarm-downloads.txt"])
 }
 
-/** As GitHub sends it, also what others can choose: names of branches in pull requests, and titles of tickets. */
-const refs = () =>
-  ["001e# service=git-upload-pack", `0000${"0".repeat(4)}${"a".repeat(40)} HEAD\0multi_ack thin-pack`]
-    .concat(["refs/heads/v9.0.0", "refs/pull/7/head", ...tags.flatMap((tag) => [`refs/tags/v${tag}`, `refs/tags/v${tag}^{}`])].map((name) => `003f${"a".repeat(40)} ${name}`))
-    .concat("0000")
-    .join("\n")
-const page = (version) => `<link rel="alternate" type="text/html" href="https://github.com/briandilley/oc-swarm/releases/tag/v${version}"/>`
-const escaped = (text) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;")
-const atom = () =>
-  `<?xml version="1.0" encoding="UTF-8"?>\n<feed>\n  <link type="text/html" rel="alternate" href="https://github.com/briandilley/oc-swarm/releases"/>\n${feed
-    .slice(0, 10)
-    .map((version) => `  <entry>\n    ${page(version)}\n    <title>OpenCode Swarm ${version}</title>\n    <content type="html">\n    ${escaped(page("9.9.9-beta.9"))}\n</content>\n  </entry>\n`)
-    .join("")}</feed>\n`
-
 before(async () => {
   github = http.createServer((request, answer) => {
     asked.push(request.url)
-    const [, version, name] = request.url.match(/^\/alex\/swarm\/releases\/download\/v([^/]+)\/(.+)$/) ?? []
-    const found =
-      request.url === "/alex/swarm.git/info/refs?service=git-upload-pack" ? refs()
-      : request.url === "/alex/swarm/releases.atom" ? atom()
-      : version ? releases[version]?.[name]
-      : undefined
-    const how = trouble && request.url.includes(trouble.at) ? trouble.how : ""
-    if (how === "busy") return answer.writeHead(503).end("Busy")
+    const found = page(request.url, "/alex/swarm", { tags, versions: feed, file: (version, name) => releases[version]?.[name] })
     if (found === undefined) return answer.writeHead(404).end("Not Found")
-    const bytes = Buffer.from(found)
-    if (how === "cut") {
-      answer.writeHead(200, { "content-length": bytes.length })
-      return answer.write(bytes.subarray(0, bytes.length >> 1), () => answer.destroy())
-    }
-    answer.end(how === "short" ? bytes.subarray(0, bytes.length >> 1) : how === "changed" ? Buffer.concat([bytes.subarray(0, -1), Buffer.from("x")]) : bytes)
+    const how = trouble && request.url.includes(trouble.at) ? trouble.how : ""
+    if (!spoil(how, Buffer.from(found), answer)) answer.end(found)
   })
   await new Promise((ready) => github.listen(0, "127.0.0.1", ready))
   address = `http://127.0.0.1:${github.address().port}/alex/swarm`
