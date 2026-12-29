@@ -157,33 +157,7 @@ beside you:
 
 ## How it works
 
-```mermaid
-flowchart LR
-  subgraph you["Where people are"]
-    laptop["OpenCode<br/>with our plugin"]
-    browser["Browser"]
-    phone["Phone"]
-  end
-  server["<b>Your server</b><br/>people, access, sessions"]
-  subgraph tower["Host: Linux tower"]
-    direction TB
-    a1["Alex's agents"] --> s1["Alex's sandbox"]
-    r1["Riley's agents"] --> s2["Riley's sandbox"]
-  end
-  subgraph garage["Host: garage server"]
-    direction TB
-    r2["Riley's agents"] --> s3["Riley's virtual machine"]
-  end
-  gpu["Your GPU<br/>Ollama, vLLM"]
-  cloud["Anthropic, OpenAI,<br/>OpenRouter, …"]
-
-  you --> server
-  tower -- connects to --> server
-  garage -- connects to --> server
-  server --> gpu
-  tower --> cloud
-  garage --> cloud
-```
+![Riley works in OpenCode on a desktop, and Alex answers an agent on a phone. Both connect to the swarm's server. Its three hosts, a Linux tower, a garage server and an old laptop, offer machines with separate sandboxes for each person. The server also reaches two model servers, and the hosts can use AI services](docs/pictures/swarm.svg)
 
 - **The server** knows people, machines and sessions, and passes everything on. It never runs project code.
 - **A host** is any computer that you add. It offers one or more **machines**, such as "Linux containers" or "Test VMs", and one

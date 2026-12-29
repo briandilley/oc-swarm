@@ -2,35 +2,7 @@
 
 ## The parts
 
-```mermaid
-flowchart TB
-  subgraph people["People"]
-    direction LR
-    oc["OpenCode + plugin"]
-    web["Browser"]
-    phone["Phone"]
-  end
-  server["Server"] --- db[("Database")]
-  subgraph host["Each host"]
-    worker["Worker"]
-    subgraph riley["Riley"]
-      direction LR
-      agents["Agents<br/>(OpenCode, AI keys)"] -- commands, files --> sandbox["Sandbox<br/>(code, tools)"]
-    end
-    subgraph alex["Alex"]
-      direction LR
-      agents2["Agents"] --> sandbox2["Sandbox"]
-    end
-  end
-  ai["AI services"]
-  local["Your own model servers"]
-  people --> server
-  worker -- connects to --> server
-  worker --- riley
-  worker --- alex
-  agents --> ai
-  server --> local
-```
+![Riley works in OpenCode on a desktop, and Alex answers an agent on a phone. Both connect to the swarm's server. Its three hosts, a Linux tower, a garage server and an old laptop, offer machines with separate sandboxes for each person. The server also reaches two model servers, and the hosts can use AI services](../pictures/swarm.svg)
 
 | | |
 | --- | --- |
@@ -45,30 +17,15 @@ The [glossary](../../GLOSSARY.md) has all words, and the [architecture](../archi
 
 ## What happens with a prompt
 
-```mermaid
-sequenceDiagram
-  actor R as Riley in OpenCode
-  participant S as Server
-  participant A as Riley's agent on the host
-  participant X as Riley's sandbox
-  participant M as AI service
-  R->>S: "Fix the flaky test"
-  S->>A: The prompt, if Riley may use this machine
-  Note over R: Riley can close the laptop from here on
-  A->>M: The conversation
-  M-->>A: Read the test
-  A->>X: Read readings.test.ts
-  A->>M: What it says
-  M-->>A: Run npm test
-  A-->>S: May I run this?
-  S-->>R: Question, here, in the browser and on the phone
-  R->>S: Allow once
-  S->>A: Allowed
-  A->>X: npm test
-  X-->>A: All passed
-  A-->>S: "Fixed. It depended on the time zone."
-  S-->>R: The answer
-```
+Riley writes "Fix the flaky test" in OpenCode, in a session on the Linux tower:
+
+1. **The server gets the prompt.** It checks that Riley may use this machine, and passes it on to Riley's agent there. From here on,
+   Riley can close the laptop.
+2. **The agent asks the AI what to do.** It runs on the host, next to Riley's sandbox, and has Riley's AI key.
+3. **It works in the sandbox.** It reads the test there, and changes files.
+4. **It asks before it runs `npm test`.** The question appears in OpenCode, in the browser and on the phone. Riley answers in one of
+   them.
+5. **The answer comes back.** OpenCode shows what the agent did and wrote, also if Riley opens it hours later.
 
 OpenCode is at both ends. Riley's own one shows the session, and another one on the host does the work, with OpenCode's own way of
 calling models, using tools and shortening long conversations. The swarm adds what lies between: people, access, sandboxes and

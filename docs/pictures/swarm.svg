@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 960" width="1280" height="960" role="img" aria-labelledby="title about">
+  <title id="title">A swarm, and who uses it</title>
+  <desc id="about">Riley works in OpenCode on a desktop computer, and Alex answers an agent on a phone. Both connect to the swarm's server. Three hosts belong to the swarm: a Linux tower, a garage server and an old laptop. Each offers one or two machines, with separate sandboxes for Riley and Alex in them. The server also connects to two model servers with local models. The hosts can use AI services such as Anthropic and OpenAI, with people's own accounts.</desc>
+  <style>
+    text { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e6e9ef }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace }
+    .big { font-size: 21px; font-weight: 650 }
+    .name { font-size: 18px; font-weight: 600 }
+    .small { font-size: 15px; fill: #9aa3b2 }
+    .chip { font-size: 15px; font-weight: 600 }
+    .case { fill: #1a1f2a; stroke: #465064; stroke-width: 2 }
+    .part { fill: #11151d; stroke: #333c4d; stroke-width: 1.5 }
+    .line { fill: none; stroke: #7d8aa3; stroke-width: 2.5 }
+    .riley { fill: #1d2f57; stroke: #6e9bff; stroke-width: 1.5 }
+    .alex { fill: #4a3312; stroke: #f5a742; stroke-width: 1.5 }
+    .model { fill: #1b3a2a; stroke: #7fd88f; stroke-width: 1.5 }
+  </style>
+  <defs>
+    <marker id="end" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#7d8aa3"/></marker>
+    <g id="lights"><circle r="4" fill="#7fd88f"/><circle cx="14" r="4" fill="#7fd88f"/><circle cx="28" r="4" fill="#f5a742"/></g>
+    <g id="vents" stroke="#465064" stroke-width="3" stroke-linecap="round"><path d="M0 0h34M0 8h34M0 16h34"/></g>
+  </defs>
+
+  <rect width="1280" height="960" rx="18" fill="#0b0e14"/>
+
+  <!-- Riley's desktop -->
+  <g transform="translate(70 34)">
+    <rect class="case" width="330" height="196" rx="12"/>
+    <rect x="12" y="12" width="306" height="172" rx="5" fill="#07090d"/>
+    <rect x="24" y="24" width="96" height="20" fill="#1c222e"/>
+    <text class="mono" x="32" y="39" font-size="12">Fix the test</text>
+    <text class="mono" x="134" y="39" font-size="12" fill="#9aa3b2" style="fill:#7d8aa3">Add humidity</text>
+    <rect x="24" y="56" width="3" height="30" fill="#6e9bff"/>
+    <rect x="27" y="56" width="279" height="30" fill="#151a23"/>
+    <text class="mono" x="37" y="76" font-size="13">Why does this test fail?</text>
+    <text class="mono" x="37" y="108" font-size="13">It depends on the clock.</text>
+    <text class="mono" x="37" y="130" font-size="13" style="fill:#7fd88f">Fixed. All tests pass.</text>
+    <rect x="24" y="144" width="3" height="28" fill="#6e9bff"/>
+    <rect x="27" y="144" width="279" height="28" fill="#151a23"/>
+    <text class="mono" x="37" y="163" font-size="13">/swarm</text>
+    <rect x="86" y="151" width="8" height="15" fill="#e6e9ef"/>
+    <path class="case" d="M140 196h50l8 26h-66z"/>
+    <rect class="case" x="105" y="222" width="120" height="8" rx="4"/>
+  </g>
+  <text class="big" x="420" y="110">Riley</text>
+  <text class="small" x="420" y="134">writes code</text>
+  <text class="small" x="420" y="154">in OpenCode</text>
+
+  <!-- Alex's phone -->
+  <g transform="translate(620 30)">
+    <rect class="case" width="128" height="236" rx="20"/>
+    <rect x="8" y="8" width="112" height="220" rx="13" fill="#07090d"/>
+    <rect x="46" y="14" width="36" height="7" rx="3.5" fill="#1a1f2a"/>
+    <text x="18" y="46" font-size="13" font-weight="600">Linux tower</text>
+    <rect x="18" y="58" width="84" height="7" rx="3.5" fill="#2a3242"/>
+    <rect x="18" y="72" width="64" height="7" rx="3.5" fill="#2a3242"/>
+    <rect x="16" y="94" width="96" height="116" rx="8" fill="#151a23" stroke="#f5a742" stroke-width="1.5"/>
+    <text x="24" y="114" font-size="13">Run this?</text>
+    <text class="mono" x="24" y="134" font-size="12">npm test</text>
+    <rect x="24" y="146" width="80" height="24" rx="6" fill="#3f62d8"/>
+    <text x="64" y="162.5" font-size="13" font-weight="600" text-anchor="middle">Allow once</text>
+    <rect x="24" y="176" width="80" height="24" rx="6" fill="#2a3242"/>
+    <text x="64" y="192.5" font-size="13" text-anchor="middle">Refuse</text>
+  </g>
+  <text class="big" x="768" y="110">Alex</text>
+  <text class="small" x="768" y="134">answers an agent</text>
+  <text class="small" x="768" y="154">from the sofa</text>
+
+  <!-- The swarm -->
+  <rect x="28" y="318" width="884" height="614" rx="18" fill="#0f1420" stroke="#3d4a66" stroke-width="2" stroke-dasharray="9 7"/>
+  <text class="big" x="52" y="354">Your swarm</text>
+
+  <path class="line" d="M235 264v64q0 14 14 14h54q14 0 14 14v14" marker-end="url(#end)"/>
+  <path class="line" d="M684 266v62q0 14-14 14h-46q-14 0-14 14v14" marker-end="url(#end)"/>
+
+  <!-- The server -->
+  <g transform="translate(270 374)">
+    <rect class="case" width="400" height="92" rx="12"/>
+    <use href="#lights" x="24" y="28"/>
+    <use href="#vents" x="24" y="52"/>
+    <text class="big" x="84" y="40">Server</text>
+    <text class="small" x="84" y="66">people, access and sessions</text>
+  </g>
+
+  <path class="line" d="M186 540v-16q0-14 14-14h142q14 0 14-14v-20" marker-end="url(#end)"/>
+  <path class="line" d="M470 540v-64" marker-end="url(#end)"/>
+  <path class="line" d="M754 540v-16q0-14-14-14H598q-14 0-14-14v-20" marker-end="url(#end)"/>
+
+  <!-- A tower -->
+  <g transform="translate(52 540)">
+    <rect class="case" width="268" height="368" rx="14"/>
+    <use href="#lights" x="24" y="30"/>
+    <text class="name" x="70" y="36">Linux tower</text><text class="small" x="250" y="36" text-anchor="end">host</text>
+    <rect class="part" x="16" y="56" width="236" height="140" rx="9"/>
+    <text class="name" x="30" y="83">Containers</text><text class="small" x="240" y="83" text-anchor="end">machine</text>
+    <rect class="riley" x="30" y="98" width="208" height="36" rx="7"/><text class="chip" x="44" y="121">Riley's sandbox</text>
+    <rect class="alex" x="30" y="144" width="208" height="36" rx="7"/><text class="chip" x="44" y="167">Alex's sandbox</text>
+    <rect class="part" x="16" y="208" width="236" height="94" rx="9"/>
+    <text class="name" x="30" y="235">Test VMs</text><text class="small" x="240" y="235" text-anchor="end">machine</text>
+    <rect class="riley" x="30" y="250" width="208" height="36" rx="7"/><text class="chip" x="44" y="273">Riley's sandbox</text>
+    <use href="#vents" x="24" y="326"/><use href="#vents" x="70" y="326"/><use href="#vents" x="116" y="326"/>
+    <circle cx="232" cy="334" r="11" fill="none" stroke="#465064" stroke-width="3"/>
+  </g>
+
+  <!-- A server in the garage: three units of a rack -->
+  <g transform="translate(336 540)">
+    <rect class="case" width="268" height="368" rx="6"/>
+    <path d="M8 56v256M260 56v256" stroke="#465064" stroke-width="3" stroke-dasharray="3 13"/>
+    <use href="#lights" x="24" y="30"/>
+    <text class="name" x="70" y="36">Garage server</text><text class="small" x="250" y="36" text-anchor="end">host</text>
+    <rect class="part" x="16" y="56" width="236" height="246" rx="4"/>
+    <text class="name" x="30" y="83">Big builds</text><text class="small" x="240" y="83" text-anchor="end">machine</text>
+    <rect class="riley" x="30" y="98" width="208" height="36" rx="7"/><text class="chip" x="44" y="121">Riley's sandbox</text>
+    <rect class="alex" x="30" y="144" width="208" height="36" rx="7"/><text class="chip" x="44" y="167">Alex's sandbox</text>
+    <rect class="alex" x="30" y="190" width="208" height="36" rx="7"/><text class="chip" x="44" y="213">Alex's second one</text>
+    <text class="small" x="30" y="262">Room for more people</text>
+    <path d="M16 314h236M16 336h236" stroke="#465064" stroke-width="2"/>
+    <use href="#lights" x="24" y="325"/><use href="#lights" x="24" y="348"/>
+  </g>
+
+  <!-- An old laptop -->
+  <g transform="translate(620 540)">
+    <rect class="case" x="8" width="252" height="306" rx="14"/>
+    <path class="case" d="M8 306h252l8 48q1 14-13 14H13q-14 0-13-14z"/>
+    <path d="M26 322h216M23 336h222" stroke="#465064" stroke-width="5" stroke-dasharray="11 4"/>
+    <rect x="100" y="346" width="68" height="14" rx="3" fill="#11151d" stroke="#465064" stroke-width="1.5"/>
+    <use href="#lights" x="28" y="30"/>
+    <text class="name" x="74" y="36">Old laptop</text><text class="small" x="244" y="36" text-anchor="end">host</text>
+    <rect class="part" x="22" y="56" width="224" height="232" rx="9"/>
+    <text class="name" x="36" y="83">Containers</text><text class="small" x="234" y="83" text-anchor="end">machine</text>
+    <rect class="alex" x="36" y="98" width="196" height="36" rx="7"/><text class="chip" x="50" y="121">Alex's sandbox</text>
+  </g>
+
+  <!-- Servers with models -->
+  <path class="line" d="M670 420h288" marker-end="url(#end)"/>
+  <text class="big" x="966" y="322">Your model servers</text>
+  <g transform="translate(966 344)">
+    <rect class="case" width="282" height="152" rx="8"/>
+    <use href="#lights" x="22" y="28"/>
+    <text class="name" x="68" y="34">GPU server</text>
+    <text class="small" x="260" y="34" text-anchor="end">Ollama</text>
+    <rect class="model" x="16" y="52" width="250" height="36" rx="7"/><text class="chip" x="30" y="75">Qwen3 Coder 30B</text>
+    <rect class="model" x="16" y="98" width="250" height="36" rx="7"/><text class="chip" x="30" y="121">Devstral Small 24B</text>
+  </g>
+  <path class="line" d="M914 420q14 0 14 14v104q0 14 14 14h16" marker-end="url(#end)"/>
+  <g transform="translate(966 512)">
+    <rect class="case" width="282" height="106" rx="8"/>
+    <use href="#lights" x="22" y="28"/>
+    <text class="name" x="68" y="34">Workstation</text>
+    <text class="small" x="260" y="34" text-anchor="end">vLLM</text>
+    <rect class="model" x="16" y="52" width="250" height="36" rx="7"/><text class="chip" x="30" y="75">gpt-oss 120B</text>
+  </g>
+
+  <!-- AI services -->
+  <path class="line" d="M912 780h50" stroke-dasharray="8 7" marker-end="url(#end)"/>
+  <path d="M1010 868q-46 0-46-42 0-38 38-42 4-52 58-52 40 0 56 32 14-12 34-12 40 0 44 40 54 2 54 38 0 38-46 38z" fill="#1a1f2a" stroke="#465064" stroke-width="2"/>
+  <text class="name" x="1106" y="812" text-anchor="middle">Anthropic, OpenAI,</text>
+  <text class="name" x="1106" y="836" text-anchor="middle">OpenRouter…</text>
+  <text class="small" x="1106" y="896" text-anchor="middle">if you like, with your own</text>
+  <text class="small" x="1106" y="916" text-anchor="middle">plan or API key</text>
+</svg>
