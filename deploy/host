@@ -152,6 +152,8 @@ this again. It stays the same host, with all sandboxes:
   sudo systemctl disable --now ${name%.service}"
   done
   for process in $(workers run); do
+    # One in a container has files of its own. If it does use ours, look_at_state finds out.
+    ! grep -Eq '/docker[-/][0-9a-f]{64}' "/proc/$process/cgroup" 2>/dev/null || continue
     ! grep -q '/swarm-worker\.service$' "/proc/$process/cgroup" 2>/dev/null || continue
     fail "A worker runs here that this script didn't start: process $process of the user $(stat -c %U "/proc/$process"). Nothing was changed.
 You can go on with it as before. To have this script look after it instead, end it, also whatever starts it
@@ -233,9 +235,14 @@ installed() {
   echo "${found%/swarm-worker}"
 }
 
+host_id() {
+  as_root sed -n 's/.*"host_id":"\([^"]*\)".*/\1/p' "$state/settings.json" 2>/dev/null || :
+}
+
 say_what_restarts() {
   [ "$(about swarm-worker ActiveState)" = active ] || return 0
-  containers=$(docker ps -q --filter label=swarm.sandbox | wc -l)
+  # Other hosts can use the same Docker, such as those of tests.
+  containers=$(docker ps -q --filter "label=swarm.host=$(host_id)" --filter label=swarm.sandbox | wc -l)
   others=$(($(workers run-vm | wc -l) + $(systemctl list-units --no-legend 'swarm-accounts@*' | wc -l)))
   [ $((containers + others)) != 0 ] || return 0
   echo
@@ -373,7 +380,6 @@ clean_up() {
 
 confirm_removal() {
   left=0
-  id=$(as_root sed -n 's/.*"host_id":"\([^"]*\)".*/\1/p' "$state/settings.json" 2>/dev/null) || id=
   [ -z "$id" ] || left=$(as_root docker ps -aq --filter "label=swarm.host=$id" --filter label=swarm.sandbox 2>/dev/null | wc -l)
   last=$(last_words 1000 | grep -E ' online |removed this host' | tail -n 1)
   case $last in *"removed this host"*) removed=yes ;; *) removed= ;; esac
@@ -396,6 +402,7 @@ remove() {
   set -- "$place"/*/swarm-worker.service
   # Without the service, something may have ended this in the middle.
   is_ours || [ -f "$1" ] || fail "There is no worker here that ./deploy/host installed. Nothing was changed."
+  id=$(host_id)
   if is_ours; then
     confirm_removal
     echo "Stopping the worker. With virtual machines, this can take some minutes."
@@ -414,8 +421,8 @@ remove() {
     sudo rm -r $unit.d"
   fi
   echo "- Containers of sandboxes and agents, if there are any. This shows them, and deletes them with their files:
-    docker ps --all --filter label=swarm.host
-    docker ps --all --quiet --filter label=swarm.host | xargs -r docker rm --force
+    docker ps --all --filter label=swarm.host${id:+=$id}
+    docker ps --all --quiet --filter label=swarm.host${id:+=$id} | xargs -r docker rm --force
 - Images, such as swarm-tools, and what Docker keeps from building:
     docker image rm swarm-tools
     docker builder prune"

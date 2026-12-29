@@ -249,6 +249,70 @@ fn an_own_address_or_certificate_stays_as_it_is() {
     assert!(!home.start(&[url, certificate]).worked);
 }
 
+#[test]
+fn people_choose_among_several_addresses() {
+    let home = Computer::with(&[
+        ("eth0", "192.168.1.20"),
+        ("eth0", "192.168.1.21"),
+        ("wg0", "10.8.0.2"),
+    ]);
+    let all = "192.168.1.20,192.168.1.21,10.8.0.2";
+    let first = home.start(&[]);
+    first.has("SWARM_URL", "https://192.168.1.20:8080");
+    assert!(first.settings.contains(all), "{}", first.settings);
+    assert!(
+        first.text.contains("also has: 192.168.1.21 10.8.0.2")
+            && first.text.contains("SWARM_ADDRESS=192.168.1.21,"),
+        "{}",
+        first.text
+    );
+    for chosen in ["192.168.1.21", "Tower.example"] {
+        let started = home.start(&[("SWARM_ADDRESS", chosen)]);
+        let chosen = chosen.to_lowercase();
+        started.has("SWARM_URL", &format!("https://{chosen}:8080"));
+        assert!(started.settings.contains(&format!("127.0.0.1,{chosen},")));
+        assert!(!started.text.contains("also has"));
+    }
+    for wrong in ["https://192.168.1.21", "192.168.1.21:8080", "a b"] {
+        let started = home.start(&[("SWARM_ADDRESS", wrong)]);
+        assert!(!started.worked && started.text.contains("Set SWARM_ADDRESS"));
+    }
+}
+
+#[test]
+fn it_says_if_the_server_wouldnt_be_back_after_a_restart() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    for (state, says) in [("disabled", true), ("enabled", false), ("not-found", false)] {
+        home.program("systemctl", &format!("echo {state}; [ {state} = enabled ]"));
+        let started = home.start(&[]);
+        assert!(started.worked, "{}", started.text);
+        let said = started.text.contains("sudo systemctl enable docker");
+        assert_eq!(said, says, "{state}: {}", started.text);
+    }
+    // Docker without root has a service of its own.
+    home.program("systemctl", "echo disabled; exit 1");
+    let rootless = ("DOCKER_HOST", "unix:///run/user/1000/docker.sock");
+    assert!(!home.start(&[rootless]).text.contains("systemctl"));
+}
+
+#[test]
+fn it_says_what_a_busy_computer_lacks() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    let fails = |when: &str, says: &str| {
+        let script = format!("case \"$*\" in {when}) echo '{says}' >&2; exit 1 ;; esac");
+        home.program("docker", &script);
+        let started = home.start(&[]);
+        assert!(!started.worked);
+        started.text
+    };
+    let taken = "Error: Bind for 0.0.0.0:8080 failed: port is already allocated";
+    let text = fails("run*:8080:8080*", taken);
+    assert!(text.contains("SWARM_PORT=9000"), "{text}");
+    let full = "Error: all predefined address pools have been fully subnetted";
+    let text = fails("*' up -d server database'", full);
+    assert!(text.contains(full) && text.contains("docker network prune"));
+}
+
 const NAME: (&str, &str) = ("SWARM_PREVIEW_NAME", "swarm-previews.example");
 const URL: (&str, &str) = ("SWARM_URL", "https://swarm.example");
 
@@ -266,7 +330,7 @@ fn previews_can_have_a_name_of_their_own() {
     assert!(
         !asked
             .iter()
-            .any(|one| one.contains("previews.yaml") || one.starts_with("run"))
+            .any(|one| one.contains("previews.yaml") || one.contains(":28080"))
     );
     let files = "compose -p oc-swarm -f compose.yaml -f preview-name.yaml";
     let check = format!("{files} run --rm -T --no-deps server check-settings");

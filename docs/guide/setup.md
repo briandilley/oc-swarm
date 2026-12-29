@@ -40,7 +40,8 @@ The first time, this takes some minutes. At the end, it prints three things:
 - **its fingerprint.** OpenCode shows the same one when you connect it, so keep it
 - **a link** for creating your account. It works once, for one hour. If it ran out, run `./deploy/start` again for a new one
 
-Give this computer a fixed address in your router's settings, so that everyone still finds it later.
+Give this computer a fixed address in your router's settings, so that everyone still finds it later. The server
+[starts again with the computer](server.md#after-the-computer-restarts), as long as Docker does.
 
 ## 2. Create your account
 

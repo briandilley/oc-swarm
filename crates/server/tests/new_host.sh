@@ -174,6 +174,12 @@ first_half() {
   before=$(process)
 
   step "a sandbox"
+  # Someone else's worker in a container, such as one of its tests, is in nobody's way from here on.
+  printf '#!/bin/sh\nsleep 1000000\n' > /tests/swarm-worker && chmod +x /tests/swarm-worker
+  docker run -d --name another --restart always -v /tests/swarm-worker:/swarm-worker --label swarm.host=another \
+    --label swarm.sandbox=another node:24-alpine /swarm-worker run > /dev/null
+  wait_for 'cat /proc/[0-9]*/comm | grep -qx swarm-worker'
+  [ "$(cat /proc/[0-9]*/comm | grep -cx swarm-worker)" = 2 ] || wrong "the other worker isn't there"
   ask POST "/hosts/$host/machines" -d '{"name":"Linux containers","system":"linux"}'
   machine=$(ask GET "/hosts/$host" | jq -r '.machines[0].id')
   ask PUT "/hosts/$host/machines/$machine/access/person-$person"
@@ -287,12 +293,15 @@ second_half() {
 ' ./deploy/host --remove
   is_online "$host" || wrong "it was removed without an answer"
   ask DELETE "/hosts/$host"
-  wait_for '[ -z "$(docker ps -aq --filter label=swarm.sandbox)" ]' 120
+  wait_for '[ -z "$(docker ps -aq --filter "label=swarm.host=$host" --filter label=swarm.sandbox)" ]' 120
   works '' ./deploy/host --remove
   cat "$said"
   [ ! -e $place ] && [ ! -e /etc/systemd/system/swarm-worker.service ] || wrong "something is left"
   [ -z "$(process | grep -v '^0$')" ] || wrong "it still runs"
   [ -d $state ] || wrong "the state is gone"
+  # Not the containers of others.
+  says "docker ps --all --quiet --filter label=swarm.host=$host |"
+  docker ps --format '{{.Names}}' | grep -qx another || wrong "the other host's container is gone"
   fails "There is no worker here" '' ./deploy/host --remove
   rm -r $state
 

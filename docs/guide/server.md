@@ -22,6 +22,10 @@ Connections are encrypted, and `http://` addresses only lead to the `https://` o
 `.local`, such as `https://home-server.local:8080`, also works on many networks. If its address or name changes, run
 `./deploy/start` again.
 
+**If the computer has several addresses,** `./deploy/start` takes the one that it uses for the internet, and names the others. Hosts and
+people get that address. To choose another one, put it in `deploy/.env`, such as `SWARM_ADDRESS=192.168.1.21`, and run `./deploy/start` again.
+The server answers at all of them either way.
+
 **Next:** [add a host](hosts.md), [invite people](people.md), and set up [backups](backups.md).
 
 ## Settings
@@ -33,6 +37,7 @@ Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
 | `SWARM_OPEN_TO=computer` | Only this computer can open the server, at `http://localhost:8080` |
 | `SWARM_OPEN_TO=network` | Opens it to the network even if the computer has a public address |
 | `SWARM_PORT=9000` | Uses another port |
+| `SWARM_ADDRESS=192.168.1.21` | Which address hosts and people get, if this computer has several. Only without a domain |
 | `SWARM_PREVIEW_PORT=30000` | The first of eight more ports, which show programs that run in sandboxes. Usually 28080 to 28087 |
 | `SWARM_TIME_ZONE=Europe/Berlin` | When a day begins for usage. `./deploy/start` adds this computer's time zone the first time |
 | `SWARM_URL=https://swarm.example` | The address people use, if you have a domain of your own |
@@ -47,6 +52,21 @@ Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
 | `SWARM_BACKUPS_TO_KEEP=14` | How many backups stay there |
 | `SWARM_PROJECT=second` | Another name in Docker, for a second server on this computer. It also needs its own copy of the source, port, ports for previews and image |
 | `SWARM_IMAGE=second:local` | Another name for the server's image |
+
+## After the computer restarts
+
+The server comes back by itself, as long as Docker starts with the computer. This says `enabled` if it does:
+
+```sh
+systemctl is-enabled docker
+```
+
+If it says `disabled`, turn it on with `sudo systemctl enable docker`. `./deploy/start` tells you about this too. On a Mac, have Docker Desktop
+start when you sign in, in its settings.
+
+If you stopped the server yourself, for example with `docker stop`, it stays stopped. `./deploy/start` starts it again.
+
+[What happens to hosts](hosts.md#after-the-computer-restarts), their sandboxes and agents is another matter.
 
 ## On a computer with a public address
 

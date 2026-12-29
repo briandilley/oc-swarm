@@ -146,6 +146,18 @@ opening a terminal. Sleeping ends programs in it, such as a development server. 
 for longer chooses "Keep running" on the page of the sandbox, for up to 8 hours. An open preview or
 port keeps it awake for that long too. You can change both times on the page of the host.
 
+## After the computer restarts
+
+`./deploy/host` turns on the service `swarm-worker`, which starts with the computer and also starts Docker. The host is then online again by
+itself, and keeps all sandboxes with their files. But nothing in them goes on without you:
+
+- **Sandboxes** stay stopped. The next prompt starts one again, or **Start** on its page. Programs that ran in it, such as a development server, have ended.
+- **Agents that were at work** stop, and their session says why. They wait for their owner's next prompt, because a command
+  that ran twice could do harm.
+- **Prompts that waited for a free place** still run.
+
+To let work finish before you restart the computer, press **Start draining** on the host's page, and **Stop draining** afterwards.
+
 ## Remove a host
 
 1. On the host's page, press **Remove** while its worker runs. The worker then deletes its sandboxes with their files.

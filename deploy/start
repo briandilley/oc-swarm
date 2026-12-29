@@ -71,6 +71,13 @@ case $open_to in
   *) fail "Set SWARM_OPEN_TO to network or computer." ;;
 esac
 
+# Which of several addresses is the right one, only people know.
+chosen=$(setting SWARM_ADDRESS | tr '[:upper:]' '[:lower:]')
+case $chosen in
+  *[!a-z0-9.-]*) fail "Set SWARM_ADDRESS to an address of this computer without a port, such as 192.168.1.20." ;;
+esac
+several=
+
 all=$(addresses)
 for address in $all; do
   if [ -z "$open_to" ] && ! is_private "$address"; then
@@ -154,14 +161,18 @@ network, remove SWARM_URL or set SWARM_TLS_CERT and SWARM_TLS_KEY too."
   open_to=computer note=
   local=http://127.0.0.1:$port
 else
-  SWARM_CERTIFICATE_NAMES=$({ names; echo 127.0.0.1; echo "$all"; } | tr '[:upper:]' '[:lower:]' |
+  SWARM_CERTIFICATE_NAMES=$({ names; echo 127.0.0.1; echo "$chosen"; echo "$all"; } | tr '[:upper:]' '[:lower:]' |
     grep -E '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$' | awk '!seen[$0]++' | paste -sd, -)
   export SWARM_CERTIFICATE_NAMES
   if [ "$open_to" = computer ]; then
     url=http://localhost:$port
   else
     [ -n "$all" ] || fail "This computer isn't in a network, so nobody else can reach it."
-    url=https://$(echo "$all" | head -n 1):$port
+    usual=$(echo "$all" | head -n 1)
+    [ -n "$chosen" ] || several=$(echo "$all" | sed 1d | paste -sd ' ' -)
+    url=https://${chosen:-$usual}:$port
+    [ -z "$several" ] || note="Hosts and people get the address above. This computer also has: $several
+If one of those is right, put it in deploy/.env, such as SWARM_ADDRESS=${several%% *}, and start again."
   fi
   local=https://127.0.0.1:$port
   choose_preview_ports
@@ -205,14 +216,14 @@ name_previews
 # Docker only notices that a port is taken after it has stopped the server that runs now. So this
 # first has it open those that the server doesn't have yet, for a container that does nothing.
 check_ports() {
-  [ -n "${SWARM_PREVIEW_RANGE-}" ] || return 0
   # Shows how far that is, which takes a while on the first start. Compose says what goes wrong.
   docker image inspect "$database_image" >/dev/null 2>&1 || compose pull database || return 0
   server=$(compose ps -q server 2>/dev/null) || server=
   [ -z "$server" ] || server=$(docker port "$server" 2>/dev/null | sed 's/.*:/:/') || server=
   for_phones=
   case $files in *phones-port.yaml*) for_phones=$SWARM_PHONES_PORT ;; esac
-  all="$(echo "$SWARM_PREVIEW_PORTS" | tr , ' ') $for_phones"
+  all="$port $for_phones"
+  [ -z "${SWARM_PREVIEW_RANGE-}" ] || all="$all $(echo "$SWARM_PREVIEW_PORTS" | tr , ' ')"
   set --
   for one in $all; do
     echo "$server" | grep -qx ":$one" || set -- "$@" -p "$SWARM_PUBLISH:$one:$one"
@@ -222,6 +233,10 @@ check_ports() {
   problem=$(docker run --rm --label "com.docker.compose.project=$project" \
     --label com.docker.compose.oneoff=True --entrypoint true "$@" "$database_image" 2>&1) && return 0
   echo "$problem" | grep -Eq 'already allocated|already in use|not available' || return 0
+  if echo "$problem" | grep -Eq ":$port([^0-9]|\$)"; then
+    fail "Port $port is taken by another program, and the server needs it. End that program, or put another
+port in deploy/.env, such as SWARM_PORT=9000."
+  fi
   if [ -n "$for_phones" ] && echo "$problem" | grep -Eq ":$for_phones([^0-9]|\$)"; then
     fail "Port $for_phones is taken by another program, and phones need it. End that program, or put another
 port in deploy/.env, such as SWARM_PHONES_PORT=29088."
@@ -256,7 +271,8 @@ wait_until_ready() {
 # from starting.
 [ -z "$phones" ] || files="$files -f phones.yaml"
 [ $# != 0 ] || set -- server database
-compose up -d "$@"
+compose up -d "$@" || fail "The server doesn't start, as it says above. If that is about address pools, Docker has no addresses
+left for another network. This shows those that nothing uses, and asks before it removes them: docker network prune"
 wait_until_ready
 status=$(ask /api/status) || fail "The server doesn't answer at $local. See: docker compose -p $project -f deploy/compose.yaml logs"
 case $status in
@@ -329,7 +345,16 @@ if [ -n "$fingerprint" ] && [ "$open_to" != computer ]; then
   echo
   echo "  $fingerprint" | sed 's/[0-9a-f]\{4\}/& /g'
 fi
-for one in "$note" "$builder_note" "$phones_note"; do
+# Then the server isn't back after the computer restarts. With only its socket enabled, Docker waits until someone uses it.
+# Without root or with Docker Desktop, another service matters.
+boot_note=
+case ${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || :)} in
+  "" | unix:///var/run/docker.sock | unix:///run/docker.sock)
+    [ "$(systemctl is-enabled docker.service 2>/dev/null || :)" != disabled ] ||
+      boot_note="Docker doesn't start with this computer, so the server won't be back after a restart. This changes that:
+  sudo systemctl enable docker" ;;
+esac
+for one in "$note" "$boot_note" "$builder_note" "$phones_note"; do
   if [ -n "$one" ]; then
     echo
     echo "$one"
