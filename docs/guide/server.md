@@ -22,9 +22,9 @@ Connections are encrypted, and `http://` addresses only lead to the `https://` o
 `.local`, such as `https://home-server.local:8080`, also works on many networks. If its address or name changes, run
 `./deploy/start` again.
 
-**If the computer has several addresses,** `./deploy/start` takes the one that it uses for the internet, and names the others. Hosts and
-people get that address. To choose another one, put it in `deploy/.env`, such as `SWARM_ADDRESS=192.168.1.21`, and run `./deploy/start` again.
-The server answers at all of them either way.
+**If the computer has several addresses,** `./deploy/start` takes the one that it uses for the internet, and shows the others for each
+network card. Hosts and people get that address, so look whether it is the right one. To choose another one, put it in
+`deploy/.env`, such as `SWARM_ADDRESS=192.168.1.21`, and run `./deploy/start` again. The server answers at all of them either way.
 
 **Next:** [add a host](hosts.md), [invite people](people.md), and set up [backups](backups.md).
 

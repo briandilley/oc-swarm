@@ -251,32 +251,34 @@ fn an_own_address_or_certificate_stays_as_it_is() {
 
 #[test]
 fn people_choose_among_several_addresses() {
-    let home = Computer::with(&[
-        ("eth0", "192.168.1.20"),
-        ("eth0", "192.168.1.21"),
-        ("wg0", "10.8.0.2"),
-    ]);
-    let all = "192.168.1.20,192.168.1.21,10.8.0.2";
-    let first = home.start(&[]);
-    first.has("SWARM_URL", "https://192.168.1.20:8080");
-    assert!(first.settings.contains(all), "{}", first.settings);
-    assert!(
-        first.text.contains("also has: 192.168.1.21 10.8.0.2")
-            && first.text.contains("SWARM_ADDRESS=192.168.1.21,"),
-        "{}",
-        first.text
-    );
-    for chosen in ["192.168.1.21", "Tower.example"] {
+    // Many on the card that leads to the internet, and the right one is on the other.
+    let many: Vec<_> = (20..39).map(|n| format!("192.168.1.{n}")).collect();
+    let mut cards: Vec<_> = many.iter().map(|one| ("eth0", one.as_str())).collect();
+    cards.push(("eth1", "10.0.0.5"));
+    let home = Computer::with(&cards);
+    let started = home.start(&[]);
+    started.has("SWARM_URL", "https://192.168.1.20:8080");
+    let all = format!("127.0.0.1,{},10.0.0.5", many.join(","));
+    assert!(started.settings.contains(&all), "{}", started.settings);
+    let shown = "\nHosts and people get the address 192.168.1.20, because this computer uses it for the internet.\n\
+        That may be the wrong one, because there are others:\n  \
+        eth0: 192.168.1.21 192.168.1.22 192.168.1.23 192.168.1.24 and 14 more\n  \
+        eth1: 10.0.0.5\n\
+        To choose, put the right one into deploy/.env after SWARM_ADDRESS= and start again.\n";
+    assert!(started.text.contains(shown), "{}", started.text);
+    for chosen in ["10.0.0.5", "Tower.example"] {
         let started = home.start(&[("SWARM_ADDRESS", chosen)]);
         let chosen = chosen.to_lowercase();
         started.has("SWARM_URL", &format!("https://{chosen}:8080"));
         assert!(started.settings.contains(&format!("127.0.0.1,{chosen},")));
-        assert!(!started.text.contains("also has"));
+        assert!(!started.text.contains("others"), "{}", started.text);
     }
     for wrong in ["https://192.168.1.21", "192.168.1.21:8080", "a b"] {
         let started = home.start(&[("SWARM_ADDRESS", wrong)]);
         assert!(!started.worked && started.text.contains("Set SWARM_ADDRESS"));
     }
+    let one = Computer::with(&[("eth0", "192.168.1.20")]).start(&[]);
+    assert!(!one.text.contains("SWARM_ADDRESS"), "{}", one.text);
 }
 
 #[test]
@@ -310,7 +312,7 @@ fn it_says_what_a_busy_computer_lacks() {
     assert!(text.contains("SWARM_PORT=9000"), "{text}");
     let full = "Error: all predefined address pools have been fully subnetted";
     let text = fails("*' up -d server database'", full);
-    assert!(text.contains(full) && text.contains("docker network prune"));
+    assert!(text.contains(full) && text.contains("docker network ls"));
 }
 
 const NAME: (&str, &str) = ("SWARM_PREVIEW_NAME", "swarm-previews.example");
