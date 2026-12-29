@@ -32,8 +32,14 @@ const AT_ONCE = 2
 
 /** Tests of what people could be without. All others belong to `sandbox`. */
 const PLANS = { claude: ["claude-plans.test.mjs"], chatgpt: ["chatgpt.test.mjs", "requests.test.mjs"] }
-/** These are about how we build, and about this script. */
-const NOT_ABOUT_OPENCODE = ["origin.test.mjs", "source.test.mjs", "try.test.mjs"]
+/** These are about how we build, about this script, and about a Mac. The builder runs in Alpine, which can't say anything about that. */
+const NOT_ABOUT_OPENCODE = ["origin.test.mjs", "source.test.mjs", "try.test.mjs", "mac.test.ts"]
+
+/** Which tests each part runs. If one of `sandbox` fails, nobody can use that version. */
+export function testsOf(agent) {
+  const others = readdirSync(join(agent, "tests")).filter((file) => /\.test\.(mjs|ts)$/.test(file))
+  return { sandbox: others.filter((file) => ![...NOT_ABOUT_OPENCODE, ...Object.values(PLANS).flat()].includes(file)), ...PLANS }
+}
 
 /** The parts in their order, in words that a page can show. */
 export const PARTS = {
@@ -111,9 +117,7 @@ export async function tryParts(folder, tested, parts, { goesOn = false, packages
     }
     return true
   }
-  const others = () =>
-    readdirSync(join(agent, "tests")).filter((file) => /\.test\.(mjs|ts)$/.test(file) && ![...NOT_ABOUT_OPENCODE, ...Object.values(PLANS).flat()].includes(file))
-  const inTests = (files) => files.map((file) => join("tests", file))
+  const inTests = (part) => testsOf(agent)[part].map((file) => join("tests", file))
   const doing = {
     packages: () => packages(agent),
     fits: async () => {
@@ -122,9 +126,9 @@ export async function tryParts(folder, tested, parts, { goesOn = false, packages
       return takesOurClaude(agent) && types.works
     },
     basics: async () => (await node([program, "check", join(own, "check")])).works,
-    sandbox: () => tests(inTests(others())),
-    claude: () => tests(inTests(PLANS.claude)),
-    chatgpt: () => tests(inTests(PLANS.chatgpt)),
+    sandbox: () => tests(inTests("sandbox")),
+    claude: () => tests(inTests("claude")),
+    chatgpt: () => tests(inTests("chatgpt")),
     back: () => tests(["older/back.test.mjs"], { SWARM_OLDER_PROGRAM: tested }),
   }
 
