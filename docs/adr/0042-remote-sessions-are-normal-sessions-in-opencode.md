@@ -13,6 +13,10 @@ The plugin never returns a tool call for OpenCode to run, only ones that the rem
 Approvals are forms and not OpenCode's permission questions. OpenCode can be set to allow all of those by itself, and
 only Alex may answer for a remote agent. "Allow once" comes first, as in OpenCode's own questions. So a new form only
 opens in the terminal once Alex hasn't used the keyboard for a second. Otherwise, an Enter for the prompt could allow it.
+If Alex goes on typing within a second after it opened, it leaves again and the prompt gets the text. An Enter, or a key that
+closes it, then does nothing. OpenCode shows a form in the place of the prompt as soon as it knows it, and plugins can't change that. So ours
+changes what the terminal finds in its list of forms. If a later version doesn't look there, a form opens at once, and
+still gets no key in its first second.
 
 Those forms don't scroll in the terminal. Something that may not fit has "Read all of it" instead of "Allow once". After
 that comes a form with the whole text, which other apps show at any length. A terminal always covers that form with a page

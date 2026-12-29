@@ -15,7 +15,7 @@ stand-ins for services that need someone's own account. This page says which is 
 - The published server for ARM processors, and a host that was built there, on a Mac with Apple silicon and Docker Desktop. The AI was
   a stand-in. Sandboxes on a Mac are Linux containers
 - The service that starts the worker on that Mac, also again after a crash and after an update, and removing it
-- OpenCode 2.6.7 on Linux and macOS, with the plugin
+- OpenCode 2.6.7 on Linux and macOS, with the plugin. 2.7.0 only in automatic tests on Linux
 - Installing the plugin from GitHub with one command, on Linux
 - Building and trying a newer OpenCode version from the real npm registry
 - Sign-in with Keycloak, Authentik and Authelia

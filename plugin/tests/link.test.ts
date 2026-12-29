@@ -8,6 +8,7 @@ import { add, type Conversation, EMPTY, follow, wanted } from "../src/conversati
 import { Link, Pace } from "../src/link.ts"
 import { needsApproval, sessions } from "../src/server.ts"
 import { Swarm } from "../src/swarm.ts"
+import { opencode } from "./opencode.ts"
 
 let shown: boolean[]
 let link: Link
@@ -174,7 +175,7 @@ test("files and prompts don't take a connection from before another network", ()
   const plugin = join(import.meta.dirname, "..")
   // Has OpenCode run a program instead of itself.
   const env = { ...process.env, BUN_BE_BUN: "1" }
-  const said = execFileSync(join(plugin, "node_modules/.bin/opencode"), ["run", join(plugin, "tests/pool.ts")], { env, encoding: "utf8" })
+  const said = execFileSync(opencode, ["run", join(plugin, "tests/pool.ts")], { env, encoding: "utf8" })
   assert.equal(said, "the file arrived\nthe prompt arrived\n")
 })
 

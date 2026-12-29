@@ -1,0 +1,7 @@
+{
+  "name": "swarm-newer-opencode",
+  "private": true,
+  "devDependencies": {
+    "@opencode/cli": "2.7.0"
+  }
+}

@@ -10,6 +10,7 @@ import { getCACertificates, setDefaultCACertificates } from "node:tls"
 
 import { lookAt } from "../src/certificate.ts"
 import { sessions } from "../src/server.ts"
+import { opencode } from "./opencode.ts"
 
 const folder = await mkdtemp(join(tmpdir(), "certificate-"))
 before(() => {
@@ -50,7 +51,6 @@ test("where requests can't check the fingerprint, nothing is sent, even to a tru
 })
 
 test("OpenCode checks the fingerprint even if checks are turned off for everything else", () => {
-  const opencode = join(import.meta.dirname, "../node_modules/.bin/opencode")
   const env = { ...process.env, BUN_BE_BUN: "1", NODE_TLS_REJECT_UNAUTHORIZED: "0" }
   // The runtime inside the real OpenCode runs this instead of OpenCode.
   const output = execFileSync(opencode, [join(import.meta.dirname, "impostor.ts"), folder], { env, encoding: "utf8" })
@@ -59,7 +59,6 @@ test("OpenCode checks the fingerprint even if checks are turned off for everythi
 
 // macOS only has 127.0.0.1, unless someone adds the others.
 test("a proxy never gets a request for this computer", { skip: process.platform === "darwin" }, () => {
-  const opencode = join(import.meta.dirname, "../node_modules/.bin/opencode")
   const env = { ...process.env, BUN_BE_BUN: "1" }
   const output = execFileSync(opencode, [join(import.meta.dirname, "proxied.ts")], { env, encoding: "utf8", timeout: 30_000 })
   assert.deepEqual(JSON.parse(output), {

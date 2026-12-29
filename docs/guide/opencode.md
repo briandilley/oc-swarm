@@ -18,7 +18,7 @@ native to [OpenCode](https://opencode.ai/), and has no fork of it:
 
 ## Connect it
 
-You need Git and OpenCode on macOS or Linux, tested with version 2.6.7. Install the plugin with one command:
+You need Git and OpenCode on macOS or Linux, tested with version 2.6.7, and on Linux also with 2.7.0. Install the plugin with one command:
 
 ```sh
 opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#main::path:plugin'
@@ -77,6 +77,7 @@ that happened so far. `/new` starts a local one again.
 
 Type what the agent should do. Its reply and the tools it uses appear as they happen, and Esc twice stops it. When it needs
 your answer, a question shows exactly what it wants to do. Allow it once, for the session, or refuse and say why.
+While you type, a new question waits until you pause, so your text stays in the prompt and an Enter for it allows nothing.
 
 - **While you work on something else,** a line at the bottom says when a remote agent needs you. Click it, press Ctrl+Y or run
   `/swarm-answer`. You can also answer in your browser or on your phone. The first answer counts.

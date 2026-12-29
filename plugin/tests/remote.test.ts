@@ -1058,6 +1058,58 @@ test("a question of a remote agent only opens in the terminal once Alex stops ty
   await terminal.close()
 })
 
+test("what Alex goes on typing when a question has just opened is in the prompt, and answers nothing", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  const isOpen = async () => assert.equal((await api("GET", `${session.at}/form`)).body.data.length, 1)
+  await terminal.type("My next")
+  await sleep(1_500)
+  await session.send("$ echo asked")
+  await terminal.shows("Allow once")
+  // Neither allows it nor sends half a prompt.
+  await terminal.type("\r")
+  await sleep(100)
+  await terminal.type(" words, 1 of")
+  await terminal.hides("Allow once")
+  await terminal.shows("My next words, 1 of")
+  await isOpen()
+  await terminal.shows("Allow once")
+  await terminal.paste(" two pasted ones")
+  await terminal.hides("Allow once")
+  await terminal.shows("My next words, 1 of two pasted ones")
+  await terminal.shows("Allow once")
+  await isOpen()
+  await sleep(1_500)
+  await terminal.enter()
+  await session.ends("Agent: [shell asked\n] | Nothing left")
+  await terminal.shows("My next words, 1 of two pasted ones")
+
+  // Without a prompt, a digit is an answer that comes too early, and not text.
+  await terminal.control("c")
+  await terminal.hides("My next")
+  await sleep(1_500)
+  await session.send("$ echo again")
+  await terminal.shows("Allow once")
+  await terminal.type("1")
+  await sleep(300)
+  await terminal.shows("Allow once")
+  // OpenCode would take this for a refusal.
+  await terminal.control("c")
+  await terminal.shows("Allow once")
+  await terminal.type("x")
+  await terminal.hides("Allow once")
+  await isOpen()
+  await terminal.shows("Allow once")
+  await terminal.answer("\r")
+  await session.ends(/again\n\] \| Nothing left$/)
+  await terminal.hides("Allow once")
+  // The digit was how it began.
+  assert.match(terminal.text(), /^ *┃ +1x *$/m)
+  await terminal.close()
+})
+
 test("OpenCode says once that a remote agent asks, whichever part of it does", async () => {
   const session = await onMachine()
   await session.send("One")
@@ -2965,8 +3017,10 @@ test("whatever fails in the plugin, no local agent goes on with what a remote on
     await terminal.shows("Remote agents")
     await terminal.command(MACHINE)
     await terminal.shows(/Remote sessions can't open here .*\/sessions\/new /)
-    const { devDependencies } = JSON.parse(await readFile(join(laptop.home, "plugin/package.json"), "utf8"))
-    await terminal.shows(`or OpenCode ${devDependencies["@opencode/cli"]}.`)
+    // It names the versions that these tests run with.
+    const versionIn = async (file: string) =>
+      JSON.parse(await readFile(new URL(file, import.meta.url), "utf8")).devDependencies["@opencode/cli"]
+    await terminal.shows(`tested with OpenCode ${await versionIn("../package.json")} and ${await versionIn("../newer/package.json")},`)
     await terminal.capture("native-not-here")
     await terminal.enter()
     assert.deepEqual(await laptop.opens(), [`${JSON.parse(await readFile(laptop.account, "utf8")).server}/sessions/new`])
