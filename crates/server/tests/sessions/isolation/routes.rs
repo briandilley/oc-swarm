@@ -255,7 +255,7 @@ pub const THEIRS: &[(&str, &str)] = &[
         "POST /api/claude-plans/{claude}/sign-in",
         r#"{"account":"plan","size":{"columns":80,"rows":24}}"#,
     ),
-    ("DELETE /api/claude-plans/{claude}/sign-in", ""),
+    ("DELETE /api/claude-plans/{canceled}/sign-in", ""),
     ("POST /api/claude-plans/{claude}/sign-in/show", SHOW),
     ("GET /api/download-attempts/{attempt}", ""),
     ("PATCH /api/git-connections/{git}", r#"{"personal":true}"#),

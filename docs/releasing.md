@@ -40,7 +40,8 @@ of any commit on `develop`, by itself:
 Next version: 0.2.0
 ```
 
-It counts until that version is stable. If several commits say one, the newest counts, so another commit can correct it.
+It counts until that version is stable. If several commits say one, the newest counts, so another commit can correct it. If a beta with
+the higher number is out already, the badge in the README keeps showing that one until a version is higher.
 
 ## Fix a stable version
 

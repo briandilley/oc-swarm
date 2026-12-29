@@ -5,7 +5,7 @@
 **OpenCode-native agents on your own machines, with any AI. Shared by a small team, or by everyone at home.**
 
 [![Stable](https://img.shields.io/github/v/release/briandilley/oc-swarm?label=stable&color=2ea44f)](https://github.com/briandilley/oc-swarm/releases/latest)
-[![Beta](https://img.shields.io/github/v/release/briandilley/oc-swarm?include_prereleases&filter=*-beta.*&label=beta&color=d29922)](https://github.com/briandilley/oc-swarm/releases)
+[![Beta](https://img.shields.io/github/v/release/briandilley/oc-swarm?include_prereleases&filter=*-beta.*&sort=semver&label=beta&color=d29922)](https://github.com/briandilley/oc-swarm/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 OpenCode Swarm turns the computers you already have into one place where agents work. It's built on [OpenCode](https://opencode.ai/) from

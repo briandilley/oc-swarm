@@ -244,6 +244,9 @@ async fn answer_as_model(mut stream: Stream, sandbox: &str) {
 }
 
 async fn make_image() {
+    // Docker refuses one of two builds that make the same image at once, if it had nothing of it before.
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE_AT_A_TIME.lock().await;
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../server/tests/support");
     let built = Command::new("docker")
         .args(["build", "-q", "-t", IMAGE, "-"])
