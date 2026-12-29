@@ -1,6 +1,7 @@
 import { usePlugin } from "@opencode/plugin/tui"
-import { Show } from "solid-js"
+import { createEffect, on, Show } from "solid-js"
 
+import type { Asks } from "./native-session.ts"
 import { useClick } from "./parts.tsx"
 import { ANSWER, type Swarm } from "./swarm.ts"
 import { titleOf } from "./text.ts"
@@ -10,6 +11,20 @@ import { titleOf } from "./text.ts"
 export function Banner(props: { swarm: Swarm }) {
   const { swarm } = props
   const context = usePlugin()
+  // OpenCode's own form sends the answer to the plugin's other part, so the list here would only hear of it later.
+  const forms = () => {
+    const { local = "" } = swarm.native() ?? {}
+    return { local, open: [...(context.data.session.form.list(local) ?? [])] }
+  }
+  createEffect(
+    on(forms, (now, before) => {
+      if (before?.local !== now.local) return
+      for (const { id, metadata } of before.open) {
+        const { asks } = (metadata?.swarm ?? {}) as { asks?: Asks }
+        if (asks && !now.open.some((one) => one.id === id)) swarm.settled(asks.remote, (question) => question === asks.question)
+      }
+    }),
+  )
   const what = () => {
     const [first, ...more] = swarm.elsewhere()
     if (!first) return ""

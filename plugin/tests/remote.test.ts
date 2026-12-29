@@ -1480,6 +1480,37 @@ test("what an agent says before it uses a tool stands above that, whenever a ses
   await meanwhile.ends(answer)
 })
 
+test("nothing says that a remote agent needs an answer once Alex gave it", async () => {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await terminal.command("$ echo one\nDone")
+  await terminal.shows("Allow once")
+  // Until the terminal has heard of it from the server, too.
+  await sleep(8_000)
+  await terminal.answer("\r")
+  await terminal.neverShows("needs your answer", session.ends("Agent: [shell one\n] | Done").then(() => sleep(6_000)))
+  await terminal.close()
+})
+
+test("ctrl+b leaves a remote agent alone, although OpenCode offers it", async () => {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await terminal.command("$ sleep 12 && echo slept\nDone")
+  await terminal.shows("Allow once")
+  await terminal.answer("\r")
+  await terminal.shows("Press ctrl+b to move running work to the background")
+  const remote = await session.remote()
+  await becomes(remote, "working")
+  const count = async () => (await api("GET", `${session.at}/message`)).body.data.length as number
+  const before = await count()
+  await terminal.control("b")
+  assert.equal((await api("POST", `${session.at}/background`)).status, 204)
+  await sleep(1_500)
+  assert.deepEqual([await count(), await state(remote)], [before, "working"])
+  await session.ends("Agent: [shell slept\n] | Done")
+  await terminal.close()
+})
+
 test("two computers and a browser show the same session, and any of them can continue it", async () => {
   const session = await onMachine()
   await session.send("$ echo first\nOne is done")
