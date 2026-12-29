@@ -214,7 +214,11 @@ restart() {
 }
 
 last_words() {
-  as_root journalctl -q -u swarm-worker -n "${1:-5}" -o cat --no-pager 2>/dev/null || :
+  set -- as_root journalctl -q -u swarm-worker -n "${1:-5}" -o cat --no-pager
+  [ ! -f "${out-}/started" ] || set -- "$@" --since "@$(stat -c %Y "$out/started")"
+  # systemd says so much about each new start that the worker's own words, which say why, wouldn't be among the last lines.
+  words=$("$@" -t swarm-worker 2>/dev/null) || words=
+  if [ -n "$words" ]; then printf '%s\n' "$words"; else "$@" 2>/dev/null || :; fi
 }
 
 # Also not at the next start of the computer.
