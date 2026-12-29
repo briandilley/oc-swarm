@@ -12,7 +12,10 @@ export function DirectSandboxes({ host }: { host: Host }) {
   const stop = useChange(() => request("DELETE", path))
   const offered = host.backends.find(({ name }) => name === DIRECT)
   if (!offered && !host.direct) return null
-  const problem = offered ? offered.problem : "The worker on this host doesn't offer them any more."
+  const noSandboxes = offered ? offered.problem : "The worker on this host doesn't offer them any more."
+  const noAgents = offered?.agentsProblem
+  // One of them is enough to turn this on.
+  const problem = noAgents === "" ? "" : noSandboxes
   return (
     <Section
       title="Sandboxes directly on this host"
@@ -21,6 +24,11 @@ export function DirectSandboxes({ host }: { host: Host }) {
       {problem && (
         <Alert color="yellow" mb="sm" title="This host can't run them now">
           {problem}
+        </Alert>
+      )}
+      {!problem && (noSandboxes || noAgents) && (
+        <Alert color="yellow" mb="sm" title={`This host can't run ${noSandboxes ? "sandboxes" : "agents"} like that now`}>
+          {noSandboxes || noAgents}
         </Alert>
       )}
       {host.direct && !problem && offered?.warning && (
@@ -32,7 +40,7 @@ export function DirectSandboxes({ host }: { host: Host }) {
         title={host.direct ? "On" : "Off"}
         about={
           host.direct
-            ? ["Its machines can be set up to use them.", offered?.most && aboutMost(offered.most, offered.systems.includes("macos"))].filter(Boolean).join(" ")
+            ? [!noSandboxes && "Its machines can be set up to use them.", offered?.most && aboutMost(offered.most, offered.systems.includes("macos"))].filter(Boolean).join(" ")
             : "No machine here can use them. If some were made before, they are stopped and keep their files."
         }
       >
@@ -72,7 +80,7 @@ export function DirectSandboxes({ host }: { host: Host }) {
 export const putsAgentsOnHost = ({ direct, backends }: Host) =>
   direct &&
   !backends.some(({ containers, problem }) => containers && !problem) &&
-  backends.some(({ name, systems, problem }) => name === DIRECT && systems.includes("macos") && !problem)
+  backends.some(({ name, agentsProblem }) => name === DIRECT && agentsProblem === "")
 
 /** Root on the host decides that, so nobody can change it here. */
 function aboutMost({ sandboxes, cpuMillis, memoryMb }: NonNullable<Backend["most"]>, isMac: boolean) {

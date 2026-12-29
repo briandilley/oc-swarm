@@ -45,9 +45,15 @@ pub fn name_of(number: u32) -> String {
     format!("swarm-{number}")
 }
 
-/// Whether `make` and `start` could work on this computer now. Makes nothing but the folder for all
-/// sandboxes, if that's missing.
+/// Whether `make` and `start` could work on this computer now, whatever they are for.
 pub fn check(settings: &Settings) -> Result<(), String> {
+    check_computer(settings)?;
+    unit::check_limits()
+}
+
+/// The same without what can differ for sandboxes and agents, see [`unit::check_kind`]. Makes nothing but
+/// the folder for all sandboxes, if that's missing.
+pub fn check_computer(settings: &Settings) -> Result<(), String> {
     for tool in system::TOOLS {
         if !Path::new(tool).exists() {
             return Err(format!("This computer has no {tool}. Install it first."));
@@ -55,8 +61,7 @@ pub fn check(settings: &Settings) -> Result<(), String> {
     }
     let parent = open_folder(settings)?;
     check_nobody(&parent, &Ranges::read()?)?;
-    unit::check_room(settings.most_accounts)?;
-    unit::check_limits()
+    unit::check_room(settings.most_accounts)
 }
 
 /// How many accounts there are where they stay, and how many of them are used up.

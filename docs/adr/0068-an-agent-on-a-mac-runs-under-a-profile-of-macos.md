@@ -88,6 +88,15 @@ ran a command in its sandbox and answered. Another session then used a newer con
 
 **Not tried:** the profile's rules for mail and `sshd` against the real services. We only tried that a daemon can't write their files.
 
+## Agents and sandboxes get an answer each
+
+An agent needs this profile, and a sandbox doesn't have one. So one can be ready for a Mac before the other. The program for accounts says for each whether
+it may run, the worker passes that on, and the server and pages only offer what has a yes. **Right now, both have a no.** If only one answer
+comes, from an older program or worker, neither may run there.
+
+An agent always works in a sandbox. So a Mac without Docker needs both. With Docker, agents run in containers anyway, and could work in
+sandboxes directly on the Mac.
+
 ## What isn't as good as in a container
 
 - **Apple calls `sandbox-exec` deprecated.** Chrome and Anthropic's own [sandbox-runtime](https://github.com/anthropic-experimental/sandbox-runtime)

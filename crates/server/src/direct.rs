@@ -89,8 +89,8 @@ impl Hosts {
         let Some(offered) = host.backends.iter().find(|one| one.name == ACCOUNTS) else {
             return Ok(Saved::Refused(NOT_OFFERED.into()));
         };
-        if !offered.problem().is_empty() {
-            return Ok(Saved::Refused(offered.problem().into()));
+        if let Some(problem) = offered.refuses_direct() {
+            return Ok(Saved::Refused(problem.into()));
         }
         sqlx::query("UPDATE hosts SET direct = true, direct_beside_server = $2 WHERE id = $1")
             .bind(id)

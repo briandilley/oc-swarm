@@ -248,6 +248,7 @@ impl Backend for Qemu {
         };
         Readiness {
             problem: problem.or(missing),
+            agents_problem: None,
             warning,
             images,
             normal_network: NormalNetwork::default(),

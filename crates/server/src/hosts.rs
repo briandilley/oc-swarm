@@ -111,9 +111,9 @@ pub struct Backend {
     /// Whether it uses container images. Agent daemons can run there.
     #[serde(default)]
     containers: bool,
-    /// Whether they can run there without those.
+    /// Why they can't run there without those, or empty if they can. Missing where they never can.
     #[serde(default)]
-    agents: bool,
+    agents_problem: Option<String>,
     /// The least that a sandbox can have.
     #[serde(default)]
     least_memory_mb: u32,
@@ -173,17 +173,29 @@ impl From<v1::Backend> for Backend {
                 [only] if only == System::MacOs.key() => System::MacOs,
                 _ => System::Linux,
             };
+            // Only a Mac has an answer of its own for agents. Older workers there have one for both, which
+            // isn't enough for either.
+            let mut problem: String = explain(&told.problem);
+            let agents_problem = (system == System::MacOs).then(|| match &told.agents_problem {
+                Some(agents) => explain(agents),
+                None => {
+                    if problem.is_empty() {
+                        problem = ONE_ANSWER.into();
+                    }
+                    problem.clone()
+                }
+            });
             return Self {
                 name: ACCOUNTS.into(),
                 label: DIRECTLY.into(),
                 systems: vec![system],
                 networks: networks.filter(|one| *one == NetworkKind::Normal).collect(),
-                problem: explain(&told.problem),
+                problem,
                 warning: explain(&told.warning),
                 images: Vec::new(),
                 containers: false,
                 // Nothing keeps them to their allowed destinations on Linux.
-                agents: told.agents && system == System::MacOs,
+                agents_problem,
                 least_memory_mb: told.least_memory_mb,
                 normal_network_problem: explain(&told.normal_network_problem),
                 normal_network_warning: explain(&told.normal_network_warning),
@@ -207,7 +219,7 @@ impl From<v1::Backend> for Backend {
             warning: explain(&told.warning),
             images: images(&told.images),
             containers: told.containers,
-            agents: false,
+            agents_problem: None,
             least_memory_mb: told.least_memory_mb,
             normal_network_problem: explain(&told.normal_network_problem),
             normal_network_warning: explain(&told.normal_network_warning),
@@ -219,8 +231,10 @@ impl From<v1::Backend> for Backend {
 }
 
 impl Backend {
-    pub fn problem(&self) -> &str {
-        &self.problem
+    /// Why neither sandboxes nor agents can run directly on a host, if so. One of them is enough to turn that on.
+    pub fn refuses_direct(&self) -> Option<&str> {
+        let agents_can = self.agents_problem.as_deref() == Some("");
+        (!self.problem.is_empty() && !agents_can).then_some(&self.problem)
     }
 
     /// What a worker tells about itself, kept within reason.
@@ -626,12 +640,13 @@ impl Machine {
     }
 
     fn place_on_host(&self, has: Option<&str>) -> Result<&str, String> {
-        let on_host = self.host_backends.iter().find(|one| one.agents);
+        let mut backends = self.host_backends.iter();
+        let on_host = backends.find_map(|one| one.agents_problem.as_deref());
         if has == Some(ACCOUNTS) {
             return match on_host {
                 _ if !self.host_direct => Err(direct::AGENT_OFF.into()),
-                Some(one) if one.problem.is_empty() => Ok(ACCOUNTS),
-                Some(one) => Err(format!("{AGENT_IS_ON_HOST} {}", one.problem)),
+                Some("") => Ok(ACCOUNTS),
+                Some(problem) => Err(format!("{AGENT_IS_ON_HOST} {problem}")),
                 None => Err(format!(
                     "{AGENT_IS_ON_HOST} Its worker can't do that any more."
                 )),
@@ -644,13 +659,13 @@ impl Machine {
         if let Some(one) = in_containers.iter().find(|one| one.problem.is_empty()) {
             return Ok(&one.name);
         }
-        let on_host = on_host.filter(|one| has.is_none() && one.problem.is_empty());
-        if on_host.is_some() && self.host_direct {
+        let on_host = has.is_none() && on_host == Some("");
+        if on_host && self.host_direct {
             return Ok(ACCOUNTS);
         }
         let problem = in_containers.first().map_or("", |one| &one.problem);
         let space = if problem.is_empty() { "" } else { " " };
-        let or_else = if on_host.is_some() {
+        let or_else = if on_host {
             ", or to turn on sandboxes that run directly on it"
         } else {
             ""
@@ -676,6 +691,8 @@ pub async fn place_of_agent(
         .await
 }
 
+const ONE_ANSWER: &str = "The worker on this Mac is too old to say whether sandboxes and agents can run \
+     directly on it. Update it.";
 const AGENT_IS_ON_HOST: &str = "Your agent on this machine runs directly on its computer.";
 
 pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,

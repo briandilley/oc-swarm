@@ -27,7 +27,7 @@ use swarm_worker::{
     accounts::{self, Accounts},
     agents::Program,
     awake,
-    backend::{Backend, Programs, Readiness},
+    backend::{About, Backend, Programs, Readiness},
     claude::{Claude, Source},
     docker::Docker,
     keeper::{Backends, Keeper, clear_out},
@@ -486,32 +486,39 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             problem: Some(format!("{} doesn't answer on this host.", about.label)),
             ..Default::default()
         });
-        let normal = state.normal_network;
-        let mut networks = about.networks.to_vec();
-        if normal.problem.is_some() {
-            networks.retain(|one| *one != v1::NetworkKind::Normal);
-        }
-        all.push(v1::Backend {
-            name: (*name).into(),
-            label: about.label.into(),
-            systems: about.systems.iter().copied().map(String::from).collect(),
-            problem: state.problem.unwrap_or_default(),
-            warning: state.warning.unwrap_or_default(),
-            images: state.images,
-            containers: about.containers,
-            agents: about.agents.is_some(),
-            least_memory_mb: about.least_memory_mb,
-            networks: networks.into_iter().map(Into::into).collect(),
-            normal_network_problem: normal.problem.unwrap_or_default(),
-            normal_network_warning: normal.warning.unwrap_or_default(),
-            proxy_only_images: state.proxy_only_images,
-            device_problem: state.device_problem.unwrap_or_default(),
-            most: state.most,
-        });
+        all.push(tell(name, about, state));
     }
     // The one that keeps the least apart comes last.
     all.sort_by_key(|one| (one.name == ACCOUNTS, one.label.clone()));
     all
+}
+
+fn tell(name: &str, about: About, state: Readiness) -> v1::Backend {
+    let normal = state.normal_network;
+    let mut networks = about.networks.to_vec();
+    if normal.problem.is_some() {
+        networks.retain(|one| *one != v1::NetworkKind::Normal);
+    }
+    // Older servers only read this, and let nothing run where there is a problem.
+    let agents_can = about.containers || state.agents_problem.as_deref() == Some("");
+    v1::Backend {
+        name: name.into(),
+        label: about.label.into(),
+        systems: about.systems.iter().copied().map(String::from).collect(),
+        problem: state.problem.unwrap_or_default(),
+        warning: state.warning.unwrap_or_default(),
+        images: state.images,
+        containers: about.containers,
+        agents: about.agents.is_some() && agents_can,
+        agents_problem: state.agents_problem,
+        least_memory_mb: about.least_memory_mb,
+        networks: networks.into_iter().map(Into::into).collect(),
+        normal_network_problem: normal.problem.unwrap_or_default(),
+        normal_network_warning: normal.warning.unwrap_or_default(),
+        proxy_only_images: state.proxy_only_images,
+        device_problem: state.device_problem.unwrap_or_default(),
+        most: state.most,
+    }
 }
 
 /// Notices when someone fixes a problem here, or adds an image.
@@ -535,7 +542,37 @@ fn random_fraction() -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use swarm_worker::backend::System;
+
     use super::*;
+
+    /// An older server offers both if there is no problem, and agents only if `agents` says so.
+    #[test]
+    fn an_older_server_never_offers_more_than_works() {
+        let on_a_mac = |problem: Option<&str>, agents: Option<&str>| {
+            let about = About {
+                label: "Directly on the host",
+                systems: &["macos"],
+                containers: false,
+                agents: Some(System::MacOs),
+                least_memory_mb: 64,
+                networks: &[],
+            };
+            let state = Readiness {
+                problem: problem.map(Into::into),
+                agents_problem: agents.map(Into::into),
+                ..Default::default()
+            };
+            let told = tell(ACCOUNTS, about, state);
+            assert_eq!(told.agents_problem.as_deref(), agents);
+            (told.problem.is_empty(), told.agents)
+        };
+        assert_eq!(on_a_mac(None, Some("")), (true, true));
+        assert_eq!(on_a_mac(None, Some("Not yet.")), (true, false));
+        // Then it offers neither, because it takes the problem for one of both.
+        assert_eq!(on_a_mac(Some("Not yet."), Some("")), (false, true));
+        assert_eq!(on_a_mac(Some("No answer."), None), (false, false));
+    }
 
     /// As after an update, when a link leads to the version that runs.
     #[test]

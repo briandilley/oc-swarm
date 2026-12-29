@@ -417,7 +417,7 @@ test("Alex learns what a host needs for virtual machines", async () => {
 
 test("Alex reads what sandboxes directly on a host mean before turning them on", async () => {
   // Stands in for the program on the host that makes the accounts. The server has its own tests.
-  const accounts = { name: "accounts", label: "Directly on the host", systems: ["linux"], problem: "This computer has no systemd.", warning: "", deviceProblem: "", images: [], containers: false, leastMemoryMb: 64, networks: ["normal"], normalNetworkProblem: "", normalNetworkWarning: "", proxyOnlyImages: [], most: { sandboxes: 20, cpuMillis: 2000, memoryMb: 4096 } }
+  const accounts = { name: "accounts", label: "Directly on the host", systems: ["linux"], problem: "This computer has no systemd.", agentsProblem: null as string | null, warning: "", deviceProblem: "", images: [], containers: false, leastMemoryMb: 64, networks: ["normal"], normalNetworkProblem: "", normalNetworkWarning: "", proxyOnlyImages: [], most: { sandboxes: 20, cpuMillis: 2000, memoryMb: 4096 } }
   const host = { direct: false, besideServer: false }
   const said: unknown[] = []
   const change = ({ backends, ...rest }: { backends: { name: string }[] }) =>
@@ -502,6 +502,29 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await expect(section.getByText("4 GB of memory together, but macOS doesn't enforce that.")).toBeVisible()
   await picture("used-up")
   accounts.warning = ""
+
+  // A Mac may only be able to run one of both.
+  accounts.agentsProblem = "Agents can't run directly on a Mac yet."
+  await alex.reload()
+  await expect(section.getByText("This host can't run agents like that now")).toBeVisible()
+  await expect(section.getByText(accounts.agentsProblem)).toBeVisible()
+  await expect(section.getByText("Its machines can be set up to use them.")).toBeVisible()
+  await picture("only-sandboxes")
+  accounts.agentsProblem = ""
+  accounts.problem = "Sandboxes can't run directly on a Mac yet."
+  host.direct = false
+  await alex.reload()
+  await expect(section.getByText("This host can't run sandboxes like that now")).toBeVisible()
+  await expect(section.getByText(accounts.problem)).toBeVisible()
+  await expect(turnOn).toBeEnabled()
+  await picture("only-agents")
+  accounts.agentsProblem = "Agents can't run directly on a Mac yet."
+  await alex.reload()
+  await expect(section.getByText("This host can't run them now")).toBeVisible()
+  await expect(turnOn).toBeDisabled()
+  accounts.agentsProblem = null
+  accounts.problem = ""
+  host.direct = true
   accounts.systems = ["linux"]
   await alex.reload()
 

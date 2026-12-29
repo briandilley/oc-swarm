@@ -22,6 +22,8 @@ const LONGEST_UPLOAD: Duration = Duration::from_secs(30);
 #[derive(Debug, PartialEq)]
 pub enum Request {
     Check,
+    /// The same, with an answer for each kind.
+    CheckEach,
     List,
     Measure,
     /// Where accounts stay, also for whom it is.
@@ -60,6 +62,7 @@ impl Request {
         }
         match request {
             ["check"] => Ok(Self::Check),
+            ["check", "each"] => Ok(Self::CheckEach),
             ["list"] => Ok(Self::List),
             ["measure"] => Ok(Self::Measure),
             ["make", id] if !accounts_stay => Ok(Self::Make(Id::parse(id)?, None)),
@@ -244,6 +247,7 @@ mod tests {
         let id = || Id::parse(ID).unwrap();
         for (line, request) in [
             ("1 check".into(), Request::Check),
+            ("1 check each".into(), Request::CheckEach),
             ("1 list".into(), Request::List),
             ("1 measure".into(), Request::Measure),
             (format!("1 make {ID}"), Request::Make(id(), None)),
@@ -273,6 +277,7 @@ mod tests {
             "2 list",
             "1 list all",
             "1 check all",
+            "1 check each agent",
             "1 measure /etc",
             "1  list",
             "1 List",

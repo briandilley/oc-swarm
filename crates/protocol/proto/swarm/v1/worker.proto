@@ -91,6 +91,10 @@ message Backend {
   Limits most = 14;
   // Whether agents can run there, also without container images.
   bool agents = 15;
+  // Only for sandboxes directly on a Mac: why agents can't run there right now, or empty if they can.
+  // `problem` is then only about sandboxes. Older workers give one answer for both and leave this out.
+  // Then neither may run there.
+  optional string agents_problem = 16;
 }
 
 enum NetworkKind {
