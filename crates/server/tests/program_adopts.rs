@@ -19,6 +19,11 @@ struct Home {
     common: String,
 }
 
+/// Every script of a test finds these outside too, and a real terminal rarely has any.
+fn usual_settings(installation: &Installation) -> String {
+    format!("SWARM_PORT={}\nSWARM_OPEN_TO=computer\n", installation.port)
+}
+
 impl Home {
     async fn new() -> (Self, Browser) {
         let (installation, alex) = Installation::with_alex().await;
@@ -29,6 +34,7 @@ impl Home {
         let folder = installation.path("deploy");
         installation.write("stand-in/another", &format!("{}\n", folder.display()));
         installation.write("stand-in/started-as", "oc-swarm server\n");
+        installation.write("deploy/.env", &usual_settings(&installation));
         let program = installation.build_program("1.2.3", COMMIT, "");
         let common = installation.read("deploy/common.sh");
         let home = Self {
@@ -178,6 +184,41 @@ async fn it_changes_nothing_if_something_doesnt_fit() {
     )
     .await;
     fs::remove_file(place.path("stand-in/port")).unwrap();
+    place.write("stand-in/started-as", "oc-swarm server mine:local\n");
+    home.fails(
+        &["adopt"],
+        &format!("echo 'SWARM_IMAGE=mine:local' >> '{folder}/deploy/.env'"),
+    )
+    .await;
+    place.write(
+        "stand-in/started-as",
+        "oc-swarm server oc-swarm-server:local\n",
+    );
+    // It would count now, and nobody would know it any more later.
+    let set = [("SWARM_PROJECT", "second")];
+    let ended = place
+        .run_program_with(&home.program, &["adopt"], &set)
+        .await;
+    assert!(
+        !ended.worked && ended.text.contains("  unset SWARM_PROJECT"),
+        "{}",
+        ended.text
+    );
+    // Another one is at it, and would delete the keys that this one copies.
+    let lock = fs::File::options()
+        .write(true)
+        .open(place.kept("update.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    home.fails(&["adopt"], "runs already, in another terminal")
+        .await;
+    drop(lock);
+    // Such as after its own encryption key was lost.
+    fs::create_dir(place.kept("secrets")).unwrap();
+    fs::write(place.kept("secrets/certificate-key"), "x").unwrap();
+    home.fails(&["adopt"], "There are keys of another server in")
+        .await;
+    fs::remove_dir_all(place.kept("secrets")).unwrap();
     place.write("deploy/secrets/going-back", "1");
     home.fails(&["adopt"], "A restore or an upgrade isn't finished there")
         .await;
@@ -187,7 +228,7 @@ async fn it_changes_nothing_if_something_doesnt_fit() {
     // A server with changes that no version has.
     place.has_downloads();
     let files = place.read("stand-in/address");
-    let env = place.read("deploy/.env");
+    let env = place.read("deploy/.env") + &usual_settings(place);
     place.write(
         "deploy/.env",
         &format!("{env}SWARM_RELEASES_FROM={files}/about\n"),
@@ -228,6 +269,59 @@ async fn it_changes_nothing_if_something_doesnt_fit() {
         said.contains("It still has version 0.1.0-beta.5. To bring it to 1.2.3: oc-swarm update"),
         "{said}"
     );
+}
+
+#[tokio::test]
+async fn keys_that_someone_keeps_there_arent_lost() {
+    let (home, alex) = Home::new().await;
+    let place = &home.installation;
+    // ./deploy/restore --replace puts those of the server from before there, and its backup needs them.
+    let earlier = "secrets/before-20261201-101500";
+    fs::create_dir(place.path("deploy").join(earlier)).unwrap();
+    place.write(
+        &format!("deploy/{earlier}/encryption-key"),
+        "the earlier key",
+    );
+    place.write("deploy/secrets/old key", "moved away");
+    fs::create_dir_all(place.path("deploy/secrets/mine/more")).unwrap();
+    place.write("deploy/secrets/mine/more/.note", "nobody knows this");
+    let keys = home.keys();
+    // Somebody keeps all of them in another place.
+    fs::rename(place.path("deploy/secrets"), place.path("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(place.path("elsewhere"), place.path("deploy/secrets")).unwrap();
+
+    let said = home.works(&["adopt"]).await;
+    let kept = |name: &str| fs::read_to_string(place.kept(name)).unwrap();
+    assert_eq!(
+        kept(&format!("{earlier}/encryption-key")),
+        "the earlier key"
+    );
+    assert_eq!(kept("secrets/old key"), "moved away");
+    assert_eq!(kept("secrets/mine/more/.note"), "nobody knows this");
+    let elsewhere = place.path("elsewhere").canonicalize().unwrap();
+    let says = format!("The copy's keys are still in {}", elsewhere.display());
+    assert!(said.contains(&says), "{said}");
+    assert!(elsewhere.join("encryption-key").exists());
+    home.is_adopted(&alex, &keys).await;
+}
+
+/// This program made keys, and then couldn't start its server.
+#[tokio::test]
+async fn keys_without_a_server_arent_a_server() {
+    let (home, alex) = Home::new().await;
+    let place = &home.installation;
+    let keys = home.keys();
+    fs::create_dir_all(place.kept("secrets")).unwrap();
+    fs::write(place.kept("secrets/encryption-key"), "never used").unwrap();
+    let process = fs::read(place.path("stand-in/process")).unwrap();
+    fs::remove_file(place.path("stand-in/process")).unwrap();
+    let secrets = place.kept("").canonicalize().unwrap().join("secrets");
+    let away = format!("mv '{0}' '{0}-before'", secrets.display());
+    home.fails(&["adopt"], &away).await;
+    fs::write(place.path("stand-in/process"), process).unwrap();
+    fs::rename(&secrets, place.kept("secrets-before")).unwrap();
+    home.works(&["adopt"]).await;
+    home.is_adopted(&alex, &keys).await;
 }
 
 /// The power goes before each use of Docker. One of both looks after the server then, and the same command finishes it.
@@ -281,6 +375,22 @@ async fn nothing_is_lost_if_it_ends_in_the_middle() {
     let folder = place.folder.path().display();
     fs::write(place.kept("adopting"), format!("{folder}\n")).unwrap();
     fs::remove_file(place.path("deploy/secrets")).unwrap();
+    home.works(&["adopt"]).await;
+    home.is_adopted(&alex, &keys).await;
+
+    // Something came into the copy after its keys were copied. Nothing there may go before somebody has looked at it.
+    fs::write(place.kept("adopting"), format!("{folder}\n")).unwrap();
+    fs::remove_file(place.path("deploy/secrets")).unwrap();
+    fs::create_dir(place.path("deploy/secrets")).unwrap();
+    place.write(
+        "deploy/secrets/encryption-key",
+        std::str::from_utf8(&keys[0]).unwrap(),
+    );
+    place.write("deploy/secrets/came later", "only here");
+    home.fails(&["adopt"], "Nothing was deleted there.").await;
+    assert_eq!(place.read("deploy/secrets/came later"), "only here");
+    assert!(place.path("deploy/secrets/encryption-key").exists());
+    fs::rename(place.path("deploy/secrets/came later"), place.path("away")).unwrap();
     home.works(&["adopt"]).await;
     home.is_adopted(&alex, &keys).await;
 }

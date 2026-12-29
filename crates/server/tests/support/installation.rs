@@ -45,7 +45,7 @@ pub struct Installation {
     data: String,
     container: Container,
     pub url: String,
-    port: u16,
+    pub port: u16,
     _held: UdpSocket,
 }
 
@@ -267,6 +267,20 @@ impl Installation {
         let typed = fs::File::open(self.path("input")).unwrap();
         self.finish(command, typed.into(), &self.program_settings())
             .await
+    }
+
+    /// In a terminal where someone has set these.
+    pub async fn run_program_with(
+        &self,
+        program: &Path,
+        arguments: &[&str],
+        set: &[(&str, &str)],
+    ) -> Ended {
+        let mut command = hears_ctrl_c(program.to_str().unwrap());
+        command.args(arguments);
+        let typed = fs::File::open(self.path("input")).unwrap();
+        let settings = [&self.program_settings()[..], set].concat();
+        self.finish(command, typed.into(), &settings).await
     }
 
     pub async fn run_program_in_terminal(&self, program: &Path, argument: &str) -> Ended {

@@ -3,7 +3,7 @@
 //! scripts of the copy, and from the moment when those only say so, this program.
 
 use std::{
-    fs, io,
+    env, fs, io,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, bail};
 
 use crate::{
-    Computer, answer, check_docker,
+    Computer, Server, answer, check_docker,
     github::GitHub,
     host,
     release::Release,
@@ -24,6 +24,9 @@ use crate::{
 const FIRST: &str = "deploy/common.sh";
 const MARK: &str = "# oc-swarm looks after this now.";
 const KEYS: [&str; 3] = ["encryption-key", "database-password", "certificate-key"];
+
+/// The scripts make these again, or need them only for a moment.
+const MADE_AGAIN: [&str; 4] = ["tls-certificate", "tls-key", "settings", "restored"];
 
 const NOT_IN_CHARGE: &str = "The program oc-swarm looks after this server now, and this copy of the source doesn't any more. \
     Nothing was changed. For what it can do: oc-swarm --help";
@@ -49,9 +52,23 @@ pub fn adopt(
     folder: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     check_docker()?;
+    computer.make_folder()?;
+    // Another one could delete the keys that this one is about to copy.
+    let _only_one = system::lock(&computer.folder.join("update.lock"))?.context(
+        "oc-swarm adopt or oc-swarm update runs already, in another terminal. Nothing was changed.",
+    )?;
     let unfinished = unfinished(computer);
     let has_server = unfinished.is_none() && computer.has_server();
     if has_server && folder.is_none() {
+        if matches!(computer.server(), Server::Missing) {
+            let secrets = computer.folder.join("secrets");
+            bail!(
+                "This program has the keys of a server already, in {0}, but Docker has no server for them. Nothing was \
+                 changed. To start it: oc-swarm server\nIf that was only a try, and this should take over another server, \
+                 move them away first, and run this again:\n  mv '{0}' '{0}-before'",
+                secrets.display()
+            );
+        }
         return done_already(computer);
     }
     let copy = match (folder, &unfinished) {
@@ -100,7 +117,9 @@ pub fn adopt(
             return without_server(&copy);
         }
         check(&copy, &old, release)?;
-        computer.make_folder()?;
+        if unfinished.is_none() {
+            has_no_keys(computer)?;
+        }
         prepare(computer, release, &copy, &old)?;
         stop_scripts(&copy)?;
     }
@@ -116,6 +135,24 @@ pub fn adopt(
     }
     finish(computer, &copy)?;
     say_what_is_different(computer, release, &copy);
+    Ok(())
+}
+
+/// Without the encryption key, this program has no server. Whatever else is there could still be the only one of its kind.
+fn has_no_keys(computer: &Computer) -> anyhow::Result<()> {
+    let secrets = computer.folder.join("secrets");
+    let is_empty = match fs::read_dir(&secrets) {
+        Ok(mut found) => found.next().is_none(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => return Err(error.into()),
+    };
+    if !is_empty {
+        bail!(
+            "There are keys of another server in {0}. Nothing was changed. Move them away first, and run this again:\n  \
+             mv '{0}' '{0}-before'",
+            secrets.display()
+        );
+    }
     Ok(())
 }
 
@@ -166,7 +203,13 @@ fn find_copy() -> anyhow::Result<PathBuf> {
 /// Everything that could go wrong later, while the copy still looks after its server.
 fn check(copy: &Path, old: &Computer, release: &Release) -> anyhow::Result<()> {
     let secrets = old.folder.join("secrets");
-    for folder in [copy, &old.folder, &secrets] {
+    let mut folders = vec![copy.to_owned(), old.folder.clone(), secrets.clone()];
+    for found in fs::read_dir(&secrets).into_iter().flatten().flatten() {
+        if found.path().is_dir() {
+            folders.push(found.path());
+        }
+    }
+    for folder in &folders {
         if !system::is_mine(folder)? {
             bail!(
                 "{} belongs to another user. Nothing was changed. All of the copy has to belong to whoever looks after the \
@@ -197,7 +240,7 @@ fn check(copy: &Path, old: &Computer, release: &Release) -> anyhow::Result<()> {
         "--filter",
         "label=com.docker.compose.service=server",
         "--format",
-        "{{.Label \"com.docker.compose.project\"}} {{.ID}}",
+        "{{.Label \"com.docker.compose.project\"}} {{.ID}} {{.Image}}",
     ]);
     let missing = |setting: String| {
         anyhow::anyhow!(
@@ -206,19 +249,35 @@ fn check(copy: &Path, old: &Computer, release: &Release) -> anyhow::Result<()> {
             old.folder.display()
         )
     };
-    if let Some((project, id)) = started_as
-        .lines()
-        .next()
-        .and_then(|line| line.split_once(' '))
-    {
+    // What only this terminal has would count now, and be forgotten later.
+    let saved = Settings::of(old).read()?;
+    for (name, _) in settings::KNOWN {
+        let outside = env::var(name).ok().filter(|value| !value.is_empty());
+        if let Some(value) =
+            outside.filter(|value| settings::saved(&saved, name).as_ref() != Some(value))
+        {
+            bail!(
+                "{name} is set in this terminal, to {value}, and deploy/.env there doesn't say so. Nothing was changed. If the \
+                 server needs that, put it into '{}/.env'. Otherwise run this, and then the same command again:\n  unset {name}",
+                old.folder.display()
+            );
+        }
+    }
+    let mut started_as = started_as.lines().next().unwrap_or_default().split(' ');
+    if let (Some(project), Some(id)) = (started_as.next(), started_as.next()) {
+        // Docker shows another kind of name if the server has a newer image than the one that runs.
+        let image = started_as.next().filter(|image| image.contains(':'));
+        let known = settings::saved(&saved, "SWARM_IMAGE");
+        let known = known.unwrap_or_else(|| "oc-swarm-server:local".into());
+        if let Some(image) = image.filter(|image| *image != known) {
+            return Err(missing(format!("SWARM_IMAGE={image}")));
+        }
         if project != old.project() {
             return Err(missing(format!("SWARM_PROJECT={project}")));
         }
         let port = docker(&["port", id, "8080/tcp"]);
         let port = port.lines().next().and_then(|line| line.rsplit(':').next());
-        let known = Settings::of(old)
-            .get("SWARM_PORT")?
-            .unwrap_or_else(|| "8080".into());
+        let known = settings::saved(&saved, "SWARM_PORT").unwrap_or_else(|| "8080".into());
         if let Some(port) = port.filter(|port| *port != known) {
             return Err(missing(format!("SWARM_PORT={port}")));
         }
@@ -271,6 +330,17 @@ fn prepare(
             // The containers' own users read it, and the folder keeps others out.
             system::let_all_read(&new.join(name))?;
         }
+        // Such as those of an earlier server, which nobody else may have and its backups need.
+        let from = old.folder.join("secrets");
+        for file in others_in(&from)? {
+            let above = new.join(&file);
+            let above = above.parent().context("A key has no folder")?;
+            fs::create_dir_all(above)?;
+            let key = fs::read(from.join(&file))
+                .with_context(|| format!("{} can't be read", from.join(&file).display()))?;
+            system::write_new(&new.join(&file), &key, false)?;
+            system::write_out(above)?;
+        }
         system::write_out(&new)?;
         Settings::of(computer).write(&settings(&own, copy, old)?)?;
         fs::rename(&new, &secrets)?;
@@ -291,6 +361,35 @@ fn prepare(
         );
     }
     Ok(())
+}
+
+/// Everything else in the folder with the keys, also in folders there.
+fn others_in(secrets: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let mut folders = vec![PathBuf::new()];
+    while let Some(folder) = folders.pop() {
+        for found in fs::read_dir(secrets.join(&folder))? {
+            let name = found?.file_name();
+            let is_known = |name: &str| {
+                KEYS.contains(&name) || MADE_AGAIN.contains(&name) || name.starts_with("restore.")
+            };
+            if folder.as_os_str().is_empty() && is_known(&name.to_string_lossy()) {
+                continue;
+            }
+            let path = folder.join(name);
+            let whole = secrets.join(&path);
+            let about = fs::metadata(&whole)
+                .with_context(|| format!("{} can't be read", whole.display()))?;
+            if about.is_dir() {
+                folders.push(path);
+            } else if about.is_file() {
+                files.push(path);
+            } else {
+                bail!("{} isn't a file", whole.display());
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// Those of the copy, and of the program's own what the copy doesn't have. Paths there begin in its own folder.
@@ -350,20 +449,34 @@ fn is_stopped(copy: &Path) -> anyhow::Result<bool> {
 fn finish(computer: &Computer, copy: &Path) -> anyhow::Result<()> {
     let there = copy.join("deploy/secrets");
     if there.is_dir() {
-        for name in KEYS {
+        let mut files: Vec<_> = KEYS.iter().map(PathBuf::from).collect();
+        files.extend(others_in(&there)?);
+        for name in &files {
+            let ours = fs::read(computer.folder.join("secrets").join(name));
             let is_same = match fs::read(there.join(name)) {
-                Ok(key) => key == fs::read(computer.folder.join("secrets").join(name))?,
+                Ok(key) => ours.is_ok_and(|ours| ours == key),
                 Err(error) => error.kind() == io::ErrorKind::NotFound,
             };
             if !is_same {
                 bail!(
-                    "The server runs, but {} has another key than this program. Nothing was deleted there. Look at both, and \
-                     then run oc-swarm adopt again.",
+                    "The server runs, but this program has no copy of {}, or a different one. Nothing was deleted there. Look at \
+                     both, move that file away if you still need it, and then run oc-swarm adopt again.",
                     there.join(name).display()
                 );
             }
         }
-        remove_folder(&there)?;
+        if there.is_symlink() {
+            // Whoever chose another place for them may have more there.
+            let elsewhere = there.canonicalize()?;
+            fs::remove_file(&there)?;
+            println!(
+                "\nThe copy's keys are still in {}, because deploy/secrets there was only a link. Nothing uses them any more, \
+                 and you can delete them.",
+                elsewhere.display()
+            );
+        } else {
+            remove_folder(&there)?;
+        }
     }
     if !there.exists() {
         let text = format!(
