@@ -1,3 +1,5 @@
+![Bees whose faces are terminal prompts carry an old computer and a laptop through the sky](docs/pictures/bees.svg)
+
 # OpenCode Swarm
 
 **OpenCode-native agents on your own machines, with any AI. Shared by a small team, or by everyone at home.**

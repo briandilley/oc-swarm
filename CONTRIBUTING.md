@@ -43,7 +43,10 @@ node docs/check.mjs
 
 The second command finds dead links. A push to `main` publishes the page at [ocswarm.com](https://ocswarm.com/).
 
-If the first terminal picture or the headline changes, also take the picture again that other pages show with a link to the website.
+The bee is in `docs/pictures/mascot.svg`, and with its friends in `docs/pictures/bees.svg`. On the page, the bees rest for people whose
+system asks for less motion.
+
+If the bees or the headline change, also take the picture again that other pages show with a link to the website.
 This needs `npm ci` and `npx playwright install chromium` in `web/` once:
 
 ```sh

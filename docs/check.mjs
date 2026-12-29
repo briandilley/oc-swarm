@@ -52,6 +52,9 @@ for (const file of ["site/index.html", "site/404.html"]) {
   }
 }
 
+for (const [, path] of read("site/style.css").matchAll(/url\("([^"]+)"\)/g))
+  if (!existsSync(`site/${path}`)) problems.push(`site/style.css: ${path} doesn't exist`)
+
 const all = guides.map(read).join("\n")
 const commands = new Set([...read("plugin/src/tui.tsx").matchAll(/"(swarm(?:-[a-z]+)*)"/g)].map(([, name]) => name))
 const settings = new Set([...read("deploy/start").matchAll(/\$\{(SWARM_[A-Z_]+)(?=[:}-])/g)].map(([, name]) => name))

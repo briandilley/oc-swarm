@@ -5,11 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenCode Swarm: agents on your own machines, with any AI</title>
 <meta name="description" content="Type /swarm in the OpenCode you already have, and an agent works in a sandbox on another computer. Self-hosted, open source, for small teams and homes.">
-<meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0b0e14">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#a9d8e6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#10283a" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="https://ocswarm.com/">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/rubik.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+<script>
+  // Before anything shows, so that the page doesn't flash in the other colors.
+  try { document.documentElement.dataset.time = localStorage.getItem("time") ?? "" } catch {}
+</script>
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="OpenCode Swarm">
 <meta property="og:title" content="OpenCode agents on your own machines, with any AI">
@@ -18,14 +24,23 @@
 <meta property="og:image" content="https://ocswarm.com/preview.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="OpenCode in a terminal, with a list of machines and remote sessions">
+<meta property="og:image:alt" content="Bees whose faces are terminal prompts carry an old computer and a laptop through the sky">
 <meta name="twitter:card" content="summary_large_image">
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
 
+<svg class="shapes" aria-hidden="true"><defs><g id="bee-left"><g stroke="#17160f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><g class="wing" fill="#fffdf2"><path d="M-6-34c-24-32 4-50 18-36 9 9 6 26 0 36z"/><path d="M12-34c6-32 36-30 38-12 2 15-14 22-26 19z"/></g><path d="M-34-28q-4-16-15-19M-20-34q0-15-8-22" fill="none"/><rect x="-50" y="-36" width="100" height="72" rx="35" fill="#ffc72c"/><path d="M10-34h15v68H10z" fill="#17160f" stroke="none"/><path d="M37-27q11 10 11 27t-11 27z" fill="#17160f" stroke="none"/><rect x="-50" y="-36" width="100" height="72" rx="35" fill="none"/><g fill="none" stroke-width="6.5"><path d="M-32-9l10 9-10 9M-14 11h13"/></g></g></g><g id="bee-right"><g stroke="#17160f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><g transform="scale(-1 1)"><g class="wing" fill="#fffdf2"><path d="M-6-34c-24-32 4-50 18-36 9 9 6 26 0 36z"/><path d="M12-34c6-32 36-30 38-12 2 15-14 22-26 19z"/></g><path d="M-34-28q-4-16-15-19M-20-34q0-15-8-22" fill="none"/><rect x="-50" y="-36" width="100" height="72" rx="35" fill="#ffc72c"/><path d="M10-34h15v68H10z" fill="#17160f" stroke="none"/><path d="M37-27q11 10 11 27t-11 27z" fill="#17160f" stroke="none"/><rect x="-50" y="-36" width="100" height="72" rx="35" fill="none"/></g><g fill="none" stroke-width="6.5"><path d="M12-9l10 9-10 9M30 11h13" transform="translate(-10 0)"/></g></g></g></defs></svg>
+
+<!-- What lies behind the page. The script adds the clouds and the bees that fly there. -->
+<div class="sky" aria-hidden="true">
+  <i class="stars"></i>
+  <i class="light"></i>
+  <canvas></canvas>
+</div>
+
 <header class="top">
-  <a class="name" href="#main"><img src="icon.svg" alt="" width="28" height="28">OpenCode Swarm</a>
+  <a class="name" href="#main"><img src="pictures/mascot.svg" alt="" width="46" height="40">OpenCode Swarm</a>
   <nav aria-label="This page">
     <a class="roomy" href="#opencode">OpenCode native</a>
     <a class="roomy" href="#ai">Any AI</a>
@@ -37,6 +52,8 @@
 
 <main id="main">
 
+<div class="sheet corner">
+<img class="mascot" src="pictures/mascot.svg" width="256" height="224" alt="The mascot, a bee whose face is a terminal prompt">
 <section class="first">
   <div class="intro">
     <h1>OpenCode agents on your own machines, with any AI</h1>
@@ -55,7 +72,11 @@
   <p class="notice"><strong>This is early.</strong> Expect changes, and keep backups.
     <a href="#status">What works today</a></p>
 </section>
+</div>
 
+<div class="trail long" aria-hidden="true"><svg viewBox="0 0 1120 325"><path d="M-40 70C150 10 330 130 560 74S930 20 1160 84"/></svg><svg class="load tower" viewBox="0 0 200 330"><path class="rope" d="M40 116L98 192M160 114L98 192"/><g transform="translate(98 188) rotate(-3)" stroke="#17160f" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><rect x="-42" y="0" width="84" height="122" rx="9" fill="#e9e6d6"/><path d="M-24 22h48M-24 38h48" fill="none"/><circle cx="22" cy="62" r="6" fill="#2f9e58" stroke-width="5"/><path d="M-24 92h22M-24 104h22" fill="none" stroke-width="5"/></g><use href="#bee-right" transform="translate(46 84) rotate(-4) scale(0.8)"/><use href="#bee-right" transform="translate(154 80) rotate(3) scale(0.8)"/></svg></div>
+
+<div class="sheet">
 <section id="how">
   <h2>A swarm is made of your own computers</h2>
   <figure class="swarm">
@@ -109,7 +130,11 @@
     </div>
   </dl>
 </section>
+</div>
 
+<div class="trail long" aria-hidden="true"><svg viewBox="0 0 1120 325"><path d="M1160 70C970 10 790 130 560 74S190 20 -40 84"/></svg><svg class="load laptop" viewBox="0 0 220 330"><path class="rope" d="M54 118L112 196M168 120L112 196"/><g transform="translate(112 194) rotate(2)" stroke="#17160f" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"><rect x="-54" y="0" width="108" height="70" rx="7" fill="#2b3440"/><path d="M-34 24l11 9-11 9M-14 44h18" fill="none" stroke="#fffdf2"/><path d="M-70 72h140l-7 13H-63z" fill="#e9e6d6"/></g><use href="#bee-left" transform="translate(52 84) rotate(-3) scale(0.8)"/><use href="#bee-left" transform="translate(172 86) rotate(4) scale(0.8)"/></svg></div>
+
+<div class="sheet">
 <section id="opencode">
   <h2>OpenCode at both ends</h2>
   <p class="lead">This isn't another agent, or another client to learn. The swarm is native to OpenCode, without a fork of it. You keep
@@ -189,7 +214,11 @@
     <figcaption>The same changes on the session's web page, for a look from elsewhere.</figcaption>
   </figure>
 </section>
+</div>
 
+<div class="trail" aria-hidden="true"><svg viewBox="0 0 1120 180"><path d="M-40 96C150 20 300 170 440 96S650 20 700 84 612 150 594 92 800 40 1160 100"/></svg><svg class="load pair" viewBox="0 0 200 330"><use href="#bee-right" transform="translate(44 96) rotate(-4) scale(.74)"/><use href="#bee-right" transform="translate(158 66) rotate(3) scale(.74)"/></svg></div>
+
+<div class="sheet">
 <section id="plans">
   <h2>Several agents on one plan</h2>
   <div class="split text-first">
@@ -255,7 +284,11 @@
     <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/ai.md">AI connections</a> explains each kind, and
     <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/shared-models.md">Shared models</a> how to add your own.</p>
 </section>
+</div>
 
+<div class="trail long" aria-hidden="true"><svg viewBox="0 0 1120 325"><path d="M1160 70C970 10 790 130 560 74S190 20 -40 84"/></svg><svg class="load phone" viewBox="0 0 200 330"><path class="rope" d="M100 104V120"/><g transform="translate(100 118) rotate(4)" stroke="#17160f" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"><rect x="-29" y="0" width="58" height="104" rx="11" fill="#2b3440"/><path d="M-14 34l9 8-9 8M2 52h13" fill="none" stroke="#fffdf2"/><path d="M-7 90h14" fill="none" stroke="#e9e6d6"/></g><use href="#bee-left" transform="translate(100 76) rotate(-2) scale(0.84)"/></svg></div>
+
+<div class="sheet">
 <section id="people">
   <h2>Made for several people</h2>
   <ul class="extras">
@@ -323,7 +356,11 @@
     </div>
   </div>
 </section>
+</div>
 
+<div class="trail" aria-hidden="true"><svg viewBox="0 0 1120 180"><path d="M-40 96C150 20 300 170 440 96S650 20 700 84 612 150 594 92 800 40 1160 100"/></svg><svg class="bee" viewBox="-66 -92 132 142"><use href="#bee-right"/></svg></div>
+
+<div class="sheet">
 <section id="install">
   <h2>Install</h2>
   <p class="lead">You need a Linux computer or a Mac with <a href="https://docs.docker.com/engine/install/">Docker</a>, its Compose plugin,
@@ -341,7 +378,11 @@ cd oc-swarm
   </ol>
   <p><a class="button" href="https://github.com/briandilley/oc-swarm/blob/main/README.md#install">All install steps</a></p>
 </section>
+</div>
 
+<div class="trail" aria-hidden="true"><svg viewBox="0 0 1120 180"><path d="M1160 96C970 20 820 170 680 96S470 20 420 84 508 150 526 92 320 40 -40 100"/></svg><svg class="bee" viewBox="-66 -92 132 142"><use href="#bee-left"/></svg></div>
+
+<div class="sheet">
 <section id="status">
   <h2>What works today</h2>
   <p class="lead">OpenCode Swarm is young. Large parts have thorough tests, but tests use stand-ins for services that need someone's own
@@ -375,15 +416,19 @@ cd oc-swarm
     <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/adr">architecture decisions</a>. Want to change something?
     <a href="https://github.com/briandilley/oc-swarm/blob/main/CONTRIBUTING.md">Work on the code</a> says how to start.</p>
 </section>
+</div>
 
 </main>
 
 <footer>
+  <svg class="meadow" viewBox="0 0 1440 170" preserveAspectRatio="none" aria-hidden="true"><path class="back" d="M0 92C240 10 470 26 720 78s480 44 720-20v112H0z"/><path class="front" d="M0 128C300 60 560 140 820 112s430-50 620 6v52H0z"/></svg>
+  <div class="ground">
   <p>OpenCode Swarm is an independent project, and isn't made by the people behind
     <a href="https://opencode.ai/">OpenCode</a>.</p>
   <p><a href="https://github.com/briandilley/oc-swarm">GitHub</a>
     <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/README.md">Guides</a>
     <a href="https://github.com/briandilley/oc-swarm/issues">Issues</a></p>
+  </div>
 </footer>
 
 <script>
@@ -405,6 +450,186 @@ cd oc-swarm
     }
     commands.append(button)
   }
+
+  // Day and night follow the system until someone chooses.
+  const root = document.documentElement
+  const dark = matchMedia("(prefers-color-scheme: dark)")
+  const night = () => (root.dataset.time ? root.dataset.time === "night" : dark.matches)
+  const addButton = (to, click) => {
+    const button = document.createElement("button")
+    button.type = "button"
+    button.className = "quiet"
+    button.onclick = click
+    to.append(button)
+    return button
+  }
+  const time = addButton(document.querySelector("nav"), () => {
+    root.dataset.time = night() ? "day" : "night"
+    try { localStorage.setItem("time", root.dataset.time) } catch {}
+    name()
+  })
+  // The button shows what it brings: the sun at night, and the moon by day.
+  time.classList.add("time")
+  time.innerHTML = `<svg viewBox="0 0 32 32" aria-hidden="true">
+    <path class="moon" d="M27 19.5A12 12 0 1 1 13.5 5a9.5 9.5 0 0 0 13.5 14.5z"/>
+    <g class="sun"><circle cx="16" cy="16" r="6.5"/><path d="M16 2.5v3M16 26.5v3M2.5 16h3M26.5 16h3M6.5 6.5l2 2M23.5 23.5l2 2M6.5 25.5l2-2M23.5 8.5l2-2"/></g>
+  </svg>`
+  const name = () => {
+    time.title = night() ? "Switch to day" : "Switch to night"
+    time.setAttribute("aria-label", time.title)
+    time.dataset.shows = night() ? "sun" : "moon"
+  }
+  dark.addEventListener("change", name)
+  name()
+
+  // The bees fly, and the sky moves behind the page. Nothing moves for people who want less motion, until they ask for it.
+  // Every moving thing is an element of its own that only gets a new place, which costs a browser little.
+  const sky = document.querySelector(".sky")
+  const canvas = sky.querySelector("canvas")
+  const paint = canvas.getContext("2d")
+  const sun = sky.querySelector(".light")
+  const random = (from, to) => from + Math.random() * (to - from)
+  const place = (element, x, y, more = "") => (element.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) ${more}`)
+  let flying = !matchMedia("(prefers-reduced-motion: reduce)").matches
+  let [wide, high] = [0, 0]
+
+  // Where each cloud starts, in parts of the window, its width, and how fast it passes. What is near is large and fast.
+  const clouds = [
+    [0.02, 0.14, 130, 0.06], [0.88, 0.05, 120, 0.06], [0.45, 0.3, 105, 0.05], [0.93, 0.62, 125, 0.06], [0.05, 0.72, 115, 0.05],
+    [-0.03, 0.4, 250, 0.2], [0.86, 0.3, 230, 0.18], [0.12, 0.98, 260, 0.22], [0.8, 0.92, 270, 0.21], [0.5, 1.2, 240, 0.19],
+  ].map(([x, y, width, speed]) => {
+    const element = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    element.setAttribute("viewBox", "4 -30 146 92")
+    element.innerHTML = '<path d="M10 60a26 26 0 0 1 8-51 38 38 0 0 1 70-6 30 30 0 0 1 42 24 17 17 0 0 1 0 33z"/>'
+    element.setAttribute("class", speed > 0.1 ? "cloud near" : "cloud")
+    element.style.width = `${width}px`
+    canvas.before(element)
+    return { element, x, y, width, speed }
+  })
+  /** Clouds leave the window as a whole, and come back on the other side. */
+  const around = (value, size, length) => ((((value + size) % (length + size)) + length + size) % (length + size)) - size
+  const drift = (t) => {
+    for (const { element, x, y, width, speed } of clouds) {
+      const size = innerWidth < 640 ? 0.6 : 1
+      place(element, around(x * wide + t * speed * 45, width, wide), around(y * high - scrollY * speed, width * 0.63, high * 1.3), `scale(${size})`)
+    }
+    place(sun, 0, -scrollY * 0.02)
+  }
+
+  /** Bees never fly on their back. */
+  const face = (bee, right) => bee.querySelectorAll("use").forEach((one) => one.setAttribute("href", right ? "#bee-right" : "#bee-left"))
+
+  // These fly where they like behind the page: in curves to the next place, and with a loop or two on the way.
+  const wanderers = Array.from({ length: innerWidth < 1240 ? 2 : 4 }, (_, n) => {
+    const element = document.querySelector(".bee").cloneNode(true)
+    element.style.width = `${34 + n * 6}px`
+    canvas.after(element)
+    return { element, size: 34 + n * 6, x: random(0, innerWidth), y: random(0, innerHeight), way: random(0, 6), speed: 95 + n * 14, loop: 0, side: 1, right: false, dots: [] }
+  })
+  const choose = (bee) => {
+    // Most places are beside the page, where people can see them.
+    const free = (wide - Math.min(wide - 24, 1120)) / 2
+    const beside = free > 70 && Math.random() < 0.9
+    bee.to = [beside ? (Math.random() < 0.5 ? random(20, free) : wide - random(20, free)) : random(0, wide), random(0.2, 0.92) * high]
+  }
+  const wander = (bee, n, t, step, scrolled) => {
+    bee.y -= scrolled * 0.3
+    if (bee.y < -90 || bee.y > high + 90) {
+      bee.y = bee.y < 0 ? high + 80 : -80
+      bee.dots = []
+    }
+    if (!bee.to || Math.hypot(bee.to[0] - bee.x, bee.to[1] - bee.y) < 60) {
+      if (bee.to && Math.random() < 0.75) [bee.loop, bee.side] = [Math.PI * 2 * (Math.random() < 0.35 ? 2 : 1), Math.random() < 0.5 ? 1 : -1]
+      choose(bee)
+    }
+    let turn
+    if (bee.loop > 0) {
+      turn = bee.side * (2.5 + Math.sin(t * 2 + n) * 0.5)
+      bee.loop -= Math.abs(turn) * step
+    } else {
+      const wanted = Math.atan2(bee.to[1] - bee.y, bee.to[0] - bee.x) - bee.way
+      turn = Math.max(-1.7, Math.min(1.7, Math.atan2(Math.sin(wanted), Math.cos(wanted)) * 1.5)) + Math.sin(t * 1.9 + n * 2) * 0.8
+    }
+    bee.way += turn * step
+    const [dx, dy] = [Math.cos(bee.way), Math.sin(bee.way)]
+    bee.x += dx * bee.speed * step
+    bee.y += dy * bee.speed * step
+    if (Math.abs(dx) > 0.25 && dx > 0 !== bee.right) face(bee.element, (bee.right = dx > 0))
+    place(bee.element, bee.x - bee.size / 2, bee.y - bee.size * 0.7, `rotate(${(dy * (bee.right ? 22 : -22)).toFixed(1)}deg)`)
+    for (const dot of bee.dots) dot[1] -= scrolled * 0.3
+    const last = bee.dots[0]
+    if (!last || Math.hypot(last[0] - bee.x, last[1] - bee.y) > 13) bee.dots.unshift([bee.x, bee.y])
+    bee.dots.length = Math.min(bee.dots.length, 34)
+    bee.dots.forEach(([x, y], place) => {
+      if (place < 2) return
+      paint.globalAlpha = 0.75 * (1 - place / 34)
+      paint.beginPath()
+      paint.arc(x, y, 1.7, 0, 7)
+      paint.fill()
+    })
+  }
+
+  // These follow their trail as the page scrolls. What some of them carry swings below them.
+  const trails = [...document.querySelectorAll(".trail")].map((element) => {
+    const path = element.querySelector("path")
+    const bee = element.lastElementChild
+    return { element, path, bee, middle: bee.matches(".load") ? 0.25 : 0.65, length: path.getTotalLength(), at: 0 }
+  })
+  const put = ({ element, path, bee, middle, length }, at, t = 0) => {
+    const [point, size] = [path.getPointAtLength(at * length), element.clientWidth / 1120]
+    const swing = bee.matches(".load") ? Math.sin(t * 1.6) * 3 : 0
+    place(bee, point.x * size - bee.clientWidth / 2, point.y * size - bee.clientHeight * middle + Math.sin(t * 3.4) * 4, `rotate(${swing.toFixed(2)}deg)`)
+    return path.getPointAtLength(at * length + 2).x - point.x
+  }
+  const seen = (box) => box.bottom > -200 && box.top < high + 200
+
+  const measure = () => {
+    ;[wide, high] = [innerWidth, innerHeight]
+    const sharp = Math.min(2, devicePixelRatio)
+    ;[canvas.width, canvas.height] = [wide * sharp, high * sharp]
+    paint.scale(sharp, sharp)
+    if (!flying) still()
+  }
+  const still = () => {
+    drift(0)
+    paint.clearRect(0, 0, wide, high)
+    trails.forEach((trail) => put(trail, 0.3))
+  }
+  let [before, scrolledTo] = [0, scrollY]
+  const fly = (now) => {
+    if (!flying) return
+    const [t, step] = [now / 1000, Math.min(0.05, (now - before) / 1000)]
+    before = now
+    const scrolled = scrollY - scrolledTo
+    scrolledTo = scrollY
+    drift(t)
+    paint.clearRect(0, 0, wide, high)
+    paint.fillStyle = night() ? "#ffc72c" : "#17160f"
+    wanderers.forEach((bee, n) => wander(bee, n, t, step, scrolled))
+    for (const trail of trails) {
+      const box = trail.element.getBoundingClientRect()
+      if (!seen(box)) continue
+      const goal = Math.min(1, Math.max(0, (high - box.top) / (high + box.height)))
+      const move = (goal - trail.at) * Math.min(1, step * 4.5)
+      trail.at += move
+      const right = put(trail, trail.at, t) * Math.sign(move)
+      if (Math.abs(move) > 0.0004 && Math.abs(right) > 0.3) face(trail.bee, right > 0)
+    }
+    requestAnimationFrame(fly)
+  }
+  addEventListener("resize", measure)
+  const rest = addButton(document.querySelector(".ground p:last-child"), () => {
+    flying = !flying
+    show()
+  })
+  const show = () => {
+    root.classList.toggle("flying", flying)
+    rest.textContent = flying ? "Let the bees rest" : "Let the bees fly"
+    if (flying) requestAnimationFrame(fly)
+    else still()
+  }
+  measure()
+  show()
 </script>
 </body>
 </html>
