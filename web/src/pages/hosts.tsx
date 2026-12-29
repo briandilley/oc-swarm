@@ -3,6 +3,7 @@ import {
   Anchor,
   Badge,
   Button,
+  Collapse,
   Divider,
   Group,
   NumberInput,
@@ -14,6 +15,7 @@ import {
   Textarea,
   TextInput,
 } from "@mantine/core"
+import { useDisclosure } from "@mantine/hooks"
 import { modals } from "@mantine/modals"
 import { useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
@@ -55,6 +57,7 @@ import {
   reveal,
   Section,
   Setting,
+  ToCopy,
   When,
   withoutSlash,
 } from "../parts"
@@ -392,6 +395,28 @@ function ModelAddresses({ host, all }: { host: Host; all: HostAddress[] }) {
   )
 }
 
+const GET_FILES = "git clone https://github.com/briandilley/oc-swarm.git\ncd oc-swarm"
+
+function ByHand({ command }: { command: string }) {
+  const [opened, { toggle }] = useDisclosure(false)
+  return (
+    <div>
+      <Anchor component="button" type="button" size="sm" onClick={toggle} aria-expanded={opened}>
+        On a Mac, or by hand
+      </Anchor>
+      <Collapse expanded={opened}>
+        <Stack gap="xs" mt="xs">
+          <Text size="sm">
+            Build the worker there first, as the guide says. Then run this instead, and enter the same code. A worker that you start
+            by hand also needs something that keeps it running.
+          </Text>
+          <ToCopy label="Command by hand" value={command} />
+        </Stack>
+      </Collapse>
+    </div>
+  )
+}
+
 function HostDetails({ host }: { host: HostWithDetails }) {
   const path = `/hosts/${host.id}`
   const navigate = useNavigate()
@@ -399,15 +424,18 @@ function HostDetails({ host }: { host: HostWithDetails }) {
   const change = useChange((body: { draining: boolean }) => request("PATCH", path, body))
   const revoke = useChange(() => request("POST", `${path}/revoke`))
   const remove = useChange(() => request("DELETE", path), { done: () => navigate("/hosts") })
-  const createCode = useChange(() => request<{ code: string; command: string }>("POST", `${path}/code`), {
-    done: ({ code, command }) =>
+  const createCode = useChange(() => request<{ code: string; command: string; byHand: string }>("POST", `${path}/code`), {
+    done: ({ code, command, byHand }) =>
       reveal({
         title: `Code for ${host.name}`,
-        about: "On the host, run this command and enter the code when it asks. The code works once, for one hour, and won't be shown again.",
+        about: "On the host, which needs Linux, run these commands and enter the code when it asks. The code works once, for one hour, and won't be shown again.",
         items: [
-          { label: "Command", value: command },
+          { label: "Get the swarm's files, if they aren't there yet", value: GET_FILES },
+          // Without this, it would only update a host that has joined.
+          { label: "Command", value: host.joined ? `${command} --join-again` : command },
           { label: "Code", value: code },
         ],
+        more: <ByHand command={byHand} />,
       }),
   })
 

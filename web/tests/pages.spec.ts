@@ -142,8 +142,10 @@ test("Alex joins a host and adds machines", async () => {
   await expect(alex.getByText("Not joined yet")).toBeVisible()
 
   await press(alex, "Create a code")
-  await expect(dialog(alex).getByText(`swarm-worker join ${swarm.url}`)).toBeVisible()
-  const code = await dialog(alex).locator("pre").last().innerText()
+  await expect(dialog(alex).getByText("git clone https://github.com/briandilley/oc-swarm.git")).toBeVisible()
+  await expect(dialog(alex).getByText(`./deploy/host ${swarm.url}`)).toBeVisible()
+  await expect(dialog(alex).getByText("swarm-worker join")).toBeHidden()
+  const code = await dialog(alex).locator("pre").nth(2).innerText()
   await dialog(alex).getByRole("button", { name: "Done" }).click()
   await swarm.joinHost(new URL(alex.url()).pathname.split("/").at(-1)!, code)
   // Without reloading.

@@ -248,7 +248,7 @@ export const confirm = (options: { title: string; text: ReactNode; action: strin
   })
 
 /** Shows something secret that the server won't show again. */
-export const reveal = (options: { title: string; about: ReactNode; items: { label: string; value: string }[] }) =>
+export const reveal = (options: { title: string; about: ReactNode; items: { label: string; value: string }[]; more?: ReactNode }) =>
   modals.open({
     title: options.title,
     size: "lg",
@@ -256,31 +256,36 @@ export const reveal = (options: { title: string; about: ReactNode; items: { labe
     children: (
       <Stack>
         <Text size="sm">{options.about}</Text>
-        {options.items.map(({ label, value }) => (
-          <div key={label}>
-            <Group justify="space-between" mb={4}>
-              <Text size="sm" fw={500}>
-                {label}
-              </Text>
-              <CopyButton value={value}>
-                {({ copied, copy }) => (
-                  <Button size="compact-xs" variant="subtle" onClick={copy} aria-label={`Copy ${label.toLowerCase()}`}>
-                    {copied ? "Copied" : "Copy"}
-                  </Button>
-                )}
-              </CopyButton>
-            </Group>
-            <Code block style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-              {value}
-            </Code>
-          </div>
+        {options.items.map((item) => (
+          <ToCopy key={item.label} {...item} />
         ))}
+        {options.more}
         <Group justify="flex-end">
           <Button onClick={() => modals.closeAll()}>Done</Button>
         </Group>
       </Stack>
     ),
   })
+
+export const ToCopy = ({ label, value }: { label: string; value: string }) => (
+  <div>
+    <Group justify="space-between" mb={4} wrap="nowrap">
+      <Text size="sm" fw={500}>
+        {label}
+      </Text>
+      <CopyButton value={value}>
+        {({ copied, copy }) => (
+          <Button size="compact-xs" variant="subtle" onClick={copy} aria-label={`Copy ${label.toLowerCase()}`}>
+            {copied ? "Copied" : "Copy"}
+          </Button>
+        )}
+      </CopyButton>
+    </Group>
+    <Code block style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+      {value}
+    </Code>
+  </div>
+)
 
 /** Without the slash at the end, which nobody types. */
 export const withoutSlash = (address: string) => address.replace(/\/$/, "")
