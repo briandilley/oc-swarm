@@ -21,7 +21,7 @@ use crate::{
     system,
 };
 
-pub const INSTALL: &str = "curl -fsSL https://ocswarm.com/install | sh";
+pub const INSTALL: &str = "curl -fsSL https://ocswarm.com/install.sh | sh";
 /// Nothing in there is larger. Without a limit, a small file could fill the disk.
 const LARGEST: u64 = 200 << 20;
 

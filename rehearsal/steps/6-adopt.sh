@@ -38,7 +38,7 @@ garage=$host
 typing old "$join_code\n" "cd oc-swarm && $command" || wrong "the old host can't be added"
 wait_for "Garage is online" 'is_online old "$garage"'
 
-works old 'curl -fsSL https://ocswarm.com/install | sh'
+works old 'curl -fsSL https://ocswarm.com/install.sh | sh'
 new=$(head -n 1 "$state/newest")
 for one in update backup server; do
   fails old "oc-swarm adopt '/home/alex/oc-swarm'" "oc-swarm $one"

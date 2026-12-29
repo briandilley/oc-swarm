@@ -474,7 +474,7 @@ async fn a_program_without_downloads_says_so_before_it_changes_anything() {
         for says in [
             "Somebody built this program themselves",
             "Nothing was changed.",
-            "https://ocswarm.com/install",
+            "https://ocswarm.com/install.sh",
         ] {
             assert!(text.contains(says), "{command:?}: {text}");
         }

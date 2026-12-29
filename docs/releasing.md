@@ -121,7 +121,7 @@ has to say `This will be 0.1.0`. If it still says that stable versions aren't tu
 
 ## The install command
 
-`curl -fsSL https://ocswarm.com/install | sh` runs `site/install`. It comes from `main` with the website, so a change on `develop` only counts
+`curl -fsSL https://ocswarm.com/install.sh | sh` runs `site/install.sh`. It comes from `main` with the website, so a change on `develop` only counts
 once it is on `main`. It has to work with every version that is out, also with those from before the change.
 
 It asks GitHub without a login, and not at `api.github.com`, which only answers 60 times an hour for each address:

@@ -1,4 +1,4 @@
-// What GitHub shows of a repository to anyone without a login, as `site/install` and `oc-swarm update` read it. Both the
+// What GitHub shows of a repository to anyone without a login, as `site/install.sh` and `oc-swarm update` read it. Both the
 // tests of the install command and ./check-install answer with this.
 
 /** The names of everything in the repository, as Git asks for them. Others can choose the names of their pull requests. */

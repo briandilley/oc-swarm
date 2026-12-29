@@ -142,7 +142,7 @@ test("Alex joins a host and adds machines", async () => {
   await expect(alex.getByText("Not joined yet")).toBeVisible()
 
   // A version that everybody can get, which the server of these tests isn't.
-  const install = "curl -fsSL https://ocswarm.com/install | sh -s -- 0.1.0"
+  const install = "curl -fsSL https://ocswarm.com/install.sh | sh -s -- 0.1.0"
   await alex.route("**/api/hosts/*/code", async (route) => {
     const response = await route.fetch()
     await route.fulfill({ response, json: { ...(await response.json()), install } })

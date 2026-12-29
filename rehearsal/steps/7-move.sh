@@ -14,7 +14,7 @@ turn_off server
 
 machine moved
 server=https://$(address_of moved):8080
-works moved 'curl -fsSL https://ocswarm.com/install | sh'
+works moved 'curl -fsSL https://ocswarm.com/install.sh | sh'
 works moved 'curl -fsSo one.backup https://ocswarm.com/one.backup'
 typing moved 'not the key\n' 'oc-swarm restore one.backup' && wrong "it takes any key"
 typing moved "$key\n" 'oc-swarm restore one.backup' || wrong "the backup can't be restored"

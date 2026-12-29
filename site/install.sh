@@ -1,12 +1,12 @@
 #!/bin/sh
 # Installs oc-swarm on Linux or macOS, the program that sets up OpenCode Swarm and keeps it up to date:
-#   curl -fsSL https://ocswarm.com/install | sh
+#   curl -fsSL https://ocswarm.com/install.sh | sh
 # The newest stable version, or the newest beta as long as there is no stable one. Betas, or one version:
-#   curl -fsSL https://ocswarm.com/install | sh -s -- beta
-#   curl -fsSL https://ocswarm.com/install | sh -s -- 0.1.0-beta.6
+#   curl -fsSL https://ocswarm.com/install.sh | sh -s -- beta
+#   curl -fsSL https://ocswarm.com/install.sh | sh -s -- 0.1.0-beta.6
 # Into ~/.local/bin, without root's rights, or into another folder:
-#   curl -fsSL https://ocswarm.com/install | sh -s -- --here
-#   curl -fsSL https://ocswarm.com/install | sh -s -- --to ~/bin
+#   curl -fsSL https://ocswarm.com/install.sh | sh -s -- --here
+#   curl -fsSL https://ocswarm.com/install.sh | sh -s -- --to ~/bin
 # It changes nothing but that one file. docs/releasing.md says what it trusts.
 #
 # The shell reads everything up to the last line before it runs any of it. So half of a download does nothing.
@@ -21,7 +21,7 @@ fail() {
 usage() {
   cat <<'END'
 Installs oc-swarm, or another version of it:
-  curl -fsSL https://ocswarm.com/install | sh -s -- [stable | beta | <version>] [--here | --to <folder>]
+  curl -fsSL https://ocswarm.com/install.sh | sh -s -- [stable | beta | <version>] [--here | --to <folder>]
 
   stable, beta   The newest one of these. Without it, the newest stable version, or a beta if there is none yet
   <version>      Exactly that one, such as 0.1.0-beta.6
@@ -279,7 +279,7 @@ may_write() {
 
 install_it() {
   without="To install it only for you, without a password:
-  curl -fsSL https://ocswarm.com/install | sh -s -- ${wanted:+$wanted }--here"
+  curl -fsSL https://ocswarm.com/install.sh | sh -s -- ${wanted:+$wanted }--here"
   if may_write "$folder"; then
     sh -c "$PUT" sh "$work/new/oc-swarm" "$folder" || fail "oc-swarm can't be written to $folder, as it says above. Nothing was changed."
     return

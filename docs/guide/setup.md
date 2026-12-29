@@ -29,7 +29,7 @@ All of them have to reach the server's computer over your network or a VPN.
 On the computer that will run the server:
 
 ```sh
-curl -fsSL https://ocswarm.com/install | sh
+curl -fsSL https://ocswarm.com/install.sh | sh
 oc-swarm server
 ```
 
@@ -75,7 +75,7 @@ A **host** is a computer that runs agents. It needs systemd and Docker.
 3. On the new computer, run both. If it's the server's own computer, you have the program already, so you only need the second one:
 
    ```sh
-   curl -fsSL https://ocswarm.com/install | sh -s -- 0.1.0
+   curl -fsSL https://ocswarm.com/install.sh | sh -s -- 0.1.0
    oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
    ```
 

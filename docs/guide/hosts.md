@@ -18,7 +18,7 @@ It needs Linux with systemd, on a 64-bit processor from Intel, AMD or ARM. A Mac
 2. On the new computer, run what the page shows:
 
    ```sh
-   curl -fsSL https://ocswarm.com/install | sh -s -- 0.1.0
+   curl -fsSL https://ocswarm.com/install.sh | sh -s -- 0.1.0
    oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
    ```
 
