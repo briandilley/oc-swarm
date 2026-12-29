@@ -5,8 +5,8 @@ On Linux, a sandbox directly on a host has an account of its own, and deleting t
 doesn't work there.
 
 **So on a Mac, an account is made once and emptied after each sandbox. It is only ever used again for the same person.** Two
-sandboxes that exist at the same time still never share one. The program with root rights has made, stopped and emptied such accounts on
-a Mac. It also has the code to start a sandbox in one, but only its unit tests ran there, without root.
+sandboxes that exist at the same time still never share one. The program with root rights has made, started, stopped and emptied
+such accounts on a Mac. It still refuses to do that for a worker, until everything here was tried.
 
 ## What we tried
 
@@ -26,11 +26,21 @@ With scripts that launchd ran as root, on one Mac with Apple silicon and macOS 1
 - **Any folder that a program makes in `Library/Containers` stays,** even an empty one. Every app with Apple's App Sandbox gets one there, but we haven't run one.
 - **The program with root rights did what it should,** also when it was ended in the middle of deleting. It refused the account of somebody
   else, and one more than the limit. In three rounds it ended programs that kept replacing themselves, within 1 to 5 seconds.
-  It never used the account again in which it found something unknown. But it couldn't measure how much an account takes on disk.
-  That is changed since, as is the way it deletes files, and neither was tried with root again.
+  It never used the account again in which it found something unknown.
+- **It starts sandboxes, and none of them has any rights of root.** One couldn't become root or join root's group, change its programs, raise
+  its limit for programs, or read files of the other account. Our real helper ran in one. The person's next sandbox worked and found nothing
+  of the one before.
+- **Nothing goes on after a sandbox ends.** That was so when the worker left, when the helper ended by itself or was halted, when programs
+  fought back, and when the worker started the sandbox again at the same moment.
+- **If root ends the program that waits for the end, the sandbox goes on.** launchd doesn't end it, although we expected that. So the worker
+  looks for accounts in which something still runs.
+- **It couldn't measure how much an account takes on disk,** in two tries. Probably macOS lets root list some folders, but
+  not look at what is in there. That is changed since, as is the way it unlocks files, and neither was tried with root again.
+- **Disk images close with the programs that opened them.** Two were gone right after the sandbox had stopped, before it was deleted.
 - **Apple's `rm` can be led somewhere else.** While it deleted a folder that others can write to, we kept putting a link in the place of the
   folders in there. In four of five rounds it then deleted everything where the link led. As root, that would be other people's files. So the
-  program doesn't use `rm`. In folders for everybody, it also leaves what isn't the account's own.
+  program doesn't use `rm`. In folders for everybody, it also leaves what isn't the account's own. With root rights, it deleted such a
+  folder while we put a link into it 751 times. Nothing was deleted where the links led.
 
 ## Why only for the same person
 

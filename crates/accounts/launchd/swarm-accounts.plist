@@ -31,9 +31,6 @@
 		</dict>
 	</dict>
 
-	<!-- Never add AbandonProcessGroup. If the program is ended while a sandbox runs, launchd ends the sandbox's
-	     helper with it, so that nothing goes on that nobody watches. -->
-
 	<!-- Otherwise macOS slows down its processor and disk use, and that of the sandboxes. -->
 	<key>ProcessType</key>
 	<string>Interactive</string>

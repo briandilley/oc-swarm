@@ -221,7 +221,8 @@ pub fn measure(records: &Records) -> Result<Vec<(Id, Used)>, String> {
                 return Ok(None);
             };
             let used = folders::measure(&folders::open_parent(parent, false)?, name, now + share);
-            used.map_err(|error| format!("Can't measure the sandbox {id}: {error}."))
+            let place = folder.display();
+            used.map_err(|error| format!("Can't measure the sandbox {id} in {place}: {error}."))
         };
         let used = measure(&record.folder()).and_then(|used| {
             let other = system::other_folder(record.number)?;

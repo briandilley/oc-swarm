@@ -4,8 +4,9 @@
 //!
 //! **The worker's connection is the helper's input and output.** When it ends, everything in the sandbox has
 //! to end. The helper can't be trusted with that: the sandbox may have halted it. So this program stays and
-//! waits, see [`wait`]. If it's ended itself, launchd ends the helper, because it is in the same group of
-//! processes. What the helper has started can then go on until the worker asks for anything else.
+//! waits, see [`wait`]. If it's ended itself, which only root can do, the sandbox goes on for as long as the
+//! worker's connection does. What the helper has started can go on after that, but the worker sees it and
+//! asks to stop the sandbox.
 
 use std::{
     env::current_exe,

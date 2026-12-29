@@ -219,6 +219,8 @@ pub fn measure(within: &OwnedFd, name: &OsStr, late: Instant) -> nix::Result<Opt
         let about = match fstatat(&*folder, &*name, AtFlags::AT_SYMLINK_NOFOLLOW) {
             Ok(about) => about,
             Err(Errno::ENOENT) => continue,
+            // Or list them, but not look at what is in there.
+            Err(Errno::EPERM) if cfg!(target_os = "macos") => continue,
             Err(error) => return Err(error),
         };
         // Both systems always count in blocks of this size.

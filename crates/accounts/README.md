@@ -90,8 +90,7 @@ many are spent, so that the page can tell an administrator before the limit is r
 macOS, `check` and `make` delete its record. Its number isn't given out again.
 
 On a Mac, launchd listens instead of systemd, with [`launchd/swarm-accounts.plist`](launchd/swarm-accounts.plist). While a sandbox runs,
-the program stays its parent. If launchd ends the program, it ends the helper with it, but what the helper has started can go on
-until the worker asks for that sandbox again.
+the program stays its parent and waits.
 
 ## If it's interrupted
 
@@ -112,6 +111,8 @@ program at each of its calls that change something.
 | `swarm-accounts.socket`, or systemd itself | They go on, and each still has its waiting program |
 | This program is replaced by a new version | They go on. The waiting programs stay the old version until their sandboxes end |
 | `systemctl stop 'swarm-accounts@*.service'` | They all end. Do this before you remove the program |
+| On a Mac, `launchctl bootout system/swarm-accounts` | They go on, and each still has its waiting program. Stop the worker before you remove the program |
+| On a Mac, somebody ends a waiting program | That sandbox goes on until the worker leaves it. What still runs then goes on, until the worker sees it and asks to stop the sandbox |
 
 ## Numbers for containers
 
