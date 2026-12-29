@@ -156,9 +156,9 @@ beside you:
 
 ![The changes of an agent in the browser](docs/pictures/changes.png)
 
-**Or let several agents share the work.** Ask your local agent for it, and approve its plan:
+**Or let several agents share the work.** Ask your local agent for it, approve its plan, and watch them beside your chat:
 
-<img src="docs/pictures/plan.png" width="620" alt="A plan for two agents, one with a local model and one with a Claude plan">
+![Two remote agents at work on one plan, beside the local chat that proposed it](docs/pictures/opencode-plan.png)
 
 ## How it works
 
