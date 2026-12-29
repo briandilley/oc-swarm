@@ -173,7 +173,8 @@ beside you:
 - **The server** knows people, machines and sessions, and passes everything on. It never runs project code.
 - **A host** is any computer that you add. It offers one or more **machines**, such as "Linux containers" or "Test VMs", and one
   small program there makes the sandboxes and keeps the limits.
-- **Agents run beside their sandbox,** not in it. They run on OpenCode, like the ones on your laptop.
+- **Your project and every command run in a sandbox,** and everyone has their own on each host. The agent itself, which is OpenCode like
+  on your laptop, runs outside of it and sends its commands in. So code in the sandbox never gets to see your AI key.
 - **You can lose any connection.** Agents go on while your laptop is closed, and through a short restart of the server. OpenCode then
   catches up with what happened.
 

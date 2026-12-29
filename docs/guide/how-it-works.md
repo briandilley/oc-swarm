@@ -41,7 +41,8 @@ a session while its host is offline, and an agent goes on for a moment without t
 - **People from each other.** Everyone has agents and sandboxes of their own on each host. Nobody can open another person's
   sessions, files or accounts, and administrators can't either. They see how busy machines are, and how much each person's agents used on
   each day.
-- **AI keys from project code.** Agents run next to the sandbox, not in it. The sandbox never gets your AI keys or the logins of your plans.
+- **AI keys from project code.** The agent runs outside of the sandbox and sends its commands in. So code in
+  the sandbox never gets to see your AI keys or the logins of your plans.
 - **Project code from the host.** How well depends on what the administrator chose for the machine:
 
 | Sandboxes are | Kept apart by | Choose it for |
