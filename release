@@ -1,16 +1,21 @@
 #!/bin/sh
-# Publishes a version of OpenCode Swarm at GitHub. For maintainers, see docs/releasing.md.
-#   ./release beta             the next beta, from the commit of main that is here
-#   ./release beta 0.2.0       the first beta of 0.2.0
-#   ./release stable           makes the newest beta a stable version
-#   ./release stable 0.1.0-beta.2
-# It shows everything first, and only publishes after a yes. If something ends it, run it again: it goes
-# on with what it had. SWARM_RELEASE_CHECK can be another command than ./check --complete.
+# Publishes a version of OpenCode Swarm at GitHub. Nobody has to run this: .github/workflows/publish.yml does, for
+# each push to develop and main. See docs/releasing.md.
+#   ./release plan develop           which version the commit that is here will be, a beta
+#   ./release plan main              the same for a stable version
+#   ./release publish 0.1.0 folder   publishes it, with all files of that folder
+# `plan` only reads. `publish` can end anywhere, and goes on when it runs again.
 set -eu
 
 fail() {
   echo "$1" >&2
   exit 1
+}
+
+# For whoever looks at the run at GitHub. The other output is for the next jobs.
+say() {
+  echo "$1" >&2
+  [ -z "${GITHUB_STEP_SUMMARY-}" ] || echo "$1" >> "$GITHUB_STEP_SUMMARY"
 }
 
 is_in() {
@@ -21,18 +26,19 @@ commit_of() {
   git rev-parse --verify -q "$1^{commit}"
 }
 
-# All of one kind, the newest last.
-stable_versions() {
-  git tag -l 'v*' | sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' | sort -t. -k1,1n -k2,2n -k3,3n
-}
-betas() {
-  git tag -l 'v*' | sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)-beta\.\([0-9]*\)$/\1.\2/p' |
-    sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | sed 's/\.\([0-9]*\)$/-beta.\1/'
+NUMBER='(0|[1-9][0-9]{0,5})'
+STABLE="$NUMBER\\.$NUMBER\\.$NUMBER"
+
+is_version() {
+  [ "$(printf '%s\n' "$1" | grep -Ex "$STABLE(-beta\\.[1-9][0-9]*)?")" = "$1" ]
 }
 
-# Whether number $1 is higher than $2, which can be missing.
+# All of one kind, the newest last.
+stable_versions() {
+  git tag -l 'v*' | sed -nE "s/^v($STABLE)\$/\\1/p" | sort -t. -k1,1n -k2,2n -k3,3n
+}
+
 is_higher() {
-  [ -n "$2" ] || return 0
   [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" = "$1" ]
 }
 
@@ -49,221 +55,221 @@ you go on."
   done
 }
 
-is_clean() {
-  [ -z "$(git status --porcelain)" ]
+# Whether everybody can see the release, and not only its tag.
+is_out() {
+  # Asked for all, because a failure would look like a release that isn't there.
+  out=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' --jq '.[] | select(.draft | not) | .tag_name') ||
+    fail "GitHub doesn't say which versions there are. Nothing was published. Run this again."
+  printf '%s\n' "$out" | grep -Fqx "v$1"
 }
 
-# Which version it will be, and from which commit. For a beta.
-choose_beta() {
-  commit=$(commit_of HEAD)
-  last=$(betas | tail -n 1)
-  base=${last%-beta.*}
-  if [ -z "$asked" ]; then
-    if [ -z "$last$stable" ]; then
-      asked=0.1.0
-    elif [ -n "$base" ] && is_higher "$base" "$stable"; then
-      asked=$base
-    else
-      asked=$(echo "$stable" | awk -F. '{ print $1 "." $2 + 1 ".0" }')
-    fi
-  fi
-  echo "$asked" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' ||
-    fail "Say which version the beta is for, such as ./release beta 0.2.0"
-  is_higher "$asked" "$stable" || fail "$stable is a stable version already, so a beta of $asked would be older."
-  if [ "$asked" = "$base" ]; then
-    version=$base-beta.$((${last##*-beta.} + 1))
+# What each branch publishes.
+use_branch() {
+  branch=$1
+  case $branch in
+    develop) kind=beta ;;
+    main) kind=stable ;;
+    *) fail "Versions only come from develop and main." ;;
+  esac
+  commit=$(commit_of HEAD) || exit 1
+  fetch
+  is_in "$commit" "refs/remotes/origin/$branch" || fail "This commit isn't on $branch any more. Nothing was published."
+  before=$(./version --newest "$kind") || before=
+}
+
+# The next number for this commit. After 0.1.0 comes 0.1.1, unless a commit that is in no stable version yet has a line
+# like this in its message. The newest one counts:
+#   Next version: 0.2.0
+# Both branches ask the same way, so main publishes what its betas were for.
+next_number() {
+  last=$(stable_versions | tail -n 1)
+  next=0.1.0
+  [ -z "$last" ] || next=${last%.*}.$((${last##*.} + 1))
+  # shellcheck disable=SC2046 # One word for each version.
+  wanted=$(git log --format=%B "$commit" --not $(stable_versions | sed 's|^|refs/tags/v|') | tr -d '\r' |
+    sed -nE "s/^Next version: ($STABLE)\$/\\1/p" | head -n 1)
+  if [ -z "$wanted" ]; then
+    :
+  elif [ -z "$last" ] || is_higher "$wanted" "$last"; then
+    next=$wanted
   else
-    is_higher "$asked" "$base" || fail "The newest beta is $last, so one of $asked would be older."
-    version=$asked-beta.1
-  fi
-  before=$(git describe --abbrev=0 --match 'v[0-9]*' "$commit" 2>/dev/null) || before=
-  if [ -n "$last" ]; then
-    [ "$(commit_of "v$last")" != "$commit" ] || fail "Nothing is new since $last."
-    is_in "v$last" "$commit" || fail "This commit is older than $last. Get the newest main with git pull."
+    say "A commit asks for $wanted, but $last is out already. So this is for $next."
   fi
 }
 
-choose_stable() {
-  beta=${asked:-$(betas | tail -n 1)}
-  beta=${beta#v}
-  [ -n "$beta" ] || fail "There is no beta yet, and a stable version is always one that was a beta."
-  betas | grep -Fqx "$beta" || fail "There is no beta $beta. A stable version is always one that was a beta."
-  version=${beta%-beta.*}
-  is_higher "$version" "$stable" || fail "$stable is a stable version already. Make a beta first."
-  commit=$(commit_of "v$beta")
-  reached=$(commit_of refs/remotes/origin/beta) && is_in "$commit" "$reached" ||
-    fail "$beta isn't finished. Run ./release beta first."
-  [ -z "$stable" ] || is_in "v$stable" "$commit" || fail "$beta is older than $stable."
-  before=${stable:+v$stable}
+# Whether something changed that people run. Guides, the website and pictures come out without a version.
+has_new_code() {
+  ! git diff --quiet "refs/tags/v$before" "$commit" -- . ':(exclude)docs' ':(exclude)site' ':(exclude,glob)**/*.md' \
+    ':(exclude)LICENSE' ':(exclude)web/pictures' ':(exclude)plugin/pictures'
 }
 
-# Runs once for each commit, because it can take an hour.
-check() {
-  command=${SWARM_RELEASE_CHECK:-./check --complete}
-  if [ "$(cat "$state/checked" 2>/dev/null)" = "$commit $command" ]; then
-    echo "This commit has passed: $command"
-    return
+# Whether this commit has passed the complete check, in an earlier run or one that someone started by hand. Anyone can
+# open a pull request with a check of the same name, so only runs count that need the right to write here.
+has_passed() {
+  runs=$(gh api --paginate "repos/{owner}/{repo}/actions/runs?head_sha=$commit&per_page=100" --jq '.workflow_runs[]
+    | select(.event == "push" or .event == "workflow_dispatch")
+    | select(.head_branch == "develop" or .head_branch == "main")
+    | select(.head_repository.full_name == .repository.full_name)
+    | select(.path | test("^\\.github/workflows/(publish|complete-check)\\.yml(@|$)")) | .id') || return 1
+  for run in $runs; do
+    passed=$(gh api --paginate "repos/{owner}/{repo}/actions/runs/$run/jobs?filter=all&per_page=100" --jq '.jobs[]
+      | select(.name | test("(^|/ )Everything passed$")) | select(.conclusion == "success") | .id') || return 1
+    [ -z "$passed" ] || return 0
+  done
+  return 1
+}
+
+plan() {
+  version=
+  use_branch "$1"
+  if commit_of refs/remotes/origin/develop >/dev/null && ! is_in refs/remotes/origin/main refs/remotes/origin/develop; then
+    # GitHub shows lines like this one at the top of the run.
+    echo "::warning::main has something that develop doesn't. Merge main into develop, as docs/releasing.md says." >&2
   fi
-  echo "Checking $version with: $command"
-  # Without what someone types for the questions below.
-  sh -c "$command" < /dev/null || fail "The check failed, so nothing was published."
-  [ "$(commit_of HEAD)" = "$commit" ] && is_clean ||
-    fail "This copy changed during the check, so nobody knows what passed. Nothing was published."
-  echo "$commit $command" > "$state/checked"
+
+  # A newer version can be out by now, and this one is finished all the same.
+  if mine=$(./version --newest "$kind" "$commit") && [ "$(commit_of "refs/tags/v$mine")" = "$commit" ]; then
+    if is_out "$mine"; then
+      say "This commit is $mine already, so there is nothing to publish."
+    else
+      say "Something ended the run before $mine was finished. This goes on with it."
+      version=$mine
+    fi
+  elif [ -n "$before" ] && is_in "$commit" "refs/tags/v$before"; then
+    say "$before came out meanwhile and has this commit, so there is nothing to publish."
+  elif [ -n "$before" ] && ! is_in "refs/tags/v$before" "$commit"; then
+    fail "This commit doesn't have everything that $before has, so nobody could update to it. Nothing was published."
+  elif [ -n "$before" ] && ! has_new_code; then
+    say "Only guides, the website or pictures changed since $before, so there is nothing to publish."
+  else
+    next_number
+    version=$next
+    if [ "$kind" = beta ]; then
+      count=$(git tag -l "v$next-beta.*" | sed -n 's/.*-beta\.\([1-9][0-9]*\)$/\1/p' | sort -n | tail -n 1)
+      version=$next-beta.$((${count:-0} + 1))
+    fi
+    say "This will be $version."
+  fi
+
+  check=false
+  if [ -n "$version" ] && [ "$kind" = stable ]; then
+    if has_passed; then say "This commit has passed the complete check already."; else check=true; fi
+  fi
+  echo "version=$version"
+  echo "channel=$kind"
+  echo "publish=$([ -n "$version" ] && echo true || echo false)"
+  echo "check=$check"
 }
 
-# How a commit names its tickets, on a line of its own.
-NAMES='^(refs|closes|fixes|resolves) #[0-9]'
-
-# A line for each ticket that the commits name.
+# A line for each ticket that the commits name on a line of its own, such as "Refs #12".
 tickets() {
   # Titles with everything else at once, because asking for each takes long.
   all=$(gh issue list --state all --limit 10000 --json number,state,title --jq '.[] | "\(.number) \(.state) \(.title)"') ||
     fail "GitHub doesn't say what the tickets are called. Nothing was published. Run this again."
-  # Anyone can choose a title, and a terminal does what some characters say.
-  all=$(printf '%s\n' "$all" | tr -d '\000-\011\013-\037\177')
-  git log --format=%B "$range" | grep -Ei "$NAMES" | grep -Eo '#[0-9]+' |
+  # Anyone can choose a title. This way it stays text, and calls nobody.
+  all=$(printf '%s\n' "$all" | tr -d '\000-\011\013-\037\177' |
+    sed -e 's/[][\\`*_<>|~]/\\&/g' -e 's/@/@<!-- -->/g')
+  git log --format=%B "$range" | grep -Ei '^(refs|closes|fixes|resolves) #[0-9]' | grep -Eo '#[0-9]+' |
     tr -d '#' | sort -nu | while read -r number; do
-      found=$(printf '%s\n' "$all" | grep "^$number ") || found="$number CLOSED See there"
+      found=$(printf '%s\n' "$all" | grep "^$number ") || continue
       rest=${found#* }
       printf '%s\n' "${rest%% *} - ${rest#* } (#$number)"
     done
 }
 
 write_notes() {
-  range=${before:+$before..}$commit
+  range=${before:+refs/tags/v$before..}$commit
   listed=$(tickets) || exit 1
-  {
-    echo "## What changed"
-    echo
+  if [ -z "$listed" ]; then echo "Small changes that belong to no ticket."; fi
+  if printf '%s\n' "$listed" | grep -q '^CLOSED '; then
+    printf '## What changed\n\n'
     printf '%s\n' "$listed" | sed -n 's/^CLOSED //p'
-    if printf '%s\n' "$listed" | grep -q '^OPEN '; then
-      echo
-      echo "## Begun, and not finished yet"
-      echo
-      printf '%s\n' "$listed" | sed -n 's/^OPEN //p'
-    fi
     echo
-    echo "## How to get it"
-    echo
-    echo "On your server: \`./deploy/upgrade /path/for/backups\`. For OpenCode's plugin: \`./update\`, then \`opencode service restart\`."
-    echo "Copies that don't follow the $([ "$kind" = beta ] && echo betas || echo "stable versions") yet run \`./update $kind\` first."
-    echo
-    echo "Commit: $commit"
-  } > "$notes.new"
-  mv "$notes.new" "$notes"
-  without=$(git log --no-merges --format='  %h %s' -E -i --grep="$NAMES" --invert-grep "$range")
-  [ -z "$without" ] || echo "
-These commits name no ticket, so the notes don't have them:
-$without"
-}
-
-ask() {
-  echo
-  echo "Version:   $version"
-  echo "Commit:    $(git log -1 --format='%h %s' "$commit")"
-  [ "$kind" = beta ] || echo "Was:       $beta, for $((($(date +%s) - $(git for-each-ref --format='%(taggerdate:unix)' "refs/tags/v$beta")) / 86400)) days"
-  echo "For:       everyone who follows $kind"
-  echo "At:        $(git remote get-url origin)"
-  echo "Published by: $1"
-  echo
-  sed 's/^/  | /' "$notes"
-  echo
-  printf 'Publish this? Nobody can change it afterward. Type yes: '
-  read -r answer || answer=
-  [ "$answer" = yes ] || fail "
-Nothing ${2-}was published. Run this again to go on."
-}
-
-# Each step can run again. Nobody gets the version before the last one.
-publish() {
-  if ! gh release view "v$version" >/dev/null 2>&1; then
-    if [ "$kind" = beta ]; then place=--prerelease; else place=--latest; fi
-    gh release create "v$version" --verify-tag --title "OpenCode Swarm $version" --notes-file "$notes" "$place" ||
-      fail "The version $version has its tag, but no page at GitHub yet, and nobody gets it. Run this again to go on."
   fi
-  git push -q origin "$commit:refs/heads/$kind" ||
-    fail "The version $version is at GitHub, but nobody gets it yet. Run this again to go on."
-  rm -rf "$state"
+  if printf '%s\n' "$listed" | grep -q '^OPEN '; then
+    printf '## Begun, and not finished yet\n\n'
+    printf '%s\n' "$listed" | sed -n 's/^OPEN //p'
+  fi
   echo
-  echo "OpenCode Swarm $version is published. Everyone who follows $kind gets it with their next update."
+  here=https://github.com/${GITHUB_REPOSITORY:-briandilley/oc-swarm}
+  echo "[How to update]($here/blob/v$version/docs/guide/updates.md)${before:+ · [All changes since $before]($here/compare/v$before...v$version)}"
+  echo
+  echo "Commit: $commit"
 }
 
-release() {
-  cd "$(dirname "$0")"
-  kind=${1-} asked=${2-}
-  case $kind in beta | stable) ;; *) fail "Say what to publish: ./release beta or ./release stable" ;; esac
-  command -v gh >/dev/null || fail "This needs GitHub's program gh."
-  gh auth status >/dev/null 2>&1 || fail "Sign in to GitHub first: gh auth login"
-  [ "$(git symbolic-ref -q --short HEAD)" = main ] || fail "Versions only come from main. Run: git switch main"
-  is_clean || fail "This copy has changes, so nothing was published:
-$(git status --porcelain)"
-  fetch
-  is_in HEAD refs/remotes/origin/main || fail "This commit isn't on main at GitHub. Push it first."
-  state=$(git rev-parse --absolute-git-dir)/swarm-release
-  mkdir -p "$state"
-  stable=$(stable_versions | tail -n 1)
-
-  # The newest one may have its tag without the rest.
-  if [ "$kind" = beta ]; then version=$(betas | tail -n 1); else version=$stable; fi
-  if [ -n "$version" ]; then
-    commit=$(commit_of "v$version")
-    if ! reached=$(commit_of "refs/remotes/origin/$kind") || ! is_in "$commit" "$reached"; then
-      echo "Something ended this before $version was finished. Going on with that."
-      if [ "$kind" = stable ]; then beta=$(betas | grep "^$version-" | tail -n 1); fi
-      notes=$state/notes-$version.md
-      # As it was agreed to. The first line of a tag is its title.
-      git cat-file tag "v$version" | sed '1,/^$/d' | sed 1,2d > "$notes"
-      ask "$(git for-each-ref --format='%(taggername) %(taggeremail)' "refs/tags/v$version")" "more "
-      publish
+# Nobody gets anything before the tag is there, and the release follows at once. GitHub's own token may only make a tag
+# if some branch still has the same workflows, and may name no commit for a release at all.
+publish() {
+  version=$1 files=$2
+  is_version "$version" || fail "This isn't a version."
+  [ -d "$files" ] || fail "There is no folder $files."
+  case $version in *-beta.*) use_branch develop ;; *) use_branch main ;; esac
+  is_there=
+  if tagged=$(commit_of "refs/tags/v$version"); then
+    [ "$tagged" = "$commit" ] ||
+      fail "$version is another commit already, so nothing was published. Run all jobs again for a new number."
+    is_there=yes
+    if is_out "$version"; then
+      echo "$version is published already."
       return
     fi
+    before=$(./version --newest "$kind" "$commit^") || before=
+  elif [ -n "$before" ] && ! is_in "refs/tags/v$before" "$commit"; then
+    fail "$before came out meanwhile and has this commit already. Nothing was published."
   fi
 
-  if [ "$kind" = beta ]; then
-    choose_beta
-    check
-  else
-    choose_stable
-    echo "$beta passed the check before it was published, and $version is the same commit."
-  fi
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  write_notes > "$work/notes"
+  # What an earlier run left. Nobody could see it, and it may lack a file.
+  drafts=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' \
+    --jq ".[] | select(.draft and .tag_name == \"v$version\") | .id") || fail "GitHub doesn't answer. Nothing was published."
+  for draft in $drafts; do gh api -X DELETE "repos/{owner}/{repo}/releases/$draft" >/dev/null; done
+  set --
+  for file in "$files"/*; do [ ! -f "$file" ] || set -- "$@" "$file"; done
+  [ "$kind" = stable ] || set -- --prerelease "$@"
+  gh release create "v$version" --draft --title "OpenCode Swarm $version" --notes-file "$work/notes" "$@" ||
+    fail "The release can't be made, so nothing was published. Run this again."
 
-  notes=$state/notes-$version-$commit.md
-  if [ -f "$notes" ]; then
-    echo "Your notes from before are still there."
-  else
-    write_notes
-    for old in "$state/notes-$version"-*; do
-      [ "$old" = "$notes" ] || echo "Notes that you wrote for another commit: $old"
-    done
+  if [ -z "$is_there" ]; then
+    # Without git tag, because the tag shouldn't be here before it is there.
+    tag=$({
+      echo "object $commit"
+      echo "type commit"
+      echo "tag v$version"
+      echo "tagger github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> $(date +%s) +0000"
+      echo
+      echo "OpenCode Swarm $version"
+    } | git mktag) || fail "Git doesn't make the tag. Nothing was published."
+    # The token isn't kept in any file. Git only asks for it if the address needs one.
+    git -c credential.helper= -c credential.helper='!gh auth git-credential' push -q origin "$tag:refs/tags/v$version" ||
+      fail "The tag can't be pushed, so nothing was published. If this says something about workflows, a later commit has
+changed them. The next push to $branch then gets this number, or run this again if it had another reason."
   fi
-  editor=${VISUAL:-${EDITOR:-vi}}
-  sh -c "$editor \"\$1\"" sh "$notes" || fail "The editor failed, so nothing was published."
-  grep -q '[^[:space:]]' "$notes" || {
-    rm "$notes"
-    fail "The notes are empty, so nothing was published."
-  }
-  person=$(git var GIT_COMMITTER_IDENT) || exit 1
-  ask "${person% * *}"
-
-  # That may have taken a while.
   fetch
-  is_in "$commit" refs/remotes/origin/main || fail "This commit isn't on main any more. Nothing was published."
-  # Without git tag, because the tag shouldn't be here before it is there.
-  tag=$({
-    echo "object $commit"
-    echo "type commit"
-    echo "tag v$version"
-    echo "tagger $person"
-    echo
-    echo "OpenCode Swarm $version"
-    echo
-    cat "$notes"
-  } | git mktag) || fail "Git doesn't make the tag. Nothing was published."
-  git push -q origin "$tag:refs/tags/v$version" || fail "The tag can't be pushed, so nothing was published."
-  fetch
-  publish
+  [ "$(commit_of "refs/tags/v$version")" = "$commit" ] || fail "The tag v$version isn't this commit. Find out who made it."
+
+  set -- --prerelease
+  if [ "$kind" = stable ]; then
+    # Something older may have waited to be finished.
+    if [ "$(stable_versions | tail -n 1)" = "$version" ]; then set -- --latest; else set -- --latest=false; fi
+  fi
+  gh release edit "v$version" --verify-tag --draft=false "$@" ||
+    fail "$version has its tag, but its release can't be seen yet. Run this again to finish it."
+  say "OpenCode Swarm $version is published. Everyone who follows $([ "$kind" = beta ] && echo betas || echo "stable versions") gets it with their next update."
 }
 
-release "$@"
+main() {
+  cd "$(dirname "$0")"
+  case "${1-} $#" in
+    "plan 2") plan "$2" ;;
+    "publish 3")
+      case $3 in /*) folder=$3 ;; *) folder=$from/$3 ;; esac
+      publish "$2" "$folder" ;;
+    *) fail "See the first lines of ./release." ;;
+  esac
+}
+
+from=$PWD
+main "$@"
 exit

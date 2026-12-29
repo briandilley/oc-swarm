@@ -4,10 +4,10 @@
 #   ./update                 the newest version of what this copy follows
 #   ./update stable          follow the stable versions from now on
 #   ./update beta            follow the betas, which come first
-#   ./update main            follow every single change, which nobody has tried for long
 #   ./update 0.1.0-beta.2    exactly this version, such as the one that your server shows
-# What a copy follows is the branch that it is on, so `git status` says it too. This never touches
-# changes of your own, and never goes back to something older. Only --older does that:
+# What a copy follows is the branch that it is on, so `git status` says it too: main for the stable versions, as after
+# `git clone`, and develop for the betas. Until the first version of a branch is out, a copy gets its newest commit. This
+# never touches changes of your own, and never takes away anything that a copy has. Only --older does that:
 #   ./update --older 0.1.0
 set -eu
 
@@ -25,6 +25,15 @@ commit_of() {
   git rev-parse --verify -q "$1^{commit}"
 }
 
+branch_of() {
+  if [ "$1" = beta ]; then echo develop; else echo main; fi
+}
+
+# Whether that commit is at GitHub, and not somebody's own.
+is_published() {
+  is_in "$1" refs/remotes/origin/main || { commit_of refs/remotes/origin/develop >/dev/null && is_in "$1" refs/remotes/origin/develop; }
+}
+
 update() {
   cd "$(dirname "$0")"
   older= wanted=
@@ -33,7 +42,7 @@ update() {
       --older) older=yes ;;
       -*) fail "This has no option $one. See the first lines of ./update." ;;
       *)
-        [ -z "$wanted" ] || fail "Say only one version, or only one of stable, beta and main."
+        [ -z "$wanted" ] || fail "Say only one version, or only one of stable and beta."
         wanted=$one ;;
     esac
   done
@@ -42,8 +51,7 @@ update() {
   # It may belong to somebody else. Git says so.
   here=$(git rev-parse --verify 'HEAD^{commit}') || exit 1
   was=$(./version)
-  branch=$(git symbolic-ref -q --short HEAD || :)
-  case $branch in stable | beta | main) follows=$branch ;; *) follows= ;; esac
+  follows=$(./version --follows) || follows=
 
   changed=$(git status --porcelain --untracked-files=no)
   [ -z "$changed" ] || fail "Files of this copy were changed, so it stays as it is:
@@ -51,8 +59,10 @@ $changed
 Undo that or commit it, and try again."
 
   case $wanted in
-    "") [ -n "$follows" ] || fail "This copy doesn't follow anything yet. Choose with ./update stable, ./update beta or ./update main." ;;
-    stable | beta | main) follows=$wanted wanted= ;;
+    "") [ -n "$follows" ] || fail "This copy doesn't follow anything yet. Choose with ./update stable or ./update beta." ;;
+    # The branches themselves mean the same.
+    stable | main) follows=stable wanted= ;;
+    beta | develop) follows=beta wanted= ;;
     *changed) fail "Someone changed the source of $wanted, so it is only where it was built. Copy it from there." ;;
     *)
       echo "$wanted" | grep -Eqx 'v?[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?(\+([0-9]+\.)?[0-9a-f]{8,40})?' ||
@@ -77,8 +87,9 @@ get a new copy before you know." ;;
     fail "$told
 The newest version can't be fetched. Nothing was changed."
   fi
-  main=$(commit_of refs/remotes/origin/main) || fail "The repository that this copy came from has no branch main. Nothing was changed."
-  is_in "$here" "$main" || fail "This copy has commits of its own, or its history was changed at the other end. So it stays as it is.
+  commit_of refs/remotes/origin/main >/dev/null ||
+    fail "The repository that this copy came from has no branch main. Nothing was changed."
+  is_published "$here" || fail "This copy has commits of its own, or its history was changed at the other end. So it stays as it is.
 Use Git to bring both together."
 
   if [ -n "$wanted" ]; then
@@ -87,52 +98,54 @@ Use Git to bring both together."
       *) target=$(commit_of "refs/tags/v$wanted") || target= ;;
     esac
     [ -n "$target" ] || fail "There is no version $wanted. Nothing was changed."
-  elif [ "$follows" = main ]; then
-    target=$main
+    is_published "$target" ||
+      fail "This version isn't part of main or develop, so nobody checked it there. Nothing was changed. Tell the maintainers."
+  elif newest=$(./version --newest "$follows"); then
+    target=$(commit_of "refs/tags/v$newest")
   else
-    if ! target=$(commit_of "refs/remotes/origin/$follows"); then
-      other=
-      [ "$follows" != stable ] || ! commit_of refs/remotes/origin/beta >/dev/null || other=" ./update beta follows the betas."
-      what=beta
-      [ "$follows" != stable ] || what="stable version"
-      fail "There is no $what yet, so nothing was changed.$other"
-    fi
-    # The branch only ever moves to one. Otherwise someone pushed to it by mistake.
-    git tag --points-at "$target" | grep -Eqx "v[0-9]+\.[0-9]+\.[0-9]+$([ "$follows" = stable ] || echo '-beta\.[0-9]+')" ||
-      fail "The newest commit of $follows isn't a version. Nothing was changed. Tell the maintainers."
+    target=$(commit_of "refs/remotes/origin/$(branch_of "$follows")") ||
+      fail "There is no beta yet, so nothing was changed."
   fi
-  is_in "$target" "$main" || fail "This version isn't part of main, so nobody checked it there. Nothing was changed. Tell the maintainers."
 
   behind=
-  if [ -z "$older" ] && [ "$target" != "$here" ] && is_in "$target" "$here"; then
+  # Someone with a beta can have more than the newest stable version, also if that came out later.
+  if [ -z "$older" ] && ! is_in "$here" "$target"; then
     behind=$target target=$here
   fi
   if [ -n "$wanted" ] && [ -n "$behind" ]; then
-    fail "This copy has $was, which is newer than $wanted. Nothing was changed. To go back anyway:
+    fail "This copy has $was, which isn't all in $wanted. Nothing was changed. To go back anyway:
   ./update --older $wanted"
   fi
 
   if [ -z "$follows" ]; then
     git -c advice.detachedHead=false checkout -q --detach "$target" || fail "Nothing was changed, as it says above."
-  elif [ "$branch" != "$follows" ] || [ "$target" != "$here" ]; then
-    if known=$(commit_of "refs/heads/$follows") && ! is_in "$known" "$main"; then
-      fail "The branch $follows here has commits of its own, so nothing was changed. Give it another name:
-  git branch -m $follows my-$follows"
+  else
+    branch=$(branch_of "$follows")
+    if [ "$(git symbolic-ref -q --short HEAD)" != "$branch" ] || [ "$target" != "$here" ]; then
+      if known=$(commit_of "refs/heads/$branch") && ! is_published "$known"; then
+        fail "The branch $branch here has commits of its own, so nothing was changed. Give it another name:
+  git branch -m $branch my-$branch"
+      fi
+      git checkout -q -B "$branch" "$target" || fail "Nothing was changed, as it says above."
+      # For git pull and git status. A copy with only one branch may not know the others.
+      git branch -q --set-upstream-to="origin/$branch" 2>/dev/null || true
     fi
-    git checkout -q -B "$follows" "$target" || fail "Nothing was changed, as it says above."
-    # For git pull and git status. A copy with only one branch may not know the others.
-    git branch -q --set-upstream-to="origin/$follows" 2>/dev/null || true
   fi
 
   now=$(./version)
+  kind="$([ "$follows" = beta ] && echo beta || echo "stable version")"
+  if [ -z "$wanted" ] && [ -z "${newest-}" ]; then
+    echo "There is no $kind yet. Until then, this copy gets every change on $branch."
+    kind=commit
+  fi
   if [ -n "$behind" ]; then
-    echo "This copy keeps $was, because the newest of $follows is older. It changes once $follows has something newer."
+    echo "This copy keeps $was, because the newest $kind doesn't have all of that. It changes once there is one that does."
     [ -e deploy/secrets/encryption-key ] ||
       echo "If nothing here is in use yet, go back to that one with ./update --older $follows"
   elif [ -n "$wanted" ] && [ "$target" = "$here" ]; then
     echo "This copy has $now already."
   elif [ "$target" = "$here" ]; then
-    echo "This copy has the newest version of $follows already: $now"
+    echo "This copy has the newest $kind already: $now"
   else
     echo "This copy has $now now. Before, it was $was."
     if [ -n "${SWARM_UPGRADING-}" ]; then

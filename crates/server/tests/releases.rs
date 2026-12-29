@@ -2,6 +2,7 @@
 //! GitHub is a stand-in, because nothing here may publish anything.
 
 use std::{
+    cell::Cell,
     fs,
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -10,9 +11,11 @@ use std::{
 
 use tempfile::TempDir;
 
-/// A maintainer's copy in `work`, what is at GitHub in `origin.git`, and copies of other people.
+/// The owner's copy in `work`, what is at GitHub in `origin.git`, what each run gets in `run-1` and so on, and copies of
+/// other people.
 struct Project {
     folder: TempDir,
+    runs: Cell<usize>,
 }
 
 struct Ended {
@@ -20,16 +23,37 @@ struct Ended {
     text: String,
 }
 
+/// What `./release plan` tells the jobs after it.
+struct Plan {
+    /// The copy of this run.
+    copy: String,
+    version: String,
+    check: bool,
+    text: String,
+}
+
+/// Each release is a file, whose first line says whether everybody can see it.
 const GH: &str = r#"
 echo "$*" >> "$GITHUB/asked"
-case "$1 $2" in
-  'auth status') ;;
-  'issue list') printf '7 CLOSED Show the \\n "size"\n8 OPEN Share a machine\n9 CLOSED Not in any commit\n' ;;
-  'release view') exec test -f "$GITHUB/$3" ;;
-  'release create')
-    tag=$3 place=$(echo "$*" | grep -Eo -- '--(prerelease|latest)')
+seen() { for one in "$GITHUB"/v*; do [ ! -f "$one" ] || [ "$(head -n 1 "$one")" != "$1" ] || echo "${one##*/}"; done; }
+case "$*" in
+  'api --paginate repos/{owner}/{repo}/releases?per_page=100 --jq .[] | select(.draft | not) | .tag_name') seen out ;;
+  'api --paginate repos/{owner}/{repo}/releases?per_page=100 --jq .[] | select(.draft and .tag_name == '*)
+    for one in $(seen draft); do case "$*" in *"\"$one\""*) echo "$one" ;; esac; done ;;
+  'api -X DELETE repos/{owner}/{repo}/releases/'*) [ "$(head -n 1 "$GITHUB/${4##*/}")" = draft ] && rm "$GITHUB/${4##*/}" ;;
+  'api --paginate repos/{owner}/{repo}/actions/runs?head_sha='*) [ ! -f "$GITHUB/passed" ] || echo 5 ;;
+  'api --paginate repos/{owner}/{repo}/actions/runs/5/jobs?'*) cat "$GITHUB/passed" ;;
+  'issue list '*) printf '7 CLOSED Show the \\n "size"\n8 OPEN Share a machine\n9 CLOSED Not in any commit\n10 CLOSED Ask @riley for <b>*it*</b>\n' ;;
+  'release create '*' --draft '*)
+    file=$GITHUB/$3 all=$*
+    # GitHub says so if a copy has a tag that isn't there.
+    ! git rev-parse -q --verify "refs/tags/$3" >/dev/null || git ls-remote --exit-code -q origin "refs/tags/$3" >/dev/null || exit 1
+    [ ! -e "$file" ] || { echo "There is one already" >&2; exit 1; }
     while [ "$1" != --notes-file ]; do shift; done
-    { echo "$place"; cat "$2"; } > "$GITHUB/$tag" ;;
+    { echo draft; echo "$all"; cat "$2"; } > "$file.new" && mv "$file.new" "$file" ;;
+  'release edit '*' --verify-tag --draft=false '*)
+    git ls-remote --exit-code -q origin "refs/tags/$3" >/dev/null || exit 1
+    { echo out; echo "$*"; sed 1d "$GITHUB/$3"; } > "$GITHUB/$3.new" && mv "$GITHUB/$3.new" "$GITHUB/$3" ;;
   *) echo "Nobody expected gh $*" >&2; exit 1 ;;
 esac"#;
 
@@ -37,10 +61,12 @@ impl Project {
     fn new() -> Self {
         let project = Self {
             folder: tempfile::tempdir().unwrap(),
+            runs: Cell::new(0),
         };
-        for name in ["bin", "github", "work"] {
+        for name in ["bin", "github", "work", "files"] {
             fs::create_dir(project.path(name)).unwrap();
         }
+        fs::write(project.path("files/program with a space"), "").unwrap();
         project.program("gh", GH);
         let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for name in ["release", "update", "version"] {
@@ -54,6 +80,8 @@ impl Project {
         project.at("work", &["init", "-q", "-b", "main"]);
         project.at("work", &["remote", "add", "origin", "../origin.git"]);
         project.commit("Begin\n\nRefs #7");
+        project.at("work", &["switch", "-q", "-c", "develop"]);
+        project.at("work", &["push", "-q", "origin", "develop"]);
         project
     }
 
@@ -76,8 +104,6 @@ impl Project {
             .env_clear()
             .env("PATH", format!("{}:{path}", self.path("bin").display()))
             .env("GITHUB", self.path("github"))
-            .env("EDITOR", "true")
-            .env("SWARM_RELEASE_CHECK", "echo x >> ../checks")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null");
         for role in ["AUTHOR", "COMMITTER"] {
@@ -98,35 +124,96 @@ impl Project {
         run(self.git(&self.path(copy), arguments))
     }
 
-    /// Adds one to main, also at GitHub.
-    fn commit(&self, message: &str) -> String {
-        fs::write(self.path("work/file"), message).unwrap();
+    fn head(&self, copy: &str) -> String {
+        self.at(copy, &["rev-parse", "HEAD"])
+    }
+
+    /// Changes this file on the branch that `work` is on, also at GitHub.
+    fn change(&self, file: &str, message: &str) -> String {
+        let path = self.path("work").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, message).unwrap();
         self.at("work", &["add", "-A"]);
         self.at("work", &["commit", "-q", "-m", message]);
-        self.at("work", &["push", "-q", "origin", "main"]);
-        self.at("work", &["rev-parse", "HEAD"])
+        self.at("work", &["push", "-q", "origin", "HEAD"]);
+        self.head("work")
     }
 
-    fn release_with(&self, arguments: &[&str], answer: &str, settings: &[(&str, &str)]) -> Ended {
-        fs::write(self.path("answer"), format!("{answer}\n")).unwrap();
-        let mut command = self.command("./release", &self.path("work"));
-        command
-            .args(arguments)
-            .envs(settings.iter().copied())
-            .stdin(fs::File::open(self.path("answer")).unwrap())
-            // So that the test can end all of it at once.
-            .process_group(0);
-        ended(command)
+    fn commit(&self, message: &str) -> String {
+        self.change("file", message)
     }
 
-    fn release(&self, arguments: &[&str], answer: &str) -> Ended {
-        self.release_with(arguments, answer, &[])
+    /// Goes on with this branch in `work`.
+    fn on(&self, branch: &str) {
+        self.at("work", &["switch", "-q", branch]);
+    }
+
+    /// As GitHub's button does, with a commit of its own.
+    fn merge(&self, from: &str, to: &str) -> String {
+        self.on(to);
+        self.at("work", &["merge", "-q", "--no-ff", "-m", "Merge", from]);
+        self.at("work", &["push", "-q", "origin", to]);
+        self.head("work")
+    }
+
+    /// Moves main to what develop has.
+    fn forward(&self) {
+        self.at("work", &["push", "-q", "origin", "develop:main"]);
+        self.at("work", &["fetch", "-q", "origin", "main:main"]);
+    }
+
+    /// The first job of a run for that commit, in a copy that knows what GitHub has now.
+    fn try_plan(&self, branch: &str, commit: &str) -> (String, Ended) {
+        self.runs.set(self.runs.get() + 1);
+        let copy = format!("run-{}", self.runs.get());
+        self.clone(&copy, &[]);
+        self.at(&copy, &["checkout", "-q", "--detach", commit]);
+        let mut command = self.command("./release", &self.path(&copy));
+        command.args(["plan", branch]);
+        (copy, ended(command))
     }
 
     #[track_caller]
-    fn publish(&self, arguments: &[&str]) {
-        let published = self.release(arguments, "yes");
-        assert!(published.worked, "{}", published.text);
+    fn plan(&self, branch: &str, commit: &str) -> Plan {
+        let (copy, planned) = self.try_plan(branch, commit);
+        assert!(planned.worked, "{}", planned.text);
+        let of = |name: &str| {
+            let mut lines = planned.text.lines();
+            let value = lines.find_map(|line| line.strip_prefix(&format!("{name}=")));
+            value.unwrap().to_owned()
+        };
+        let version = of("version");
+        assert_eq!(of("publish"), (!version.is_empty()).to_string());
+        assert_eq!(
+            of("channel"),
+            if branch == "main" { "stable" } else { "beta" }
+        );
+        Plan {
+            check: of("check") == "true",
+            text: planned.text.clone(),
+            copy,
+            version,
+        }
+    }
+
+    /// The last job of the same run.
+    fn publish(&self, plan: &Plan) -> Ended {
+        let mut command = self.command("./release", &self.path(&plan.copy));
+        command.args(["publish", &plan.version, "../files"]);
+        // So that a test can end all of it at once.
+        command.process_group(0);
+        ended(command)
+    }
+
+    /// A whole run for the newest commit of a branch. Says which version came out, if any.
+    #[track_caller]
+    fn push(&self, branch: &str) -> String {
+        let commit = self.at("origin.git", &["rev-parse", branch]);
+        let plan = self.plan(branch, &commit);
+        if !plan.version.is_empty() {
+            self.publish(&plan).says("is published");
+        }
+        plan.version
     }
 
     fn clone(&self, name: &str, options: &[&str]) {
@@ -145,15 +232,20 @@ impl Project {
         run(self.command("./version", &self.path(copy)))
     }
 
-    /// All tags and branches at GitHub, with their commits.
+    /// Fetches the tags first, as only `./update` does otherwise.
+    fn version_of(&self, commit: &str) -> String {
+        self.at("work", &["fetch", "-q", "--tags", "origin"]);
+        let branch = self.at("work", &["symbolic-ref", "--short", "HEAD"]);
+        self.at("work", &["checkout", "-q", "--detach", commit]);
+        let version = self.version("work");
+        self.on(&branch);
+        version
+    }
+
+    /// All tags and branches at GitHub.
     fn published(&self) -> Vec<String> {
         let all = self.at("origin.git", &["for-each-ref", "--format=%(refname:short)"]);
         all.lines().map(str::to_owned).collect()
-    }
-
-    fn times_checked(&self) -> usize {
-        let checks = fs::read_to_string(self.path("checks"));
-        checks.unwrap_or_default().lines().count()
     }
 
     fn page(&self, version: &str) -> String {
@@ -198,9 +290,9 @@ fn a_version_says_how_far_it_is_from_the_last_one() {
         ended(command).worked
     };
     assert_eq!(project.version("work"), format!("0.0.0+{}", short()));
-    project.publish(&["beta"]);
-    assert_eq!(project.version("work"), "0.1.0-beta.1");
-    // Not one of ours, because nobody signed it with a date.
+    assert_eq!(project.push("develop"), "0.1.0-beta.1");
+    assert_eq!(project.version_of("develop"), "0.1.0-beta.1");
+    // Not one of ours, because it has no date and no text.
     project.at("work", &["tag", "v9.0.0"]);
     assert_eq!(project.version("work"), "0.1.0-beta.1");
     project.at("work", &["tag", "-d", "v9.0.0"]);
@@ -223,212 +315,310 @@ fn a_version_says_how_far_it_is_from_the_last_one() {
 }
 
 #[test]
-fn a_beta_is_only_published_after_a_check_and_a_yes() {
+fn each_push_that_changes_code_is_the_next_version() {
     let project = Project::new();
-    let commit = project.commit("Two\n\nRefs #8");
-    project.commit("Fix a word");
-    let before = project.published();
-
-    for answer in ["no", "", "y", "YES"] {
-        let shown = project.release(&["beta"], answer);
-        shown.refused("Nothing was published");
-        for part in [
-            "0.1.0-beta.1",
-            "Alex <alex@example.test>",
-            // As GitHub has it, whatever a shell would make of it.
-            r#"- Show the \n "size" (#7)"#,
-            "Begun, and not finished yet",
-            "- Share a machine (#8)",
-        ] {
-            assert!(shown.text.contains(part), "no {part} in\n{}", shown.text);
-        }
-        assert!(!shown.text.contains("(#9)"));
-    }
-    let first = project.release(&["beta"], "no");
-    // Only the maintainer hears what is missing in the notes, and the check ran once for all of them.
-    assert!(
-        first
-            .text
-            .contains("Your notes from before are still there")
-    );
-    assert_eq!(project.times_checked(), 1);
-    assert_eq!(project.published(), before);
-
-    let editor = (
-        "EDITOR",
-        "sed -i.old -e 's/Share a machine/Share machines/'",
-    );
-    let published = project.release_with(&["beta"], "yes", &[editor]);
-    published.says("0.1.0-beta.1 is published");
-    assert_eq!(project.published(), ["beta", "main", "v0.1.0-beta.1"]);
-    let page = project.page("0.1.0-beta.1");
-    assert!(page.starts_with("--prerelease\n") && page.contains("Share machines"));
-    let kind = ["cat-file", "-t", "v0.1.0-beta.1"];
-    assert_eq!(project.at("origin.git", &kind), "tag");
-    let text = project.at("origin.git", &["cat-file", "tag", "v0.1.0-beta.1"]);
-    assert!(text.contains("Share machines"), "{text}");
-    assert!(!text.contains(&commit), "{text}");
-
-    project.release(&["beta"], "yes").refused("Nothing is new");
-    project.commit("Three\n\nRefs #7");
-    project.publish(&["beta"]);
-    assert_eq!(project.version("work"), "0.1.0-beta.2");
-    // Only what is new since the last one.
-    assert!(!project.page("0.1.0-beta.2").contains("#8"));
-    assert_eq!(project.times_checked(), 2);
-}
-
-#[test]
-fn nothing_is_published_from_anything_but_a_checked_commit_of_main() {
-    let project = Project::new();
-    let before = project.published();
-    let tries = |why: &str, settings: &[(&str, &str)]| {
-        project
-            .release_with(&["beta"], "yes", settings)
-            .refused(why);
-        assert_eq!(project.published(), before);
-    };
-    tries("The check failed", &[("SWARM_RELEASE_CHECK", "false")]);
-    let touches = ("SWARM_RELEASE_CHECK", "echo more >> file");
-    tries("changed during the check", &[touches]);
-    tries("This copy has changes", &[]);
-    project.at("work", &["checkout", "-q", "file"]);
-    fs::write(project.path("work/new"), "").unwrap();
-    tries("This copy has changes", &[]);
-    fs::remove_file(project.path("work/new")).unwrap();
-    let commits = "git commit -q --allow-empty -m Sneaky";
-    tries(
-        "changed during the check",
-        &[("SWARM_RELEASE_CHECK", commits)],
-    );
-    tries("isn't on main at GitHub", &[]);
-    project.at("work", &["reset", "-q", "--hard", "origin/main"]);
-    project.at("work", &["switch", "-q", "-c", "other"]);
-    tries("only come from main", &[]);
-    project.at("work", &["switch", "-q", "main"]);
-    tries("notes are empty", &[("EDITOR", "sh -c ': > \"$1\"' sh")]);
-    tries("editor failed", &[("EDITOR", "false")]);
-    project.at("work", &["tag", "-a", "v0.3.0", "-m", "mine"]);
-    tries("only in this copy", &[]);
-    project.at("work", &["tag", "-d", "v0.3.0"]);
-    project
-        .release(&["stable"], "yes")
-        .refused("There is no beta yet");
-    project.program("gh", "exit 1");
-    tries("Sign in to GitHub first", &[]);
-    assert_eq!(project.published(), before);
-}
-
-#[test]
-fn a_stable_version_is_the_same_commit_as_its_beta() {
-    let project = Project::new();
-    project.publish(&["beta"]);
-    let checked = project.times_checked();
-    let beta = project.at("work", &["rev-parse", "HEAD"]);
     project.commit("Two\n\nRefs #8");
-    project.publish(&["beta"]);
-    let newer = project.commit("Not tried by anyone\n\nRefs #7");
-
-    let wrong = project.release(&["stable", "0.1.0-beta.7"], "yes");
-    wrong.refused("no beta 0.1.0-beta.7");
-    let published = project.release(&["stable", "0.1.0-beta.1"], "yes");
-    published.says("Everyone who follows stable gets it");
-    assert_eq!(project.times_checked(), checked + 1);
-    for name in ["v0.1.0^{commit}", "stable"] {
-        assert_eq!(project.at("origin.git", &["rev-parse", name]), beta);
+    // One version for all commits of a push.
+    let first = project.commit("Three");
+    assert_eq!(project.push("develop"), "0.1.0-beta.1");
+    assert_eq!(project.published(), ["develop", "main", "v0.1.0-beta.1"]);
+    assert_eq!(project.push("develop"), "");
+    for file in [
+        "docs/guide/new.md",
+        "docs/pictures/new.png",
+        "site/index.html",
+        "README.md",
+        "crates/accounts/README.md",
+    ] {
+        project.change(file, "Say it better");
+        assert_eq!(project.push("develop"), "", "{file}");
     }
-    assert!(project.page("0.1.0").starts_with("--latest\n"));
-    let copy = |version: &str| {
-        project.at("work", &["checkout", "-q", version]);
-        let version = project.version("work");
-        project.at("work", &["checkout", "-q", "main"]);
-        version
-    };
-    assert_eq!(copy("v0.1.0-beta.1"), "0.1.0");
 
-    project
-        .release(&["stable"], "yes")
-        .refused("0.1.0 is a stable version already");
-    // The number of the next beta is higher by itself, or as someone says.
-    project
-        .release(&["beta", "0.1.0"], "yes")
-        .refused("would be older");
-    project
-        .release(&["beta", "2"], "yes")
-        .refused("Say which version");
-    project.publish(&["beta"]);
-    assert_eq!(project.version("work"), "0.2.0-beta.1");
-    assert_eq!(project.at("origin.git", &["rev-parse", "beta"]), newer);
-    project.commit("Four\n\nRefs #7");
-    project
-        .release(&["beta", "0.1.9"], "yes")
-        .refused("would be older");
-    project.publish(&["beta", "0.10.0"]);
-    project.commit("Five\n\nRefs #7");
-    project.publish(&["beta"]);
-    assert_eq!(project.version("work"), "0.10.0-beta.2");
+    // The check of this one failed, so the next push publishes it too, whatever that one changes.
+    let failed = project.commit("Four");
+    assert_eq!(project.plan("develop", &failed).version, "0.1.0-beta.2");
+    let fixed = project.change("docs/more.md", "Explain it");
+    assert_eq!(project.push("develop"), "0.1.0-beta.2");
+    let tag = project.at("origin.git", &["rev-parse", "v0.1.0-beta.2^{commit}"]);
+    assert_eq!(tag, fixed);
+
+    // main moves to a commit that was a beta, and gets the number that this one was for.
+    project.at("work", &["push", "-q", "origin", &format!("{first}:main")]);
+    assert_eq!(project.push("main"), "0.1.0");
+    assert_eq!(project.version_of(&first), "0.1.0");
+    assert_eq!(project.version_of(&fixed), "0.1.0-beta.2");
+    project.commit("Five");
+    assert_eq!(project.push("develop"), "0.1.1-beta.1");
+    project.forward();
+    assert_eq!(project.push("main"), "0.1.1");
+    assert_eq!(project.version_of("develop"), "0.1.1");
+    // Nothing changed for people since then.
+    project.change("site/index.html", "Another word");
+    project.forward();
+    assert_eq!(project.push("main"), "");
 }
 
-/// Ends it at each use of Git or GitHub from the first change on, and runs it again.
 #[test]
-fn a_release_that_was_ended_goes_on_the_next_time() {
+fn a_commit_can_ask_for_a_higher_number() {
+    let project = Project::new();
+    // Neither of these is a line of its own with a number, and one that starts with nothing else is no code.
+    project.commit("Two\n\nNext version: 0.3.0; touch ../bad\nNext version: 1.0\nSay Next version: 4.0.0\nNext version: $(id)");
+    assert_eq!(project.push("develop"), "0.1.0-beta.1");
+    project.forward();
+    assert_eq!(project.push("main"), "0.1.0");
+
+    project.commit("Three\r\n\r\nNext version: 0.20.0\r\nRefs #7");
+    project.commit("Four");
+    // Someone notices the mistake before it is out.
+    project.commit("Five\n\nNext version: 0.2.0");
+    project.commit("Six");
+    assert_eq!(project.push("develop"), "0.2.0-beta.1");
+    project.commit("Seven");
+    assert_eq!(project.push("develop"), "0.2.0-beta.2");
+    project.forward();
+    assert_eq!(project.push("main"), "0.2.0");
+    // It counts once.
+    project.commit("Eight\n\nNext version: 0.1.9");
+    let plan = project.plan("develop", "origin/develop");
+    assert_eq!(plan.version, "0.2.1-beta.1");
+    assert!(plan.text.contains("0.2.0 is out already"), "{}", plan.text);
+}
+
+#[test]
+fn a_fix_for_a_stable_version_goes_to_main_and_back() {
+    let project = Project::new();
+    project.push("develop");
+    project.forward();
+    assert_eq!(project.push("main"), "0.1.0");
+    project.commit("New");
+    assert_eq!(project.push("develop"), "0.1.1-beta.1");
+    project.clone("alex", &["--branch", "develop"]);
+    project.clone("riley", &[]);
+
+    project.on("main");
+    let fix = project.change("fix", "Fix it");
+    let plan = project.plan("main", &fix);
+    assert_eq!(plan.version, "0.1.1");
+    assert!(
+        plan.text.contains("::warning::main has something"),
+        "{}",
+        plan.text
+    );
+    project.publish(&plan).says("is published");
+    assert_eq!(project.version_of(&fix), "0.1.1");
+    // It has less than what Alex runs, so changing to it would lose something.
+    project
+        .update("alex", &["stable"])
+        .says("keeps 0.1.1-beta.1");
+    project
+        .update("alex", &["0.1.1"])
+        .refused("./update --older 0.1.1");
+    project
+        .update("riley", &[])
+        .says("0.1.1 now. Before, it was 0.1.0.");
+    project.update("riley", &["beta"]).says("keeps 0.1.1");
+
+    // That number is taken, also before develop has the fix.
+    project.on("develop");
+    project.commit("Newer");
+    assert_eq!(project.push("develop"), "0.1.2-beta.1");
+    let back = project.merge("main", "develop");
+    let plan = project.plan("develop", &back);
+    assert_eq!(plan.version, "0.1.2-beta.2");
+    assert!(!plan.text.contains("::warning::"), "{}", plan.text);
+    project.publish(&plan).says("is published");
+    assert_eq!(project.version_of(&back), "0.1.2-beta.2");
+    project
+        .update("riley", &["beta"])
+        .says("0.1.2-beta.2 now. Before, it was 0.1.1.");
+
+    // With GitHub's button, main has a commit of its own.
+    let merged = project.merge("develop", "main");
+    let short = &merged[..8];
+    assert_eq!(
+        project.version_of(&merged),
+        format!("0.1.2-beta.2+1.{short}")
+    );
+    assert_eq!(project.push("main"), "0.1.2");
+    assert_eq!(project.version_of(&merged), "0.1.2");
+    assert_eq!(project.version_of("develop"), "0.1.2-beta.2");
+    project.update("riley", &["stable"]).says("0.1.2 now");
+    project.update("alex", &[]).says("0.1.2 now");
+    project.on("develop");
+    project.commit("Newest");
+    assert_eq!(project.push("develop"), "0.1.3-beta.1");
+}
+
+#[test]
+fn a_stable_version_needs_the_complete_check_once() {
+    let project = Project::new();
+    let plan = project.plan("develop", "origin/develop");
+    assert!(!plan.check);
+    let plan = project.plan("main", "origin/main");
+    assert!(plan.check);
+    fs::write(project.path("github/passed"), "").unwrap();
+    assert!(project.plan("main", "origin/main").check);
+    fs::write(project.path("github/passed"), "77\n").unwrap();
+    let plan = project.plan("main", "origin/main");
+    assert!(!plan.check, "{}", plan.text);
+    // Only what is there now belongs to one of the two branches.
+    project.at("work", &["checkout", "-q", "-b", "other"]);
+    let other = project.commit("Other");
+    let refused = |branch: &str, why: &str| project.try_plan(branch, &other).1.refused(why);
+    refused("other", "only come from develop and main");
+    refused("develop", "isn't on develop any more");
+}
+
+#[test]
+fn notes_name_tickets_and_nothing_that_someone_smuggled_in() {
+    let project = Project::new();
+    project.commit("Two\n\nRefs #8\nCloses #10, #404");
+    project.push("develop");
+    let page = project.page("0.1.0-beta.1");
+    for part in [
+        "--prerelease",
+        "program with a space",
+        // As GitHub has it, whatever a shell or a page would make of it.
+        r#"- Show the \\n "size" (#7)"#,
+        "Begun, and not finished yet\n\n- Share a machine (#8)",
+        r"- Ask @<!-- -->riley for \<b\>\*it\*\</b\> (#10)",
+        "/blob/v0.1.0-beta.1/docs/guide/updates.md",
+        &format!("Commit: {}", project.head("work")),
+    ] {
+        assert!(page.contains(part), "no {part} in\n{page}");
+    }
+    assert!(!page.contains("(#9)") && !page.contains("404"), "{page}");
+    let tag = project.at("origin.git", &["cat-file", "tag", "v0.1.0-beta.1"]);
+    assert!(tag.contains("tagger github-actions[bot]"), "{tag}");
+
+    project.commit("Three\n\nRefs #7");
+    project.push("develop");
+    // Only what is new since the last one.
+    let page = project.page("0.1.0-beta.2");
+    assert!(page.contains("(#7)") && !page.contains("#8"), "{page}");
+    assert!(
+        page.contains("/compare/v0.1.0-beta.1...v0.1.0-beta.2"),
+        "{page}"
+    );
+    project.commit("Fix a word");
+    project.push("develop");
+    assert!(project.page("0.1.0-beta.3").contains("belong to no ticket"));
+    // A stable version has everything since the last stable one.
+    project.forward();
+    project.push("main");
+    let page = project.page("0.1.0");
+    assert!(
+        page.contains("(#7)") && page.contains("(#8)") && page.contains("--latest\n"),
+        "{page}"
+    );
+}
+
+/// Ends it at each use of Git or GitHub, and runs it again: only that job, or the whole run.
+#[test]
+fn publishing_that_was_ended_finishes_the_same_version() {
     let mut cuts = 0;
-    for kind in ["beta", "stable"] {
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|folder| folder.join("git"))
+        .find(|path| path.exists())
+        .unwrap();
+    for (branch, version) in [("develop", "0.1.0-beta.1"), ("main", "0.1.0")] {
         for call in 1.. {
             let project = Project::new();
-            if kind == "stable" {
-                project.publish(&["beta"]);
-            }
-            let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-                .map(|folder| folder.join("git"))
-                .find(|path| path.exists())
-                .unwrap();
+            let commit = project.at("origin.git", &["rev-parse", branch]);
+            let plan = project.plan(branch, &commit);
+            // Those of the stand-in itself don't count.
             let cut = format!(
-                r#"case "$*" in *mktag*) echo 0 > "$GITHUB/calls" ;; esac
-                if [ -f "$GITHUB/calls" ]; then
-                  n=$(($(cat "$GITHUB/calls") + 1)); echo $n > "$GITHUB/calls"
+                r#"if [ -z "${{INSIDE-}}" ]; then
+                  export INSIDE=yes
+                  n=$(($(cat "$GITHUB/calls" 2>/dev/null || echo 0) + 1)); echo $n > "$GITHUB/calls"
                   [ $n != {call} ] || {{ touch "$GITHUB/cut"; kill -9 0; }}
                 fi"#
             );
             project.program("git", &format!("{cut}\nexec {} \"$@\"", real.display()));
             project.program("gh", &format!("{cut}\n{GH}"));
-            let first = project.release(&[kind], "yes");
+            let first = project.publish(&plan);
             fs::remove_file(project.path("bin/git")).unwrap();
             project.program("gh", GH);
-            let version = if kind == "beta" {
-                "0.1.0-beta.1"
-            } else {
-                "0.1.0"
-            };
             if !project.path("github/cut").exists() {
-                assert!(first.worked && call > 6, "{}", first.text);
+                assert!(first.worked && call > 10, "{}", first.text);
                 break;
             }
             cuts += 1;
-            // Nobody has half of a version.
-            let has_branch = project.published().contains(&kind.to_owned());
-            let has_page = project.path("github").join(format!("v{version}")).exists();
-            assert!(has_page || !has_branch, "{kind} {call}");
+            let has = project.published().contains(&format!("v{version}"));
+            let page = fs::read_to_string(project.path("github").join(format!("v{version}")));
+            // Nobody gets a version whose files aren't there, and nobody sees one without its tag.
+            assert!(!has || page.is_ok(), "{branch} {call}");
+            assert!(has || page.is_err() || page.unwrap().starts_with("draft\n"));
 
-            let again = project.release(&[kind], "yes");
-            // It may have been done already.
-            assert!(
-                again.worked || (has_branch && again.text.contains("0.1.0")),
-                "{kind} {call}: {}",
-                again.text
-            );
-            assert!(project.page(version).contains("(#7)"), "{kind} {call}");
-            let commit = project.at("work", &["rev-parse", "HEAD"]);
-            for name in [kind, &format!("v{version}^{{commit}}")] {
-                assert_eq!(project.at("origin.git", &["rev-parse", name]), commit);
+            if call % 2 == 0 {
+                project.publish(&plan).says("published");
+            } else {
+                let again = project.plan(branch, &commit);
+                // It may have been done already.
+                if !again.version.is_empty() {
+                    assert_eq!(again.version, version, "{call}: {}", again.text);
+                    project.publish(&again).says("published");
+                }
             }
-            let asked = fs::read_to_string(project.path("github/asked")).unwrap();
-            let made = format!("release create v{version} ");
-            assert!(asked.matches(&made).count() <= 2, "{asked}");
-            assert_eq!(project.times_checked(), 1);
+            let page = project.page(version);
+            assert!(
+                page.starts_with("out\n") && page.contains("(#7)"),
+                "{branch} {call}"
+            );
+            let name = format!("v{version}^{{commit}}");
+            assert_eq!(project.at("origin.git", &["rev-parse", &name]), commit);
+            assert_eq!(project.published().len(), 3, "{branch} {call}");
         }
     }
-    assert!(cuts > 12, "{cuts}");
+    assert!(cuts > 24, "{cuts}");
+}
+
+#[test]
+fn runs_that_get_in_the_way_of_each_other_publish_nothing_twice() {
+    let project = Project::new();
+    let older = project.commit("Two");
+    let slow = project.plan("develop", &older);
+    project.commit("Three");
+    assert_eq!(project.push("develop"), "0.1.0-beta.1");
+    let before = project.published();
+    // GitHub doesn't promise their order.
+    project.publish(&slow).refused("is another commit already");
+    let plan = project.plan("develop", &older);
+    assert!(plan.version.is_empty() && plan.text.contains("came out meanwhile"));
+    assert_eq!(project.published(), before);
+
+    // The tag is out, but not its release, and the next version is. A run for the first one still finishes it.
+    let commit = project.commit("Four");
+    let plan = project.plan("develop", &commit);
+    let page = project.path("github/v0.1.0-beta.2");
+    project.publish(&plan).says("is published");
+    let text = fs::read_to_string(&page).unwrap();
+    fs::write(&page, text.replacen("out", "draft", 1)).unwrap();
+    project.commit("Five");
+    assert_eq!(project.push("develop"), "0.1.0-beta.3");
+    let again = project.plan("develop", &commit);
+    assert_eq!(again.version, "0.1.0-beta.2", "{}", again.text);
+    project.publish(&again).says("is published");
+    let page = project.page("0.1.0-beta.2");
+    assert!(
+        page.contains("...v0.1.0-beta.2") && page.contains("compare/v0.1.0-beta.1"),
+        "{page}"
+    );
+
+    // Nor does it publish if someone changed a version, or if GitHub doesn't answer.
+    let six = project.commit("Six");
+    let plan = project.plan("develop", &six);
+    project.at("work", &["tag", "-a", "v0.1.0-beta.3", "-m", "Bad"]);
+    project.at("work", &["push", "-qf", "origin", "v0.1.0-beta.3"]);
+    project.publish(&plan).refused("someone changed a version");
+    let plan = project.plan("develop", &six);
+    project.program("gh", "exit 1");
+    let before = project.published();
+    project.publish(&plan).refused("Nothing was published");
+    assert_eq!(project.published(), before);
+    let mut wrong = project.command("./release", &project.path(&plan.copy));
+    wrong.args(["publish", "0.1.0-beta.1$(id)", "../files"]);
+    ended(wrong).refused("isn't a version");
 }
 
 #[test]
@@ -436,65 +626,84 @@ fn a_copy_gets_the_newest_version_of_what_it_follows() {
     let project = Project::new();
     project.clone("riley", &[]);
     let riley = |arguments: &[&str]| project.update("riley", arguments);
-    riley(&["stable"]).refused("There is no stable version yet");
-    riley(&["beta"]).refused("There is no beta yet");
-    riley(&[]).says("newest version of main already");
-
-    project.publish(&["beta"]);
-    riley(&["stable"]).refused("./update beta follows the betas");
+    // Until there is a version, a copy gets what is on its branch.
+    riley(&[]).says("no stable version yet");
     let head = ["symbolic-ref", "--short", "HEAD"];
     assert_eq!(project.at("riley", &head), "main");
-    riley(&["beta"]).says("already: 0.1.0-beta.1");
-    assert_eq!(project.at("riley", &head), "beta");
-    // Nobody who follows betas gets anything in between.
     project.commit("Two\n\nRefs #7");
-    riley(&[]).says("already: 0.1.0-beta.1");
-    project.publish(&["beta"]);
-    riley(&[]).says("0.1.0-beta.2 now. Before, it was 0.1.0-beta.1");
-    // Git's own command does the same.
-    project.commit("Three\n\nRefs #7");
-    project.publish(&["beta"]);
-    project.at("riley", &["pull", "-q", "--ff-only", "--tags"]);
-    assert_eq!(project.version("riley"), "0.1.0-beta.3");
+    riley(&["beta"]).says("no beta yet");
+    assert_eq!(project.head("riley"), project.head("work"));
+    assert_eq!(project.at("riley", &head), "develop");
 
-    project.publish(&["stable"]);
+    project.push("develop");
+    riley(&[]).says("newest beta already: 0.1.0-beta.1");
+    // Nobody gets anything whose checks still run.
+    project.commit("Three\n\nRefs #7");
+    riley(&[]).says("already: 0.1.0-beta.1");
+    project.push("develop");
+    riley(&[]).says("0.1.0-beta.2 now. Before, it was 0.1.0-beta.1");
+
+    project.clone("sam", &[]);
+    project.forward();
+    let sam = |arguments: &[&str]| project.update("sam", arguments);
+    sam(&[]).says("0.1.0-beta.2 now");
+    // From the first stable version on, main itself doesn't count any more.
+    project.push("main");
+    sam(&[]).says("newest stable version already: 0.1.0");
     project.commit("Four\n\nRefs #7");
-    project.publish(&["beta"]);
-    project.clone("new", &["--branch", "stable"]);
-    assert_eq!(project.version("new"), "0.1.0");
-    project.clone("thin", &["--branch", "stable", "--depth", "1"]);
-    let thin = project.update("thin", &["beta"]);
-    thin.says("0.2.0-beta.1 now. Before, it was 0.1.0.");
+    project.push("develop");
+    project.forward();
+    sam(&[]).says("already: 0.1.0");
+    // Git's own command gets ahead of it, and that does no harm.
+    project.at("sam", &["pull", "-q", "--ff-only", "--tags"]);
+    sam(&[]).says("keeps 0.1.1-beta.1");
+    project.push("main");
+    sam(&[]).says("already: 0.1.1");
+
+    project.clone("thin", &["--depth", "1"]);
     project.commit("Five\n\nRefs #7");
-    project.update("new", &["main"]).says("0.2.0-beta.1+1.");
+    project.push("develop");
+    let thin = project.update("thin", &["develop"]);
+    thin.says("0.1.2-beta.1 now. Before, it was ");
+    project
+        .update("thin", &["--older", "main"])
+        .says("0.1.1 now");
+    let asks = |arguments: &[&str]| {
+        let mut command = project.command("./version", &project.path("thin"));
+        command.args(arguments);
+        run(command)
+    };
+    assert_eq!(asks(&["--follows"]), "stable");
+    assert_eq!(asks(&["--newest"]), "0.1.1");
+    assert_eq!(asks(&["--newest", "beta"]), "0.1.2-beta.1");
 }
 
 #[test]
 fn a_copy_never_goes_back_unless_someone_says_so() {
     let project = Project::new();
-    project.publish(&["beta"]);
-    project.publish(&["stable"]);
+    project.push("develop");
+    project.push("main");
     let newer = project.commit("Two\n\nRefs #7");
-    project.clone("riley", &[]);
+    project.push("develop");
+    project.clone("riley", &["--branch", "develop"]);
     let riley = |arguments: &[&str]| project.update("riley", arguments);
-    let head = || project.at("riley", &["rev-parse", "HEAD"]);
 
-    riley(&["stable"]).says("the newest of stable is older");
-    riley(&[]).says("the newest of stable is older");
-    assert_eq!(head(), newer);
+    riley(&["stable"]).says("newest stable version doesn't have all of that");
+    riley(&[]).says("newest stable version doesn't have all of that");
+    assert_eq!(project.head("riley"), newer);
     riley(&["0.1.0"]).refused("./update --older 0.1.0");
-    assert_eq!(head(), newer);
-    // It follows stable all the same, and gets the next one.
-    project.publish(&["beta"]);
-    project.publish(&["stable"]);
+    assert_eq!(project.head("riley"), newer);
+    // It follows the stable versions all the same, and gets the next one.
+    project.forward();
+    project.push("main");
     project.commit("Three\n\nRefs #7");
-    riley(&[]).says("newest version of stable already: 0.2.0");
-    riley(&["--older", "0.1.0"]).says("0.1.0 now. Before, it was 0.2.0");
-    riley(&["0.2.0"]).says("0.2.0 now");
+    riley(&[]).says("newest stable version already: 0.1.1");
+    riley(&["--older", "0.1.0"]).says("0.1.0 now. Before, it was 0.1.1");
+    riley(&["0.1.1"]).says("0.1.1 now");
 
     // Exactly what a server shows, also between two versions.
-    let shown = project.version("work");
-    assert!(shown.starts_with("0.2.0+1."), "{shown}");
+    let shown = project.version_of("develop");
+    assert!(shown.starts_with("0.1.1+1."), "{shown}");
     riley(&[&shown]).says(&format!("{shown} now"));
     riley(&[&shown]).says("already");
     riley(&["0.9.0"]).refused("There is no version 0.9.0");
@@ -509,52 +718,43 @@ fn a_copy_never_goes_back_unless_someone_says_so() {
 #[test]
 fn an_update_leaves_changes_alone_and_notices_changed_versions() {
     let project = Project::new();
-    project.publish(&["beta"]);
-    project.clone("riley", &["--branch", "beta"]);
+    project.push("develop");
+    project.clone("riley", &["--branch", "develop"]);
     let riley = |arguments: &[&str]| project.update("riley", arguments);
-    let head = || project.at("riley", &["rev-parse", "HEAD"]);
-    let before = head();
+    let before = project.head("riley");
     let second = project.commit("Two\n\nRefs #7");
-    project.publish(&["beta"]);
+    project.push("develop");
 
     fs::write(project.path("riley/file"), "mine").unwrap();
     riley(&[]).refused("file");
     let kept = fs::read_to_string(project.path("riley/file")).unwrap();
-    assert_eq!((kept.as_str(), head()), ("mine", before.clone()));
+    assert_eq!((kept.as_str(), project.head("riley")), ("mine", before));
     project.at("riley", &["commit", "-q", "-a", "-m", "Mine"]);
-    let mine = head();
+    let mine = project.head("riley");
     riley(&[]).refused("commits of its own");
-    riley(&["main"]).refused("commits of its own");
-    assert_eq!(head(), mine);
+    riley(&["stable"]).refused("commits of its own");
+    assert_eq!(project.head("riley"), mine);
     // Also those on a branch that isn't in use.
     project.at("riley", &["switch", "-q", "--detach", "origin/main"]);
     riley(&[]).refused("doesn't follow anything yet");
-    riley(&["beta"]).refused("The branch beta here has commits of its own");
-    assert_eq!(project.at("riley", &["rev-parse", "beta"]), mine);
+    riley(&["beta"]).refused("The branch develop here has commits of its own");
+    assert_eq!(project.at("riley", &["rev-parse", "develop"]), mine);
 
-    // A commit that nobody released.
-    project.clone("other", &["--branch", "beta"]);
-    project.commit("Three\n\nRefs #7");
-    project.at("work", &["push", "-q", "origin", "main:beta"]);
-    project.update("other", &[]).refused("isn't a version");
-    // One that is no part of main.
+    // A version that is no part of a branch is none.
+    project.clone("other", &["--branch", "develop"]);
     project.at("work", &["switch", "-q", "-c", "side", "HEAD~1"]);
     fs::write(project.path("work/file"), "bad").unwrap();
     project.at("work", &["commit", "-q", "-a", "-m", "Bad"]);
     project.at("work", &["tag", "-a", "v0.1.0-beta.3", "-m", "Bad"]);
-    let bad = ["push", "-qf", "origin", "v0.1.0-beta.3", "side:beta"];
-    project.at("work", &bad);
-    project.update("other", &[]).refused("isn't part of main");
+    project.at("work", &["push", "-q", "origin", "v0.1.0-beta.3"]);
+    project.update("other", &[]).says("already: 0.1.0-beta.2");
+    let sneaky = project.update("other", &["0.1.0-beta.3"]);
+    sneaky.refused("isn't part of main or develop");
     // Someone moved a version that this copy has.
     project.at("work", &["tag", "-f", "-a", "v0.1.0-beta.2", "-m", "Bad"]);
     project.at("work", &["push", "-qf", "origin", "v0.1.0-beta.2"]);
     let noticed = project.update("other", &[]);
     noticed.refused("Stop: a version was changed");
     assert!(noticed.text.contains("v0.1.0-beta.2"), "{}", noticed.text);
-    assert_eq!(project.at("other", &["rev-parse", "HEAD"]), second);
-    // So does the copy of another maintainer.
-    project.at("other", &["switch", "-q", "main"]);
-    let mut second = project.command("./release", &project.path("other"));
-    second.arg("beta").stdin(Stdio::null());
-    ended(second).refused("someone changed a version");
+    assert_eq!(project.head("other"), second);
 }

@@ -457,7 +457,7 @@ async fn an_upgrade_gets_the_newest_version_of_what_its_copy_follows() {
     // The server is from before there were versions, and its copy follows main.
     let first = upgrade(&["backups"]).await;
     assert!(first.worked, "{}", first.text);
-    assert!(first.text.contains("version of main already: 0.0.0+"));
+    assert!(first.text.contains("commit already: 0.0.0+"));
     assert_eq!(home.backups().len(), 1);
     // Then it knows that there is nothing to do, and doesn't restart anything.
     let running = home.read("stand-in/process");
@@ -474,7 +474,7 @@ async fn an_upgrade_gets_the_newest_version_of_what_its_copy_follows() {
     );
     home.publish_beta("0.1.0-beta.1", "deploy/upgrade", &script)
         .await;
-    home.git("switch -q -c beta").await;
+    home.git("switch -q -c develop").await;
     let upgraded = upgrade(&["backups"]).await;
     assert!(upgraded.worked, "{}", upgraded.text);
     for part in ["By the new one", "The server has version 0.1.0-beta.1 now"] {
@@ -503,7 +503,7 @@ async fn after_a_failed_upgrade_the_source_fits_the_server_again() {
     let (home, alex) = Installation::with_alex().await;
     add_host(&alex, "Tower").await;
     home.comes_from_git().await;
-    home.git("switch -q -c beta").await;
+    home.git("switch -q -c develop").await;
     home.publish_beta("0.1.0-beta.1", "deploy/notes", "one")
         .await;
     let upgraded = home.run("upgrade", &["backups"]).await;
@@ -511,7 +511,7 @@ async fn after_a_failed_upgrade_the_source_fits_the_server_again() {
     let first = home.git("rev-parse HEAD").await;
     let is_first = async || {
         assert_eq!(home.git("rev-parse HEAD").await, first);
-        assert_eq!(home.git("symbolic-ref --short HEAD").await, "beta");
+        assert_eq!(home.git("symbolic-ref --short HEAD").await, "develop");
         assert_eq!(home.git("status --porcelain").await, "");
         assert_eq!(home.read("deploy/notes"), "one");
     };

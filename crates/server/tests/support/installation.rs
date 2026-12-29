@@ -388,7 +388,7 @@ impl Installation {
         self.git("add -A").await;
         self.git(&format!("commit -q -m {version}")).await;
         self.git(&format!("tag -a v{version} -m {version}")).await;
-        let to = format!("push -q origin HEAD:refs/heads/main HEAD:refs/heads/beta v{version}");
+        let to = format!("push -q origin HEAD:refs/heads/main HEAD:refs/heads/develop v{version}");
         self.git(&to).await;
         self.git(&format!("tag -d v{version}")).await;
         self.git(&format!("switch -q {branch}")).await;
