@@ -162,12 +162,21 @@ pub fn script_in(folder: &Path, scripts: &[&str]) -> Option<String> {
         let (shell, rest) = words.trim().split_once(' ')?;
         let script = Path::new(rest.split(' ').next()?);
         let name = script.file_name()?.to_str()?;
-        // Someone else's program doesn't say where it works. Better wait for one too many.
+        // Someone else's program doesn't say where it works. Better wait for one too many, but not for one that has ended since.
         let is_there = shell.ends_with("sh")
             && scripts.contains(&name)
-            && works_in(process).is_none_or(|place| place == folder);
+            && match works_in(process) {
+                Some(place) => place == folder,
+                None => still_runs(process, words),
+            };
         is_there.then(|| words.trim().to_owned())
     })
+}
+
+/// One that has ended may still be in the list, under another name.
+fn still_runs(process: &str, words: &str) -> bool {
+    let now = crate::answer(Command::new("ps").args(["-ww", "-p", process, "-o", "args="]));
+    now.is_some_and(|now| now.trim() == words.trim())
 }
 
 fn works_in(process: &str) -> Option<PathBuf> {
@@ -343,4 +352,38 @@ pub fn replace_program(new: &Path, program: &Path) -> anyhow::Result<()> {
         )
     });
     put.with_context(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_script_counts_where_it_works_and_only_until_it_ends() {
+        let folder = tempfile::tempdir().unwrap();
+        let here = folder.path().canonicalize().unwrap();
+        fs::write(here.join("backup"), "echo; sleep 100; :").unwrap();
+        let mut script = Command::new("/bin/sh")
+            .arg("./backup")
+            .current_dir(&here)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Read::read_exact(script.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+        let process = script.id().to_string();
+        let words = "/bin/sh ./backup";
+        assert_eq!(script_in(&here, &["backup"]).as_deref(), Some(words));
+        assert_eq!(script_in(&here, &["upgrade"]), None);
+        assert_eq!(script_in(Path::new("/"), &["backup"]), None);
+        assert!(still_runs(&process, words));
+        script.kill().unwrap();
+        // Nobody has asked for its result yet, so the system still lists it.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while still_runs(&process, words) {
+            assert!(std::time::Instant::now() < end, "it never ends");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        script.wait().unwrap();
+        assert!(!still_runs(&process, words));
+    }
 }
