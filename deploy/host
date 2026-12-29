@@ -383,7 +383,7 @@ See: sudo journalctl -u swarm-worker"
 get_tools() {
   [ -n "$tools" ] || return 0
   echo
-  say_source "the image swarm-tools, which sandboxes can start from" tools
+  say_source "the image swarm-tools for sandboxes" tools
   if [ -z "$why" ]; then
     (download_images tools) || fail "The worker runs. To try only this again, run ./deploy/host"
     return
