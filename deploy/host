@@ -309,7 +309,7 @@ clean_up() {
   trap - EXIT
   # Something ended this while the new worker was starting.
   if [ -n "$switched" ] && [ -n "$now" ]; then (go_back) || :; fi
-  if [ -n "$new" ] && [ "$(installed)" != "$new" ]; then as_root rm -rf "${place:?}/$new"; fi
+  if [ -n "$new" ] && [ -d "$place/$new" ] && [ "$(installed)" != "$new" ]; then as_root rm -rf "${place:?}/$new" || :; fi
   rm -rf "$out"
   exit "$code"
 }

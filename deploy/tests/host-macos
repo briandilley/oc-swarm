@@ -78,7 +78,7 @@ version() {
 # What someone types, and then the arguments of `oc-swarm host`.
 host() {
   typed=$1 && shift
-  printf '%s' "$typed" | env HOME="$here/home" TMPDIR="$here/tmp" PATH="$here/bin:$PATH" SWARM_FOLDER="$here/folder" \
+  printf '%s' "$typed" | env HOME="$here/home" PATH="$here/bin:$PATH" SWARM_FOLDER="$here/folder" \
     SWARM_FILES_FROM="file://$here/release" "$here/versions/$now/deploy/host" "$@" > "$said" 2>&1
 }
 works() { host "$@" || wrong "failed: host $*"; }
@@ -156,6 +156,14 @@ fails "isn't what was built for version 1.2.3" 'right
 ' $server
 nothing_here
 version 1.2.3 good
+mv "$here/bin/sudo" "$here/sudo"; instead sudo "echo x >> '$here/declined'; exit 1"
+folders() { ls -d "$(getconf DARWIN_USER_TEMP_DIR)"tmp.* | wc -l; }
+before=$(folders)
+fails "The new worker can't be installed" '' $server
+is "how often it asked for the password" "$(grep -c x "$here/declined")" 1
+is "folders with a download" "$(folders)" "$before"
+mv "$here/sudo" "$here/bin/sudo"
+nothing_here
 fails "This computer didn't join, and nothing runs here yet" 'wrong
 ' $server --no-tools
 is "service" "$(runs)" nothing
