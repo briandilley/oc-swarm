@@ -137,7 +137,7 @@ first_half() {
   # The version before knows nothing of this. It only says how it was started, and what someone typed.
   printf '%s\n' '#!/bin/sh' 'read -r code; echo "older: $* $code"' > /home/alex/oc-swarm/deploy/host
   arch=$(docker version --format '{{.Server.Arch}}')
-  { echo "OpenCode Swarm 1.2.4"; echo; for part in worker tools; do
+  { echo "OpenCode Swarm 1.2.4"; echo; for part in worker server builder phones tools; do
     echo "download $part $arch sha256:$(printf x | sha256sum | cut -d ' ' -f 1) 1000000"; done; } > /tmp/message
   chmod a+r /tmp/message
   copy "commit -qam Older"
@@ -171,6 +171,9 @@ first_half() {
     [ "$(wc -l < "$said")" = 2 ] || wrong "it says more than that"
     [ "$(copy "rev-parse HEAD")" = "$newest" ] && [ ! -e /home/alex/backups ] || wrong "something was changed"
   done
+  # This doesn't need the keys. But there is a server, so the copy stays as it is.
+  fails "Nothing can be downloaded, because this copy has changes that are in no published version." '' ./deploy/download
+  ! grep -q "Taking version" "$said" && [ "$(copy "rev-parse HEAD")" = "$newest" ] || wrong "the copy was changed"
   # Root gets past that.
   fails "Say which backup" '' sudo ./deploy/restore
   rm -r /home/alex/oc-swarm/deploy/secrets
@@ -209,12 +212,12 @@ first_half() {
   # Others may read these files, but not enter their folder.
   install -d -m 700 $in_git/closed
   mkdir $in_git/backups /home/alex/oc-swarm/deploy/downloads
-  for one in .git/closed/file .git/backups/one.backup deploy/downloads/file; do echo root > /home/alex/oc-swarm/$one; done
+  for one in .git/closed/file .git/backups/one.backup deploy/downloads/file deploy/.env; do echo root > /home/alex/oc-swarm/$one; done
   blob=$(copy "rev-parse HEAD:version")
-  for one in secrets/encryption-key downloads/file; do copy "update-index --add --cacheinfo 100644,$blob,deploy/$one"; done
+  for one in secrets/encryption-key downloads/file .env; do copy "update-index --add --cacheinfo 100644,$blob,deploy/$one"; done
   stay_roots() {
     for one in .git/name .git/backup .git/closed .git/closed/file .git/backups .git/backups/one.backup deploy/secrets \
-      deploy/secrets/encryption-key deploy/downloads deploy/downloads/file; do
+      deploy/secrets/encryption-key deploy/downloads deploy/downloads/file deploy/.env; do
       [ "$(stat -c %U /home/alex/oc-swarm/$one)" = root ] || wrong "someone got root's $one"
     done
   }
@@ -231,7 +234,7 @@ first_half() {
   stay_roots
   chmod 700 /home/alex/oc-swarm/deploy/secrets
   rm $units $in_git/link $in_git/folder $in_git/name $in_git/backup
-  rm -r $outside $in_git/closed $in_git/backups /home/alex/oc-swarm/deploy/downloads
+  rm -r $outside $in_git/closed $in_git/backups /home/alex/oc-swarm/deploy/downloads /home/alex/oc-swarm/deploy/.env
   mv /home/alex/units $units
   copy "reset -q"
   is_alexs

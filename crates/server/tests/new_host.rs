@@ -59,6 +59,7 @@ fn one_command_makes_a_host_and_updates_and_removes_it() {
         "deploy/start",
         "deploy/backup",
         "deploy/restore",
+        "deploy/download",
         "deploy/upgrade",
         "deploy/common.sh",
         "deploy/ready-made.sh",
