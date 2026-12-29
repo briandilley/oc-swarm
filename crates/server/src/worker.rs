@@ -40,6 +40,7 @@ use crate::{
     plans::Plans,
     sandboxes::Sandboxes,
     sessions::Sessions,
+    settings::VERSION,
     web::{agent_requests, sandbox_models},
 };
 
@@ -134,6 +135,7 @@ async fn serve(
             heartbeat_number: 0,
             outage_limit_seconds: limit,
         }),
+        server_version: VERSION.into(),
     };
     send(&mut socket, server_message::Body::Welcome(welcome)).await?;
     tracing::info!(%host, "host online");

@@ -115,6 +115,8 @@ message Welcome {
   // The earlier hosts that an administrator removed. The worker deletes what is
   // left of them.
   repeated string removed_host_ids = 4;
+  // The server's own, for whoever updates this host. Empty from older servers.
+  string server_version = 5;
 }
 
 // The server disconnects after sending this. It can come at any time.

@@ -336,6 +336,11 @@ async fn run(
             let failure = match connection::open(&state, "", &lock, &offers).await {
                 Ok((connection, welcome)) => {
                     tracing::info!(host = welcome.host_name, "online");
+                    // Nothing here needs it, so the host goes on without.
+                    if let Err(error) = state::note_server_version(folder, &welcome.server_version)
+                    {
+                        tracing::warn!("can't note the server's version: {error:#}");
+                    }
                     wait = FIRST_RETRY;
                     for earlier in welcome.removed_host_ids {
                         if let Some(index) = state

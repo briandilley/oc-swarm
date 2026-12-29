@@ -16,6 +16,8 @@ const KEY: &str = "key";
 const SETTINGS: &str = "settings.json";
 /// Holds a new identity until the server accepts it.
 const JOINING: &str = "joining";
+/// For `oc-swarm update`, which brings a host to the version of its server.
+const SERVER_VERSION: &str = "server-version";
 
 pub struct State {
     pub key: SigningKey,
@@ -64,6 +66,18 @@ pub fn move_server(folder: &Path, server: &Url, fingerprint: Option<String>) -> 
     state.settings.server = server.clone();
     state.settings.fingerprint = fingerprint;
     state.save(folder)
+}
+
+/// Keeps which version the server has. Whoever reads it has to check it, because the server said so.
+pub fn note_server_version(folder: &Path, version: &str) -> anyhow::Result<()> {
+    let path = folder.join(SERVER_VERSION);
+    if fs::read(&path).unwrap_or_default() == version.as_bytes() {
+        return Ok(());
+    }
+    if version.is_empty() {
+        return Ok(fs::remove_file(path)?);
+    }
+    write_private(&path, version.as_bytes())
 }
 
 /// Nothing is left of an earlier host any more.
