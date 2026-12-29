@@ -17,7 +17,8 @@ With scripts that launchd ran as root, on one Mac with Apple silicon and macOS 1
   background has nobody to ask. The home folder can't be deleted either.
 - **An account can be emptied, except for some folders.** The project, keychain, simulators and builds were gone. Eight
   folders in `Library` stayed, and four in the account's temporary folder. Apple's services make them.
-- **Root couldn't delete more than the account itself.**
+- **Root hardly gets further than the account itself.** Afterwards it found one more folder in `Library/Preferences` and could delete
+  it. We don't know whether the account had left that, or macOS made it again. All others were refused to both.
 - **Nobody can check that what stays is empty,** because macOS doesn't even let root look into some of these folders.
 - **An emptied account works again.** It built and tested the app a second time.
 
@@ -35,7 +36,7 @@ before somebody turns this on for a Mac.
 - It has to know whose sandbox it makes. So on a Mac, `make` gets the person's ID as well, and the record of an account keeps it for good.
   The program itself refuses an account of somebody else, and doesn't leave that to the worker.
 - That ID has to be different on every server. If the host joins another one, nobody there gets an account from before.
-- Deleting a sandbox ends all programs of the account, and has the account empty its own places. That includes what it
+- Deleting a sandbox ends all programs of the account, has the account empty its own places, and then has root do the same. That includes what it
   left in `/tmp` and `/var/tmp`. Simulators leave files there.
 - **If anything stays apart from the folders that we know, the account isn't used again.** The same goes for one that couldn't be emptied
   completely because something stopped it, until that has been repeated.
@@ -64,9 +65,8 @@ before somebody turns this on for a Mac.
   other's programs.
 - **A new account for each sandbox, never used again.** It is the cleanest, but accounts would pile up until an administrator
   removes them by hand.
-- **A virtual machine with macOS for each sandbox.** It keeps more apart and can be deleted completely. But Apple's
-  license allows only two on a Mac (section 2B), and each needs its own macOS and
-  Xcode. It stays possible as another backend.
+- **A virtual machine with macOS for each sandbox.** It keeps more apart and can be deleted completely. But Apple's license allows only two on
+  a Mac (section 2B), and each needs its own macOS and Xcode. It stays possible as another backend.
 
 ## Still open
 
