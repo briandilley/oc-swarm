@@ -1862,7 +1862,10 @@ test("a session says once why a command ended that its agent waited for", async 
 test("why a command ended also comes if OpenCode was closed, but nothing old does", async () => {
   const [missed, old] = [await waitsFor("sleep 98762"), await waitsFor("sleep 98761")]
   const before = await old.session.story()
-  const changed = async () => (await api("GET", old.session.at)).body.data.time.updated
+  const local = async () => (await api("GET", old.session.at)).body.data
+  // That changes it too, and would otherwise come after OpenCode has started again.
+  await until("its title", async () => (await local()).title)
+  const changed = async () => (await local()).time.updated
   const at = await changed()
   laptop.run("service", "stop")
   // The plugin before this one kept nothing about it.
