@@ -1,6 +1,7 @@
 mod connection;
 mod guard;
 mod lock;
+mod log;
 mod open_files;
 mod pinned;
 mod state;
@@ -156,6 +157,9 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
             Command::Run { only_own_agent } => {
                 let state = State::load(&settings.state_dir)?;
                 let _only = state::claim(&settings.state_dir)?;
+                if cfg!(target_os = "macos") {
+                    log::keep_short(settings.state_dir.join("worker.log"));
+                }
                 run(state, &settings.state_dir, only_own_agent, ending).await
             }
             Command::Move { server } => move_to(&settings.state_dir, server).await,

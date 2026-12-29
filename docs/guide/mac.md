@@ -95,9 +95,9 @@ anything else. Do all of this as that user. `sudo` needs an administrator:
    ```
 
    macOS may say that it added a background item. Leave that on. What the worker says is in
-   `/var/lib/swarm-worker/worker.log`, which only you can read. If the host's page doesn't say that it's online, and there
-   is no such file, look at `last exit code` in what `launchctl print system/swarm-worker` shows. With `78`, macOS can't
-   write that file: the folder has to belong to you.
+   `/var/lib/swarm-worker/worker.log`, which only you can read. Once that has more than 10 MB, the worker only keeps the
+   end of it. If the host's page doesn't say that it's online, and there is no such file, look at `last exit code` in what
+   `launchctl print system/swarm-worker` shows. With `78`, macOS can't write that file: the folder has to belong to you.
 
 Then make [the image with tools](hosts.md#the-image-with-tools) and [add a machine](hosts.md#add-a-machine).
 
@@ -115,8 +115,7 @@ sudo launchctl kill SIGTERM system/swarm-worker
 ```
 
 **To stop** it until the Mac starts again, run `sudo launchctl bootout system/swarm-worker`. The last command
-of step 3 starts it earlier. The log only grows, by a few lines for each session. To empty it, also while the worker
-runs: `: > /var/lib/swarm-worker/worker.log`
+of step 3 starts it earlier.
 
 **To remove** the host, first press "Remove" on its page while the worker runs, because it then deletes its
 sandboxes. Once `docker ps --all --filter label=swarm.host` shows none any more:
