@@ -38,5 +38,7 @@ export function inWords(used: SessionUsed) {
   const leftOut = [used.plan && "AI plans", used.unpriced && "models that have no known price"].filter(Boolean)
   if (used.cost !== null)
     return `${tokens}, an estimated ${dollars(used.cost)}${leftOut.length ? ` without ${leftOut.join(" and ")}` : ""}`
-  return used.plan && !used.unpriced ? `${tokens} of an AI plan` : `${tokens}. No cost is known`
+  if (used.unpriced) return `${tokens}. No cost is known`
+  // Nobody bills for shared models, and nothing else is left.
+  return used.plan ? `${tokens} of an AI plan` : tokensOf(used) > 0 ? `${tokens} of shared local models` : tokens
 }
