@@ -360,6 +360,12 @@ impl Work {
                 "claude-plan",
                 "INSERT INTO plans (id, login) VALUES ('{id}', false);",
             ),
+            // Without a login, canceling its sign-in deletes the plan, as soon as the daemon has time for that.
+            (
+                "canceled",
+                "claude-plan",
+                "INSERT INTO plans (id, login) VALUES ('{id}', false);",
+            ),
             (
                 "chatgpt",
                 "chatgpt-plan",
@@ -381,7 +387,7 @@ impl Work {
                 _ => format!(
                     "BEGIN; INSERT INTO ai_connections
                          (id, owner_id, name, provider, agent_id, own_folder)
-                     SELECT '{new}', owner_id, '{word} {kind}', '{name}', id, '{kind}' = 'folder'
+                     SELECT '{new}', owner_id, '{word} {kind}', '{name}', id, '{kind}' IN ('folder', 'canceled')
                      FROM agents
                      WHERE owner_id = {owner}; {} COMMIT",
                     more.replace("{id}", &new)
