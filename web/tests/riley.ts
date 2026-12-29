@@ -62,6 +62,7 @@ export const ask = (url: string, headers: Record<string, string>, to: { ip: stri
 export class Riley {
   private machine = ""
   private host = ""
+  private hasNetwork = false
 
   private constructor(
     readonly swarm: Swarm,
@@ -117,8 +118,7 @@ export class Riley {
   async sandbox(name: string) {
     const { id } = await this.send("POST", `/machines/${this.machine}/sandboxes`, { name })
     await expect.poll(async () => (await this.send("GET", `/sandboxes/${id}`)).state, { timeout: 60_000 }).toBe("running")
-    const script = `echo ${name} > /tmp/name; cat > /tmp/program <<'END'\n${PROGRAM}\nEND\nexec nc -lk -p 3000 -e sh /tmp/program`
-    // The page stays open, because the program ends with it.
+    const script = `echo ${name} > /tmp/name; cat > /tmp/program <<'END'\n${PROGRAM}\nEND\nsetsid nc -lk -p 3000 -e sh /tmp/program </dev/null >/dev/null 2>&1 &`
     const page = await this.context.newPage()
     await page.goto(`${this.swarm.url}/sandboxes/${id}`)
     await page.evaluate(
@@ -126,6 +126,10 @@ export class Riley {
       [`/api/sandboxes/${id}/commands`, script] as const,
     )
     await expect(page.getByRole("region", { name: "Ports" }).getByRole("row", { name: "3000" })).toBeVisible({ timeout: 15_000 })
+    // Docker gives this computer an address in the network of a machine, once its first sandbox starts. Chrome drops all
+    // connections 2 seconds later, also those of a preview.
+    if (!this.hasNetwork) await page.waitForTimeout(3000)
+    this.hasNetwork = true
     return `/sandboxes/${id}`
   }
 
