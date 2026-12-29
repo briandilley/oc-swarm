@@ -9,8 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 
 const plugin = new URL("..", import.meta.url).pathname
-/** `TEST_OPENCODE=newer` takes the one in that folder instead. */
-const opencode = join(plugin, process.env.TEST_OPENCODE ?? "", "node_modules/.bin/opencode")
+const opencode = join(plugin, "node_modules/.bin/opencode")
 const captures = join(plugin, "../web/test-results")
 const [COLUMNS, ROWS] = [110, 34]
 const PATIENCE = 30_000
