@@ -53,7 +53,7 @@ export function DirectSandboxes({ host }: { host: Host }) {
             variant="default"
             aria-label="Turn on sandboxes directly on this host"
             disabled={Boolean(problem)}
-            onClick={() => openForm("Sandboxes directly on this host", <TurnOn path={path} host={host} warning={offered?.warning ?? ""} />)}
+            onClick={() => openForm("Sandboxes directly on this host", <TurnOn path={path} host={host} offered={offered} />)}
           >
             Turn on
           </Button>
@@ -75,7 +75,8 @@ function aboutMost({ sandboxes, cpuMillis, memoryMb }: NonNullable<Backend["most
 }
 
 /** Says what it means first. If the swarm's server may be on the same computer, it asks once more. */
-function TurnOn({ path, host, warning }: { path: string; host: Host; warning: string }) {
+function TurnOn({ path, host, offered }: { path: string; host: Host; offered?: Backend }) {
+  const isMac = offered?.systems.includes("macos")
   const [said, setSaid] = useState<string | null>(host.besideServer ? "here" : null)
   const [asksAgain, setAsksAgain] = useState(false)
   const [accepted, setAccepted] = useState(false)
@@ -131,8 +132,8 @@ function TurnOn({ path, host, warning }: { path: string; host: Host; warning: st
         </Text>
         <Points size="sm" spacing="xs" withPadding>
           <Points.Item>
-            All sandboxes share this computer's Linux. A mistake in it can let project code out, to other people's sandboxes
-            and everything else here.
+            All sandboxes share this computer's {isMac ? "macOS" : "Linux"}. A mistake in it can let project code out, to other
+            people's sandboxes and everything else here.
           </Points.Item>
           <Points.Item>
             Every program on this computer can connect to what an agent starts on <b>localhost</b>. It can also take the port
@@ -140,17 +141,27 @@ function TurnOn({ path, host, warning }: { path: string; host: Host; warning: st
           </Points.Item>
           <Points.Item>
             They always have the normal network, so they reach other devices at home and services on this computer. They
-            also reach services that only listen on this computer's <b>127.0.0.1</b>, and every container here that has a
-            network, also ports that it doesn't publish.
+            also reach services that only listen on this computer's <b>127.0.0.1</b>
+            {isMac ? "." : ", and every container here that has a network, also ports that it doesn't publish."}
           </Points.Item>
+          {isMac && (
+            <>
+              <Points.Item>
+                <b>A deleted sandbox can leave something behind.</b> macOS doesn't let its account be deleted, so the account is
+                emptied, and only the same person gets it again. A few folders of macOS stay in it, and nobody can check that
+                they are empty. So something could still get from one project of a person into another one of theirs.
+              </Points.Item>
+              <Points.Item>macOS can't limit how much memory a sandbox uses. One can slow down everything else here.</Points.Item>
+            </>
+          )}
           <Points.Item>
             Does this computer get its users from a directory service, such as LDAP? The swarm can't see all of those user
-            numbers. Make sure first that nobody there gets one from 70000 to 99999, also not for containers. They could
-            open the files of sandboxes.
+            numbers. Make sure first that nobody there gets one from 70000 to 99999{isMac ? "" : ", also not for containers"}.
+            They could open the files of sandboxes.
           </Points.Item>
         </Points>
         <Text size="sm">Turn this on only for people and projects you trust.</Text>
-        {warning && <Alert color="yellow">{warning}</Alert>}
+        {offered?.warning && <Alert color="yellow">{offered.warning}</Alert>}
         {host.besideServer ? (
           <Alert color="yellow">The swarm's server runs on this computer too, so there is one more question.</Alert>
         ) : (

@@ -463,12 +463,29 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await picture("machine-off")
   await alex.goto(hostPage)
 
+  // A Mac can't delete accounts, and somebody has to know that first.
+  const left = dialog(alex).getByText("So something could still get from one project of a person into another one of theirs.")
+  const containers = dialog(alex).getByText("every container here that has a network, also ports that it doesn't publish.")
+  accounts.systems = ["macos"]
+  await alex.reload()
+  await turnOn.click()
+  await expect(dialog(alex).getByText("All sandboxes share this computer's macOS.")).toBeVisible()
+  await expect(left).toBeVisible()
+  await expect(dialog(alex).getByText("macOS can't limit how much memory a sandbox uses.")).toBeVisible()
+  await expect(containers).toHaveCount(0)
+  await picture("mac")
+  await choose(dialog(alex), "Cancel")
+  accounts.systems = ["linux"]
+  await alex.reload()
+
   // On another computer than the server, one question is enough.
   await turnOn.click()
+  await expect(dialog(alex).getByText("All sandboxes share this computer's Linux.")).toBeVisible()
+  await expect(left).toHaveCount(0)
   const next = dialog(alex).getByRole("button", { name: /^(Turn on|Continue)$/ })
   await expect(next).toBeDisabled()
   await expect(dialog(alex).getByText("Every program on this computer can connect to what an agent starts on localhost.")).toBeVisible()
-  await expect(dialog(alex).getByText("every container here that has a network, also ports that it doesn't publish.")).toBeVisible()
+  await expect(containers).toBeVisible()
   await picture("first-question")
   await dialog(alex).getByRole("radio", { name: "No, on another computer" }).check()
   await next.click()
