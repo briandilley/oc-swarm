@@ -7,17 +7,21 @@
 //   registry              the port of a real registry on this computer
 //   newest                the versions that are out, one in each line, with the newest first
 //   releases/<version>/   the files of that version
+//   npm/<version>/        its plugin for OpenCode: plugin.tgz, and package.json from in there
 //   hosts/<name>/         the files of any other server, such as hosts/ocswarm.com/install
 //   trouble               lines like "oc-swarm-linux changed": answers for addresses with that in them go wrong
 //   asked                 it writes each address that a machine asked for there
-// It listens on sockets in that folder: `internet` for the machines, `link` for the network between them, and `control`.
+// It listens on sockets in that folder: `internet` for the machines, `ai` for a model server in their own network, `link` for the
+// network between them, and `control`.
 // The last one gives a machine what it should run: ./check-install puts that there, and gets what it said.
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs"
 import http from "node:http"
 import https from "node:https"
 import net from "node:net"
 import { join, normalize } from "node:path"
+import { ai } from "./ai.mjs"
 import { page, spoil } from "./github.mjs"
+import { npm } from "./npm.mjs"
 
 const folder = process.argv[2]
 const at = (...names) => join(folder, ...names)
@@ -31,6 +35,10 @@ function find(host, url) {
     const versions = lines("newest")
     const file = (version, name) => (versions.includes(version) && read("releases", version, name) ? { moved: `https://${FILES}/${version}/${name}` } : undefined)
     const found = page(url, "/briandilley/oc-swarm", { tags: versions, versions, file })
+    if (found !== undefined) return found
+  }
+  if (host === "registry.npmjs.org") {
+    const found = npm(url, lines("newest"), (version, name) => read("npm", version, name))
     if (found !== undefined) return found
   }
   const path = normalize(decodeURIComponent(url.split("?")[0]))
@@ -115,5 +123,6 @@ const control = http.createServer(async (request, answer) => {
 for (const server of [control, internet]) server.requestTimeout = 0
 
 internet.listen(at("internet"))
+http.createServer(ai).listen(at("ai"))
 link.listen(at("link"))
 control.listen(at("control"), () => console.log("ready"))
