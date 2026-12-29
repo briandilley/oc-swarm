@@ -1,5 +1,6 @@
 # Local installations are recorded in skills-lock.json.
-/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/oc-swarm-review/
 
 .DS_Store
 .env
