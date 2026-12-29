@@ -25,8 +25,9 @@ pub const GIT_SETTINGS: &str =
     "[credential]\n\thelper =\n[include]\n\tpath = /etc/gitconfig\n\tpath = ~/.swarm-git\n";
 const LONGEST_LOOK: Duration = Duration::from_secs(3);
 
-const NOT_INSTALLED: &str = "The program that makes accounts for sandboxes isn't installed on this \
-     Mac. The guide \"Use a Mac as a host\" says how to install it.";
+/// No guide says yet how to install the program, and it refuses to work.
+const NOT_INSTALLED: &str = "Agents can't work directly on a Mac yet. Sandboxes on this host can only be \
+     Linux containers, which Docker makes.";
 pub const TURNED_OFF: &str = "The program that makes accounts for sandboxes is turned off on this Mac. \
      Run this there: sudo launchctl bootstrap system /Library/LaunchDaemons/swarm-accounts.plist";
 pub const NOT_ALLOWED: &str = "The user that runs this Mac's worker may not ask the program that makes \

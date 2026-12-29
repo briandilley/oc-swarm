@@ -29,6 +29,10 @@ one is emptied after its sandbox, and only the same person gets it again. This i
 Some of our tests run with Docker Desktop on a Mac with an Intel processor. On one with Apple silicon, we have
 built the worker, but **nobody has used one as a host yet, or tried the service below on any Mac.**
 
+- Nobody has tried everyday tools such as SSH or a database's client through the [proxy](hosts.md#choose-how-sandboxes-connect) on a Mac.
+- Older versions of Docker, such as 20, have no IPv6 in containers. Programs in there can't listen on `::1`, as some development
+  servers do.
+
 There is no download for a Mac yet, so you build the worker yourself.
 
 Install and set up this first:

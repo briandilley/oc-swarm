@@ -33,6 +33,7 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - `./deploy/host` on Fedora and other systems with SELinux, and with Docker as a snap
 - A Mac with Apple silicon as a host, where we have only built the worker so far, or the service for Macs. Sandboxes on a Mac are
   Linux containers
+- Everyday tools such as SSH or a database's client through the proxy, with a Mac as the host
 - OpenCode Mobile on Android
 - OpenCode Desktop. It doesn't load the plugin
 

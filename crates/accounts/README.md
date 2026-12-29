@@ -59,7 +59,7 @@ Outside of that folder, only files of the account's number in the folders of `cr
 
 ## Accounts that stay
 
-**Sandboxes can't run on a Mac yet,** so `check` says no there. The program made, stopped and emptied accounts on one. It has the code to start a sandbox too, but only its unit tests ran there, without root rights. Nobody in the
+**Sandboxes can't run on a Mac yet,** so `check` says no there. A copy with other paths and two fixed accounts made, started, stopped and emptied them on one with root rights, also for our worker. Nobody in the
 background can delete an account on a Mac, not even root. So there, they are emptied and used again.
 [ADR 0067](../../docs/adr/0067-accounts-on-a-mac-stay-with-one-person.md) has the reasons.
 
