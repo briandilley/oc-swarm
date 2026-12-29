@@ -337,11 +337,21 @@ END
   [ "$(process)" != "$before" ] || wrong "the old one still runs"
   cmp "$place/$(version)" /tests/next/swarm-worker || wrong "another worker was installed"
   goes_on
+  # The same one doesn't come again.
   before=$(process)
+  mv "$archive" /tests/right
   works '' ./deploy/host
+  says "The worker of version 1.2.4 is here already."
   says "up to date"
   says "The image swarm-tools stays as it is, from 20"
   [ "$(process)" = "$before" ] || wrong "it started again"
+  mv /tests/right "$archive"
+  # Unless something happened to it.
+  echo damaged >> "$place/$(dirname "$(version)")/agent-daemon.mjs"
+  works '' ./deploy/host
+  says "Downloading the worker, version 1.2.4."
+  cmp "$place/$(dirname "$(version)")/agent-daemon.mjs" /tests/next/agent-daemon.mjs || wrong "it is still damaged"
+  goes_on
 
   # One that was built right, and doesn't work.
   cp /tests/next/swarm-worker /tests/kept

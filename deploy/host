@@ -272,6 +272,14 @@ say_what_restarts() {
 
 get_worker() {
   echo
+  # Its name is the checksum of the download, and it has those of all files that came with it.
+  list=from-$(sum_of worker)
+  if [ -z "$why" ] && [ -n "$now" ] && (cd "$place/$now" && [ -s "$list" ] && checksums -c "$list") >/dev/null 2>&1; then
+    echo "The worker of version $SWARM_VERSION is here already."
+    mkdir "$out/new" && cp "$place/$now"/* "$out/new/" || fail "Nothing was changed."
+    write_service
+    return
+  fi
   say_source "the worker" worker
   if [ -n "$now" ]; then
     echo "The one that runs goes on meanwhile."
@@ -283,9 +291,14 @@ get_worker() {
     build_worker
   else
     (download_file worker "$out/worker.tar.gz") || fail "Nothing was changed."
-    mkdir "$out/new" && tar -xzf "$out/worker.tar.gz" -C "$out/new" --no-same-owner && rm "$out/worker.tar.gz" ||
+    mkdir "$out/new" && tar -xzf "$out/worker.tar.gz" -C "$out/new" --no-same-owner && rm "$out/worker.tar.gz" &&
+      (cd "$out/new" && checksums ./* > "$out/list") && mv "$out/list" "$out/new/$list" ||
       fail "The worker can't be unpacked, as it says above. Nothing was changed."
   fi
+  write_service
+}
+
+write_service() {
   sed "s/^User=.*/User=$user/" ../crates/worker/systemd/swarm-worker.service > "$out/new/swarm-worker.service"
 }
 
