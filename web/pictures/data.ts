@@ -1,0 +1,497 @@
+// What the pictures show: Alex runs the swarm, and Riley's agents work on a greenhouse with sensors. All of it is made
+// up, but only with states and combinations that the real server has too.
+
+import type { Entry } from "../../plugin/src/conversation.ts"
+import type {
+  AgentModels,
+  AiConnection,
+  Changes,
+  ChatgptPlan,
+  ClaudePlan,
+  GitConnection,
+  HostPrograms,
+  HostWithMachines,
+  Machine,
+  MachineSetup,
+  Model,
+  ModelServer,
+  OpenAgentPlan,
+  OpenSession,
+  PartOfCheck,
+  Personal,
+  PlanTask,
+  ProgramOnHost,
+  Protocol,
+  Session,
+  SharedModel,
+  Status,
+} from "../src/api.ts"
+
+/** When all pictures are taken. */
+export const NOW = "2026-12-28T14:20:00Z"
+/** Some minutes before that. */
+const ago = (minutes: number) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString()
+const HOUR = 60
+const DAY = 24 * HOUR
+const GB = 1024 ** 3
+
+/** The server's IDs look like this. */
+const id = (number: number) => `0b9d7c52-4e1f-4a86-9c3d-${String(number).padStart(12, "0")}`
+const TOWER = id(10)
+const TEST_VMS = id(11)
+const GARAGE = id(12)
+const SANDBOX = { tower: id(20), vms: id(21), garage: id(22), import: id(23) }
+const CLAUDE = id(30)
+const CHATGPT = id(31)
+const WORK_KEY = id(32)
+const SHARED = id(33)
+const MISTRAL = id(34)
+const QWEN = id(40)
+const GPT_OSS = id(41)
+const GPT_OSS_SMALL = id(42)
+const DEVSTRAL = id(43)
+export const SESSION = id(50)
+export const PLAN = id(60)
+
+const REPOSITORY = "https://github.com/alex/greenhouse"
+
+const status = (username: string, administrator: boolean): Status => ({
+  setUp: true,
+  fingerprint: null,
+  passkeysAt: null,
+  signInProvider: null,
+  closed: false,
+  backupMadeAt: null,
+  user: { username, administrator, mayAddModels: administrator },
+})
+
+const machine = (id: string, name: string, share: [taken: number, sandboxes: number, running: number, atOnce: number], personal: Personal[]): Machine => ({
+  id,
+  name,
+  system: "linux",
+  state: "online",
+  unavailable: null,
+  full: null,
+  noAgents: null,
+  room: 6,
+  share: { takenSandboxes: share[0], sandboxes: share[1], takenRunning: share[2], running: share[3], exception: false },
+  personal,
+  direct: false,
+  network: "proxy",
+  publicInternet: true,
+  destinations: [],
+})
+const personal = (id: string): Personal => ({ id, name: "Personal sandbox", direct: false, unavailable: null, full: null })
+
+const machines = [
+  machine(GARAGE, "Garage server", [1, 2, 0, 1], [personal(SANDBOX.garage)]),
+  machine(TOWER, "Linux tower", [2, 4, 2, 3], [personal(SANDBOX.tower)]),
+  machine(TEST_VMS, "Test VMs", [1, 4, 1, 2], []),
+]
+const everywhere = machines.map(({ id, name }) => ({ id, name }))
+
+const claudePlans: ClaudePlan[] = [
+  {
+    id: CLAUDE,
+    name: "Claude Max",
+    machines: everywhere,
+    signedIn: true,
+    login: true,
+    signingOut: false,
+    preparing: null,
+    canSignIn: false,
+    usable: true,
+    problem: null,
+    limitedUntil: null,
+  },
+]
+const chatgptPlans: ChatgptPlan[] = [
+  {
+    id: CHATGPT,
+    name: "ChatGPT",
+    machines: everywhere,
+    signedIn: true,
+    signingOut: false,
+    preparing: false,
+    canSignIn: false,
+    usable: true,
+    limited: false,
+    problem: null,
+  },
+]
+const aiConnections: AiConnection[] = [
+  { id: MISTRAL, name: "Mistral key", provider: "compatible", address: "https://api.mistral.ai/v1", hasKey: true, device: null, createdAt: ago(6 * DAY) },
+  { id: WORK_KEY, name: "Work key at OpenRouter", provider: "openrouter", address: null, hasKey: true, device: null, createdAt: ago(20 * DAY) },
+]
+const agentModels: AgentModels = { id: SHARED, machines: machines.map(({ id }) => id), outdated: [] }
+const sharedModels: Model[] = [
+  { id: DEVSTRAL, name: "Devstral Small 24B" },
+  { id: GPT_OSS, name: "gpt-oss 120B" },
+  { id: QWEN, name: "Qwen3 Coder 30B" },
+]
+
+const session = (title: string, on: { machine: string; sandbox: string; own?: true }, model: { from: string; model: string; name?: string }, more: Partial<Session>): Session => {
+  const number = (more.id ?? id(59)).slice(-2)
+  return {
+    id: id(59),
+    title,
+    machineId: on.machine,
+    machineName: machines.find(({ id }) => id === on.machine)!.name,
+    sandboxId: on.sandbox,
+    sharesSandbox: !on.own,
+    folder: on.own ? "/workspace" : `/workspace/${id(Number(number))}`,
+    aiConnectionId: model.from,
+    model: model.model,
+    modelName: model.name ?? model.model,
+    next: null,
+    repository: REPOSITORY,
+    branch: null,
+    createdAt: ago(12),
+    activeAt: ago(1),
+    state: "idle",
+    stopping: false,
+    problem: null,
+    waits: null,
+    stoppedBecause: null,
+    stoppedNote: null,
+    needsConnection: false,
+    modelGone: false,
+    endedBecause: null,
+    offline: false,
+    behind: false,
+    sandboxState: null,
+    sandboxNote: null,
+    endedPrograms: null,
+    delegation: null,
+    background: null,
+    ...more,
+  }
+}
+const asleep = {
+  sandboxState: "asleep",
+  sandboxNote: "Your sandbox is asleep. Its files are safe. Your next prompt wakes it up.",
+} as const
+
+const flaky = session(
+  "Fix the flaky readings test",
+  { machine: TOWER, sandbox: SANDBOX.tower },
+  { from: WORK_KEY, model: "mistralai/devstral-medium" },
+  { id: SESSION, state: "asking", createdAt: ago(4), activeAt: ago(1) },
+)
+const sessions: Session[] = [
+  flaky,
+  session("Add a chart of the last 24 hours", { machine: TEST_VMS, sandbox: SANDBOX.vms, own: true }, { from: CLAUDE, model: "opus" }, { id: id(51), state: "working", activeAt: ago(3) }),
+  session("Warn when a greenhouse gets too cold", { machine: TOWER, sandbox: SANDBOX.tower }, { from: SHARED, model: QWEN, name: "Qwen3 Coder 30B" }, { id: id(52), activeAt: ago(33) }),
+  session("Import old readings from CSV files", { machine: TOWER, sandbox: SANDBOX.import, own: true }, { from: SHARED, model: GPT_OSS, name: "gpt-oss 120B" }, { id: id(53), activeAt: ago(3 * HOUR + 8) }),
+  session("Explain how to connect a new sensor", { machine: GARAGE, sandbox: SANDBOX.garage }, { from: CHATGPT, model: "gpt-6.2-sol" }, { id: id(54), activeAt: ago(20 * HOUR + 41), ...asleep }),
+  session("Show humidity on the dashboard", { machine: GARAGE, sandbox: SANDBOX.garage }, { from: CLAUDE, model: "sonnet" }, { id: id(55), activeAt: ago(22 * HOUR + 5), ...asleep }),
+]
+
+const open: OpenSession = {
+  ...flaky,
+  used: { input: 29_800, output: 1_240, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0.014, unpriced: false, plan: false },
+  waiting: [],
+  answered: [],
+}
+
+const ANSWER = `The code is fine, but the test depends on the clock. The test and \`lastHour\` each read the time. If a millisecond passes in between, the oldest reading is just over an hour old and gets left out.
+
+I'll let \`lastHour\` take the time as an argument, so that both use the same one.`
+
+/** Only the line of a tool is in the pictures, and not what it did in detail. */
+const tool = (name: string, path: string, text = ""): Entry[] => {
+  const id = `msg_1-${name}-${path}`
+  return [
+    { type: "tool", id, name },
+    { type: "input", id, input: { path } },
+    { type: "result", id, failed: false, text },
+  ]
+}
+const TEST = { command: "npm test -- readings" }
+const steps: Entry[] = [
+  { type: "prompt", id: "prompt", text: "The readings test fails about once in twenty runs. Find out why and fix it." },
+  { type: "started" },
+  ...tool("read", "src/readings.ts"),
+  ...tool("read", "tests/readings.test.ts"),
+  { type: "text", id: "text-msg_1-0", text: ANSWER },
+  ...tool("edit", "src/readings.ts", "Edited src/readings.ts (1 replacement)"),
+  ...tool("edit", "tests/readings.test.ts", "Edited tests/readings.test.ts (1 replacement)"),
+  { type: "tool", id: "msg_2-shell", name: "shell" },
+  { type: "input", id: "msg_2-shell", input: TEST },
+  { type: "asks", id: "per_1", tool: "msg_2-shell", name: "shell", input: TEST, similar: ["npm test *"], subagent: false },
+]
+/** Everything that happened in the open session, as the server sends it. */
+export const entries: Entry[] = [...steps.map((step, index) => ({ number: index + 1, ...step })), { type: "ready" }]
+
+const changes: Changes = {
+  files: [
+    {
+      path: "src/readings.ts",
+      kind: "changed",
+      added: 2,
+      removed: 2,
+      patch: `@@ -3,7 +3,7 @@
+ const HOUR = 60 * 60 * 1000
+${" "}
+ /** The readings of the last hour, oldest first. */
+-export function lastHour(readings: Reading[]) {
+-  const since = Date.now() - HOUR
++export function lastHour(readings: Reading[], now = Date.now()) {
++  const since = now - HOUR
+   return readings.filter(({ at }) => at >= since)
+ }`,
+      note: null,
+    },
+    {
+      path: "tests/readings.test.ts",
+      kind: "changed",
+      added: 1,
+      removed: 1,
+      patch: `@@ -8,5 +8,5 @@
+ test("keeps the readings of the last hour", () => {
+   const now = Date.now()
+   const readings = [now - HOUR - 1, now - HOUR, now].map((at) => ({ at, celsius: 21 }))
+-  expect(lastHour(readings)).toHaveLength(2)
++  expect(lastHour(readings, now)).toHaveLength(2)
+ })`,
+      note: null,
+    },
+  ],
+  more: 0,
+  ignored: 0,
+}
+
+const task = (number: number, more: Pick<PlanTask, "title" | "brief" | "machineId" | "connectionName" | "model"> & Partial<PlanTask>): PlanTask => ({
+  id: id(number),
+  machineName: machines.find(({ id }) => id === more.machineId)!.name,
+  sandboxName: null,
+  git: false,
+  modelName: more.model,
+  repository: REPOSITORY,
+  branch: null,
+  tools: [],
+  state: "waiting",
+  problem: "",
+  replacedBy: null,
+  replacedModel: null,
+  session: null,
+  ...more,
+})
+const plan: OpenAgentPlan = {
+  id: PLAN,
+  version: 1,
+  device: "Riley's laptop",
+  proposedAt: ago(2),
+  hours: 4,
+  messages: 30,
+  messagesSent: 0,
+  approvedAt: null,
+  endsAt: null,
+  endedAt: null,
+  endedBecause: null,
+  mostHours: 24,
+  mostMessages: 200,
+  tasks: [
+    task(61, {
+      title: "Send warnings from the server",
+      brief: "Send a warning when a greenhouse stays below its lowest temperature for ten minutes. Add tests. Tell the other agent what a warning looks like.",
+      machineId: TOWER,
+      connectionName: "Shared local models",
+      model: QWEN,
+      modelName: "Qwen3 Coder 30B",
+    }),
+    task(62, {
+      title: "Show warnings on the dashboard",
+      brief: "Show open warnings at the top of the dashboard, the newest first. Ask the other agent what a warning looks like before you start.",
+      machineId: TEST_VMS,
+      connectionName: "Claude Max",
+      model: "opus",
+    }),
+  ],
+}
+
+const everyone = [{ holder: "everyone", name: "Everyone" }]
+const model = (id: string, model: string, name: string, protocol: Protocol, context: number): SharedModel => ({
+  id,
+  model,
+  name,
+  protocol,
+  context,
+  longestAnswer: 32_000,
+  tools: true,
+  pictures: false,
+  published: true,
+  mostRequests: null,
+  access: everyone,
+  limits: [],
+})
+const server = (number: number, more: Omit<ModelServer, "id" | "hasKey" | "owner" | "createdAt">): ModelServer => ({
+  id: id(number),
+  hasKey: false,
+  owner: "alex",
+  createdAt: ago(12 * DAY),
+  ...more,
+})
+const modelServers = [
+  server(71, {
+    name: "llama.cpp in the attic",
+    address: "http://192.168.1.31:8080/",
+    hostId: null,
+    hostName: null,
+    mostRequests: 1,
+    models: [model(DEVSTRAL, "devstral-small-24b", "Devstral Small 24B", "chat-completions", 131_072)],
+  }),
+  server(72, {
+    name: "Ollama in the office",
+    address: "http://192.168.1.20:11434/",
+    hostId: null,
+    hostName: null,
+    mostRequests: 2,
+    models: [model(GPT_OSS_SMALL, "gpt-oss:20b", "gpt-oss 20B", "ollama", 131_072), model(QWEN, "qwen3-coder:30b", "Qwen3 Coder 30B", "ollama", 131_072)],
+  }),
+  server(73, {
+    name: "vLLM on our own GPU",
+    address: "http://127.0.0.1:8000/",
+    hostId: id(82),
+    hostName: "GPU box",
+    mostRequests: 16,
+    models: [model(GPT_OSS, "openai/gpt-oss-120b", "gpt-oss 120B", "chat-completions", 131_072)],
+  }),
+]
+
+const noLimits = { maxRunning: null, maxCpuMillis: null, maxMemoryMb: null, maxStorageMb: null }
+const nothing = { sandboxes: 0, running: 0, cpuMillis: 0, memoryMb: 0, storageBytes: 0 }
+const machineOn = (hostId: string, id: string, name: string, backend: string): MachineSetup => ({
+  id,
+  hostId,
+  name,
+  system: "linux",
+  draining: false,
+  hostDraining: false,
+  usage: null,
+  taken: nothing,
+  stillNormal: 0,
+  unknownNetworks: 0,
+  backend,
+  image: "debian:stable",
+  cpuMillis: 2000,
+  memoryMb: 4096,
+  network: "proxy",
+  publicInternet: true,
+  destinations: [],
+  ...noLimits,
+  maxSandboxes: null,
+  personSandboxes: 4,
+  personRunning: 2,
+  sandboxAgents: 4,
+})
+const host = (number: number, name: string, used: { processors: number; cpu: number; memory: [used: number, all: number]; disk: [used: number, all: number] } | null, machines: MachineSetup[]): HostWithMachines => ({
+  id: id(number),
+  name,
+  joined: true,
+  platform: "linux x86_64",
+  workerVersion: "0.1.0",
+  lastSeenAt: used ? NOW : ago(16 * HOUR),
+  mayWorkUntil: used ? null : ago(16 * HOUR - 10),
+  needsUpdate: null,
+  tellsNetworks: true,
+  reachesModels: true,
+  untestedOpenCode: null,
+  draining: false,
+  revoked: false,
+  direct: false,
+  besideServer: false,
+  outageLimitSeconds: 600,
+  backends: [],
+  online: used !== null,
+  usage: used && {
+    processors: used.processors,
+    cpuPercent: used.cpu,
+    memoryUsedBytes: used.memory[0] * GB,
+    memoryBytes: used.memory[1] * GB,
+    disks: [{ path: "/", usedBytes: used.disk[0] * GB, bytes: used.disk[1] * GB }],
+  },
+  ...noLimits,
+  agentCpuMillis: 2000,
+  agentMemoryMb: 2048,
+  idleMinutes: 30,
+  mostAwakeHours: 8,
+  machines,
+  taken: nothing,
+})
+const hosts = [
+  host(80, "Attic", null, [machineOn(id(80), id(13), "Old laptop", "docker")]),
+  host(81, "Garage", { processors: 8, cpu: 6, memory: [9, 32], disk: [412, 512] }, [machineOn(id(81), GARAGE, "Garage server", "docker")]),
+  host(82, "GPU box", { processors: 32, cpu: 38, memory: [71, 128], disk: [930, 2048] }, []),
+  host(83, "Tower", { processors: 24, cpu: 57, memory: [41, 64], disk: [350, 1024] }, [
+    machineOn(id(83), TOWER, "Linux tower", "docker"),
+    machineOn(id(83), TEST_VMS, "Test VMs", "qemu"),
+  ]),
+]
+
+const PARTS: PartOfCheck["part"][] = ["packages", "fits", "basics", "sandbox", "claude", "chatgpt", "back"]
+const runs = ({ id, name, online }: HostWithMachines, more: Partial<ProgramOnHost> = {}): ProgramOnHost => ({
+  id,
+  name,
+  online,
+  openCode: "2.6.7",
+  state: "current",
+  percent: 0,
+  problem: "",
+  cantStart: "",
+  chosen: true,
+  change: null,
+  goesBackTo: null,
+  canRetry: false,
+  untested: null,
+  ...more,
+})
+const programs: HostPrograms = {
+  openCode: "2.6.7",
+  program: "ab12",
+  goesBackTo: ["2.6.4"],
+  mark: "now",
+  hosts: hosts.map((host) =>
+    host.name === "Garage"
+      ? runs(host, {
+          openCode: "2.7.2",
+          state: "ready",
+          chosen: false,
+          goesBackTo: "2.6.7",
+          untested: { since: ago(26 * HOUR), failingPlans: [], missesFixes: false, canTakeOwn: true },
+        })
+      : runs(host),
+  ),
+  newer: { tested: "2.6.7", looks: true, lookedAt: ago(5 * HOUR), problem: "", newest: { version: "2.7.2", publishedAt: ago(3 * DAY + 4 * HOUR), fitsClaude: true } },
+  tries: {
+    builder: "ready",
+    restarts: false,
+    running: null,
+    last: { version: "2.7.2", state: "passed", parts: PARTS.map((part) => ({ part, state: "passed" })), problem: "", endedAt: ago(26 * HOUR + 9), program: "cd34", outdated: false },
+  },
+}
+
+/** What the server answers, by the method and path of a request. */
+const both = {
+  "GET /ai-connections": aiConnections,
+  "GET /claude-plans": claudePlans,
+  "GET /chatgpt-plans": chatgptPlans,
+  "GET /agent-models": agentModels,
+  [`GET /ai-connections/${WORK_KEY}/models`]: [{ id: "mistralai/devstral-medium", name: "Mistral: Devstral Medium" }] satisfies Model[],
+  [`GET /ai-connections/${SHARED}/models`]: sharedModels,
+  "GET /git-connections": [] satisfies GitConnection[],
+  "GET /machines": machines,
+  "GET /sandboxes": [],
+  "GET /sessions": sessions,
+  "GET /sessions/missing": [],
+  [`GET /sessions/${SESSION}`]: open,
+  [`POST /sessions/${SESSION}/changes`]: changes,
+  "GET /delegations": [],
+  [`GET /delegations/${PLAN}`]: plan,
+  "GET /model-servers": modelServers,
+  "GET /model-hosts": [],
+  "GET /hosts": hosts,
+  "GET /programs": programs,
+}
+export const riley: Record<string, unknown> = { ...both, "GET /status": status("riley", false) }
+export const alex: Record<string, unknown> = { ...both, "GET /status": status("alex", true) }

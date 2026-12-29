@@ -9,7 +9,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "check": "tsc",
-    "test": "playwright test"
+    "test": "playwright test",
+    "pictures": "tsc -p pictures && node pictures/take.ts"
   },
   "dependencies": {
     "@mantine/core": "^9.9.2",
