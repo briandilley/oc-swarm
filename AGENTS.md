@@ -19,8 +19,13 @@ pull request:
   screen.
 - **Something new:** put it where its reader looks for it, and link it from `docs/guide/README.md`. Only what sets the swarm apart goes
   into `README.md` and onto the website.
-- **The website** only says what the README and the guides say, in the same words, and links to them for the rest. It uses their
-  pictures and loads nothing from other servers. Its part "What works today" has to match `docs/guide/status.md`.
+- **Always keep the website up to date.** [ocswarm.com](https://ocswarm.com/) is `site/index.html`, written by hand, and nothing updates
+  it by itself. With every change to the README or a guide, look whether the website says the same thing, and change it in the same
+  commit. Look above all at its install steps, commands, AI services, and "What works today", which has to match
+  `docs/guide/status.md`. A push to `main` publishes it.
+- **What belongs on the website:** only what the README and the guides say too, in the same words, with links to them for the rest. It
+  uses their pictures and loads nothing from other servers. After a change, look at it on a phone's width and a wide one, by day and
+  by night.
 - **A page or OpenCode looks different:** take its picture again, with `npm run pictures` in `web/`, or `plugin/pictures/run`. Look at the
   picture before you commit it.
 - **Something was tried for real, or a limit went away:** change `docs/guide/status.md`. Never claim more there than was tried.
