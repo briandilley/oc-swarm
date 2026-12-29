@@ -62,8 +62,8 @@ Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
 `./deploy/start --build` builds the server from the source in your copy, instead of downloading it. `./deploy/upgrade`, `./deploy/restore` and
 `./deploy/host` know `--build` too. It takes some minutes, and needs about 8 GB where Docker keeps its files.
 
-This also happens by itself if your copy isn't exactly a published version, for example because you changed something. Each script says
-which of the two it does, and why.
+This also happens by itself if your copy has changes that are in no published version, for example your own. Newer guides alone don't count.
+Each script says which of the two it does, and why.
 
 ## Without the internet
 

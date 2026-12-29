@@ -43,7 +43,7 @@ service `swarm-worker`. It also gets the image `swarm-tools`, which sandboxes ca
 | `--build` | Builds everything from your copy of the repository instead of downloading it. See below |
 | `--join-again` | Joins with a new code, although the computer is a host already. The page adds this after **Create a new code** |
 
-**Building instead of downloading:** with `--build`, or if your copy of the repository isn't exactly a published version, Docker builds the
+**Building instead of downloading:** with `--build`, or if your copy of the repository has changes that are in no published version, Docker builds the
 worker and `swarm-tools`. That needs 6 GB of free space, and Docker's part for building, which Docker's own packages have. With those of Debian
 or Ubuntu, also install `docker-buildx`. It took 7 minutes on a computer with 4 processors and 4 GB of memory, and can take much longer on
 a small one.

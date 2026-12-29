@@ -649,6 +649,54 @@ async fn a_new_server_is_downloaded_or_nothing_starts() {
     assert!(builder.exists());
 }
 
+/// Guides come out without a version, so most copies are some commits after the newest one.
+#[tokio::test]
+async fn newer_guides_change_nothing_about_a_server() {
+    let home = Installation::new().await;
+    home.has_downloads();
+    home.comes_from_git().await;
+    home.git("switch -q -c develop").await;
+    let program = home.program("first", "");
+    let version = "0.1.0-beta.1";
+    home.publish_beta_with(version, "deploy/notes", "one", |commit| {
+        home.build_downloads(version, commit, &program, "amd64")
+    })
+    .await;
+    home.git("fetch -q origin").await;
+    home.git("merge -q --ff-only v0.1.0-beta.1").await;
+    let push = async |file: &str, contents: &str| {
+        home.write(file, contents);
+        home.git("add -A").await;
+        home.git("commit -q -m Next").await;
+        home.git("push -q origin HEAD:refs/heads/main HEAD:refs/heads/develop")
+            .await;
+    };
+    push("deploy/notes.md", "better").await;
+    fs::remove_file(home.path("stand-in/images/oc-swarm-server:local")).unwrap();
+    let started = home.run("start", &[]).await;
+    assert!(started.worked, "{}", started.text);
+    let says = "Downloading the server, version 0.1.0-beta.1.";
+    assert!(started.text.contains(says), "{}", started.text);
+    assert_eq!(home.runs(), program);
+
+    // Someone pulls more guides. Nothing starts again.
+    let process = home.read("stand-in/process");
+    push("deploy/notes.md", "even better").await;
+    let same = home.run("upgrade", &["backups"]).await;
+    let says = "The server runs this version already";
+    assert!(same.worked && same.text.contains(says), "{}", same.text);
+    assert_eq!(home.read("stand-in/process"), process);
+
+    // With something that runs, it isn't that version any more.
+    home.next_version("");
+    push("deploy/notes", "two").await;
+    let built = home.run("upgrade", &["backups"]).await;
+    assert!(built.worked, "{}", built.text);
+    let says = "from source, because this copy has changes that are in no published version";
+    assert!(built.text.contains(says), "{}", built.text);
+    assert_ne!(home.runs(), program);
+}
+
 /// `start` and `backup` are part of the source, so the old server needs the old one.
 #[tokio::test]
 async fn after_a_failed_upgrade_the_source_fits_the_server_again() {

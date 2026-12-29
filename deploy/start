@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts the server and its database, then waits until they are ready.
 # After updating the source, use ./upgrade instead. Settings are in the environment or in .env here.
-# What isn't here yet, it downloads, or builds if this copy isn't exactly a published version.
+# What isn't here yet, it downloads, or builds if this copy has changes that are in no published version.
 #   ./start --build
 # always builds it. ./upgrade also does that for a server that is here already.
 #   ./start --check

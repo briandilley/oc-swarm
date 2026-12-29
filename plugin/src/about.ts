@@ -17,6 +17,15 @@ const CAN_BE_FETCHED = /^\d+\.\d+\.\d+(-beta\.\d+)?(\+(\d+\.)?[0-9a-f]{8,40})?$/
 const NAME = "swarm-plugin"
 /** The maintainers decide what is on these. Anyone's commit can be at the same address, from a pull request. */
 const CHECKED = ["main", "develop"]
+/** What comes out without a version, as in the script `version`. */
+export const NO_CODE = [
+  ":(exclude)docs",
+  ":(exclude)site",
+  ":(exclude,glob)**/*.md",
+  ":(exclude)LICENSE",
+  ":(exclude)web/pictures",
+  ":(exclude)plugin/pictures",
+]
 
 export type Versions = {
   /** Missing on older servers. */
@@ -81,11 +90,11 @@ async function versionsOf({ from, commit }: Installed, server: string | undefine
     // Only the commits and their names, without any files.
     const clone = ["clone", "-q", "--bare", "--filter=tree:0", "--", address.slice(4), folder]
     if ((await run("git", clone, PATIENCE_FOR_COMMITS)) === undefined) return unnamed
-    const here = await nameOf(commit, git, commitOf)
+    const here = await nameOf(commit, git, commitOf, (one) => sameCode(folder, one, commit))
     if (!here) return unnamed
     if (!canBeFetched) return { server, here }
     const target = await commitOf(hash ?? `refs/tags/v${server}`)
-    if (target === commit) return { server, here }
+    if (target === commit || (target && (await sameCode(folder, target, commit)))) return { server, here }
     const checks = CHECKED.map((branch) => git("merge-base", "--is-ancestor", target ?? "", `refs/heads/${branch}`))
     // The server doesn't get to choose what people run.
     if (!target || (await Promise.all(checks)).every((one) => one === undefined)) return { server, here }
@@ -102,10 +111,14 @@ async function versionsOf({ from, commit }: Installed, server: string | undefine
   }
 }
 
+/** Git gets the few folders that differ, which the copy without files doesn't have. */
+const sameCode = async (folder: string, one: string, other: string) =>
+  (await run("git", ["--git-dir", folder, "diff", "--quiet", one, other, "--", ".", ...NO_CODE], PATIENCE_FOR_COMMITS)) !== undefined
+
 type Ask = (...args: string[]) => Promise<string | undefined>
 
 /** What the script `version` would say in a copy with this commit. */
-async function nameOf(commit: string, git: Ask, commitOf: Ask) {
+async function nameOf(commit: string, git: Ask, commitOf: Ask, runsTheSame: (one: string) => Promise<boolean>) {
   const short = await git("rev-parse", "--verify", "-q", "--short=8", `${commit}^{commit}`)
   if (!short) return
   const found = await git("describe", "--long", "--abbrev=8", "--match", "v[0-9]*", commit)
@@ -115,5 +128,5 @@ async function nameOf(commit: string, git: Ask, commitOf: Ask) {
   const stable = await git("describe", "--abbrev=0", "--match", "v[0-9]*", "--exclude", "*-*", `refs/tags/v${tag}`)
   const isStable = stable && (await commitOf(`refs/tags/${stable}`)) === (await commitOf(`refs/tags/v${tag}`))
   const name = isStable ? stable.slice(1) : tag
-  return since === "0" ? name : `${name}+${since}.${short}`
+  return since === "0" || (await runsTheSame(`refs/tags/v${tag}`)) ? name : `${name}+${since}.${short}`
 }

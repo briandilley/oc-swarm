@@ -65,10 +65,13 @@ fi
 database_image=postgres:17-alpine
 
 # Which version this source is, for what is downloaded or built.
-SWARM_VERSION=$(../version 2>/dev/null) || SWARM_VERSION=unknown
-SWARM_COMMIT=
-[ "$SWARM_VERSION" = unknown ] || SWARM_COMMIT=$(git rev-parse HEAD)
-export SWARM_VERSION SWARM_COMMIT
+# The commit is that of the version, also if this copy has newer guides.
+read_version() {
+  SWARM_VERSION=$(../version 2>/dev/null) || SWARM_VERSION=unknown
+  SWARM_COMMIT=$(../version --commit 2>/dev/null) || SWARM_COMMIT=
+  export SWARM_VERSION SWARM_COMMIT
+}
+read_version
 
 # What an image says about itself: `version` or `revision`, which is the commit. Nothing if it is from
 # before there were versions. Also works for a container.

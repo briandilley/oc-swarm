@@ -3,7 +3,7 @@
 #   ./deploy/upgrade /path/for/backups
 # Without a folder, it uses SWARM_BACKUP_FOLDER like ./backup. If anything fails, the version
 # from before goes on with everything it had, and its source comes back too.
-# It downloads the new version, or builds it if this copy isn't exactly a published one.
+# It downloads the new version, or builds it if this copy has changes that are in no published one.
 #   ./deploy/upgrade --build /path/for/backups
 # always builds it.
 #   ./deploy/upgrade --without-update /path/for/backups
@@ -47,6 +47,8 @@ runs_this() {
 fit_source() {
   fits=$(label_of revision "$image")
   [ -n "$fits" ] && git cat-file -e "$fits^{commit}" 2>/dev/null || fits=$was
+  # The one from before may have had newer guides, and nothing else that was new.
+  ! ../version --same-code "$fits" "$was" || fits=$was
   [ "$fits" != "$(git rev-parse HEAD)" ] || return 0
   # Both leave changes of anyone alone. The branch stays, because it says what this copy follows.
   if git symbolic-ref -q HEAD >/dev/null; then
@@ -61,8 +63,7 @@ if [ -n "$update" ]; then
   was=$(git rev-parse HEAD) || exit 1
   SWARM_UPGRADING=yes ../update ||
     fail "The server still runs as before. To use this source as it is: ./deploy/upgrade --without-update"
-  SWARM_VERSION=$(../version)
-  SWARM_COMMIT=$(git rev-parse HEAD)
+  read_version
   if runs_this; then
     echo "The server runs this version already."
     exit

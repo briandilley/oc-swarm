@@ -55,6 +55,7 @@ Ask the maintainers before you get a new copy, because a new copy can't notice i
 - **In a terminal:** `/usr/local/lib/swarm-worker/swarm-worker --version` on a host, or `./version` in a copy of the repository.
 
 `0.1.0-beta.2+3.af79cc89` means three commits after `0.1.0-beta.2`, and `0.0.0+af79cc89` is a commit from before the first version.
+A copy with only newer guides is still `0.1.0-beta.2`.
 
 ## The hosts
 

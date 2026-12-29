@@ -406,6 +406,50 @@ fn a_version_says_how_far_it_is_from_the_last_one() {
     assert_eq!(project.version("work/archive"), "unknown");
 }
 
+/// Otherwise, whoever clones after a change to the guides would build everything.
+#[test]
+fn newer_guides_alone_are_still_the_same_version() {
+    let project = Project::new();
+    let ask = |copy: &str, arguments: &[&str]| {
+        let mut command = project.command("./version", &project.path(copy));
+        command.args(arguments);
+        ended(command)
+    };
+    let commit_of = |copy: &str| ask(copy, &["--commit"]).text.trim().to_owned();
+    project.push("develop");
+    let released = project.head("work");
+    for file in ["docs/guide/new.md", "site/index.html", "crates/README.md"] {
+        project.change(file, "Say it better");
+        assert_eq!(project.version_of("develop"), "0.1.0-beta.1", "{file}");
+        assert_eq!(commit_of("work"), released);
+        assert!(ask("work", &["--is", "0.1.0-beta.1"]).worked);
+    }
+    project.clone("riley", &["--branch", "develop"]);
+    let newer = project.head("riley");
+    let riley = |arguments: &[&str]| project.update("riley", arguments);
+    // The second is what a host's owner types, with the version of the server.
+    riley(&[]).says("newest beta already: 0.1.0-beta.1");
+    riley(&["0.1.0-beta.1"]).says("0.1.0-beta.1 already");
+    assert_eq!(project.head("riley"), newer);
+
+    // Nobody else has this, not even if it is only a guide.
+    let short = project.at("riley", &["rev-parse", "--short=8", "HEAD"]);
+    fs::write(project.path("riley/site/index.html"), "mine").unwrap();
+    let changed = format!("0.1.0-beta.1+3.{short}.changed");
+    assert_eq!(project.version("riley"), changed);
+    assert!(!ask("riley", &["--is", "0.1.0-beta.1"]).worked);
+    project.at("riley", &["checkout", "-q", "."]);
+
+    // Something that runs comes after the guides, and then more guides.
+    let code = project.commit("Two\n\nRefs #7");
+    assert!(project.version_of("develop").starts_with("0.1.0-beta.1+4."));
+    assert_eq!(commit_of("work"), code);
+    assert!(!ask("work", &["--is", "0.1.0-beta.1"]).worked);
+    let last = project.change("docs/more.md", "Explain it");
+    assert!(project.version_of("develop").starts_with("0.1.0-beta.1+5."));
+    assert_eq!(commit_of("work"), last);
+}
+
 #[test]
 fn each_push_that_changes_code_is_the_next_version() {
     let project = Project::new();
@@ -524,13 +568,9 @@ fn a_fix_for_a_stable_version_goes_to_main_and_back() {
         .update("riley", &["beta"])
         .says("0.1.2-beta.2 now. Before, it was 0.1.1.");
 
-    // With GitHub's button, main has a commit of its own.
+    // With GitHub's button, main has a commit of its own, which changes nothing.
     let merged = project.merge("develop", "main");
-    let short = &merged[..8];
-    assert_eq!(
-        project.version_of(&merged),
-        format!("0.1.2-beta.2+1.{short}")
-    );
+    assert_eq!(project.version_of(&merged), "0.1.2-beta.2");
     assert_eq!(project.push("main"), "0.1.2");
     assert_eq!(project.version_of(&merged), "0.1.2");
     assert_eq!(project.version_of("develop"), "0.1.2-beta.2");

@@ -25,7 +25,7 @@ choose_source() {
         *ownership* | *"owned by"*) why="Git doesn't read a copy that belongs to another user. To download instead, run this as that one" ;;
       esac ;;
     *changed) why="files of this copy were changed" ;;
-    *+*) why="this copy isn't exactly a published version" ;;
+    *+*) why="this copy has changes that are in no published version" ;;
   esac
   [ -z "$why" ] || return 0
   # Whatever else the message says, only whole lines of this form count.

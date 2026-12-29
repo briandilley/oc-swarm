@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
-import { versionsWith } from "../src/about.ts"
+import { NO_CODE, versionsWith } from "../src/about.ts"
 
 const folder = mkdtempSync(join(tmpdir(), "riley's copy "))
 after(() => rmSync(folder, { recursive: true, force: true }))
@@ -15,12 +15,19 @@ const git = (...args: string[]) => {
   const as = ["-c", "user.name=Alex", "-c", "user.email=alex@example.test"]
   return execFileSync("git", ["-C", folder, ...as, ...args], { env, encoding: "utf8" }).trim()
 }
-const commit = (text: string) => {
-  writeFileSync(join(folder, "file"), text)
+const commit = (text: string, file = "file") => {
+  mkdirSync(join(folder, file, ".."), { recursive: true })
+  writeFileSync(join(folder, file), text)
   git("add", "-A")
   git("commit", "-qm", text)
 }
-cpSync(fileURLToPath(new URL("../../version", import.meta.url)), join(folder, "version"))
+const script = fileURLToPath(new URL("../../version", import.meta.url))
+cpSync(script, join(folder, "version"))
+
+test("the plugin and the script agree on what comes out without a version", () => {
+  const [, list] = /^NO_CODE='([^']+)'/m.exec(readFileSync(script, "utf8")) ?? []
+  assert.deepEqual(NO_CODE, list?.split("\n"))
+})
 
 test("the plugin knows its version, and how to get the server's", async () => {
   assert.deepEqual(await versionsWith("0.1.0", folder), { server: "0.1.0", here: undefined })
@@ -59,6 +66,7 @@ test("a plugin that OpenCode installed knows its version too, and how to get the
   git("switch", "-q", "main")
 
   const cache = join(folder, "cache")
+  writeFileSync(join(folder, ".git/info/exclude"), "/cache/")
   const address = `git+file://${folder.replaceAll(" ", "%20")}`
   const install = (commit: string, more: string) => {
     const from = `${address}#${more}`
@@ -94,6 +102,19 @@ test("a plugin that OpenCode installed knows its version too, and how to get the
   install(two!, "path:plugin")
   for (const server of [`0.2.0+1.${theirs.slice(0, 8)}`, "0.9.0", "0.1.0+changed", "0.1.0; rm -rf ~", "development"])
     assert.deepEqual(await stable(server), { server, here: "0.2.0" })
+
+  // Newer guides are still the same version. Like GitHub, this one leaves out the files, and gives them if someone asks.
+  git("config", "uploadpack.allowFilter", "true")
+  git("config", "uploadpack.allowAnySHA1InWant", "true")
+  commit("better", "docs/guide/new.md")
+  commit("better", "README.md")
+  const guides = install(git("rev-parse", "HEAD"), "path:plugin")
+  assert.deepEqual(await guides("0.2.0"), { server: "0.2.0", here: "0.2.0" })
+  assert.deepEqual(await versionsWith("0.2.0", folder), { server: "0.2.0", here: "0.2.0" })
+  assert.equal((await guides("0.1.0")).update, to("v0.1.0", "path:plugin"))
+  commit("fourth")
+  const four = git("rev-parse", "HEAD")
+  assert.equal((await install(four, "path:plugin")()).here, `0.2.0+3.${four.slice(0, 8)}`)
 
   // Without the repository, it only says what it knows.
   const alone = async (server: string) => {

@@ -1,12 +1,18 @@
 #!/bin/sh
 # Says which version of OpenCode Swarm this source is, for everything that is built from it:
-#   0.1.0-beta.2              exactly that version
+#   0.1.0-beta.2              that version, perhaps with newer guides
 #   0.1.0-beta.2+3.af79cc89   three commits later, at that one
 #   0.1.0-beta.2+changed      with changes that nobody else has
 # Only the tags in Git know the number. No file has it, so a stable version can be the same commit as
 # the beta that it was. See docs/releasing.md.
+# Guides, the website and pictures come out without a version. So a copy with nothing else new is still that version, and
+# gets the same downloads.
+#   ./version --commit
+# says which commit it is then: the one of that version, or else the one that is here.
 #   ./version --is 0.1.0-beta.2
-# only says by its result whether this is the same source. A stable version and its beta are.
+# only says by its result whether this runs the same. A stable version and its beta do.
+#   ./version --same-code <commit> <commit>
+# does that for any two commits.
 #   ./version --follows
 # says what this copy follows, which is the branch that it is on: `stable` for main, and `beta` for develop.
 #   ./version --newest [stable | beta]
@@ -27,6 +33,20 @@ if ! [ -e .git ] || ! commit=$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/
   echo unknown
   exit
 fi
+
+# What nobody runs. This is the only place that knows it, besides a copy in plugin/src/about.ts, which a test compares.
+NO_CODE=':(exclude)docs
+:(exclude)site
+:(exclude,glob)**/*.md
+:(exclude)LICENSE
+:(exclude)web/pictures
+:(exclude)plugin/pictures'
+same_code() (
+  # Git gets the stars, and not the shell.
+  set -f
+  # shellcheck disable=SC2086 # One word for each line.
+  git diff --quiet "$1" "$2" -- . $NO_CODE 2>/dev/null
+)
 
 follows() {
   case $(git symbolic-ref -q --short HEAD) in main) echo stable ;; develop) echo beta ;; *) return 1 ;; esac
@@ -98,6 +118,7 @@ case ${1-} in
     exit ;;
   --tagged) tagged "$2" "${3-}"; exit ;;
   --is-out) is_out "$2"; exit ;;
+  --same-code) same_code "$2" "$3"; exit ;;
 esac
 # Reading must not get in the way of a Git command that someone runs meanwhile.
 changed=$(git --no-optional-locks status --porcelain --untracked-files=no)
@@ -110,7 +131,8 @@ if [ "${1-}" = --is ]; then
     *+*) wanted=${2##*+} ;;
     *) wanted=refs/tags/v$2 ;;
   esac
-  [ "$(git rev-parse --verify -q "$wanted^{commit}")" = "$commit" ]
+  wanted=$(git rev-parse --verify -q "$wanted^{commit}") || exit 1
+  [ "$wanted" = "$commit" ] || same_code "$wanted" "$commit"
   exit
 fi
 
@@ -126,8 +148,16 @@ if found=$(git describe --long --abbrev=8 --match 'v[0-9]*' 2>/dev/null); then
     [ "$(git rev-parse "refs/tags/v$stable^{commit}")" = "$(git rev-parse "refs/tags/v$name^{commit}")" ]; then
     name=$stable
   fi
+  # With changes in this copy, nobody can get the same, so it says all that it knows.
+  if [ "$since" != 0 ] && [ -z "$changed" ] && same_code "refs/tags/v$name" "$commit"; then
+    since=0 commit=$(git rev-parse "refs/tags/v$name^{commit}")
+  fi
 else
   name=0.0.0 since= hash=$(git rev-parse --short=8 HEAD)
+fi
+if [ "${1-}" = --commit ]; then
+  echo "$commit"
+  exit
 fi
 if [ "$since" = 0 ]; then
   more=

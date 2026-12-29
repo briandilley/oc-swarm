@@ -121,6 +121,9 @@ Use Git to bring both together."
     esac
   fi
 
+  # Only its guides are newer. Hosts ask for the version of their server like this.
+  if [ -n "$wanted" ] && [ -z "$older" ] && ./version --is "$wanted"; then target=$here; fi
+
   behind=
   # Someone with a beta can have more than the newest stable version, also if that came out later.
   if [ -z "$older" ] && ! is_in "$here" "$target"; then
@@ -152,7 +155,9 @@ Use Git to bring both together."
     echo "There is no $kind yet. Until then, this copy gets every change on $branch."
     kind=commit
   fi
-  if [ -n "$behind" ]; then
+  if [ -n "$behind" ] && [ -n "${newest-}" ] && ./version --is "$newest"; then
+    echo "This copy has the newest $kind already: $now"
+  elif [ -n "$behind" ]; then
     echo "This copy keeps $was, because the newest $kind doesn't have all of that. It changes once there is one that does."
     [ -e deploy/secrets/encryption-key ] ||
       echo "If nothing here is in use yet, go back to that one with ./update --older $follows"

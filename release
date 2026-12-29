@@ -110,8 +110,7 @@ next_number() {
 
 # Whether something changed that people run. Guides, the website and pictures come out without a version.
 has_new_code() {
-  ! git diff --quiet "refs/tags/v$before" "$commit" -- . ':(exclude)docs' ':(exclude)site' ':(exclude,glob)**/*.md' \
-    ':(exclude)LICENSE' ':(exclude)web/pictures' ':(exclude)plugin/pictures'
+  ! ./version --same-code "refs/tags/v$before" "$commit"
 }
 
 # Whether this commit has passed the complete check, in an earlier run or one that someone started by hand. Anyone can

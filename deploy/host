@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes this Linux computer a host of the swarm. It needs Docker and systemd. It downloads the worker, or has
-# Docker build it if this copy isn't exactly a published version. The host's page shows the whole command:
+# Docker build it if this copy has changes that are in no published version. The host's page shows the whole command:
 #   ./deploy/host https://192.168.1.20:8080 --fingerprint 3f9a…
 # To update the worker, get the version that the server has, and run this without anything:
 #   ./update 0.1.0-beta.2
