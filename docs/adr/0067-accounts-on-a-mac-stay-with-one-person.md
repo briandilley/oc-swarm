@@ -28,6 +28,9 @@ With scripts that launchd ran as root, on one Mac with Apple silicon and macOS 1
   else, and one more than the limit. In three rounds it ended programs that kept replacing themselves, within 1 to 5 seconds.
   It never used the account again in which it found something unknown. But it couldn't measure how much an account takes on disk.
   That is changed since, as is the way it deletes files, and neither was tried with root again.
+- **Apple's `rm` can be led somewhere else.** While it deleted a folder that others can write to, we kept putting a link in the place of the
+  folders in there. In four of five rounds it then deleted everything where the link led. As root, that would be other people's files. So the
+  program doesn't use `rm`. In folders for everybody, it also leaves what isn't the account's own.
 
 ## Why only for the same person
 

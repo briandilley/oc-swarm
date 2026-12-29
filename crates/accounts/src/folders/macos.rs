@@ -46,9 +46,14 @@ pub fn open_within(folder: &OwnedFd, name: &CStr) -> nix::Result<OwnedFd> {
 /// not `rm` either: on macOS, that follows a link that somebody puts in the place of a folder
 /// (`fts_safe_changedir` in Apple's Libc).
 pub fn clear(top: &OwnedFd, number: u32, late: Instant) -> nix::Result<()> {
+    clear_folder(top, number, false, late)
+}
+
+fn clear_folder(top: &OwnedFd, number: u32, only_own: bool, late: Instant) -> nix::Result<()> {
     let mut clearing = Clearing {
         top,
         number,
+        only_own,
         late,
         moved: 0,
     };
@@ -60,8 +65,8 @@ pub fn clear(top: &OwnedFd, number: u32, late: Instant) -> nix::Result<()> {
     Ok(())
 }
 
-/// Deletes what is right in a folder for everybody and belongs to this number, with everything in it. In such
-/// a folder, only its owner and root can put something else in its place.
+/// Deletes what is right in a folder for everybody and belongs to this number, with everything in it that does
+/// too. What somebody else has put in there stays, and so does the folder around it.
 pub fn clear_of(shared: &Path, number: u32, late: Instant) -> nix::Result<()> {
     let shared = super::open(None::<OwnedFd>, shared)?;
     for name in names(&shared)? {
@@ -77,7 +82,9 @@ pub fn clear_of(shared: &Path, number: u32, late: Instant) -> nix::Result<()> {
             continue;
         }
         match open_within(&shared, &name) {
-            Ok(folder) if fstat(&folder)?.st_uid == number => clear(&folder, number, late)?,
+            Ok(folder) if fstat(&folder)?.st_uid == number => {
+                clear_folder(&folder, number, true, late)?
+            }
             Ok(_) => continue,
             Err(Errno::EXDEV) => return Err(Errno::EXDEV),
             Err(error) => {
@@ -92,6 +99,8 @@ pub fn clear_of(shared: &Path, number: u32, late: Instant) -> nix::Result<()> {
 struct Clearing<'a> {
     top: &'a OwnedFd,
     number: u32,
+    /// Leaves what belongs to anybody else.
+    only_own: bool,
     late: Instant,
     moved: u64,
 }
@@ -113,8 +122,11 @@ impl Clearing<'_> {
                     Err(Errno::EPERM | Errno::EACCES) => return Ok(has_changed),
                     Err(error) => return Err(error),
                 };
-                if let Some(about) = look(folder, &name)? {
-                    some.push((name, about));
+                match look(folder, &name)? {
+                    Some(about) if !self.only_own || about.st_uid == self.number => {
+                        some.push((name, about));
+                    }
+                    _ => {}
                 }
             }
             let locked = some.iter().filter(|(_, about)| self.is_locked(about));
@@ -140,6 +152,10 @@ impl Clearing<'_> {
             Err(Errno::EXDEV) => return Err(Errno::EXDEV),
             Err(error) => return is_done(Err(error)),
         };
+        // Somebody may have put another one there since.
+        if self.only_own && fstat(&inner)?.st_uid != self.number {
+            return Ok(false);
+        }
         let has_changed = self.round(&inner, depth + 1)?;
         Ok(is_done(unlinkat(within, name, UnlinkatFlags::RemoveDir))? || has_changed)
     }
@@ -289,6 +305,10 @@ mod tests {
         assert_eq!(count(&at("own")), 1);
         fs::create_dir_all(at("own/folder/in")).unwrap();
         symlink(at("others"), at("own/link")).unwrap();
+        // Everything in there seems to be of somebody else.
+        let folder = OwnedFd::from(File::open(at("own/folder")).unwrap());
+        clear_folder(&folder, us + 1, true, soon()).unwrap();
+        assert_eq!(count(&at("own/folder")), 1);
         clear_of(&at("own"), us, soon()).unwrap();
         assert_eq!(count(&at("own")), 0);
         assert!(at("others/note").exists());
