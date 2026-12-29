@@ -852,7 +852,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
             ) : (
               <TextInput
                 label="Image"
-                description="The host downloads it the first time"
+                description="The host downloads it the first time, unless it has it already"
                 placeholder="debian:stable"
                 value={image}
                 onChange={(event) => setImage(event.currentTarget.value)}
@@ -868,7 +868,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
                 suffix=" GB"
                 value={memory}
                 onChange={setMemory}
-                description={chosen?.leastMemoryMb ? `At least ${chosen.leastMemoryMb / 1024} GB` : undefined}
+                description={chosen?.leastMemoryMb ? `At least ${bytes(chosen.leastMemoryMb * 1024 ** 2)}` : undefined}
                 inputWrapperOrder={["label", "input", "description", "error"]}
                 min={(chosen?.leastMemoryMb ?? 0) / 1024}
                 step={1}
@@ -1098,6 +1098,91 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
     ...(groups.data ?? []).map(({ id, name }) => ({ holder: `group-${id}`, name })),
   ]
 
+  // Until both are chosen, nothing else here matters.
+  const isReady = Boolean(machine.backend && machine.network)
+  const settings = (
+    <Section title="Settings">
+      <Setting
+        title="Sandboxes"
+        about={
+          machine.backend
+            ? `${[backendLabel(machine), machine.image].filter(Boolean).join(", ")}. Each can use ${machine.cpuMillis / 1000} CPU and ${machine.memoryMb / 1024} GB of memory.`
+            : "Nothing can run here until you choose how to make sandboxes."
+        }
+      >
+        <Button
+          size="xs"
+          variant={machine.backend ? "default" : "filled"}
+          aria-label="Set up sandboxes"
+          onClick={() => openForm("Sandboxes", <SandboxForm path={path} machine={machine} />)}
+        >
+          {machine.backend ? "Change" : "Set up"}
+        </Button>
+      </Setting>
+      {machine.backend === DIRECT && !host.direct && <DirectIsOff host={host} />}
+      <Divider />
+      <Setting title="Network" about={aboutNetwork(machine)}>
+        <Button
+          size="xs"
+          variant={machine.network ? "default" : "filled"}
+          aria-label={`${machine.network ? "Change" : "Choose"} network`}
+          onClick={() => openForm("Network", <NetworkForm path={path} machine={machine} />)}
+        >
+          {machine.network ? "Change" : "Choose"}
+        </Button>
+      </Setting>
+      <StillNormal machine={machine} />
+      <UnknownNetworks machine={machine} />
+      <Divider />
+      <Setting title="Name and system" about={`${machine.name}, ${systemLabel(machine.system)}`}>
+        <Button
+          size="xs"
+          variant="default"
+          onClick={() =>
+            openForm(
+              "Change machine",
+              <MachineForm
+                initial={machine}
+                button="Save"
+                save={(description) => request("PATCH", path, { description })}
+              />,
+            )
+          }
+        >
+          Change
+        </Button>
+      </Setting>
+      <Divider />
+      <DrainSetting
+        draining={machine.draining}
+        about={
+          machine.hostDraining
+            ? "Its whole host is draining, so it already takes no new work."
+            : "Prepare for maintenance. It takes no new work, and running work can finish."
+        }
+        change={(draining) => change.mutate(draining)}
+      />
+      <Divider />
+      <Setting title="Remove" about="Nobody will be able to use this machine.">
+        <Button
+          size="xs"
+          color="red"
+          variant="light"
+          onClick={() =>
+            confirm({
+              title: `Remove ${machine.name}?`,
+              text: "This removes it for everyone, along with who may use it and all sandboxes on it.",
+              action: "Remove",
+              run: remove.mutate,
+            })
+          }
+        >
+          Remove
+        </Button>
+      </Setting>
+    </Section>
+  )
+
   return (
     <Page
       title={machine.name}
@@ -1112,6 +1197,8 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
           ["System", systemLabel(machine.system)],
         ]}
       />
+
+      {!isReady && settings}
 
       {machine.usage && host.usage && <MachineResources usage={machine.usage} host={host.usage} />}
 
@@ -1132,86 +1219,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
         choices={choices}
       />
 
-      <Section title="Settings">
-        <Setting
-          title="Sandboxes"
-          about={
-            machine.backend
-              ? `${[backendLabel(machine), machine.image].filter(Boolean).join(", ")}. Each can use ${machine.cpuMillis / 1000} CPU and ${machine.memoryMb / 1024} GB of memory.`
-              : "Nothing can run here until you choose how to make sandboxes."
-          }
-        >
-          <Button
-            size="xs"
-            variant={machine.backend ? "default" : "filled"}
-            aria-label="Set up sandboxes"
-            onClick={() => openForm("Sandboxes", <SandboxForm path={path} machine={machine} />)}
-          >
-            {machine.backend ? "Change" : "Set up"}
-          </Button>
-        </Setting>
-        {machine.backend === DIRECT && !host.direct && <DirectIsOff host={host} />}
-        <Divider />
-        <Setting title="Network" about={aboutNetwork(machine)}>
-          <Button
-            size="xs"
-            variant={machine.network ? "default" : "filled"}
-            aria-label={`${machine.network ? "Change" : "Choose"} network`}
-            onClick={() => openForm("Network", <NetworkForm path={path} machine={machine} />)}
-          >
-            {machine.network ? "Change" : "Choose"}
-          </Button>
-        </Setting>
-        <StillNormal machine={machine} />
-        <UnknownNetworks machine={machine} />
-        <Divider />
-        <Setting title="Name and system" about={`${machine.name}, ${systemLabel(machine.system)}`}>
-          <Button
-            size="xs"
-            variant="default"
-            onClick={() =>
-              openForm(
-                "Change machine",
-                <MachineForm
-                  initial={machine}
-                  button="Save"
-                  save={(description) => request("PATCH", path, { description })}
-                />,
-              )
-            }
-          >
-            Change
-          </Button>
-        </Setting>
-        <Divider />
-        <DrainSetting
-          draining={machine.draining}
-          about={
-            machine.hostDraining
-              ? "Its whole host is draining, so it already takes no new work."
-              : "Prepare for maintenance. It takes no new work, and running work can finish."
-          }
-          change={(draining) => change.mutate(draining)}
-        />
-        <Divider />
-        <Setting title="Remove" about="Nobody will be able to use this machine.">
-          <Button
-            size="xs"
-            color="red"
-            variant="light"
-            onClick={() =>
-              confirm({
-                title: `Remove ${machine.name}?`,
-                text: "This removes it for everyone, along with who may use it and all sandboxes on it.",
-                action: "Remove",
-                run: remove.mutate,
-              })
-            }
-          >
-            Remove
-          </Button>
-        </Setting>
-      </Section>
+      {isReady && settings}
     </Page>
   )
 }

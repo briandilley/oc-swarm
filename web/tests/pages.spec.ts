@@ -389,7 +389,7 @@ test("Alex learns what a host needs for virtual machines", async () => {
   Object.assign(qemu, { problem: "", images: ["alpine", "tools"] })
   await choose()
   await expect(save).toBeEnabled()
-  await expect(dialog(alex).getByText("At least 0.125 GB")).toBeVisible()
+  await expect(dialog(alex).getByText("At least 128 MB")).toBeVisible()
   await expect(dialog(alex).getByText("QEMU makes virtual machines")).toBeVisible()
   await dialog(alex).getByRole("combobox", { name: "Image" }).click()
   await alex.getByRole("option", { name: "tools" }).click()
@@ -525,15 +525,22 @@ test("Riley uses a sandbox", async () => {
   await expect(riley.getByRole("button", { name: "Continue" })).toBeDisabled()
   await riley.screenshot({ path: "test-results/claude-sign-in-not-set-up.png" })
 
+  // What a new machine needs is at the top until it is there.
+  const sections = alex.getByRole("main").getByRole("region")
+  await expect(sections.first()).toHaveAccessibleName("Settings")
+  await alex.screenshot({ path: "test-results/machine-new.png" })
   await press(alex, "Set up sandboxes")
   await fill(alex, "Image", "alpine:3.20", "Save")
   await expect(alex.getByText("Docker, alpine:3.20.")).toBeVisible()
+  await expect(sections.first()).toHaveAccessibleName("Settings")
   await expect(alex.getByText("Nothing can run here until you choose how sandboxes connect.")).toBeVisible()
   await press(alex, "Choose network")
   await expect(dialog(alex).getByRole("button", { name: "Save" })).toBeDisabled()
   await dialog(alex).getByRole("radio", { name: "Through the proxy" }).check()
   await dialog(alex).getByRole("button", { name: "Save" }).click()
   await expect(alex.getByText(/^Through the proxy\. Sandboxes can only connect to \d+ approved destinations\.$/)).toBeVisible()
+  await expect(sections.first()).not.toHaveAccessibleName("Settings")
+  await expect(sections.last()).toHaveAccessibleName("Settings")
   const settings = `/api${new URL(alex.url()).pathname}`
   const headers = { "sec-fetch-site": "same-origin" }
   expect((await alex.request.patch(settings, { data: { shares: swarm.shares }, headers })).ok()).toBe(true)

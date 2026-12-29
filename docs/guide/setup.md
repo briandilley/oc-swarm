@@ -139,7 +139,7 @@ set up first: Docker, Apple's command line tools, Rust and Node.
 People don't choose a host, but one of its **machines**, such as "Linux containers". So give the host at least one:
 
 1. On the host's page, under **Machines**, press **Add machine** and give it a name. Then click that name in the list. The next steps are
-   further down on the machine's page, under **Settings**.
+   on the machine's page, under **Settings**, which is at the top until both are done.
 
    ![A new machine, with nothing chosen yet](../pictures/setup-machine.png)
 
