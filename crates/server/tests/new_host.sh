@@ -166,8 +166,78 @@ first_half() {
   says "Taking version 1.2.4, because"
   says "older: $server --fingerprint 3f9a --no-tools the code"
   [ "$(copy "rev-parse HEAD")" = "$(copy "rev-parse v1.2.4^{commit}")" ] || wrong "the copy has another version"
+
+  step "updates with sudo in Alex's copy"
+  is_alexs() {
+    [ -z "$(find /home/alex/oc-swarm -path '*/deploy/secrets' -prune -o ! -user alex -print)" ] || wrong "not all of the copy is Alex's any more"
+  }
+  copy "reset -q --hard origin/main"
+  # The next version only says how its upgrade was started.
+  runuser -l alex -c 'git clone -q -b main origin.git next && cd next && git config user.name Alex && git config user.email alex@swarm.test
+    printf "%s\n" "#!/bin/sh" "echo \"newer: \$*\"" "[ ! -e /tmp/broken ]" > deploy/upgrade
+    git commit -qam Next && git tag -a -m Version v1.2.5 && git push -q origin main v1.2.5'
+  docker tag node:24-alpine oc-swarm-server:local
+  install -d -m 700 /home/alex/oc-swarm/deploy/secrets
+  echo 0123 > /home/alex/oc-swarm/deploy/secrets/encryption-key
+  # What earlier versions left there.
+  (cd /home/alex/oc-swarm && SUDO_UID=$(id -u alex) git fetch -q origin)
+  [ -n "$(find /home/alex/oc-swarm/.git -user root)" ] || wrong "nothing in there is root's"
+  touch /home/alex/oc-swarm/version
+  chown root: /home/alex/oc-swarm/version /home/alex/oc-swarm/crates/worker
+  # And what someone could put there, so that root gives them something else.
+  outside=/srv/outside
+  mkdir -p $outside/folder
+  for one in linked named folder/file swarm-worker.service; do echo root > $outside/$one; done
+  in_git=/home/alex/oc-swarm/.git
+  ln -s $outside/linked $in_git/link
+  ln -s $outside $in_git/folder
+  ln $outside/named $in_git/name
+  (umask 077 && echo backup > $in_git/backup)
+  units=/home/alex/oc-swarm/crates/worker/systemd
+  mv $units /home/alex/units
+  ln -s $outside $units
+  fails "Files of this copy were changed" '' sudo ./update
+  [ -z "$(find $outside ! -user root)" ] || wrong "something outside belongs to $(find $outside ! -user root -printf '%u: %p ')"
+  [ "$(stat -c %U $in_git/name $in_git/backup | sort -u)" = root ] || wrong "someone got a file of root"
+  [ "$(stat -c %U $in_git/link)$(find $in_git -user root | wc -l)" = alex2 ] || wrong "not everything else was given back"
+  rm $units $in_git/link $in_git/folder $in_git/name $in_git/backup
+  rm -r $outside
+  mv /home/alex/units $units
+  is_alexs
+  rm $in_git/FETCH_HEAD
+  (cd /home/alex/oc-swarm && SUDO_UID=$(id -u alex) git fetch -q origin)
+  touch /tmp/broken
+  fails "newer: --without-update /home/alex/backups" '' sudo ./deploy/upgrade /home/alex/backups
+  says "The source is back"
+  [ "$(copy "rev-parse HEAD")" = "$newest" ] || wrong "the source didn't go back"
+  is_alexs
+  rm /tmp/broken
+  works '' sudo ./deploy/upgrade /home/alex/backups
+  [ "$(grep -c "Updating this copy as alex, whom it belongs to." "$said")" = 1 ] || wrong "it doesn't say so once"
+  [ "$(copy "rev-parse HEAD")" = "$(copy "rev-parse v1.2.5^{commit}")" ] || wrong "it wasn't updated"
+  is_alexs
+  works '' ./update
+  says "the newest stable version already"
+  echo >> /home/alex/oc-swarm/version
+  fails "Files of this copy were changed" '' sudo ./update
+  copy "checkout -q version"
+  # Ctrl+C in a terminal, while it waits for the other end.
+  printf '%s\n' '#!/bin/sh' 'touch /tmp/waits; sleep 1000' > /tmp/slow && chmod a+rx /tmp/slow
+  copy "config remote.origin.uploadpack /tmp/slow"
+  { wait_for '[ -e /tmp/waits ]' 20 >&2; printf '\003'; sleep 3; } |
+    runuser -l alex -c 'script -qec "cd oc-swarm && sudo ./update; echo ended with \$?" /dev/null' > "$said" 2>&1 || :
+  ! pgrep -f "/tmp/slow|\./update" || wrong "it goes on after Ctrl+C"
+  ! grep -q "ended with 0" "$said" || wrong "it says that it worked"
+  is_alexs
+  copy "config --unset remote.origin.uploadpack"
+  # Someone without a name here.
+  chown -R 4321 /home/alex/oc-swarm
+  fails "This copy belongs to 4321, so run ./update as 4321, without sudo." '' sudo ./update
+  chown -R alex: /home/alex/oc-swarm
+  rm -r /home/alex/oc-swarm/deploy/secrets /home/alex/next
+  docker image rm oc-swarm-server:local > /dev/null
   copy "remote remove origin"
-  copy "tag -d v1.2.4" > /dev/null
+  copy "tag -d v1.2.4 v1.2.5" > /dev/null
   copy "reset -q --hard v1.2.3"
   rm -r /home/alex/origin.git
 

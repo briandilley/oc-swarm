@@ -44,6 +44,54 @@ must_be_out() {
   esac
 }
 
+# What root owns at $1, unless it is a file that has another name somewhere, or one that others can't read, such as a
+# backup or a key. $2 is how far find goes, which never follows a link, and the rest is what it does with each.
+of_root() {
+  at=$1 how_far=$2
+  shift 2
+  find -P "$at" "$how_far" -user root -perm -004 \( -type d -o -type l -o -type f -links 1 \) "$@"
+}
+
+# Earlier versions left files of root here after sudo, and the owner can't change those. Whoever else may write here chooses
+# what is in this folder, so root only gives back what is Git's and really in here. The update says if that wasn't enough.
+give_back() {
+  top=$(pwd -P)
+  # shellcheck disable=SC2086 # One word for each part.
+  tracked=$($as git -c core.quotePath=off ls-files; $as git -c core.quotePath=off ls-tree -r -d --name-only HEAD) || return 0
+  of_root . -xdev -print 2>/dev/null | while IFS= read -r one; do
+    case $one in
+      ./.git | ./.git/*) ;;
+      ./*) printf '%s\n' "$tracked" | grep -Fxq -e "${one#./}" || continue ;;
+      *) continue ;;
+    esac
+    folder=${one%/*}
+    # Someone could put a link there meanwhile. From inside of the folder, that changes nothing any more.
+    (cd -P "$folder" && [ "$(pwd -P)" = "$top${folder#.}" ] &&
+      of_root "./${one##*/}" -prune -exec chown -h "$owner:" {} \;) 2>/dev/null || true
+  done
+}
+
+# With sudo, Git works in someone's own copy too. Root would get some of its files then, and they couldn't update it any
+# more. So root starts this again as the one whose copy it is, and that only once.
+go_on_as_owner() {
+  owner=$(ls -ld .git | awk '{ print $3 }')
+  how=", without sudo"
+  [ "$owner" != root ] || how=
+  stop="This copy belongs to $owner, so run ./update as $owner$how. Nothing was changed."
+  [ "$(id -u)" = 0 ] && [ -z "${SWARM_UPDATE_AS-}" ] || fail "$stop"
+  # A number is someone without a name on this computer.
+  case $owner in root | -* | *[!A-Za-z0-9._-]*) fail "$stop" ;; *[!0-9]*) ;; *) fail "$stop" ;; esac
+  home=$(eval "echo ~$owner")
+  if command -v runuser >/dev/null; then as="runuser -u $owner --"
+  elif command -v sudo >/dev/null; then as="sudo -E -H -u $owner --"
+  else fail "$stop"; fi
+  as="$as env HOME=$home SWARM_UPDATE_AS=$owner"
+  echo "Updating this copy as $owner, whom it belongs to."
+  give_back
+  # shellcheck disable=SC2086 # One word for each part.
+  exec $as ./update "$@"
+}
+
 update() {
   cd "$(dirname "$0")"
   older= wanted=
@@ -58,7 +106,8 @@ update() {
   done
   [ -e .git ] ||
     fail "This copy didn't come from Git, so it can't be updated. Get a new one with git clone."
-  # It may belong to somebody else. Git says so.
+  # shellcheck disable=SC3067 # All shells that run this know -O.
+  [ -O . ] && [ -O .git ] || go_on_as_owner "$@"
   here=$(git rev-parse --verify 'HEAD^{commit}') || exit 1
   was=$(./version)
   follows=$(./version --follows) || follows=

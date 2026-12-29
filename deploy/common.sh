@@ -14,6 +14,18 @@ setting() {
   echo "$value"
 }
 
+# Has Git change this copy as the one whom it belongs to, also with sudo. ../update does the same for itself.
+git_as_owner() {
+  owner=$(ls -ld ../.git | awk '{ print $3 }')
+  if [ "$(id -u)" != 0 ] || [ "$owner" = root ]; then
+    git "$@"
+  elif command -v runuser >/dev/null; then
+    runuser -u "$owner" -- git "$@"
+  else
+    sudo -H -u "$owner" -- git "$@"
+  fi
+}
+
 # The settings in a file, except for the time zone that ./start adds by itself.
 without_zone() {
   [ ! -f "$1" ] || grep -v '^SWARM_TIME_ZONE=' "$1" || [ $? = 1 ]
