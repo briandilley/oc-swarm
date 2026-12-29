@@ -8,6 +8,7 @@ import { type ChildProcess, ChildProcessSpawner } from "effect/process"
 
 import { endGroups, type Folders, foldersOf, resolvePath, type Running, run } from "./helper"
 import { AGENTS_FILE, folderOf, isIn } from "./ids"
+import { alsoOnMac } from "./mac"
 
 /** Where containers and virtual machines have them. */
 const USUAL: Folders = { workspace: "/workspace", home: "/home/agent", programs: "/.swarm" }
@@ -48,7 +49,7 @@ const spawnIn = (sandbox: string) => (command: ChildProcess.Command) =>
     const running = yield* Effect.acquireRelease(
       attempt(() =>
         run(sandbox, {
-          command: options.shell ? [shell, "-c", line.join(" ")] : line,
+          command: options.shell ? [shell, "-c", line.join(" ")] : alsoOnMac(line),
           folder: options.cwd ?? "",
           environment: Object.fromEntries(
             Object.entries(options.env ?? {}).filter((entry): entry is [string, string] => entry[1] !== undefined),
