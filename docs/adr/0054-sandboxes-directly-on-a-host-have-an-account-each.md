@@ -98,4 +98,5 @@ Accounts for daemons come with [#51](https://github.com/briandilley/oc-swarm/iss
   and never updates the program itself.
 - The tests need a real systemd. That doesn't start in a container without more rights, so they run in a
   small virtual machine, which adds a few minutes to `./check`.
-- On a Mac, the requests can stay the same, and only what is behind them differs.
+- On a Mac, accounts can't be deleted, so they work differently there. See
+  [ADR 0067](0067-accounts-on-a-mac-stay-with-one-person.md).

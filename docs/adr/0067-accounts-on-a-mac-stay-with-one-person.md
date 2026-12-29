@@ -1,0 +1,74 @@
+# Accounts on a Mac stay with one person
+
+On Linux, a sandbox directly on a host has an account of its own, and deleting the sandbox deletes that account
+([ADR 0054](0054-sandboxes-directly-on-a-host-have-an-account-each.md)). We wanted the same on Macs, for agents that need Xcode. It
+doesn't work there.
+
+**So on a Mac, an account is made once and emptied after each sandbox. It is only ever used again for the same person.** Two
+sandboxes that exist at the same time still never share one. Nothing of this is built yet.
+
+## What we tried
+
+With scripts that launchd ran as root, on one Mac with Apple silicon and macOS 15.6.1, while its owner was signed in:
+
+- **Making accounts works,** and so does using them without anybody signing in to them. An app was compiled there, ran in a simulator, and
+  passed a test. Two accounts did that at the same time.
+- **Deleting an account doesn't work.** macOS wants the permission "Full Disk Access" for it, also from root, and a program in the
+  background has nobody to ask. The home folder can't be deleted either.
+- **An account can be emptied, except for some folders.** The project, keychain, simulators and builds were gone. Eight
+  folders in `Library` stayed, and four in the account's temporary folder. Apple's services make them.
+- **Root couldn't delete more than the account itself.**
+- **Nobody can check that what stays is empty,** because macOS doesn't even let root look into some of these folders.
+- **An emptied account works again.** It built and tested the app a second time.
+
+## Why only for the same person
+
+We don't know whether a program can hide something in the folders that stay. If it can, the next sandbox in that account could
+find a login of the one before, or something that was put there to mislead its agent. With one person for each account, that never
+comes from or goes to somebody else.
+
+**It can still get from one project of a person to another.** On Linux, separate accounts prevent that. The page has to say so
+before somebody turns this on for a Mac.
+
+## What follows for the program with root rights
+
+- It has to know whose sandbox it makes. So on a Mac, `make` gets the person's ID as well, and the record of an account keeps it for good.
+  The program itself refuses an account of somebody else, and doesn't leave that to the worker.
+- That ID has to be different on every server. If the host joins another one, nobody there gets an account from before.
+- Deleting a sandbox ends all programs of the account, and has the account empty its own places. That includes what it
+  left in `/tmp` and `/var/tmp`. Simulators leave files there.
+- **If anything stays apart from the folders that we know, the account isn't used again.** The same goes for one that couldn't be emptied
+  completely because something stopped it, until that has been repeated.
+- Numbers are still never given to a second account.
+
+## Consequences
+
+- A person has as many accounts on a Mac as they ever had sandboxes there at the same time. The administrator's limit counts all of
+  them, also the empty ones.
+- When somebody leaves the swarm, their accounts are emptied but stay, and count until an administrator removes them.
+- **Only a person can remove the accounts,** in Terminal on that Mac. The guide for removing a host has to have these commands. We
+  haven't tried them yet.
+- The page can't say that a sandbox on a Mac was deleted completely.
+
+## What we decided against
+
+- **Full Disk Access for the program with root rights.** An administrator could give it, but then the program could read
+  everything that the Mac's owner has, such as mail and backups. It is meant to be able to do little.
+- **Accounts that anybody gets next.** Fewer would be needed, but we can't promise that they are empty.
+- **One account for all sandboxes of a person.** Those that run at the same time could then read each other's files and end each
+  other's programs.
+- **A new account for each sandbox, never used again.** It is the cleanest, but accounts would pile up until an administrator
+  removes them by hand.
+- **A virtual machine with macOS for each sandbox.** It keeps more apart and can be deleted completely. But Apple's
+  [license](https://www.apple.com/legal/sla/docs/macOSSequoia.pdf) allows only two on a Mac (section 2B), and each needs its own macOS and
+  Xcode. It stays possible as another backend.
+
+## Still open
+
+- **Whether Apple's license allows this for several people at once.** Section 2B lets a company or school share a Mac between several people. But
+  2J says that "only one user may use the Apple Software at a time", with exceptions, and 2I excludes "time-sharing", also within an
+  organization. The license for macOS 26 says the same. We can't judge that. It has to be answered before several people can
+  use one Mac.
+- Whether simulators also work after a restart, before anybody signs in at the screen.
+- Building with Xcode itself, and tests that press buttons. So far only its compiler and the simulator were tried.
+- Whether other versions of macOS leave the same folders. The list has to be checked for each one.
