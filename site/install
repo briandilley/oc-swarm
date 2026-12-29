@@ -105,6 +105,16 @@ choose_folder() {
   case $there in /*) ;; *) there= ;; esac
   for one in "$there" /opt/homebrew/bin/oc-swarm /usr/local/bin/oc-swarm /home/linuxbrew/.linuxbrew/bin/oc-swarm; do
     if [ -n "$one" ] && is_from_homebrew "$one"; then
+      # Whoever asks for exactly one version must not go on with another.
+      now=$("$one" --version 2>/dev/null </dev/null) || now=
+      now=${now#oc-swarm }
+      case $wanted in
+        "" | stable | beta | "$now") ;;
+        *) fail "oc-swarm is here already, from Homebrew${now:+, as version $now}: $one
+Homebrew only has the newest version, so this can't give you $wanted. Nothing was changed.
+If you want to make this computer a host, go on with the command from the host's page. It gets the right version by itself.
+To use exactly $wanted instead, first remove that one with: brew uninstall oc-swarm" ;;
+      esac
       echo "oc-swarm is here already, from Homebrew: $one
 Nothing was changed. Homebrew updates it:
   brew update && brew upgrade oc-swarm
@@ -209,8 +219,15 @@ $repository/releases"
 
 # Gets the program into $work, and only leaves it there if it is the one that was built for this version.
 download() {
+  if ! grep -Eq '^download (mac)?program ' "$work/lines"; then
+    case $wanted in
+      "" | stable | beta) fail "The program oc-swarm isn't out yet. Nothing was changed. The newest version, $version, came before it.
+Try again once there is a newer one. Until then, this says how to install OpenCode Swarm without it: $repository#readme" ;;
+      *) fail "Version $version came before the program oc-swarm, so it has none. Nothing was changed. Choose a newer one." ;;
+    esac
+  fi
   line=$(LC_ALL=C grep -Ex "download $part $arch sha256:[0-9a-f]{64} [1-9][0-9]{0,11}" "$work/lines") ||
-    fail "Version $version has no oc-swarm for $called on $processor. Nothing was changed. The first versions came without it."
+    fail "Version $version has no oc-swarm for $called on $processor. Nothing was changed."
   [ "$(printf '%s\n' "$line" | wc -l)" -eq 1 ] ||
     fail "Stop: version $version names two different files for this computer. Nothing was changed. Please tell the maintainers:
 $repository/issues"

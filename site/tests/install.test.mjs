@@ -314,14 +314,24 @@ for (const computer of computers)
       assert.deepEqual(everything(), before)
     })
 
+    test("says so as long as no version has the program", async () => {
+      for (const version of ["0.1.0-beta.5", "0.1.0-beta.6"]) linesOf(version, (lines) => lines.replace(/^download (mac)?program .*\n/gm, ""))
+      for (const options of [[], ["beta"]]) await refuses(["The program oc-swarm isn't out yet.", "The newest version, 0.1.0-beta.6, came before it.", "/alex/swarm#readme"], options)
+      await refuses("Version 0.1.0-beta.5 came before the program oc-swarm", ["0.1.0-beta.5"])
+      release("0.1.0-beta.7")
+      await works("Installed oc-swarm 0.1.0-beta.7:")
+    })
+
     test("leaves one from Homebrew alone", async () => {
       for (const [bin, kept] of [["usr/local/bin", "usr/local/Cellar"], ["opt/homebrew/bin", "opt/homebrew/Cellar"]]) {
         mkdirSync(at(`${kept}/oc-swarm/0.1.0-beta.5/bin`), { recursive: true })
         mkdirSync(at(bin), { recursive: true })
-        writeFileSync(at(`${kept}/oc-swarm/0.1.0-beta.5/bin/oc-swarm`), "#!/bin/sh\n", { mode: 0o755 })
+        writeFileSync(at(`${kept}/oc-swarm/0.1.0-beta.5/bin/oc-swarm`), "#!/bin/sh\necho oc-swarm 0.1.0-beta.5\n", { mode: 0o755 })
         symlinkSync("../Cellar/oc-swarm/0.1.0-beta.5/bin/oc-swarm", at(`${bin}/oc-swarm`))
         const before = everything()
-        for (const options of [[], ["beta"], ["--here"]]) await works(["from Homebrew", "Nothing was changed.", "brew upgrade oc-swarm"], options)
+        for (const options of [[], ["beta"], ["--here"], ["0.1.0-beta.5"]]) await works(["from Homebrew", "Nothing was changed.", "brew upgrade oc-swarm"], options)
+        // Whoever wants exactly one version must not go on with another.
+        for (const options of [["0.1.0-beta.6"], ["v0.1.0-beta.4", "--here"]]) await refuses(["from Homebrew, as version 0.1.0-beta.5", "It gets the right version by itself."], options)
         assert.deepEqual(everything(), before)
         rmSync(at(`${bin}/oc-swarm`))
       }
