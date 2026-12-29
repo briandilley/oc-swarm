@@ -24,6 +24,12 @@ containers, and there run a second time with virtual machines. To do that yourse
 To see changes to the web pages as you make them, start the server with `./deploy/start`. Then run `npm install` and
 `npm run dev` in `web/`, and use Chrome or Firefox.
 
+## Pull requests
+
+GitHub runs the quick part of `./check` for every pull request and every push to `main`: formatting, linting, types, the guides, and
+the tests that need no sandboxes. It has no secrets and can only read. It leaves out the tests of sandboxes, sessions, virtual machines
+and the web pages, so say in the pull request which of those you ran. Before a version comes out, `./release` runs all of them.
+
 ## Releases
 
 Maintainers publish betas and stable versions with one command. See [Release a version](docs/releasing.md).

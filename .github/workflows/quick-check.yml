@@ -1,0 +1,117 @@
+# The quick part of ./check, for every push to main and every pull request. The rest needs virtual machines and an
+# hour, so ./release runs all of it on a Linux computer before a version comes out.
+#
+# Anyone can open a pull request, and it runs its own code here. So this has no secrets, can only read, and never uses
+# computers of ours. Actions of others are pinned to a commit, because a tag can be moved.
+name: Quick check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request ends the run before it. On main, each one finishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  typescript:
+    name: Guides, pages, plugin and agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: "*/package-lock.json"
+      - name: Links and pictures of the guides
+        run: node docs/check.mjs
+      - name: Pages
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npx tsc -p pictures
+      - name: Agent
+        if: ${{ !cancelled() }}
+        working-directory: agent
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          # Some tests compile broken code on purpose, and GitHub would show that as mistakes here.
+          echo "::remove-matcher owner=tsc::"
+          npm test
+      - name: Plugin
+        if: ${{ !cancelled() }}
+        working-directory: plugin
+        # The others need a server and hosts.
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          ls tests/*.test.ts | grep -vE '/(phones|plans|plugin|remote|shared-models)\.' | xargs node --test
+
+  rust:
+    name: Server and worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["127.0.0.1:5432:5432"]
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-retries 30
+    env:
+      TEST_POSTGRES: 127.0.0.1:5432
+      CARGO_INCREMENTAL: 0
+      # Smaller and faster to build. Nobody uses a debugger here.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Formatting
+        run: cargo fmt --all --check
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: "*/package-lock.json"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Pull requests can use what main left, and don't fill the space with their own.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The server includes the pages, and hosts get the agent.
+      - name: Pages and agent
+        run: |
+          (cd web && npm ci --no-audit --no-fund && npm run build)
+          (cd agent && npm ci --no-audit --no-fund && npm run build)
+      - name: Lints
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Programs that the tests run
+        run: |
+          cargo build --workspace --locked
+          ./crates/helper/build
+          ./crates/accounts/build
+      - name: Unit tests
+        run: cargo test --workspace --locked --lib --bins
+      - name: Tests without sandboxes
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked --no-fail-fast -p swarm-helper -p swarm-protocol
+          cargo test --locked --no-fail-fast -p swarm-server --test access --test ai_connections --test closed \
+            --test deploy --test devices --test hosts --test linked_accounts --test model_requests --test models \
+            --test passkeys --test provider_sign_ins --test releases --test sign_in --test sign_in_provider \
+            --test start --test usage
