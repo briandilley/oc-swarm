@@ -93,7 +93,7 @@ pub fn update(
         );
     }
     if host::is_here() {
-        host::update(computer, release, &github)?;
+        host::update(computer, release, &github, &[])?;
     }
     Ok(())
 }

@@ -725,6 +725,21 @@ $(line program "$program")" '{ tag: $tag, message: $message, object: { type: "co
     versions="$versions $1"
     chmod -R a+rX $files
   }
+  # The real worker asks the real server, which says that it is for development. Then this says another version in its place.
+  server_has() {
+    echo "$1" > /tests/server-has
+    chmod 644 /tests/server-has
+    mv /tests/next/swarm-worker /tests/next/real-worker
+    cat > /tests/next/swarm-worker <<'END'
+#!/bin/sh
+real=$(dirname "$(readlink -f "$0")")/real-worker
+[ "$1" = server-version ] || exec "$real" "$@"
+said=$("$real" "$@") && [ "$said" = development ] && cat /tests/server-has
+exit
+END
+    chmod 755 /tests/next/swarm-worker
+  }
+  says_itself() { mv /tests/next/real-worker /tests/next/swarm-worker; }
   versions=''
   release 1.3.0
   install -m 755 /tests/programs/1.3.0/oc-swarm /usr/local/bin/oc-swarm
@@ -740,10 +755,31 @@ $(line program "$program")" '{ tag: $tag, message: $message, object: { type: "co
   ! grep -qF -- "$code" "$said" || wrong "it shows the code"
   works '' oc-swarm host --help
   says "oc-swarm host <server> [--fingerprint <fingerprint>]"
+  is_untouched() {
+    [ -z "$(ls $place 2> /dev/null)" ] && [ ! -e $state/key ] && [ ! -e /etc/systemd/system/swarm-worker.service ] || wrong "$1"
+  }
+  fails "This computer didn't join, and nothing runs here yet." 'wrong
+' "$command --no-tools"
+  is_untouched "a wrong code changed something"
+  fails "Somebody built this server from source, as version development" "$code
+" "$command --no-tools"
+  is_untouched "it installed something that doesn't fit the server"
+
+  # The server is older than the program. The code is typed once, and none of these attempts used it up.
+  server_has 1.2.9
+  versions=''
+  release 1.2.9
+  release 1.3.0
+  install -m 755 /tests/programs/1.3.0/oc-swarm /usr/local/bin/oc-swarm
   works "$code
 " "$command --no-tools"
   cat "$said"
-  says "Downloading the worker, version 1.3.0."
+  says "The server has version 1.2.9, and this program has 1.3.0."
+  says "Downloading the worker, version 1.2.9."
+  says "The worker has version 1.2.9."
+  [ "$(/usr/local/bin/oc-swarm --version)" = "oc-swarm 1.3.0" ] || wrong "the program went back"
+  ! grep -qF -- "$code" "$said" || wrong "it shows the code"
+  says_itself
   says "This host is online."
   says "To update it later: oc-swarm update"
   ! grep -q "deploy/" "$said" || wrong "it names a script"
@@ -776,13 +812,30 @@ $(line program "$program")" '{ tag: $tag, message: $message, object: { type: "co
   install -m 755 /tests/programs/1.3.3/oc-swarm /usr/local/bin/oc-swarm
   before=$(process)
   printf 1.3.2 > $state/server-version
-  works '' oc-swarm host
+  works '' "$command --no-tools"
   cat "$said"
   says "The server has version 1.3.2, so this gets the program of that version for the host."
   says "The worker has version 1.3.2."
   [ "$(/usr/local/bin/oc-swarm --version)" = "oc-swarm 1.3.3" ] || wrong "the program went back"
   [ "$(process)" != "$before" ] || wrong "the old worker still runs"
   is_online "$host" || wrong "it isn't online"
+
+  # With a new code for the same server.
+  server_has 1.3.2
+  versions='1.2.9 1.3.0 1.3.1'
+  release 1.3.2
+  release 1.3.3
+  install -m 755 /tests/programs/1.3.3/oc-swarm /usr/local/bin/oc-swarm
+  before=$(process)
+  code=$(ask POST "/hosts/$host/code" | jq -r .code)
+  works "$code
+" "$command --join-again --no-tools"
+  cat "$said"
+  says "The server has version 1.3.2, and this program has 1.3.3."
+  says "The worker has version 1.3.2."
+  [ "$(process)" != "$before" ] || wrong "the old worker still runs"
+  is_online "$host" || wrong "it isn't online"
+  says_itself
 
   # A worker from before it kept that, and one that doesn't work.
   before=$(process)

@@ -129,8 +129,8 @@ its version, and runs them. A copy of the source runs the same scripts without i
    the line for the new program. It replaces itself, and the new program goes on with the server and then the host.
 3. For the server, the script makes a backup, changes a copy of the database, and goes back if anything fails. The older image then says its
    version, and the program uses the scripts that belong to that.
-4. A host gets the version of its server. The server says it in its `Welcome`, and the worker writes it down. If the program has another version,
-   it gets the program of that version, checks it, and has it do the work.
+4. A host gets the version of its server. The server says it in its `Welcome`, and the worker writes it down. Before a computer joins, the worker
+   asks with the code, which stays unused. If the program has another version, it gets the program of that version, checks it, and has it do the work.
 5. `oc-swarm adopt` takes over a server from a copy of the source. It copies the keys, then has the scripts of the copy stop with a message, and only then
    starts the server itself. So one of both is in charge at each moment.
 

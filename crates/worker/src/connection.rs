@@ -19,7 +19,7 @@ use rustls::{
 };
 use swarm_protocol::{
     HOST_AGENT_REQUESTS, HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS, LARGEST_FROM_SERVER,
-    PROTOCOL_VERSION, WORKER_PATH, boot_id, fingerprint, proof,
+    ONLY_ASKS, PROTOCOL_VERSION, WORKER_PATH, boot_id, fingerprint, proof,
     streams::{self, End, Tunnel},
     v1::{
         Authorized, Backend, Backends, Challenge, Heartbeat, OpenSandbox, Opened, Rejected,
@@ -128,6 +128,41 @@ pub async fn greet(settings: &Settings) -> anyhow::Result<(Connection, Challenge
     }
 }
 
+/// Which version the server has. Empty if it is from before it could say that. The code stays unused.
+pub async fn server_version(settings: Settings, code: &str) -> Result<String, Failure> {
+    let state = State::new(settings)?;
+    let (mut connection, challenge) = greet(&state.settings).await?;
+    let hello = WorkerHello {
+        // Older servers refuse that before they look at the code. Any other number could use it up there.
+        protocol_version: ONLY_ASKS,
+        ..hello(&state, &challenge, code)
+    };
+    connection.send(worker_message::Body::Hello(hello)).await?;
+    match connection.receive().await? {
+        server_message::Body::Rejected(rejected)
+            if rejected.reason() == Reason::ProtocolVersion =>
+        {
+            Ok(rejected.server_version)
+        }
+        server_message::Body::Rejected(rejected) => Err(refused(&Lock::new(None), &rejected)),
+        _ => Err(anyhow!("unexpected answer from the server").into()),
+    }
+}
+
+fn hello(state: &State, challenge: &Challenge, code: &str) -> WorkerHello {
+    let public_key = state.key.verifying_key().to_bytes();
+    let signature = state.key.sign(&proof(&challenge.nonce, &public_key));
+    WorkerHello {
+        protocol_version: PROTOCOL_VERSION,
+        worker_version: env!("SWARM_VERSION").into(),
+        platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        public_key: public_key.into(),
+        signature: signature.to_bytes().into(),
+        code: code.into(),
+        ..Default::default()
+    }
+}
+
 /// Connects and proves who this host is. The code is empty unless the host is
 /// joining.
 pub async fn open(
@@ -137,20 +172,13 @@ pub async fn open(
     backends: &watch::Receiver<Vec<Backend>>,
 ) -> Result<(Connection, Welcome), Failure> {
     let (mut connection, challenge) = greet(&state.settings).await?;
-    let public_key = state.key.verifying_key().to_bytes();
-    let signature = state.key.sign(&proof(&challenge.nonce, &public_key));
     let locked = lock.is_locked();
     let hello = WorkerHello {
-        protocol_version: PROTOCOL_VERSION,
-        worker_version: env!("SWARM_VERSION").into(),
-        platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-        public_key: public_key.into(),
-        signature: signature.to_bytes().into(),
-        code: code.into(),
         locked,
         earlier_host_ids: state.settings.earlier_host_ids.clone(),
         backends: backends.borrow().clone(),
         boot_id: boot_id(),
+        ..hello(state, &challenge, code)
     };
     let asked_at = Moment::now();
     connection.send(worker_message::Body::Hello(hello)).await?;

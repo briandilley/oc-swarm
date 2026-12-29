@@ -112,6 +112,8 @@ impl Scripts {
     pub fn command(&self, computer: &Computer, script: &str) -> Command {
         let mut command = Command::new(self.folder.join("deploy").join(script));
         command.env("SWARM_FOLDER", &computer.folder);
+        // For `deploy/host`, if the server turns out to have another version.
+        command.env("SWARM_PROGRAM", system::this_program());
         command
     }
 }

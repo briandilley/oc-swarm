@@ -46,6 +46,9 @@ server_answers() {
   instead curl "case \"\$*\" in *$server/api/status*) exit 0 ;; *https://*) exit 7 ;; esac; exec /usr/bin/curl \"\$@\""
 }
 server_answers
+# Gets the program of another version, and has that go on.
+instead oc-swarm '[ "$1" = host-of ] || exit 64
+version=$2; shift 2; exec "$(dirname "$0")/../versions/$version/deploy/host" "$@"'
 # So that this also runs on a Mac with an Intel processor.
 silicon() { instead uname '[ "$1" = -s ] && echo Darwin || echo arm64'; }
 silicon
@@ -79,7 +82,7 @@ version() {
 host() {
   typed=$1 && shift
   printf '%s' "$typed" | env HOME="$here/home" PATH="$here/bin:$PATH" SWARM_FOLDER="$here/folder" \
-    SWARM_FILES_FROM="file://$here/release" "$here/versions/$now/deploy/host" "$@" > "$said" 2>&1
+    SWARM_FILES_FROM="file://$here/release" SWARM_PROGRAM="$here/bin/oc-swarm" "$here/versions/$now/deploy/host" "$@" > "$said" 2>&1
 }
 works() { host "$@" || wrong "failed: host $*"; }
 fails() {
@@ -262,6 +265,20 @@ fails "didn't join again, so it stays the host that it was" 'wrong
 works 'right
 ' $server --join-again
 says "This host is online."
+version 1.2.8 good
+: > "$here/server-version"
+fails "can't say which version it has" 'right
+' $server --join-again
+is_at 1.2.7
+# It never gets a newer one than the server, and nobody types the code twice.
+echo 1.2.7 > "$here/server-version"
+works 'right
+' $server --join-again --no-tools
+says "The server has version 1.2.7, and this program has 1.2.8."
+says "The worker has version 1.2.7."
+is_at 1.2.7
+now=1.2.7
+rm "$here/server-version"
 
 step "removal"
 fails "Nothing was changed." 'no

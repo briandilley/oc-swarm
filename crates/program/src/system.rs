@@ -213,7 +213,7 @@ pub fn owner(folder: &Path) -> Option<String> {
     Some(if name.is_empty() { number } else { name })
 }
 
-fn this_program() -> PathBuf {
+pub fn this_program() -> PathBuf {
     let program = env::current_exe().and_then(|program| program.canonicalize());
     program.unwrap_or_else(|_| "oc-swarm".into())
 }

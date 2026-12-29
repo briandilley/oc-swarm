@@ -32,7 +32,7 @@ $do_host --remove
 END
 }
 
-server='' fingerprint='' ca_file='' tools=yes kept='' old_tools='' again='' remove='' from_source=''
+server='' fingerprint='' ca_file='' typed='' tools=yes kept='' old_tools='' again='' remove='' from_source=''
 while [ $# != 0 ]; do
   case $1 in
     --fingerprint=* | --ca-file=*) option=${1%%=*} value=${1#*=} && shift && set -- "$option" "$value" "$@" ;;
@@ -56,6 +56,7 @@ it, because other programs could see it there. This asks for the code. For all o
   esac
   shift
 done
+asked_for_tools=$tools
 [ -z "$fingerprint" ] || [ -z "$ca_file" ] || fail "Use either --fingerprint or --ca-file."
 [ -n "$server" ] || [ -z "$fingerprint$ca_file$again" ] ||
   fail "The server's address is missing. Copy the whole command from the host's page."
@@ -206,18 +207,50 @@ install_version() {
     fail "The new worker can't be installed, as it says above. Nothing else was changed."
 }
 
-join() {
-  set -- join "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"}
-  make_state
-  as_worker "$place/$new/swarm-worker" --state-dir "$state" "$@" && return
-  case $server in
-    *.local | *.local:*) echo "Names that end in .local often don't work for the worker. Use the server's address in numbers, such as
-https://192.168.1.20:8080." >&2 ;;
-  esac
+# Lets the program of the server's version do all of this if that is another one. A newer worker can say something that the
+# server doesn't understand. The server only tells its version to whoever has a code, which stays unused.
+ask_version() {
+  [ -n "$by_program" ] || return 0
+  if [ -t 0 ]; then printf "Code from the host's page: " >&2; fi
+  read -r typed || [ -n "$typed" ] || fail "There is no code. Nothing was changed. Run the same command again."
+  wanted=$(printf '%s\n' "$typed" | "$place/$new/swarm-worker" server-version "$server" ${fingerprint:+--fingerprint "$fingerprint"} \
+    ${ca_file:+--ca-file "$ca_file"}) || didnt_join
+  [ "$wanted" != "$SWARM_VERSION" ] || return 0
+  [ -n "$wanted" ] || fail "The server at $server can't say which version it has, so it is older than this program can
+work with. Nothing was changed. Update the server first, and then run the same command again."
+  echo "The server has version $wanted, and this program has $SWARM_VERSION. So the program of the server's version goes on."
+  as_root rm -rf "${place:?}/$new"
+  new=''
+  rm -rf "$out"
+  let_another
+  set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again}
+  [ -n "$asked_for_tools" ] || set -- "$@" --no-tools
+  result=0
+  printf '%s\n' "$typed" | "$SWARM_PROGRAM" host-of "$wanted" "$@" || result=$?
+  exit "$result"
+}
+
+didnt_join() {
   if [ -n "$joined" ]; then
     fail "This computer didn't join again, so it stays the host that it was. Nothing was changed."
   fi
   fail "This computer didn't join, and nothing runs here yet. Run the same command again."
+}
+
+join() {
+  ask_version
+  set -- join "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"}
+  make_state
+  if [ -n "$typed" ]; then
+    printf '%s\n' "$typed" | as_worker "$place/$new/swarm-worker" --state-dir "$state" "$@" && return
+  else
+    as_worker "$place/$new/swarm-worker" --state-dir "$state" "$@" && return
+  fi
+  case $server in
+    *.local | *.local:*) echo "Names that end in .local often don't work for the worker. Use the server's address in numbers, such as
+https://192.168.1.20:8080." >&2 ;;
+  esac
+  didnt_join
 }
 
 # The worker writes this file with each answer of the server.

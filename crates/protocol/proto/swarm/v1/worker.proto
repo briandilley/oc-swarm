@@ -37,6 +37,7 @@ message Challenge {
 }
 
 message WorkerHello {
+  // 0 only asks for the server's version, with a code that stays unused.
   uint32 protocol_version = 1;
   string worker_version = 2;
   // For example "linux x86_64".
@@ -138,7 +139,8 @@ message Rejected {
   Reason reason = 1;
   // The version the server speaks, so the worker can say which side is older.
   uint32 protocol_version = 2;
-  // As in Welcome, and only if the versions don't fit. Otherwise a worker that is too old would never hear it.
+  // As in Welcome, and only if the versions don't fit, for a host of this server or somebody with a code. Otherwise a
+  // worker that is too old would never hear it.
   string server_version = 3;
 }
 

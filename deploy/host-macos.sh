@@ -68,6 +68,11 @@ only_one() {
   fail "This runs already, in another terminal. If it doesn't, delete the folder $lock, and run this again."
 }
 
+# For another version of this, while this one waits.
+let_another() {
+  rm -rf "$lock"
+}
+
 check_computer() {
   # In Terminal under Rosetta, uname says that this is a Mac with an Intel processor.
   [ "$(uname -m)" = arm64 ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] ||

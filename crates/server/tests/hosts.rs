@@ -36,7 +36,7 @@ use swarm_protocol::v1::{
     sandbox_report::Status, server_message, worker_message,
 };
 use swarm_protocol::{
-    OLDEST_WORKER, PROTOCOL_VERSION,
+    OLDEST_WORKER, ONLY_ASKS, PROTOCOL_VERSION,
     streams::{self, Stream},
 };
 use tokio::{
@@ -302,14 +302,24 @@ async fn incompatible_versions_are_explained() {
     hello.protocol_version = OLDEST_WORKER - 1;
     let answer = worker.introduce(hello).await;
     assert_eq!(answer, Err(Reason::ProtocolVersion));
-    // Whoever updates that host has to know to which version. Nobody else hears it.
+    // Whoever installs or updates a host has to know which version it needs. Strangers never hear it.
+    let version = async |protocol_version, code: &str| {
+        let mut worker = FakeWorker::connect(&server).await;
+        let mut hello = worker.hello(&key, code);
+        hello.protocol_version = protocol_version;
+        worker.version_in_refusal(hello).await
+    };
+    for asks in [ONLY_ASKS, OLDEST_WORKER - 1] {
+        assert_eq!(version(asks, &code).await, "development");
+        for wrong in ["", "wrong"] {
+            assert_eq!(version(asks, wrong).await, "");
+        }
+    }
     let mut worker = FakeWorker::connect(&server).await;
-    let mut hello = worker.hello(&key, "");
-    hello.protocol_version = OLDEST_WORKER - 1;
-    assert!(!worker.version_in_refusal(hello).await.is_empty());
-    let mut worker = FakeWorker::connect(&server).await;
-    let hello = worker.hello(&key, "");
-    assert_eq!(worker.version_in_refusal(hello).await, "");
+    let mut hello = worker.hello(&key, "wrong");
+    hello.protocol_version = ONLY_ASKS;
+    let answer = worker.introduce(hello).await;
+    assert_eq!(answer, Err(Reason::CodeInvalid));
 
     // The code wasn't used up, so an updated worker can join.
     let mut worker = FakeWorker::connect(&server).await;
@@ -317,6 +327,10 @@ async fn incompatible_versions_are_explained() {
     assert_eq!(worker.introduce(hello).await, Ok(()));
     drop(worker);
     alex.wait_until_online(&page, false).await;
+    // From now on, its key is enough.
+    for asks in [ONLY_ASKS, OLDEST_WORKER - 1] {
+        assert_eq!(version(asks, "").await, "development");
+    }
 
     let mut worker = FakeWorker::connect(&server).await;
     let mut hello = worker.hello(&key, "");

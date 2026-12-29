@@ -18,10 +18,19 @@ where the keys are.
 
 ## Which version a host gets
 
-A host gets the version of its server and never a newer one, because the server may not understand that. Only people who are signed in may see
-a server's version, so the program can't just ask. The server says it to each worker in its `Welcome`, and the worker writes it down. If the program
-has another version than that, it gets the program of that version, checks it, and has it do the work. A worker from before that gets the version
-of the program, and goes back by itself if the server refuses it.
+A host gets the version of its server and never a newer one, because the server may not understand that. Strangers may not see a server's version,
+because it tells them which mistakes it still has. So the program can't just ask.
+
+- **A host that has joined** heard it from the server in its `Welcome`, and the worker wrote it down.
+- **A computer that joins** has a code from an administrator. The worker connects as it does to join, only to a server with the right fingerprint
+  or certificate, and sends the code with the protocol version 0. That only asks. The server looks whether the code would work, says its version,
+  and leaves the code as it is. To a wrong, used or expired code it says what it says to anyone who joins with one, and not its version.
+
+If the program has another version than the server, it gets the program of that version, checks it, and has it do the work. The code goes from one to
+the other through standard input, so nobody has to type it twice, and other programs can't see it.
+
+Nothing fits a server that somebody built from source, and one from before this can't say its version. Then the program stops and says what to do.
+A worker that has joined and is from before it wrote that down gets the version of the program, and goes back by itself if the server refuses it.
 
 **The image `swarm-tools`** can be someone's own, so nothing may replace it by its name alone, or by what it says about itself. An image that somebody
 made from ours says the same. The script takes the checksum from the tag of the version that the image names, and compares that image with the one here.

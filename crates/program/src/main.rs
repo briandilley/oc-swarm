@@ -68,6 +68,13 @@ enum Task {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         arguments: Vec<OsString>,
     },
+    /// The scripts start this if a computer should join a server of another version.
+    #[command(hide = true, disable_help_flag = true)]
+    HostOf {
+        version: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
     /// Say what runs on this computer, and which version
     Status,
     /// Show all settings of the server, or change one
@@ -437,7 +444,7 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
     let computer = &mut computer;
     let is_apart = matches!(
         arguments.command,
-        Some(Task::Adopt { .. } | Task::Status | Task::Host { .. }) | None
+        Some(Task::Adopt { .. } | Task::Status | Task::Host { .. } | Task::HostOf { .. }) | None
     );
     if !is_apart && adopt::unfinished(computer).is_some() {
         bail!(
@@ -455,6 +462,9 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
         }
         Some(Task::Update { to, rest }) => update::update(computer, &release, to.as_deref(), rest),
         Some(Task::Host { arguments }) => host::run(computer, &release, &arguments),
+        Some(Task::HostOf { version, arguments }) => {
+            host::of_version(computer, &version, arguments)
+        }
         Some(Task::Status) => status::show(computer, &release),
         Some(Task::Settings { setting }) => {
             let Some(setting) = setting else {
