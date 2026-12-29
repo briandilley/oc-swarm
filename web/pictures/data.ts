@@ -30,13 +30,13 @@ import type {
 /** When all pictures are taken. */
 export const NOW = "2026-12-28T14:20:00Z"
 /** Some minutes before that. */
-const ago = (minutes: number) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString()
+export const ago = (minutes: number) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString()
 const HOUR = 60
 const DAY = 24 * HOUR
 const GB = 1024 ** 3
 
 /** The server's IDs look like this. */
-const id = (number: number) => `0b9d7c52-4e1f-4a86-9c3d-${String(number).padStart(12, "0")}`
+export const id = (number: number) => `0b9d7c52-4e1f-4a86-9c3d-${String(number).padStart(12, "0")}`
 const TOWER = id(10)
 const TEST_VMS = id(11)
 const GARAGE = id(12)
@@ -55,7 +55,7 @@ export const PLAN = id(60)
 
 const REPOSITORY = "https://github.com/alex/greenhouse"
 
-const status = (username: string, administrator: boolean): Status => ({
+export const status = (username: string, administrator: boolean): Status => ({
   setUp: true,
   fingerprint: null,
   passkeysAt: null,
@@ -311,7 +311,7 @@ const plan: OpenAgentPlan = {
 }
 
 const everyone = [{ holder: "everyone", name: "Everyone" }]
-const model = (id: string, model: string, name: string, protocol: Protocol, context: number): SharedModel => ({
+export const model = (id: string, model: string, name: string, protocol: Protocol, context: number): SharedModel => ({
   id,
   model,
   name,
@@ -325,7 +325,7 @@ const model = (id: string, model: string, name: string, protocol: Protocol, cont
   access: everyone,
   limits: [],
 })
-const server = (number: number, more: Omit<ModelServer, "id" | "hasKey" | "owner" | "createdAt">): ModelServer => ({
+export const server = (number: number, more: Omit<ModelServer, "id" | "hasKey" | "owner" | "createdAt">): ModelServer => ({
   id: id(number),
   hasKey: false,
   owner: "alex",
@@ -361,7 +361,7 @@ const modelServers = [
 
 const noLimits = { maxRunning: null, maxCpuMillis: null, maxMemoryMb: null, maxStorageMb: null }
 const nothing = { sandboxes: 0, running: 0, cpuMillis: 0, memoryMb: 0, storageBytes: 0 }
-const machineOn = (hostId: string, id: string, name: string, backend: string): MachineSetup => ({
+export const machineOn = (hostId: string, id: string, name: string, backend: string): MachineSetup => ({
   id,
   hostId,
   name,
@@ -385,7 +385,7 @@ const machineOn = (hostId: string, id: string, name: string, backend: string): M
   personRunning: 2,
   sandboxAgents: 4,
 })
-const host = (number: number, name: string, used: { processors: number; cpu: number; memory: [used: number, all: number]; disk: [used: number, all: number] } | null, machines: MachineSetup[]): HostWithMachines => ({
+export const host = (number: number, name: string, used: { processors: number; cpu: number; memory: [used: number, all: number]; disk: [used: number, all: number] } | null, machines: MachineSetup[]): HostWithMachines => ({
   id: id(number),
   name,
   joined: true,

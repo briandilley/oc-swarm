@@ -12,11 +12,12 @@ import { mkdirSync, statSync } from "node:fs"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { fileURLToPath } from "node:url"
 
-import { type Browser, type BrowserContextOptions, chromium, type Page } from "@playwright/test"
+import { type Browser, type BrowserContextOptions, chromium, type Locator, type Page } from "@playwright/test"
 import react from "@vitejs/plugin-react"
 import { createServer } from "vite"
 
 import { alex, entries, NOW, PLAN, riley, SESSION } from "./data.ts"
+import * as setup from "./setup.ts"
 
 type Picture = {
   as: Record<string, unknown>
@@ -29,11 +30,23 @@ type Picture = {
   width?: number
   height?: number
   phone?: true
+  /** Only this part of the page, and not the whole window. */
+  only?: (page: Page) => Locator
+  /** What stays around that part. */
+  around?: number
 }
 
 const PHONE = { width: 390, height: 844 }
 /** Below the last thing on a page. */
 const MARGIN = 32
+
+/** For pictures of one part, whose text then stays readable where a guide shows it. The part has to fit into it. */
+const SMALL = { width: 1000, height: 1300 }
+const dialog = (page: Page) => page.getByRole("dialog")
+const section = (name: string) => (page: Page) => page.getByRole("region", { name, exact: true })
+const press = (page: Page, name: string) => page.getByRole("button", { name, exact: true }).click()
+const MACHINE = { ...SMALL, as: setup.alex, path: `/hosts/${setup.HOST}/machines/${setup.MACHINE}`, shows: "Who can use it" }
+const HOST = { ...SMALL, as: setup.alex, path: `/hosts/${setup.HOST}`, shows: "Not joined yet", only: dialog }
 
 const PICTURES: Record<string, Picture> = {
   machines: { as: riley, path: "/", shows: "Test VMs" },
@@ -75,13 +88,118 @@ const PICTURES: Record<string, Picture> = {
   },
   "phone-session": { as: riley, path: `/sessions/${SESSION}`, shows: "Allow for this session", phone: true },
   "phone-sessions": { as: riley, path: "/sessions", shows: "Fix the flaky readings test", phone: true },
+
+  // The steps of setting up a swarm.
+  "setup-first-account": {
+    ...SMALL,
+    as: setup.nobody,
+    path: `/setup/${setup.LINK}`,
+    shows: "Set up this server",
+    first: async (page) => {
+      await page.getByLabel("Username").fill("alex")
+      for (const name of ["Password", "Repeat password"]) await page.getByLabel(name, { exact: true }).fill("an example password")
+    },
+    only: (page) => page.locator("main > div"),
+  },
+  "setup-add-host": {
+    ...SMALL,
+    as: setup.alex,
+    path: "/hosts",
+    shows: "No hosts yet",
+    first: async (page) => {
+      await press(page, "Add host")
+      await dialog(page).getByLabel("Name").fill("Linux tower")
+    },
+    only: dialog,
+  },
+  "setup-host-code": { ...HOST, first: (page) => press(page, "Create a code") },
+  "setup-host-by-hand": {
+    ...HOST,
+    first: async (page) => {
+      await press(page, "Create a code")
+      await press(page, "On a Mac, or by hand")
+    },
+  },
+  "setup-machine": { ...MACHINE, only: section("Settings") },
+  "setup-machine-sandboxes": {
+    ...MACHINE,
+    first: async (page) => {
+      await press(page, "Set up sandboxes")
+      await dialog(page).getByLabel("Image").fill("swarm-tools")
+    },
+    only: dialog,
+  },
+  "setup-machine-network": {
+    ...MACHINE,
+    first: async (page) => {
+      await press(page, "Choose network")
+      await dialog(page).getByLabel("Through the proxy").check()
+    },
+    only: dialog,
+  },
+  "setup-machine-access": {
+    ...MACHINE,
+    first: async (page) => {
+      await page.getByRole("combobox", { name: "Person or group" }).click()
+      await page.getByRole("option", { name: "riley" }).click()
+    },
+    only: section("Who can use it"),
+  },
+  "setup-model-server": {
+    ...SMALL,
+    as: setup.alex,
+    path: "/shared-models",
+    shows: "No model servers yet.",
+    first: async (page) => {
+      await press(page, "Add model server")
+      await dialog(page).getByLabel("Name").fill("Ollama in the office")
+      await dialog(page).getByLabel("Address").fill("http://192.168.1.30:11434")
+    },
+    only: dialog,
+  },
+  "setup-model-access": {
+    ...SMALL,
+    as: setup.alex,
+    path: `/shared-models/${setup.MODEL_SERVER}/models/${setup.MODEL}`,
+    shows: "Who can use it",
+    first: async (page) => {
+      await page.getByRole("combobox", { name: "Person or group" }).click()
+      await page.getByRole("option", { name: "Greenhouse team" }).click()
+    },
+    only: section("Who can use it"),
+  },
+  "setup-person": {
+    ...SMALL,
+    as: setup.alex,
+    path: `/people/${setup.RILEY}`,
+    shows: "They need a link",
+    first: (page) => press(page, "Create a link"),
+    only: dialog,
+  },
+  "setup-approve-opencode": {
+    ...SMALL,
+    as: setup.riley,
+    path: "/device",
+    shows: "Enter the code",
+    first: (page) => page.getByLabel("Code", { exact: true }).fill(setup.DEVICE_CODE),
+    only: (page) => page.locator("main > div"),
+    around: 24,
+  },
+  "setup-phone": {
+    ...SMALL,
+    as: setup.riley,
+    path: "/phones/add",
+    shows: "1. Have the phone trust the swarm",
+    only: (page) => page.locator("main > div"),
+    around: 24,
+  },
 }
 
 const web = fileURLToPath(new URL("../", import.meta.url))
 const folder = fileURLToPath(new URL("../../docs/pictures/", import.meta.url))
 const problems = new Set<string>()
 /** Who is signed in right now. */
-let answers = riley
+let answers: Record<string, unknown> = riley
 
 function answer(request: IncomingMessage, response: ServerResponse) {
   const path = new URL(request.url ?? "/", "http://localhost").pathname.replace(/^\/api/, "")
@@ -100,7 +218,7 @@ function answer(request: IncomingMessage, response: ServerResponse) {
 }
 
 async function take(browser: Browser, url: string, name: string, colorScheme: "light" | "dark") {
-  const { as, path, shows, first, width = 1200, height, phone } = PICTURES[name]!
+  const { as, path, shows, first, width = 1200, height, phone, only, around = 0 } = PICTURES[name]!
   answers = as
   const size = phone ? PHONE : { width, height: height ?? 750 }
   const options: BrowserContextOptions = { viewport: size, deviceScaleFactor: 2, colorScheme, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce" }
@@ -127,10 +245,27 @@ async function take(browser: Browser, url: string, name: string, colorScheme: "l
   // Nothing looks as if someone was just about to press it.
   await page.mouse.move(0, 0)
   await page.waitForTimeout(400)
-  const taken = await page.screenshot({ animations: "disabled", caret: "hide" })
-  const { width: w, height: h } = page.viewportSize()!
+  const clip = only ? await cut(page, only(page), around) : { x: 0, y: 0, ...page.viewportSize()! }
+  const taken = await page.screenshot({ animations: "disabled", caret: "hide", clip })
   await context.close()
-  await frame(browser, taken, { width: w, height: h }, `${folder}${name}${colorScheme === "light" ? "-light" : ""}.png`, phone ? 24 : 12)
+  // A part that goes up to its own edge has the corners of a dialog or a section.
+  const radius = phone ? 24 : only && !around ? 8 : 12
+  await frame(browser, taken, { width: clip.width, height: clip.height }, `${folder}${name}${colorScheme === "light" ? "-light" : ""}.png`, radius)
+}
+
+/** Where a part of the page is, in whole pixels and without anything from behind it. */
+async function cut(page: Page, part: Locator, around: number) {
+  // Fields that someone filled in don't look different from the others.
+  await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur())
+  await page.waitForTimeout(200)
+  await part.scrollIntoViewIfNeeded()
+  const box = await part.boundingBox()
+  if (!box) throw new Error("The part for the picture isn't on the page.")
+  const [x, y] = [Math.ceil(box.x) - around, Math.ceil(box.y) - around]
+  const [width, height] = [Math.floor(box.x + box.width) + around - x, Math.floor(box.y + box.height) + around - y]
+  const window = page.viewportSize()!
+  if (x < 0 || y < 0 || x + width > window.width || y + height > window.height) throw new Error("The part doesn't fit into the window.")
+  return { x, y, width, height }
 }
 
 /** Rounds the corners and adds a thin line, because a dark picture may be on a white page. */
