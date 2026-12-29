@@ -72,7 +72,7 @@ mkdir -p "$folder/bin" "$built"
 if ! command -v skopeo >/dev/null; then
   cat > "$folder/bin/skopeo" <<END
 #!/bin/sh
-exec docker run --rm --network host --user "\$(id -u):\$(id -g)" -e HOME=/tmp -v "$built:$built:ro" quay.io/skopeo/stable:v1.13.3 "\$@"
+exec docker run --rm --network host --user "\$(id -u):\$(id -g)" -e HOME=/tmp -v "$built:$built:ro" -v "$folder:$folder:ro" quay.io/skopeo/stable:v1.13.3 "\$@"
 END
   chmod +x "$folder/bin/skopeo"
 fi

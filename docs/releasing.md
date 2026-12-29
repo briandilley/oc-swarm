@@ -164,9 +164,9 @@ that repository, and writes an email before. Press **Enable workflow** then.
 
 ## Try all of it before it is out
 
-`./check-install` builds two versions as GitHub does, and then does what people do, from the install command on, in new virtual machines. These have
-no internet. Stand-ins in `rehearsal/` answer as GitHub, the registries and the website. It needs Linux with Docker, QEMU, KVM, Node and OpenSSL.
-It keeps what it built in `target/install`. Delete that folder after a change of the source. For the step that takes over a copy of the source, it
+`./check-install` builds two versions as GitHub does, and the server of a third one that goes wrong on purpose. Then it does what people do, from the
+install command on, in new virtual machines. These have no internet. Stand-ins in `rehearsal/` answer as GitHub, the registries and the website.
+It needs Linux with Docker, QEMU, KVM, Node and OpenSSL. It keeps what it built in `target/install`. Delete that folder after a change of the source. For the step that takes over a copy of the source, it
 gets `0.1.0-beta.5` from the real GitHub, once.
 
 ## Where the number is
