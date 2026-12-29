@@ -117,9 +117,26 @@ runs out of memory, the worker tells the next daemon, which tells the server, an
 that lost their work say why.
 See [ADR 0036](adr/0036-give-each-person-a-share-of-a-machine.md).
 
+## How the program looks after a computer
+
+`oc-swarm` installs, updates, backs up and removes the server and the host of one computer. It carries the scripts of `deploy/` in
+its version, and runs them. A copy of the source runs the same scripts without it. See
+[ADR 0069](adr/0069-one-program-carries-the-scripts-of-its-version.md).
+
+1. The scripts of each version get a folder of their own, all at once. The keys, settings and backups are beside these folders, so that every
+   version finds them. Compose runs with that folder, and the scripts with `common.sh`, which knows both ways.
+2. The program has a line with a checksum for each download of its version. For a newer version, it asks GitHub for the version's tag, which has
+   the line for the new program. It replaces itself, and the new program goes on with the server and then the host.
+3. For the server, the script makes a backup, changes a copy of the database, and goes back if anything fails. The older image then says its
+   version, and the program uses the scripts that belong to that.
+4. A host gets the version of its server. The server says it in its `Welcome`, and the worker writes it down. If the program has another version,
+   it gets the program of that version, checks it, and has it do the work.
+5. `oc-swarm adopt` takes over a server from a copy of the source. It copies the keys, then has the scripts of the copy stop with a message, and only then
+   starts the server itself. So one of both is in charge at each moment.
+
 ## How others reach the server
 
-After `deploy/start`, the server is open to the local network with HTTPS, on one port. It is the
+After `oc-swarm server`, or `deploy/start` in a copy of the source, the server is open to the local network with HTTPS, on one port. It is the
 only part that others can connect to. The database has no network. It listens on a Unix socket, in a
 volume that only the server's container shares, because every program on this computer could connect
 to an address of a container. Hosts open no ports.
@@ -916,6 +933,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Versions are tags, and channels are branches](adr/0064-versions-are-tags-and-channels-are-branches.md)
 - [develop publishes betas, and main stable versions](adr/0065-develop-publishes-betas-and-main-stable-versions.md)
 - [A version's tag says what its downloads are](adr/0066-a-versions-tag-says-what-its-downloads-are.md)
+- [One program carries the scripts of its version](adr/0069-one-program-carries-the-scripts-of-its-version.md)
 - [Each person has a share of a machine](adr/0036-give-each-person-a-share-of-a-machine.md)
 - [Only Claude's sign-in runs next to a daemon](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md)
 - [The server starts the agents of a plan, after one approval](adr/0051-the-server-starts-the-agents-of-a-plan.md)

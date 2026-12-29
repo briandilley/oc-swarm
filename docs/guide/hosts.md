@@ -11,22 +11,23 @@ It needs Linux with systemd, on a 64-bit processor from Intel, AMD or ARM. A Mac
 [has a guide of its own](mac.md). On Linux, it also needs:
 
 - [Docker](https://docs.docker.com/engine/install/). Docker Desktop, Docker without root and Podman don't work for this.
-- Git, to get this repository, and 3 GB of free space where Docker keeps its files.
+- `curl`, and 3 GB of free space where Docker keeps its files.
 
 1. In the web page, open **Hosts** and press **Add host**. Give it a name, and press **Create a code** on its page. The code works once,
    for one hour.
 2. On the new computer, run what the page shows:
 
    ```sh
-   git clone https://github.com/briandilley/oc-swarm.git
-   cd oc-swarm
-   ./deploy/host https://192.168.1.20:8080 --fingerprint 3f9a…
+   curl -fsSL https://ocswarm.com/install | sh -s -- 0.1.0
+   oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
    ```
+
+   The first line gets [the program `oc-swarm`](setup.md#1-install-the-server) in the version of your server.
 
 3. It downloads the host's program first, about 15 MB, and then asks for the code. After that, it downloads the image for
    sandboxes, about 175 MB. Once you enter the code, the host's page says **Online**.
 
-Run it as your own user, if that one may use Docker, or as root. It asks for your password when it needs `sudo`. If something is
+Run it as your own user, without `sudo` before it. It asks for your password when it needs root's rights. If something is
 missing, it says what, and what to type, before it changes anything. If anything ends it in the middle, run it again.
 
 The fingerprint says how to recognize the server, and the host never connects to another one. A host opens no ports.
@@ -41,15 +42,10 @@ service `swarm-worker`. It also gets the image `swarm-tools`, which sandboxes ca
 | --- | --- |
 | `--ca-file /path/to/authority.pem` | Instead of `--fingerprint`, for a server with a certificate from your own authority |
 | `--no-tools` | Doesn't get the image `swarm-tools` |
-| `--build` | Builds everything from your copy of the repository instead of downloading it. See below |
 | `--join-again` | Joins with a new code, although the computer is a host already. The page adds this after **Create a new code** |
 
-**Building instead of downloading:** with `--build`, or if your copy of the repository has changes that are in no published version, Docker builds the
-worker and `swarm-tools`. That needs 6 GB of free space, and Docker's part for building, which Docker's own packages have. With those of Debian
-or Ubuntu, also install `docker-buildx`. It took 7 minutes on a computer with 4 processors and 4 GB of memory, and can take much longer on
-a small one. A new copy that nobody changed [takes the newest version that is out](server.md#build-it-yourself) instead.
-
-**Without the internet,** a host can [take everything from a folder](server.md#without-the-internet).
+**From a copy of the source,** such as to [build everything yourself](from-source.md#build-it-yourself) or for a host
+[without the internet](from-source.md#without-the-internet), the page has other commands under **From a copy of the source**.
 
 For a worker that you [run by hand](#run-the-worker-by-hand), the page has another command under **By hand**.
 
@@ -84,12 +80,15 @@ END
 
 Then choose `team-tools` in the machine's settings. Sandboxes keep the image they started with until someone resets them.
 
-`./deploy/host` never replaces a `swarm-tools` that is there already, because it could be your own. It says from which day it is. To get newer
-tools into it, run this in the copy of the repository:
+`oc-swarm update` gives a host newer tools by itself, but only if its `swarm-tools` is exactly the one that came with an earlier version. It compares
+the whole image, and not only what that says about itself. An image that you made or changed yourself stays, and the update says from which day it
+is. To replace that one too, run this. It keeps yours under another name:
 
 ```sh
-docker build --pull -t swarm-tools - < deploy/tools.Dockerfile
+docker tag swarm-tools swarm-tools:before && docker image rm swarm-tools && oc-swarm host
 ```
+
+The image from before is deleted with the first update after no sandbox uses it any more.
 
 Everything in a sandbox runs as the user with the number 1000. If the image has no name for it, it
 is called `agent`. Otherwise its name stays, but its home folder becomes `/home/agent`, which is
@@ -155,7 +154,7 @@ port keeps it awake for that long too. You can change both times on the page of 
 
 ## After the computer restarts
 
-`./deploy/host` turns on the service `swarm-worker`, which starts with the computer and also starts Docker. The host is then online again by
+`oc-swarm host` turns on the service `swarm-worker`, which starts with the computer and also starts Docker. The host is then online again by
 itself, and keeps all sandboxes with their files. But nothing in them goes on without you:
 
 - **Sandboxes** stay stopped. The next prompt starts one again, or **Start** on its page. Programs that ran in it, such as a development server, have ended.
@@ -168,9 +167,9 @@ To let work finish before you restart the computer, press **Start draining** on 
 ## Remove a host
 
 1. On the host's page, press **Remove** while its worker runs. The worker then deletes its sandboxes with their files.
-2. On the host, in the copy of the repository, run `./deploy/host --remove`.
+2. On the host, run `oc-swarm host --remove`.
 
-That stops the worker, and deletes its programs and its service. The key of this host, images, and what is left of sandboxes stay. The script
+That stops the worker, and deletes its programs and its service. The key of this host, images, and what is left of sandboxes stay. It
 shows how to delete them too. If the host still belongs to the swarm, it says so first, and only goes on if you type `remove`.
 
 ## Settings for the worker
@@ -192,8 +191,8 @@ Then run `sudo systemctl restart swarm-worker`.
 
 ## Run the worker by hand
 
-The program on a host is called the **worker**. `./deploy/host` does all of this for you. By hand, for example without systemd, you need
-Rust with `rustup` and Node 24 or newer:
+The program on a host is called the **worker**. `oc-swarm host` does all of this for you. By hand, for example without systemd, you need
+Git, a copy of the source, Rust with `rustup` and Node 24 or newer:
 
 ```sh
 ./crates/helper/build
@@ -203,8 +202,8 @@ sudo ./target/release/swarm-worker join https://192.168.1.20:8080 --fingerprint 
 sudo ./target/release/swarm-worker run
 ```
 
-If you set up a worker like this, `./deploy/host` says that it found one, and changes nothing. To have it look after that worker, stop
-the worker, turn off what starts it, and run `./deploy/host`. It stays the same host.
+If you set up a worker like this, `oc-swarm host` says that it found one, and changes nothing. To have it look after that worker, stop
+the worker, turn off what starts it, and run `oc-swarm host`. It stays the same host.
 
 If you use a certificate from your own authority, add `--ca-file` to `join` instead of the fingerprint. `run` keeps the host connected.
 

@@ -16,6 +16,26 @@ where the keys are.
   although it is newer itself. Nothing else has to remember which one counts.
 - The server belongs to the person who started it, and a host to root, as with a copy of the source.
 
+## Which version a host gets
+
+A host gets the version of its server and never a newer one, because the server may not understand that. Only people who are signed in may see
+a server's version, so the program can't just ask. The server says it to each worker in its `Welcome`, and the worker writes it down. If the program
+has another version than that, it gets the program of that version, checks it, and has it do the work. A worker from before that gets the version
+of the program, and goes back by itself if the server refuses it.
+
+**The image `swarm-tools`** can be someone's own, so nothing may replace it by its name alone, or by what it says about itself. An image that somebody
+made from ours says the same. The script takes the checksum from the tag of the version that the image names, and compares that image with the one here.
+For that, the program gets the tag of an older version from GitHub. If it can't find out, the image stays.
+
+## Taking over a copy of the source
+
+`adopt` never leaves two that look after one server, or none. The scripts of the copy work until all keys are copied and checked. Then one change of a
+file, `deploy/common.sh`, has every script there stop with a message, whatever its version is, and from then on the program is in charge. It
+starts the server with its own copy of the keys, and only then deletes those in the copy. A note says where it was, so the same command goes on
+after a power cut.
+
+A server that has more than the program's version isn't taken over, because the next update would lose that.
+
 ## Who vouches for what
 
 A version's tag has the checksum of each download ([ADR 0066](0066-a-versions-tag-says-what-its-downloads-are.md)). The program has the same lines
@@ -23,7 +43,8 @@ built in, because it is built after everything else. So whoever has the right pr
 
 | Someone who | Can they give people another program? |
 | --- | --- |
-| Changes a download on its way, or runs a mirror | No. The checksum is wrong |
+| Changes a download on its way, or runs a mirror of the files or images | No. The checksum is wrong |
+| Runs the address in `SWARM_RELEASES_FROM` | Yes. It says which checksums are right, so it is trusted like GitHub |
 | Can write into the registry, or into the files of a release | No, for whoever has the program already |
 | Can move a tag, or publish a version | **Yes,** for new installations and updates. GitHub's immutable releases prevent it for versions that are out |
 

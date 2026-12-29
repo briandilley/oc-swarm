@@ -61,7 +61,7 @@ If someone loses their passkeys or forgets their password, an administrator crea
 them under "People". If no administrator can sign in any more, run this where the server runs:
 
 ```sh
-./deploy/sign-in-link alex
+oc-swarm sign-in-link alex
 ```
 
 It prints a link that works once, for one hour. Whoever opens it chooses how `alex` signs in, and

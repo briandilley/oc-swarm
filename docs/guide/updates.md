@@ -5,67 +5,65 @@ Update in this order: the server, then each host. The plugin in everyone's OpenC
 ## The server
 
 ```sh
-./deploy/upgrade /path/to/folder
+oc-swarm update
 ```
 
-This gets the newest version of what your copy of the repository [follows](#stable-versions-or-betas). If the server runs that
-already, nothing happens. Otherwise it downloads the new version and makes a backup while the old one runs. It then changes a copy of
-the database, so it needs room for that. If anything fails, the old version goes on with
-everything it had, and the source goes back to it too. The server is away for some seconds, or longer with a large database.
-A new version can need more ports. If another program has one, the upgrade says so before it starts.
-If the new version doesn't start, going back takes a minute longer.
-Agents go on as long as that is shorter than the outage limit of their host, which is 60 seconds
-unless you change it.
+This gets the newest version of the program itself, makes a backup while the old server runs, and then changes the server to the new version. If
+this computer is a host too, it comes last. If everything is up to date, nothing happens. Nothing ever updates by itself: only you start this.
 
-If something ends it, such as a power cut, run it again, or run `./deploy/start`. Both bring back
-a server with all data.
+It changes a copy of the database, so it needs room for that. If anything fails, the old version goes on with everything it had. The server is
+away for some seconds, or longer with a large database. A new version can need more ports. If another program has one, the update says so before
+it starts. If the new version doesn't start, going back takes a minute longer. Agents go on as long as that is shorter than the outage limit
+of their host, which is 60 seconds unless you change it.
 
-If you changed files of the swarm yourself, the upgrade stops before it changes anything. `./deploy/upgrade --without-update
-/path/to/folder` builds what you have. `./deploy/upgrade --build /path/to/folder` updates too, and
-[builds the new version](server.md#build-it-yourself) instead of downloading it.
+If something ends it, such as a power cut, run it again, or run `oc-swarm server`. Both bring back a server with all data.
+
+**The backup** goes to the folder in the setting `SWARM_BACKUP_FOLDER`. Without that, it is on the server's own disk, and the newest three stay
+there. [Another disk is better](backups.md).
+
+**With Homebrew,** `oc-swarm update` doesn't change the program itself. It says when there is a newer one. Run `brew upgrade oc-swarm` then, and
+`oc-swarm update` again for the server and the host.
 
 **If it says that something isn't what was built for a version,** nothing was used, and the old version goes on. Try again. If it
 comes back, tell the maintainers.
 
-If your copy is from before `./update` existed, run `git pull` once before the first upgrade.
+**With a copy of the source** instead of the program, see [its own guide](from-source.md#update).
 
 ### Stable versions or betas
 
-Choose what your copy gets:
+| Command | You get |
+| --- | --- |
+| `oc-swarm update stable` | Versions that passed all tests, also those with virtual machines |
+| `oc-swarm update beta` | New things first. Each beta passed the quick tests only |
+| `oc-swarm update 0.1.0-beta.7` | Exactly this version, if it is newer than yours |
 
-| Command | You get | Its branch |
-| --- | --- | --- |
-| `./update stable` | Versions that passed all tests, also those with virtual machines. You have this after `git clone` | `main` |
-| `./update beta` | New things first. Each beta passed the quick tests only | `develop` |
-
-After that, `./update` alone gets the newest version of it, and `git status` says which branch you are on. Until the first stable version is
-out, you get everything on `main` as it is.
+After the first two, `oc-swarm update` alone gets the newest version of that kind. Before you choose, it follows the kind that you installed. Until
+the first stable version is out, there are only betas.
 
 You never lose anything by this. If you have a beta and choose stable versions, you keep it until a stable version has everything that is in it.
+If you follow betas, `oc-swarm update` tells you once a stable version has everything of the newest one.
+It never goes back to an older version, because that couldn't read the newer database.
 
-`./update` asks GitHub which versions are out. If GitHub doesn't answer, it changes nothing, and you can run it again later.
-
-**If `./update` says that a version was changed, stop there.** A real version never changes, so someone may have taken over the project.
-Ask the maintainers before you get a new copy, because a new copy can't notice it.
+It asks GitHub which versions are out. If GitHub doesn't answer, it changes nothing, and you can run it again later.
 
 ### Which version runs?
 
 - **In OpenCode:** `/swarm-details` in a remote session shows the version of the server and of your plugin.
 - **On the web page:** open the menu under your name. A host's page shows its **Worker version**.
-- **In a terminal:** `/usr/local/lib/swarm-worker/swarm-worker --version` on a host, or `./version` in a copy of the repository.
+- **In a terminal:** `oc-swarm status` shows the program, the server and the host on this computer.
 
-`0.1.0-beta.2+3.af79cc89` means three commits after `0.1.0-beta.2`, and `0.0.0+af79cc89` is a commit from before the first version.
-A copy with only newer guides is still `0.1.0-beta.2`.
+A version such as `0.1.0-beta.2+3.af79cc89` was [built from a copy of the source](from-source.md#which-version-is-this-copy).
 
 ## The hosts
 
-Update the server first, because a worker that is newer can't connect to it. Then, on each host, get
-the version that the server shows, and run `./deploy/host` without anything:
+Update the server first, because a worker that is newer can't connect to it. Then run this on each host:
 
 ```sh
-./update 0.1.0-beta.2
-./deploy/host
+oc-swarm update
 ```
+
+It brings the host to the version of its server, and not to a newer one. The worker knows that version once it has been connected. This asks for
+your password, because the worker belongs to root.
 
 It downloads the new worker while the old one runs, about 15 MB, and then changes to it. If
 there is nothing new, the worker goes on without a restart. If the new one doesn't reach the server within 30 seconds, it goes
@@ -74,6 +72,9 @@ back to the one from before. It stays the same host, with all sandboxes and thei
 - Containers go on.
 - Agents at work stop, and wait for their owner's next prompt.
 - Virtual machines, and sandboxes [directly on the host](directly-on-a-host.md), start again. What ran in them ends.
+
+**The image `swarm-tools`** gets newer too, if it is exactly the one that came with an earlier version. New sandboxes start from the new one, and
+those that are here keep theirs. An image of your own [stays as it is](hosts.md#the-image-with-tools).
 
 To let work finish first, press **Start draining** on the host's page, and **Stop draining** after the update.
 

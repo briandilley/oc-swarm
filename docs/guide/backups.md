@@ -5,11 +5,11 @@
 This makes a backup while the server runs, best on another disk or computer:
 
 ```sh
-./deploy/backup /path/to/folder
+oc-swarm backup /path/to/folder
 ```
 
 It checks each backup and keeps the newest 14. One is a single file with people, hosts, access,
-conversations, AI accounts and `deploy/.env`. **Keep it as safe as the server.** Only the AI keys,
+conversations, AI accounts and [settings](server.md#settings). **Keep it as safe as the server.** Only the AI keys,
 the files of prompts that still wait and the key of the server's certificate are encrypted.
 Everyone's conversations and hashes of their passwords aren't. While it works, it needs about twice
 the space of the finished file.
@@ -18,7 +18,7 @@ the space of the finished file.
 apart from the backups, such as in a password manager. It never changes:
 
 ```sh
-./deploy/backup --show-key
+oc-swarm backup --show-key
 ```
 
 The server also seals each backup with that key. Without the key, nobody can change a backup
@@ -27,18 +27,25 @@ unnoticed, for example to add an administrator.
 Files in sandboxes aren't in a backup either, and neither are people's logins for Claude and ChatGPT.
 They are on the hosts. A certificate of your own isn't in there either.
 
-To make one every night, put the folder in `deploy/.env` as `SWARM_BACKUP_FOLDER`, and add this
-line with `crontab -e`. Use a user who may run Docker:
+**Without a folder,** backups go to `backups` beside the server's keys, and only the newest three stay. That helps against a mistake, but not
+if the disk breaks. This chooses another folder for all of them, also for those that updates make:
+
+```sh
+oc-swarm settings SWARM_BACKUP_FOLDER=/path/to/folder
+```
+
+To make one every night, add this line with `crontab -e`, as the user whom the server belongs to. `which oc-swarm` says where the
+program is:
 
 ```
-30 3 * * * /path/to/oc-swarm/deploy/backup > "$HOME/swarm-backup.log" 2>&1
+30 3 * * * PATH=/usr/local/bin:/usr/bin:/bin oc-swarm backup > "$HOME/swarm-backup.log" 2>&1
 ```
 
 Look at the folder now and then. If a backup fails, the older ones stay, and the log says why.
 
 ## Restore
 
-On a new computer, get the source, and copy the backup there. If something failed on this
+On a new computer, [install the program](setup.md#1-install-the-server), and copy the backup there. If something failed on this
 computer, and its server still has people, add `--replace`. It then makes a backup of that server
 first.
 
@@ -47,7 +54,7 @@ first.
 2. Run this, and paste the encryption key when it asks:
 
    ```sh
-   ./deploy/restore /path/to/file.backup
+   oc-swarm restore /path/to/file.backup
    ```
 
 3. If the server has another address now, run this on each host. It only accepts your own server:
@@ -70,7 +77,7 @@ first.
 6. Press "Open the server".
 
 Passkeys only work if the server still has the same name. Otherwise, people sign in with their
-password or need a new link. If you can't sign in yourself, run `./deploy/sign-in-link <username>`.
+password or need a new link. If you can't sign in yourself, run `oc-swarm sign-in-link <username>`.
 
 If you connected a sign-in provider, its settings are the old ones again too, such as its client
 secret. If the server has another address now, the provider has to know the new one.
@@ -111,10 +118,10 @@ deletes any of this by itself. Once nobody needs it, use `sudo docker rm` and de
 
 If something ends this, such as a power cut, run the same command again.
 
-If you lost the encryption key, `./deploy/restore --without-key /path/to/file.backup` brings back
+If you lost the encryption key, `oc-swarm restore --without-key /path/to/file.backup` brings back
 everything else. People enter their AI keys again, you enter the client secret of your sign-in
 provider, and every host has to join again. The settings in the backup aren't used, and are in
-`deploy/.env.from-backup`.
+`.env.from-backup`, beside [the server's keys](server.md#start-it).
 
 **Only do this if nobody else could write to the place where the backup was kept.** Without the key,
 nothing can tell whether it was changed. A changed backup can add an administrator, and loading it
@@ -129,9 +136,11 @@ drops prompts that still wait with files, so that it can use a new one. People t
 again and connect Git again. Nothing else is lost:
 
 ```sh
-docker compose -p oc-swarm -f deploy/compose.yaml run --rm server --replace-encryption-key
+oc-swarm server --replace-encryption-key
 ```
 
-Hosts and OpenCode recognize the server by `deploy/secrets/certificate-key`. Whoever has it can
+It asks first. If you find the old key later, it is of no use any more.
+
+Hosts and OpenCode recognize the server by the file `secrets/certificate-key`, beside its settings. Whoever has it can
 pretend to be your server. Backups have it, encrypted with the encryption key. If it is lost, they
 all have to join or connect again.

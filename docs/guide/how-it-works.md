@@ -72,11 +72,12 @@ So put your swarm on computers of people you trust, and use local models for wha
 
 GitHub's computers build each version from the source in the repository. Servers and hosts download the result:
 
-- **What you download is checked before it runs.** Your copy of the repository has the checksums of its version. If a download is different,
-  the scripts say so and change nothing. So nobody can swap it on its way, in GitHub's registry or on a mirror.
-- **You trust the version itself,** as with its source. Whoever takes over a maintainer's account can publish a bad one.
+- **What you download is checked before it runs.** The program `oc-swarm` has the checksums of its version built in, and a [copy of the
+  source](from-source.md) has them too. If a download is different, it says so and changes nothing. So nobody can swap it on its way, in GitHub's registry or on a mirror.
+- **You trust the version itself,** as with its source. Whoever takes over a maintainer's account can publish a bad one. `oc-swarm update` asks
+  GitHub for the checksum of a new version, over an encrypted connection.
 - **A bad package in the build would reach everyone,** and the source would look right. If you don't want to rely on what others built,
-  [build it yourself](server.md#build-it-yourself). That still downloads the same packages.
+  [build it yourself](from-source.md#build-it-yourself). That still downloads the same packages.
 
 To see for yourself which commit an image or a file was built from, use GitHub's program `gh`:
 
@@ -85,7 +86,8 @@ gh attestation verify oc-swarm-worker-linux-amd64.tar.gz --repo briandilley/oc-s
 gh attestation verify oci://ghcr.io/briandilley/oc-swarm/server:0.1.0 --repo briandilley/oc-swarm
 ```
 
-[Why it works like this](../adr/0066-a-versions-tag-says-what-its-downloads-are.md) says who could change what.
+[Why it works like this](../adr/0066-a-versions-tag-says-what-its-downloads-are.md) says who could change what, and
+[what the program changes about that](../adr/0069-one-program-carries-the-scripts-of-its-version.md).
 
 ## Without the internet
 

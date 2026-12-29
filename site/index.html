@@ -423,14 +423,13 @@
 <div class="sheet">
 <section id="install">
   <h2>Install</h2>
-  <p class="lead">You need a Linux computer or a Mac with <a href="https://docs.docker.com/engine/install/">Docker</a>, its Compose plugin,
-    and Git.</p>
+  <p class="lead">You need a Linux computer or a Mac with <a href="https://docs.docker.com/engine/install/">Docker</a> and its Compose
+    plugin.</p>
   <ol class="steps">
-    <li><strong>Start the server.</strong> The first time, this downloads about 215 MB. It then prints a link, where you create
-      the first account.
-      <div class="commands"><pre tabindex="0" aria-label="Commands"><code>git clone https://github.com/briandilley/oc-swarm.git
-cd oc-swarm
-./deploy/start</code></pre></div></li>
+    <li><strong>Start the server.</strong> The first line installs the program <code>oc-swarm</code>. The second one starts the
+      server. The first time, it downloads about 215 MB. It then prints a link, where you create the first account.
+      <div class="commands whole"><pre tabindex="0" aria-label="Commands"><code>curl -fsSL <wbr><span>https://ocswarm.com/install</span> | sh
+oc-swarm server</code></pre></div></li>
     <li><strong>Add a host.</strong> That's a computer that runs agents, and it can be the same one.</li>
     <li><strong>Offer a machine on it.</strong> Choose how its sandboxes are made, what they can connect to, and who may use it.</li>
     <li><strong>Invite people.</strong> Each gets a private link and chooses how they sign in.</li>
@@ -439,6 +438,9 @@ cd oc-swarm
       New versions of the plugin install themselves, or ask you first if you like that more.
       <div class="commands whole"><pre tabindex="0" aria-label="Command"><code>opencode plugin add 'git+https://<wbr>github.com/<wbr>briandilley/<wbr><span>oc-swarm.git</span><wbr>#main::path:plugin'</code></pre></div></li>
   </ol>
+  <p>Later, <code>oc-swarm update</code> brings the server and each host to the newest version, after a backup. If you want to change or build
+    the swarm yourself, or use it without the internet,
+    <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/from-source.md">run it from a copy of the source</a>.</p>
   <p><a class="button" href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/setup.md">Each step with pictures</a></p>
 </section>
 </div>
@@ -455,13 +457,15 @@ cd oc-swarm
       <dt>Tried for real</dt>
       <dd>The server and hosts on Linux with an x86 processor, with sandboxes in Docker and in QEMU. The server and a host on a Mac with
         Apple silicon, with a stand-in for the AI. OpenCode 2.6.7 on Linux and macOS, with the plugin.
-        Installing the plugin from GitHub with one command, on Linux. Installing betas with the real downloads, with a host on the same
+        Installing the plugin from GitHub with one command, on Linux. From a copy of the source:
+        installing betas with the real downloads, with a host on the same
         computer, and updating both, also without the internet.</dd>
     </div>
     <div>
       <dt>Only with a stand-in</dt>
       <dd>An agent in the swarm with a real AI, whether by API key, Claude or ChatGPT plan, or shared local model. Connecting a real GitHub
-        account. OpenCode Mobile on an iPhone. Updates of the plugin. Going back by itself if a new version of the server or of a host can't
+        account. The program <code>oc-swarm</code>, with made-up versions. OpenCode Mobile on an iPhone. Updates of the plugin.
+        Going back by itself if a new version of the server or of a host can't
         start.</dd>
     </div>
     <div>

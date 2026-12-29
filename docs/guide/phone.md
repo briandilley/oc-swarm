@@ -3,10 +3,11 @@
 People can see their remote sessions on their phone, go on with them, answer agents and start new ones, while
 their own computers are off. It is off until you turn it on.
 
-1. Put this in `deploy/.env`, and run `./deploy/start`:
+1. On the server's computer, run this:
 
    ```sh
-   SWARM_PHONES=on
+   oc-swarm settings SWARM_PHONES=on
+   oc-swarm server
    ```
 
 2. Everyone adds their own phone under "Where you're signed in" in the menu with their name, with **Add a phone**.
@@ -21,12 +22,13 @@ trusts. The page shows each step, and you do them once:
 
 The certificate only vouches for the addresses of your server, and the server deleted the key that made it. So nobody
 can use it to look into your other connections. It works for ten years. If the server's address changes, run
-`./deploy/start`, install the new certificate and add the phone again. The page tells you. In most routers you can give
+`oc-swarm server`, install the new certificate and add the phone again. The page tells you. In most routers you can give
 the server a fixed address, which avoids this. To remove the certificate from an iPhone, go to Settings > General > VPN &
 Device Management.
 
 Phones use port 28088 for this, next to the usual one. A firewall on the server has to let it through.
-If something else has it, put another in `deploy/.env`, such as `SWARM_PHONES_PORT=29088`, and add the phones again.
+If something else has it, choose another, such as with `oc-swarm settings SWARM_PHONES_PORT=29088`, run `oc-swarm server`, and add the
+phones again.
 
 We tried these steps on one iPhone. We haven't tried them on Android yet, where they should work too.
 
@@ -47,7 +49,7 @@ over your network, a VPN or the internet.
 
 This starts one more container, `phones`. It has a stock OpenCode for each person who uses their phone right now, and
 no network. The first time, it is downloaded, about 135 MB. If it doesn't start, everything else works as before, and
-`./deploy/start` says so. It keeps nothing that the server doesn't have, so backups leave it out.
+`oc-swarm server` says so. It keeps nothing that the server doesn't have, so backups leave it out.
 
 **A proxy** needs nothing more than for the swarm itself. The settings under
 [Previews with a domain](domain.md#previews-with-a-domain) work for phones too, and our tests run that. Without previews, leave
@@ -74,5 +76,5 @@ because it would only start an agent that can't help. An Android phone says that
 If more people use their phones at the same moment than there is room for, the others wait, and their page says why.
 Give it more memory with `SWARM_PHONES_MEMORY`.
 
-`SWARM_PHONES=off` and `./deploy/start` remove the container with all it has. Phones that people added stay listed
+`oc-swarm settings SWARM_PHONES=off` and then `oc-swarm server` remove the container with all it has. Phones that people added stay listed
 until they sign them out, and work again if you turn it back on within 30 days.

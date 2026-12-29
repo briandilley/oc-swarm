@@ -2,7 +2,7 @@
 
 With a domain and a certificate that browsers trust, nobody sees a warning, and [passkeys](people.md#sign-in-with-passkeys) work.
 Set `SWARM_URL`, `SWARM_TLS_CERT` and `SWARM_TLS_KEY` as in the [settings](server.md#settings), and run
-`./deploy/start` after each renewal. The server uses the new one within an hour. Or put an HTTPS
+`oc-swarm server` after each renewal. The server uses the new one within an hour. Or put an HTTPS
 proxy on the same computer and set only `SWARM_URL`. The server then stays at
 `http://localhost:8080` for the proxy, which has to pass on WebSockets, or hosts can't connect.
 
@@ -26,12 +26,12 @@ hostile. Under the swarm's own domain, they could sign people out of the swarm.
      with [`/swarm-ports` in OpenCode](opencode.md).
 2. Get a certificate for the second name too. With certificate files, one certificate needs both names, such as with
    `certbot certonly -d swarm.example -d swarm-previews.example`.
-3. Put this in `deploy/.env`, and run `./deploy/start`. It says so if a name isn't separate enough, and the server
-   that runs goes on:
+3. Run this. It says so if a name isn't separate enough, and the server that runs goes on:
 
    ```sh
-   SWARM_URL=https://swarm.example
-   SWARM_PREVIEW_NAME=swarm-previews.example
+   oc-swarm settings SWARM_URL=https://swarm.example
+   oc-swarm settings SWARM_PREVIEW_NAME=swarm-previews.example
+   oc-swarm server
    ```
 
 4. Let the ports 28080 to 28087 through your firewall and VPN. `SWARM_PREVIEW_PORT` chooses eight others. From

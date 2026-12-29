@@ -6,10 +6,11 @@ stand-ins for services that need someone's own account. This page says which is 
 ## Tried for real
 
 - The server and hosts on Linux with an x86 processor, with sandboxes in Docker and in QEMU
-- Installing betas on Ubuntu 22.04 with an x86 processor, in a virtual machine with the real downloads: the server, a host and a sandbox.
+- From a [copy of the source](from-source.md): installing betas on Ubuntu 22.04 with an x86 processor, in a virtual machine with the real downloads: the server, a host and a sandbox.
   Server and host came back after a restart of the computer
 - Updating that server and its host to a newer beta with the real downloads, also after both were built from source. The sandbox went on,
   and its files, the account and the sign-in stayed
+- The same update with `sudo`, from beta.5 to beta.6, also of a server that was started with `sudo`
 - The same without the internet: installing a server and a host from a folder with everything, and updating both from a newer one
 - `./deploy/host` on Debian 13, with everything built there: a new host, updates, and removing it
 - The published server for ARM processors, and a host that was built there, on a Mac with Apple silicon and Docker Desktop. The AI was
@@ -31,6 +32,8 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 - **An agent in the swarm with a real AI.** That goes for API keys, for Claude and ChatGPT plans, and for shared local models
 - Connecting a real GitHub account
+- The program `oc-swarm`: starting a server, adding a host, updating both, going back, backups, and taking over a server from a copy of the source.
+  Our tests run it with real servers and Docker, but the versions that it got were made up and came from the same computer
 - Going back by itself if a new version of the server or of a host can't start. These versions were made up for the test
 - Updates of the plugin, by itself or with a command. They were tested with a Git repository on the same computer instead of GitHub
 - OpenCode Mobile on an iPhone, which was tried by hand with a stand-in for the swarm
@@ -40,7 +43,7 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - Installing a stable version, or updating to one. None is out yet
 - Linux computers with an ARM processor, as a server or a host. Each version has downloads for them. Of those, only the server has run, and
   only on a Mac
-- `./deploy/host` on Fedora and other systems with SELinux, and with Docker as a snap
+- `oc-swarm host` on Fedora and other systems with SELinux, and with Docker as a snap
 - A restart of a Mac that is a host, a Mac with a server on another computer, and `oc-swarm host` on a Mac with a published version
 - A database's client through the proxy, with a Mac as the host
 - OpenCode Mobile on Android

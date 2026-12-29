@@ -18,8 +18,8 @@ example, **Alex** runs the swarm and **Riley** uses it.
 
 | | |
 | --- | --- |
-| **For the server** | A Linux computer or a Mac that stays on, with [Docker](https://docs.docker.com/engine/install/), its Compose plugin, and Git |
-| **For hosts** | One or more Linux computers with Docker and Git. The server's own computer can be the first one |
+| **For the server** | A Linux computer or a Mac that stays on, with [Docker](https://docs.docker.com/engine/install/) and its Compose plugin |
+| **For hosts** | One or more Linux computers with Docker. The server's own computer can be the first one |
 | **For models** | A computer with Ollama, vLLM or llama.cpp, or an account at an AI service, or both |
 
 All of them have to reach the server's computer over your network or a VPN.
@@ -29,16 +29,18 @@ All of them have to reach the server's computer over your network or a VPN.
 On the computer that will run the server:
 
 ```sh
-git clone https://github.com/briandilley/oc-swarm.git
-cd oc-swarm
-./deploy/start
+curl -fsSL https://ocswarm.com/install | sh
+oc-swarm server
 ```
 
-The first time, this downloads about 215 MB, checks it and starts everything. At the end, it prints three things:
+The first line installs the program `oc-swarm`, which looks after everything here. It says where it goes, and may ask for your password. With
+Homebrew, use `brew install briandilley/oc-swarm/oc-swarm` instead.
+
+The second line starts the server. The first time, it downloads about 215 MB, checks it and starts everything. At the end, it prints three things:
 
 - **the server's address,** such as `https://192.168.1.20:8080`
 - **its fingerprint.** OpenCode shows the same one when you connect it, so keep it
-- **a link** for creating your account. It works once, for one hour. If it ran out, run `./deploy/start` again for a new one
+- **a link** for creating your account. It works once, for one hour. If it ran out, run `oc-swarm server` again for a new one
 
 Give this computer a fixed address in your router's settings, so that everyone still finds it later. The server
 [starts again with the computer](server.md#after-the-computer-restarts), as long as Docker does.
@@ -59,7 +61,7 @@ Nothing else has to be configured. For later, look at [all settings](server.md#s
 
 ## 3. Add a Linux host
 
-A **host** is a computer that runs agents. It needs systemd, Docker and Git.
+A **host** is a computer that runs agents. It needs systemd and Docker.
 [Which Docker, and how much space](hosts.md#add-a-host) says more.
 
 1. On the web page, open **Hosts** and press **Add host**. Give it a name, such as "Linux tower".
@@ -70,12 +72,11 @@ A **host** is a computer that runs agents. It needs systemd, Docker and Git.
 
    ![The commands and the code for a host](../pictures/setup-host-code.png)
 
-3. On the new computer, run both. If it's the server's own computer, you have the files already, so you only need the second one:
+3. On the new computer, run both. If it's the server's own computer, you have the program already, so you only need the second one:
 
    ```sh
-   git clone https://github.com/briandilley/oc-swarm.git
-   cd oc-swarm
-   ./deploy/host https://192.168.1.20:8080 --fingerprint 3f9a…
+   curl -fsSL https://ocswarm.com/install | sh -s -- 0.1.0
+   oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
    ```
 
 4. It downloads the host's program and asks for the code. Then it gets the image that sandboxes start from, about 175 MB, and the
@@ -195,10 +196,11 @@ Each person does this on their own computer, with macOS or Linux, Git and [OpenC
 
 ## 8. Connect OpenCode on your phone
 
-First, the administrator turns this on. On the server's computer, put this line into `deploy/.env`, and run `./deploy/start` again:
+First, the administrator turns this on. On the server's computer, run this:
 
 ```sh
-SWARM_PHONES=on
+oc-swarm settings SWARM_PHONES=on
+oc-swarm server
 ```
 
 Then each person adds their own phone:

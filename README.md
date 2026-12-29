@@ -114,29 +114,27 @@ OpenCode is where you write code. The browser and your phone are for everything 
 **New to this?** [Set up a swarm, step by step](docs/guide/setup.md) shows each step with a picture, from the server to your phone.
 This is the short version.
 
-You need a Linux computer or a Mac with [Docker](https://docs.docker.com/engine/install/), its Compose plugin, and Git.
+You need a Linux computer or a Mac with [Docker](https://docs.docker.com/engine/install/) and its Compose plugin.
 
 **1. Start the server.**
 
 ```sh
-git clone https://github.com/briandilley/oc-swarm.git
-cd oc-swarm
-./deploy/start
+curl -fsSL https://ocswarm.com/install | sh
+oc-swarm server
 ```
 
-The first time, this downloads about 215 MB. It then prints the server's address and a link. Open the link to create the first
+The first line installs the program `oc-swarm`. The second one starts the server. The first time, it downloads about 215 MB. It then prints the server's address and a link. Open the link to create the first
 account. Your browser warns once, because the server made its own certificate.
 
 **2. Add a host.** That's a computer that runs agents, and it can be the same one. In the web page, open **Hosts**, press
-**Add host** and give it a name. On its page, press **Create a code**. You then see a command and the code. Run the command on that
-computer, and enter the code when it asks. The command looks like this:
+**Add host** and give it a name. On its page, press **Create a code**. You then see two commands and the code. Run them on that
+computer, and enter the code when it asks. The second command looks like this:
 
 ```sh
-./deploy/host https://192.168.1.20:8080 --fingerprint 3f9a…
+oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
 ```
 
-It needs Docker and a copy of this repository, and nothing else has to be installed. For a Mac, see
-[Use a Mac as a host](docs/guide/mac.md).
+It needs Docker, and nothing else has to be installed. For a Mac, see [Use a Mac as a host](docs/guide/mac.md).
 
 **3. Offer a machine on it.** On the host's page, press **Add machine**. Then choose how its sandboxes are made (Docker, with the image
 `swarm-tools`), what they can connect to, and who may use it. Don't forget yourself.
@@ -151,6 +149,9 @@ opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#main::path:
 
 If OpenCode is open, close it and open it again. New versions of the plugin
 [install themselves](docs/guide/opencode.md#keep-it-up-to-date), or ask you first if you like that more.
+
+**Later,** `oc-swarm update` brings the server and each host to the newest version, after a backup. If you want to change or build the swarm yourself,
+or use it without the internet, [run it from a copy of the source](docs/guide/from-source.md).
 
 ## Your first agent
 
