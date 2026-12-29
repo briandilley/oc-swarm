@@ -3,7 +3,7 @@
 // server's tests have the rest, with sandboxes.
 
 import assert from "node:assert/strict"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import net from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -393,6 +393,42 @@ test("signing out of one plan ends nothing of the others", async () => {
   assert.match((await ask(await start(WORK_PLAN), "claude: WHO")).said, /^again heard/)
   await until(() => claude.signOut(), "the sign-out of the one from before")
   assert.match((await ask(await start(HOME_PLAN), "claude: WHO")).said, /^home heard/)
+})
+
+test("nothing ends a Claude Code while it saves a new login", { timeout: 60_000 }, async () => {
+  const lock = join(folderOf(HOME_PLAN), "config/.oauth_refresh.lock")
+  const file = join(folderOf(HOME_PLAN), "config/.credentials.json")
+  const renews = async (milliseconds) => {
+    const { said } = await ask(await start(HOME_PLAN), `claude: RENEW ${milliseconds}`)
+    return said
+  }
+  const isNew = () => !!JSON.parse(readFileSync(file, "utf8")).renewed
+  const working = renews(3_000)
+  await until(() => existsSync(lock), "the renewal")
+  assert.ok(!isNew())
+  // The worker ends everything as soon as this is done.
+  await claude.end()
+  assert.ok(isNew())
+  assert.equal(await working, "Renewed")
+
+  // One that was killed leaves this behind, and nobody has to wait for that.
+  mkdirSync(lock)
+  utimesSync(lock, 1, 1)
+  const before = performance.now()
+  await claude.end()
+  assert.ok(performance.now() - before < 1_000)
+  rmSync(lock, { recursive: true })
+
+  // An administrator takes the plan from this host, while Claude Code only says who is signed in.
+  writeFileSync(join(folderOf(HOME_PLAN), "config/renew-first"), "1500")
+  writeFileSync(file, readFileSync(file, "utf8").replace(',"renewed":true', ""))
+  await until(() => existsSync(lock), "the other renewal")
+  assert.ok(!isNew())
+  await claude.allow(true, [])
+  // Never, if that ended it.
+  await until(isNew, "the new login")
+  await claude.allow(true, [HOME_PLAN])
+  await until(() => !claude.isPending(HOME_PLAN), "the plan")
 })
 
 test("signing out ends a Claude Code that is stuck, and leaves nothing of its conversation", { timeout: 60_000 }, async () => {

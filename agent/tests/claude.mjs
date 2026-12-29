@@ -6,7 +6,7 @@
 // What a prompt says decides what happens. See `answer`.
 
 import { randomUUID } from "node:crypto"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import http from "node:http"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
@@ -32,6 +32,10 @@ if (config.includes("/claude-plans/") && !process.env.TMPDIR) throw new Error("o
 const settings = join(config, ".claude.json")
 /** Makes it never answer, like one that is too slow. */
 const slow = join(config, "slow")
+/** The real one has this from before it asks for a new login until that is saved. */
+const renewing = join(config, ".oauth_refresh.lock")
+/** Makes it do that as soon as somebody asks it anything, for as many milliseconds as this says. */
+const renewFirst = join(config, "renew-first")
 /** Makes it end at once. */
 const broken = join(config, "broken")
 /** Has a title begin before the limit is reached, and arrive after that. */
@@ -186,6 +190,16 @@ let turn = 0
 let stopWaiting = () => {}
 /** Whether it answers nothing any more, and only ends by force. */
 let stuckForever = false
+/** Ends once a new login is saved. The real one finishes that when it is asked to end, for up to two seconds. */
+let renewal = Promise.resolve()
+async function renew(milliseconds) {
+  process.on("SIGTERM", () => Promise.race([renewal, new Promise((resolve) => setTimeout(resolve, 2_000))]).then(() => process.exit(143)))
+  mkdirSync(renewing)
+  await new Promise((resolve) => setTimeout(resolve, milliseconds))
+  writeFileSync(`${credentials}.new`, JSON.stringify({ ...JSON.parse(readFileSync(credentials, "utf8")), renewed: true }), { mode: 0o600 })
+  renameSync(`${credentials}.new`, credentials)
+  rmSync(renewing, { recursive: true })
+}
 
 const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
 
@@ -331,6 +345,9 @@ async function answer(text) {
     case "HANG":
       stuckForever = true
       return new Promise(() => setInterval(() => {}, 1_000))
+    case "RENEW":
+      await (renewal = renew(Number(rest)))
+      return isOver() ? undefined : say("Renewed")
     case "FILL":
       // Takes memory until Linux ends this.
       for (const all = []; ; ) all.push(Buffer.alloc(32 * 1024 * 1024, 1))
@@ -383,6 +400,10 @@ createInterface({ input: process.stdin })
           hooks = request.hooks ?? {}
           hasTools = (request.sdkMcpServers ?? []).includes("opencode")
           if (existsSync(slow)) return
+          if (existsSync(renewFirst)) {
+            renewal = renew(Number(readFileSync(renewFirst, "utf8")))
+            rmSync(renewFirst)
+          }
           return respond({ claude_code_version: VERSION, account: account(), models: MODELS, commands: [], agents: [], output_style: "default", available_output_styles: [] })
         case "set_model":
           model = request.model
@@ -414,5 +435,5 @@ createInterface({ input: process.stdin })
       }, problem)
     }
   })
-  .on("close", () => stuckForever || process.exit(0))
+  .on("close", () => stuckForever || renewal.then(() => process.exit(0)))
 let busy = false

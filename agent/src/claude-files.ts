@@ -28,6 +28,8 @@ const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/
 const ONLY_ID = new RegExp(`${ID.source}$`)
 /** How deep below its folder Claude Code keeps things of one conversation. */
 const DEEPEST = 3
+/** In milliseconds. Has to fit into the 40 seconds that the worker waits for a daemon to end. */
+const LONGEST_RENEWAL = 10_000
 
 const THREAD = join(dirname(fileURLToPath(import.meta.url)), "claude-copies.mjs")
 /** Puts the thread for copies next to this program. */
@@ -61,6 +63,8 @@ export class Folder {
   private readonly own: string
   private readonly config: string
   private readonly login: string
+  /** Claude Code has this from before it asks for a new login until that is saved. */
+  private readonly renewing: string
   /** Changes when an account that has no file of its own for the login is signed out. */
   private readonly signedOut: string
   /** It names its copies of conversations after the folder it runs in, so that never changes. */
@@ -83,6 +87,7 @@ export class Folder {
     this.own = unfinished ?? (id === undefined ? join(DATA, "claude") : join(PLANS, id))
     this.config = join(this.own, "config")
     this.login = join(this.config, ".credentials.json")
+    this.renewing = join(this.config, ".oauth_refresh.lock")
     this.signedOut = join(this.own, "signed-out")
     this.work = join(this.own, "work")
     this.home = join(this.own, "home")
@@ -116,6 +121,20 @@ export class Folder {
     const files = [this.login, this.signedOut].map((file) => stat(file).catch(() => undefined))
     const [login, signedOut] = await Promise.all(files)
     return `${await isInstalled()} ${login?.mtimeMs ?? "none"} ${signedOut?.mtimeMs ?? "none"}`
+  }
+
+  /**
+   * Returns once no Claude Code of this plan renews its login. Anthropic may end the old one with
+   * that, so one that is killed before it has saved the new one could lose it.
+   */
+  renewed = async () => {
+    const isRenewing = async () => {
+      // One that was killed leaves it behind, usually with an earlier daemon.
+      const lock = await stat(this.renewing).catch(() => undefined)
+      return !!lock && lock.mtimeMs > performance.timeOrigin && this.running().length > 0
+    }
+    for (const end = Date.now() + LONGEST_RENEWAL; Date.now() < end && (await isRenewing()); )
+      await new Promise((resolve) => setTimeout(resolve, 50))
   }
 
   /** Ends every Claude Code of this plan, whatever it does. */
