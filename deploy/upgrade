@@ -1,13 +1,23 @@
 #!/bin/sh
-# Brings the server to the version of this source, after a backup. Get the source first, such as
-# with git pull:
+# Gets the newest version with ../update, and brings the server to it after a backup:
 #   ./deploy/upgrade /path/for/backups
 # Without a folder, it uses SWARM_BACKUP_FOLDER like ./backup. If anything fails, the version
-# from before goes on with everything it had.
+# from before goes on with everything it had, and its source comes back too.
+#   ./deploy/upgrade --without-update /path/for/backups
+# builds the source as it is, such as with changes of your own.
 set -eu
 from=$PWD
 cd "$(dirname "$0")"
 . ./common.sh
+
+update=yes
+# Older versions of this script start this one with it, so it always has to work like this.
+if [ "${1-}" = --without-update ]; then
+  update=
+  shift
+fi
+# A copy that didn't come from Git can only be built as it is.
+[ -e ../.git ] || update=
 
 folder=${1:-$(setting SWARM_BACKUP_FOLDER)}
 [ -n "$folder" ] || fail "Say where to keep the backup, best on another disk: ./deploy/upgrade /path/to/folder"
@@ -16,6 +26,49 @@ case $folder in /*) ;; *) folder=$from/$folder ;; esac
 docker image inspect "$image" >/dev/null 2>&1 ||
   fail "The current version's image $image is missing, so there would be no way back.
 Start the server once with ./deploy/start, from the source that it had until now."
+
+# Whether the server runs exactly this version. With changes, nobody can tell.
+runs_this() {
+  case $SWARM_VERSION in unknown | *changed) return 1 ;; esac
+  [ ! -d secrets/restoring ] && [ ! -f secrets/going-back ] || return 1
+  server=$(compose ps -q server) && [ -n "$server" ] || return 1
+  [ "$(label_of version "$server")" = "$SWARM_VERSION" ] && [ "$(label_of revision "$server")" = "$SWARM_COMMIT" ]
+}
+
+# After a new version failed, the source has to fit the one that runs, because ./start and ./backup
+# are part of it. The image knows, also if a power cut ended an upgrade before this one.
+fit_source() {
+  fits=$(label_of revision "$image")
+  [ -n "$fits" ] && git cat-file -e "$fits^{commit}" 2>/dev/null || fits=$was
+  [ "$fits" != "$(git rev-parse HEAD)" ] || return 0
+  # Both leave changes of anyone alone. The branch stays, because it says what this copy follows.
+  if git symbolic-ref -q HEAD >/dev/null; then
+    git reset -q --keep "$fits"
+  else
+    git -c advice.detachedHead=false checkout -q --detach "$fits"
+  fi || fail "The source of the version that runs can't be brought back. Get it with: git checkout $fits"
+  echo "The source is back at $(../version) too. The next ./deploy/upgrade tries the new version again." >&2
+}
+
+if [ -n "$update" ]; then
+  was=$(git rev-parse HEAD) || exit 1
+  SWARM_UPGRADING=yes ../update ||
+    fail "The server still runs as before. To build this source as it is: ./deploy/upgrade --without-update"
+  SWARM_VERSION=$(../version)
+  SWARM_COMMIT=$(git rev-parse HEAD)
+  if runs_this; then
+    echo "The server runs this version already."
+    exit
+  fi
+  # The rest is for the new version of this script. It hears Ctrl+C too, and goes back by itself. This
+  # one waits for that.
+  trap : HUP INT TERM
+  code=0
+  ./upgrade --without-update "$folder" || code=$?
+  [ "$code" = 0 ] || fit_source
+  exit "$code"
+fi
+
 start_database
 # A new version can need ports that the one from before didn't.
 ./start --check || fail "Nothing was changed, and the server still runs."
@@ -79,4 +132,5 @@ docker network rm "${project}_database" >/dev/null 2>&1 || true
 remove_new
 
 echo
+[ "$SWARM_VERSION" = unknown ] || echo "The server has version $SWARM_VERSION now."
 echo "The upgrade is done. Update your hosts next. Until then, their page says which ones wait."

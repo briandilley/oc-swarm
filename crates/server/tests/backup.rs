@@ -449,6 +449,108 @@ async fn a_failed_upgrade_goes_back_to_the_version_from_before() {
 }
 
 #[tokio::test]
+async fn an_upgrade_gets_the_newest_version_of_what_its_copy_follows() {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    home.comes_from_git().await;
+    let upgrade = async |arguments: &[&str]| home.run("upgrade", arguments).await;
+    // The server is from before there were versions, and its copy follows main.
+    let first = upgrade(&["backups"]).await;
+    assert!(first.worked, "{}", first.text);
+    assert!(first.text.contains("version of main already: 0.0.0+"));
+    assert_eq!(home.backups().len(), 1);
+    // Then it knows that there is nothing to do, and doesn't restart anything.
+    let running = home.read("stand-in/process");
+    let again = upgrade(&["backups"]).await;
+    assert!(again.worked && again.text.contains("The server runs this version already"));
+    assert_eq!(home.read("stand-in/process"), running);
+    assert_eq!(home.backups().len(), 1);
+
+    // The new version has another script, which does the rest.
+    let script = home.read("deploy/upgrade");
+    let script = script.replace(
+        "\nstart_database\n",
+        "\necho By the new one\nstart_database\n",
+    );
+    home.publish_beta("0.1.0-beta.1", "deploy/upgrade", &script)
+        .await;
+    home.git("switch -q -c beta").await;
+    let upgraded = upgrade(&["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
+    for part in ["By the new one", "The server has version 0.1.0-beta.1 now"] {
+        assert!(upgraded.text.contains(part), "{}", upgraded.text);
+    }
+    assert_eq!(home.backups().len(), 2);
+
+    // What someone changed stays, and only runs if they say so.
+    home.publish_beta("0.1.0-beta.2", "deploy/notes", "new")
+        .await;
+    let mine = format!("{script}echo Mine\n");
+    home.write("deploy/upgrade", &mine);
+    let refused = upgrade(&["backups"]).await;
+    assert!(!refused.worked && refused.text.contains("--without-update"));
+    assert!(!refused.text.contains("By the new one"));
+    assert_eq!(home.read("deploy/upgrade"), mine);
+    let own = upgrade(&["--without-update", "backups"]).await;
+    assert!(own.worked && own.text.contains("Mine"), "{}", own.text);
+    assert!(own.text.contains("version 0.1.0-beta.1+changed now"));
+    has_everything(&home, &alex, "the upgrades").await;
+}
+
+/// `start` and `backup` are part of the source, so the old server needs the old one.
+#[tokio::test]
+async fn after_a_failed_upgrade_the_source_fits_the_server_again() {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    home.comes_from_git().await;
+    home.git("switch -q -c beta").await;
+    home.publish_beta("0.1.0-beta.1", "deploy/notes", "one")
+        .await;
+    let upgraded = home.run("upgrade", &["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
+    let first = home.git("rev-parse HEAD").await;
+    let is_first = async || {
+        assert_eq!(home.git("rev-parse HEAD").await, first);
+        assert_eq!(home.git("symbolic-ref --short HEAD").await, "beta");
+        assert_eq!(home.git("status --porcelain").await, "");
+        assert_eq!(home.read("deploy/notes"), "one");
+    };
+
+    home.next_version("exit 1");
+    home.publish_beta("0.1.0-beta.2", "deploy/notes", "two")
+        .await;
+    let failed = home.run("upgrade", &["backups"]).await;
+    assert!(!failed.worked, "{}", failed.text);
+    assert!(failed.text.contains("source is back at 0.1.0-beta.1 too"));
+    is_first().await;
+    has_everything(&home, &alex, "the failure").await;
+
+    // After a power cut, the source is already new when the next one starts.
+    home.cut_power(" stop server", 1);
+    let cut = home.run("upgrade", &["backups"]).await;
+    assert!(!cut.worked && home.got_to(1), "{}", cut.text);
+    assert_eq!(home.read("deploy/notes"), "two");
+    home.break_docker("");
+    let failed = home.run("upgrade", &["backups"]).await;
+    assert!(!failed.worked, "{}", failed.text);
+    is_first().await;
+
+    // So does Ctrl+C, once the new version has begun.
+    home.interrupt("migrate", 1, "exit 1");
+    let ended = home.run("upgrade", &["backups"]).await;
+    assert!(!ended.worked && home.got_to(1), "{}", ended.text);
+    home.break_docker("");
+    is_first().await;
+    has_everything(&home, &alex, "Ctrl+C").await;
+
+    home.next_version("");
+    let upgraded = home.run("upgrade", &["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
+    assert_eq!(home.read("deploy/notes"), "two");
+    has_everything(&home, &alex, "the upgrade").await;
+}
+
+#[tokio::test]
 async fn going_back_never_takes_what_an_interrupted_upgrade_left() {
     let (home, alex) = Installation::with_alex().await;
     // Once there, a power cut ended an upgrade right before it deleted this.

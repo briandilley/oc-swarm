@@ -55,9 +55,16 @@ case $1 in
       ls) [ ! -f "$images/$4" ] || echo "$4"; exit ;;
       rm) exec rm "$images/$3" ;;
     esac ;;
-  # Asked about the server, for what it has of the outside.
-  inspect) [ -f "$STAND_IN/without-socket" ] || echo /run/database; exit ;;
-  tag) exec cp "$images/$2" "$images/$3" ;;
+  # Which source it was built from. Only the server that runs has no colon in its name.
+  inspect)
+    case $* in *image.version*) line=1 ;; *image.revision*) line=2 ;; *) line= ;; esac
+    if [ -n "$line" ]; then sed -n "${line}p" "$STAND_IN/labels/$4" 2>/dev/null || :; exit; fi
+    # Asked about the server, for what it has of the outside.
+    [ -f "$STAND_IN/without-socket" ] || echo /run/database; exit ;;
+  tag)
+    rm -f "$STAND_IN/labels/$3"
+    [ ! -f "$STAND_IN/labels/$2" ] || cp "$STAND_IN/labels/$2" "$STAND_IN/labels/$3"
+    exec cp "$images/$2" "$images/$3" ;;
   # Only for the test of these. It writes how old they seem.
   ps)
     [ -f "$STAND_IN/leftovers" ] || exit 0
@@ -89,6 +96,8 @@ shift
 case $command in
   build)
     cp "$STAND_IN/next" "$images/${SWARM_IMAGE:-oc-swarm-server:local}"
+    mkdir -p "$STAND_IN/labels"
+    printf '%s\n' "${SWARM_VERSION-}" "${SWARM_COMMIT-}" > "$STAND_IN/labels/${SWARM_IMAGE:-oc-swarm-server:local}"
     # The containers beside the server only say which version they are from.
     case " $* " in *" builder "*) cp "$STAND_IN/next" "$images/$SWARM_BUILDER_IMAGE" ;; esac
     case " $* " in *" phones "*) cp "$STAND_IN/next" "$images/$SWARM_PHONES_IMAGE" ;; esac ;;
@@ -141,6 +150,7 @@ case $command in
     fi
     program >> "$STAND_IN/log" 2>&1 3>&- &
     echo $! > "$STAND_IN/process"
+    [ ! -d "$STAND_IN/labels" ] || cp "$STAND_IN/labels/${SWARM_IMAGE:-oc-swarm-server:local}" "$STAND_IN/labels/server" 2>/dev/null || :
     echo "${SWARM_TIME_ZONE-}$phones$phones_port" > "$STAND_IN/zone"
     echo "${SWARM_URL:-http://localhost:${SWARM_PORT:-8080}}" > "$STAND_IN/url"
     echo "$now" > "$STAND_IN/runs" ;;

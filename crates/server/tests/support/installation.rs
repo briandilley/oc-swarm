@@ -349,6 +349,51 @@ impl Installation {
         self.write("stand-in/next", next.to_str().unwrap());
     }
 
+    /// Makes the source here a copy of a repository on this disk, which has no version yet.
+    pub async fn comes_from_git(&self) {
+        let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for name in ["update", "version"] {
+            fs::copy(top.join(name), self.path(name)).unwrap();
+        }
+        self.write(
+            ".gitignore",
+            "/*\n!/deploy\n!/update\n!/version\n/deploy/secrets\n/deploy/.env\n",
+        );
+        self.git("init -q -b main").await;
+        self.git("init -q --bare -b main origin.git").await;
+        self.git("remote add origin ./origin.git").await;
+        self.git("add -A").await;
+        self.git("commit -q -m Begin").await;
+        self.git("push -q -u origin main").await;
+    }
+
+    /// Runs Git in this copy, and returns what it says. No argument can have a space.
+    pub async fn git(&self, arguments: &str) -> String {
+        let mut git = Command::new("git");
+        git.current_dir(self.folder.path())
+            .args(["-c", "user.name=Alex", "-c", "user.email=alex@example.test"])
+            .args(arguments.split(' '))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let output = git.output().await.unwrap();
+        assert!(output.status.success(), "git {arguments}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    /// Publishes a beta in which this file of the source is different. This copy stays as it is.
+    pub async fn publish_beta(&self, version: &str, file: &str, contents: &str) {
+        let branch = self.git("symbolic-ref --short HEAD").await;
+        self.git("fetch -q origin").await;
+        self.git("switch -q --detach origin/main").await;
+        self.write(file, contents);
+        self.git("add -A").await;
+        self.git(&format!("commit -q -m {version}")).await;
+        self.git(&format!("tag -a v{version} -m {version}")).await;
+        let to = format!("push -q origin HEAD:refs/heads/main HEAD:refs/heads/beta v{version}");
+        self.git(&to).await;
+        self.git(&format!("tag -d v{version}")).await;
+        self.git(&format!("switch -q {branch}")).await;
+    }
+
     /// Which version runs now.
     pub fn runs(&self) -> String {
         self.read("stand-in/runs").trim().to_owned()
