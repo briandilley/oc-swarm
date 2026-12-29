@@ -96,6 +96,26 @@ END
   person=$(ask GET /people | jq -r '.[0].id')
 }
 
+# As CI makes one for a version. Its checksum is in $tools after that.
+publish_tools() {
+  one=127.0.0.1:5000/tools:$1
+  made=$(docker create "${2:-node:24-alpine}" true)
+  docker commit --change "LABEL org.opencontainers.image.version=$1 org.opencontainers.image.revision=${revision:-$(git_as_alex "rev-parse v1.2.4^{commit}")}" \
+    "$made" "$one" > /dev/null
+  docker rm "$made" > /dev/null
+  docker push -q "$one" > /dev/null
+  tools=$(docker inspect -f '{{index .RepoDigests 0}}' "$one")
+  tools=${tools#*@sha256:}
+  docker image rm "$one" > /dev/null
+}
+# What the version from before had, as a host got it then.
+has_tools() {
+  docker pull -q "127.0.0.1:5000/tools@sha256:$1" > /dev/null
+  docker tag "127.0.0.1:5000/tools@sha256:$1" swarm-tools
+  docker image rm "127.0.0.1:5000/tools@sha256:$1" > /dev/null
+}
+tools_are() { [ "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' swarm-tools)" = "$1" ] || wrong "swarm-tools isn't from $1"; }
+
 first_half() {
   mv /tests/project /home/alex/oc-swarm
   chown -R alex: /home/alex/oc-swarm
@@ -461,25 +481,6 @@ END
   docker run -d --name registry -p 127.0.0.1:5000:5000 registry:2 > /dev/null
   wait_for 'curl -fsS -o /dev/null http://127.0.0.1:5000/v2/'
   echo "SWARM_IMAGES_FROM=127.0.0.1:5000" >> /home/alex/oc-swarm/deploy/.env
-  # As CI makes one for a version. Its checksum is in $tools after that.
-  publish_tools() {
-    one=127.0.0.1:5000/tools:$1
-    made=$(docker create "${2:-node:24-alpine}" true)
-    docker commit --change "LABEL org.opencontainers.image.version=$1 org.opencontainers.image.revision=$(git_as_alex "rev-parse v1.2.4^{commit}")" \
-      "$made" "$one" > /dev/null
-    docker rm "$made" > /dev/null
-    docker push -q "$one" > /dev/null
-    tools=$(docker inspect -f '{{index .RepoDigests 0}}' "$one")
-    tools=${tools#*@sha256:}
-    docker image rm "$one" > /dev/null
-  }
-  # What the version from before had, as a host got it then.
-  has_tools() {
-    docker pull -q "127.0.0.1:5000/tools@sha256:$1" > /dev/null
-    docker tag "127.0.0.1:5000/tools@sha256:$1" swarm-tools
-    docker image rm "127.0.0.1:5000/tools@sha256:$1" > /dev/null
-  }
-  tools_are() { [ "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' swarm-tools)" = "$1" ] || wrong "swarm-tools isn't from $1"; }
   publish_tools 1.2.2
   older=$tools
   printf '%s\n' "OpenCode Swarm 1.2.2" "" "download tools $arch sha256:$older 1000000" > /tmp/message
@@ -691,7 +692,7 @@ END
     worker=$folder/oc-swarm-worker-linux-$arch.tar.gz program=$folder/oc-swarm-linux-$arch.tar.gz
     tar -C /tests/next -czf "$worker" .
     line() { echo "download $1 $arch sha256:$(sha256sum < "$2" | cut -d ' ' -f 1) $(wc -c < "$2")"; }
-    lines=$(line worker "$worker"; line server "$worker")
+    lines=$(line worker "$worker"; line server "$worker"; [ -z "${tools-}" ] || echo "download tools $arch sha256:$tools 1000000")
     { cat /tests/oc-swarm; printf '\n# release for tests\nversion %s\ncommit %s\n%s\n' "$1" "$(commit "$1")" "$lines"; } > "/tests/programs/$1/oc-swarm"
     chmod 755 "/tests/programs/$1/oc-swarm"
     tar -C "/tests/programs/$1" -czf "$program" oc-swarm
@@ -781,6 +782,48 @@ $(line program "$program")" '{ tag: $tag, message: $message, object: { type: "co
   says "The host wasn't updated, as it says above. To try again: oc-swarm update"
   is_online "$host" || wrong "it isn't online"
   mv /tests/kept /tests/next/swarm-worker
+
+  # The worker has the version of its server, and only the image is missing. The program is newer, so it has other tools.
+  step "only the image with tools is missing"
+  docker run -d --name registry -p 127.0.0.1:5000:5000 registry:2 > /dev/null
+  wait_for 'curl -fsS -o /dev/null http://127.0.0.1:5000/v2/'
+  works '' oc-swarm settings SWARM_IMAGES_FROM=127.0.0.1:5000
+  revision=$(commit 1.3.5) && publish_tools 1.3.5
+  # Unlike the others here, this one says its version.
+  mv /tests/next/swarm-worker /tests/next/real-worker
+  cat > /tests/next/swarm-worker <<'END'
+#!/bin/sh
+[ "$1" != --version ] || { echo "swarm-worker 1.3.5"; exit; }
+exec "$(dirname "$(readlink -f "$0")")/real-worker" "$@"
+END
+  chmod 755 /tests/next/swarm-worker
+  release 1.3.5
+  mv /tests/next/real-worker /tests/next/swarm-worker
+  tools='' && release 1.3.6
+  install -m 755 /tests/programs/1.3.6/oc-swarm /usr/local/bin/oc-swarm
+  printf 1.3.5 > $state/server-version
+  works '' oc-swarm host
+  says "The worker has version 1.3.5."
+  works '' oc-swarm status
+  says "Host: its worker runs, version 1.3.5"
+  is_online "$host" || wrong "it isn't online"
+  # As the script says it to people who want newer ones.
+  docker tag swarm-tools swarm-tools:before && docker image rm swarm-tools > /dev/null
+  printf 1.3.5 > $state/server-version
+  works '' oc-swarm host
+  says "Downloading the image swarm-tools for sandboxes, version 1.3.5."
+  tools_are 1.3.5
+  printf 1.3.5 > $state/server-version
+  works '' oc-swarm host
+  says "The host has the version of its server already: 1.3.5"
+  # Nothing that is out fits this server, so at least it says how to get back the one from before.
+  docker image rm swarm-tools > /dev/null
+  printf development > $state/server-version
+  works '' oc-swarm update
+  says "docker tag swarm-tools:before swarm-tools"
+  works '' docker tag swarm-tools:before swarm-tools
+  works '' oc-swarm update
+  ! grep -q "swarm-tools" "$said" || wrong "it says something about an image that is there"
 
   fails 'type remove:' '' oc-swarm host --remove
   works 'remove

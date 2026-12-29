@@ -37,10 +37,12 @@ workers() {
   done
 }
 
-# One at a time. Whoever has this file open has it.
+# One at a time on this computer, whoever runs it and with whichever version. Everybody may read this folder, and it is
+# there if systemd is.
 only_one() {
-  exec 9< "$scripts/host"
-  ! command -v flock >/dev/null || flock -n 9 || fail "This runs already, in another terminal."
+  [ -d /etc/systemd/system ] && command -v flock >/dev/null || return 0
+  exec 9< /etc/systemd/system
+  flock -n 9 || fail "This runs already, in another terminal."
 }
 
 check_computer() {

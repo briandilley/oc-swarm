@@ -5,6 +5,7 @@ use std::{
     env, fs,
     io::Read,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, bail};
@@ -23,6 +24,9 @@ use crate::{
 pub const INSTALL: &str = "curl -fsSL https://ocswarm.com/install | sh";
 /// Nothing in there is larger. Without a limit, a small file could fill the disk.
 const LARGEST: u64 = 200 << 20;
+
+/// A worker tries again after at most 30 seconds.
+const LONGEST_WAIT: Duration = Duration::from_secs(45);
 
 /// What people can ask for.
 enum Wanted {
@@ -77,8 +81,15 @@ pub fn update(
             )));
     }
     let had = host::is_here().then(host::version_of_server).flatten();
-    if update_server(computer, release, &github)? {
-        wait_for_worker(release, had.as_deref());
+    if update_server(computer, release, &github)?
+        && !has_heard(release.version(), had.as_deref(), LONGEST_WAIT, || {
+            host::is_here().then(host::version_of_server).flatten()
+        })
+    {
+        println!(
+            "\nThe worker on this computer hasn't heard of the new version yet. If it belongs to the server that was just \
+             updated, wait until its page says that it's online, and run this again: oc-swarm update"
+        );
     }
     if host::is_here() {
         host::update(computer, release, &github)?;
@@ -87,13 +98,22 @@ pub fn update(
 }
 
 /// The host here may belong to the server that was just updated. Its worker hears the new version once it is back.
-fn wait_for_worker(release: &Release, had: Option<&str>) {
-    for _ in 0..20 {
-        let now = host::is_here().then(host::version_of_server).flatten();
-        if now.is_none() || now.as_deref() != had || now.as_deref() == Some(release.version()) {
-            return;
+fn has_heard(
+    ours: &str,
+    had: Option<&str>,
+    longest: Duration,
+    ask: impl Fn() -> Option<String>,
+) -> bool {
+    let end = Instant::now() + longest;
+    loop {
+        let now = ask();
+        if now.is_none() || now.as_deref() != had || now.as_deref() == Some(ours) {
+            return true;
         }
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_secs(1).min(longest / 10));
     }
 }
 
@@ -367,4 +387,34 @@ fn update_server(computer: &Computer, release: &Release, github: &GitHub) -> any
         );
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn it_waits_for_a_worker_that_answers_late_and_not_forever() {
+        let longest = Duration::from_millis(500);
+        let version = |text: &str| Some(text.to_owned());
+        let asked = Cell::new(0);
+        let late = || {
+            asked.set(asked.get() + 1);
+            version(if asked.get() > 3 { "1.1.0" } else { "1.0.0" })
+        };
+        assert!(has_heard("1.1.0", Some("1.0.0"), longest, late));
+        assert_eq!(asked.get(), 4);
+
+        let began = Instant::now();
+        let never = || version("1.0.0");
+        assert!(!has_heard("1.1.0", Some("1.0.0"), longest, never));
+        assert!(began.elapsed() >= longest);
+
+        // There is nothing to wait for with a worker that doesn't keep it, or that has the version already.
+        let long = Duration::from_secs(3600);
+        assert!(has_heard("1.1.0", None, long, || None));
+        assert!(has_heard("1.1.0", Some("1.1.0"), long, || version("1.1.0")));
+    }
 }

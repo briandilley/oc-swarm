@@ -129,6 +129,20 @@ pub fn run(
     Err(anyhow::Error::from(error).context("The scripts of this version can't be started"))
 }
 
+fn has_tools() -> bool {
+    answer(Command::new("docker").args(["image", "inspect", "swarm-tools"])).is_some()
+}
+
+/// Where the worker stays, no script gets the image either, and new sandboxes couldn't start.
+fn say_if_tools_are_missing() {
+    if !has_tools() {
+        println!(
+            "The image swarm-tools is missing here, and sandboxes may need it. If you gave it another name, such as \
+             swarm-tools:before, this gives it back: docker tag swarm-tools:before swarm-tools"
+        );
+    }
+}
+
 /// Brings the worker to the version of its server.
 pub fn update(computer: &Computer, release: &Release, github: &GitHub) -> anyhow::Result<()> {
     let here = version().unwrap_or_else(|| "unknown".into());
@@ -144,9 +158,11 @@ pub fn update(computer: &Computer, release: &Release, github: &GitHub) -> anyhow
                 "Somebody built the server from source, as version {wanted}, so nothing fits it that this could download. The \
                  host stays at version {here}. In a copy of the same source, ./deploy/host updates it."
             );
+            say_if_tools_are_missing();
             return Ok(());
         }
-        Some(wanted) if wanted == here => {
+        // The script of that version also gets the image swarm-tools if that is missing.
+        Some(wanted) if wanted == here && has_tools() => {
             println!("The host has the version of its server already: {here}");
             return Ok(());
         }
@@ -173,6 +189,7 @@ fn update_with(
             "The host has version {here}, and its server has {wanted}, which doesn't have all of that. So the host stays as it \
              is. Update the server, and then run this again."
         );
+        say_if_tools_are_missing();
         return Ok(());
     }
     println!(
