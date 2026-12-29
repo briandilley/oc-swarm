@@ -70,8 +70,12 @@ If nobody has it any more: oc-swarm server --replace-encryption-key" ;;
 To have this program look after it, with all its data:
   oc-swarm adopt '${where%/deploy}'" ;;
     *) fail "This computer has a server already, but its keys aren't in $shown${where:+, but in $where}. Nothing was changed.
-If someone else started it, or you did it with sudo, do the same again. For a second server, choose another name first:
-  oc-swarm settings SWARM_PROJECT=second" ;;
+If someone else started it, or you did it with sudo, do the same again. For a second server beside
+that one, first choose other names and ports, such as these:
+  oc-swarm settings SWARM_PROJECT=second
+  oc-swarm settings SWARM_IMAGE=second-server:local
+  oc-swarm settings SWARM_PORT=9080
+  oc-swarm settings SWARM_PREVIEW_PORT=29080" ;;
   esac
 }
 

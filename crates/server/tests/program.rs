@@ -364,6 +364,16 @@ async fn a_lost_encryption_key_can_be_replaced_by_someone_who_says_so() {
         "{}",
         stays.text
     );
+    // It gets a new one, and then can't go on. The same command has to work again.
+    place.write("stand-in/taken", &place.port.to_string());
+    place.type_in("replace\n");
+    let stays = place.run_program_in_terminal(&home.program, option).await;
+    assert!(
+        !stays.worked && stays.text.contains("is taken by another program") && !key.exists(),
+        "{}",
+        stays.text
+    );
+    fs::remove_file(place.path("stand-in/taken")).unwrap();
     place.type_in("replace\n");
     let replaced = place.run_program_in_terminal(&home.program, option).await;
     assert!(

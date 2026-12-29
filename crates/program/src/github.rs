@@ -7,8 +7,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{Computer, settings::Settings};
 
-/// Someone can have a copy of both, such as in a network without the internet. What comes from there is checked in the
-/// same way.
+/// Someone can have a copy of both, such as in a network without the internet. Files from there are checked in the same way.
+/// What it says about versions has their checksums, so whoever runs that copy is trusted like GitHub.
 const ABOUT: &str = "https://api.github.com/repos/briandilley/oc-swarm";
 const FILES: &str = "https://github.com/briandilley/oc-swarm/releases/download";
 

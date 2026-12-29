@@ -38,6 +38,11 @@ fi
 [ -n "$check$new_key" ] || [ $# != 0 ] || take_finished_version start "server builder ${phones:+phones}"
 [ -n "$new_key" ] || check_for_another_server
 make_secrets
+# Until it is in use, the same command has to work again.
+if [ -n "$new_key" ]; then
+  trap 'rm -f secrets/encryption-key' EXIT
+  trap 'exit 1' HUP INT TERM
+fi
 # Something ended ./restore or ./upgrade, and starting the database goes on with that.
 if [ -d secrets/restoring ] || [ -f secrets/going-back ]; then start_database; fi
 
@@ -329,10 +334,9 @@ if [ -n "$new_key" ]; then
   start_database
   compose stop server >/dev/null 2>&1 || :
   if ! ask_server server --replace-encryption-key; then
-    # So that the same command works again.
-    rm -f secrets/encryption-key
     fail "The key can't be replaced, as it says above. The server is stopped. Run this again: $do_start --replace-encryption-key"
   fi
+  trap - EXIT HUP INT TERM
 fi
 
 # Only asks this computer, and sends nothing that is secret.

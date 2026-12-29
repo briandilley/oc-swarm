@@ -322,11 +322,17 @@ fn not_of_others(computer: &Computer) -> anyhow::Result<()> {
     }
 }
 
+/// Two servers with the same name for their image would update each other.
+const SECOND_SERVER: &str = "  oc-swarm settings SWARM_PROJECT=second
+  oc-swarm settings SWARM_IMAGE=second-server:local
+  oc-swarm settings SWARM_PORT=9080
+  oc-swarm settings SWARM_PREVIEW_PORT=29080";
+
 /// The same for what makes a new server, which somebody may want beside that one.
 fn not_beside_others(computer: &Computer) -> anyhow::Result<()> {
     not_of_others(computer).map_err(|error| {
         anyhow::anyhow!(
-            "{error}\nFor a second server, choose another name first:\n  oc-swarm settings SWARM_PROJECT=second"
+            "{error}\nFor a second server beside that one, first choose other names and ports, such as these:\n{SECOND_SERVER}"
         )
     })
 }
