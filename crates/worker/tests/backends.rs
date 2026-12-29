@@ -892,14 +892,13 @@ impl SlowDocker {
     }
 
     /// Gives up on each request after this many seconds.
-    fn api(&self, limit: u64) -> bollard::Docker {
+    async fn api(&self, limit: u64) -> bollard::Docker {
         let socket = self.folder.path().join("socket");
-        // Both old and new Dockers have this one.
-        let version = bollard::ClientVersion {
-            major_version: 1,
-            minor_version: 44,
-        };
-        bollard::Docker::connect_with_unix(socket.to_str().unwrap(), limit, &version).unwrap()
+        let version = bollard::API_DEFAULT_VERSION;
+        let docker =
+            bollard::Docker::connect_with_unix(socket.to_str().unwrap(), limit, version).unwrap();
+        // Old and new Dockers have none in common.
+        docker.negotiate_version().await.unwrap()
     }
 
     fn hold_the_next(&self) {
@@ -966,7 +965,7 @@ async fn older_sandbox(test: &TestDocker, users: Put) -> String {
 #[tokio::test]
 async fn an_interrupted_start_never_undoes_a_change() {
     let (test, slow) = (TestDocker::new(), SlowDocker::new());
-    let worker = Docker::new(&test.host, helpers()).at(slow.api(120));
+    let worker = Docker::new(&test.host, helpers()).at(slow.api(120).await);
     // This image lets everybody change the file.
     let users = "root:x:0:0::/root:/bin/sh\n";
     let id = &older_sandbox(&test, file("etc/passwd", 0o666, users)).await;
@@ -1009,7 +1008,7 @@ async fn an_interrupted_start_never_undoes_a_change() {
 async fn a_docker_that_is_stuck_on_one_sandbox_only_holds_up_that_one() {
     let (test, slow) = (TestDocker::new(), SlowDocker::new());
     // Less than a start may take, so that a save that keeps to this limit shows.
-    let worker = Docker::new(&test.host, helpers()).at(slow.api(10));
+    let worker = Docker::new(&test.host, helpers()).at(slow.api(10).await);
     let users = || file("etc/passwd", 0o644, "root:x:0:0::/root:/bin/sh\n");
     let stuck = &older_sandbox(&test, users()).await;
     let other = &older_sandbox(&test, users()).await;
