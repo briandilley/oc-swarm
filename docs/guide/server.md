@@ -1,0 +1,60 @@
+# The server
+
+The server is what everyone connects to: OpenCode, browsers, phones and hosts. One computer runs it, and it can be a host too.
+
+## Start it
+
+You need Docker with Compose. This builds the server, starts it with PostgreSQL
+and waits until both are ready:
+
+```sh
+./deploy/start
+```
+
+The first time, it also prints a link for creating the administrator. The link
+works once, for one hour. Open it on any device in the same network, such as your phone.
+
+Browsers warn that they don't know the server's certificate, because the server made it
+itself. Go on if this is your own network. Some browsers ask again from time to time.
+Connections are encrypted, and `http://` addresses only lead to the `https://` one.
+
+**Give the computer a fixed address** in your router's settings, so that hosts and people still find it. The computer's name with
+`.local`, such as `https://home-server.local:8080`, also works on many networks. If its address or name changes, run
+`./deploy/start` again.
+
+**Next:** [add a host](hosts.md), [invite people](people.md), and set up [backups](backups.md).
+
+## Settings
+
+Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
+
+| Setting | What it does |
+| --- | --- |
+| `SWARM_OPEN_TO=computer` | Only this computer can open the server, at `http://localhost:8080` |
+| `SWARM_OPEN_TO=network` | Opens it to the network even if the computer has a public address |
+| `SWARM_PORT=9000` | Uses another port |
+| `SWARM_PREVIEW_PORT=30000` | The first of eight more ports, which show programs that run in sandboxes. Usually 28080 to 28087 |
+| `SWARM_TIME_ZONE=Europe/Berlin` | When a day begins for usage. `./deploy/start` adds this computer's time zone the first time |
+| `SWARM_URL=https://swarm.example` | The address people use, if you have a domain of your own |
+| `SWARM_TLS_CERT=/path/to/cert.pem` | Your own certificate for that domain, with all certificates it needs |
+| `SWARM_TLS_KEY=/path/to/key.pem` | The key of your certificate |
+| `SWARM_PREVIEW_NAME=swarm-previews.example` | A second name, only for programs that run in sandboxes. See [Previews with a domain](domain.md#previews-with-a-domain) |
+| `SWARM_PHONES=on` | Lets people use the swarm from OpenCode Mobile. See [OpenCode Mobile](phone.md) |
+| `SWARM_PHONES_PORT=29088` | Another port for phones, if you have no domain. Usually 28088 |
+| `SWARM_PHONES_MEMORY=4g` | How much memory that may use. Usually 2 GB, enough for six people at the same moment |
+| `SWARM_BUILDER_MEMORY=6g` | How much memory trying another version of OpenCode may use, for some minutes. Usually 4 GB. Without that, it waits with about 40 MB |
+| `SWARM_BACKUP_FOLDER=/path/to/folder` | Where `./deploy/backup` and `./deploy/upgrade` keep backups |
+| `SWARM_BACKUPS_TO_KEEP=14` | How many backups stay there |
+| `SWARM_PROJECT=second` | Another name in Docker, for a second server on this computer. It also needs its own copy of the source, port, ports for previews and image |
+| `SWARM_IMAGE=second:local` | Another name for the server's image |
+
+## On a computer with a public address
+
+If the computer has a public address, `./deploy/start` says so and only this computer can
+open the server until you choose. Docker's open ports can bypass the computer's firewall. A
+rented server often has a public address that it can't see itself. Set `SWARM_OPEN_TO=computer`
+there, unless everyone on the internet may reach the sign-in page.
+
+## Without Compose
+
+If you run `swarm-server` without Compose, `swarm-server --help` lists its settings.

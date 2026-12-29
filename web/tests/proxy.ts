@@ -9,12 +9,12 @@ import { freePort, type Swarm } from "./swarm"
 
 export const PORTS = [28080, 28081, 28082, 28083, 28084, 28085, 28086, 28087]
 
-/** What the README tells people to use, so that it can't differ from what was tested. Only the
+/** What the guide tells people to use, so that it can't differ from what was tested. Only the
  * address of the server and the certificate's files are others here. */
 export function fromReadme(language: string) {
-  const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8")
-  const [, settings] = readme.split(`\n\`\`\`${language}\n`)
-  if (!settings) throw new Error(`the README has no settings for ${language}`)
+  const guide = readFileSync(new URL("../../docs/guide/domain.md", import.meta.url), "utf8")
+  const [, settings] = guide.split(`\n\`\`\`${language}\n`)
+  if (!settings) throw new Error(`the guide has no settings for ${language}`)
   return replace(settings.split("\n```")[0]!, { "127.0.0.1:8080": "SERVER" })
 }
 

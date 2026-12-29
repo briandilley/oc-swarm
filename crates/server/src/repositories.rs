@@ -353,7 +353,7 @@ fn explain(code: i32, said: &str, address: &str, refused: &str) -> String {
     if code == NO_GIT {
         "This machine's image has no Git, which cloning needs. Ask an administrator to choose \
          an image with Git, such as buildpack-deps:stable-scm. Virtual machines can use it once \
-         it is prepared on the host. The README explains how. Then start over."
+         it is prepared on the host. The guide about hosts explains how. Then start over."
             .into()
     } else if code == NOT_EMPTY {
         "There are already files in the workspace, so nothing can be cloned there. They come from \

@@ -19,7 +19,7 @@ export function PhoneWaits({ status }: { status: Status }) {
     <Alert color="yellow" title="Your phone has to wait" role="status">
       Other people use the swarm from their phones right now, and there is no room for one more. Yours gets in by itself
       once one of them is done, if the app stays open. This web page works as always.
-      {manages && " For more people at once, set SWARM_PHONES_MEMORY, as the README says."}
+      {manages && " For more people at once, set SWARM_PHONES_MEMORY, as the guide about phones says."}
     </Alert>
   ) : (
     <Alert color="yellow" title="Phones can't connect right now" role="status">

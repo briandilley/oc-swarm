@@ -1,0 +1,145 @@
+# Work with agents
+
+![Riley's machines](../pictures/machines.png)
+
+A **session** is a conversation with one agent. It works in a **sandbox** of yours on one of the **machines** that you may use.
+This page is about the web pages. In [OpenCode](opencode.md) you see the same sessions.
+
+## Your sandbox on a machine
+
+**Set up your machines** on the first page lists every machine that you may use. Choose one or more
+and start them together. If one is offline or fails, the others go on, and you can try it again
+later. You get a sandbox on each that stays, and only do that once. The page then shows what is
+done and what is left on each machine, such as signing in to your Claude plan. You can leave the page and come
+back, also on your phone.
+
+It also shows whether your npm and `gh` logins in the sandbox still work, and lets you sign in there.
+If it can't tell, it says so, and the login may still work. For any other tool, open a terminal.
+
+All your sessions on the machine can work in this sandbox, each in a folder of its own with its own
+copy of the code. Tools that you install and sign-ins such as `gh` are then there for every session.
+
+**The folders only keep work apart. They don't protect it.** Code that one session runs can read
+and change the files of your other sessions there, and use everything you signed in to. For code
+that you don't trust, choose **A new sandbox** when you start the session. Nobody else can use
+your sandboxes.
+
+**An unused sandbox goes to sleep** after a while, and your next prompt wakes it up. Files stay, but programs in it end. If you
+need one for longer, choose **Keep running** on the page of the sandbox.
+
+**Reset** replaces your sandbox with a new, empty one. The page first lists the sessions that
+work in it and what they haven't committed or pushed. It doesn't list files that Git ignores,
+such as `.env`, but those go too, with your sign-ins, installed tools and settings there. You
+can still read those sessions, but they can't go on. To use a changed image or size of the
+machine, reset your sandbox.
+
+**Remove** deletes your sandbox, after it shows what goes with it. If no other machine
+that you set up needs your Claude logins there, it also offers to sign you out.
+If you added more sandboxes on that machine, **Delete** is next to each instead, and the last one
+is removed like this.
+
+## Start a session
+
+Press **Start session**. Choose a machine, an [AI connection](ai.md) and a model, and write what the agent should do. You can
+close the browser while it works.
+
+**To work on existing code,** enter the address of a Git repository, and a branch if
+you don't want its usual one. The sandbox clones it before the agent starts. If cloning fails, the session's page
+says why and lets you try again.
+
+- The clone has the last 50 commits. An agent that needs more can run `git fetch --unshallow`.
+- Submodules and files in Git LFS aren't downloaded.
+- The machine's image needs Git and `ca-certificates`. `swarm-tools` has both, and `debian:stable` has neither.
+- If the machine uses the proxy, the Git host has to be among its approved sites.
+
+**Agents follow the repository's `AGENTS.md`,** and can use the skills in its `.agents/skills`
+and `.opencode/skills` folders. They ignore its `opencode.json`, and the agents, commands,
+plugins and MCP servers in `.opencode`, because those could run programs or change what an
+agent is allowed to do.
+
+## Answer an agent
+
+![The agent asks before it runs a command](../pictures/session.png)
+
+An agent reads and changes files in its session's folder by itself. In your sandbox, it asks
+before it uses other files, and it always asks before it runs a command. You see exactly what would run:
+
+- **Allow once**
+- **Allow for this session** also allows similar commands. The page says which.
+- **Refuse.** Give a reason, and the agent tries something else. Without one, it stops.
+
+It waits for you however long that takes. Send another prompt while it works to correct it, and it reads that before its next
+step. **Stop** ends what it does, with every command it started. **Show changes** compares
+the session's files with how they were when it started.
+
+## Files
+
+**Add files** sends files along with a prompt, such as a screenshot or a log. You can also drop
+them anywhere on the page or paste them. A prompt can have up to 10 files with 20 MB together.
+The agent finds them in the `.swarm-files` folder of its session, which Git and **Show changes**
+leave out. The AI also sees PNG, JPEG, GIF and WebP pictures, if its model can. The conversation
+says whether it did. On an iPhone, choose **Pictures** for photos, because **Any files** gives the
+agent a format that the AI can't see. The server keeps files encrypted until the agent has them, and then deletes them.
+
+**Files** on the page of a sandbox or a session shows what is in it. You can read text and look
+at pictures there, download files and folders, and upload files of up to 1 GB. A folder arrives
+as one zip file. If the connection breaks during an upload, **Try again** sends the same file.
+To change, move or delete files, ask the agent or use a terminal.
+
+Hidden files can contain saved logins, such as the one of `gh` in your sandbox. The page only
+shows them if you ask, and leaves them out of a folder's download unless you include them. Take
+care where you keep such a download.
+
+## Terminals
+
+**Open a terminal** on the page of a session or sandbox gives you a shell in it. It goes on while you close the page, until you
+sign out or for a day after you last used it. On a phone, **Text box** lets you write and paste with the usual keyboard.
+
+The server passes a terminal on, so whoever runs it could read along, and so could programs in the sandbox. Nothing is recorded.
+
+## See a development server
+
+When a program in your sandbox waits for connections, the sandbox's page lists it under **Ports**. **Open preview** shows it in
+your browser, also on your phone, and only to you. Only open one if you trust the code in there that far, and don't enter
+passwords there that you use anywhere else.
+
+If the swarm has a domain, an administrator has to [set up previews](domain.md#previews-with-a-domain) first. To use a port on your own computer
+instead, run [`/swarm-ports` in OpenCode](opencode.md#use-ports-of-a-sandbox).
+
+## Private repositories at GitHub
+
+Open **Git connections** in the menu under your name and connect GitHub once. `git` and `gh` then
+work in all your personal sandboxes, also in later ones, if the machine's image has them, as `swarm-tools` does.
+**Set up your machines** has a switch for each machine. GitHub leads you through three pages, where you create
+an app that belongs only to you, allow it to act for you, and choose the repositories that it
+may use. This also works if GitHub can't reach your server.
+
+**Any code in a sandbox that has the connection can read and change all of these
+repositories, and open, approve and merge pull requests there.** You can turn it off for each
+sandbox, and a new sandbox for a single session only gets it if you say so. A session can still
+start from a private repository there. The sandbox can then read that repository while it copies
+it, and nothing else.
+
+On a machine that uses the proxy, `gh` also needs `api.github.com` among the approved sites. New
+machines have it, and so do older ones whose list nobody changed. If yours doesn't, `gh` and the
+sandbox's page say so.
+
+**Pull requests in other people's projects don't work with the connection.** Sign in to `gh` for those,
+under **Set up your machines**. That login reaches everything that your account does. If you let `gh`
+set up `git` too, `git` in that sandbox uses it instead of the connection.
+
+When you disconnect, the login ends at GitHub too, and the page shows where to delete the app.
+
+## When something gets in the way
+
+- **An agent was interrupted.** Its session says why and waits for you. That happens when its
+  machine restarts or loses contact with the server for too long, when you lose access to the
+  machine, or when you disconnect its AI connection. Nothing goes on or runs again by itself. Send a prompt to continue.
+- **The host is offline.** You can still read your sessions. The page says whether the
+  agent may have done more than you see, and the rest appears once the host is back.
+- **A prompt couldn't begin for a day,** for example because its host was offline. It is taken back, and the session tells
+  you to send it again.
+
+**Delete** on a session's page removes the conversation and its files: only its folder in your
+sandbox, or the whole sandbox if it had its own. If the host is offline, its own copy goes as
+soon as it is back. Copies in backups stay until those are deleted.

@@ -4,6 +4,8 @@
 set -eu
 cd "$(dirname "$0")"
 
+node docs/check.mjs
+
 # The server includes the built pages, so they come first.
 (
   cd web

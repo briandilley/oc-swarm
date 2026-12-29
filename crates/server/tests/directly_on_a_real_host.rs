@@ -1,4 +1,4 @@
-//! Alex follows the README on a computer with a real systemd, and turns on sandboxes directly on it. A
+//! Alex follows the guide on a computer with a real systemd, and turns on sandboxes directly on it. A
 //! virtual machine has all of it: the server, the worker, Docker and the program with root rights.
 #![cfg(target_os = "linux")]
 
@@ -12,7 +12,7 @@ use serde_json::Value;
 
 const DOCKERFILE: &str = include_str!("directly_on_a_real_host.Dockerfile");
 const SCRIPT: &str = include_str!("directly_on_a_real_host.sh");
-const README: &str = include_str!("../../../README.md");
+const GUIDE: &str = include_str!("../../../docs/guide/directly-on-a-host.md");
 const TEST: &str = "directly::an_agent_works_directly_on_the_host_until_alex_turns_that_off";
 /// Stands for `crates/accounts/build`, which needs Rust.
 const BUILD: &str = "#!/bin/sh
@@ -28,7 +28,7 @@ const SIZE: Size = Size {
 #[test]
 #[ignore = "needs /dev/kvm"]
 fn the_readme_is_enough_to_run_sandboxes_directly_on_a_host() {
-    let commands = commands(README);
+    let commands = commands(GUIDE);
     let [install @ .., update, stop] = &*commands else {
         panic!("commands are missing: {commands:#?}");
     };
@@ -58,7 +58,7 @@ fn the_readme_is_enough_to_run_sandboxes_directly_on_a_host() {
     );
     strip(&built_sessions(), &files.join("sessions"));
 
-    // What the README's commands use of this project.
+    // What the guide's commands use of this project.
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let project = files.join("project");
     for folder in [
@@ -79,7 +79,7 @@ fn the_readme_is_enough_to_run_sandboxes_directly_on_a_host() {
             fs::copy(file.path(), project.join(folder).join(file.file_name())).unwrap();
         }
     }
-    // The README's own command has to put it there.
+    // The guide's own command has to put it there.
     let _ = fs::remove_file(project.join(format!("target/sandbox/swarm-accounts-{ARCH}")));
     let images = files.join("images.tar");
     run("docker", &["save", "-o", text(&images), "node:24-alpine"]);
@@ -97,13 +97,9 @@ fn the_readme_is_enough_to_run_sandboxes_directly_on_a_host() {
     );
 }
 
-/// All blocks of commands in the README's part about this, without the spaces before them.
-fn commands(readme: &str) -> Vec<String> {
-    let (_, part) = readme
-        .split_once("\n### Run sandboxes directly on a host\n")
-        .unwrap();
-    let part = part.split("\n## ").next().unwrap();
-    let (mut all, mut lines) = (Vec::new(), part.lines());
+/// All blocks of commands in the guide, without the spaces before them.
+fn commands(guide: &str) -> Vec<String> {
+    let (mut all, mut lines) = (Vec::new(), guide.lines());
     while let Some(line) = lines.next() {
         let Some(space) = line.strip_suffix("```sh") else {
             continue;

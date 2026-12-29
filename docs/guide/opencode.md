@@ -1,0 +1,236 @@
+# OpenCode
+
+The swarm lives inside stock [OpenCode](https://opencode.ai/), through one plugin. There is no fork, no second program and nothing to
+build. Your local sessions stay as they are.
+
+- [Connect it](#connect-it)
+- [Work with a remote agent](#work-with-a-remote-agent), [send files](#send-files), [change the model](#change-the-model)
+- [Let your local agent do it](#let-your-local-agent-do-it), and [plans for several agents](#plans-for-several-agents)
+- [Share your tools](#share-your-tools) and [use ports of a sandbox](#use-ports-of-a-sandbox)
+- [Shared models in local sessions](#shared-models-in-local-sessions)
+- [All commands](#all-commands), [keep it up to date](#keep-it-up-to-date), [remove it](#remove-the-plugin)
+
+## Connect it
+
+You need OpenCode on macOS or Linux, tested with version 2.6.7, and a copy of this repository. Add the full path of its `plugin`
+folder to `~/.config/opencode/opencode.json`, next to any plugins you already have:
+
+```json
+{
+  "plugins": ["/path/to/oc-swarm/plugin"]
+}
+```
+
+1. Run `opencode` as usual, then `/swarm`, and enter the server's address.
+2. If the server made its own certificate, OpenCode shows a **fingerprint**. Compare it with the one that `./deploy/start` printed,
+   or the one on the server's page in a browser where you're signed in. Type `yes` if they're
+   the same. From then on, OpenCode sends nothing to any other server at that address.
+3. Open the page it shows in your browser, and type in the code.
+
+To use several computers, connect each in the same way. All of them can stay open, next to your browser, and show the same sessions.
+
+If the plugin's line is still in `cli.json`, from an earlier version, move it. Only part of the plugin works there.
+
+## Work with a remote agent
+
+![The list after /swarm](../pictures/opencode-swarm.png)
+
+`/swarm` lists your machines and your remote sessions, first those that need you. Type to search.
+
+**Choose a machine to start a session there,** then an AI connection and a model. Before anything starts, OpenCode shows which
+repository and branch the agent begins with, and what it won't get from your computer, such as changes you haven't pushed. Press Enter to
+start, or choose **Change** for another repository or branch. Nothing about your repository leaves your computer before your
+first prompt. If the repository is private, [connect GitHub](sessions.md#private-repositories-at-github) first.
+
+**Or choose a session to go on with it.** Either way it opens as a normal session of OpenCode, in a tab of its own, with everything
+that happened so far. `/new` starts a local one again.
+
+![A remote session, with a question of its agent](../pictures/opencode-session.png)
+
+Type what the agent should do. Its reply and the tools it uses appear as they happen, and Esc twice stops it. When it needs
+your answer, a question shows exactly what it wants to do. Allow it once, for the session, or refuse and say why.
+
+- **While you work on something else,** a line at the bottom says when a remote agent needs you. Click it, press Ctrl+Y or run
+  `/swarm-answer`. You can also answer in your browser or on your phone. The first answer counts.
+- **`/diff`** shows what the agent changed.
+- **`/swarm-list`** keeps your remote sessions open beside your chat, and updates by itself.
+- **`/swarm-details`** shows the state of the session, its repository, its model and what it used, with links to its web pages.
+- **If a session can't go on,** a line above the prompt says why and what helps. For a repository that couldn't be cloned, that is
+  `/swarm-clone`, which tries again.
+
+**Nothing in such a session runs on your computer,** and the agent can't see your local files. So `!` commands, `@` and your own commands
+are refused there, and OpenCode says so. To name a file on the machine, write its path without the `@`.
+
+**Your sandbox may be asleep.** Your next prompt wakes it up. The line above the prompt names the programs that ended.
+
+**Commands in the background,** such as a long build or a development server, are named above the prompt. Once one ends, what the
+agent does next appears by itself. Esc only stops an agent at work, and also ends what runs in the background. `/swarm-stop` works in
+both cases and says what ended.
+
+### If the connection breaks
+
+You can close the laptop or change networks at any time, and a short restart of the server does no harm either. Agents keep
+working. OpenCode tries again by itself, and then shows everything that happened, once.
+
+If it breaks while you send a prompt or an answer, OpenCode finds out whether that arrived. If it didn't, your text is still there
+for you to send. Files on their way go on by themselves, followed by their prompt. After more than two minutes, nothing goes by
+itself any more.
+
+### System notifications
+
+OpenCode can show one while you use another window. Turn that on for OpenCode and the swarm together, in `~/.config/opencode/cli.json`:
+
+```json
+{ "attention": { "notifications": true } }
+```
+
+## Send files
+
+Drop a file on the prompt. `[File 1: error.log]` appears there, and the file goes with your prompt. Delete that
+to leave it out, or drop the file again if you meant its path. You can also paste a picture that you copied. A prompt takes up
+to 10 files, 20 MB together, and no folders. If a file can't be sent, your prompt isn't sent either. It stays in the session with
+the reason, and the up arrow gets it back.
+
+If a name often belongs to secrets, such as `.env` or `id_ed25519`, OpenCode asks before anything leaves your computer. It keeps no copy
+of the files in such a session, except that its terminal keeps pictures you paste from the clipboard as long as your prompt is in its history. It
+does keep the conversation, and so whatever the agent quotes from a file.
+
+## Change the model
+
+![Models of different services in one list](../pictures/opencode-models.png)
+
+Run `/models`. In a remote session, it lists only what agents can use on that machine. The change goes along with your next prompt.
+
+**OpenCode asks first** if the model belongs to another AI connection or is another shared model, because the whole conversation then goes
+there. It also asks if you changed the model in another way than in this list, such as with a key or on your phone. Until you
+answer, nothing is sent. If the agent is still working, it finishes with the model from before.
+
+**Some AI services don't list their models,** so `/models` can't either. Then run `/swarm` once, choose the same machine and that
+AI connection, type the model's name and start. No prompt is needed. From then on, `/models` has that model in all your
+sessions on this machine.
+
+To add an account, see [AI connections](ai.md). `/swarm-add-account` copies an API key that you saved in OpenCode to the server, and
+`/swarm-chatgpt` signs in to your ChatGPT plan.
+
+## Let your local agent do it
+
+The agent in a local chat can work with your remote sessions too. Write, for example:
+
+> Ask an agent on the Linux tower to run the tests, and tell me what fails.
+
+- **It asks you** before it starts something on a machine with one of your AI connections, and before it reads a session that you started.
+  Your answer counts for that chat until OpenCode restarts.
+- **Questions of remote agents still come to you alone.** Your local agent can't answer them.
+- The remote agent gets only the prompt, which says that a local agent wrote it. The AI service of the local chat sees whatever
+  its agent reads there.
+- One chat can start 5 sessions, and have 3 at work at once.
+
+This also works from OpenCode Mobile, if it's connected to this computer. To forbid all of it, add a rule to `opencode.json`:
+
+```json
+{ "permissions": [{ "action": "remote_sessions*", "resource": "*", "effect": "deny" }] }
+```
+
+## Plans for several agents
+
+![A plan that waits for approval](../pictures/plan.png)
+
+For work that several agents can do side by side, ask for that:
+
+> Have one agent fix the parser on the Linux tower, and another one test it in the VMs.
+
+1. **Your local agent proposes a plan,** and nothing starts yet.
+2. **You read it** with `/swarm-plan`, or open its link on your phone. You see what each agent is told, word for word, where it
+   works, and what it may use. Press `a` to approve it or `r` to refuse it. If the plan changes, you read it again.
+3. **The server starts the agents by itself,** also if you close the laptop right after. They can write to each other, up to the number
+   of messages in the plan, and still ask you before they run commands.
+4. **Your chat hears by itself** when an agent is done, can't go on, or has waited for you for half a minute. Once all are done, your
+   local agent sums up what came of it.
+
+While it runs, `/swarm-plan` shows the agents next to your chat. Press `enter` to open the session of one and correct it, while the
+others go on, `v` to read the plan again, or `e` to end it. All of them stop after the hours in the plan. For other hours or another
+number of messages, approve it in the web page.
+
+If an agent needs something that you share, such as a browser, the plan says which one and from which computer. It can't use anything
+else that you share, and asks you before it uses this one. If you write to an agent yourself, the chat only hears that you did.
+
+## Share your tools
+
+Remote agents can use MCP servers of your laptop, such as Playwright with its browser. Run `/swarm-share` and choose one.
+
+- OpenCode shows the exact command first, and nothing is shared before you agree.
+- **The tools work outside the sandbox,** so each session asks before it uses an MCP server for the first time.
+- Playwright gets an empty profile for each session, unless you choose your own.
+- It only works while OpenCode is open on the laptop. Run `/swarm-share` again to stop, which also ends what agents do with it.
+- **Tools you share** in the web page's menu shows what your agents did.
+
+**MCP servers at a web address** work too, such as an issue tracker. Agents can then do what you can do there, and that
+service can't tell them from you. OpenCode shows the whole address first, and each session's question names its host. If the
+service wants you to sign in, its page opens in your browser. Only go on if you know its address. Over SSH, open the link on any
+device, then copy the address of the last page and paste it into OpenCode. This sign-in is apart from the one in OpenCode,
+stays on the laptop, and ends when you stop sharing or sign out of the swarm.
+
+- **The address has to start with `https://`**, unless the MCP server runs on the same computer.
+- **Some services don't let programs register themselves.** OpenCode then says what to register there, and what to add
+  under `oauth` in its settings.
+- **Agents see `[secret]` instead of anything that looks like a key in the address.** That can also be an ID, such as a project's.
+  If a tool wants that ID as an input, write it in your prompt.
+
+## Use ports of a sandbox
+
+To use a development server or a database of your sandbox on your own computer, run `/swarm-ports`. In
+a remote session it shows that sandbox's ports, and otherwise it asks for the machine first. Choose a
+program, or enter another port. OpenCode then shows an address such as `127.0.0.1:3000`. It works
+for every program and every person on your computer while OpenCode is open, but not for others in your
+network. Run `/swarm-ports` again to copy an address or close a port.
+
+On the swarm's own computer, use another browser for these ports, or open the swarm by its network address, because a hostile page could
+otherwise replace your sign-in to the swarm.
+
+## Shared models in local sessions
+
+If someone in the swarm [shares models](shared-models.md) with you, `/models` has them under "Shared local models" for your
+sessions on this computer too. What you write then goes through the swarm to
+that model, and so do the files that the agent reads and the output of its commands. Whoever runs the swarm's
+server or the model's server could technically read that.
+
+If others use the model too, your request waits for its turn. OpenCode shows its place in line above the prompt, or that you reached your
+limit for this model. Esc twice takes it out of there. That doesn't stop subagents, which OpenCode lets go on, so the model may stay
+busy until you stop them too. If the model can't be reached, the session says so and keeps its work. Write "go on" later, or
+choose another model.
+
+## All commands
+
+| Command | What it does |
+| --- | --- |
+| `/swarm` | Choose a machine or a remote session. `/swarm-new` is another name for it |
+| `/swarm-list` | Keep your remote sessions open beside your chat |
+| `/swarm-answer` | Answer a remote agent |
+| `/swarm-details` | State, repository, model and use of this session |
+| `/swarm-stop` | Stop this session's agent and everything it started |
+| `/swarm-clone` | Try again to clone the repository |
+| `/swarm-plan` | Read, approve or follow a plan for several agents |
+| `/swarm-share` | Share MCP servers with your remote agents |
+| `/swarm-ports` | Use a port of your sandbox on this computer |
+| `/swarm-add-account` | Copy an API key to the swarm |
+| `/swarm-chatgpt` | Sign in to your ChatGPT plan for remote agents |
+| `/swarm-sign-out` | Disconnect this computer |
+| `/models`, `/diff`, `/new` | OpenCode's own. The first two also work for remote sessions |
+
+## Keep it up to date
+
+Update the plugin along with the server: get the new version of this repository, then run `opencode service restart`. Small differences do no
+harm. If the two are too different to work together, OpenCode says which one to update. After an update of the server, you may have to
+approve OpenCode again, because it can do more than before.
+
+## Remove the plugin
+
+1. Run `/swarm-sign-out`. That ends the token and deletes it from this computer.
+2. Delete the plugin's line from `opencode.json`. OpenCode and your local sessions are then as they
+   were before, and your remote sessions stay in the server's web pages.
+
+Remote sessions that you opened in OpenCode stay in its list to read. Don't go on with them there, because
+without the plugin a local agent would answer, and read what the remote one wrote.
+
+If you deleted the line first, the token is still in `~/.local/share/oc-swarm`, or in `oc-swarm` under `XDG_DATA_HOME`. Delete that
+folder, and end the device in the web pages under **Where you're signed in**. Only your account on the computer can read it.

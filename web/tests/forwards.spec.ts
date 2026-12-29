@@ -119,7 +119,7 @@ test("a browser never gives its sign-in to the program", async () => {
   await expect(page.getByRole("heading", { name: "It works" })).toBeVisible()
   // This server has no previews, like one with a domain but no second name for them.
   await page.goto(`${swarm.url}/sandboxes/${sandbox}`)
-  await expect(page.getByText("An administrator sets SWARM_PREVIEW_NAME, as the README says. In OpenCode, /swarm-ports works without it.")).toBeVisible()
+  await expect(page.getByText("An administrator sets SWARM_PREVIEW_NAME, as the guide about domains says. In OpenCode, /swarm-ports works without it.")).toBeVisible()
   await expect(page.getByRole("button", { name: "Open port 3000" })).toHaveCount(0)
   await page.screenshot({ path: "test-results/previews-without-name.png", fullPage: true })
 

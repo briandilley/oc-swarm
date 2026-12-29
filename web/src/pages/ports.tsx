@@ -107,8 +107,7 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
       )}
       {previews && !previews.available && (
         <Text size="sm" c="dimmed" mt="sm">
-          This server can't show previews yet, because it has a domain and they need another one. An administrator sets SWARM_PREVIEW_NAME, as the README
-          says. In OpenCode, /swarm-ports works without it.
+          This server can't show previews yet, because it has a domain and they need another one. An administrator sets SWARM_PREVIEW_NAME, as the guide about domains says. In OpenCode, /swarm-ports works without it.
         </Text>
       )}
       {previews?.available && !error && <Other open={setAsks} />}

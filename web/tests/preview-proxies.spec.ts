@@ -9,7 +9,7 @@ import { fromReadme, Proxy, PORTS, replace } from "./proxy"
 import { address, ask, Riley } from "./riley"
 import { Swarm } from "./swarm"
 
-/** As in the README. */
+/** As in the guide. */
 const names = { swarm: "swarm.example", previews: "swarm-previews.example", proxied: PORTS.join() }
 
 /** It makes certificates itself, but can't get real ones. The last block is only for the worker, which
