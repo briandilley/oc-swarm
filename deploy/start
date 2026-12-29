@@ -10,6 +10,7 @@
 set -eu
 cd "$(dirname "$0")"
 . ./common.sh
+needs_keys
 
 check='' from_source=''
 case ${1-} in

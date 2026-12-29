@@ -42,9 +42,14 @@ changed. Tell the maintainers." ;;
   [ ! -f "downloads/$SWARM_VERSION-$arch/checksums" ] || carried=downloads/$SWARM_VERSION-$arch
 }
 
+# Whoever can't look at them has to count them as there.
+no_keys_yet() {
+  ! cant_use_keys && [ ! -e secrets/encryption-key ]
+}
+
 # Whether this computer has nothing of a server yet. If Docker can't say so, it counts as having one.
 no_server_yet() {
-  [ ! -e secrets/encryption-key ] || return 1
+  no_keys_yet || return 1
   there=$(docker ps -aq --filter "label=com.docker.compose.project=$project" 2>/dev/null) && [ -z "$there" ] || return 1
   there=$(docker volume ls -q --filter "label=com.docker.compose.project=$project" 2>/dev/null) && [ -z "$there" ] || return 1
   there=$(docker image ls -q "$image" 2>/dev/null) && [ -z "$there" ]
@@ -70,7 +75,7 @@ take_finished_version() {
   here=$(git rev-parse --verify -q HEAD) &&
     [ "$here" = "$(git rev-parse --verify -q "refs/remotes/origin/$branch")" ] || return 0
   # What ./download puts together is for another computer, so only a server of this copy matters then.
-  if [ "$script" = download ]; then [ ! -e secrets/encryption-key ]; else no_server_yet; fi || return 0
+  if [ "$script" = download ]; then no_keys_yet; else no_server_yet; fi || return 0
   finished=$(../version --newest "$follows" 2>/dev/null) || return 0
   # It would be built too if it has no downloads for this computer.
   # shellcheck disable=SC2086 # One word for each part.

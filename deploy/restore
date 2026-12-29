@@ -12,6 +12,7 @@ umask 077
 from=$PWD
 cd "$(dirname "$0")"
 . ./common.sh
+needs_keys
 
 replace='' without_key='' from_source=''
 while :; do

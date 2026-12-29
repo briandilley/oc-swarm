@@ -12,6 +12,7 @@ set -eu
 from=$PWD
 cd "$(dirname "$0")"
 . ./common.sh
+needs_keys
 
 update=yes from_source=''
 while :; do

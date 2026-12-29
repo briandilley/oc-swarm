@@ -161,6 +161,19 @@ first_half() {
   [ -z "$(find /home/alex/oc-swarm ! -user alex)" ] || wrong "not all of the copy is Alex's any more"
   # Whoever has one of these had a host here before.
   for one in $place $state; do mkdir $one; stays; rmdir $one; done
+  # Someone started a server here with sudo, so its keys are root's.
+  install -d -m 700 /home/alex/oc-swarm/deploy/secrets
+  echo 0123 > /home/alex/oc-swarm/deploy/secrets/encryption-key
+  stays
+  for one in start "start --build" "backup /home/alex/backups" "upgrade /home/alex/backups" "restore /home/alex/one.backup"; do
+    fails "The keys of this server belong to root, in deploy/secrets. Nothing was changed. Run the same command with sudo." \
+      '' ./deploy/$one
+    [ "$(wc -l < "$said")" = 2 ] || wrong "it says more than that"
+    [ "$(copy "rev-parse HEAD")" = "$newest" ] && [ ! -e /home/alex/backups ] || wrong "something was changed"
+  done
+  # Root gets past that.
+  fails "Say which backup" '' sudo ./deploy/restore
+  rm -r /home/alex/oc-swarm/deploy/secrets
   works 'the code
 ' ./deploy/host $server --fingerprint 3f9a --no-tools
   says "Taking version 1.2.4, because"

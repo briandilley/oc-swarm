@@ -9,6 +9,7 @@ umask 077
 from=$PWD
 cd "$(dirname "$0")"
 . ./common.sh
+needs_keys
 
 key=secrets/encryption-key
 [ -s "$key" ] || fail "There is no server here yet. Start it with ./deploy/start."

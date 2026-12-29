@@ -14,6 +14,17 @@ setting() {
   echo "$value"
 }
 
+# The keys belong to whoever started the server first, such as root after sudo. Someone else can't even see then whether
+# there are any.
+cant_use_keys() {
+  [ -d secrets ] && ! { [ -r secrets ] && [ -w secrets ] && [ -x secrets ]; }
+}
+# For each script that needs them, before it does anything.
+needs_keys() {
+  ! cant_use_keys || fail "The keys of this server belong to $(ls -ldL secrets | awk '{ print $3 }'), in deploy/secrets. Nothing was changed.
+Run the same command with sudo."
+}
+
 # Has Git change this copy as the one whom it belongs to, also with sudo. ../update does the same for itself.
 git_as_owner() {
   owner=$(ls -ld ../.git | awk '{ print $3 }')
