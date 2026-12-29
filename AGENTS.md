@@ -4,6 +4,13 @@ Before writing application code, discuss the server-side architecture with
 the user and agree on the design. Treat the current requirements and diagrams
 as inputs to that discussion.
 
+## Branches
+
+Work goes to `develop`, not to `main`. Start each branch from `develop`, and open pull requests to it. Each push to `develop` that changes code
+publishes a beta, and each push to `main` a stable version. So never push to either, tag or release without being asked.
+A change of only the guides or the website may go to `main` at once. Then merge `main` back into `develop`.
+See [How versions come out](docs/releasing.md).
+
 ## OpenCode comes first
 
 People who write code do it in OpenCode, so it's the main interface. The web page is for administration, for setting things up once,
@@ -22,7 +29,8 @@ pull request:
 - **Always keep the website up to date.** [ocswarm.com](https://ocswarm.com/) is `site/index.html`, written by hand, and nothing updates
   it by itself. With every change to the README or a guide, look whether the website says the same thing, and change it in the same
   commit. Look above all at its install steps, commands, AI services, and "What works today", which has to match
-  `docs/guide/status.md`. A push to `main` publishes it.
+  `docs/guide/status.md`. A push to `main` publishes it, so a change that is on
+  `develop` shows once `main` moves there.
 - **What belongs on the website:** only what the README and the guides say too, in the same words, with links to them for the rest. It
   uses their pictures and loads nothing from other servers. After a change, look at it on a phone's width and a wide one, by day and
   by night.

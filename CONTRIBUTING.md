@@ -28,11 +28,19 @@ OpenCode installs `plugin` by itself, straight from Git and without a build. So 
 To see changes to the web pages as you make them, start the server with `./deploy/start`. Then run `npm install` and
 `npm run dev` in `web/`, and use Chrome or Firefox.
 
+`./check` consists of parts. `./check --parts` lists them, and `./check --part rust` runs only that one, after `./check --part build`.
+
 ## Pull requests
 
-GitHub runs the quick part of `./check` for every pull request and every push to `main`: formatting, linting, types, the guides, and
-the tests that need no sandboxes. It has no secrets and can only read. It leaves out the tests of sandboxes, sessions, virtual machines
-and the web pages, so say in the pull request which of those you ran. Before a version comes out, `./release` runs all of them.
+Start your branch from `develop`, and open the pull request to `develop`. `main` is what people get by default, and has only stable versions.
+
+```sh
+git clone --branch develop https://github.com/briandilley/oc-swarm.git
+```
+
+GitHub runs the quick part of `./check` for every pull request and every push to `develop` and `main`: formatting, linting, types, the
+guides, and the tests that need no sandboxes. It has no secrets and can only read. It leaves out the tests of sandboxes, sessions, virtual
+machines and the web pages, so say in the pull request which of those you ran. All of them run before a stable version comes out.
 
 ## The website
 
@@ -44,7 +52,8 @@ site/build target/site
 node docs/check.mjs
 ```
 
-The second command finds dead links. A push to `main` publishes the page at [ocswarm.com](https://ocswarm.com/).
+The second command finds dead links. A push to `main` publishes the page at [ocswarm.com](https://ocswarm.com/). What is only on `develop`
+shows there once `main` moves on.
 
 The bee is in `docs/pictures/mascot.svg`, and with its friends in `docs/pictures/bees.svg`. On the page, the bees rest for people whose
 system asks for less motion.
@@ -59,7 +68,8 @@ npx playwright screenshot --viewport-size=1200,630 "file://$PWD/../site/preview.
 
 ## Releases
 
-Maintainers publish betas and stable versions with one command. See [Release a version](docs/releasing.md).
+Each push to `develop` that changes code publishes a beta, and each one to `main` a stable version. Name the ticket on a line of its own in the
+commit's message, such as `Refs #12`, because the notes come from that. See [How versions come out](docs/releasing.md).
 
 ## The design
 

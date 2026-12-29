@@ -8,7 +8,7 @@ Update in this order: the server, then each host. The plugin in everyone's OpenC
 ./deploy/upgrade /path/to/folder
 ```
 
-This gets the newest version of what your copy of the repository [follows](#stable-versions-betas-or-main). If the server runs that
+This gets the newest version of what your copy of the repository [follows](#stable-versions-or-betas). If the server runs that
 already, nothing happens. Otherwise it builds the new version and makes a backup while the old one runs. It then changes a copy of
 the database, so it needs room for that. If anything fails, the old version goes on with
 everything it had, and the source goes back to it too. The server is away for some seconds, or longer with a large database.
@@ -25,18 +25,19 @@ If you changed files of the swarm yourself, the upgrade stops before it changes 
 
 If your copy is from before `./update` existed, run `git pull` once before the first upgrade.
 
-### Stable versions, betas or main
+### Stable versions or betas
 
-**No version is out yet,** so everyone follows `main` for now. Once there are versions, choose what your copy gets:
+Choose what your copy gets:
 
-| Command | You get |
-| --- | --- |
-| `./update stable` | Versions that ran as a beta for some days without a serious problem |
-| `./update beta` | New things first. Each beta passed all tests |
-| `./update main` | Every change at once, also half finished ones |
+| Command | You get | Its branch |
+| --- | --- | --- |
+| `./update stable` | Versions that passed all tests, also those with virtual machines. You have this after `git clone` | `main` |
+| `./update beta` | New things first. Each beta passed the quick tests only | `develop` |
 
-You never go back to something older by this. If you have something newer than the newest stable version, you keep it until a
-newer one comes. `git status` says what you follow, and `./update` alone gets the newest version of it.
+After that, `./update` alone gets the newest version of it, and `git status` says which branch you are on. Until the first stable version is
+out, you get everything on `main` as it is.
+
+You never lose anything by this. If you have a beta and choose stable versions, you keep it until a stable version has everything that is in it.
 
 **If `./update` says that a version was changed, stop there.** A real version never changes, so someone may have taken over the project.
 Ask the maintainers before you get a new copy, because a new copy can't notice it.
@@ -58,8 +59,6 @@ the version that the server shows, and run `./deploy/host` without anything:
 ./update 0.1.0-beta.2
 ./deploy/host
 ```
-
-If the server follows `main`, `./update` alone gets the newest commit.
 
 It builds the new worker while the old one runs, which took 4 minutes on a computer with 4 processors, and then changes to it. If
 there is nothing new, the worker goes on without a restart. If the new one doesn't reach the server within 30 seconds, it goes
