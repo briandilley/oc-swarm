@@ -32,7 +32,8 @@ pull request:
   `docs/guide/status.md`. A push to `main` publishes it, so a change that is on
   `develop` shows once `main` moves there.
 - **What belongs on the website:** only what the README and the guides say too, in the same words, with links to them for the rest. It
-  uses their pictures and loads nothing from other servers. After a change, look at it on a phone's width and a wide one, by day and
+  uses their pictures and loads nothing from other servers. Only phones and tablets get the drawing of a swarm as HTML instead, so when
+  `docs/pictures/swarm.svg` changes, change that too. After a change, look at it on a phone's width and a wide one, by day and
   by night.
 - **A page or OpenCode looks different:** take its picture again, with `npm run pictures` in `web/`, or `plugin/pictures/run`. Look at the
   picture before you commit it.

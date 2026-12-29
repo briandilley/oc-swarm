@@ -46,7 +46,8 @@ only posts something if you ask for that. It misses things, so it doesn't replac
 
 ## The website
 
-It is one page without a framework, and takes its pictures from `docs/pictures`. To see it, put it into a folder, and open
+It is one page without a framework, and takes its pictures from `docs/pictures`. Phones and tablets get `swarm.svg` as HTML that shows the
+same, because its text would be too small there. To see it, put it into a folder, and open
 `target/site/index.html` in a browser:
 
 ```sh
