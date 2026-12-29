@@ -277,6 +277,18 @@ says "docker ps --all --filter label=swarm.host=host-1"
 [ -f "$state/key" ] || wrong "what the host knew is gone"
 fails "There is no worker here that oc-swarm host installed" '' --remove
 
+step "in place of a worker that somebody made by hand"
+echo "unix://$here/docker.sock" > "$here/context"
+mkdir "$lib"; cp "$here/own/swarm-worker" "$lib/"; echo old > "$lib/rg-aarch64"
+sed "s|<string>swarm</string>|<string>$(id -un)</string>|" "$here/versions/$now/crates/worker/launchd/swarm-worker.plist" > "$unit"
+fails "sudo mv $unit $state/" ''
+mv "$unit" "$state/"
+works ''
+says "This host is online."
+is_at 1.2.7
+is "what is there" "$(ls "$lib" | wc -l | tr -d ' ')" 2
+is "who it is" "$(sed -n 's/.*"host_id":"\([^"]*\)".*/\1/p' "$state/settings.json")" host-1
+
 step "what ran as root"
 cut -d ' ' -f 1,2 "$here/as-root" | sed "s|$here|…|" | sort | uniq -c
 ! grep -vE '^(mkdir|chmod|chown|install|cp|mv|ln|rm|launchctl) ' "$here/as-root" || wrong "something else ran as root"
