@@ -396,8 +396,9 @@ try {
   })
   await plan.terminal.escape()
   await plan.terminal.command("/swarm-plan")
-  await plan.terminal.shows(/Running .*Needs your answer/)
-  await sleep(2_000)
+  // The panel looks at the plan every few seconds, and the page before it can be a moment ahead.
+  await plan.terminal.shows(/● Working · Linux tower .*● Needs your answer · Test VMs .*enter open/)
+  await plan.terminal.shows("A remote agent needs your answer")
   await plan.take("opencode-plan")
   await plan.save()
   await first.closeAll()
