@@ -14,4 +14,6 @@ cargo build --locked --quiet -p swarm-phones --bin swarm-phones --profile helper
 keeper=target/phones-keeper
 mkdir -p "$keeper/src/target/release"
 cp "target/$target/helper/swarm-phones" "$keeper/src/target/release/swarm-phones"
+# Those of the packages are only for what people download.
+cp LICENSE "$keeper/licenses.txt"
 docker build -q -t swarm-phones:test --build-context "keeper=$keeper" -f deploy/phones/Dockerfile . >/dev/null
