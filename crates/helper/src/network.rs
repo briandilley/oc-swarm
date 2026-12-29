@@ -27,7 +27,7 @@ use smoltcp::{
     wire::{
         HardwareAddress, Icmpv4DstUnreachable, Icmpv4Packet, Icmpv4Repr, Icmpv6DstUnreachable,
         Icmpv6Packet, Icmpv6Repr, IpAddress, IpCidr, IpEndpoint, IpProtocol, Ipv4Packet, Ipv4Repr,
-        Ipv6Packet, Ipv6Repr, TcpPacket, UdpPacket, UdpRepr,
+        Ipv6Packet, Ipv6Repr, TcpControl, TcpPacket, TcpRepr, TcpSeqNumber, UdpPacket, UdpRepr,
     },
 };
 use swarm_protocol::{
@@ -529,6 +529,15 @@ fn newer_refusal(packet: &[u8]) -> Option<(Vec<u8>, Dial)> {
     if to.is_multicast() {
         return None;
     }
+    let place = Dial {
+        port: port.into(),
+        datagrams,
+        name: format!("[{to}]"),
+        ..Default::default()
+    };
+    if let Some(answer) = reset(&packet) {
+        return Some((answer, place));
+    }
     let refusal = Icmpv6Repr::DstUnreachable {
         reason: Icmpv6DstUnreachable::PortUnreachable,
         header: Ipv6Repr {
@@ -557,13 +566,50 @@ fn newer_refusal(packet: &[u8]) -> Option<(Vec<u8>, Dial)> {
         &mut Icmpv6Packet::new_unchecked(inside),
         &checks,
     );
-    let to = Dial {
-        port: port.into(),
-        datagrams,
-        name: format!("[{to}]"),
-        ..Default::default()
+    Some((answer, place))
+}
+
+/// Refuses a new connection with IPv6. Linux forgets the other kind of refusal if it comes while
+/// the program is still in `connect`, and only asks again after a second. This one waits for the
+/// program. Returns nothing for anything else.
+fn reset(packet: &Ipv6Packet<&[u8]>) -> Option<Vec<u8>> {
+    if packet.next_header() != IpProtocol::Tcp {
+        return None;
+    }
+    let asked = TcpPacket::new_checked(packet.payload()).ok()?;
+    if !asked.syn() || asked.ack() || asked.rst() {
+        return None;
+    }
+    let refusal = TcpRepr {
+        src_port: asked.dst_port(),
+        dst_port: asked.src_port(),
+        control: TcpControl::Rst,
+        seq_number: TcpSeqNumber(0),
+        ack_number: Some(asked.seq_number() + 1),
+        window_len: 0,
+        window_scale: None,
+        max_seg_size: None,
+        sack_permitted: false,
+        sack_ranges: [None; 3],
+        timestamp: None,
+        payload: &[],
     };
-    Some((answer, to))
+    let around = Ipv6Repr {
+        src_addr: packet.dst_addr(),
+        dst_addr: packet.src_addr(),
+        next_header: IpProtocol::Tcp,
+        payload_len: refusal.buffer_len(),
+        hop_limit: 64,
+    };
+    let mut answer = vec![0; around.buffer_len() + refusal.buffer_len()];
+    around.emit(&mut Ipv6Packet::new_unchecked(&mut answer));
+    refusal.emit(
+        &mut TcpPacket::new_unchecked(&mut answer[around.buffer_len()..]),
+        &around.src_addr.into(),
+        &around.dst_addr.into(),
+        &ChecksumCapabilities::default(),
+    );
+    Some(answer)
 }
 
 /// Tells the worker what was refused here, for the administrator's list. Not everything, because
@@ -929,5 +975,73 @@ fn ask_linux(what: u16, how: u16, body: &[u8]) -> io::Result<()> {
             Err(io::Error::from_raw_os_error(-error))
         }
         _ => Err(io::Error::other("Linux doesn't answer about the network")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_with_ipv6_is_refused_in_a_way_that_linux_never_forgets() {
+        let (program, far) = (
+            NEWER_ADDRESS,
+            Ipv6Addr::new(0x2606, 0x4700, 0, 0, 0, 0, 0, 1),
+        );
+        let checks = ChecksumCapabilities::default();
+        let sent = |control, ack_number| {
+            let part = TcpRepr {
+                src_port: 40_000,
+                dst_port: 443,
+                control,
+                seq_number: TcpSeqNumber(-1),
+                ack_number,
+                window_len: 1000,
+                window_scale: None,
+                max_seg_size: None,
+                sack_permitted: false,
+                sack_ranges: [None; 3],
+                timestamp: None,
+                payload: &[],
+            };
+            let around = Ipv6Repr {
+                src_addr: program,
+                dst_addr: far,
+                next_header: IpProtocol::Tcp,
+                payload_len: part.buffer_len(),
+                hop_limit: 64,
+            };
+            let mut packet = vec![0; around.buffer_len() + part.buffer_len()];
+            around.emit(&mut Ipv6Packet::new_unchecked(&mut packet));
+            part.emit(
+                &mut TcpPacket::new_unchecked(&mut packet[around.buffer_len()..]),
+                &program.into(),
+                &far.into(),
+                &checks,
+            );
+            packet
+        };
+        let (answer, to) = newer_refusal(&sent(TcpControl::Syn, None)).unwrap();
+        assert_eq!(
+            (&*to.name, to.port, to.datagrams),
+            ("[2606:4700::1]", 443, false)
+        );
+        let around = Ipv6Packet::new_checked(&answer[..]).unwrap();
+        assert_eq!((around.src_addr(), around.dst_addr()), (far, program));
+        let part = TcpPacket::new_checked(around.payload()).unwrap();
+        assert!(part.rst() && part.ack());
+        // Linux only believes it with the number after the one that it sent.
+        assert_eq!(part.ack_number(), TcpSeqNumber(0));
+        assert_eq!((part.src_port(), part.dst_port()), (443, 40_000));
+        assert!(part.verify_checksum(&far.into(), &program.into()));
+
+        // Everything else is refused as before, and a refusal never looks like a connection.
+        for control in [TcpControl::None, TcpControl::Rst, TcpControl::Fin] {
+            let packet = sent(control, Some(TcpSeqNumber(1)));
+            let (answer, _) = newer_refusal(&packet).unwrap();
+            let around = Ipv6Packet::new_checked(&answer[..]).unwrap();
+            assert_eq!(around.next_header(), IpProtocol::Icmpv6);
+        }
+        assert!(!part.syn());
     }
 }
