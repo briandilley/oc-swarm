@@ -110,7 +110,9 @@ case $1 in
     exit ;;
   volume)
     case $2 in
-      ls) [ ! -f "$STAND_IN/phones" ] || echo oc-swarm_phones-people; exit ;;
+      ls)
+        case $* in *volume=database*) [ ! -f "$STAND_IN/kept" ] || echo oc-swarm_database; exit ;; esac
+        [ ! -f "$STAND_IN/phones" ] || echo oc-swarm_phones-people; exit ;;
       rm) echo "$3" >> "$STAND_IN/deleted"; rm -f "$STAND_IN/phones"; exit ;;
     esac ;;
   port)

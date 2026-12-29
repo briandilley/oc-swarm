@@ -357,6 +357,13 @@ async fn a_lost_encryption_key_can_be_replaced_by_someone_who_says_so() {
     home.fails(&["server"], "oc-swarm server --replace-encryption-key")
         .await;
     assert!(!key.exists());
+    // Also if only the data is left, such as after `oc-swarm remove`.
+    let another = place.path("stand-in/another");
+    fs::rename(&another, place.path("stand-in/kept")).unwrap();
+    home.fails(&["server"], "oc-swarm server --replace-encryption-key")
+        .await;
+    assert!(!key.exists());
+    fs::rename(place.path("stand-in/kept"), another).unwrap();
     place.type_in("no\n");
     let stays = place.run_program_in_terminal(&home.program, option).await;
     assert!(

@@ -11,7 +11,7 @@ use std::{
 use anyhow::Context;
 use sha2::{Digest, Sha256};
 
-use crate::{Computer, release::Release, system};
+use crate::{Computer, answer, release::Release, system};
 
 struct Carried {
     name: &'static str,
@@ -98,11 +98,17 @@ impl Scripts {
         Self::own(computer, release)
     }
 
-    /// Once the server has this version, nobody needs the scripts of others any more. A failure does no harm.
+    /// Once the server has this version, nobody needs the scripts of others any more, except for one that still runs, such as
+    /// a backup. A failure does no harm.
     pub fn remove_others(&self, computer: &Computer) {
         let versions = computer.folder.join("versions");
+        let runs = answer(Command::new("ps").args(["-axww", "-o", "args="]));
+        let Some(runs) = runs else { return };
         for found in fs::read_dir(versions).into_iter().flatten().flatten() {
-            if found.path() != self.folder && !found.file_name().to_string_lossy().starts_with('.')
+            let is_used = runs.contains(&*found.path().to_string_lossy());
+            if found.path() != self.folder
+                && !is_used
+                && !found.file_name().to_string_lossy().starts_with('.')
             {
                 let _ = fs::remove_dir_all(found.path());
             }

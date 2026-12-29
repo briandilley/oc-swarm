@@ -239,7 +239,47 @@ async fn one_command_updates_the_program_and_then_the_server() {
     let key = fs::read(home.installation.kept("secrets/encryption-key")).unwrap();
 
     home.publish(NEW, &home.installation.program("next", ""), "2026-12-02");
+    // Another terminal downloads something now.
+    let lock = home.installation.kept("update.lock");
+    let holds = |path: &Path| {
+        let mut other = Command::new("flock");
+        let other = other.arg("-F").arg(path);
+        let other = other.args(["sh", "-c", "echo; exec sleep 100"]);
+        let mut other = other.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Read::read_exact(other.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+        other
+    };
+    let mut other = holds(&lock);
+    for command in [
+        &["update"][..],
+        &["host", "https://127.0.0.1:1"],
+        &["host-of", NEW],
+    ] {
+        home.fails(
+            command,
+            "Something like this runs already, in another terminal.",
+        )
+        .await;
+    }
+    other.kill().unwrap();
+    other.wait().unwrap();
+    // A backup of the old version still runs. The shell reads its script bit by bit.
+    let old = fs::read_dir(home.installation.kept("versions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut backup = Command::new("sh")
+        .args(["-c", "sleep 100; :"])
+        .arg(old.join("deploy/backup"))
+        .spawn()
+        .unwrap();
     let updated = home.works(&["update"]).await;
+    assert_eq!(home.scripts(), [OLD, NEW]);
+    backup.kill().unwrap();
+    backup.wait().unwrap();
+    home.works(&["update"]).await;
     for words in [
         format!("This program has version {NEW} now. Before, it was {OLD}."),
         "Backup made: ".into(),

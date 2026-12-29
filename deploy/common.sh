@@ -69,6 +69,11 @@ If nobody has it any more: oc-swarm server --replace-encryption-key" ;;
     */deploy | */deploy"$there") fail "This computer has a server already, from the copy of the source in ${where%/deploy}. Nothing was changed.
 To have this program look after it, with all its data:
   oc-swarm adopt '${where%/deploy}'" ;;
+    "$there") fail "Docker has the data of a server here, but its encryption key isn't in $shown. Nothing was changed.
+If someone else started it, or you did it with sudo, do the same again. If it was yours, put the key back from
+where you kept it:
+  $shown/secrets/encryption-key
+If nobody has it any more: oc-swarm server --replace-encryption-key" ;;
     *) fail "This computer has a server already, but its keys aren't in $shown${where:+, but in $where}. Nothing was changed.
 If someone else started it, or you did it with sudo, do the same again. For a second server beside
 that one, first choose other names and ports, such as these:
