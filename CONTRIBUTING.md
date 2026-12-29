@@ -20,7 +20,7 @@ containers, and there run a second time with virtual machines. To do that yourse
 | `plugin` | The plugin for OpenCode, in TypeScript |
 | `web` | The web pages, in TypeScript with React and Mantine |
 | `deploy` | Scripts and containers for running all of it |
-| `site` | The [website](https://briandilley.github.io/oc-swarm/), in plain HTML and CSS |
+| `site` | The [website](https://ocswarm.com/), in plain HTML and CSS |
 
 To see changes to the web pages as you make them, start the server with `./deploy/start`. Then run `npm install` and
 `npm run dev` in `web/`, and use Chrome or Firefox.
@@ -41,8 +41,10 @@ site/build target/site
 node docs/check.mjs
 ```
 
-The second command finds dead links. If the first terminal picture or the headline changes, also take the picture again that other
-pages show with a link to the website. This needs `npm ci` and `npx playwright install chromium` in `web/` once:
+The second command finds dead links. A push to `main` publishes the page at [ocswarm.com](https://ocswarm.com/).
+
+If the first terminal picture or the headline changes, also take the picture again that other pages show with a link to the website.
+This needs `npm ci` and `npx playwright install chromium` in `web/` once:
 
 ```sh
 cd web
