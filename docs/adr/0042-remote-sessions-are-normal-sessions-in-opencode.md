@@ -32,6 +32,9 @@ that turns each of them off by name. `/swarm` brings it up to date before it ope
 server and then opens such a session without `/swarm`, it starts once, and is gone a moment later. It gets nothing from the
 session.
 
+OpenCode has an agent of its own think of titles, and that one isn't there either. So the plugin gives a session without a
+title the one of its remote session, and never changes one that Alex chose.
+
 In every other folder, the plugin refuses to go on with a session that came from a machine. What a remote agent wrote
 never meets an agent that works on Alex's computer, unless Alex asks a local agent to read it.
 

@@ -979,6 +979,38 @@ test("a session on a machine shows what its agent does, and Alex answers there",
   assert.deepEqual((await api("GET", `${session.at}/form`)).body.data, [])
 })
 
+test("a session gets the title of its remote one, and keeps one from Alex", async () => {
+  const titleOf = async ({ at }: { at: string }) => (await api("GET", at)).body.data.title as string | undefined
+  const [untitled, named] = [await onMachine(), await onMachine({ title: "My own" })]
+  await untitled.send("One")
+  await named.send("Two")
+  await until("its title", async () => (await titleOf(untitled)) === swarm.title)
+  await until("the other remote title", async () => (await alex("GET", `/sessions/${await named.remote()}`)).title)
+  assert.equal((await api("PATCH", untitled.at, { title: "Renamed" })).status, 204)
+  // Longer than it takes to look for news.
+  await sleep(7_000)
+  assert.deepEqual([await titleOf(untitled), await titleOf(named)], ["Renamed", "My own"])
+
+  // Opened from elsewhere, before it has one.
+  const usual = swarm.title
+  swarm.title = ""
+  try {
+    const id = await startOf(alex, "Untitled so far")
+    await becomes(id, "idle")
+    const terminal = await laptop.opencode()
+    await terminal.command("/swarm-list")
+    await terminal.shows(/Remote sessions New session/)
+    await terminal.enter()
+    await terminal.shows(/Linux Containers · test-model/i)
+    await terminal.shows("New session")
+    swarm.database(`UPDATE sessions SET title = 'Named later' WHERE id = '${id}'`)
+    await terminal.shows("Named later")
+    await terminal.close()
+  } finally {
+    swarm.title = usual
+  }
+})
+
 test("a question of a remote agent only opens in the terminal once Alex stops typing", async () => {
   const session = await onMachine()
   await session.send("One")

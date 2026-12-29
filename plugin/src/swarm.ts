@@ -454,7 +454,7 @@ export class Swarm {
       this.goTo(known.id)
       return this.follow(known.id, remote.machineName)
     }
-    const id = await this.createNative(remote.machineName, { remote: remote.id, ...(remote.machineId && { machine: remote.machineId }) }, model, titleOf(remote))
+    const id = await this.createNative(remote.machineName, { remote: remote.id, ...(remote.machineId && { machine: remote.machineId }) }, model, remote.title.trim() && titleOf(remote))
     await this.follow(id, remote.machineName)
   }
 

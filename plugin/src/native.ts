@@ -48,7 +48,7 @@ import { beginningOf, whileRead } from "./reading.ts"
 import { all, ask, begin, connectionsFor, look, places, reach, refuseLate, send, SIGN_IN, untilHeard, upload } from "./remote.ts"
 import { answer, arrived, entries, entryOf, machines, modelOf, models, Problem, questions, type Session, session as sessionOf, stop, stopFirst } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
-import { inLine, visible } from "./text.ts"
+import { inLine, titleOf, visible } from "./text.ts"
 import { onlyWebLinks } from "./web-links.ts"
 
 type Context = Plugin.Context
@@ -294,6 +294,8 @@ class Native {
   private readonly lines = new Map<string, Line>()
   /** The ID of the prompt that each session sent last. A stop names it, because it may still be on its way. */
   private readonly leaving = new Map<string, string>()
+  /** Local sessions that need no title any more. */
+  private readonly titled = new Set<string>()
 
   constructor(context: Context, left: AbortSignal, name: string) {
     this.context = context
@@ -703,6 +705,7 @@ class Native {
         this.models.delete(local)
         this.chosen.delete(local)
         this.leaving.delete(local)
+        this.titled.delete(local)
         continue
       }
       const bound = await this.bound(local)
@@ -867,10 +870,21 @@ class Native {
     if (!remote.size) return
     for (const [local, bound] of await this.everyBound()) {
       const now = remote.get(bound.remote)
-      if (!now || !this.isFree(local)) continue
+      if (!now) continue
+      await this.keepTitle(local, now).catch(() => {})
+      if (!this.isFree(local)) continue
       // One that fails is looked at again the next time, and doesn't keep the others from their turn.
       await this.compare(local, bound, now).catch(() => this.looked.delete(local))
     }
+  }
+
+  /** Gives a local session the title of its remote one, unless it has a title already. OpenCode has an agent of this
+   * computer think of one, and none may work here. */
+  private async keepTitle(local: string, now: Session) {
+    if (!now.title.trim() || this.titled.has(local)) return
+    const here = await this.here(local)
+    if (here && !here.title) await this.context.session.update({ sessionID: local as never, title: titleOf(now) })
+    this.titled.add(local)
   }
 
   /** Whether nothing here says what the remote agent does right now. */
