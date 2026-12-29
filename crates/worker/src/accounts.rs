@@ -4,18 +4,19 @@
 
 mod program;
 mod relay;
+#[cfg_attr(target_os = "macos", path = "accounts/macos.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "accounts/linux.rs")]
+mod system;
 
 use std::{
     collections::HashMap,
-    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
-use anyhow::{Context, anyhow, ensure};
+use anyhow::{anyhow, ensure};
 use async_trait::async_trait;
-pub use program::SOCKET;
 use program::{Account, LONGEST_LOOK, Program, Size, Stage, too_slow};
 use relay::Relay;
 use swarm_protocol::{
@@ -25,6 +26,8 @@ use swarm_protocol::{
         AskFolders, HelperReply, HelperRequest, Limits, NetworkKind, helper_reply, helper_request,
     },
 };
+pub use system::SOCKET;
+use system::{Uses, why_it_ended};
 use tokio::{
     sync,
     task::JoinSet,
@@ -40,8 +43,6 @@ use crate::{
     notes::{self, Notes, made, may_have_run},
 };
 
-/// Where Linux says what each running sandbox uses.
-const GROUPS: &str = "/sys/fs/cgroup/swarm.slice/swarm-sandboxes.slice";
 /// The same as in a container.
 const MOST_PROCESSES: u32 = 2048;
 const LEAST_MEMORY_MB: u32 = 64;
@@ -68,6 +69,7 @@ pub struct Accounts {
     notes: Notes,
     program: Program,
     programs: Programs,
+    uses: Uses,
     running: Mutex<HashMap<String, Arc<Relay>>>,
     /// Locked while asking, so that only one asks.
     asked: sync::Mutex<Option<Instant>>,
@@ -100,6 +102,7 @@ impl Accounts {
             notes,
             program: Program::at(socket),
             programs: Programs(helpers),
+            uses: Uses::default(),
             running: Mutex::default(),
             asked: sync::Mutex::default(),
             known: Mutex::default(),
@@ -233,9 +236,8 @@ impl Accounts {
             }
             Some(other) => Err(anyhow!("a new sandbox has an unusual answer: {other:?}").into()),
             None => Err(Failure::Explained(format!(
-                "This sandbox ended right after it had started. An administrator can find the \
-                 reason on the host with: journalctl -u swarm-{}",
-                account.number
+                "This sandbox ended right after it had started. {}",
+                why_it_ended(account.number)
             ))),
         }
     }
@@ -248,46 +250,6 @@ fn folders(account: &Account) -> Folders {
         home: within("home"),
         programs: within("programs"),
     }
-}
-
-/// Exists for as long as anything runs in the sandbox.
-fn group(number: u32) -> PathBuf {
-    Path::new(GROUPS).join(format!("swarm-{number}.service"))
-}
-
-/// Nothing if it has just ended.
-fn activity(group: &Path) -> anyhow::Result<Option<Activity>> {
-    let read = |name: &str| match fs::read_to_string(group.join(name)) {
-        Ok(text) => Ok(Some(text)),
-        // The second one is what Linux says while it removes the group.
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound
-                || error.raw_os_error() == Some(rustix::io::Errno::NODEV.raw_os_error()) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    };
-    let (Some(cpu), Some(memory), Some(details)) = (
-        read("cpu.stat")?,
-        read("memory.current")?,
-        read("memory.stat")?,
-    ) else {
-        return Ok(None);
-    };
-    let used = memory.trim().parse::<u64>()?;
-    Ok(Some(Activity {
-        cpu_time: Duration::from_micros(value(&cpu, "usage_usec")?),
-        memory_bytes: used.saturating_sub(value(&details, "inactive_file")?),
-    }))
-}
-
-/// Finds a line such as `usage_usec 1234`.
-fn value(text: &str, name: &str) -> anyhow::Result<u64> {
-    let mut lines = text.lines().filter_map(|line| line.split_once(' '));
-    let found = lines.find(|(key, _)| *key == name);
-    let (_, value) = found.with_context(|| format!("Linux doesn't say {name}"))?;
-    Ok(value.parse()?)
 }
 
 #[async_trait]
@@ -306,13 +268,6 @@ impl Backend for Accounts {
     }
 
     async fn readiness(&self) -> Readiness {
-        if cfg!(not(target_os = "linux")) {
-            let problem = "Sandboxes directly on the host need Linux for now.";
-            return Readiness {
-                problem: Some(problem.into()),
-                ..Default::default()
-            };
-        }
         // At the same time, because each may take almost as long as this may.
         let (accounts, limits) = tokio::join!(self.look(), self.try_limits());
         let (most, used_up, problem) = match accounts.and(limits) {
@@ -321,7 +276,7 @@ impl Backend for Accounts {
         };
         Readiness {
             problem,
-            warning: used_up.or_else(numbers_warning),
+            warning: used_up.or_else(system::warning),
             most,
             normal_network: NormalNetwork::default(),
             ..Default::default()
@@ -334,6 +289,7 @@ impl Backend for Accounts {
             return Ok(Vec::new());
         }
         self.look_or_remember().await?;
+        let uses = self.uses.look().await?;
         let mut all = Vec::new();
         for id in ids {
             let folder = self.notes.of(&id)?;
@@ -344,11 +300,9 @@ impl Backend for Accounts {
                 Condition::Running
             } else if !may_have_run(&folder) {
                 Condition::Incomplete
-            } else if account
-                .as_ref()
-                .is_some_and(|one| group(one.number).exists())
-            {
-                // Perhaps left behind by an earlier worker.
+            } else if account.as_ref().is_some_and(|one| uses.any(one.number)) {
+                // Perhaps left behind by an earlier worker, or by a program with root rights that was
+                // ended. If it should be stopped, the keeper asks for that, and starting ends it too.
                 Condition::Stopping
             } else {
                 Condition::Stopped
@@ -442,11 +396,13 @@ impl Backend for Accounts {
     }
 
     async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {
+        let found = self.list().await?;
+        let uses = self.uses.look().await?;
         let mut all = HashMap::new();
-        for Found { id, condition, .. } in self.list().await? {
+        for Found { id, condition, .. } in found {
             let account = self.account(&id);
             let running = account.filter(|_| condition == Condition::Running);
-            let used = running.map(|one| activity(&group(one.number)));
+            let used = running.map(|one| uses.of(one.number));
             all.insert(id, used.transpose()?.flatten());
         }
         Ok(all)
@@ -470,60 +426,4 @@ fn ensure_not_daemon(sandbox: &Spec) -> anyhow::Result<()> {
         "agent daemons can't run directly on a host"
     );
     Ok(())
-}
-
-/// The program only knows the ranges of numbers for containers that are in files.
-fn numbers_warning() -> Option<String> {
-    let sources = fs::read_to_string("/etc/nsswitch.conf").ok()?;
-    names_subid(&sources).then(|| {
-        "This host gets numbers for people's containers from a directory service (subid in \
-         /etc/nsswitch.conf). Make sure that it gives out none from 70000 to 99999. Otherwise those \
-         people could open files of sandboxes."
-            .into()
-    })
-}
-
-fn names_subid(sources: &str) -> bool {
-    let mut lines = sources.lines().map(|line| line.split('#').next());
-    lines.any(|line| {
-        let (key, from) = line
-            .and_then(|line| line.split_once(':'))
-            .unwrap_or_default();
-        key.trim() == "subid" && from.split_whitespace().any(|from| from != "files")
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn warns_about_numbers_that_the_program_does_not_see() {
-        assert!(names_subid("passwd: files\nsubid: sss\n"));
-        assert!(names_subid(" subid:\tfiles sss # both"));
-        for fine in [
-            "",
-            "passwd: files sss",
-            "# subid: sss",
-            "subid: files",
-            "subid",
-        ] {
-            assert!(!names_subid(fine), "{fine}");
-        }
-    }
-
-    #[test]
-    fn reads_what_a_sandbox_uses() {
-        let folder = tempfile::tempdir().unwrap();
-        let write = |name: &str, text: &str| fs::write(folder.path().join(name), text).unwrap();
-        assert!(activity(folder.path()).unwrap().is_none());
-        write("cpu.stat", "usage_usec 2500000\nuser_usec 1\n");
-        write("memory.current", "5000\n");
-        write("memory.stat", "anon 1\nfile 3000\ninactive_file 2000\n");
-        let used = activity(folder.path()).unwrap().unwrap();
-        assert_eq!(used.cpu_time, Duration::from_millis(2500));
-        assert_eq!(used.memory_bytes, 3000);
-        write("memory.stat", "anon 1\n");
-        assert!(activity(folder.path()).is_err());
-    }
 }

@@ -1,6 +1,5 @@
 //! The backend for sandboxes directly on a host, with a stand-in for the program that has root
 //! rights. It runs the real helper as this user, so scripts in here only do harmless things.
-#![cfg(target_os = "linux")]
 
 mod support;
 
@@ -33,6 +32,8 @@ use tokio::{
 };
 
 const NORMAL: NetworkKind = NetworkKind::Normal;
+/// Riley's ID.
+const OWNER: &str = "5b1c2d3e-4f50-4a6b-8c7d-9e8f70615243";
 
 struct StandIn {
     folder: TempDir,
@@ -168,7 +169,8 @@ async fn answer(mut worker: UnixStream, state: Arc<Mutex<State>>, folder: PathBu
                 let lines = state.accounts.keys().map(|id| format!("{id} 4096\n"));
                 format!("1 ok\n{}end\n", lines.collect::<String>())
             }
-            ["make", id] => {
+            // A Mac also says whose it is.
+            ["make", id] | ["make", id, OWNER] => {
                 let number = 70_000 + u32::try_from(state.accounts.len()).unwrap();
                 for name in ["home", "workspace", "programs/bin"] {
                     fs::create_dir_all(folder.join(format!("{number}/{name}"))).unwrap();
@@ -237,6 +239,7 @@ fn run(own: &Path, worker: UnixStream, files: &[Vec<u8>], instead: Option<&str>)
 fn sandbox() -> Spec {
     Spec {
         network: NORMAL,
+        owner: OWNER.into(),
         ..spec("")
     }
 }
@@ -248,7 +251,7 @@ fn found(id: &str, condition: Condition, problem: Option<&'static str>) -> Found
     };
     Found {
         id: id.into(),
-        owner: "riley".into(),
+        owner: OWNER.into(),
         machine: "linux".into(),
         condition,
         network,
@@ -337,7 +340,12 @@ async fn a_sandbox_that_ends_by_itself_is_stopped() {
     // One that ends before it has said anything never counts as running.
     program.state().helper = Some("#!/bin/sh\n");
     let problem = backend.start(id, NORMAL).await.unwrap_err().describe();
-    assert!(problem.contains("journalctl -u swarm-70000"), "{problem}");
+    let place = if cfg!(target_os = "macos") {
+        "/Library/Logs/swarm-accounts.log"
+    } else {
+        "journalctl -u swarm-70000"
+    };
+    assert!(problem.contains(place), "{problem}");
     assert_eq!(backend.list().await.unwrap(), stopped);
     program.state().helper = None;
     backend.start(id, NORMAL).await.unwrap();
@@ -399,7 +407,7 @@ async fn sandboxes_stay_usable_while_the_program_does_not_answer() {
     let running = program.backend("one");
     // Without knowing anything, it doesn't say that there is nothing.
     let problem = running.list().await.unwrap_err().describe();
-    assert!(problem.contains("swarm-accounts.socket"), "{problem}");
+    assert!(problem.contains("is turned off on this"), "{problem}");
     assert_eq!(running.readiness().await.problem, Some(problem));
     // This one knows it from before.
     assert_eq!(backend.list().await.unwrap().len(), 1);

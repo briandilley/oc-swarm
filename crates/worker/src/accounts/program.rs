@@ -19,10 +19,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use super::system::{NO_ANSWER, NOT_ALLOWED, TURNED_OFF, nobody_there};
 use crate::backend::{Failure, System};
 
-/// Fixed, and only root can put something there.
-pub const SOCKET: &str = "/run/swarm-accounts.sock";
 /// Of the requests and answers. The program says the same one.
 const VERSION: u32 = 1;
 /// That program gives none twice, and none outside of these.
@@ -39,17 +38,6 @@ const LARGEST_ANSWER: u64 = 1 << 20;
 const LONGEST_LINE: usize = 4096;
 const LONGEST_FOLDER: usize = 200;
 
-const NO_SYSTEMD: &str = "Sandboxes directly on the host need systemd, which this host doesn't use. \
-     Choose containers or virtual machines instead.";
-const NOT_INSTALLED: &str = "The program that makes accounts for sandboxes isn't installed on this \
-     host. The guide \"Sandboxes directly on a host\" says how to install it.";
-const TURNED_OFF: &str = "The program that makes accounts for sandboxes is turned off on this host. \
-     Run this there: sudo systemctl enable --now swarm-accounts.socket";
-const NOT_ALLOWED: &str = "The user that runs this host's worker may not ask the program that makes \
-     accounts. Change SocketUser in /etc/systemd/system/swarm-accounts.socket to that user. Then run \
-     this there: sudo systemctl daemon-reload && sudo systemctl restart swarm-accounts.socket";
-const NO_ANSWER: &str = "The program that makes accounts for sandboxes ended without an answer. If \
-     that doesn't change in a minute, the host's logs say more: journalctl -u 'swarm-accounts@*'";
 const TOO_SLOW: &str = "The program that makes accounts for sandboxes takes too long on this host.";
 
 #[derive(Clone)]
@@ -206,8 +194,7 @@ impl Program {
     async fn connect(&self) -> Result<UnixStream, Failure> {
         UnixStream::connect(&self.socket).await.map_err(|error| {
             let problem = match error.kind() {
-                ErrorKind::NotFound if !has_systemd() => NO_SYSTEMD,
-                ErrorKind::NotFound => NOT_INSTALLED,
+                ErrorKind::NotFound => nobody_there(),
                 ErrorKind::ConnectionRefused => TURNED_OFF,
                 ErrorKind::PermissionDenied => NOT_ALLOWED,
                 _ => return Failure::Unexpected(error.into()),
@@ -219,11 +206,6 @@ impl Program {
 
 pub fn too_slow() -> Failure {
     Failure::Explained(TOO_SLOW.into())
-}
-
-/// As systemd itself says to find out.
-fn has_systemd() -> bool {
-    Path::new("/run/systemd/system").exists()
 }
 
 /// The program knows IDs only in this form.
@@ -640,9 +622,6 @@ mod tests {
             assert!(matches!(refused, Err(Failure::Unexpected(_))), "{id}");
         }
         let missing = nowhere.delete(ONE).await.unwrap_err().describe();
-        assert!(
-            [NO_SYSTEMD, NOT_INSTALLED].contains(&&*missing),
-            "{missing}"
-        );
+        assert_eq!(missing, nobody_there());
     }
 }

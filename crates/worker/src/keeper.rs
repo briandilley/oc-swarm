@@ -1047,7 +1047,7 @@ pub async fn clear_out(backends: Backends, delete: bool) {
             for Found { id, condition, .. } in found {
                 if delete {
                     check(backend.delete(&id).await);
-                } else if condition == Condition::Running {
+                } else if matches!(condition, Condition::Running | Condition::Stopping) {
                     check(backend.stop(&id).await);
                 }
             }
