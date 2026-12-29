@@ -117,7 +117,8 @@ The first time, this takes some minutes. It then prints the server's address and
 account. Your browser warns once, because the server made its own certificate.
 
 **2. Add a host.** That's a computer that runs agents, and it can be the same one. In the web page, open **Hosts**, press
-**Add host**, and run the command that you see there on that computer. It looks like this:
+**Add host** and give it a name. On its page, press **Create a code**. You then see a command and the code. Run the command on that
+computer, and enter the code when it asks. The command looks like this:
 
 ```sh
 ./deploy/host https://192.168.1.20:8080 --fingerprint 3f9a…

@@ -71,8 +71,9 @@ back to the one from before. It stays the same host, with all sandboxes and thei
 
 To let work finish first, press **Start draining** on the host's page, and **Stop draining** after the update.
 
-The program for sandboxes directly on the host and images for virtual machines have their own updates, on
-[their](directly-on-a-host.md) [pages](virtual-machines.md).
+This doesn't update the program for sandboxes directly on the host. [Sandboxes directly on a host](directly-on-a-host.md) says how to do
+that. It doesn't change images for virtual machines either. To make a newer one, run the command in
+[Virtual machines](virtual-machines.md) again.
 
 ## The plugin
 
