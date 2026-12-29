@@ -350,6 +350,21 @@ test("an address that doesn't work keeps the dialog open and says why", async ()
     assert.doesNotMatch(terminal.line(), /doesn't answer like/)
     await terminal.escape()
     await terminal.hides("Connect to your swarm")
+
+    // Clicks do the same as the keys.
+    const click = async (text: string) => {
+      const at = terminal.find(text)
+      await terminal.mouse("press", at)
+      await terminal.mouse("release", at)
+    }
+    await terminal.command("/swarm-list")
+    await terminal.says("Connect to your swarm", "Enter the address of the server.")
+    await terminal.type(at(other))
+    await terminal.says("Connect to your swarm", at(other))
+    await click("enter connect")
+    await terminal.says("Connect to your swarm", `${at(other)} doesn't answer like a swarm server. Check the address.`)
+    await click("esc")
+    await terminal.hides("Connect to your swarm")
     await terminal.close()
   } finally {
     for (const server of [other, silent]) server.close()

@@ -3,7 +3,7 @@ import type { Context } from "@opencode/plugin/tui/context"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, onMount, Show } from "solid-js"
 
-import { Keys, reasonOf, useTone } from "./parts.tsx"
+import { Keys, reasonOf, useClick, useTone } from "./parts.tsx"
 
 /** Where people read what a swarm is and how to run one. */
 const WEBSITE = "https://ocswarm.com"
@@ -70,7 +70,9 @@ function Connect<T>(props: Asks<T> & { connected: (found: T) => void }) {
         <text fg={context.theme.text.base}>
           <b>Connect to your swarm</b>
         </text>
-        <text fg={context.theme.text.muted}>esc</text>
+        <box {...useClick(() => context.ui.dialog.clear())}>
+          <text fg={context.theme.text.muted}>esc</text>
+        </box>
       </box>
       <Show when={props.isNew}>
         <text fg={context.theme.text.base} wrapMode="word">
@@ -97,7 +99,11 @@ function Connect<T>(props: Asks<T> & { connected: (found: T) => void }) {
           </text>
         )}
       </Show>
-      <Show when={connecting()} fallback={<Keys keys={[["enter", "connect"]]} />}>
+      <Show when={connecting()} fallback={
+          <box flexDirection="row" {...useClick(() => void connect())}>
+            <Keys keys={[["enter", "connect"]]} />
+          </box>
+        }>
         <text fg={context.theme.text.muted}>Connecting…</text>
       </Show>
     </box>

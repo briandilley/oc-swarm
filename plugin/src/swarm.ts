@@ -228,7 +228,7 @@ export class Swarm {
     })
     this.stopped.signal.addEventListener("abort", forget)
     void this.tellProblem()
-    void load().then((account) => this.setOutside(!account))
+    void load().then(async (account) => this.setOutside(!account && (await isMissing())))
     this.seen = seenIn(this.context)
     this.sharing = new Sharing({
       keep: this.context.storage.store<Kept>("sharing", { initial: { choices: [], allowed: [] } }),
@@ -848,9 +848,10 @@ export class Swarm {
       // First, so that OpenCode can start.
       await pace.rest(worked, signal)
       const account = await load()
+      // Another OpenCode may have signed in or out. A file that can't be read says neither.
+      const isOutside = !account && (await isMissing())
       if (signal.aborted) return
-      // Another OpenCode may have signed in or out.
-      this.setOutside(!account)
+      this.setOutside(isOutside)
       worked = true
       if (!account || account.token === refused) {
         this.setAsking([])
