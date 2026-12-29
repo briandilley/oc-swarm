@@ -116,14 +116,9 @@ cd oc-swarm
 The first time, this takes some minutes. It then prints the server's address and a link. Open the link to create the first
 account. Your browser warns once, because the server made its own certificate.
 
-**2. Add a host.** That's a computer that runs agents, and it can be the same one. In the web page, open **Hosts**, press
-**Add host**, and run the command that you see there on that computer. It looks like this:
-
-```sh
-./deploy/host https://192.168.1.20:8080 --fingerprint 3f9a…
-```
-
-It needs Docker and a copy of this repository, and nothing else has to be installed. For a Mac, see
+**2. Add a host.** That's a computer that runs agents, and it can be the same one. For now, you build its program yourself, which needs
+Rust and Node. [Add a host](docs/guide/hosts.md#add-a-host) has the few commands for it, and
+[one command for all of it](https://github.com/briandilley/oc-swarm/issues/84) is on its way. For a Mac, see
 [Use a Mac as a host](docs/guide/mac.md).
 
 **3. Offer a machine on it.** On the host's page, press **Add machine**. Then choose how its sandboxes are made (Docker, with the image

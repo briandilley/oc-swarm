@@ -22,24 +22,11 @@ a server with all data.
 
 ## The hosts
 
-Update the server first, because a worker that is newer can't connect to it. Then, on each host:
-
-```sh
-git pull
-./deploy/host
-```
-
-It builds the new worker while the old one runs, and then changes to it. If the new one doesn't reach the server within 30 seconds, it goes
-back to the one from before. It stays the same host, with all sandboxes and their files:
-
-- Containers go on.
-- Agents at work stop, and wait for their owner's next prompt.
-- Virtual machines, and sandboxes [directly on the host](directly-on-a-host.md), start again. What ran in them ends.
+Update the server first. Then, on each host, get the new version with `git pull`, build the worker with the first three commands of
+[Run the worker by hand](hosts.md#run-the-worker-by-hand), stop the old one and start the new one. It stays the same host, with all
+sandboxes and their files. Containers go on, and agents at work stop and wait for their owner's next prompt.
 
 To let work finish first, press **Start draining** on the host's page, and **Stop draining** after the update.
-
-The program for sandboxes directly on the host and images for virtual machines have their own updates, on
-[their](directly-on-a-host.md) [pages](virtual-machines.md).
 
 ## The plugin
 
