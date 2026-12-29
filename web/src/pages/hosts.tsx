@@ -1100,13 +1100,14 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
 
   // Until both are chosen, nothing else here matters.
   const isReady = Boolean(machine.backend && machine.network)
+  const isUnlimited = machine.backend === DIRECT && machine.system === "macos"
   const settings = (
     <Section title="Settings">
       <Setting
         title="Sandboxes"
         about={
           machine.backend
-            ? `${[backendLabel(machine), machine.image].filter(Boolean).join(", ")}. Each can use ${machine.cpuMillis / 1000} CPU and ${machine.memoryMb / 1024} GB of memory.`
+            ? `${[backendLabel(machine), machine.image].filter(Boolean).join(", ")}. Each ${isUnlimited ? "counts as" : "can use"} ${machine.cpuMillis / 1000} CPU and ${machine.memoryMb / 1024} GB of memory${isUnlimited ? ", but macOS doesn't limit it to that" : ""}.`
             : "Nothing can run here until you choose how to make sandboxes."
         }
       >

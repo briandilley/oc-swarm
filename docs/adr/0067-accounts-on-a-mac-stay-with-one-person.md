@@ -6,7 +6,7 @@ doesn't work there.
 
 **So on a Mac, an account is made once and emptied after each sandbox. It is only ever used again for the same person.** Two
 sandboxes that exist at the same time still never share one. The program with root rights has made, started, stopped and emptied
-such accounts on a Mac. It still refuses to do that for a worker, until everything here was tried.
+such accounts on a Mac. It still refuses to do that for a worker, because some of what is under "Still open" can change this.
 
 ## What we tried
 
@@ -33,9 +33,13 @@ With scripts that launchd ran as root, on one Mac with Apple silicon and macOS 1
 - **Nothing goes on after a sandbox ends.** That was so when the worker left, when the helper ended by itself or was halted, when programs
   fought back, and when the worker started the sandbox again at the same moment.
 - **If root ends the program that waits for the end, the sandbox goes on.** launchd doesn't end it, although we expected that. So the worker
-  looks for accounts in which something still runs.
-- **It couldn't measure how much an account takes on disk,** in two tries. Probably macOS lets root list some folders, but
-  not look at what is in there. That is changed since, as is the way it unlocks files, and neither was tried with root again.
+  looks for accounts in which something still runs, and the next one did see such a sandbox and stopped it.
+- **It measures how much an account takes on disk.** That failed twice, because macOS lets root list some folders, but not look at what is
+  in there. Now it says the same as `du`.
+- **It deletes locked files, folders and pipes, but not a locked link,** because it only unlocks what it can open. Such an account isn't
+  used again. The file of root that the link led to stayed locked.
+- **The worker and the program with root rights work together.** The worker made a sandbox in half a second, ran commands in it, measured it,
+  stopped it, started it again and deleted it.
 - **Disk images close with the programs that opened them.** Two were gone right after the sandbox had stopped, before it was deleted.
 - **Apple's `rm` can be led somewhere else.** While it deleted a folder that others can write to, we kept putting a link in the place of the
   folders in there. In four of five rounds it then deleted everything where the link led. As root, that would be other people's files. So the
@@ -94,6 +98,9 @@ before somebody turns this on for a Mac.
 
 ## Still open
 
+- Installing it as the guide will say, with its own settings and folders. So far, only a copy with other paths and two fixed accounts ran.
+- Whether everything still fits after the Mac restarts, or while it runs out of memory.
+- Running an app with Apple's App Sandbox, and removing accounts by hand.
 - Whether simulators also work after a restart, before anybody signs in at the screen.
 - Building with Xcode itself, and tests that press buttons. Xcode 26.3 refused both because its simulator for iOS 26.2 wasn't installed. So
   far only its compiler and an older simulator were tried.

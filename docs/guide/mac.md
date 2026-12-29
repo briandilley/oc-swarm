@@ -18,6 +18,10 @@ one is emptied after its sandbox, and only the same person gets it again. This i
 - **Apps for iPhones in a simulator don't do that.** We tried it with one small app in a simulator with iOS 18.0.
 - **Somebody else can use it up too,** if a sandbox opens a folder in `/tmp`, `/var/tmp` or `/Users/Shared` for everybody. What
   other people put in there isn't deleted, and then nobody gets the account again.
+- **So can a locked link.** If an agent or a program in the sandbox locks a link with `chflags -h uchg`, nobody gets the account
+  again. Other locked files are fine. We don't know of a tool that does this by itself.
+- **macOS doesn't limit the memory or the processor time of these sandboxes.** The size of a machine only counts when the swarm decides
+  whether another sandbox may start. A single one can slow down the whole Mac, and nothing ends it by itself. Stop it on the page then.
 - **Used-up accounts count towards the most that this Mac's settings allow.** The page of the host says how many there are, and how
   many more can be made, as soon as one is used up.
 - **Only a person can remove them,** in Terminal on the Mac itself. We haven't tried that yet, so the commands aren't here.

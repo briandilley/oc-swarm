@@ -112,7 +112,7 @@ program at each of its calls that change something.
 | This program is replaced by a new version | They go on. The waiting programs stay the old version until their sandboxes end |
 | `systemctl stop 'swarm-accounts@*.service'` | They all end. Do this before you remove the program |
 | On a Mac, `launchctl bootout system/swarm-accounts` | They go on, and each still has its waiting program. Stop the worker before you remove the program |
-| On a Mac, somebody ends a waiting program | That sandbox goes on until the worker leaves it. What still runs then goes on, until the worker sees it and asks to stop the sandbox |
+| On a Mac, root ends a waiting program | That sandbox goes on, and the worker notices nothing. Once its connection ends, the helper ends too, but other programs in there may go on. A worker sees that at its next look. Then it asks to stop the sandbox, or to start it again if it should run, which first ends everything in there |
 
 ## Numbers for containers
 

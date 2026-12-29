@@ -352,8 +352,8 @@ fn used_up(lines: &str) -> anyhow::Result<Option<String>> {
     Ok(Some(format!(
         "{spent} of the {most} accounts that this Mac's settings allow {are} used up, and nobody can \
          use {} again. {left}. Something stayed in there that macOS doesn't let anybody delete, such as \
-         after somebody ran a Mac app with Apple's App Sandbox. The guide \"Use a Mac as a host\" says how \
-         to remove used-up accounts.",
+         after somebody ran a Mac app with Apple's App Sandbox. Only a \
+         person can remove such accounts, see the guide \"Use a Mac as a host\".",
         if spent == 1 { "it" } else { "them" }
     )))
 }

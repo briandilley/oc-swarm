@@ -885,7 +885,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Changes are compared with a copy in the daemon](adr/0018-compare-changes-with-a-copy-in-the-daemon.md)
 - [Virtual machines are small and have one connection](adr/0019-small-virtual-machines-with-one-connection.md)
 - [Sandboxes directly on a host have an account each](adr/0054-sandboxes-directly-on-a-host-have-an-account-each.md)
-- [Accounts on a Mac stay with one person](adr/0067-accounts-on-a-mac-stay-with-one-person.md), which isn't built yet
+- [Accounts on a Mac stay with one person](adr/0067-accounts-on-a-mac-stay-with-one-person.md), which no Mac offers yet
 - [Repositories only give agents text](adr/0020-repositories-only-give-agents-text.md)
 - [Interrupted work waits for its owner](adr/0021-interrupted-work-waits-for-its-owner.md)
 - [The server makes its own certificate](adr/0022-the-server-makes-its-own-certificate.md)

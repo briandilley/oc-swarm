@@ -32,7 +32,7 @@ export function DirectSandboxes({ host }: { host: Host }) {
         title={host.direct ? "On" : "Off"}
         about={
           host.direct
-            ? ["Its machines can be set up to use them.", offered?.most && aboutMost(offered.most)].filter(Boolean).join(" ")
+            ? ["Its machines can be set up to use them.", offered?.most && aboutMost(offered.most, offered.systems.includes("macos"))].filter(Boolean).join(" ")
             : "No machine here can use them. If some were made before, they are stopped and keep their files."
         }
       >
@@ -69,11 +69,14 @@ export function DirectSandboxes({ host }: { host: Host }) {
 }
 
 /** Root on the host decides that, so nobody can change it here. */
-function aboutMost({ sandboxes, cpuMillis, memoryMb }: NonNullable<Backend["most"]>) {
+function aboutMost({ sandboxes, cpuMillis, memoryMb }: NonNullable<Backend["most"]>, isMac: boolean) {
   const together = [cpuMillis && `${cpuMillis / 1000} CPU`, memoryMb && `${memoryMb / 1024} GB of memory`].filter(Boolean)
   return [
     sandboxes && `This computer's settings allow ${sandboxes === 1 ? "1 sandbox" : `${sandboxes} sandboxes`}.`,
-    together.length > 0 && `All that run can use ${together.join(" and ")} together.`,
+    together.length > 0 &&
+      (isMac
+        ? `The swarm lets those that run have ${together.join(" and ")} together, but macOS doesn't enforce that.`
+        : `All that run can use ${together.join(" and ")} together.`),
   ]
     .filter(Boolean)
     .join(" ")
@@ -157,7 +160,10 @@ function TurnOn({ path, host, offered }: { path: string; host: Host; offered?: B
                 administrator has to remove it here by hand. A few folders of macOS stay in it, and nobody can check that
                 they are empty. So something could still get from one project of a person into another one of theirs.
               </Points.Item>
-              <Points.Item>macOS can't limit how much memory a sandbox uses. One can slow down everything else here.</Points.Item>
+              <Points.Item>
+                <b>macOS can't limit how much memory or processor time a sandbox uses.</b> The size of its machine only counts when
+                the swarm decides whether another one may start. A single sandbox can slow down everything else here.
+              </Points.Item>
             </>
           )}
           <Points.Item>

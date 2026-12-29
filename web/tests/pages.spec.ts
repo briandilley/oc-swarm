@@ -471,7 +471,7 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await turnOn.click()
   await expect(dialog(alex).getByText("All sandboxes share this computer's macOS.")).toBeVisible()
   await expect(left).toBeVisible()
-  await expect(dialog(alex).getByText("macOS can't limit how much memory a sandbox uses.")).toBeVisible()
+  await expect(dialog(alex).getByText("macOS can't limit how much memory or processor time a sandbox uses.")).toBeVisible()
   await expect(containers).toHaveCount(0)
   await picture("mac")
   await choose(dialog(alex), "Cancel")
@@ -496,10 +496,13 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
 
   // A Mac tells before it runs out of accounts.
   accounts.warning = "3 of the 20 accounts that this Mac's settings allow are used up, and nobody can use them again. 12 more can be made."
+  accounts.systems = ["macos"]
   await alex.reload()
   await expect(section.getByText(accounts.warning)).toBeVisible()
+  await expect(section.getByText("4 GB of memory together, but macOS doesn't enforce that.")).toBeVisible()
   await picture("used-up")
   accounts.warning = ""
+  accounts.systems = ["linux"]
   await alex.reload()
 
   await section.getByRole("button", { name: "Turn off" }).click()

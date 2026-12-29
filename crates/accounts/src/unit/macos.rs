@@ -5,8 +5,8 @@
 //! **The worker's connection is the helper's input and output.** When it ends, everything in the sandbox has
 //! to end. The helper can't be trusted with that: the sandbox may have halted it. So this program stays and
 //! waits, see [`wait`]. If it's ended itself, which only root can do, the sandbox goes on for as long as the
-//! worker's connection does. What the helper has started can go on after that, but the worker sees it and
-//! asks to stop the sandbox.
+//! worker's connection does. What the helper has started can go on after that, until a worker sees it and
+//! asks to stop the sandbox or to start it again.
 
 use std::{
     env::current_exe,
