@@ -137,6 +137,7 @@ So the checksum finds a damaged or changed download. It doesn't help against som
 
 `node --test site/tests/install.test.mjs` tries it against a stand-in for GitHub, also in Debian and Alpine if it runs on Linux with Docker. The
 sh of macOS is only on a Mac, so run it there too after a change.
+`./deploy/tests/host-macos` needs a Mac too. It tests how one becomes a host, without changing that Mac, and the quick check runs it.
 
 ## Homebrew
 

@@ -1,0 +1,276 @@
+#!/bin/sh
+# Makes this Mac a host, updates it and removes it, as the program oc-swarm does with ./deploy/host. Needs no root's rights and
+# changes nothing on this Mac: every folder is a temporary one, and sudo, launchd, Docker and the worker are stand-ins. So it
+# doesn't show whether macOS itself accepts all that. Needs Apple's command line tools and takes about two minutes:
+#   ./deploy/tests/host-macos
+set -eu
+[ "$(uname -s)" = Darwin ] || { echo "This needs a Mac."; exit 1; }
+tests=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(mktemp -d)" && pwd -P)
+lib=$here/lib/swarm-worker state=$here/state unit=$here/daemons/swarm-worker.plist
+log=$state/worker.log said=$here/said server=https://192.168.1.20:8080
+mkdir "$here/bin" "$here/lib" "$here/daemons" "$here/launchd" "$here/tmp" "$here/images" "$here/containers" "$here/folder" "$here/home"
+echo "unix://$here/docker.sock" > "$here/context"
+echo 0123456789012345678901234567890123456789 > "$here/commit"
+finish() {
+  code=$?
+  trap - EXIT
+  AS_ROOT=yes "$here/bin/launchctl" bootout system/swarm-worker 2>/dev/null || :
+  tries=0
+  while [ -d "$here/launchd/service" ] && [ $tries -lt 20 ]; do sleep 1; tries=$((tries + 1)); done
+  rm -rf "$here"
+  exit $code
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+
+step() { echo "# $1"; }
+wrong() {
+  echo "WRONG: $1"
+  sed 's/^/  | /' "$said"
+  echo "The worker's log:"; tail -n 20 "$log" 2>/dev/null || :
+  exit 1
+}
+# Another program in place of the usual one.
+instead() { printf '#!/bin/sh\n%s\n' "$2" > "$here/bin/$1" && chmod +x "$here/bin/$1"; }
+as_usual() { for name; do rm "$here/bin/$name"; done; }
+
+cp "$tests/launchctl" "$tests/docker" "$here/bin/"
+# Notes what runs as root, and can't really give files to anyone.
+instead sudo "echo \"\$*\" >> '$here/as-root'
+if [ \"\$1\" = install ]; then
+  shift; [ \"\$1 \$2 \$3 \$4 \$5 \$6\" != '-m 644 -o root -g wheel' ] || { shift 6; set -- -m 644 \"\$@\"; }; set -- install \"\$@\"
+fi
+AS_ROOT=yes exec \"\$@\""
+server_answers() {
+  instead curl "case \"\$*\" in *$server/api/status*) exit 0 ;; *https://*) exit 7 ;; esac; exec /usr/bin/curl \"\$@\""
+}
+server_answers
+# So that this also runs on a Mac with an Intel processor.
+silicon() { instead uname '[ "$1" = -s ] && echo Darwin || echo arm64'; }
+silicon
+# This Mac may be a host itself.
+instead ps "case \"\$*\" in -axww*) /bin/ps \"\$@\" | grep -F '$here/' ;; *) exec /bin/ps \"\$@\" ;; esac"
+
+# A version as the program has it: its scripts, and the lines about its downloads. $2 is how its worker behaves.
+version() {
+  folder=$here/versions/$1
+  rm -rf "$folder"
+  mkdir -p "$folder/crates/worker/launchd" "$here/release/v$1" "$here/worker"
+  cp -R "$tests/.." "$folder/deploy"
+  for file in "$folder/deploy/host" "$folder/deploy/host-macos.sh"; do
+    sed -i '' -e "s|/usr/local/lib/swarm-worker|$lib|g" -e "s|/var/lib/swarm-worker|$state|g" -e "s|/Library/Launch|$here/launch|g" \
+      -e "s|$here/launchDaemons|$here/daemons|g" -e "s|\$(getconf DARWIN_USER_TEMP_DIR)|$here/tmp/|" "$file"
+  done
+  sed -e "s|/usr/local/lib/swarm-worker|$lib|" -e "s|/var/lib/swarm-worker|$state|" "$tests/../../crates/worker/launchd/swarm-worker.plist" \
+    > "$folder/crates/worker/launchd/swarm-worker.plist"
+  rm -rf "$here/worker"; mkdir "$here/worker"
+  cc -DVERSION="\"$1\"" -DHOW="\"$2\"" -DHERE="\"$here\"" "$tests/worker.c" -o "$here/worker/swarm-worker"
+  cp "$folder/crates/worker/launchd/swarm-worker.plist" "$here/worker/"
+  echo "what agents run" > "$here/worker/agent-daemon.mjs"
+  packed=$here/release/v$1/oc-swarm-worker-macos-arm64.tar.gz
+  (cd "$here/worker" && COPYFILE_DISABLE=1 tar -czf "$packed" *)
+  printf 'version %s\ncommit %s\n' "$1" "$(cat "$here/commit")" > "$folder/deploy/release.txt"
+  echo "download macworker arm64 sha256:$(shasum -a 256 < "$packed" | cut -d ' ' -f 1) $(wc -c < "$packed" | tr -d ' ')" >> "$folder/deploy/release.txt"
+  echo "download tools arm64 sha256:$(printf '%064d' 7) 1000" >> "$folder/deploy/release.txt"
+  now=$1
+}
+# What someone types, and then the arguments of `oc-swarm host`.
+host() {
+  typed=$1 && shift
+  printf '%s' "$typed" | env HOME="$here/home" TMPDIR="$here/tmp" PATH="$here/bin:$PATH" SWARM_FOLDER="$here/folder" \
+    SWARM_FILES_FROM="file://$here/release" "$here/versions/$now/deploy/host" "$@" > "$said" 2>&1
+}
+works() { host "$@" || wrong "failed: host $*"; }
+fails() {
+  words=$1 && shift
+  ! host "$@" || wrong "worked: host $*"
+  says "$words"
+}
+says() { tr '\n' ' ' < "$said" | grep -qF -- "$1" || wrong "doesn't say: $1"; }
+says_not() { ! grep -qF -- "$1" "$said" || wrong "says: $1"; }
+is() { [ "$2" = "$3" ] || wrong "$1: '$2' and not '$3'"; }
+runs() { cat "$here/launchd/service/pid" 2>/dev/null || echo nothing; }
+# The version that is installed, and the one that answers.
+is_at() {
+  is "version" "$("$lib/swarm-worker" --version)" "swarm-worker $1"
+  is "the last one that started" "$(grep starts "$log" | tail -n 1)" "worker $1 starts"
+  is "service" "$(cmp "$unit" "$lib/$(dirname "$(readlink "$lib/swarm-worker")")/service.plist" && echo same)" same
+  is "versions that are here" "$(ls "$lib" | grep -c '^20')" 1
+  [ "$(runs)" != nothing ] || wrong "no worker runs"
+}
+nothing_here() {
+  [ ! -e "$lib" ] && [ ! -e "$state" ] && [ ! -e "$unit" ] && [ ! -e "$here/as-root" ] || wrong "something was changed already"
+}
+
+version 1.2.3 good
+step "what is missing"
+fails "This computer isn't a host yet" ''
+instead uname '[ "$1" = -s ] && echo Darwin || echo x86_64'; instead sysctl 'echo 0'
+fails "the worker needs Apple silicon" '' $server
+# As in a Terminal under Rosetta. Then this goes on.
+instead sysctl 'echo 1'
+touch "$here/docker-stopped"
+fails "Docker doesn't answer at unix://$here/docker.sock" '' $server
+rm "$here/docker-stopped"; as_usual sysctl; silicon
+instead id '[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"'
+fails "Run this without sudo" '' $server
+as_usual id
+echo "tcp://192.168.1.9:2375" > "$here/context"
+fails "needs Docker on this Mac itself" '' $server
+echo "unix://$here/docker.sock" > "$here/context"
+instead docker 'echo "podman version 5.4.2"'
+fails "Podman" '' $server
+cp "$tests/docker" "$here/bin/"
+fails "The server doesn't answer" '' https://192.168.1.21:8080
+fails "The code isn't part of it" '' $server right
+says_not right
+instead df 'printf "x\nx x x 1048576 x\n"'
+fails "This needs 4 GB" '' $server
+as_usual df
+mkdir -p "$here/tmp/swarm-worker.host"; sleep 300 & other=$!; echo $other > "$here/tmp/swarm-worker.host/process"
+instead ps "case \"\$*\" in *\"-p $other\"*) echo /bin/sh ./deploy/host ;; -axww*) ;; *) exec /bin/ps \"\$@\" ;; esac"
+fails "This runs already" '' $server
+kill $other
+instead ps "case \"\$*\" in -axww*) /bin/ps \"\$@\" | grep -F '$here/' ;; *) exec /bin/ps \"\$@\" ;; esac"
+nothing_here
+
+step "what somebody made by hand"
+cp "$here/versions/1.2.3/crates/worker/launchd/swarm-worker.plist" "$unit"
+fails "Somebody has set up a worker here by hand, as the service swarm-worker" '' $server
+mv "$unit" "$here/daemons/other.plist"
+fails "in $here/daemons/other.plist" '' $server
+rm "$here/daemons/other.plist"
+mkdir "$here/own"; cp "$here/worker/swarm-worker" "$here/own/"
+"$here/own/swarm-worker" run 2>/dev/null & own=$!
+mkdir "$state"
+sleep 1
+fails "A worker runs here that this script didn't start: process $own" '' $server
+kill $own; wait $own 2>/dev/null || :
+rm -r "$state"
+nothing_here
+
+step "a new host"
+echo changed >> "$here/release/v1.2.3/oc-swarm-worker-macos-arm64.tar.gz"
+fails "isn't what was built for version 1.2.3" 'right
+' $server
+nothing_here
+version 1.2.3 good
+fails "This computer didn't join, and nothing runs here yet" 'wrong
+' $server --no-tools
+is "service" "$(runs)" nothing
+works 'right
+' $server
+says "This host is online."
+says "macOS may say that a background item was added"
+is_at 1.2.3
+is "who runs it" "$(plutil -extract UserName raw "$unit")" "$(id -un)"
+is "its Docker" "$(plutil -extract EnvironmentVariables.DOCKER_HOST raw "$unit")" "unix://$here/docker.sock"
+is "its folder" "$(stat -f '%Su %Lp' "$state")" "$(id -un) 700"
+is "its log" "$(stat -f '%Su %Lp' "$log")" "$(id -un) 600"
+is "the service's file" "$(stat -f %Lp "$unit")" 644
+[ -e "$here/images/swarm-tools" ] || wrong "there is no image swarm-tools"
+
+step "again, without anything new"
+before=$(runs)
+works ''
+says "The worker is up to date, so it wasn't restarted."
+is "process" "$(runs)" "$before"
+works '' $server/
+fails "is a host already, of the swarm at $server" '' https://192.168.1.20:8443
+says "To update its worker: oc-swarm update"
+says_not "sudo"
+
+step "an update, with a sandbox, while other work uses another Docker"
+touch "$here/containers/one"
+echo "unix://$here/other.sock" > "$here/context"
+version 1.2.4 good
+works ''
+says "Containers go on."
+says "This host is online."
+is_at 1.2.4
+is "its Docker" "$(plutil -extract EnvironmentVariables.DOCKER_HOST raw "$unit")" "unix://$here/docker.sock"
+grep -q "worker 1.2.3 has ended" "$log" || wrong "the old worker didn't end by itself"
+touch "$here/docker-stopped"
+fails "The worker here uses that one, with all sandboxes that this host has" ''
+rm "$here/docker-stopped"
+
+step "launchd starts it again after a crash"
+before=$(runs)
+kill -9 "$before"
+tries=0
+while [ "$(runs)" = "$before" ] || [ "$(runs)" = nothing ]; do tries=$((tries + 1)); [ $tries -lt 20 ] || wrong "it stays away"; sleep 0.5; done
+
+step "a version that doesn't start"
+version 1.2.5 broken
+fails "The update failed, as it says above. The worker from before runs again, and this host is online." ''
+says "worker 1.2.5 is broken"
+is_at 1.2.4
+
+step "a version that the server doesn't answer"
+version 1.2.6 deaf
+fails "The new worker doesn't get an answer from the server." ''
+says "The worker from before runs again, and this host is online."
+is_at 1.2.4
+
+step "an update while the server is away"
+touch "$here/server-away"
+sleep 1
+touch -t 202601010000 "$state/last-answer"
+version 1.2.7 good
+works ''
+says "it isn't connected, as before"
+is_at 1.2.7
+rm "$here/server-away"
+
+step "changes that somebody made"
+sed -i '' 's|<integer>90<|<integer>91<|' "$unit"
+fails "Somebody has changed $unit" ''
+cp "$lib/$(dirname "$(readlink "$lib/swarm-worker")")/service.plist" "$unit"
+
+step "what macOS says if it can't write the log"
+(
+  export PATH="$here/bin:$PATH"
+  AS_ROOT=yes launchctl bootout system/swarm-worker
+  while launchctl print system/swarm-worker > /dev/null 2>&1; do sleep 0.5; done
+  mv "$log" "$log.kept"; mkdir "$log"
+  AS_ROOT=yes launchctl bootstrap system "$unit"
+  . "$here/versions/$now/deploy/host-macos.sh"
+  user=$(id -un)
+  tries=0
+  until last_words > "$said" 2>&1 && [ -s "$said" ] || [ $tries = 20 ]; do tries=$((tries + 1)); sleep 0.5; done
+  AS_ROOT=yes launchctl bootout system/swarm-worker
+  while launchctl print system/swarm-worker > /dev/null 2>&1; do sleep 0.5; done
+  rmdir "$log"; mv "$log.kept" "$log"
+)
+says "macOS can't start it. Look whether $state and $log belong to $(id -un)."
+works ''
+says "This host is online."
+is_at 1.2.7
+
+step "join again"
+fails "didn't join again, so it stays the host that it was" 'wrong
+' $server --join-again
+works 'right
+' $server --join-again
+says "This host is online."
+
+step "removal"
+fails "Nothing was changed." 'no
+' --remove
+says "nobody can use them any more: 1 in containers"
+is_at 1.2.7
+rm "$here/containers/one"
+echo "the server has removed this host" >> "$log"
+works '' --remove
+says "The worker and its service are gone from this computer."
+says "docker ps --all --filter label=swarm.host=host-1"
+[ ! -e "$lib" ] && [ ! -e "$unit" ] && [ ! -d "$here/launchd/service" ] || wrong "something is still there"
+[ -f "$state/key" ] || wrong "what the host knew is gone"
+fails "There is no worker here that oc-swarm host installed" '' --remove
+
+step "what ran as root"
+cut -d ' ' -f 1,2 "$here/as-root" | sed "s|$here|…|" | sort | uniq -c
+! grep -vE '^(mkdir|chmod|chown|install|cp|mv|ln|rm|launchctl) ' "$here/as-root" || wrong "something else ran as root"
+is "left in the folder for temporary files" "$(ls "$here/tmp")" swarm-worker.host
+echo "All of it works."

@@ -1,0 +1,47 @@
+#!/bin/sh
+# Stands in for launchd in ./host-macos: only the service swarm-worker, and only what our scripts ask for. What it says has the
+# form of the real one on macOS 15. Unlike that, it waits one second before it starts a service again, not ten.
+here=$(cd "$(dirname "$0")/.." && pwd)
+service=$here/launchd/service
+value() { plutil -extract "$1" raw "$2"; }
+
+case "$*" in
+  "print system/swarm-worker")
+    [ -d "$service" ] || { echo 'Could not find service "swarm-worker" in domain for system' >&2; exit 113; }
+    pid=$(cat "$service/pid" 2>/dev/null)
+    printf 'system/swarm-worker = {\n\tactive count = 1\n\ttype = LaunchDaemon\n\tstate = %s\n\n' "$([ -n "$pid" ] && echo running || echo 'spawn scheduled')"
+    printf '\tprogram = /somewhere\n\n\tdomain = system\n\truns = %s\n' "$(cat "$service/runs")"
+    [ -z "$pid" ] || printf '\tpid = %s\n' "$pid"
+    printf '\tlast exit code = %s\n\n\tsockets = {\n\t\tstate = active\n\t}\n}\n' "$(cat "$service/code")" ;;
+  "bootstrap system "*)
+    [ -n "${AS_ROOT-}" ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }
+    mkdir "$service" 2>/dev/null || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }
+    echo 0 > "$service/runs"; echo "(never exited)" > "$service/code"
+    nohup "$0" keep "$3" > /dev/null 2>&1 < /dev/null & ;;
+  # Returns at once, while the service still ends.
+  "bootout system/swarm-worker")
+    [ -n "${AS_ROOT-}" ] || { echo "Boot-out failed: 5: Input/output error" >&2; exit 5; }
+    [ -d "$service" ] || { echo "Boot-out failed: 3: No such process" >&2; exit 3; }
+    touch "$service/ends"
+    kill "$(cat "$service/pid" 2>/dev/null)" 2>/dev/null || : ;;
+  "enable system/swarm-worker") [ -n "${AS_ROOT-}" ] ;;
+  "keep "*)
+    log=$(value StandardErrorPath "$2")
+    until [ -e "$service/ends" ]; do
+      echo $(($(cat "$service/runs") + 1)) > "$service/runs"
+      if (umask 077; : >> "$log") 2>/dev/null; then
+        # As the service's own words say, and with no one else's environment.
+        (umask 077 && exec env -i DOCKER_HOST="$(value EnvironmentVariables.DOCKER_HOST "$2")" \
+          "$(value ProgramArguments.0 "$2")" "$(value ProgramArguments.1 "$2")" 2>> "$log") &
+        echo $! > "$service/pid"
+        wait $!
+        echo $? > "$service/code"
+        rm "$service/pid"
+      else
+        echo "78: EX_CONFIG" > "$service/code"
+      fi
+      [ -e "$service/ends" ] || sleep 1
+    done
+    rm -r "$service" ;;
+  *) echo "The test knows no launchctl $*" >&2; exit 64 ;;
+esac

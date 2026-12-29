@@ -1,0 +1,51 @@
+/* Stands in for the worker in ./host-macos. HERE is the folder of the test, and HOW is `good`, `broken` (ends at once) or
+   `deaf` (never hears from its server). */
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t ends;
+static void on(int signal) { (void)signal; ends = 1; }
+
+static void put(const char *folder, const char *name, const char *text) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/%s", folder, name);
+  int file = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+  if (file < 0) { perror(path); _exit(1); }
+  write(file, text, strlen(text));
+  close(file);
+}
+
+/* swarm-worker --state-dir <folder> join <server> ... */
+static int join(char **words) {
+  char code[100] = "", settings[1024];
+  printf("Code: ");
+  if (!fgets(code, sizeof code, stdin) || strcmp(code, "right\n")) { puts("The server doesn't know this code."); return 1; }
+  snprintf(settings, sizeof settings, "{\"server\":\"%s/\",\"host_id\":\"host-1\"}", words[4]);
+  put(words[2], "settings.json", settings);
+  put(words[2], "key", "secret");
+  puts("This computer has joined.");
+  return 0;
+}
+
+int main(int count, char **words) {
+  if (count > 1 && !strcmp(words[1], "--version")) { puts("swarm-worker " VERSION); return 0; }
+  if (count > 4 && !strcmp(words[3], "join")) return join(words);
+  signal(SIGTERM, on);
+  fprintf(stderr, "worker " VERSION " starts\n");
+  if (!strcmp(HOW, "broken")) { fprintf(stderr, "worker " VERSION " is broken\n"); return 1; }
+  int online = 0;
+  while (!ends) {
+    if (strcmp(HOW, "deaf") && access(HERE "/server-away", F_OK)) {
+      if (!online++) fprintf(stderr, "host-1 is online now\n");
+      put(HERE "/state", "last-answer", "");
+    }
+    usleep(200000);
+  }
+  /* The real one saves people's logins first. */
+  sleep(2);
+  fprintf(stderr, "worker " VERSION " has ended\n");
+  return 0;
+}

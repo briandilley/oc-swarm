@@ -1,0 +1,26 @@
+#!/bin/sh
+# Stands in for Docker in ./host-macos. A file for each image and each container of a sandbox is all that it has.
+here=$(cd "$(dirname "$0")/.." && pwd)
+uses=${DOCKER_HOST:-$(cat "$here/context")}
+image() { echo "$here/images/$(echo "$1" | tr '/:@' '___')"; }
+case "$*" in
+  --version) echo "Docker version 29.1.3, build test"; exit ;;
+  "context inspect "*) cat "$here/context"; exit ;;
+esac
+# Another Docker has none of our sandboxes, and doesn't run.
+[ "$uses" = "unix://$here/docker.sock" ] && [ ! -e "$here/docker-stopped" ] && [ -z "${AS_ROOT-}" ] ||
+  { echo "Cannot connect to the Docker daemon at $uses. Is the docker daemon running?" >&2; exit 1; }
+case "$*" in
+  "version --format {{.Server.Arch}}") echo arm64 ;;
+  version*) echo 29.1.3 ;;
+  "ps "*"label=swarm.host=host-1"*) ls "$here/containers" ;;
+  "ps "*) ;;
+  "pull "*) for last; do :; done; touch "$(image "$last")" ;;
+  "tag "*) cp "$(image "$2")" "$(image "$3")" ;;
+  "image rm "*) rm "$(image "$3")" ;;
+  "image inspect "* | "inspect "*)
+    for last; do :; done
+    [ -e "$(image "$last")" ] || { echo "No such image: $last" >&2; exit 1; }
+    case "$*" in *image.revision*) cat "$here/commit" ;; esac ;;
+  *) echo "The test knows no docker $*" >&2; exit 64 ;;
+esac
