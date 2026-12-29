@@ -229,7 +229,8 @@ says() {
 }
 
 # publish <version> [<folder>]: from now on, this is the newest one that is out. Without a folder, it is the one that was
-# built with that number. Another one has the same files as target/install/0.9.0-beta.1.
+# built with that number. Another one has the same files as target/install/0.9.0-beta.1. Its images say which commit they are
+# from, and that has to be in COMMIT then.
 publish() {
   from=${2:-$built/$1} to=$state/releases/$1
   if [ ! -d "$to" ]; then
@@ -242,8 +243,15 @@ publish() {
     deploy/ready-made/program "$1" "${COMMIT:-$(commit_of "$1")}" "$to/oc-swarm-downloads.txt" "$to" \
       > "$folder/lines" 2> "$said" || wrong "the program of $1 can't be built"
     cat "$folder/lines" >> "$to/oc-swarm-downloads.txt"
+    echo "$1 ${COMMIT:-$(commit_of "$1")}" >> "$state/commits"
   fi
   { echo "$1"; grep -vFx "$1" "$state/newest" 2>/dev/null || :; } > "$state/newest.new"
+  mv "$state/newest.new" "$state/newest"
+}
+
+# withdraw <version>: as if it had never come out.
+withdraw() {
+  grep -vFx "$1" "$state/newest" > "$state/newest.new" || :
   mv "$state/newest.new" "$state/newest"
 }
 
