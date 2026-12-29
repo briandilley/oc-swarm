@@ -56,6 +56,12 @@ pub struct Version {
     pub message: String,
 }
 
+/// The newest one of each kind that everybody can get.
+pub struct Newest {
+    pub stable: Option<String>,
+    pub beta: Option<String>,
+}
+
 /// One file of a version, and how to recognize it.
 pub struct Download {
     pub sum: String,
@@ -114,22 +120,29 @@ impl GitHub {
         })
     }
 
-    /// The newest one that everybody can get. Nobody goes by the order of numbers, because a later version can correct them.
-    pub fn newest(&self, beta: bool) -> anyhow::Result<Option<String>> {
-        let Answer::Found(all) = self.ask::<Vec<Published>>("releases?per_page=100")? else {
-            return Ok(None);
+    /// Nobody goes by the order of numbers, because a later version can correct them.
+    pub fn newest(&self) -> anyhow::Result<Newest> {
+        let all = match self.ask::<Vec<Published>>("releases?per_page=100")? {
+            Answer::Found(all) => all,
+            Answer::Missing => Vec::new(),
         };
-        let of_kind = all
-            .into_iter()
-            .filter(|one| !one.draft && one.prerelease == beta);
-        let named = of_kind.filter_map(|one| {
-            let name = one.tag_name.strip_prefix('v')?;
-            Some((
-                one.published_at?,
-                is_version(name).then(|| name.to_owned())?,
-            ))
-        });
-        Ok(named.max().map(|(_, name)| name))
+        let of_kind = |beta| {
+            let of_kind = all
+                .iter()
+                .filter(|one| !one.draft && one.prerelease == beta);
+            let named = of_kind.filter_map(|one| {
+                let name = one.tag_name.strip_prefix('v')?;
+                Some((
+                    one.published_at.as_ref()?,
+                    is_version(name).then_some(name)?,
+                ))
+            });
+            named.max().map(|(_, name)| name.to_owned())
+        };
+        Ok(Newest {
+            stable: of_kind(false),
+            beta: of_kind(true),
+        })
     }
 
     pub fn version(&self, name: &str) -> anyhow::Result<Version> {

@@ -392,6 +392,22 @@ async fn it_follows_what_someone_chose_and_never_goes_back() {
     assert_eq!(home.versions().await, both("0.1.1-beta.1", "0.1.1-beta.1"));
     home.works(&["update", "beta"]).await;
     assert_eq!(home.versions().await, both("0.1.1-beta.2", "0.1.1-beta.2"));
+
+    // Whoever follows betas hears of a stable version once that has all of theirs, and not of an older one.
+    let hint = "To follow stable versions from now on: oc-swarm update stable";
+    let newest = "This program is the newest beta already: 0.1.1-beta.2";
+    let told = home.works(&["update"]).await;
+    assert!(told.contains(newest) && !told.contains(hint), "{told}");
+    home.publish("0.1.1", server, "2026-12-10");
+    let told = home.works(&["update"]).await;
+    assert!(
+        told.contains(newest)
+            && told.contains("The stable version 0.1.1 is out")
+            && told.contains(hint),
+        "{told}"
+    );
+    home.works(&["update", "stable"]).await;
+    assert_eq!(home.versions().await, both("0.1.1", "0.1.1"));
 }
 
 #[tokio::test]

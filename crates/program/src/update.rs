@@ -138,11 +138,19 @@ fn update_program(
     wanted: &Wanted,
 ) -> anyhow::Result<Option<PathBuf>> {
     let here = release.version();
+    let mut stable = None;
     let (name, kind) = match wanted {
         Wanted::Exactly(name) | Wanted::OfServer(name) => (name.clone(), None),
         Wanted::Newest { beta } => {
             let kind = if *beta { "beta" } else { "stable version" };
-            let Some(name) = github.newest(*beta)? else {
+            let newest = github.newest()?;
+            let name = if *beta {
+                stable = newest.stable;
+                newest.beta
+            } else {
+                newest.stable
+            };
+            let Some(name) = name else {
                 println!("There is no {kind} yet, so this program keeps {here}.");
                 return Ok(None);
             };
@@ -153,6 +161,18 @@ fn update_program(
         match kind {
             Some(kind) => println!("This program is the newest {kind} already: {here}"),
             None => println!("This program has version {here} already."),
+        }
+        // Otherwise, whoever began with a beta would never hear that stable versions are out.
+        // Nothing depends on this, so it doesn't matter why it can't be found out.
+        let has_all = |stable: &str| {
+            let version = github.version(stable)?;
+            github.has_all(release.commit(), &version.commit)
+        };
+        if let Some(stable) = stable.filter(|stable| has_all(stable).unwrap_or(false)) {
+            println!(
+                "The stable version {stable} is out, and has everything that this beta has. To follow stable versions from \
+                 now on: oc-swarm update stable"
+            );
         }
         return Ok(None);
     }
