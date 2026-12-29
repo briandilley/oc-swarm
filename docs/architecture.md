@@ -215,7 +215,8 @@ flowchart LR
   machine, the first process makes the device. For a container, another one of ours does, which
   lives for about half a second. See
   [ADR 0052](adr/0052-programs-connect-without-knowing-the-proxy.md).
-- Agent daemons always use the proxy, whatever their owner's machine has, and get no device.
+- Agent daemons always use the proxy, whatever their owner's machine has, and get no device. For one directly on a Mac, which no
+  Mac offers yet, the helper opens a port instead of the socket, and has macOS close everything else.
 - Every start sets the network anew. The worker compares what each sandbox has with what its
   machine should have. If it has to lose the normal network, the worker stops it at once and
   starts it again. If it could get it, that waits for its next start.
@@ -886,6 +887,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Virtual machines are small and have one connection](adr/0019-small-virtual-machines-with-one-connection.md)
 - [Sandboxes directly on a host have an account each](adr/0054-sandboxes-directly-on-a-host-have-an-account-each.md)
 - [Accounts on a Mac stay with one person](adr/0067-accounts-on-a-mac-stay-with-one-person.md), which no Mac offers yet
+- [An agent on a Mac runs under a profile of macOS](adr/0068-an-agent-on-a-mac-runs-under-a-profile-of-macos.md), the same
 - [Repositories only give agents text](adr/0020-repositories-only-give-agents-text.md)
 - [Interrupted work waits for its owner](adr/0021-interrupted-work-waits-for-its-owner.md)
 - [The server makes its own certificate](adr/0022-the-server-makes-its-own-certificate.md)
