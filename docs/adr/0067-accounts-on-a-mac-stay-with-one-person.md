@@ -49,6 +49,11 @@ before somebody turns this on for a Mac.
 - **Only a person can remove the accounts,** in Terminal on that Mac. The guide for removing a host has to have these commands. We
   haven't tried them yet.
 - The page can't say that a sandbox on a Mac was deleted completely.
+- **Several people can share a Mac, also at the same time.** The project's owner decided that. We don't say that Apple's
+  [license](https://www.apple.com/legal/sla/docs/macOSSequoia.pdf) allows it, so whoever runs a Mac as a host has to check that for
+  themselves. Section 2B lets a company or school share a Mac between several people. But 2J says that "only one user may use the
+  Apple Software at a time", with exceptions, and 2I excludes "time-sharing", also within an organization. The license for macOS
+  26 says the same.
 
 ## What we decided against
 
@@ -60,15 +65,11 @@ before somebody turns this on for a Mac.
 - **A new account for each sandbox, never used again.** It is the cleanest, but accounts would pile up until an administrator
   removes them by hand.
 - **A virtual machine with macOS for each sandbox.** It keeps more apart and can be deleted completely. But Apple's
-  [license](https://www.apple.com/legal/sla/docs/macOSSequoia.pdf) allows only two on a Mac (section 2B), and each needs its own macOS and
+  license allows only two on a Mac (section 2B), and each needs its own macOS and
   Xcode. It stays possible as another backend.
 
 ## Still open
 
-- **Whether Apple's license allows this for several people at once.** Section 2B lets a company or school share a Mac between several people. But
-  2J says that "only one user may use the Apple Software at a time", with exceptions, and 2I excludes "time-sharing", also within an
-  organization. The license for macOS 26 says the same. We can't judge that. It has to be answered before several people can
-  use one Mac.
 - Whether simulators also work after a restart, before anybody signs in at the screen.
 - Building with Xcode itself, and tests that press buttons. So far only its compiler and the simulator were tried.
 - Whether other versions of macOS leave the same folders. The list has to be checked for each one.

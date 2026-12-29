@@ -4,6 +4,10 @@ A Mac with Docker can be a host too. Its sandboxes are Linux containers, as on a
 can't use Xcode, so agents can't build iPhone apps there yet.** [Virtual machines](virtual-machines.md)
 and sandboxes [directly on the host](directly-on-a-host.md) also need a Linux host.
 
+Agents that work directly on a Mac are [planned](https://github.com/briandilley/oc-swarm/issues/51). Before you let those of several people share
+one, check for yourself whether [Apple's license for macOS](https://www.apple.com/legal/sla/docs/macOSSequoia.pdf) allows that. It says that "only one user may
+use the Apple Software at a time", with exceptions.
+
 Some of our tests run with Docker Desktop on a Mac with an Intel processor. On one with Apple silicon, we have
 built the worker, but **nobody has used one as a host yet, or tried the service below on any Mac.**
 
