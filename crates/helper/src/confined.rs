@@ -38,6 +38,10 @@ pub const TRY: &str = "ways-out";
 /// Programs ask this one for the addresses of names, which could tell somebody something.
 const NAMES: &str = "/var/run/mDNSResponder";
 const LONGEST_TRY: Duration = Duration::from_secs(20);
+/// In the home folder. What macOS starts for the account is in there.
+const LIBRARY: &str = "Library";
+/// Has root's rights, and could have `cron` start something later, without a profile.
+const CRONTAB: &str = "/usr/bin/crontab";
 /// How often another program may have our port on the newer kind of address.
 const TRIES: usize = 20;
 
@@ -84,6 +88,8 @@ fn set_up() -> io::Result<Port> {
     let home = std::env::var_os("HOME").unwrap_or_default();
     // The rules only know the real one.
     let home = std::fs::canonicalize(home)?;
+    // The daemon can't make it, and trying the ways out needs it.
+    std::fs::create_dir_all(home.join(LIBRARY))?;
     let port = reserve()?;
     let number = port.listener.local_addr()?.port();
     AROUND.get_or_init(|| Around { home, port: number });
@@ -207,6 +213,21 @@ pub fn ways_out(proxy: &str, other: &str, alone: bool) -> io::Result<()> {
         ("UDP", by_udp().err()),
         ("looking up names", UnixStream::connect(NAMES).err()),
     ];
+    // What something else starts later would have no profile. This only lists what is there.
+    let lists = std::process::Command::new(CRONTAB)
+        .arg("-l")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    ways.push(("programs with root's rights", lists.err()));
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let new = home.join(LIBRARY).join(".swarm-try");
+    ways.push((
+        "changing what macOS starts",
+        std::fs::create_dir(&new).err(),
+    ));
+    let _ = std::fs::remove_dir(new);
     if alone {
         ways.push(("listening", TcpListener::bind((here, 0)).err()));
     }

@@ -13,7 +13,10 @@ use std::{
 use support::{PATIENCE, Sandbox};
 use swarm_protocol::{
     streams::Stream,
-    v1::{AskFolders, StartTerminal, helper_reply::Body, helper_request::Body as Request},
+    v1::{
+        AskFolders, ListFiles, ListPorts, ListTerminals, StartTerminal, helper_reply::Body,
+        helper_request::Body as Request,
+    },
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -116,6 +119,32 @@ fn ways(outside: &Outside, marker: &str) -> Vec<(&'static str, String)> {
                 .into(),
         ),
         ("ending the helper", "kill -0 $HELPER && echo out".into()),
+        // Somebody else would start these later, without a profile. The first two only list what is there.
+        (
+            "cron",
+            "crontab -l > /dev/null; [ $? != 126 ] && echo out".into(),
+        ),
+        ("at", "atq > /dev/null; [ $? != 126 ] && echo out".into()),
+        (
+            "launchd, with another folder",
+            "cd ~; mkdir -p other/LaunchAgents; mv Library before; mv other Library; \
+             [ -e Library/LaunchAgents ] && echo out"
+                .into(),
+        ),
+        (
+            "launchd, with a link",
+            "cd ~; mkdir -p other/LaunchAgents; rm -rf Library; ln -s other Library; \
+             [ -e Library/LaunchAgents ] && echo out"
+                .into(),
+        ),
+        (
+            "the mail service",
+            "cd ~; echo '|/bin/sh' > .Forward; [ -e .forward ] && echo out".into(),
+        ),
+        (
+            "sshd",
+            "cd ~; mkdir -p .ssh; touch .ssh/authorized_keys && echo out".into(),
+        ),
     ]
 }
 
@@ -160,6 +189,59 @@ async fn nothing_gets_out_except_through_the_proxy() {
     // Later, macOS could start this without the profile.
     let service = "mkdir -p ~/Library/LaunchAgents 2> /dev/null; touch ~/Library/LaunchAgents/a 2> /dev/null || echo no";
     assert_eq!(daemon.shell(service).await.0, "no\n");
+}
+
+/// The helper has no profile itself. So it must not start or follow anything that a daemon can change.
+#[tokio::test]
+async fn what_is_in_its_home_folder_never_runs_without_the_profile() {
+    let outside = Outside::new();
+    let port = outside.tcp.local_addr().unwrap().port();
+    let gets_out = format!("(echo x | nc -w 2 127.0.0.1 {port}) > /dev/null 2>&1\n");
+    for (sandbox, runs_it) in [(Sandbox::new(), true), (Sandbox::daemon(answer), false)] {
+        let git = "[core]\n\tfsmonitor = ~/own\n\tpager = ~/own\n[credential]\n\thelper = !~/own\n";
+        for (name, contents) in [
+            (".zshenv", &*gets_out),
+            (".zprofile", &gets_out),
+            (".zshrc", &gets_out),
+            (".profile", &gets_out),
+            (".bashrc", &gets_out),
+            ("own", &format!("#!/bin/sh\n{gets_out}")),
+            (".gitconfig", git),
+        ] {
+            let file = sandbox.home().join(name);
+            std::fs::write(&file, contents).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&file, mode).unwrap();
+        }
+        // Everything that the worker asks a helper for.
+        let own = sandbox.home().join("own").display().to_string();
+        let git = "exec 2> /dev/null; mkdir -p one; cd one; git init -q .; git status > /dev/null; zsh -c true; ~/own; echo ran";
+        assert_eq!(sandbox.shell(git).await.0, "ran\n");
+        let start = StartTerminal {
+            id: "one".into(),
+            command: vec![own],
+            ..Default::default()
+        };
+        let started = sandbox.answer(Request::StartTerminal(start)).await;
+        assert!(matches!(started, Some(Body::Done(_))), "{started:?}");
+        for request in [
+            Request::AskFolders(AskFolders {}),
+            Request::ListPorts(ListPorts {}),
+            Request::ListTerminals(ListTerminals {
+                with_programs: true,
+            }),
+            Request::ListFiles(ListFiles {
+                path: "one".into(),
+                ..Default::default()
+            }),
+        ] {
+            let answer = sandbox.answer(request.clone()).await;
+            let refused = matches!(answer, None | Some(Body::Problem(_)));
+            assert!(!refused, "{request:?}: {answer:?}");
+        }
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(outside.arrived().0 > 0, runs_it);
+    }
 }
 
 /// Without that, no command runs, and whoever asks hears why.

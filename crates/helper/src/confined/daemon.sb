@@ -7,7 +7,13 @@
 (deny network* system-socket)
 ; Services of macOS connect for whoever asks them, look up names, or start programs that have no profile.
 (deny mach-lookup mach-priv-task-port mach-task-name appleevent-send lsopen job-creation file-mount)
-(deny file-write* (subpath (string-append (param "HOME") "/Library/LaunchAgents")))
+; Others read these later, without a profile: launchd starts what is in Library/LaunchAgents, the mail
+; service what .forward names, and sshd lets in whoever .ssh names. All of Library, because another folder
+; or a link could get its name.
+(deny file-write*
+  (subpath (string-append (param "HOME") "/Library"))
+  (subpath (string-append (param "HOME") "/.ssh"))
+  (prefix (string-append (param "HOME") "/.forward")))
 ; Whatever runs without a profile stays out of reach, such as the helper.
 (deny signal)
 (allow signal (target same-sandbox))
