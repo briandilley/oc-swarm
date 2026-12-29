@@ -129,6 +129,13 @@ li strong { color: var(--text); }
 
 .split { display: grid; gap: 2rem 3rem; }
 .text-first > div:first-child { display: grid; gap: 1.1rem; align-content: center; }
+.start > div { display: grid; gap: 1.1rem; align-content: start; justify-items: start; }
+.start > div > .commands { margin-top: 0; width: 100%; }
+
+/* What only some people need. */
+summary { width: fit-content; padding-block: 0.6rem; font-weight: 600; cursor: pointer; }
+summary:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+details[open] > summary { margin-bottom: 0.8rem; }
 blockquote { padding: 1rem 1.2rem; background: var(--note); border-radius: 14px; font-size: 1.1rem; }
 
 figure { display: grid; gap: 0.8rem; align-content: start; }
@@ -162,6 +169,8 @@ thead th, td { color: var(--quiet); }
 .commands pre { overflow-x: auto; padding: 1.2rem 1.4rem; line-height: 1.8; }
 /* One command, which shows all of itself and leaves room for its button. */
 .commands.whole pre { padding-right: 7.5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The second line is short, so the button only needs room there. */
+.commands.two pre { padding-right: 1.4rem; }
 .commands.whole span { white-space: nowrap; }
 .commands code { padding: 0; background: none; }
 .commands button { position: absolute; right: 0.7rem; bottom: 0.7rem; padding: 0.5rem 1rem; background: var(--yellow); color: var(--ink); }
@@ -324,5 +333,7 @@ footer { margin-top: 5rem; }
   .picture-first { grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); }
   .text-first { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
   .even { grid-template-columns: 1fr 1fr; }
+  .start { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .start > .steps { grid-area: 1 / 2 / 3; align-content: start; }
   .phones { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
 }
