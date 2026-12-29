@@ -163,7 +163,7 @@ fn update_program(
         Wanted::Exactly(name) | Wanted::OfServer(name) => (name.clone(), None),
         Wanted::Newest { beta } => {
             let kind = if *beta { "beta" } else { "stable version" };
-            let newest = github.newest()?;
+            let newest = github.newest(*beta)?;
             let name = if *beta {
                 stable = newest.stable;
                 newest.beta

@@ -43,6 +43,10 @@ export function api(path, repository, versions) {
   const [what, ...rest] = path.slice(start.length).split("?")[0].split("/")
   const tagOf = ({ name }) => Buffer.from(name.padEnd(20).slice(0, 20)).toString("hex")
   const answer = (value) => value && JSON.stringify(value)
+  if (what === "releases" && rest[0] === "latest") {
+    const stable = versions.find(({ name }) => !name.includes("-"))
+    return answer(stable && { tag_name: `v${stable.name}`, draft: false, prerelease: false })
+  }
   if (what === "releases" && rest.length === 0)
     return answer(
       versions.map(({ name }, older) => ({

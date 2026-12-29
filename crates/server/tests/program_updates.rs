@@ -10,7 +10,7 @@ use std::{
     process::Command,
 };
 
-use serde_json::json;
+use serde_json::{Value, json};
 use support::{
     browser::{Browser, PASSWORD, choice, done},
     installation::{Ended, Installation},
@@ -27,6 +27,11 @@ fn commit(version: &str) -> String {
 
 fn make_executable(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn released(version: &str, day: &str) -> Value {
+    json!({ "tag_name": format!("v{version}"), "draft": false, "prerelease": version.contains("beta"),
+        "published_at": format!("{day}T00:00:00Z"), "body": "What changed" })
 }
 
 struct Home {
@@ -98,23 +103,39 @@ impl Home {
             &format!("{lines}download program amd64 sha256:{sum} {size}\n"),
         );
 
-        let list = home.path("stand-in/files/about/releases?per_page=100");
-        let all =
-            fs::read(&list).map_or_else(|_| json!([]), |all| serde_json::from_slice(&all).unwrap());
-        let mut all = all.as_array().unwrap().clone();
+        let mut all = self.all();
         // Whatever versions are here already.
         for older in &all {
             let older = older["tag_name"].as_str().unwrap()[1..].to_owned();
             self.compare(&older, version, "ahead");
             self.compare(version, &older, "behind");
         }
-        all.insert(
-            0,
-            json!({ "tag_name": format!("v{version}"), "draft": false, "prerelease": version.contains("beta"),
-                "published_at": format!("{day}T00:00:00Z"), "body": "What changed" }),
-        );
-        fs::write(list, serde_json::to_vec(&all).unwrap()).unwrap();
+        all.push(released(version, day));
+        self.list(all);
         program
+    }
+
+    fn all(&self) -> Vec<Value> {
+        let all = fs::read(self.installation.path("stand-in/all"));
+        all.map_or_else(|_| Vec::new(), |all| serde_json::from_slice(&all).unwrap())
+    }
+
+    /// GitHub sorts them by name, as text, and gives at most 100 at once. It says which stable one is the latest.
+    fn list(&self, mut all: Vec<Value>) {
+        let about = self.installation.path("stand-in/files/about");
+        let all_of_them = serde_json::to_vec(&all).unwrap();
+        fs::write(self.installation.path("stand-in/all"), all_of_them).unwrap();
+        let latest = all.iter().rfind(|one| one["prerelease"] == false);
+        if let Some(latest) = latest {
+            fs::create_dir_all(about.join("releases")).unwrap();
+            fs::write(about.join("releases/latest"), latest.to_string()).unwrap();
+        }
+        all.sort_by_key(|one| std::cmp::Reverse(one["tag_name"].as_str().unwrap().to_owned()));
+        for page in 0..=all.len() / 100 {
+            let on_it: Vec<_> = all.iter().skip(page * 100).take(100).collect();
+            let name = format!("releases?per_page=100&page={}", page + 1);
+            fs::write(about.join(name), serde_json::to_vec(&on_it).unwrap()).unwrap();
+        }
     }
 
     fn tag(&self, version: &str, lines: &str) {
@@ -384,6 +405,9 @@ async fn it_follows_what_someone_chose_and_never_goes_back() {
     home.works(&["update"]).await;
     assert_eq!(home.versions().await, both("0.1.0", "0.1.0"));
 
+    // So many that the newest ones are only on GitHub's second page.
+    let others = (1..=120).map(|number| released(&format!("0.1.1-beta.9{number}"), "2026-11-01"));
+    home.list(others.chain(home.all()).collect());
     home.publish("0.1.1-beta.1", server, "2026-12-08");
     home.publish("0.1.1-beta.2", server, "2026-12-09");
     home.works(&["update"]).await;
