@@ -26,7 +26,9 @@ opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#main::path:
 
 If OpenCode is open, close it. Then:
 
-1. Run `opencode` as usual, then `/swarm`, and enter the server's address.
+1. Run `opencode` as usual. Its first screen says **This computer isn't connected to a swarm** until you connect it.
+   Run `/swarm`, and enter the server's address. If you don't have one, ask whoever runs your swarm for it and for an account, or
+   [set up your own](setup.md). If an address doesn't work, the dialog stays open and says why.
 2. If the server made its own certificate, OpenCode shows a **fingerprint**. Compare it with the one that `./deploy/start` printed,
    or the one on the server's page in a browser where you're signed in. Type `yes` if they're
    the same. From then on, OpenCode sends nothing to any other server at that address.

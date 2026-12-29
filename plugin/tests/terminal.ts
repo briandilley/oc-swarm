@@ -271,6 +271,20 @@ export class Terminal {
     }
   }
 
+  /** Waits until the dialog with a title says something. What is beside it on the screen doesn't count. */
+  async says(title: string, expected: string) {
+    const deadline = Date.now() + PATIENCE
+    for (;;) {
+      const lines = this.text().split("\n")
+      const top = lines.findIndex((line) => new RegExp(`${title} +esc`).test(line))
+      const [from, to] = [lines[top]?.indexOf(title), (lines[top]?.indexOf(" esc") ?? 0) + 4]
+      const dialog = lines.slice(Math.max(top, 0)).map((line) => line.slice(from, to))
+      if (top >= 0 && dialog.join(" ").replace(/\s+/g, " ").includes(expected)) return
+      if (Date.now() > deadline) throw new Error(`the dialog ${title} never said ${expected}:\n${this.text()}`)
+      await sleep(50)
+    }
+  }
+
   async hides(text: string) {
     const deadline = Date.now() + PATIENCE
     while (this.text().includes(text)) {

@@ -13,6 +13,7 @@ import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
 import { PRIVACY } from "./chatgpt.ts"
 import { configured } from "./configured.ts"
+import { askForServer } from "./connect.tsx"
 import type { Answer, Question } from "./conversation.ts"
 import { detailsOf } from "./details.ts"
 import { type Dropped, keepWhole, onDrop } from "./drop.ts"
@@ -136,6 +137,9 @@ export class Swarm {
   latest = ""
   /** Where the person is signed in. */
   server = ""
+  /** Whether it is known that nobody is signed in here. */
+  readonly isOutside: () => boolean
+  private readonly setOutside: (outside: boolean) => void
   /** What was on its way when the connection was lost, until it is known whether it arrived:
    * an answer to a plan or to a question. */
   readonly unsure: () => ReadonlySet<string>
@@ -170,6 +174,7 @@ export class Swarm {
     const [lost, setLost] = createSignal(false)
     this.lost = lost
     this.link = new Link(setLost)
+    ;[this.isOutside, this.setOutside] = createSignal(false)
     ;[this.unsure, this.setUnsure] = createSignal<ReadonlySet<string>>(new Set())
     ;[this.asking, this.setAsking] = createSignal<Asking[]>([])
     ;[this.onPage, this.setShown] = createSignal("")
@@ -219,6 +224,7 @@ export class Swarm {
     })
     this.stopped.signal.addEventListener("abort", forget)
     void this.tellProblem()
+    void load().then((account) => this.setOutside(!account))
     this.seen = seenIn(this.context)
     this.sharing = new Sharing({
       keep: this.context.storage.store<Kept>("sharing", { initial: { choices: [], allowed: [] } }),
@@ -839,6 +845,8 @@ export class Swarm {
       await pace.rest(worked, signal)
       const account = await load()
       if (signal.aborted) return
+      // Another OpenCode may have signed in or out.
+      this.setOutside(!account)
       worked = true
       if (!account || account.token === refused) {
         this.setAsking([])
@@ -1229,6 +1237,7 @@ export class Swarm {
 
   /** Someone else may sign in next. */
   private forgetAll(account: Account) {
+    this.setOutside(true)
     this.ports.closeAll()
     void this.sharing?.signIns.endOf(accountOf(account)).catch(() => {})
     this.known = []
@@ -1247,54 +1256,61 @@ export class Swarm {
   }
 
   private async signIn(before: Server = { server: "" }) {
-    const { dialog } = this.context.ui
-    let { server } = before
-    let mistake: string | undefined
+    let { server: address } = before
+    let problem: string | undefined
     for (;;) {
-      const typed = await dialog.prompt({
-        title: "Connect to your swarm",
-        description: mistake ?? "Enter the address of the server.",
-        placeholder: "https://swarm.example",
-        value: server,
+      const found = await askForServer(this.context, this.stopped.signal, {
+        address,
+        isNew: !before.server,
+        problem,
+        connect: async (typed) => {
+          address = parseAddress(typed)
+          // Better to find out now than after the code was used.
+          await prepare()
+          return this.askForCode(address === before.server ? before : { server: address })
+        },
       })
-      if (!typed?.trim()) return
-      server = typed
+      if (!found) return
       try {
-        const address = parseAddress(typed)
-        // Better to find out now than after the code was used.
-        await prepare()
-        const found = await this.ownServer(address === before.server ? before : { server: address })
-        if (!found) return
-        this.waiting = { ...found, shown: false }
+        const waiting = found instanceof Unknown ? await this.compare(address, found) : found
+        if (!waiting) return
+        this.waiting = { ...waiting, shown: false }
         break
       } catch (error) {
         if (!(error instanceof Problem)) throw error
-        mistake = error.message
+        problem = error.message
       }
     }
     void this.explain(() => this.wait(this.waiting!))
     await this.showCode(this.waiting)
   }
 
-  /** Asks a server for a code. If only its fingerprint says whose it is, the person has to
-   * compare that first. */
-  private async ownServer(to: Server): Promise<(Started & Server) | undefined> {
+  /** Asks a server for a code. Returns its fingerprint instead if only that says whose it is. */
+  private async askForCode(to: Server): Promise<(Started & Server) | Unknown> {
     try {
-      const started = await this.patiently(start(to, hostname().replace(/\.local$/, "")))
+      const started = await start(to, hostname().replace(/\.local$/, ""))
       return { ...started, ...whereIs(to) }
     } catch (error) {
-      if (!(error instanceof Unknown)) throw error
-      const answer = await this.context.ui.dialog.prompt({
-        title: "Is this your server?",
-        description:
-          `Its fingerprint is\n\n${inFours(error.fingerprint)}\n\n` +
-          `Compare it with the one in the terminal where the server was started, or at ${to.server}/device in a browser ` +
-          "where you're signed in. If they differ, someone may be pretending to be your server.\n\n" +
-          "Type yes if they're the same.",
-      })
-      if (answer?.trim().toLowerCase() !== "yes") return
-      return this.ownServer({ server: to.server, fingerprint: error.fingerprint })
+      if (error instanceof Unknown) return error
+      throw error
     }
+  }
+
+  /** Has the person compare the fingerprint of a server before it gets anything. */
+  private async compare(server: string, { fingerprint }: Unknown): Promise<(Started & Server) | undefined> {
+    const answer = await this.context.ui.dialog.prompt({
+      title: "Is this your server?",
+      description:
+        `Its fingerprint is\n\n${inFours(fingerprint)}\n\n` +
+        `Compare it with the one in the terminal where the server was started, or at ${server}/device in a browser ` +
+        "where you're signed in. If they differ, someone may be pretending to be your server.\n\n" +
+        "Type yes if they're the same.",
+    })
+    if (answer?.trim().toLowerCase() !== "yes") return
+    const started = await this.patiently(this.askForCode({ server, fingerprint }))
+    // Its key changed since a moment ago.
+    if (started instanceof Unknown) throw started
+    return started
   }
 
   private async showCode(waiting: Waiting) {
@@ -1343,6 +1359,7 @@ export class Swarm {
       await signOut(account).catch(() => {})
       throw error
     }
+    this.setOutside(false)
     if (shown) {
       this.context.ui.dialog.clear()
       return this.opens()

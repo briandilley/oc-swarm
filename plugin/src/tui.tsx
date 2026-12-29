@@ -10,6 +10,7 @@ import { Asleep } from "./asleep.tsx"
 import { Banner } from "./banner.tsx"
 import { onChoice } from "./choosing.ts"
 import { NO_ASIDE } from "./native-session.ts"
+import { NotJoined } from "./not-joined.tsx"
 import { PlanPage } from "./plan.tsx"
 import { QuestionPage } from "./question-page.tsx"
 import { Sessions } from "./sessions.tsx"
@@ -54,6 +55,7 @@ export default Plugin.define({
         ),
       }),
       slot({ append: "session.composer.top", render: (session) => <Turn swarm={swarm} session={session.sessionID} /> }),
+      slot({ append: "home.footer", render: () => <NotJoined swarm={swarm} /> }),
       slot({ append: "app", render: () => <Banner swarm={swarm} /> }),
       slot({ append: "session.composer.top", render: () => <Asleep swarm={swarm} /> }),
       slot({
