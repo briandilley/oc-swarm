@@ -23,6 +23,8 @@ if [ "${1-}" = --complete ] && [ -n "$no_machines" ]; then
 fi
 
 node docs/check.mjs
+# What people run with `curl | sh`, in the shells that they have.
+node --test site/tests/install.test.mjs
 
 # The server includes the built pages, so they come first.
 (
