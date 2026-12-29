@@ -681,7 +681,8 @@ second_half() {
 with_the_program() {
   step "a host with the program oc-swarm"
   ask DELETE "/hosts/$host"
-  wait_for 'journalctl -q -o cat -u swarm-worker | grep -q "removed this host"' 60
+  # Its log already says so about the host before this one.
+  wait_for 'journalctl -q -o cat -u swarm-worker | grep -E " online |removed this host" | tail -n 1 | grep -q removed' 60
   works '' ./deploy/host --remove
   rm -r $state /home/alex/oc-swarm
   mkdir /home/alex/oc-swarm && chown alex: /home/alex/oc-swarm
