@@ -55,3 +55,7 @@ echo "$sum  $archive" | $check -c - >/dev/null || {
 }
 tar -xzOf "$archive" "$folder/rg" >"$new"
 mv "$new" "target/sandbox/rg-$name"
+{
+  echo "ripgrep $version, https://github.com/BurntSushi/ripgrep"
+  tar -xzOf "$archive" "$folder/LICENSE-MIT"
+} > target/sandbox/rg-license.txt

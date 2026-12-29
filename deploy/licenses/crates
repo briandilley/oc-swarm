@@ -1,0 +1,65 @@
+#!/bin/sh
+# Prints the licenses of everything that Cargo built into programs of ours, with their texts, as packages.mjs does for npm:
+#   ./deploy/licenses/crates swarm-server
+# It has to run where they were built, because it reads the source that Cargo got.
+set -eu
+cd "$(dirname "$0")/../.."
+known='0BSD|Apache-2.0|BSD-2-Clause|BSD-3-Clause|BSL-1.0|CC0-1.0|CDLA-Permissive-2.0|ISC|LLVM-exception|MIT|MIT-0|MPL-2.0|Unicode-3.0|Unlicense|Zlib'
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+
+for package; do
+  cargo tree --locked --offline -p "$package" -e normal --prefix none -f '{p}|{l}|{r}'
+done > "$temp/all"
+# Ours have a folder instead of a source.
+sed 's/ (\*)$//' "$temp/all" | grep -v '^[^|]* (/' | sed 's/ (proc-macro)//' | sort -u > "$temp/crates"
+[ -s "$temp/crates" ] || { echo "Cargo doesn't say what is in $*." >&2; exit 1; }
+while IFS='|' read -r crate license repository; do
+  if [ -z "$license" ] || echo "$license" | tr -d '()' | sed -E 's# (AND|OR|WITH) |/#\n#g' | tr -d ' ' | grep -vxE "$known" >&2; then
+    echo "Nobody has checked whether the license of $crate lets us pass it on. Read it, and then change deploy/licenses/crates." >&2
+    exit 1
+  fi
+  name=${crate%% v*} version=${crate##* v}
+  echo "$name $version: $license, ${repository:-https://crates.io/crates/$name/$version}"
+  for file in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$name-$version"/*; do
+    case $(basename "$file" | tr '[:upper:]' '[:lower:]') in
+      license* | licence* | unlicense* | copying* | notice* | copyright*) [ -f "$file" ] || continue ;;
+      *) continue ;;
+    esac
+    sum=$(sha256sum < "$file" | cut -d ' ' -f 1)
+    cp "$file" "$temp/$sum.text"
+    printf '%s, ' "$name $version" >> "$temp/$sum.names"
+  done
+done < "$temp/crates"
+ls "$temp"/*.text > /dev/null
+cat <<'END'
+
+The source of each is at https://crates.io/. The text of MPL-2.0 is at https://mozilla.org/MPL/2.0/.
+END
+for text in "$temp"/*.text; do
+  printf '\n%s\n%s\n\n' -------------------------------------------------------------------------------- \
+    "$(sed 's/, $//' "${text%.text}.names")"
+  cat "$text"
+done
+printf '\n%s\n%s\n\n' -------------------------------------------------------------------------------- "Rust's own library"
+sed -e 's/<[^>]*>//g' -e '/^[[:space:]]*$/d' "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
+cat <<'END'
+
+--------------------------------------------------------------------------------
+musl, https://musl.libc.org/
+
+Copyright © 2005-2020 Rich Felker, et al.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+END

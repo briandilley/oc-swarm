@@ -4,4 +4,7 @@
 FROM buildpack-deps:stable-scm
 ADD --chmod=644 https://cli.github.com/packages/githubcli-archive-keyring.gpg /etc/apt/keyrings/github.gpg
 RUN echo "deb [signed-by=/etc/apt/keyrings/github.gpg] https://cli.github.com/packages stable main" \
-      > /etc/apt/sources.list.d/github.list && apt-get update && apt-get install -y gh
+      > /etc/apt/sources.list.d/github.list && apt-get update && apt-get install -y gh && \
+    { echo "GitHub's gh: see gh licenses. Debian's packages, with licenses in /usr/share/doc and the source at:"; \
+      dpkg-query -W -f '${Package} ${Version}: https://snapshot.debian.org/package/${source:Package}/${source:Version}/\n'; } \
+      > /licenses.txt

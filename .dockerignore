@@ -5,6 +5,8 @@
 !/plugin
 !/web
 !/agent
+!/LICENSE
+!/deploy/licenses
 /plugin/node_modules
 /web/node_modules
 /web/dist

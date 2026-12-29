@@ -8,6 +8,8 @@ COPY plugin/src ../plugin/src
 # One of the tests uses it, and building checks those too.
 COPY plugin/tests/model-server.ts ../plugin/tests/model-server.ts
 RUN npm run build
+COPY deploy/licenses /licenses
+RUN node /licenses/packages.mjs . > /licenses.txt
 
 # The agent daemon with OpenCode in it, which hosts get from the server. This stage keeps its source
 # and tests, and the last one only takes the program.
@@ -22,6 +24,8 @@ COPY plugin/tests/model-server.ts ../plugin/tests/model-server.ts
 COPY crates/protocol ../crates/protocol
 COPY crates/worker/src/claude.rs ../crates/worker/src/claude.rs
 RUN node build.mjs && gzip -9 < ../target/sandbox/agent-daemon.mjs > /agent-daemon.mjs.gz
+COPY deploy/licenses /licenses
+RUN node /licenses/packages.mjs . > /licenses.txt
 
 FROM rust:1.95-alpine AS build
 RUN apk add --no-cache musl-dev
@@ -35,6 +39,12 @@ COPY --from=pages /src/web/dist web/dist
 ARG SWARM_VERSION=
 ENV SWARM_VERSION=$SWARM_VERSION
 RUN cargo build --release --locked -p swarm-server
+# Most licenses of what is in there ask that their text comes along.
+COPY LICENSE ./
+COPY deploy/licenses deploy/licenses
+COPY --from=pages /licenses.txt /pages.txt
+COPY --from=agent /licenses.txt /agent.txt
+RUN ./deploy/licenses/crates swarm-server > /crates.txt && cat LICENSE /crates.txt /pages.txt /agent.txt > /licenses.txt
 
 # The worker with everything that has to be next to it, for ./deploy/host. The server's images don't
 # have this, so building those skips it.
@@ -44,6 +54,9 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY --from=agent /src/target/sandbox/agent-daemon.mjs /host/
+COPY LICENSE ./
+COPY deploy/licenses deploy/licenses
+COPY --from=agent /licenses.txt /agent.txt
 ARG SWARM_VERSION=
 ENV SWARM_VERSION=$SWARM_VERSION
 # What Cargo has built stays on this computer, so that an update takes less time. It goes by the times of
@@ -53,7 +66,9 @@ RUN --mount=type=cache,id=swarm-worker-target,target=/src/target,sharing=locked 
   find crates -type f -exec touch {} + && \
   cargo build --release --locked -p swarm-worker && ./crates/helper/build && \
   arch=$(uname -m) && cp target/release/swarm-worker "target/sandbox/swarm-helper-$arch" \
-    "target/sandbox/rg-$arch" /host/ && strip /host/swarm-worker
+    "target/sandbox/rg-$arch" /host/ && strip /host/swarm-worker && \
+  ./deploy/licenses/crates swarm-worker swarm-helper > /crates.txt && \
+  cat LICENSE target/sandbox/rg-license.txt /crates.txt /agent.txt > /host/licenses.txt
 
 FROM scratch AS host
 COPY --from=worker /host /
@@ -64,9 +79,21 @@ COPY --from=worker /host /
 FROM agent AS builder-source
 RUN rm -rf node_modules
 
+FROM node:24-alpine AS license-texts
+RUN apk add --no-cache spdx-licenses-text
+
 FROM node:24-alpine AS builder-files
 RUN apk add --no-cache git openssl
 COPY --from=builder-source /src /swarm
+# Alpine's packages come without the texts of their licenses.
+COPY LICENSE /tmp/
+COPY --from=license-texts /usr/share/spdx/text /tmp/texts
+RUN cd /tmp && { cat LICENSE; printf '\n%s\n' "Node's license is in /usr/local/LICENSE. The other programs are Alpine's packages:"; \
+  awk -F: '/^P:/ { name = $2 } /^V:/ { version = $2 } /^L:/ { license = $2 } \
+    /^c:/ { print name " " version ": " license ", https://gitlab.alpinelinux.org/alpine/aports/-/tree/" $2 }' /lib/apk/db/installed; \
+  for one in GPL-2.0-only GPL-3.0-only LGPL-2.1-only LGPL-3.0-only Apache-2.0 MPL-2.0 MIT BSD-2-Clause BSD-3-Clause Zlib curl; do \
+    printf '\n%s\n%s\n\n' ---------------------------------------- "$one"; cat "texts/$one.txt" || exit 1; done; } > /licenses.txt && \
+  rm -r LICENSE texts
 # Nobody can read this program, only run it. Then Linux also keeps everything else in the container out
 # of the process that it runs in. See `agent/builder.mjs`.
 RUN chmod 711 /usr/local/bin/node && chmod -R a+rX /swarm && node /swarm/agent/builder.mjs check && \
@@ -84,6 +111,7 @@ CMD ["node", "--disable-sigusr1", "/swarm/agent/builder.mjs"]
 FROM scratch
 COPY --from=build /src/target/release/swarm-server /swarm-server
 COPY --from=agent /agent-daemon.mjs.gz /agent-daemon.mjs.gz
+COPY --from=build /licenses.txt /licenses.txt
 # A new volume gets the owner of this folder, and the server makes a socket there.
 COPY --from=builder-files --chown=65532:65532 /run/builder /run/builder
 ENV SWARM_AGENT_PROGRAM=/agent-daemon.mjs.gz
