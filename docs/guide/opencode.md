@@ -45,10 +45,13 @@ If the plugin's line is still in `cli.json`, from an earlier version, move it. O
 yet says **Set up**, and choosing it opens the web page for that. You do it once for each machine.
 
 **Choose a machine to start a session there,** then an AI connection and a model. If a Claude plan needs you to sign in, the list
-says so, and choosing it opens the right page. In a Git repository, OpenCode suggests its address and branch for the agent. Before anything starts, OpenCode shows which
-repository and branch the agent begins with, and what it won't get from your computer, such as changes you haven't pushed. Press Enter to
-start, or choose **Change** for another repository or branch. Nothing about your repository leaves your computer before your
-first prompt. If the repository is private, [connect GitHub](sessions.md#private-repositories-at-github) first.
+says so, and choosing it opens the right page.
+
+**Check what it will work on.** The agent gets a fresh copy of your repository, not the folder on your laptop. Before anything starts,
+OpenCode shows which repository and branch it suggests, and warns you about changes you haven't committed or pushed yet. Commit and push
+what the agent needs. Then press Enter to start, or choose **Change** for another repository or branch. Nothing about your repository
+leaves your computer before your first prompt. If the repository is private,
+[connect GitHub](sessions.md#private-repositories-at-github) first.
 
 Such a session works in your own sandbox on that machine. To give one a new sandbox, for code that you don't trust, start it on the
 web page.
