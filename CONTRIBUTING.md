@@ -36,7 +36,8 @@ and the web pages, so say in the pull request which of those you ran. Before a v
 
 ## The website
 
-It is one page without a framework, and takes its pictures from `docs/pictures`. To see it, put it into a folder, and open
+It is one page without a framework. The recording and the pictures of phones come from `docs/pictures`. All other screens are HTML that
+shows the same as the pictures there, and fits any width. To see it, put it into a folder, and open
 `target/site/index.html` in a browser:
 
 ```sh

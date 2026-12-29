@@ -24,7 +24,8 @@ pull request:
   commit. Look above all at its install steps, commands, AI services, and "What works today", which has to match
   `docs/guide/status.md`. A push to `main` publishes it.
 - **What belongs on the website:** only what the README and the guides say too, in the same words, with links to them for the rest. It
-  uses their pictures and loads nothing from other servers. After a change, look at it on a phone's width and a wide one, by day and
+  loads nothing from other servers. Its screens of OpenCode and of the web pages, and its drawing of a swarm, are HTML, so that they fit a
+  phone. When a picture of the guides changes, change them too. After a change, look at it on a phone's width and a wide one, by day and
   by night.
 - **A page or OpenCode looks different:** take its picture again, with `npm run pictures` in `web/`, or `plugin/pictures/run`. Look at the
   picture before you commit it.
