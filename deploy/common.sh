@@ -61,6 +61,9 @@ check_for_another_server() {
   there=$(docker volume ls -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.volume=database)
   case $where$there in
     "") ;;
+    "$SWARM_FOLDER$there") fail "The encryption key of this server is missing. Nothing was changed. Put it back from where you kept it:
+  $shown/secrets/encryption-key
+If nobody has it any more: oc-swarm server --replace-encryption-key" ;;
     */deploy | */deploy"$there") fail "This computer has a server already, from the copy of the source in ${where%/deploy}. Nothing was changed.
 To have this program look after it, with all its data:
   oc-swarm adopt '${where%/deploy}'" ;;

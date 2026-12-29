@@ -84,7 +84,11 @@ case $1 in
   ps)
     # What the program asks for, about the server and about another one that Docker has.
     case $* in
-      *'{{.State}}'*) [ ! -f "$STAND_IN/process" ] || echo server running; exit ;;
+      *'compose.project"}} {{.ID}}'*) [ ! -f "$STAND_IN/started-as" ] || cat "$STAND_IN/started-as"; exit ;;
+      *'{{.State}}'*)
+        [ -f "$STAND_IN/process" ] || exit 0
+        if kill -0 "$(cat "$STAND_IN/process")" 2>/dev/null; then echo server running; else echo server exited; fi
+        exit ;;
       *working_dir*) [ ! -f "$STAND_IN/another" ] || cat "$STAND_IN/another"; exit ;;
     esac
     [ -f "$STAND_IN/leftovers" ] || exit 0
@@ -101,7 +105,9 @@ case $1 in
       ls) [ ! -f "$STAND_IN/phones" ] || echo oc-swarm_phones-people; exit ;;
       rm) echo "$3" >> "$STAND_IN/deleted"; rm -f "$STAND_IN/phones"; exit ;;
     esac ;;
-  port) exec sed 's/^/x -> 127.0.0.1:/' "$STAND_IN/ports" ;;
+  port)
+    case $* in *8080/tcp) [ ! -f "$STAND_IN/port" ] || echo "0.0.0.0:$(cat "$STAND_IN/port")"; exit ;; esac
+    exec sed 's/^/x -> 127.0.0.1:/' "$STAND_IN/ports" ;;
 esac
 shift
 while :; do
@@ -173,7 +179,8 @@ case $command in
       if taken "$SWARM_PREVIEW_PORTS"; then exit 1; fi
       echo "$SWARM_PREVIEW_PORTS" | tr , '\n' > "$STAND_IN/ports"
     fi
-    program >> "$STAND_IN/log" 2>&1 3>&- &
+    # A container doesn't end with the terminal of whoever started it.
+    (trap '' HUP && program) >> "$STAND_IN/log" 2>&1 3>&- &
     echo $! > "$STAND_IN/process"
     [ ! -d "$STAND_IN/labels" ] || cp "$STAND_IN/labels/${SWARM_IMAGE:-oc-swarm-server:local}" "$STAND_IN/labels/server" 2>/dev/null || :
     echo "${SWARM_TIME_ZONE-}$phones$phones_port" > "$STAND_IN/zone"

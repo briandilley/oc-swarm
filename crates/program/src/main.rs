@@ -10,7 +10,7 @@ mod system;
 use std::{
     env,
     ffi::OsString,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
 
@@ -38,7 +38,11 @@ struct Arguments {
 #[derive(Subcommand)]
 enum Task {
     /// Start the server, or start it again with changed settings
-    Server,
+    Server {
+        /// The key is lost. Deletes what was saved with it, such as AI keys, and makes a new one. It asks first
+        #[arg(long)]
+        replace_encryption_key: bool,
+    },
     /// Say what runs on this computer, and which version
     Status,
     /// Show all settings of the server, or change one
@@ -75,6 +79,15 @@ enum Task {
     Remove,
 }
 
+/// The container of the server, as Docker sees it.
+pub enum Server {
+    Runs(String),
+    Stopped,
+    Missing,
+    /// Docker doesn't answer.
+    Unknown,
+}
+
 /// What this program knows about where it runs.
 pub struct Computer {
     folder: PathBuf,
@@ -106,6 +119,31 @@ impl Computer {
         chosen.unwrap_or_else(|| "oc-swarm".into())
     }
 
+    fn server(&self) -> Server {
+        let project = format!("label=com.docker.compose.project={}", self.project());
+        let found = answer(
+            Command::new("docker")
+                .args(["ps", "--all", "--filter", &project])
+                .args([
+                    "--filter",
+                    "label=com.docker.compose.service=server",
+                    "--filter",
+                    "label=com.docker.compose.oneoff=False",
+                    "--format",
+                    "{{.ID}} {{.State}}",
+                ]),
+        );
+        let Some(found) = found else {
+            return Server::Unknown;
+        };
+        let mut found = found.split_whitespace();
+        match (found.next(), found.next()) {
+            (Some(id), Some("running")) => Server::Runs(id.into()),
+            (Some(_), _) => Server::Stopped,
+            _ => Server::Missing,
+        }
+    }
+
     /// The version and the commit of the server's image. A failed update puts the older one back, so nothing else has to
     /// remember that.
     fn version_of_server(&self) -> Option<(String, String)> {
@@ -128,6 +166,17 @@ fn answer(command: &mut Command) -> Option<String> {
     output.status.success().then_some(text)
 }
 
+/// Whether Docker is there, but not for this user.
+fn is_refused_by_docker() -> bool {
+    let asked = Command::new("docker")
+        .args(["version", "--format", "{{.Server.Version}}"])
+        .output();
+    asked.is_ok_and(|said| {
+        !said.status.success()
+            && String::from_utf8_lossy(&said.stderr).contains("permission denied")
+    })
+}
+
 /// The scripts take for granted that Docker works.
 fn check_docker() -> anyhow::Result<()> {
     let Ok(output) = Command::new("docker")
@@ -141,9 +190,13 @@ fn check_docker() -> anyhow::Result<()> {
     if !output.status.success() {
         if String::from_utf8_lossy(&output.stderr).contains("permission denied") {
             bail!(
-                "You may not use Docker here. Either run this with sudo, now and later, or give yourself that right, sign \
-                 out, and sign in again. Whoever has it can become root on this computer:\n  \
-                 sudo usermod -aG docker \"$USER\""
+                "You may not use Docker here. Give yourself that right, sign out, and sign in again. Whoever has it can become \
+                 root on this computer:
+  sudo usermod -aG docker \"$USER\"
+Or have root look after the server, now and \
+                 later:
+  {} …",
+                system::with_sudo()
             );
         }
         bail!(
@@ -173,15 +226,91 @@ fn become_script(
     Err(anyhow::Error::from(error).context("The scripts of this version can't be started"))
 }
 
+/// Each person has their own folder, and root too. Without this, someone's server would seem to be gone with `sudo`, or
+/// without it.
+fn server_of_others(computer: &Computer) -> Option<String> {
+    if computer.has_server() {
+        return None;
+    }
+    let project = format!("label=com.docker.compose.project={}", computer.project());
+    let found = answer(Command::new("docker").args([
+        "ps",
+        "--all",
+        "--filter",
+        &project,
+        "--filter",
+        "label=com.docker.compose.service=server",
+        "--format",
+        "{{.Label \"com.docker.compose.project.working_dir\"}}",
+    ]))?;
+    let folder = found.lines().next().filter(|folder| !folder.is_empty())?;
+    let folder = Path::new(folder);
+    if folder == computer.folder {
+        return None;
+    }
+    if let Some(copy) = folder.parent().filter(|_| folder.ends_with("deploy")) {
+        return Some(format!(
+            "This computer has a server from the copy of the source in {0}. To have this program look after it, with all its \
+             data:\n  oc-swarm adopt '{0}'",
+            copy.display()
+        ));
+    }
+    let who = match system::owner(folder) {
+        Some(name) if name == "root" => "root. Run the same command with sudo".into(),
+        Some(name) if system::is_root() => {
+            format!("{name}. Run the same command as {name}, without sudo")
+        }
+        Some(name) => format!("{name}. Only they can look after it"),
+        // Nobody else may look into root's folder.
+        None if folder.starts_with("/root") || folder.starts_with("/var/root") => {
+            "root. Run the same command with sudo".into()
+        }
+        None => "another user. Only they can look after it".into(),
+    };
+    let sudo = if who.contains("with sudo") {
+        format!(":\n  {} …", system::with_sudo())
+    } else {
+        ".".into()
+    };
+    Some(format!(
+        "This computer has a server, with its keys in {}. It belongs to {who}{sudo}",
+        folder.display()
+    ))
+}
+
+fn not_of_others(computer: &Computer) -> anyhow::Result<()> {
+    match server_of_others(computer) {
+        Some(said) => bail!("{said}\nNothing was changed."),
+        None => Ok(()),
+    }
+}
+
+/// The same for what makes a new server, which somebody may want beside that one.
+fn not_beside_others(computer: &Computer) -> anyhow::Result<()> {
+    not_of_others(computer).map_err(|error| {
+        anyhow::anyhow!(
+            "{error}\nFor a second server, choose another name first:\n  oc-swarm settings SWARM_PROJECT=second"
+        )
+    })
+}
+
 fn needs_server(computer: &Computer) -> anyhow::Result<()> {
     if !computer.has_server() {
+        // Only Docker knows whether root or someone else has one.
+        check_docker()?;
+        not_of_others(computer)?;
         bail!("You have no server here yet. To start one: oc-swarm server");
     }
     Ok(())
 }
 
-fn start_server(computer: &mut Computer, release: &Release) -> anyhow::Result<()> {
+fn start_server(
+    computer: &mut Computer,
+    release: &Release,
+    arguments: &[OsString],
+) -> anyhow::Result<()> {
     check_docker()?;
+    not_beside_others(computer)?;
     if computer.has_server()
         && let Some((version, _)) = computer.version_of_server()
         && version != release.version()
@@ -191,7 +320,7 @@ fn start_server(computer: &mut Computer, release: &Release) -> anyhow::Result<()
             release.version()
         );
     }
-    become_script(computer, release, "start", &[])
+    become_script(computer, release, "start", arguments)
 }
 
 fn run(arguments: Arguments) -> anyhow::Result<()> {
@@ -210,7 +339,12 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
     let flag = |is_set: bool, name: &str| is_set.then(|| OsString::from(name));
     match arguments.command {
         None => Ok(()),
-        Some(Task::Server) => start_server(computer, &release),
+        Some(Task::Server {
+            replace_encryption_key,
+        }) => {
+            let option = flag(replace_encryption_key, "--replace-encryption-key");
+            start_server(computer, &release, option.as_slice())
+        }
         Some(Task::Status) => status::show(computer, &release),
         Some(Task::Settings { setting }) => {
             let Some(setting) = setting else {
@@ -236,6 +370,8 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
             replace,
             without_key,
         }) => {
+            check_docker()?;
+            not_beside_others(computer)?;
             // A name that begins with - would be an option.
             let backup = env::current_dir()?.join(backup).into_os_string();
             let options = [

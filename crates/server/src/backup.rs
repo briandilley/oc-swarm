@@ -91,7 +91,7 @@ pub async fn describe(
         .context("can't read the database. Start the server once before you back it up")?;
     if !vault.fits(&database.pool).await? {
         bail!(
-            "deploy/secrets/encryption-key isn't the key that protects this server's saved \
+            "The file encryption-key isn't the key that protects this server's saved \
              secrets, so a backup would be worth less than it seems. Put the original key back"
         );
     }

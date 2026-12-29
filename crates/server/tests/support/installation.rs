@@ -298,7 +298,17 @@ impl Installation {
         let program = folder.join("oc-swarm");
         let server = Path::new(env!("CARGO_BIN_EXE_swarm-server"));
         let ours = server.parent().unwrap().join("oc-swarm");
-        let mut contents = fs::read(&ours).expect("cargo build -p swarm-program has to run first");
+        assert!(
+            ours.exists(),
+            "cargo build -p swarm-program has to run first"
+        );
+        // Without what only debuggers need, which is most of it, and tests pack this again and again.
+        let stripped = std::process::Command::new("strip")
+            .args(["--strip-debug", "-o"])
+            .args([&program, &ours])
+            .status();
+        assert!(stripped.unwrap().success());
+        let mut contents = fs::read(&program).unwrap();
         contents.extend(
             format!("\n# release for tests\nversion {version}\ncommit {commit}\n{lines}")
                 .into_bytes(),
@@ -451,6 +461,7 @@ impl Installation {
     pub fn has_downloads(&self) {
         fs::create_dir_all(self.path("stand-in/registry")).unwrap();
         let files = serve(self.path("stand-in/files"));
+        self.write("stand-in/address", &files);
         let settings = format!("SWARM_IMAGES_FROM=registry.test\nSWARM_FILES_FROM={files}\n");
         self.write("deploy/.env", &settings);
     }

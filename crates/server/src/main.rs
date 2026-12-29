@@ -559,7 +559,8 @@ async fn print_setup_link(identity: &Identity, url: &Url) -> anyhow::Result<()> 
         println!(
             "\nNo administrator can sign in at {url} with a password or passkey.\n\
              Passkeys only work at the address where they were added. Get a link for one of them:\n\
-             ./deploy/sign-in-link <username>\n\
+             oc-swarm sign-in-link <username>\n\
+             From a copy of the source: ./deploy/sign-in-link <username>\n\
              Without Compose: swarm-server sign-in-link <username>\n"
         );
     }

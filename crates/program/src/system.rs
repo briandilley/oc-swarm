@@ -100,3 +100,31 @@ pub fn is_executable(path: &Path) -> bool {
 pub fn become_command(command: &mut Command) -> io::Error {
     command.exec()
 }
+
+pub fn is_root() -> bool {
+    rustix::process::getuid().is_root()
+}
+
+/// Who the folder belongs to. Nothing if this user can't see that.
+pub fn owner(folder: &Path) -> Option<String> {
+    let number = fs::metadata(folder).ok()?.uid().to_string();
+    let output = Command::new("id").args(["-un", &number]).output().ok()?;
+    let name = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    Some(if name.is_empty() { number } else { name })
+}
+
+fn this_program() -> PathBuf {
+    let program = env::current_exe().and_then(|program| program.canonicalize());
+    program.unwrap_or_else(|_| "oc-swarm".into())
+}
+
+/// For people to type. sudo only looks in few folders, and `~/.local/bin` is never one of them.
+pub fn with_sudo() -> String {
+    let program = this_program();
+    let program = program.display();
+    if program.to_string().contains(char::is_whitespace) {
+        format!("sudo '{program}'")
+    } else {
+        format!("sudo {program}")
+    }
+}

@@ -79,7 +79,7 @@ const LARGEST_MESSAGE: usize = 256 * 1024;
 const TOO_LONG: &str = "It took longer than an hour, so the server stopped it.";
 /// Also if its memory ran out, because the container ends then and says nothing about the version.
 const GONE: &str = "What builds it stopped in the middle. If that happens again, it needs more \
-    memory: a higher SWARM_BUILDER_MEMORY in deploy/.env, or more in the server's computer.";
+    memory: a higher setting SWARM_BUILDER_MEMORY, or more in the server's computer.";
 const NOT_BUILT: &str =
     "What came out isn't an agent program for these hosts. The server's log says more.";
 
@@ -170,12 +170,13 @@ impl fmt::Display for NotStarted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Missing => {
-                "What builds it isn't ready beside the server. Run ./deploy/start, and try again. \
+                "What builds it isn't ready beside the server. Run oc-swarm server there, or ./deploy/start in a \
+                 copy of the source, and try again. \
                  If that doesn't help, restart the container \"builder\"."
             }
             Self::Unfitting => {
-                "What builds it is from another version of the swarm. Run ./deploy/start, and try \
-                 again."
+                "What builds it is from another version of the swarm. Run oc-swarm server there, or \
+                 ./deploy/start in a copy of the source, and try again."
             }
             Self::Working => "Another version is being built. Wait for that, or stop it.",
             Self::OnlyReleases => "Only releases of OpenCode can be tried, such as 2.7.0.",

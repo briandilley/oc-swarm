@@ -5,6 +5,8 @@
 # For a new server, a copy that is just as it was cloned goes back to the newest version first.
 #   ./start --build
 # always builds it. ./upgrade also does that for a server that is here already.
+#   ./start --replace-encryption-key
+# makes a new key if the one of the server is lost. It asks first, because what was saved with that is lost too.
 #   ./start --check
 # only says whether these settings work and nobody else has the ports for previews.
 set -eu
@@ -12,14 +14,29 @@ cd "$(dirname "$0")"
 . ./common.sh
 needs_keys
 
-check='' from_source=''
+check='' from_source='' new_key=''
 case ${1-} in
   --check) check=yes ;;
   --build) from_source=yes && shift ;;
+  --replace-encryption-key) new_key=yes && shift ;;
 esac
+if [ -n "$new_key" ]; then
+  [ ! -s secrets/encryption-key ] || fail "The server has its encryption key, in $shown/secrets. If that isn't the right one, move it away first. Nothing was changed."
+  [ -t 0 ] || fail "This asks before it deletes anything, so run it in a terminal. Nothing was changed."
+  cat <<T
+Without the encryption key, nobody can read what was saved with it. This deletes all of that, so that the server can
+use a new key: saved AI and Git connections, the keys of model servers, the sign-in provider's client secret, and
+prompts that still wait with files. People enter their keys and connect Git again. Everything else stays.
 
-[ -n "$check" ] || [ $# != 0 ] || take_finished_version start "server builder ${phones:+phones}"
-check_for_another_server
+If you find the old key in a password manager, better put it back, into $shown/secrets/encryption-key.
+T
+  printf 'To use a new key, type replace: '
+  read -r answer || answer=
+  [ "$answer" = replace ] || fail "Nothing was changed."
+fi
+
+[ -n "$check$new_key" ] || [ $# != 0 ] || take_finished_version start "server builder ${phones:+phones}"
+[ -n "$new_key" ] || check_for_another_server
 make_secrets
 # Something ended ./restore or ./upgrade, and starting the database goes on with that.
 if [ -d secrets/restoring ] || [ -f secrets/going-back ]; then start_database; fi
@@ -308,6 +325,15 @@ fi
 check_ports
 [ -z "$check" ] || exit 0
 get_missing
+if [ -n "$new_key" ]; then
+  start_database
+  compose stop server >/dev/null 2>&1 || :
+  if ! ask_server server --replace-encryption-key; then
+    # So that the same command works again.
+    rm -f secrets/encryption-key
+    fail "The key can't be replaced, as it says above. The server is stopped. Run this again: $do_start --replace-encryption-key"
+  fi
+fi
 
 # Only asks this computer, and sends nothing that is secret.
 ask() {

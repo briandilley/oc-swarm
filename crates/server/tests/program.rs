@@ -336,6 +336,46 @@ async fn removing_the_server_only_deletes_its_data_if_someone_says_so() {
     assert_eq!(home.backups().len(), 1);
 }
 
+#[tokio::test]
+async fn a_lost_encryption_key_can_be_replaced_by_someone_who_says_so() {
+    let (home, _) = Home::with_alex().await;
+    let place = &home.installation;
+    let key = place.kept("secrets/encryption-key");
+    let had = fs::read(&key).unwrap();
+    let option = "server --replace-encryption-key";
+    place.type_in("replace\n");
+    let refused = place.run_program_in_terminal(&home.program, option).await;
+    assert!(
+        !refused.worked && refused.text.contains("The server has its encryption key"),
+        "{}",
+        refused.text
+    );
+
+    fs::remove_file(&key).unwrap();
+    let folder = place.kept("").canonicalize().unwrap();
+    place.write("stand-in/another", &format!("{}\n", folder.display()));
+    home.fails(&["server"], "oc-swarm server --replace-encryption-key")
+        .await;
+    assert!(!key.exists());
+    place.type_in("no\n");
+    let stays = place.run_program_in_terminal(&home.program, option).await;
+    assert!(
+        !stays.worked && stays.text.contains("Nothing was changed.") && !key.exists(),
+        "{}",
+        stays.text
+    );
+    place.type_in("replace\n");
+    let replaced = place.run_program_in_terminal(&home.program, option).await;
+    assert!(
+        replaced.worked && replaced.text.contains("The new encryption key is in use."),
+        "{}",
+        replaced.text
+    );
+    assert_ne!(fs::read(&key).unwrap(), had);
+    place.sign_in("alex").await;
+    home.works(&["backup"]).await;
+}
+
 /// New keys don't open the database of a server that is there already.
 #[tokio::test]
 async fn a_server_from_somewhere_else_keeps_its_keys() {
@@ -347,7 +387,7 @@ async fn a_server_from_somewhere_else_keeps_its_keys() {
         ),
         (
             "/root/.local/share/oc-swarm",
-            "but in /root/.local/share/oc-swarm",
+            "in /root/.local/share/oc-swarm. It belongs to root. Run the same command with sudo",
         ),
     ] {
         home.installation
@@ -362,7 +402,30 @@ async fn a_server_from_somewhere_else_keeps_its_keys() {
             );
             assert!(!home.installation.kept("secrets/encryption-key").exists());
         }
+        // Not that there is none, which would frighten whoever only forgot sudo.
+        home.fails(&["backup"], says).await;
+        let status = home.works(&["status"]).await;
+        assert!(
+            status.contains(says) && !status.contains("Nothing of the swarm"),
+            "{status}"
+        );
     }
+}
+
+/// Root may have a server then, which only Docker knows.
+#[tokio::test]
+async fn whoever_may_not_use_docker_hears_that_and_not_that_there_is_nothing() {
+    let home = Home::new().await;
+    home.installation
+        .break_docker("echo 'permission denied while trying to connect to the socket' >&2; exit 1");
+    let as_root = format!("sudo {}", home.program.display());
+    for command in [&["server"][..], &["backup"], &["restore", "one.backup"]] {
+        let said = home.fails(command, "You may not use Docker here").await;
+        assert!(said.contains(&as_root), "{said}");
+    }
+    let status = home.works(&["status"]).await;
+    assert!(status.contains(&format!("{as_root} status")), "{status}");
+    assert!(!status.contains("Nothing of the swarm"), "{status}");
 }
 
 #[tokio::test]
