@@ -29,6 +29,8 @@ case $file in /*) ;; *) file=$from/$file ;; esac
 
 # The commands below would read what is typed or piped in, so only the question for the key gets it.
 exec 3<&0 </dev/null
+# If Ctrl+C comes while a function above writes nowhere, the shell of macOS lets clean_up write there too.
+exec 4>&1 5>&2
 mkdir -p -m 700 secrets
 rm -rf secrets/restore.*
 work=$(mktemp -d "$PWD/secrets/restore.XXXXXX")
@@ -37,6 +39,7 @@ clean_up() {
   code=$?
   trap '' HUP INT TERM
   trap - EXIT
+  exec >&4 2>&5
   set +e
   [ "$code" != 0 ] || code=1
   [ ! -t 3 ] || stty echo <&3
