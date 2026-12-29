@@ -1790,7 +1790,7 @@ async fn problems_are_explained() {
     let host_with = alex.json(&host).await;
     let docker = json!({
         "name": "docker", "label": "Docker", "systems": ["linux"], "problem": "", "images": [],
-        "containers": true, "warning": "", "leastMemoryMb": 64, "networks": ["proxy"],
+        "containers": true, "agents": false, "warning": "", "leastMemoryMb": 64, "networks": ["proxy"],
         // Nobody has checked there.
         "normalNetworkProblem": host_with["backends"][0]["normalNetworkProblem"],
         "normalNetworkWarning": "", "proxyOnlyImages": [], "deviceProblem": ""
