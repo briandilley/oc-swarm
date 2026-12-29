@@ -571,7 +571,9 @@ async fn saving_waits_for_space() {
         let before = used().await;
         // Longer than a virtual machine may do nothing.
         sleep(Duration::from_secs(12)).await;
-        assert_eq!(used().await, before);
+        // It would save 60 MB meanwhile. The host's file system needs a few kilobytes of its own once it writes what it has.
+        let more = used().await.saturating_sub(before);
+        assert!(more < MB, "{more}");
         let found = qemu.backend.list().await.unwrap().remove(0);
         assert_eq!(found.condition, Condition::Stopping);
         space.set(100_000 * MB);
