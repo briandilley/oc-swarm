@@ -334,6 +334,8 @@ after(async () => {
 beforeEach(() => void (swarm.finishReply = nothing))
 
 afterEach(async () => {
+  // If a failed test left one open, that would replace OpenCode's server as soon as a later test stops it.
+  await laptop.closeAll()
   await cable.repair()
   swarm.finishReply()
   for (const { id, state } of await sessions()) if (state !== "idle") await alex("POST", `/sessions/${id}/stop`)
@@ -835,7 +837,10 @@ test("an agent of a plan has the title of its task everywhere", async () => {
   await terminal.leave()
   await alex("POST", `/delegations/${id}/approve`, { version: 1, hours: 4, messages: 30 })
   await terminal.shows("A remote agent needs your answer: Count them on Linux containers")
-  assert.deepEqual(terminal.notifications().filter((one) => one.includes("needs your answer")), ["Count them needs your answer"])
+  // It comes a moment after the line on the screen.
+  const told = () => terminal.notifications().filter((one) => one.includes("needs your answer"))
+  await until("the notification", async () => told().length > 0)
+  assert.deepEqual(told(), ["Count them needs your answer"])
   await terminal.capture("plan-names")
   await until("the question in the chat", async () => (await local.heard("Count them on Linux containers needs your answer")) === 1)
   await until("the result in the chat", async () => (await local.heard("Sort the words on Linux containers is done")) === 1)

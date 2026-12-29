@@ -336,6 +336,12 @@ export class Terminal {
 
   async close() {
     this.program.kill()
+    // While it is stopped, it wouldn't end.
+    try {
+      this.wakes()
+    } catch {
+      // It has ended already.
+    }
     await this.exited
   }
 }
