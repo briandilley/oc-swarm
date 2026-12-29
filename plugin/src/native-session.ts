@@ -145,10 +145,15 @@ export const State = Rpc.define({
       },
       output: { type: "object", additionalProperties: false },
     },
-    /** Asks which models the machine can use now. */
+    /** Asks which models the machine can use now, and says whether `/models` has any of them. */
     refresh: {
       input: { type: "object", additionalProperties: false },
-      output: { type: "object", additionalProperties: false },
+      output: {
+        type: "object",
+        properties: { lists: { type: "boolean" } },
+        required: ["lists"],
+        additionalProperties: false,
+      },
     },
     /** The plan for several agents that a chat proposed, if one waits or runs. */
     plan: {
@@ -160,7 +165,7 @@ export const State = Rpc.define({
       },
       output: { type: "object", properties: { plan: { type: "object" } }, additionalProperties: false },
     },
-    /** The person chose this model for the next prompt of a session, in OpenCode's own list. */
+    /** The person chose this model for the next prompt of a session, in OpenCode's own list or with `/swarm-model`. */
     choose: {
       input: {
         type: "object",

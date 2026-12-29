@@ -11,6 +11,7 @@ import { type Account, forget, isMissing, load, prepare, save } from "./account.
 import { allow } from "./allowed.ts"
 import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
+import { partsOf, whyFixed } from "./change-model.ts"
 import { PRIVACY } from "./chatgpt.ts"
 import { configured } from "./configured.ts"
 import type { Answer, Question } from "./conversation.ts"
@@ -32,6 +33,7 @@ import {
   answer,
   approvePlan,
   type Asking,
+  chatgptPlans,
   type Choice,
   connectionChoices,
   connectionsToExtend,
@@ -106,9 +108,13 @@ const LOOKING = "Looking at your local repository…"
 /** How much OpenCode's large dialogs have for the text of a row, and how much of a title is always there. */
 const ROW = 78
 const SHORTEST_TITLE = 20
+/** How long OpenCode's terminal may take to hear from its server that a session changed, in milliseconds. */
+const HEARS_WITHIN = 5_000
 /** While the person searches, OpenCode shows this where the state was. */
 const REMOTE = "Remote sessions"
 const EMPTY_FOLDER: Repository = { address: "", branch: "" }
+/** What a session uses, or used last. The first one is suggested. */
+type Used = Pick<Session, "aiConnectionId" | "model">
 /** What someone without any other AI connection can choose. */
 const NEW_KEY: Choice = { id: "", name: "" }
 
@@ -345,18 +351,57 @@ export class Swarm {
       )
 
   /** The machine's session that is on the screen as one of OpenCode's. */
-  native = (): { local: string; remote?: string } | undefined => {
+  native = (): { local: string; remote?: string; machine?: string } | undefined => {
     const route = this.context.ui.router.current()
     const session = route.type === "session" ? this.context.data.session.get(route.sessionID) : undefined
     const start = session?.metadata?.swarm as Start | undefined
-    return start && session ? { local: session.id, remote: start.remote } : undefined
+    return start && session ? { local: session.id, remote: start.remote, machine: start.machine } : undefined
   }
 
-  /** Has OpenCode list what the machine of the open session can use now. Without the server, its list stays as it is. */
-  refreshModels = () => {
-    const { local = "" } = this.native() ?? {}
+  /** Has OpenCode list what the machine of a session can use now, and returns whether that is anything. Without the
+   * server, its list stays as it is. */
+  refreshModels = async (local: string) => {
     const directory = this.context.data.session.get(local)?.location.directory
-    if (directory) void this.stateRpc().refresh({}, { location: { directory } }).catch(() => {})
+    return ((await this.stateRpc().refresh({}, { location: { directory } })) as { lists: boolean }).lists
+  }
+
+  /** Has the session on the screen go on with another model, also with one that its AI service doesn't list. As after
+   * `/models`, the next prompt takes it along, and asks first if another service gets the conversation. */
+  changeModel = () =>
+    this.signedInFirst(async () => {
+      const here = this.native()
+      const elsewhere = "This works in a remote session. Run /models to change the model here."
+      if (!here) return this.context.ui.toast.show({ message: elsewhere })
+      const { local, remote } = here
+      const [now, earlier] = await this.patiently(
+        Promise.all([remote ? this.ask((access) => session(access, remote)) : undefined, this.ask(sessions)]),
+      )
+      const why = now && (now.endedBecause ?? (await this.patiently(whyFixed(now, () => this.ask(chatgptPlans)))))
+      if (why) return this.tell("The model can't be changed", why)
+      const { connection: aiConnectionId, model: shown } = partsOf(this.context.ui.model.current()?.modelID ?? "")
+      const used = [{ aiConnectionId, model: shown }, ...earlier]
+      const connection = await this.chooseConnection(used, now?.machineId ?? here.machine ?? "", undefined, "/swarm-model")
+      const model = connection && (await this.chooseModel(connection, used))
+      if (connection && model) await this.patiently(this.switchTo(local, `${connection.id}/${model}`))
+    })
+
+  /** Has a session show this model as the person's choice, before any prompt can use it. */
+  private async switchTo(local: string, model: string) {
+    const { client, data, ui } = this.context
+    const at = { location: { directory: data.session.get(local)?.location.directory } }
+    await this.stateRpc().offer({ model }, at)
+    await this.stateRpc().choose({ session: local, model }, at)
+    const use = (id: string) => client.session.switchModel({ sessionID: local, model: { providerID: PROVIDER, id } })
+    const isUsed = (id: string) => data.session.get(local)?.model?.id === id
+    // OpenCode keeps what someone chose in its list until their next prompt, and would use that instead. It only
+    // forgets it when someone chooses what the session has already, such as with a variant.
+    const before = this.native()?.local === local ? ui.model.current() : undefined
+    if (before?.providerID === PROVIDER && !isUsed(before.modelID)) {
+      await use(before.modelID)
+      for (const end = Date.now() + HEARS_WITHIN; !isUsed(before.modelID) && Date.now() < end; ) await sleep(50)
+      if (this.native()?.local === local) ui.model.variant.set(before.variant)
+    }
+    await use(model)
   }
 
   /** Has the plugin's part in the folder of the session read files that were dropped on its prompt. */
@@ -603,7 +648,8 @@ export class Swarm {
     this.signedInFirst(async () => {
       const added = await this.copyKey()
       if (!added) return
-      this.refreshModels()
+      const { local } = this.native() ?? {}
+      if (local) void this.refreshModels(local).catch(() => {})
       const now = await this.context.ui.dialog.confirm({
         title: `${added.name} was added`,
         message: "Your remote agents can use it from now on. Start a remote session with it?",
@@ -1068,9 +1114,11 @@ export class Swarm {
   }
 
   private async chooseConnection(
-    earlier: Session[],
+    earlier: Used[],
     machine: string,
     preferred?: Choice,
+    /** What the person ran, to say what to run again. */
+    command = "/swarm",
   ): Promise<Choice | undefined> {
     const everywhere = await this.patiently(this.ask(connectionChoices))
     // Not chosen, but shown, or people would wonder where they are.
@@ -1108,7 +1156,7 @@ export class Swarm {
     if (chosen === NEW_KEY) return this.copyKey()
     if (chosen?.why) {
       await this.tell("The host needs an update", chosen.why)
-      return this.chooseConnection(earlier, machine, preferred)
+      return this.chooseConnection(earlier, machine, preferred, command)
     }
     if (!chosen?.signInAt) return chosen
     // Never what the server says, because that could lead to another site.
@@ -1116,12 +1164,12 @@ export class Swarm {
       title: "Sign in first",
       why: `${chosen.name} needs you to sign in, on this page:`,
       what: "sign in there",
-      then: "Then run /swarm again.",
+      then: `Then run ${command} again.`,
     })
     return undefined
   }
 
-  private async chooseModel(connection: Choice, earlier: Session[]) {
+  private async chooseModel(connection: Choice, earlier: Used[]) {
     const { dialog } = this.context.ui
     const last = earlier.find(({ aiConnectionId }) => aiConnectionId === connection.id)?.model
     const type = async (description: string) =>

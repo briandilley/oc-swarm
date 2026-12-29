@@ -45,5 +45,3 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 - **There is no limit on disk space for a sandbox.** The pages show how much each uses.
 - The web pages list your 200 newest sessions.
-- `/models` in OpenCode leaves out AI services that don't list their models. There is
-  [a way around it](opencode.md#change-the-model).

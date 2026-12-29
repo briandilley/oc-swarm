@@ -131,13 +131,13 @@ does keep the conversation, and so whatever the agent quotes from a file.
 
 Run `/models`. In a remote session, it lists only what agents can use on that machine. The change goes along with your next prompt.
 
-**OpenCode asks first** if the model belongs to another AI connection or is another shared model, because the whole conversation then goes
-there. It also asks if you changed the model in another way than in this list, such as with a key or on your phone. Until you
-answer, nothing is sent. If the agent is still working, it finishes with the model from before. Its subagents use the same model as it does.
+**Some AI services don't list their models,** so `/models` can't either. Run `/swarm-model` instead, choose the AI connection and type the
+model's name. If the service does list them, press `ctrl+t` to type another one. From then on, `/models` has that model in all your sessions
+on this machine.
 
-**Some AI services don't list their models,** so `/models` can't either. Then run `/swarm` once, choose the same machine and that
-AI connection, type the model's name and start. No prompt is needed. From then on, `/models` has that model in all your
-sessions on this machine.
+**OpenCode asks first** if the model belongs to another AI connection or is another shared model, because the whole conversation then goes
+there. It also asks if you changed the model in another way than with these two commands, such as with a key or on your phone. Until you
+answer, nothing is sent. If the agent is still working, it finishes with the model from before. Its subagents use the same model as it does.
 
 To add an account, see [AI connections](ai.md). `/swarm-add-account` copies an API key that you saved in OpenCode to the server, which keeps it encrypted until
 you disconnect it there. Your account in OpenCode stays as it is. Sign-ins to plans can't be copied, and `/swarm-chatgpt` signs in to your ChatGPT plan.
@@ -243,6 +243,7 @@ choose another model.
 | `/swarm-list` | Keep your remote sessions open beside your chat |
 | `/swarm-answer` | Answer a remote agent |
 | `/swarm-details` | State, repository, model and use of this session, and the version of the swarm |
+| `/swarm-model` | Change the model of this session, also to one that isn't in `/models` |
 | `/swarm-stop` | Stop this session's agent and everything it started |
 | `/swarm-clone` | Try again to clone the repository |
 | `/swarm-plan` | Read, approve or follow a plan for several agents |

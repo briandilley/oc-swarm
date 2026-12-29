@@ -108,6 +108,15 @@ export default Plugin.define({
           run: swarm.details,
         },
         {
+          id: "oc-swarm.model",
+          title: "Change the model of this remote session",
+          description: "Also to one that isn't in /models, by typing its name",
+          group: "Swarm",
+          palette: true,
+          slash: { name: "swarm-model" },
+          run: swarm.changeModel,
+        },
+        {
           id: "oc-swarm.add-account",
           title: "Copy an API key to the swarm",
           description: "Let remote agents use an account that you saved here",
@@ -211,8 +220,9 @@ export default Plugin.define({
               palette: true,
               slash: { name: "models" },
               run: () => {
-                choice.begin(swarm.native()!.local)
-                swarm.refreshModels()
+                const { local } = swarm.native()!
+                choice.begin(local)
+                void swarm.refreshModels(local).catch(() => {})
                 // OpenCode's own list opens then.
                 return false
               },

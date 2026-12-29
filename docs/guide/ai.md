@@ -11,8 +11,8 @@ An **AI connection** is your own way to an AI service. Only you can use yours. Y
 
 ## Change it in the middle of a session
 
-A session keeps its conversation when you choose another model or connection. In OpenCode, use `/models`. **The new service
-then gets the whole conversation,** so you are asked first.
+A session keeps its conversation when you choose another model or connection. In OpenCode, use `/models`, or
+`/swarm-model` to type a model's name. **The new service then gets the whole conversation,** so you are asked first.
 
 **Nothing changes by itself.** If a plan reaches its limit, a model can't be reached or a login ends, the session says so and
 waits. It never goes on with another connection, or one that costs more, unless you choose that.

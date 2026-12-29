@@ -2,7 +2,7 @@
 // counts from the next prompt, as ADR 0041 says.
 
 import { look, reach, untilHeard } from "./remote.ts"
-import { aiConnections, chatgptPlans, choose, modelOf, type Session } from "./server.ts"
+import { aiConnections, type ChatgptPlan, chatgptPlans, choose, modelOf, type Session } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine } from "./text.ts"
 
@@ -50,9 +50,15 @@ export async function questionFor(
   }
 }
 
-/** At a limit, nobody may go on with something else, as ADR 0033 says. */
-export const isAtLimit = async (id: ModelId) =>
-  (await reach(chatgptPlans)).some((plan) => plan.id === partsOf(id).connection && plan.limited)
+/** Why nobody can change the model of a session right now, if so. One that lost its AI connection can always get another.
+ * At a limit, nobody may go on with something else, as ADR 0033 says. */
+export async function whyFixed(now: Session, plans: () => Promise<ChatgptPlan[]>) {
+  const model = modelOf(now)
+  if (!model) return
+  if (now.choices === undefined) return "The server can't change the model of a session yet. Ask its administrator to update it."
+  if ((await plans()).some((plan) => plan.id === partsOf(model).connection && plan.limited))
+    return "This session's ChatGPT plan has reached a limit, so its model can't be changed right now."
+}
 
 /** Whether nobody else gets the conversation. Shared models have one connection, but not one computer or owner. */
 export const isSameService = (from: ModelId, to: ModelId) =>

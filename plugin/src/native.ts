@@ -14,7 +14,7 @@ import { forPhones, load } from "./account.ts"
 import { allow, takeBack } from "./allowed.ts"
 import { type Attached, AttachedFiles } from "./attached.ts"
 import { careful } from "./careful.ts"
-import { change, isAtLimit, isSameService, nameIn, partsOf, questionFor } from "./change-model.ts"
+import { change, isSameService, nameIn, partsOf, questionFor, whyFixed } from "./change-model.ts"
 import {
   add,
   type Answer,
@@ -47,7 +47,7 @@ import {
 } from "./native-session.ts"
 import { beginningOf, whileRead } from "./reading.ts"
 import { all, ask, begin, connectionsFor, look, places, reach, refuseLate, send, SIGN_IN, untilHeard, upload } from "./remote.ts"
-import { answer, arrived, entries, entryOf, machines, modelOf, models, Problem, questions, type Session, session as sessionOf, stop, stopFirst } from "./server.ts"
+import { answer, arrived, chatgptPlans, entries, entryOf, machines, modelOf, models, Problem, questions, type Session, session as sessionOf, stop, stopFirst } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine, titleOf, visible } from "./text.ts"
 import { onlyWebLinks } from "./web-links.ts"
@@ -174,7 +174,7 @@ export async function register(context: Context, left: AbortSignal) {
     return {
       problem: works ? "" : NOT_HERE,
       offer: async (model: string) => native?.offer(model),
-      refresh: async () => native?.renew(),
+      refresh: async () => (await native?.renew()) ?? true,
       choose: async (what: { session: string; model: string }) => native?.choose(what),
       drop: async (what: Drop) => native?.drop(what) ?? {},
       follow: async (session: string) => native?.follow(session),
@@ -186,7 +186,7 @@ export async function register(context: Context, left: AbortSignal) {
     return {
       problem: NOT_HERE,
       offer: async () => {},
-      refresh: async () => {},
+      refresh: async () => true,
       choose: async () => {},
       drop: async () => ({}),
       follow: async () => {},
@@ -509,7 +509,7 @@ class Native {
     void listen().catch((error) => this.left.aborted || console.error("swarm:", event, error))
   }
 
-  /** Adds a model that `/swarm` is about to use, because people can type one that the service doesn't list. */
+  /** Adds a model that `/swarm` or `/swarm-model` is about to use, because people can type one that the service doesn't list. */
   async offer(id: string) {
     if (this.offered.models.some((one) => one.id === id)) return
     const { connection, model } = partsOf(id)
@@ -546,22 +546,24 @@ class Native {
 
   private reload = () => Promise.all([this.context.provider.reload(), this.context.agent.reload()])
 
-  /** Has OpenCode show what the machine can use now. Also when someone opens its list of models. */
+  /** Has OpenCode show what the machine can use now. Also when someone opens its list of models. Returns whether that has
+   * any model that works. */
   renew = () =>
     (this.renewing ??= (async () => {
       const before = JSON.stringify(this.offered)
-      await this.refresh()
+      const lists = await this.refresh()
       if (JSON.stringify(this.offered) !== before) await this.reload()
+      return lists
     })().finally(() => void (this.renewing = undefined)))
-  private renewing: Promise<void> | undefined
+  private renewing: Promise<boolean> | undefined
 
-  /** Asks which models the machine can use. */
+  /** Asks which models the machine can use, and returns whether there are any. */
   private async refresh() {
     // Without regard to capitals, because the server and some computers don't tell them apart either.
     const own = this.name.toLowerCase()
     // Also if the person never set it up. Without any model, OpenCode couldn't say what to do.
     const machine = (await reach(machines)).find(({ name }) => agentOf(name).toLowerCase() === own)
-    if (!machine) return
+    if (!machine) return false
     const lists = await Promise.all(
       (await connectionsFor(machine.id)).map(async ({ id, name }) => {
         // The service may not answer right now.
@@ -586,6 +588,7 @@ class Native {
     )
     this.offered = { machine: machine.id, models: [...found.values()] }
     await this.context.storage.set(`machine/${this.name}`, this.offered)
+    return listed.length > 0
   }
 
   /** OpenCode's own rules could allow something local, so nothing here depends on them. */
@@ -1318,10 +1321,8 @@ class Native {
       )
     // What the person saw when they chose is what this computer knew.
     if (model && bound.model && model !== bound.model) throw await meanwhile(model)
-    if (model && now.choices === undefined)
-      throw await stays("The server can't change the model of a session yet. Ask its administrator to update it.")
-    if (model && (await isAtLimit(model)))
-      throw await stays("This session's ChatGPT plan has reached a limit, so its model can't be changed right now.")
+    const why = await whyFixed(now, () => reach(chatgptPlans))
+    if (why) throw await stays(why)
     const wasChosen = this.wasChosen(local, chosen.id, bound.model)
     if (!wasChosen || !model || !isSameService(model, chosen.id)) {
       const { title, about, options } = await questionFor(now, chosen.id, wasChosen, this.nameOf)
@@ -1356,7 +1357,7 @@ class Native {
     return chosen?.model === model && chosen.instead === instead
   }
 
-  /** The person chose a model in the list of the terminal. Forgotten after a restart, and then this asks. */
+  /** The person chose a model in the list of the terminal, or with `/swarm-model`. Forgotten after a restart, and then this asks. */
   async choose({ session, model }: { session: string; model: string }) {
     const bound = (await this.here(session)) && (await this.bound(session))
     if (bound) this.chosen.set(session, { model, instead: bound.model })

@@ -41,10 +41,7 @@ export default Plugin.define({
           await offer((input as { model: string }).model)
           return {}
         },
-        refresh: async () => {
-          await refresh()
-          return {}
-        },
+        refresh: async () => ({ lists: await refresh() }),
         choose: async (input) => {
           await choose(input as Parameters<typeof choose>[0])
           return {}

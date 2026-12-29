@@ -23,6 +23,7 @@ const AROUND = {
   slow: false,
   told: "",
   interrupted: false,
+  lists: true,
   server: "https://swarm.test",
 }
 const note = (now: Partial<OpenSession>, around: Partial<typeof AROUND> = {}) =>
@@ -48,6 +49,11 @@ test("what keeps a session from going on comes with what helps, and its reason o
     "Choose one with /models, or add an account with /swarm-add-account.\nSign in again at https://swarm.test/ai"
   for (const gone of [{ needsConnection: true }, { aiConnectionId: null }, { modelGone: true }])
     assert.deepEqual(note({ ...gone, stoppedBecause }), { text: `${stoppedBecause}\n${choose}`, needed: true })
+  // Without any model in that list, only a command helps where people can type a name.
+  assert.equal(
+    note({ needsConnection: true, stoppedBecause }, { lists: false })?.text,
+    `${stoppedBecause}\n${choose.replace("/models", "/swarm-model")}`,
+  )
   // A shared model that is gone is a problem, and not why it stopped.
   assert.equal(note({ modelGone: true, problem: "Gone." })?.text, `Gone.\n${choose}`)
   // Without an AI connection, cloning again can't help.

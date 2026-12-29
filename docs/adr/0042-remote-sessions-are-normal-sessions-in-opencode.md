@@ -60,6 +60,11 @@ The session shows the model that the next prompt uses, also after another device
   cost money there. A form says what the agent keeps, and what a Claude plan won't know. Alex can change the model, stay
   with the one from before, or close the form. Then the prompt isn't sent. This also holds from one shared model to
   another: they have the same connection, but may be on computers of different people.
+- **`/swarm-model` is for models that no list has.** Some AI services don't list theirs. A plugin can't add "Type another
+  name" to OpenCode's list. An entry there would have to be a made-up model, and every app could send a prompt with it. So
+  the command asks for the AI connection and the model as `/swarm` does. What Alex chooses there counts like a choice in
+  the list, with the same question before another service gets anything. The line above the prompt only names this command
+  while `/models` has no model that works.
 - **Without a choice in the list, there is always a question.** To OpenCode's server, `/models`, a key that goes through
   recent models, `opencode --model` and another client all look the same. So our part of the terminal notes what Alex
   chooses while OpenCode's list is open, and tells our part of the server. That forgets it after a restart, after

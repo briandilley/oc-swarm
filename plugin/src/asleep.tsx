@@ -2,7 +2,7 @@ import { usePlugin } from "@opencode/plugin/tui"
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
 
 import { YOU_STOPPED } from "./native-session.ts"
-import { canClone, noteOf } from "./note.ts"
+import { canClone, isDisconnected, noteOf } from "./note.ts"
 import { reasonOf, useCurrent } from "./parts.tsx"
 import { clone, session } from "./server.ts"
 import type { Swarm } from "./swarm.ts"
@@ -10,6 +10,8 @@ import { inLine } from "./text.ts"
 
 /** Every prompt gets ready for a moment. Only what takes longer says so, in milliseconds. */
 const USUAL = 3_000
+/** How often to look whether `/models` can help a session without an AI connection, in seconds. This asks AI services. */
+const SELDOM = 60
 
 /** Says above the prompt of a session on a machine what keeps its agent from going on and what helps, or what it waits
  * for. While nothing goes on, says that its sandbox is asleep, or which commands its agent left in the background. */
@@ -41,6 +43,20 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
     if (!isStarting()) return
     const timer = setTimeout(() => void refresh().then(() => setSlow(true)), USUAL)
     onCleanup(() => clearTimeout(timer))
+  })
+
+  const needsConnection = createMemo(() => {
+    const now = current.value
+    return Boolean(now && !now.endedBecause && isDisconnected(now))
+  })
+  // Until this is known, and while the server is away, it's as usual.
+  const [lists, setLists] = createSignal(true)
+  createEffect(() => {
+    if (!needsConnection()) return
+    const look = () => void swarm.refreshModels(local).then(setLists, () => {})
+    look()
+    const timer = setInterval(look, SELDOM * 1_000)
+    onCleanup(() => clearInterval(timer))
   })
 
   const cloneAgain = async () => {
@@ -86,6 +102,7 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
       slow: slow(),
       told: last()?.error?.message ?? "",
       interrupted: last()?.outcome === "interrupted" || isStopped(),
+      lists: lists(),
       server: swarm.server,
     })
   return (
