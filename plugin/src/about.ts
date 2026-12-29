@@ -25,6 +25,10 @@ export const NO_CODE = [
   ":(exclude)LICENSE",
   ":(exclude)web/pictures",
   ":(exclude)plugin/pictures",
+  ":(exclude).agents",
+  ":(exclude).claude",
+  ":(exclude)skills-lock.json",
+  ":(exclude).gitignore",
 ]
 
 export type Versions = {

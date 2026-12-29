@@ -121,7 +121,7 @@ next_number() {
   fi
 }
 
-# Whether something changed that people run. Guides, the website and pictures come out without a version.
+# Whether something changed that people run. The list of what doesn't count is in ./version.
 has_new_code() {
   ! ./version --same-code "refs/tags/v$before" "$commit"
 }
@@ -164,7 +164,7 @@ plan() {
   elif [ -n "$newest" ] && ! is_in "refs/tags/v$newest" "$commit"; then
     fail "This commit doesn't have everything that $newest has, so nobody could update to it. Nothing was published."
   elif [ -n "$before" ] && ! has_new_code; then
-    say "Only guides, the website or pictures changed since $before, so there is nothing to publish."
+    say "Nothing that people run changed since $before, so there is nothing to publish."
   elif [ "$kind" = stable ] && [ "${STABLE_VERSIONS-}" != on ]; then
     # Only guides, the website and tested code for the plugin come from main until then.
     say "Stable versions aren't turned on, so there is nothing to publish. docs/releasing.md says how."

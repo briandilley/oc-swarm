@@ -7,8 +7,10 @@ For maintainers. Nobody publishes by hand. GitHub does it for each push that cha
 | `develop` | The next beta, such as `0.1.0-beta.4` | The quick check |
 | `main` | The next stable version, such as `0.1.0` | Everything that `./check --complete` runs |
 
-A push that only changes `docs/`, `site/`, `*.md`, the license or the scripts that take pictures publishes nothing. **Actions > Publish** shows
-each run, and its first job says which version it will be, or why there is none. The badges in the README follow by themselves.
+A push that only changes these publishes nothing: `docs/`, `site/`, `*.md`, the license, the scripts that take pictures, and `.agents/`,
+`.claude/`, `skills-lock.json` and `.gitignore` at the top. Everything else counts, also `.github/`, because its workflows can change what is
+built. **Actions > Publish** shows each run, and its first job says which version it will be, or why there is none. The badges in the README
+follow by themselves.
 
 ## Publish a stable version
 

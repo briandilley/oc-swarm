@@ -50,8 +50,8 @@ from which commit. That notices a version whose lines someone wrote by hand. It 
 - The publishing workflow builds first, and makes the tag last. If it ends in between, it has to go on with the same files.
 - A tag is there for a moment before its files are public. The scripts ask for `oc-swarm-downloads.txt` at the release first, and say that
   the version may not be out completely yet.
-- The scripts download only if the copy runs the same as a version. Guides, the website and pictures come out without one, so a copy that
-  has only those newer gets the downloads of the version before. Images are then compared with the commit of the tag. With other
+- The scripts download only if the copy runs the same as a version. Guides, the website and whatever else nobody runs come out without one, so a copy
+  that has only those newer gets the downloads of the version before. Images are then compared with the commit of the tag. With other
   changes, they build, and say why.
   `--build` always builds.
 - Images keep the names that they had when they were built here. So everything else in `deploy/` works the same for both, also going back.

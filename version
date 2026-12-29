@@ -5,8 +5,8 @@
 #   0.1.0-beta.2+changed      with changes that nobody else has
 # Only the tags in Git know the number. No file has it, so a stable version can be the same commit as
 # the beta that it was. See docs/releasing.md.
-# Guides, the website and pictures come out without a version. So a copy with nothing else new is still that version, and
-# gets the same downloads.
+# Guides, the website, pictures and what only helps to work on the code come out without a version. So a copy with nothing
+# else new is still that version, and gets the same downloads.
 #   ./version --commit
 # says which commit it is then: the one of that version, or else the one that is here.
 #   ./version --is 0.1.0-beta.2
@@ -35,13 +35,18 @@ if ! [ -e .git ] || ! commit=$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/
   exit
 fi
 
-# What nobody runs. This is the only place that knows it, besides a copy in plugin/src/about.ts, which a test compares.
+# What gets into nothing that people run or build. The workflows can change what is built, so they aren't here. This is the
+# only place that knows it, besides a copy in plugin/src/about.ts, which a test compares.
 NO_CODE=':(exclude)docs
 :(exclude)site
 :(exclude,glob)**/*.md
 :(exclude)LICENSE
 :(exclude)web/pictures
-:(exclude)plugin/pictures'
+:(exclude)plugin/pictures
+:(exclude).agents
+:(exclude).claude
+:(exclude)skills-lock.json
+:(exclude).gitignore'
 same_code() (
   # Git gets the stars, and not the shell.
   set -f

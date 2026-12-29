@@ -431,7 +431,15 @@ fn newer_guides_alone_are_still_the_same_version() {
     let commit_of = |copy: &str| ask(copy, &["--commit"]).text.trim().to_owned();
     project.push("develop");
     let released = project.head("work");
-    for file in ["docs/guide/new.md", "site/index.html", "crates/README.md"] {
+    for file in [
+        "docs/guide/new.md",
+        "site/index.html",
+        "crates/README.md",
+        ".agents/skills/new/run.sh",
+        ".claude/skills/new",
+        "skills-lock.json",
+        ".gitignore",
+    ] {
         project.change(file, "Say it better");
         assert_eq!(project.version_of("develop"), "0.1.0-beta.1", "{file}");
         assert_eq!(commit_of("work"), released);
@@ -448,18 +456,18 @@ fn newer_guides_alone_are_still_the_same_version() {
     // Nobody else has this, not even if it is only a guide.
     let short = project.at("riley", &["rev-parse", "--short=8", "HEAD"]);
     fs::write(project.path("riley/site/index.html"), "mine").unwrap();
-    let changed = format!("0.1.0-beta.1+3.{short}.changed");
+    let changed = format!("0.1.0-beta.1+7.{short}.changed");
     assert_eq!(project.version("riley"), changed);
     assert!(!ask("riley", &["--is", "0.1.0-beta.1"]).worked);
     project.at("riley", &["checkout", "-q", "."]);
 
     // Something that runs comes after the guides, and then more guides.
     let code = project.commit("Two\n\nRefs #7");
-    assert!(project.version_of("develop").starts_with("0.1.0-beta.1+4."));
+    assert!(project.version_of("develop").starts_with("0.1.0-beta.1+8."));
     assert_eq!(commit_of("work"), code);
     assert!(!ask("work", &["--is", "0.1.0-beta.1"]).worked);
     let last = project.change("docs/more.md", "Explain it");
-    assert!(project.version_of("develop").starts_with("0.1.0-beta.1+5."));
+    assert!(project.version_of("develop").starts_with("0.1.0-beta.1+9."));
     assert_eq!(commit_of("work"), last);
 }
 
@@ -478,13 +486,14 @@ fn each_push_that_changes_code_is_the_next_version() {
         "site/index.html",
         "README.md",
         "crates/accounts/README.md",
+        ".claude/skills/new",
     ] {
         project.change(file, "Say it better");
         assert_eq!(project.push("develop"), "", "{file}");
     }
 
     // The check of this one failed, so the next push publishes it too, whatever that one changes.
-    let failed = project.commit("Four");
+    let failed = project.change(".github/workflows/build.yml", "Four");
     assert_eq!(project.plan("develop", &failed).version, "0.1.0-beta.2");
     let fixed = project.change("docs/more.md", "Explain it");
     assert_eq!(project.push("develop"), "0.1.0-beta.2");
