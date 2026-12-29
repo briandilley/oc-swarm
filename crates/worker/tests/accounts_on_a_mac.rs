@@ -11,7 +11,7 @@ mod support;
 use std::{
     collections::HashMap,
     env, fs,
-    io::ErrorKind,
+    io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -26,13 +26,17 @@ use support::{Helper, helpers, no_claude, no_programs, reply, spec};
 use swarm_protocol::{
     ACCOUNTS,
     streams::Stream,
-    v1::{Agent, NetworkKind, Sandbox, Sandboxes, helper_reply::Body, sandbox::Wanted},
+    v1::{
+        Agent, ClaudeAccount, ClaudeSignIn, EndTerminals, NetworkKind, Sandbox, Sandboxes,
+        ShowTerminal, StartClaudeSignIn, TerminalSize, claude_sign_in::Body as Asked,
+        end_terminals::Which, helper_reply::Body, sandbox::Wanted,
+    },
 };
 use swarm_worker::{
     accounts::{Accounts, SOCKET},
     agents::Program,
     backend::{Activity, Backend, Condition, Spec},
-    claude::Checked,
+    claude::{Checked, Claude, Source},
     keeper::Keeper,
     network,
     node::Node,
@@ -148,12 +152,25 @@ async fn a_sandbox_works_and_is_measured() {
     assert_eq!(worker.list().await.unwrap(), []);
 }
 
-/// Only root can end the program that waits for the end of a sandbox. So whoever runs this does that
-/// once the file `ready` is there, and then deletes the file. Without that, there is nothing to see.
+/// For what only root can do or see. Whoever runs this does it once the file `ready` is there, and then deletes
+/// the file.
+async fn until_root_is_done() {
+    let ready = env::temp_dir().join("ready");
+    fs::write(&ready, "").unwrap();
+    let began = Instant::now();
+    while ready.exists() {
+        assert!(
+            began.elapsed() < PATIENCE,
+            "nobody with root rights was there"
+        );
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Only root can end the program that waits for the end of a sandbox. Without that, there is nothing to see.
 #[tokio::test]
 #[ignore = "needs the real program for accounts, and somebody with root rights"]
 async fn sees_what_nobody_watches_any_more() {
-    let ready = env::temp_dir().join("ready");
     let notes = tempfile::tempdir().unwrap();
     let first = worker(notes.path());
     let sandbox = sandbox();
@@ -161,12 +178,7 @@ async fn sees_what_nobody_watches_any_more() {
     first.create(&sandbox).await.unwrap();
     let helper = Helper::connect(&first, id).await;
     helper.shell(ESCAPE).await;
-    fs::write(&ready, "").unwrap();
-    let began = Instant::now();
-    while ready.exists() {
-        assert!(began.elapsed() < PATIENCE, "nobody has ended it");
-        sleep(Duration::from_millis(100)).await;
-    }
+    until_root_is_done().await;
     assert_eq!(condition(&first, id).await, Some(Condition::Running));
     drop(first);
     assert!(helper.has_ended().await);
@@ -196,62 +208,225 @@ async fn hear(mut stream: Stream, asked: Arc<AtomicUsize>) {
     let _ = stream.shutdown().await;
 }
 
-/// The program that makes accounts needs one for an agent of this owner. Nobody but the agent may use what it
-/// may reach. This test itself is somebody else on the Mac.
-#[tokio::test]
-#[ignore = "needs the real program for accounts, and uses up an account"]
-async fn an_agent_has_an_account_and_its_destinations_to_itself() {
-    tracing_subscriber::fmt().with_ansi(false).init();
-    let notes = tempfile::tempdir().unwrap();
-    let path = env::var("SWARM_TEST_NODE").expect("SWARM_TEST_NODE has to be the path of Node");
-    let sum = Sha256::digest(fs::read(&path).unwrap());
-    let sum = sum.iter().map(|byte| format!("{byte:02x}")).collect();
-    let path = path.into();
-    let backend = Arc::new(worker(notes.path()).with_node(Node::at(Checked { path, sum })));
-    let network = network::Network::new(100);
-    let (_lock, unlocked) = watch::channel(false);
-    let runs = Program {
-        folders: programs(),
-        claude: no_claude(),
-        sent: no_programs(),
+fn sum(file: &Path) -> String {
+    let sum = Sha256::digest(fs::read(file).unwrap());
+    sum.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Offers the real Claude Code in this file, so that nobody downloads one for this.
+fn offer(file: &Path) -> Source {
+    let contents = Arc::new(fs::read(file).unwrap());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/claude", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let _ = client.read(&mut [0; 4096]);
+            let length = contents.len();
+            let head =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+            let _ = client.write_all(head.as_bytes());
+            let _ = client.write_all(&contents);
+        }
+    });
+    Source::default().or_stand_in(Some(format!("{address} {}", sum(file))))
+}
+
+/// Up to the question for the code, which nobody answers. It reaches nothing on the internet.
+async fn begins_to_sign_in(keeper: &Keeper, agent: &str) {
+    let mut ready = keeper.claude();
+    let is_ready = ready.wait_for(|claude| claude.ready);
+    timeout(PATIENCE * 2, is_ready).await.unwrap().unwrap();
+    let asked = async |asked| {
+        let asked = ClaudeSignIn { body: Some(asked) };
+        keeper.sign_in_to_claude(agent, OWNER, asked).await.unwrap()
     };
-    let backends = HashMap::from([(ACCOUNTS, backend.clone() as Arc<dyn Backend>)]);
-    let keeper = Keeper::start(backends, network, unlocked, runs);
-    let id = spec("").id;
-    keeper.want(Sandboxes {
-        sandboxes: vec![Sandbox {
+    let (id, sign_in) = (spec("").id, "one".to_owned());
+    let start = Asked::Start(StartClaudeSignIn {
+        id: id.clone(),
+        account: ClaudeAccount::Plan.into(),
+        size: Some(TerminalSize {
+            columns: 400,
+            rows: 24,
+        }),
+        sign_in: sign_in.clone(),
+        own_folder: true,
+    });
+    // The daemon gets its copy of Claude Code a moment after the worker has it.
+    let began = Instant::now();
+    let said = loop {
+        let started = reply(&mut asked(start.clone()).await).await;
+        assert!(matches!(started, Some(Body::Done(_))), "{started:?}");
+        let show = Asked::Show(ShowTerminal {
             id: id.clone(),
-            owner_id: OWNER.into(),
-            wanted: Wanted::Running.into(),
-            backend: ACCOUNTS.into(),
-            cpu_millis: 1000,
-            memory_mb: 1024,
-            agent: Some(Agent {
-                destinations: vec!["ai.test".into()],
-                ..Default::default()
-            }),
+            sign_in: sign_in.clone(),
             ..Default::default()
-        }],
+        });
+        let mut page = asked(show).await;
+        let mut said = String::new();
+        let asks = async {
+            while !said.contains("Paste code") {
+                match reply(&mut page).await {
+                    Some(Body::Stdout(shown)) => said.push_str(&String::from_utf8_lossy(&shown)),
+                    Some(Body::Exit(_)) | None => return false,
+                    Some(_) => {}
+                }
+            }
+            true
+        };
+        if timeout(PATIENCE, asks).await.unwrap_or_default() {
+            break said;
+        }
+        assert!(began.elapsed() < PATIENCE * 2, "{said}");
+        sleep(Duration::from_secs(1)).await;
+    };
+    let host = said.split("https://").nth(1).unwrap_or_default();
+    let host: String = host.chars().take_while(|one| *one != '/').collect();
+    println!("Claude Code asks for the code of a sign-in at {host}");
+    let end = Asked::End(EndTerminals {
+        which: Some(Which::SignIn(sign_in)),
         ..Default::default()
     });
-    let began = Instant::now();
-    let answers = async {
-        loop {
-            if let Ok(mut stream) = keeper.open_agent(&id, OWNER).await {
-                let request = "POST /sessions HTTP/1.1\r\nHost: agent\r\nContent-Length: 4\r\n\
-                    Connection: close\r\n\r\nnull";
-                stream.write_all(request.as_bytes()).await.unwrap();
-                stream.flush().await.unwrap();
-                let mut answer = String::new();
-                stream.read_to_string(&mut answer).await.unwrap();
-                return answer;
-            }
-            sleep(Duration::from_secs(1)).await;
+    let ended = reply(&mut asked(end).await).await;
+    println!("signing in was ended: {ended:?}");
+}
+
+/// The worker with an agent of `OWNER`, for which the program that makes accounts needs an account.
+struct Running {
+    id: String,
+    backend: Arc<Accounts>,
+    keeper: Keeper,
+    _lock: watch::Sender<bool>,
+}
+
+impl Running {
+    fn start(notes: &Path, id: String, claude: Option<Arc<Claude>>) -> Self {
+        tracing_subscriber::fmt().with_ansi(false).init();
+        let path = env::var("SWARM_TEST_NODE").expect("SWARM_TEST_NODE has to be the path of Node");
+        let path = PathBuf::from(path);
+        let sum = sum(&path);
+        let backend = Arc::new(worker(notes).with_node(Node::at(Checked { path, sum })));
+        let network = network::Network::new(100);
+        let (lock, unlocked) = watch::channel(false);
+        let wants_claude = claude.is_some();
+        let runs = Program {
+            folders: programs(),
+            claude: claude.unwrap_or_else(no_claude),
+            sent: no_programs(),
+        };
+        let backends = HashMap::from([(ACCOUNTS, backend.clone() as Arc<dyn Backend>)]);
+        let keeper = Keeper::start(backends, network, unlocked, runs);
+        keeper.want(Sandboxes {
+            sandboxes: vec![Sandbox {
+                id: id.clone(),
+                owner_id: OWNER.into(),
+                wanted: Wanted::Running.into(),
+                backend: ACCOUNTS.into(),
+                cpu_millis: 1000,
+                memory_mb: 1024,
+                agent: Some(Agent {
+                    destinations: vec!["ai.test".into()],
+                    claude: wants_claude,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        Self {
+            id,
+            backend,
+            keeper,
+            _lock: lock,
         }
+    }
+
+    async fn answers(&self, patience: Duration) {
+        let began = Instant::now();
+        let answers = async {
+            loop {
+                if let Ok(mut stream) = self.keeper.open_agent(&self.id, OWNER).await {
+                    let request = "POST /sessions HTTP/1.1\r\nHost: agent\r\nContent-Length: 4\r\n\
+                        Connection: close\r\n\r\nnull";
+                    stream.write_all(request.as_bytes()).await.unwrap();
+                    stream.flush().await.unwrap();
+                    let mut answer = String::new();
+                    stream.read_to_string(&mut answer).await.unwrap();
+                    return answer;
+                }
+                sleep(Duration::from_secs(1)).await;
+            }
+        };
+        let answer = timeout(patience, answers).await.unwrap();
+        assert!(answer.contains(r#"{"sessions":[]}"#), "{answer}");
+        println!("it answered after {:?}", began.elapsed());
+    }
+}
+
+/// When this Mac started.
+fn started() -> String {
+    let said = Command::new("sysctl")
+        .args(["-n", "kern.boottime"])
+        .output();
+    String::from_utf8(said.unwrap().stdout).unwrap()
+}
+
+/// Whoever runs this has launchd start it with the Mac, and restarts the Mac once the file `started` is in the
+/// folder `SWARM_TEST_NOTES`. Then it runs again by itself.
+#[tokio::test]
+#[ignore = "needs the real program for accounts, and a restart of the Mac"]
+async fn an_agent_comes_back_after_a_restart() {
+    let notes = env::var("SWARM_TEST_NOTES").expect("SWARM_TEST_NOTES has to be a folder");
+    let notes = Path::new(&notes);
+    let (mark, agent) = (notes.join("started"), notes.join("agent"));
+    let before = fs::read_to_string(&mark).ok();
+    if before.is_none() {
+        fs::write(&agent, spec("").id).unwrap();
+    }
+    let id = fs::read_to_string(&agent).unwrap();
+    let running = Running::start(&notes.join("worker"), id, None);
+    // Everything starts at the same time then.
+    running.answers(PATIENCE * 6).await;
+    let helper = Helper::connect(&*running.backend, &running.id).await;
+    let Some(before) = before else {
+        let (_, problem, code) = helper.shell("echo kept > ~/before; sync").await;
+        assert_eq!(code, 0, "{problem}");
+        fs::write(&mark, started()).unwrap();
+        println!("ready for the restart");
+        return std::future::pending().await;
     };
-    let answer = timeout(PATIENCE * 2, answers).await.unwrap();
-    assert!(answer.contains(r#"{"sessions":[]}"#), "{answer}");
-    println!("it answered after {:?}", began.elapsed());
+    assert_ne!(before, started(), "this Mac hasn't been restarted");
+    assert_eq!(helper.shell("cat ~/before").await.0, "kept\n");
+    println!("its files are still there");
+    let Running {
+        id,
+        backend,
+        keeper,
+        ..
+    } = running;
+    drop(keeper);
+    backend.stop(&id).await.unwrap();
+    backend.delete(&id).await.unwrap();
+    println!("and it is deleted now");
+}
+
+/// Nobody but the agent may use what it may reach. This test itself is somebody else on the Mac. `SWARM_TEST_CLAUDE` is
+/// the path of the real Claude Code.
+#[tokio::test]
+#[ignore = "needs the real program for accounts, and leaves one for agents of this owner"]
+async fn an_agent_has_an_account_and_its_destinations_to_itself() {
+    let notes = tempfile::tempdir().unwrap();
+    let claude = env::var("SWARM_TEST_CLAUDE").expect("SWARM_TEST_CLAUDE has to be a path too");
+    let claude = Claude::new(notes.path().join("claude"), offer(Path::new(&claude)));
+    let running = Running::start(notes.path(), spec("").id, Some(claude));
+    running.answers(PATIENCE * 2).await;
+    let Running {
+        id,
+        backend,
+        keeper,
+        _lock,
+    } = running;
+    begins_to_sign_in(&keeper, &id).await;
 
     // It gets out through the proxy, and only there.
     let asked = Arc::new(AtomicUsize::new(0));
@@ -271,6 +446,17 @@ async fn an_agent_has_an_account_and_its_destinations_to_itself() {
     assert_eq!(asked.load(Ordering::Relaxed), 1);
     let around = format!("unset http_proxy HTTP_PROXY; nc -z -w 3 127.0.0.1 {outside} && echo out");
     assert_eq!(helper.shell(&around).await.0, "");
+    // Nothing that macOS would start later, without the profile. Never as somebody who has files of their own.
+    if env::var_os("SWARM_TEST_ROOT_LOOKS").is_some() {
+        let later = "mkdir -p ~/Library/LaunchAgents; \
+            touch ~/Library/LaunchAgents/one.plist ~/.forward; mkdir ~/.ssh; \
+            echo '* * * * * true' | crontab -; \
+            launchctl submit -l swarm-try-later -- /usr/bin/true";
+        println!("tried to leave something: {}", helper.shell(later).await.1);
+        until_root_is_done().await;
+        let left = "ls -d ~/Library/LaunchAgents/one.plist ~/.forward ~/.ssh 2>/dev/null";
+        assert_eq!(helper.shell(left).await.0, "");
+    }
 
     // Another account does get to the port, but no further.
     let mut other = TcpStream::connect(proxy).await.unwrap();

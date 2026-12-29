@@ -106,6 +106,10 @@ sandboxes directly on the Mac.
   much as it wants.
 - **Command lines can be read by every account.** So keys, prompts and paths of files with logins are never in those of a daemon or of Claude
   Code. Tests look for them.
+- **OpenCode's log says `watcher callback failed` with `EMFILE`.** It isn't about too many open files, so a higher limit changes nothing. Node
+  watches folders with a service of macOS, `com.apple.FSEvents`. The profile doesn't allow that, and then Node always gives this error. We don't allow it, because
+  that service also tells about files of others. An agent doesn't miss anything: OpenCode only watches the folders of its own settings like that, and those never change while a
+  daemon runs. The files of a project are in the sandbox, and an agent reads them there each time.
 - The server's newer programs for agents are first tried in a container without a network. Without Docker, a Mac doesn't take them, and its agents go on with the one that
   came with its worker.
 
