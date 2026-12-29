@@ -22,7 +22,7 @@ containers, and there run a second time with virtual machines. To do that yourse
 | `deploy` | Scripts and containers for running all of it |
 | `site` | The [website](https://ocswarm.com/), in plain HTML and CSS |
 
-OpenCode installs `plugin` by itself, straight from Git and without a build. So it can't use files outside of its folder, and its
+OpenCode installs `plugin` by itself, from npm or straight from Git, and without a build. So it can't use files outside of its folder, and its
 `package.json` can't have a script such as `build` or `prepare`, for which npm would install everything that development needs.
 
 To see changes to the web pages as you make them, start the server with `./deploy/start`. Then run `npm install` and

@@ -61,6 +61,8 @@ test("the details say which versions of the swarm work together, and how to get 
   const other = detailsOf(SESSION, "https://swarm.test", { server: "0.2.0", here: "0.1.0", update })
   assert.ok(other.endsWith(`run this and then open OpenCode again:\n${update}`), other)
   // An older server doesn't say it.
+  const missing = detailsOf(SESSION, "https://swarm.test", { server: "0.2.0", here: "0.1.0", isMissing: true })
+  assert.match(missing, /0\.2\.0 on the server, 0\.1\.0 in this plugin\. npm doesn't have the server's version\n/)
   assert.match(detailsOf(SESSION, "https://swarm.test", { here: "0.1.0" }), /\nOpenCode Swarm: 0\.1\.0 in this plugin\n/)
 })
 

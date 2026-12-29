@@ -35,7 +35,7 @@ Most need Docker, PostgreSQL and built programs, which `./check` prepares. It sh
 | `crates/helper` | ADR 0007, 0013, 0027, 0052 | It runs beside hostile code, so nothing may rely on it. Does it listen on a new port? Then that goes into `own_port` in `crates/protocol/src/lib.rs`. `unsafe` only in `device.rs` and `libproc.rs` | worker `helper`, `virtual_network` |
 | `crates/accounts`, worker `accounts*`, `direct.rs` | ADR 0054, `crates/accounts/README.md` | It is root. Does every row of its table still hold? Does it take anything but words, an ID and numbers? Any new dependency? | `cargo test -p swarm-accounts`, worker `directly_on_the_host`, server `directly_on_a_real_host` |
 | `agent/` | ADR 0002, 0003, 0015, 0016, 0018, 0020, 0059 | Does it need something new from its worker (`OLDEST_WORKER` in `label.mjs`)? Can older programs still read its files? Is every OpenCode setting of a project still off? | `npm run test:older`, server `sessions`, worker `agent_*` |
-| `plugin/`, always | | "Plugin" below | plugin `plugin`, `phones`, `plans`, `remote`, `shared-models` |
+| `plugin/`, always | | "Plugin" below | plugin `npm`, `plugin`, `phones`, `plans`, `remote`, `shared-models` |
 | its `signin*`, `account.ts`, `certificate.ts`, `swarm.ts` for connecting | ADR 0017, 0022, deep.md "Trust" and "Secrets" | Does the server prove its key before anything is sent? | |
 | its `native*`, `remote.ts`, `answer.ts`, `turn.tsx`, `tools.ts` | ADR 0042, `docs/research/local-agents.md` | Can a local agent get what a remote one wrote, or the other way round, without its person? | |
 | its `keys.ts`, `accounts.ts`, `careful.ts`, `drop.ts`, `attached.ts` | ADR 0032, 0034 | Is anything read or sent that the person didn't choose? | |
@@ -49,7 +49,7 @@ Most need Docker, PostgreSQL and built programs, which `./check` prepares. It sh
 
 - Slots, dialogs and hooks are OpenCode's. Their types are in the package `@opencode/plugin`, in the version of `plugin/package.json`. Reading
   them doesn't need the change to run.
-- OpenCode installs it straight from Git. It can't use a file outside `plugin/`, and `package.json` can't have `build`, `prepare` or
+- OpenCode installs it from npm or straight from Git. It can't use a file outside `plugin/`, and `package.json` can't have `build`, `prepare` or
   similar scripts. **What is merged runs on people's computers** within a day, on `develop` and `main`, whatever CI says later.
 - Whatever someone needs while coding has to work here, and not only on the web page.
 - An exception in a hook makes OpenCode drop the whole plugin with its protections. Do changes to agents, models and tools catch everything?

@@ -1422,7 +1422,7 @@ test("one command installs the plugin from the repository, updates it and remove
       const times = (await readdir(join(cache, name))).filter((time) => /^\d+$/.test(time)).sort()
       const folder = join(cache, name, times.at(-1)!)
       if (!(await readFile(join(folder, "package.json"), "utf8")).includes(JSON.stringify(spec))) continue
-      return (await versionsWith(server, join(folder, "node_modules"), join(laptop.home, "project"))).update!
+      return (await versionsWith(server, { folder: join(folder, "node_modules"), open: join(laptop.home, "project") })).update!
     }
     throw new Error(`${spec} isn't installed`)
   }
