@@ -436,12 +436,14 @@ async fn packs(sandbox: &Sandbox) {
         assert!(root.reasons().contains(&one), "{path}: {:?}", root.last);
     }
 
-    sandbox
-        .run(
-            "mkdir large-pack; cd large-pack; for n in $(seq 0 100); do \
-            mkdir $n; (cd $n; seq 1 1000 | xargs touch); done",
-        )
-        .await;
+    // In several steps, because this many files take half a processor up to 30 seconds, and each answer has to come sooner.
+    for tens in 0..=10 {
+        let make = format!(
+            "mkdir -p large-pack; cd large-pack; for n in $(seq {tens}0 {tens}9); do \
+            mkdir $n; (cd $n; seq 1 1000 | xargs touch); done"
+        );
+        sandbox.run(&make).await;
+    }
     let all = sandbox
         .pack(PackFolder {
             path: "large-pack".into(),

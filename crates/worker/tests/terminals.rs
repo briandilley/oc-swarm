@@ -604,11 +604,17 @@ async fn endless_output_waits_for_its_page(sandbox: Sandbox) {
     assert!(page.place - start < 2 * MOST_AHEAD);
 
     // It goes on without a page, and doesn't take more memory for that.
-    page.type_in("yes 0123456789 | head -c 3000000; echo; echo done\r")
+    page.type_in("yes 0123456789 | head -c 3000000; echo; echo done; touch finished\r")
         .await;
     page.until("0123456789\r\n").await;
     drop(page);
-    sleep(Duration::from_secs(8)).await;
+    // How long that takes depends on the computer. The page shouldn't see any of it while it still arrives.
+    let finished = async {
+        while sandbox.helper.shell("ls finished 2>&1").await.0 != "finished\n" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), finished).await.unwrap();
     let mut page = sandbox.show(show("one", "page")).await.unwrap();
     assert!(page.shown.fresh && page.shown.from > 2_000_000);
     assert_eq!(page.shown.before, b"\x1b[?1h\x1b[?2004h");

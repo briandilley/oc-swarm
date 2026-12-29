@@ -247,6 +247,9 @@ async fn git(folder: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
 }
 
 pub async fn make_image(from: &str, name: &str) {
+    // Docker refuses one of two builds that make the same image at once, if it had nothing of it before.
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE_AT_A_TIME.lock().await;
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support");
     let file = format!("{folder}/{from}.Dockerfile");
     let built = Command::new("docker")

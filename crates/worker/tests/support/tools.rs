@@ -75,6 +75,12 @@ impl Drop for Services {
 /// Returns its name. That says what it was made from, because another version of this project
 /// may make its own at the same time.
 pub fn make_image() -> String {
+    // Docker refuses one of two builds that make the same image at once, if it had nothing of it before.
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(build_image).clone()
+}
+
+fn build_image() -> String {
     let mut version = DefaultHasher::new();
     DOCKERFILE.hash(&mut version);
     let name = format!("swarm-test-tools:{:016x}", version.finish());

@@ -83,7 +83,12 @@ impl Phones {
             "FROM {IMAGE}\nCOPY probe.ts package.json /swarm/probe/\nCOPY opencode.json /swarm/\n"
         );
         fs::write(folder.path().join("Dockerfile"), dockerfile).unwrap();
-        docker(&["build", "-q", "-t", PROBED, folder.path().to_str().unwrap()]).await;
+        {
+            // Docker refuses one of two builds that make the same image at once, if it had nothing of it before.
+            static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+            let _one = ONE_AT_A_TIME.lock().await;
+            docker(&["build", "-q", "-t", PROBED, folder.path().to_str().unwrap()]).await;
+        }
         Self::start_from(PROBED, settings).await
     }
 

@@ -1,4 +1,8 @@
-# Everything that ./check --complete runs, before a stable version comes out.
+# Everything that ./check --complete runs, before a stable version comes out. Someone who may write here can also start
+# it by hand for develop. Then main can move to that commit, and its version comes out without checking again.
+#
+# GitHub's computers have 4 processors, 16 GB and KVM. ./check says which parts there are, and each gets one of its own.
+# All of them use the same programs, which are only built once.
 name: Complete check
 
 on:
@@ -8,9 +12,100 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: 0
+  # Smaller and faster to build. Nobody uses a debugger here.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
 jobs:
-  # Until its parts are here, nothing passes.
-  stand-in:
+  quick:
+    name: quick
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # For ./version.
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: ./check --part quick
+
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      parts: ${{ steps.parts.outputs.parts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - id: parts
+        run: echo "parts=$(./check --parts | grep -vxE 'quick|build' | jq -cRn '[inputs]')" >> "$GITHUB_OUTPUT"
+      - run: .github/runner prepare
+      - run: ./check --part build
+      - run: .github/runner pack "$RUNNER_TEMP/built.tar.zst"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built
+          path: ${{ runner.temp }}/built.tar.zst
+          # It is compressed already.
+          compression-level: 0
+          retention-days: 3
+
+  part:
+    name: ${{ matrix.part }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      # One run shows everything that fails. Then only those parts have to run again.
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.build.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+          path: ${{ runner.temp }}
+      - run: .github/runner prepare
+      - run: .github/runner unpack "$RUNNER_TEMP/built.tar.zst" && rm "$RUNNER_TEMP/built.tar.zst"
+      - run: ./check --complete --part "$PART"
+        env:
+          PART: ${{ matrix.part }}
+      - if: ${{ !cancelled() }}
+        run: df -h / && free -m
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failed-${{ matrix.part }}
+          path: web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # ./release looks for this name, so that a commit that has passed isn't checked again.
+  passed:
+    name: Everything passed
+    needs: [quick, build, part]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "Every part passed."

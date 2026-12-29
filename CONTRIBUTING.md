@@ -28,6 +28,8 @@ OpenCode installs `plugin` by itself, from npm or straight from Git, and without
 To see changes to the web pages as you make them, start the server with `./deploy/start`. Then run `npm install` and
 `npm run dev` in `web/`, and use Chrome or Firefox.
 
+`./check` consists of parts. `./check --parts` lists them, and `./check --part rust` runs only that one, after `./check --part build`.
+
 ## Pull requests
 
 Start your branch from `develop`, and open the pull request to `develop`. `main` is what people get by default, and has only stable versions.
