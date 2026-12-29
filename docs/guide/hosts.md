@@ -81,14 +81,16 @@ END
 Then choose `team-tools` in the machine's settings. Sandboxes keep the image they started with until someone resets them.
 
 `oc-swarm update` gives a host newer tools by itself, but only if its `swarm-tools` is exactly the one that came with an earlier version. It compares
-the whole image, and not only what that says about itself. An image that you made or changed yourself stays, and the update says from which day it
-is. To replace that one too, run this. It keeps yours under another name:
+the whole image, and not only what that says about itself. The first update after no sandbox uses the older image any more deletes that one.
+
+An image that you made or changed yourself stays, and the update says from which day it is. To replace that one too, run this. It keeps yours under
+another name:
 
 ```sh
 docker tag swarm-tools swarm-tools:before && docker image rm swarm-tools && oc-swarm host
 ```
 
-The image from before is deleted with the first update after no sandbox uses it any more.
+Yours then stays until you delete it. Once no sandbox uses it any more, you can do that with `docker image rm swarm-tools:before`.
 
 Everything in a sandbox runs as the user with the number 1000. If the image has no name for it, it
 is called `agent`. Otherwise its name stays, but its home folder becomes `/home/agent`, which is
