@@ -99,8 +99,8 @@
     </div>
     <div>
       <dt>Agents and sandboxes</dt>
-      <dd>Your project and every command run in a sandbox, and everyone has their own on each host. The agent itself runs outside of it
-        and sends its commands in. So code in the sandbox never gets to see your AI key.</dd>
+      <dd>Everyone has their own on each host. Your project and every command run in a sandbox. The agent runs in a separate container
+        and sends its commands in.</dd>
     </div>
     <div>
       <dt>If a connection breaks</dt>
@@ -312,7 +312,8 @@
   <h2>What is kept apart</h2>
   <div class="split even">
     <ul class="plain">
-      <li><strong>AI keys never enter a sandbox.</strong> Agents think outside of it, so project code can't steal what they use.</li>
+      <li><strong>Project code can't get your AI key.</strong> The key stays with the agent, in a separate container. Even a malicious
+        package in your project can't reach it.</li>
       <li><strong>Agents ask before they run a command.</strong> That is for mistakes. The sandbox is what holds when code is
         hostile.</li>
       <li><strong>Your home network stays closed</strong> if you want that. Sandboxes then only reach the sites you approve.</li>

@@ -85,7 +85,8 @@ or your code.
 - **Each sandbox is a container or a small virtual machine.** Agents ask before they run a command, and you see exactly what
   would run.
 - **Your home network stays closed** if you want that. Sandboxes then only reach the sites you approve.
-- **AI keys never enter a sandbox.** Agents think outside of it, so project code can't steal what they use.
+- **Project code can't get your AI key.** The key stays with the agent, in a separate container. Even a malicious package in your
+  project can't reach it.
 - **Hosts open no ports.** They connect to your server, and check first that it's really yours.
 
 [How it's kept apart](docs/guide/how-it-works.md#what-is-kept-apart)
@@ -173,8 +174,8 @@ beside you:
 - **The server** knows people, machines and sessions, and passes everything on. It never runs project code.
 - **A host** is any computer that you add. It offers one or more **machines**, such as "Linux containers" or "Test VMs", and one
   small program there makes the sandboxes and keeps the limits.
-- **Your project and every command run in a sandbox,** and everyone has their own on each host. The agent itself, which is OpenCode like
-  on your laptop, runs outside of it and sends its commands in. So code in the sandbox never gets to see your AI key.
+- **Agents and sandboxes:** everyone has their own on each host. Your project and every command run in a sandbox. The agent, which is
+  OpenCode like on your laptop, runs in a separate container and sends its commands in.
 - **You can lose any connection.** Agents go on while your laptop is closed, and through a short restart of the server. OpenCode then
   catches up with what happened.
 

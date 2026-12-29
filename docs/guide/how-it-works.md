@@ -21,7 +21,8 @@ Riley writes "Fix the flaky test" in OpenCode, in a session on the Linux tower:
 
 1. **The server gets the prompt.** It checks that Riley may use this machine, and passes it on to Riley's agent there. From here on,
    Riley can close the laptop.
-2. **The agent asks the AI what to do.** It runs on the host, next to Riley's sandbox, and has Riley's AI key.
+2. **The agent asks the AI what to do.** It runs on the host in a container of its own, next to Riley's sandbox, and has
+   Riley's AI key.
 3. **It works in the sandbox.** It reads the test there, and changes files.
 4. **It asks before it runs `npm test`.** The question appears in OpenCode, in the browser and on the phone. Riley answers in one of
    them.
@@ -41,8 +42,8 @@ a session while its host is offline, and an agent goes on for a moment without t
 - **People from each other.** Everyone has agents and sandboxes of their own on each host. Nobody can open another person's
   sessions, files or accounts, and administrators can't either. They see how busy machines are, and how much each person's agents used on
   each day.
-- **AI keys from project code.** The agent runs outside of the sandbox and sends its commands in. So code in
-  the sandbox never gets to see your AI keys or the logins of your plans.
+- **AI keys from project code.** The agent runs in a separate container and sends its commands into the sandbox. Your AI keys and the
+  logins of your plans stay with the agent. Even a malicious package in your project can't reach them.
 - **Project code from the host.** How well depends on what the administrator chose for the machine:
 
 | Sandboxes are | Kept apart by | Choose it for |
@@ -73,7 +74,7 @@ phones, and new versions of OpenCode and the swarm.
 
 ## Why it was built this way
 
-- [Agents run outside of their sandbox](../adr/0015-agent-daemons-run-like-sandboxes.md)
+- [Agents run in a container of their own](../adr/0015-agent-daemons-run-like-sandboxes.md)
 - [Agents ask before they run commands](../adr/0016-agents-ask-before-they-run-commands.md)
 - [Remote sessions are normal sessions in OpenCode](../adr/0042-remote-sessions-are-normal-sessions-in-opencode.md)
 - [Requests to shared models go through the server](../adr/0039-model-requests-go-through-the-server.md)
