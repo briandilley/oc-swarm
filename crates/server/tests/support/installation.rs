@@ -41,6 +41,8 @@ fn free_port() -> (u16, UdpSocket) {
 
 pub struct Installation {
     pub folder: TempDir,
+    /// Where `oc-swarm` finds the folder for its data.
+    data: String,
     container: Container,
     pub url: String,
     port: u16,
@@ -129,11 +131,19 @@ impl Installation {
         let installation = Self {
             // Previews are at the other one.
             url: format!("http://localhost:{port}"),
+            data: folder.path().join("my data").to_str().unwrap().into(),
             folder,
             container,
             port,
             _held: held,
         };
+        // The database is here before the server, so it has a password already.
+        let kept = installation.kept("secrets");
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("database-password"), "test").unwrap();
+        for folder in [&kept, &installation.kept("")] {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let real = std::env::var("PATH").unwrap();
         let real = std::env::split_paths(&real).map(|folder| folder.join("docker"));
         let real = real.into_iter().find(|path| path.exists()).unwrap();
@@ -248,6 +258,54 @@ impl Installation {
         let ended = self.finish(command, typed.into(), &[]).await;
         drop(types);
         ended
+    }
+
+    /// Runs the program `oc-swarm` instead. It keeps everything in the folder of `kept`.
+    pub async fn run_program(&self, program: &Path, arguments: &[&str]) -> Ended {
+        let mut command = hears_ctrl_c(program.to_str().unwrap());
+        command.args(arguments);
+        let typed = fs::File::open(self.path("input")).unwrap();
+        self.finish(command, typed.into(), &self.program_settings())
+            .await
+    }
+
+    pub async fn run_program_in_terminal(&self, program: &Path, argument: &str) -> Ended {
+        let mut command = hears_ctrl_c("script");
+        command.args([
+            "-qec",
+            &format!("{} {argument}", program.display()),
+            "/dev/null",
+        ]);
+        let typed = fs::File::open(self.path("input")).unwrap();
+        self.finish(command, typed.into(), &self.program_settings())
+            .await
+    }
+
+    fn program_settings(&self) -> [(&str, &str); 2] {
+        let folder = self.folder.path().to_str().unwrap();
+        [("HOME", folder), ("XDG_DATA_HOME", self.data.as_str())]
+    }
+
+    /// A file that the program looks after. The folder has a space in its name, as on a Mac.
+    pub fn kept(&self, name: &str) -> PathBuf {
+        Path::new(&self.data).join("oc-swarm").join(name)
+    }
+
+    /// The program `oc-swarm` as this version, whose downloads have these lines. Only builds for tests read that.
+    pub fn build_program(&self, version: &str, commit: &str, lines: &str) -> PathBuf {
+        let folder = self.path(&format!("programs/{version}"));
+        fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("oc-swarm");
+        let server = Path::new(env!("CARGO_BIN_EXE_swarm-server"));
+        let ours = server.parent().unwrap().join("oc-swarm");
+        let mut contents = fs::read(&ours).expect("cargo build -p swarm-program has to run first");
+        contents.extend(
+            format!("\n# release for tests\nversion {version}\ncommit {commit}\n{lines}")
+                .into_bytes(),
+        );
+        fs::write(&program, contents).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        program
     }
 
     async fn finish(&self, mut command: Command, input: Stdio, settings: &[(&str, &str)]) -> Ended {

@@ -72,6 +72,7 @@ case $1 in
   # Which source it was built from. Only the server that runs has no colon in its name.
   inspect)
     case $* in *image.version*) line=1 ;; *image.revision*) line=2 ;; *) line= ;; esac
+    case $* in *.Config.Env*) sed -n 1p "$STAND_IN/labels/server"; echo "SWARM_URL=$(cat "$STAND_IN/url")"; exit ;; esac
     if [ -n "$line" ]; then sed -n "${line}p" "$STAND_IN/labels/$4" 2>/dev/null || :; exit; fi
     # Asked about the server, for what it has of the outside.
     [ -f "$STAND_IN/without-socket" ] || echo /run/database; exit ;;
@@ -81,6 +82,11 @@ case $1 in
     exec cp "$images/$2" "$images/$3" ;;
   # Only for the test of these. It writes how old they seem.
   ps)
+    # What the program asks for, about the server and about another one that Docker has.
+    case $* in
+      *'{{.State}}'*) [ ! -f "$STAND_IN/process" ] || echo server running; exit ;;
+      *working_dir*) [ ! -f "$STAND_IN/another" ] || cat "$STAND_IN/another"; exit ;;
+    esac
     [ -f "$STAND_IN/leftovers" ] || exit 0
     "$docker" "$@" | sed "s/ .*/ $(cat "$STAND_IN/leftovers")/"
     exit ;;
@@ -93,16 +99,18 @@ case $1 in
   volume)
     case $2 in
       ls) [ ! -f "$STAND_IN/phones" ] || echo oc-swarm_phones-people; exit ;;
-      rm) exec rm "$STAND_IN/phones" ;;
+      rm) echo "$3" >> "$STAND_IN/deleted"; rm -f "$STAND_IN/phones"; exit ;;
     esac ;;
   port) exec sed 's/^/x -> 127.0.0.1:/' "$STAND_IN/ports" ;;
 esac
 shift
 while :; do
-  [ "$1 $2" != "-f previews.yaml" ] || previews=yes
-  [ "$1 $2" != "-f preview-name.yaml" ] || name=yes
-  [ "$1 $2" != "-f phones.yaml" ] || phones=yes
-  [ "$1 $2" != "-f phones-port.yaml" ] || phones_port=yes
+  # The keys and settings are there, and not beside the scripts.
+  if [ "$1" = --project-directory ]; then cd "$2"; shift 2; fi
+  [ "$1 ${2-}" != "-f previews.yaml" ] || previews=yes
+  [ "$1 ${2-}" != "-f preview-name.yaml" ] || name=yes
+  [ "$1 ${2-}" != "-f phones.yaml" ] || phones=yes
+  [ "$1 ${2-}" != "-f phones-port.yaml" ] || phones_port=yes
   case $1 in -p | -f) shift 2 ;; *) break ;; esac
 done
 command=$1
@@ -171,7 +179,7 @@ case $command in
     echo "${SWARM_TIME_ZONE-}$phones$phones_port" > "$STAND_IN/zone"
     echo "${SWARM_URL:-http://localhost:${SWARM_PORT:-8080}}" > "$STAND_IN/url"
     echo "$now" > "$STAND_IN/runs" ;;
-  stop) stop ;;
+  stop | down) stop ;;
   restart) stop; "$0" compose ${previews:+-f previews.yaml} ${name:+-f preview-name.yaml} ${phones:+-f phones.yaml} \
     ${phones_port:+-f phones-port.yaml} up -d ;;
   logs) cat "$STAND_IN/log" ;;

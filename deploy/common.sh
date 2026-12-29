@@ -52,6 +52,24 @@ $(either "Run the same command with sudo." "Give them to yourself with this, and
   sudo chown -R $(id -un) '$shown/secrets'")"
 }
 
+# A server that starts here for the first time gets new keys. If Docker has one with the same name, those wouldn't open its
+# database. Only the program asks, because it always starts in the same folder, and may find a server from a copy of the source.
+check_for_another_server() {
+  [ -n "$by_program" ] && no_keys_yet || return 0
+  where=$(docker ps -a --filter "label=com.docker.compose.project=$project" \
+    --format '{{.Label "com.docker.compose.project.working_dir"}}' | head -n 1)
+  there=$(docker volume ls -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.volume=database)
+  case $where$there in
+    "") ;;
+    */deploy | */deploy"$there") fail "This computer has a server already, from the copy of the source in ${where%/deploy}. Nothing was changed.
+To have this program look after it, with all its data:
+  oc-swarm adopt '${where%/deploy}'" ;;
+    *) fail "This computer has a server already, but its keys aren't in $shown${where:+, but in $where}. Nothing was changed.
+If someone else started it, or you did it with sudo, do the same again. For a second server, choose another name first:
+  oc-swarm settings SWARM_PROJECT=second" ;;
+  esac
+}
+
 # Has Git change this copy as the one whom it belongs to, also with sudo. ../update does the same for itself.
 git_as_owner() {
   owner=$(ls -ld ../.git | awk '{ print $3 }')

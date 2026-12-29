@@ -19,6 +19,7 @@ case ${1-} in
 esac
 
 [ -n "$check" ] || [ $# != 0 ] || take_finished_version start "server builder ${phones:+phones}"
+check_for_another_server
 make_secrets
 # Something ended ./restore or ./upgrade, and starting the database goes on with that.
 if [ -d secrets/restoring ] || [ -f secrets/going-back ]; then start_database; fi

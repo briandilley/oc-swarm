@@ -13,6 +13,7 @@ from=$PWD
 cd "$(dirname "$0")"
 . ./common.sh
 needs_keys
+check_for_another_server
 
 replace='' without_key='' from_source=''
 while :; do
