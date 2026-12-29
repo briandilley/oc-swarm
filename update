@@ -140,7 +140,7 @@ Use Git to bring both together."
     elif [ -e deploy/secrets/encryption-key ]; then
       echo "The server still runs as before. Bring it to this version with ./deploy/upgrade"
     else
-      echo "If OpenCode uses the plugin in this copy, restart OpenCode."
+      echo "If OpenCode uses the plugin in this copy, run: opencode service restart"
     fi
   fi
 }

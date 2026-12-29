@@ -146,7 +146,7 @@ write_notes() {
     echo
     echo "## How to get it"
     echo
-    echo "On your server: \`./deploy/upgrade /path/for/backups\`. For OpenCode's plugin: \`./update\`, then restart OpenCode."
+    echo "On your server: \`./deploy/upgrade /path/for/backups\`. For OpenCode's plugin: \`./update\`, then \`opencode service restart\`."
     echo "Copies that don't follow the $([ "$kind" = beta ] && echo betas || echo "stable versions") yet run \`./update $kind\` first."
     echo
     echo "Commit: $commit"

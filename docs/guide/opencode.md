@@ -69,6 +69,7 @@ your answer, a question shows exactly what it wants to do. Allow it once, for th
   ![Remote sessions beside a local chat](../pictures/opencode-list.png)
 
 - **`/swarm-details`** shows the state of the session, its repository, its model and what it used, with links to its web pages.
+  It also says which version of the swarm the server and your plugin have.
 - **If a session can't go on,** a line above the prompt says why and what helps. For a repository that couldn't be cloned, that is
   `/swarm-clone`, which tries again.
 
@@ -226,7 +227,7 @@ choose another model.
 | `/swarm` | Choose a machine or a remote session. `/swarm-new` is another name for it |
 | `/swarm-list` | Keep your remote sessions open beside your chat |
 | `/swarm-answer` | Answer a remote agent |
-| `/swarm-details` | State, repository, model and use of this session |
+| `/swarm-details` | State, repository, model and use of this session, and the version of the swarm |
 | `/swarm-stop` | Stop this session's agent and everything it started |
 | `/swarm-clone` | Try again to clone the repository |
 | `/swarm-plan` | Read, approve or follow a plan for several agents |
@@ -239,7 +240,7 @@ choose another model.
 
 ## Keep it up to date
 
-Update the plugin along with the server: get the new version of this repository, then run `opencode service restart`. Small differences do no
+Update the plugin along with the server: run `./update` in your copy of this repository, then `opencode service restart`. Small differences do no
 harm. If the two are too different to work together, OpenCode says which one to update. After an update of the server, you may have to
 approve OpenCode again, because it can do more than before.
 

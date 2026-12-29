@@ -59,7 +59,7 @@ test("the details say which versions of the swarm work together, and how to get 
   assert.doesNotMatch(same, /restart/)
   const update = "/home/riley/oc-swarm/update 0.2.0"
   const other = detailsOf(SESSION, "https://swarm.test", { server: "0.2.0", here: "0.1.0", update })
-  assert.ok(other.endsWith(`run this and restart OpenCode:\n${update}`), other)
+  assert.ok(other.endsWith(`run this and then opencode service restart:\n${update}`), other)
   // An older server doesn't say it.
   assert.match(detailsOf(SESSION, "https://swarm.test", { here: "0.1.0" }), /\nOpenCode Swarm: 0\.1\.0 in this plugin\n/)
 })

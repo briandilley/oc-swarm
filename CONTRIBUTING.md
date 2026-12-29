@@ -24,6 +24,10 @@ containers, and there run a second time with virtual machines. To do that yourse
 To see changes to the web pages as you make them, start the server with `./deploy/start`. Then run `npm install` and
 `npm run dev` in `web/`, and use Chrome or Firefox.
 
+## Releases
+
+Maintainers publish betas and stable versions with one command. See [Release a version](docs/releasing.md).
+
 ## The design
 
 - [Server architecture](docs/architecture.md): the parts, and how they work together

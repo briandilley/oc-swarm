@@ -5,13 +5,13 @@ Update in this order: the server, then each host, then the plugin in everyone's 
 ## The server
 
 ```sh
-git pull
 ./deploy/upgrade /path/to/folder
 ```
 
-This builds the new version and makes a backup while the old one runs. It then changes a copy of
+This gets the newest version of what your copy of the repository [follows](#stable-versions-betas-or-main). If the server runs that
+already, nothing happens. Otherwise it builds the new version and makes a backup while the old one runs. It then changes a copy of
 the database, so it needs room for that. If anything fails, the old version goes on with
-everything it had. The server is away for some seconds, or longer with a large database.
+everything it had, and the source goes back to it too. The server is away for some seconds, or longer with a large database.
 A new version can need more ports. If another program has one, the upgrade says so before it starts.
 If the new version doesn't start, going back takes a minute longer.
 Agents go on as long as that is shorter than the outage limit of their host, which is 60 seconds
@@ -20,9 +20,39 @@ unless you change it.
 If something ends it, such as a power cut, run it again, or run `./deploy/start`. Both bring back
 a server with all data.
 
+If you changed files of the swarm yourself, the upgrade stops before it changes anything. `./deploy/upgrade --without-update
+/path/to/folder` builds what you have.
+
+If your copy is from before `./update` existed, run `git pull` once before the first upgrade.
+
+### Stable versions, betas or main
+
+**No version is out yet,** so everyone follows `main` for now. Once there are versions, choose what your copy gets:
+
+| Command | You get |
+| --- | --- |
+| `./update stable` | Versions that ran as a beta for some days without a serious problem |
+| `./update beta` | New things first. Each beta passed all tests |
+| `./update main` | Every change at once, also half finished ones |
+
+You never go back to something older by this. If you have something newer than the newest stable version, you keep it until a
+newer one comes. `git status` says what you follow, and `./update` alone gets the newest version of it.
+
+**If `./update` says that a version was changed, stop there.** A real version never changes, so someone may have taken over the project.
+Ask the maintainers before you get a new copy, because a new copy can't notice it.
+
+### Which version runs?
+
+- **In OpenCode:** `/swarm-details` in a remote session shows the version of the server and of your plugin.
+- **On the web page:** open the menu under your name. A host's page shows its **Worker version**.
+- **In a terminal:** `swarm-worker --version` on a host, or `./version` in a copy of the repository.
+
+`0.1.0-beta.2+3.af79cc89` means three commits after `0.1.0-beta.2`, and `0.0.0+af79cc89` is a commit from before the first version.
+
 ## The hosts
 
-Update the server first. Then, on each host, get the new version with `git pull`, build the worker with the first three commands of
+Update the server first. Then, on each host, get the version that the server shows, such as with
+`./update 0.1.0-beta.2`, build the worker with the first three commands of
 [Run the worker by hand](hosts.md#run-the-worker-by-hand), stop the old one and start the new one. It stays the same host, with all
 sandboxes and their files. Containers go on, and agents at work stop and wait for their owner's next prompt.
 
@@ -30,7 +60,14 @@ To let work finish first, press **Start draining** on the host's page, and **Sto
 
 ## The plugin
 
-Everyone gets the new version of this repository on their computer, and runs `opencode service restart`.
+On your own computer, in your copy of this repository:
+
+```sh
+./update
+opencode service restart
+```
+
+If the server has another version, `/swarm-details` shows the command for exactly that one, such as `./update 0.1.0-beta.2`.
 
 ## OpenCode for agents
 
