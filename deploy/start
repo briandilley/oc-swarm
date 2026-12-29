@@ -1,14 +1,20 @@
 #!/bin/sh
 # Starts the server and its database, then waits until they are ready.
 # After updating the source, use ./upgrade instead. Settings are in the environment or in .env here.
+# What isn't here yet, it downloads, or builds if this copy isn't exactly a published version.
+#   ./start --build
+# always builds it. ./upgrade also does that for a server that is here already.
 #   ./start --check
 # only says whether these settings work and nobody else has the ports for previews.
 set -eu
 cd "$(dirname "$0")"
 . ./common.sh
 
-check=
-[ "${1-}" != --check ] || check=yes
+check='' from_source=''
+case ${1-} in
+  --check) check=yes ;;
+  --build) from_source=yes && shift ;;
+esac
 
 make_secrets
 # Something ended ./restore or ./upgrade, and starting the database goes on with that.
@@ -209,6 +215,15 @@ SWARM_PUBLISH=127.0.0.1
 [ "$open_to" = computer ] || SWARM_PUBLISH=0.0.0.0
 export SWARM_PUBLISH SWARM_URL="$url"
 
+# All of a new server has to be here before it starts. One that is here already doesn't wait for what is beside it.
+get_missing() {
+  missing=$(missing_parts)
+  # shellcheck disable=SC2086 # Several words on purpose.
+  [ -z "$missing" ] || (get_server $missing) || case $missing in
+    server*) fail "Nothing was started." ;;
+  esac
+}
+
 # The server knows which names are separate enough. It is asked before anything stops.
 name_previews() {
   [ -n "$preview_name" ] || return 0
@@ -222,7 +237,7 @@ name_previews() {
   fi
   files="$files -f preview-name.yaml"
   export SWARM_PREVIEW_NAME="$preview_name"
-  docker image inspect "$image" >/dev/null 2>&1 || compose build server || fail "The server can't be built."
+  get_missing
   problem=$(ask_server server check-settings 2>&1) && return 0
   case $problem in
     *"unrecognized subcommand"* | *"unexpected argument"*) ;;
@@ -243,7 +258,7 @@ name_previews
 # first has it open those that the server doesn't have yet, for a container that does nothing.
 check_ports() {
   # Shows how far that is, which takes a while on the first start. Compose says what goes wrong.
-  docker image inspect "$database_image" >/dev/null 2>&1 || compose pull database || return 0
+  has_image "$database_image" || compose pull database || return 0
   server=$(compose ps -q server 2>/dev/null) || server=
   [ -z "$server" ] || server=$(docker port "$server" 2>/dev/null | sed 's/.*:/:/') || server=
   for_phones=
@@ -274,8 +289,14 @@ port in deploy/.env, such as SWARM_PHONES_PORT=29088."
   fail "$taken is taken by another program. Previews of sandboxes need the ports $first to $last.
 End that program, or put the first of eight other ports in deploy/.env, such as SWARM_PREVIEW_PORT=29080."
 }
+# For a computer without the internet.
+if ! has_image "$database_image"; then
+  choose_source server
+  [ -z "$carried" ] || docker load -q -i "$carried/database.tar" >/dev/null || fail "Docker can't take the database in deploy/$carried."
+fi
 check_ports
 [ -z "$check" ] || exit 0
+get_missing
 
 # Only asks this computer, and sends nothing that is secret.
 ask() {
@@ -316,14 +337,14 @@ esac
 # It waits until an administrator tries another version of OpenCode, and then the page says whether
 # the server can reach it.
 builder_note=
-compose up -d builder || builder_note="Nobody can try other versions of OpenCode, because the container for that doesn't start. Everything
+{ has_image "$SWARM_BUILDER_IMAGE" && compose up -d builder; } || builder_note="Nobody can try other versions of OpenCode, because the container for that doesn't start. Everything
 else works. ./deploy/start tries it again."
 
 # The server asks the container for phones, because nobody else can reach that.
 start_phones() {
   phones_note="Phones can't connect, because the container for them doesn't start. Everything else works. See:
   docker compose -p $project -f deploy/compose.yaml -f deploy/phones.yaml logs phones"
-  compose up -d phones || return 0
+  has_image "$SWARM_PHONES_IMAGE" && compose up -d phones || return 0
   tries=0
   until problem=$(compose exec -T server /swarm-server check-phones 2>&1); do
     case $problem in

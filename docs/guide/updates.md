@@ -9,7 +9,7 @@ Update in this order: the server, then each host. The plugin in everyone's OpenC
 ```
 
 This gets the newest version of what your copy of the repository [follows](#stable-versions-or-betas). If the server runs that
-already, nothing happens. Otherwise it builds the new version and makes a backup while the old one runs. It then changes a copy of
+already, nothing happens. Otherwise it downloads the new version and makes a backup while the old one runs. It then changes a copy of
 the database, so it needs room for that. If anything fails, the old version goes on with
 everything it had, and the source goes back to it too. The server is away for some seconds, or longer with a large database.
 A new version can need more ports. If another program has one, the upgrade says so before it starts.
@@ -21,7 +21,11 @@ If something ends it, such as a power cut, run it again, or run `./deploy/start`
 a server with all data.
 
 If you changed files of the swarm yourself, the upgrade stops before it changes anything. `./deploy/upgrade --without-update
-/path/to/folder` builds what you have.
+/path/to/folder` builds what you have. `./deploy/upgrade --build /path/to/folder` updates too, and
+[builds the new version](server.md#build-it-yourself) instead of downloading it.
+
+**If it says that something isn't what was built for a version,** nothing was used, and the old version goes on. Try again. If it
+comes back, tell the maintainers.
 
 If your copy is from before `./update` existed, run `git pull` once before the first upgrade.
 
@@ -62,7 +66,7 @@ the version that the server shows, and run `./deploy/host` without anything:
 ./deploy/host
 ```
 
-It builds the new worker while the old one runs, which took 4 minutes on a computer with 4 processors, and then changes to it. If
+It downloads the new worker while the old one runs, about 15 MB, and then changes to it. If
 there is nothing new, the worker goes on without a restart. If the new one doesn't reach the server within 30 seconds, it goes
 back to the one from before. It stays the same host, with all sandboxes and their files:
 

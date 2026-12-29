@@ -56,6 +56,7 @@ fn one_command_makes_a_host_and_updates_and_removes_it() {
         "version",
         "deploy/host",
         "deploy/common.sh",
+        "deploy/ready-made.sh",
         "deploy/Dockerfile",
         "deploy/tools.Dockerfile",
         "crates/worker/systemd/swarm-worker.service",

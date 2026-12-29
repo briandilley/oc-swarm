@@ -63,8 +63,29 @@ a session while its host is offline, and an agent goes on for a moment without t
 - **Whoever has root on a host** can read what runs there, including the logins of people's Claude and ChatGPT plans.
 - **Whoever runs the server** could technically read what passes through it, such as conversations and terminals.
 - **The AI service that you choose** gets the whole conversation, with every file the agent read for it.
+- **Whoever makes the swarm:** its maintainers, GitHub, and the makers of the packages in it. [Where the programs come from](#where-the-programs-come-from)
+  says what is checked.
 
 So put your swarm on computers of people you trust, and use local models for what no company should see.
+
+### Where the programs come from
+
+GitHub's computers build each version from the source in the repository. Servers and hosts download the result:
+
+- **What you download is checked before it runs.** Your copy of the repository has the checksums of its version. If a download is different,
+  the scripts say so and change nothing. So nobody can swap it on its way, in GitHub's registry or on a mirror.
+- **You trust the version itself,** as with its source. Whoever takes over a maintainer's account can publish a bad one.
+- **A bad package in the build would reach everyone,** and the source would look right. If you don't want to rely on what others built,
+  [build it yourself](server.md#build-it-yourself). That still downloads the same packages.
+
+To see for yourself which commit an image or a file was built from, use GitHub's program `gh`:
+
+```sh
+gh attestation verify oc-swarm-worker-linux-amd64.tar.gz --repo briandilley/oc-swarm
+gh attestation verify oci://ghcr.io/briandilley/oc-swarm/server:0.1.0 --repo briandilley/oc-swarm
+```
+
+[Why it works like this](../adr/0066-a-versions-tag-says-what-its-downloads-are.md) says who could change what.
 
 ## Without the internet
 

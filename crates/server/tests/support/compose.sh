@@ -55,6 +55,20 @@ case $1 in
       ls) [ ! -f "$images/$4" ] || echo "$4"; exit ;;
       rm) exec rm "$images/$3" ;;
     esac ;;
+  version) echo amd64; exit ;;
+  # $STAND_IN/registry has a file for each image: the program, its version and its commit. ./check-ready-made does
+  # this with the real Docker.
+  pull)
+    for one; do :; done
+    from=$STAND_IN/registry/${one#*/}
+    [ -f "$from" ] || { echo "Error response from daemon: manifest unknown" >&2; exit 1; }
+    if [ "$(cat "$STAND_IN/tampered" 2>/dev/null)" = "$(basename "${one%@*}")" ]; then
+      echo "filesystem layer verification failed for digest ${one#*@}" >&2
+      exit 1
+    fi
+    mkdir -p "$(dirname "$images/$one")" "$(dirname "$STAND_IN/labels/$one")"
+    head -n 1 "$from" > "$images/$one"
+    exec sed 1d "$from" > "$STAND_IN/labels/$one" ;;
   # Which source it was built from. Only the server that runs has no colon in its name.
   inspect)
     case $* in *image.version*) line=1 ;; *image.revision*) line=2 ;; *) line= ;; esac
@@ -95,9 +109,12 @@ command=$1
 shift
 case $command in
   build)
-    cp "$STAND_IN/next" "$images/${SWARM_IMAGE:-oc-swarm-server:local}"
-    mkdir -p "$STAND_IN/labels"
-    printf '%s\n' "${SWARM_VERSION-}" "${SWARM_COMMIT-}" > "$STAND_IN/labels/${SWARM_IMAGE:-oc-swarm-server:local}"
+    # Only what it is asked for.
+    case " $* " in *" server "*)
+      cp "$STAND_IN/next" "$images/${SWARM_IMAGE:-oc-swarm-server:local}"
+      mkdir -p "$STAND_IN/labels"
+      printf '%s\n' "${SWARM_VERSION-}" "${SWARM_COMMIT-}" > "$STAND_IN/labels/${SWARM_IMAGE:-oc-swarm-server:local}" ;;
+    esac
     # The containers beside the server only say which version they are from.
     case " $* " in *" builder "*) cp "$STAND_IN/next" "$images/$SWARM_BUILDER_IMAGE" ;; esac
     case " $* " in *" phones "*) cp "$STAND_IN/next" "$images/$SWARM_PHONES_IMAGE" ;; esac ;;

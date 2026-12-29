@@ -8,6 +8,8 @@
 
 /target/
 /deploy/secrets/
+# What ./deploy/download gets, to carry it to another computer.
+/deploy/downloads/
 
 # Agent daemon
 /agent/node_modules/

@@ -6,7 +6,7 @@ stand-ins for services that need someone's own account. This page says which is 
 ## Tried for real
 
 - The server and hosts on Linux with an x86 processor, with sandboxes in Docker and in QEMU
-- `./deploy/host` on Debian 13, with everything downloaded and built: a new host, updates, and removing it
+- `./deploy/host` on Debian 13, with everything built there: a new host, updates, and removing it
 - OpenCode 2.6.7 on Linux and macOS, with the plugin
 - Installing the plugin from GitHub with one command, on Linux
 - Building and trying a newer OpenCode version from the real npm registry
@@ -22,11 +22,12 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - Connecting a real GitHub account
 - Updating to a stable version or a beta. None has been published yet
 - Updates of the plugin, by itself or with a command. They were tested with a Git repository on the same computer instead of GitHub
+- Downloading a version instead of building it, on x86 and from a registry on the same computer
 - OpenCode Mobile on an iPhone, which was tried by hand with a stand-in for the swarm
 
 ## Not tried yet
 
-- Hosts with an ARM processor
+- Servers and hosts with an ARM processor
 - `./deploy/host` on Fedora and other systems with SELinux, and with Docker as a snap
 - A Mac with Apple silicon as a host, or the service for Macs. Sandboxes on a Mac are Linux containers
 - OpenCode Mobile on Android

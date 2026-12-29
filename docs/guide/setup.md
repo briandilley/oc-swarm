@@ -34,7 +34,7 @@ cd oc-swarm
 ./deploy/start
 ```
 
-The first time, this takes some minutes. At the end, it prints three things:
+The first time, this downloads about 215 MB, checks it and starts everything. At the end, it prints three things:
 
 - **the server's address,** such as `https://192.168.1.20:8080`
 - **its fingerprint.** OpenCode shows the same one when you connect it, so keep it
@@ -78,7 +78,8 @@ A **host** is a computer that runs agents. It needs systemd, Docker and Git.
    ./deploy/host https://192.168.1.20:8080 --fingerprint 3f9a…
    ```
 
-4. It builds the host's program, which takes some minutes, and asks for the code. Then the host's page says **Online**.
+4. It downloads the host's program and asks for the code. Then it gets the image that sandboxes start from, about 175 MB, and the
+   host's page says **Online**.
 
 It starts with the computer from now on. Repeat this for each Linux computer that you want to add.
 

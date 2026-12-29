@@ -119,7 +119,7 @@ cd oc-swarm
 ./deploy/start
 ```
 
-The first time, this takes some minutes. It then prints the server's address and a link. Open the link to create the first
+The first time, this downloads about 215 MB. It then prints the server's address and a link. Open the link to create the first
 account. Your browser warns once, because the server made its own certificate.
 
 **2. Add a host.** That's a computer that runs agents, and it can be the same one. In the web page, open **Hosts**, press

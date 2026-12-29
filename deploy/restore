@@ -6,17 +6,19 @@
 #   --replace      this computer has a server with people. Makes a backup of it first
 #   --without-key  the key is lost. Deletes saved AI connections, and every host has to join again.
 #                  Only for a backup that nobody else could change, because nothing can check that
+#   --build        builds the server from source instead of downloading it
 set -eu
 umask 077
 from=$PWD
 cd "$(dirname "$0")"
 . ./common.sh
 
-replace= without_key=
+replace='' without_key='' from_source=''
 while :; do
   case ${1-} in
     --replace) replace=yes ;;
     --without-key) without_key=--without-key ;;
+    --build) from_source=yes ;;
     *) break ;;
   esac
   shift
@@ -143,8 +145,7 @@ load() {
   fi
 
   make_secrets
-  echo "Building the server of this source. The first time takes some minutes."
-  with_new build || fail "The server can't be built."
+  with_new get_whole_server || fail "There is no server for the backup yet."
   cp secrets/encryption-key "$work/key"
   if ! check; then
     grep -q "but this backup needs" "$work/problem" || fail "$(cat "$work/problem")"
@@ -166,7 +167,7 @@ again, you the client secret of your sign-in provider, and every host has to joi
     cp "$work/settings" .env
     . ./common.sh
     # The first name may be another one.
-    with_new build || fail "The server can't be built."
+    with_new get_whole_server || fail "There is no server for the backup yet."
   fi
   if [ -z "$people" ]; then
     look_for_people

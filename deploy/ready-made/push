@@ -1,0 +1,21 @@
+#!/bin/sh
+# Puts the images that ./build made into a registry, without a name that people could use:
+#   ./deploy/ready-made/push <folder> <registry>
+# It prints a line for each download, with its checksum and size. Those go into the tag of the version, which is
+# where servers and hosts read them. See deploy/ready-made.sh. Needs skopeo.
+set -eu
+folder=$1 registry=$2
+set -- "$folder"/oc-swarm-worker-linux-*.tar.gz
+[ $# = 1 ] && [ -f "$1" ] || { echo "There has to be exactly one worker in $folder." >&2; exit 1; }
+arch=${1##*-linux-}
+arch=${arch%.tar.gz}
+for name in server builder phones tools; do
+  image=oci-archive:$folder/$name.tar
+  about=$(skopeo inspect --raw "$image")
+  digest=$(printf %s "$about" | sha256sum | cut -d ' ' -f 1)
+  size=$(printf %s "$about" | grep -o '"size": *[0-9]*' | awk -F: '{ all += $2 } END { print all }')
+  [ "$(skopeo inspect --format '{{.Architecture}}' "$image")" = "$arch" ] || { echo "$name isn't for $arch." >&2; exit 1; }
+  skopeo copy --preserve-digests ${SWARM_PLAIN_REGISTRY:+--dest-tls-verify=false} "$image" "docker://$registry/$name@sha256:$digest" >&2
+  echo "download $name $arch sha256:$digest $size"
+done
+echo "download worker $arch sha256:$(sha256sum < "$1" | cut -d ' ' -f 1) $(wc -c < "$1" | tr -d ' ')"

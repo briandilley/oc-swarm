@@ -912,6 +912,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Backups have the database, and one key stays apart](adr/0030-back-up-restore-and-upgrade.md)
 - [Versions are tags, and channels are branches](adr/0064-versions-are-tags-and-channels-are-branches.md)
 - [develop publishes betas, and main stable versions](adr/0065-develop-publishes-betas-and-main-stable-versions.md)
+- [A version's tag says what its downloads are](adr/0066-a-versions-tag-says-what-its-downloads-are.md)
 - [Each person has a share of a machine](adr/0036-give-each-person-a-share-of-a-machine.md)
 - [Only Claude's sign-in runs next to a daemon](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md)
 - [The server starts the agents of a plan, after one approval](adr/0051-the-server-starts-the-agents-of-a-plan.md)

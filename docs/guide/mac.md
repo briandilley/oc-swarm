@@ -7,6 +7,8 @@ and sandboxes [directly on the host](directly-on-a-host.md) also need a Linux ho
 Some of our tests run with Docker Desktop on a Mac with an Intel processor. **Nobody has tried a Mac with
 Apple silicon yet, or the service below on any Mac.**
 
+There is no download for a Mac yet, so you build the worker yourself.
+
 Install and set up this first:
 
 - **Apple's command line tools,** with `xcode-select --install`, then Rust with `rustup` and Node 24 or

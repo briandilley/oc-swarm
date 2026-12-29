@@ -1,0 +1,30 @@
+#!/bin/sh
+# Builds everything of a version that people download, for the kind of processor that this computer has:
+#   ./deploy/ready-made/build 0.1.0-beta.4 <commit> <folder>
+# .github/workflows/build.yml runs it for each kind, and ./check-images tries it. It publishes nothing. The images are
+# archives, so that this needs no right to write anywhere: it runs programs from all packages that we use.
+set -eu
+version=$1 commit=$2
+mkdir -p "$3"
+folder=$(cd "$3" && pwd)
+cd "$(dirname "$0")/../.."
+arch=$(docker version --format '{{.Server.Arch}}')
+
+build() {
+  docker buildx build --provenance=false --sbom=false "$@"
+}
+# Labels say which source it is from. The scripts of deploy/ compare that with theirs.
+image() {
+  name=$1
+  shift
+  build --label "org.opencontainers.image.version=$version" --label "org.opencontainers.image.revision=$commit" \
+    --label org.opencontainers.image.source=https://github.com/briandilley/oc-swarm \
+    --build-arg "SWARM_VERSION=$version" --build-arg "SWARM_COMMIT=$commit" --output "type=oci,dest=$folder/$name.tar" "$@"
+}
+image server -f deploy/Dockerfile .
+image builder --target builder -f deploy/Dockerfile .
+image phones -f deploy/phones/Dockerfile .
+image tools --pull - < deploy/tools.Dockerfile
+build --target host --build-arg "SWARM_VERSION=$version" --output "type=tar,dest=$folder/worker" -f deploy/Dockerfile .
+gzip -9n < "$folder/worker" > "$folder/oc-swarm-worker-linux-$arch.tar.gz"
+rm "$folder/worker"

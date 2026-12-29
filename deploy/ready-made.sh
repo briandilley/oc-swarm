@@ -1,0 +1,197 @@
+# Where the parts of a version come from: downloaded as CI built them, or built here. The scripts read this
+# through common.sh, and it does nothing by itself.
+#
+# The tag of a version has a line for each download, with its checksum. People trust that tag for the source
+# already, and ./update notices if someone changes it. So it doesn't matter who could change a file on its way,
+# or where it is. ADR 0066 says more.
+
+# Other places, such as a mirror. What comes from there is checked in the same way.
+images_from=$(setting SWARM_IMAGES_FROM)
+images_from=${images_from:-ghcr.io/briandilley/oc-swarm}
+files_from=$(setting SWARM_FILES_FROM)
+files_from=${files_from:-https://github.com/briandilley/oc-swarm/releases/download}
+
+# Decides it for these parts. After that, $why is the reason for building, and empty for downloading.
+choose_source() {
+  why='' downloads='' carried=''
+  arch=${for_arch-}
+  [ -n "$arch" ] || arch=$(docker version --format '{{.Server.Arch}}' 2>/dev/null) || arch=
+  case ${from_source-}$SWARM_VERSION in
+    yes*) why="you asked for that" ;;
+    unknown)
+      why="Git can't say which version this copy has"
+      # Such as with sudo in someone's own copy.
+      case $(git rev-parse HEAD 2>&1) in
+        *ownership* | *"owned by"*) why="Git doesn't read a copy that belongs to another user. To download instead, run this as that one" ;;
+      esac ;;
+    *changed) why="files of this copy were changed" ;;
+    *+*) why="this copy isn't exactly a published version" ;;
+  esac
+  [ -z "$why" ] || return 0
+  # Whatever else the message says, only whole lines of this form count.
+  downloads=$(git cat-file tag "v$SWARM_VERSION" 2>/dev/null |
+    sed -nE "s/^download ([a-z]+) $arch sha256:([0-9a-f]{64}) ([0-9]{1,12})\$/\1 \2 \3/p") || downloads=
+  for part; do
+    case $(echo "$downloads" | grep -c "^$part ") in
+      0) why="version $SWARM_VERSION has no download for this computer${arch:+ ($arch)}" ;;
+      1) ;;
+      *) fail "Stop: the tag of version $SWARM_VERSION names two downloads for one part, and no real version does. Nothing was
+changed. Tell the maintainers." ;;
+    esac
+  done
+  [ ! -f "downloads/$SWARM_VERSION-$arch/checksums" ] || carried=downloads/$SWARM_VERSION-$arch
+}
+
+sum_of() {
+  echo "$downloads" | awk -v part="$1" '$1 == part { print $2 }'
+}
+size_of() {
+  echo "$downloads" | awk -v part="$1" '$1 == part { print $3 }'
+}
+
+# Says which of the two happens. $1 is a name for all of the parts after it.
+say_source() {
+  name=$1 total=0
+  shift
+  if [ -n "$why" ]; then
+    echo "Building $name from source, because $why."
+  elif [ -n "$carried" ]; then
+    echo "Taking $name from deploy/$carried, version $SWARM_VERSION."
+  else
+    for part; do total=$((total + $(size_of "$part"))); done
+    echo "Downloading $name, version $SWARM_VERSION. That is up to $(((total + 999999) / 1000000)) MB."
+  fi
+}
+
+changed_download() {
+  fail "Stop: $1 isn't what was built for version $SWARM_VERSION, so it wasn't used. It was damaged on its way, or
+someone changed it. Try again. If this comes back, tell the maintainers. What the source here says can still be
+built, with --build."
+}
+no_download() {
+  fail "$1 can't be downloaded. Run this again, and it goes on with what is here already.
+To build from source instead, add --build."
+}
+
+name_of() {
+  case $1 in
+    server) echo "The server" ;;
+    builder) echo "The part that tries other versions of OpenCode" ;;
+    phones) echo "The part for phones" ;;
+    tools) echo "The image swarm-tools" ;;
+    worker) echo "The worker" ;;
+  esac
+}
+
+# What Docker calls the image of a part before it gets its usual name.
+downloaded() {
+  if [ -n "$carried" ]; then
+    echo "oc-swarm-download-$1:$SWARM_VERSION"
+  else
+    echo "$images_from/$1@sha256:$(sum_of "$1")"
+  fi
+}
+
+# Docker itself compares each part of an image with its checksum. $2 is an option for it.
+pull() {
+  { problem=$(docker pull ${2:+"$2"} "$(downloaded "$1")" 2>&1 >&3); } 3>&1 && return
+  echo "$problem" >&2
+  case $problem in
+    *"verification failed"* | *"unexpected commit"* | *"size validation"*) changed_download "$(name_of "$1")" ;;
+  esac
+  no_download "$(name_of "$1")"
+}
+
+# Everything that was carried here, once.
+load_carried() {
+  (cd "$carried" && checksums -c checksums >/dev/null 2>&1) ||
+    fail "The files in deploy/$carried are damaged. Copy that folder again from where you downloaded it."
+  docker load -q -i "$carried/images.tar" >/dev/null || fail "Docker can't take the images in deploy/$carried."
+}
+
+# Images by the names of their parts. They only get their usual names once all of them are here.
+download_images() {
+  [ -z "$carried" ] || load_carried
+  for part; do
+    [ -n "$carried" ] || pull "$part"
+    from=$(label_of revision "$(downloaded "$part")")
+    [ "$from" = "$SWARM_COMMIT" ] || fail "Stop: $(name_of "$part") was built from another commit than this copy has, so it wasn't used.
+Tell the maintainers. To build from source instead, add --build."
+  done
+  for part; do
+    docker tag "$(downloaded "$part")" "$(image_of "$part")" || fail "Docker can't name the image of version $SWARM_VERSION."
+  done
+  if [ -n "$carried" ]; then set -- server builder phones tools; fi
+  # Otherwise, Docker would keep each version under this name.
+  for part; do docker image rm "$(downloaded "$part")" >/dev/null 2>&1 || :; done
+}
+
+# With the names that with_new gives them.
+image_of() {
+  case $1 in
+    server) echo "${SWARM_IMAGE:-$image}" ;;
+    builder) echo "$SWARM_BUILDER_IMAGE" ;;
+    phones) echo "$SWARM_PHONES_IMAGE" ;;
+    tools) echo swarm-tools ;;
+  esac
+}
+
+# Gets file $1 of the release into $2. $3 is what people call it, and $4 is an option for curl.
+fetch() {
+  from=$files_from/v$SWARM_VERSION/$1 code=0
+  if command -v curl >/dev/null; then
+    curl -fL ${4:+"$4"} --retry 3 -o "$2" "$from" || code=$?
+    [ "$code" != 22 ] || code=missing
+  else
+    wget -O "$2" "$from" || code=$?
+    [ "$code" != 8 ] || code=missing
+  fi
+  case $code in
+    0) ;;
+    # A version gets its tag shortly before its files are public.
+    missing) fail "The files of version $SWARM_VERSION aren't there. It may not be out completely yet, so try again in some minutes.
+To build from source instead, add --build." ;;
+    *) no_download "$3" ;;
+  esac
+}
+
+# Gets these parts of the server, however that is.
+get_server() {
+  choose_source "$@"
+  say_source "the server" "$@"
+  if [ -n "$why" ]; then
+    compose ${phones:+-f phones.yaml} build "$@" || fail "The server can't be built."
+  else
+    [ -n "$carried" ] || fetch oc-swarm-downloads.txt /dev/null "The server" -sS
+    download_images "$@"
+  fi
+}
+get_whole_server() {
+  get_server server builder ${phones:+phones}
+}
+
+has_image() {
+  docker image inspect "$1" >/dev/null 2>&1
+}
+
+# Those that aren't there yet.
+missing_parts() {
+  for part in server builder ${phones:+phones}; do
+    has_image "$(image_of "$part")" || echo "$part"
+  done
+}
+
+# Gets a file of the release into $2, and only leaves it there if it is the right one.
+download_file() {
+  file=oc-swarm-$1-linux-$arch.tar.gz
+  if [ -n "$carried" ]; then
+    cp "$carried/$file" "$2" || fail "$(name_of "$1") isn't in deploy/$carried."
+  else
+    fetch "$file" "$2" "$(name_of "$1")"
+  fi
+  [ "$(checksums "$2" | cut -d ' ' -f 1)" != "$(sum_of "$1")" ] || return 0
+  size=$(wc -c < "$2")
+  rm "$2"
+  if [ -z "$carried" ] && [ "$size" -lt "$(size_of "$1")" ]; then no_download "$(name_of "$1") ended in the middle, so it"; fi
+  changed_download "$(name_of "$1")"
+}

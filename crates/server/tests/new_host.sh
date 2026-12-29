@@ -257,6 +257,85 @@ END
   goes_on
   [ "$(find $place -mindepth 1 -maxdepth 1 | wc -l)" = 2 ] || wrong "older versions are left"
 
+  step "downloads instead of building"
+  # As CI makes them, for a commit of its own.
+  arch=$(/usr/bin/docker version --format '{{.Server.Arch}}')
+  files=/tests/files/v1.2.4
+  archive=$files/oc-swarm-worker-linux-$arch.tar.gz
+  mkdir -p $files
+  git_as_alex() { runuser -l alex -c "cd oc-swarm && git -c user.name=Alex -c user.email=alex@swarm.test $*"; }
+  git_as_alex "commit -q --allow-empty -m Next"
+  publish() {
+    tar -C /tests/next -czf "$archive" .
+    chmod -R a+rX /tests/files
+    printf '%s\n' "OpenCode Swarm 1.2.4" "" "- download worker $arch sha256:0 1 (#1)" "" \
+      "download worker $arch sha256:$(sha256sum < "$archive" | cut -d ' ' -f 1) $(wc -c < "$archive")" \
+      "download tools $arch sha256:$(printf x | sha256sum | cut -d ' ' -f 1) 1000000" > /tmp/message
+    chmod a+r /tmp/message
+    git_as_alex "tag -f -a -F /tmp/message v1.2.4" > /dev/null
+  }
+  echo "SWARM_FILES_FROM=file:///tests/files" > /home/alex/oc-swarm/deploy/.env
+  # Nothing may be built, and what that needs isn't there.
+  mv /usr/local/bin/docker /tests/docker
+  instead docker 'case $1 in buildx | build) echo "it builds" >&2; exit 1 ;; esac; exec /usr/bin/docker "$@"'
+  before=$(process) installed=$(version)
+  new_worker download
+  publish
+  cp "$archive" /tests/right
+  printf x | dd of="$archive" bs=1 seek=5000 conv=notrunc 2> /dev/null
+  fails "Stop: The worker isn't what was built for version 1.2.4" '' ./deploy/host
+  says "Nothing was changed."
+  head -c 5000 /tests/right > "$archive"
+  fails "ended in the middle" '' ./deploy/host
+  rm "$archive"
+  fails "can't be downloaded" '' ./deploy/host
+  [ "$(process) $(version)" = "$before $installed" ] || wrong "something was changed"
+  mv /tests/right "$archive"
+  works '' ./deploy/host
+  cat "$said"
+  says "Downloading the worker, version 1.2.4."
+  [ "$(process)" != "$before" ] || wrong "the old one still runs"
+  cmp "$place/$(version)" /tests/next/swarm-worker || wrong "another worker was installed"
+  goes_on
+  before=$(process)
+  works '' ./deploy/host
+  says "up to date"
+  [ "$(process)" = "$before" ] || wrong "it started again"
+
+  # One that was built right, and doesn't work.
+  cp /tests/next/swarm-worker /tests/kept
+  printf '#!/bin/sh\n[ "$1" != --version ] || exit 0\necho "it is broken"\nexit 1\n' > /tests/next/swarm-worker
+  publish
+  fails "The worker from before runs again, and this host is online." '' ./deploy/host
+  mv /tests/kept /tests/next/swarm-worker
+  goes_on
+
+  # Without the internet, with files that someone carried here.
+  new_worker carried
+  publish
+  carried=/home/alex/oc-swarm/deploy/downloads/1.2.4-$arch
+  mkdir -p "$carried"
+  mv "$archive" "$carried"
+  made=$(/usr/bin/docker create swarm-tools)
+  commit=$(git_as_alex "rev-parse HEAD")
+  /usr/bin/docker commit --change "LABEL org.opencontainers.image.revision=$commit" "$made" oc-swarm-download-tools:1.2.4 > /dev/null
+  /usr/bin/docker rm "$made" > /dev/null
+  /usr/bin/docker save -o "$carried/images.tar" oc-swarm-download-tools:1.2.4
+  /usr/bin/docker image rm oc-swarm-download-tools:1.2.4 swarm-tools > /dev/null
+  (cd "$carried" && sha256sum ./*.tar ./*.tar.gz > checksums)
+  chown -R alex: /home/alex/oc-swarm/deploy/downloads
+  works '' ./deploy/host
+  cat "$said"
+  says "Taking the worker from deploy/downloads/1.2.4-$arch"
+  [ "$(/usr/bin/docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' swarm-tools)" = "$commit" ] ||
+    wrong "swarm-tools wasn't carried here"
+  goes_on
+  rm -r "$carried" /home/alex/oc-swarm/deploy/.env
+  mv /tests/docker /usr/local/bin/docker
+  works '' ./deploy/host --build
+  says "from source, because you asked for that"
+  goes_on
+
   step "a service that was changed"
   echo '# mine' >> /etc/systemd/system/swarm-worker.service
   new_worker three

@@ -27,7 +27,7 @@ impl Computer {
         let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
         fs::create_dir_all(computer.path("deploy")).unwrap();
         fs::create_dir_all(computer.path("bin")).unwrap();
-        for name in ["start", "common.sh", "upgrade"] {
+        for name in ["start", "common.sh", "ready-made.sh", "upgrade"] {
             fs::copy(from.join(name), computer.path("deploy").join(name)).unwrap();
         }
         let usual = addresses.first().map(|(_, address)| {
@@ -313,6 +313,16 @@ fn it_says_what_a_busy_computer_lacks() {
     let full = "Error: all predefined address pools have been fully subnetted";
     let text = fails("*' up -d server database'", full);
     assert!(text.contains(full) && text.contains("docker network ls"));
+    // Someone runs it with sudo in their own copy. Without a version, it can only build.
+    home.program(
+        "git",
+        "echo 'fatal: detected dubious ownership' >&2; exit 128",
+    );
+    let text = fails("'image inspect'*|*' build '*", "no");
+    assert!(
+        text.contains("To download instead, run this as that one"),
+        "{text}"
+    );
 }
 
 const NAME: (&str, &str) = ("SWARM_PREVIEW_NAME", "swarm-previews.example");

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Makes this Linux computer a host of the swarm. It needs Docker and systemd, and nothing else has to be
-# installed, because Docker builds the worker. The host's page shows the whole command:
+# Makes this Linux computer a host of the swarm. It needs Docker and systemd. It downloads the worker, or has
+# Docker build it if this copy isn't exactly a published version. The host's page shows the whole command:
 #   ./deploy/host https://192.168.1.20:8080 --fingerprint 3f9a…
 # To update the worker, get the version that the server has, and run this without anything:
 #   ./update 0.1.0-beta.2
@@ -27,12 +27,13 @@ usage() {
   Removes the worker and its service from this computer.
 
   --ca-file <file>  Instead of a fingerprint, for a certificate from your own authority
-  --no-tools        Doesn't make the image swarm-tools
+  --no-tools        Doesn't get the image swarm-tools
   --join-again      Joins with a new code, although this computer is a host already
+  --build           Builds everything from this source instead of downloading it
 END
 }
 
-server='' fingerprint='' ca_file='' tools=yes again='' remove=''
+server='' fingerprint='' ca_file='' tools=yes again='' remove='' from_source=''
 while [ $# != 0 ]; do
   case $1 in
     --fingerprint=* | --ca-file=*) option=${1%%=*} value=${1#*=} && shift && set -- "$option" "$value" "$@" ;;
@@ -45,6 +46,7 @@ while [ $# != 0 ]; do
     --no-tools) tools= ;;
     --join-again) again=yes ;;
     --remove) remove=yes ;;
+    --build) from_source=yes ;;
     -h | --help) usage && exit ;;
     http://?* | https://?*)
       [ -z "$server" ] || fail "There are two addresses. Copy the whole command from the host's page."
@@ -128,8 +130,18 @@ sign in again. Whoever has it can become root on this computer:
     *) fail "Docker doesn't answer. Start it, and run this again:
   sudo systemctl enable --now docker" ;;
   esac
-  docker buildx version >/dev/null 2>&1 ||
-    fail "Docker's part for building is missing. Install the package docker-buildx-plugin if you have Docker's own
+}
+
+# Whether to download or to build, and what that needs.
+choose_way() {
+  [ -z "$tools" ] || ! has_image swarm-tools || tools=
+  choose_source worker ${tools:+tools}
+  if [ -z "$why$carried" ] && ! command -v curl >/dev/null && ! command -v wget >/dev/null; then
+    why="there is neither curl nor wget here to download it"
+  fi
+  [ -z "$why" ] || docker buildx version >/dev/null 2>&1 ||
+    fail "The worker has to be built, because $why.
+Docker's part for building is missing. Install the package docker-buildx-plugin if you have Docker's own
 packages, or docker-buildx from Debian or Ubuntu. Then run this again."
 }
 
@@ -212,7 +224,7 @@ To leave that swarm for this one, run the same command again with --join-again."
   fi
   [ -n "$server" ] || fail "This computer isn't a host yet. Open \"Hosts\" in the swarm's pages, add this computer, press
 \"Create a code\", and run the command that you see there."
-  # The worker looks closely at who answers. This is only so that nobody waits for a build in vain.
+  # The worker looks closely at who answers. This is only so that nobody waits in vain.
   ! command -v curl >/dev/null || curl -ks --noproxy '*' -m 15 -o /dev/null "$server/api/status" ||
     fail "The server doesn't answer at $server. Check the address, and whether both computers are in
 the same network. Nothing was changed."
@@ -220,10 +232,10 @@ the same network. Nothing was changed."
 
 check_room() {
   folder=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null) || folder=
-  needs=2
-  [ -n "$now" ] || needs=6
+  if [ -z "$why" ]; then doing=Downloading needs=1; else doing=Building needs=2; fi
+  [ -n "$now" ] || needs=$((needs * 3))
   free=$(df -Pk "$folder" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }') || free=
-  [ -z "$free" ] || [ "$free" -ge "$needs" ] || fail "Building needs $needs GB where Docker keeps its files, and there are $free GB in $folder.
+  [ -z "$free" ] || [ "$free" -ge "$needs" ] || fail "$doing needs $needs GB where Docker keeps its files, and there are $free GB in $folder.
 Nothing was changed."
   free=$(df -Pk /usr/local | awk 'NR == 2 { print int($4 / 1024) }')
   [ "$free" -ge 200 ] || fail "Installing needs 200 MB in /usr/local, and there are $free MB. Nothing was changed."
@@ -246,7 +258,7 @@ say_what_restarts() {
   others=$(($(workers run-vm | wc -l) + $(systemctl list-units --no-legend 'swarm-accounts@*' | wc -l)))
   [ $((containers + others)) != 0 ] || return 0
   echo
-  echo "Sandboxes run here now. If there is something new, the worker restarts once it is built:"
+  echo "Sandboxes run here now. If there is something new, the worker restarts once it is here:"
   if [ "$containers" != 0 ]; then
     echo "- Containers go on. Agents that are at work stop, and wait for their owner's next prompt."
   fi
@@ -257,23 +269,34 @@ say_what_restarts() {
   echo "To let work finish first, end this with Ctrl+C, and press \"Start draining\" on the host's page."
 }
 
-build_worker() {
+get_worker() {
   echo
+  say_source "the worker" worker
   if [ -n "$now" ]; then
-    echo "Building the worker. The one that runs goes on meanwhile."
+    echo "The one that runs goes on meanwhile."
   else
-    echo "Building the worker. The first time, this takes some minutes."
+    [ -z "$why" ] || echo "The first time, this takes some minutes."
     if [ -z "$joined" ]; then echo "After that, this asks for the code."; fi
   fi
+  if [ -n "$why" ]; then
+    build_worker
+  else
+    (download_file worker "$out/worker.tar.gz") || fail "Nothing was changed."
+    mkdir "$out/new" && tar -xzf "$out/worker.tar.gz" -C "$out/new" --no-same-owner && rm "$out/worker.tar.gz" ||
+      fail "The worker can't be unpacked, as it says above. Nothing was changed."
+  fi
+  sed "s/^User=.*/User=$user/" ../crates/worker/systemd/swarm-worker.service > "$out/new/swarm-worker.service"
+}
+
+build_worker() {
   DOCKER_BUILDKIT=1 docker build --target host --build-arg SWARM_VERSION --output type=tar,dest=- \
     -f Dockerfile .. > "$out/all.tar" &&
-    mkdir "$out/new" && tar -xf "$out/all.tar" -C "$out/new" --no-same-owner && rm "$out/all.tar" &&
-    sed "s/^User=.*/User=$user/" ../crates/worker/systemd/swarm-worker.service > "$out/new/swarm-worker.service" ||
+    mkdir "$out/new" && tar -xf "$out/all.tar" -C "$out/new" --no-same-owner && rm "$out/all.tar" ||
     fail "The worker can't be built, as it says above. Nothing was changed. If it says \"signal: 9\" or \"Killed\", this
 computer has too little free memory."
 }
 
-# Whether the worker that runs is the one that was just built.
+# Whether the worker that runs is the one that just came.
 is_current() {
   [ -n "$now" ] && is_ours && cmp -s "$out/new/swarm-worker.service" "$unit" || return 1
   for file in "$out"/new/*; do cmp -s "$file" "$place/$now/${file##*/}" || return 1; done
@@ -300,8 +323,7 @@ https://192.168.1.20:8080." >&2 ;;
   if [ -n "$joined" ]; then
     fail "This computer didn't join again, so it stays the host that it was. Nothing was changed."
   fi
-  fail "This computer didn't join, and nothing runs here yet. Run the same command again. It doesn't have to build
-everything again."
+  fail "This computer didn't join, and nothing runs here yet. Run the same command again."
 }
 
 # Has systemd start this version from now on. Each step replaces one file at once, and the old and the new
@@ -358,11 +380,14 @@ go_back() {
 See: sudo journalctl -u swarm-worker"
 }
 
-make_tools() {
+get_tools() {
   [ -n "$tools" ] || return 0
-  ! docker image inspect swarm-tools >/dev/null 2>&1 || return 0
   echo
-  echo "Making the image swarm-tools, which sandboxes can start from."
+  say_source "the image swarm-tools, which sandboxes can start from" tools
+  if [ -z "$why" ]; then
+    (download_images tools) || fail "The worker runs. To try only this again, run ./deploy/host"
+    return
+  fi
   DOCKER_BUILDKIT=1 docker build --pull --load -t swarm-tools - < tools.Dockerfile ||
     fail "The image swarm-tools can't be made, as it says above. The worker runs. To try only this again, run ./deploy/host"
 }
@@ -438,6 +463,7 @@ check_docker
 exec 9< ./host
 ! command -v flock >/dev/null || flock -n 9 || fail "This runs already, in another terminal."
 check_others
+choose_way
 look_at_state
 now=$(installed)
 check_server
@@ -448,7 +474,7 @@ new='' switched=''
 out=$(mktemp -d)
 trap clean_up EXIT
 trap 'exit 1' HUP INT TERM
-build_worker
+get_worker
 if [ -z "$again" ] && [ -n "$joined" ] && is_current; then
   echo
   echo "The worker is up to date, so it wasn't restarted."
@@ -484,7 +510,7 @@ is gone, add the host again. Then run the command that you see there, with --joi
   echo
   if wait_until_online 1; then echo "This host is online. The worker starts with the computer."; fi
 fi
-make_tools
+get_tools
 echo
 [ "$SWARM_VERSION" = unknown ] || echo "The worker has version $SWARM_VERSION."
 echo "Done. To update it later: ./update, and then ./deploy/host"

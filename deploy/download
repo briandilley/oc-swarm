@@ -1,0 +1,78 @@
+#!/bin/sh
+# Downloads everything that servers and hosts need of this version, for computers without the internet:
+#   ./deploy/download
+#   ./deploy/download --for arm64
+# is for another kind of processor than this computer has: amd64 for Intel and AMD, arm64 for ARM.
+# Then copy the whole folder of this repository there. ./deploy/start, ./deploy/upgrade and ./deploy/host find
+# the files in deploy/downloads by themselves.
+set -eu
+cd "$(dirname "$0")"
+. ./common.sh
+
+for_arch='' from_source=''
+case ${1-} in
+  "") ;;
+  --for=*) for_arch=${1#*=} ;;
+  --for) for_arch=${2-} ;;
+  *) fail "This only knows --for amd64 and --for arm64." ;;
+esac
+case ${1:+${for_arch:-none}} in "" | amd64 | arm64) ;; *) fail "Say --for amd64 or --for arm64." ;; esac
+
+# For any server, whether it has phones or not.
+set -- server builder phones tools
+choose_source worker "$@"
+[ -z "$why" ] || fail "Nothing can be downloaded, because $why. Get a version with ./update first."
+to=downloads/$SWARM_VERSION-$arch
+if [ -n "$carried" ]; then
+  echo "Everything of version $SWARM_VERSION for $arch is in deploy/$to already."
+  exit
+fi
+say_source "everything for a server and hosts with $arch" worker "$@"
+
+mkdir -p downloads
+# What was cut off can't be used.
+rm -rf downloads/.new.*
+new=$(mktemp -d downloads/.new.XXXXXX)
+database_before=$(docker image inspect -f '{{.Id}}' "$database_image" 2>/dev/null) || database_before=
+clean_up() {
+  code=$?
+  trap '' HUP INT TERM
+  trap - EXIT
+  rm -rf "$new"
+  for part in server builder phones tools; do
+    docker image rm "oc-swarm-download-$part:$SWARM_VERSION" >/dev/null 2>&1 || :
+  done
+  # It may have got the one for another processor, and a server here needs its own.
+  if [ -n "$database_before" ]; then
+    docker tag "$database_before" "$database_image" || :
+  else
+    docker image rm "$database_image" >/dev/null 2>&1 || :
+  fi
+  exit "$code"
+}
+trap clean_up EXIT
+trap 'exit 1' HUP INT TERM
+
+download_file worker "$new/oc-swarm-worker-linux-$arch.tar.gz"
+for part; do
+  pull "$part" "--platform=linux/$arch"
+  docker tag "$(downloaded "$part")" "oc-swarm-download-$part:$SWARM_VERSION"
+  docker image rm "$(downloaded "$part")" >/dev/null 2>&1 || :
+done
+docker pull "--platform=linux/$arch" "$database_image" || fail "The database can't be downloaded. Run this again."
+full="The files can't be written to deploy/downloads. Is the disk full?"
+echo "Writing them to deploy/$to."
+for part; do
+  shift
+  set -- "$@" "oc-swarm-download-$part:$SWARM_VERSION"
+done
+docker save -o "$new/images.tar" "$@" || fail "$full"
+docker save -o "$new/database.tar" "$database_image" || fail "$full"
+# mktemp gives a folder only to this user, but another one may start the server there.
+chmod 755 "$new" && chmod 644 "$new"/* || fail "$full"
+(cd "$new" && checksums ./*.tar ./*.tar.gz > checksums) || fail "$full"
+write_out "$new"/* "$new"
+mv "$new" "$to"
+echo
+echo "Done, with $(du -sh "$to" | awk '{ print $1 }'). Copy the whole folder of this repository to the other computer, and run
+./deploy/start or ./deploy/host there."

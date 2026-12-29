@@ -64,7 +64,7 @@ fi
 # As in compose.yaml.
 database_image=postgres:17-alpine
 
-# Which version this source is, for the images that are built from it.
+# Which version this source is, for what is downloaded or built.
 SWARM_VERSION=$(../version 2>/dev/null) || SWARM_VERSION=unknown
 SWARM_COMMIT=
 [ "$SWARM_VERSION" = unknown ] || SWARM_COMMIT=$(git rev-parse HEAD)
@@ -84,14 +84,10 @@ compose() {
   docker compose -p "$project" $files "$@"
 }
 
-# Runs something with the version of this source, which was built but isn't in use yet.
+# Runs something with the version of this source, which is here but isn't in use yet.
 with_new() {
   (export SWARM_IMAGE="$new" SWARM_BUILDER_IMAGE="$(builder_of "$new")" \
     SWARM_PHONES_IMAGE="$(phones_of "$new")" && "$@")
-}
-
-build() {
-  compose ${phones:+-f phones.yaml} build server builder ${phones:+phones}
 }
 
 # Gives one version of the server another name, and the containers beside it too if they are there.
@@ -265,3 +261,5 @@ value_of() {
 checksums() {
   if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
+
+. ./ready-made.sh

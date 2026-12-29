@@ -46,7 +46,7 @@ anything. Set it up as in [Settings](server.md#settings), with certificate files
 over your network, a VPN or the internet.
 
 This starts one more container, `phones`. It has a stock OpenCode for each person who uses their phone right now, and
-no network. The first time, building it takes a few minutes. If it doesn't start, everything else works as before, and
+no network. The first time, it is downloaded, about 135 MB. If it doesn't start, everything else works as before, and
 `./deploy/start` says so. It keeps nothing that the server doesn't have, so backups leave it out.
 
 **A proxy** needs nothing more than for the swarm itself. The settings under

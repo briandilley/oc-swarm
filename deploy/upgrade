@@ -3,19 +3,26 @@
 #   ./deploy/upgrade /path/for/backups
 # Without a folder, it uses SWARM_BACKUP_FOLDER like ./backup. If anything fails, the version
 # from before goes on with everything it had, and its source comes back too.
+# It downloads the new version, or builds it if this copy isn't exactly a published one.
+#   ./deploy/upgrade --build /path/for/backups
+# always builds it.
 #   ./deploy/upgrade --without-update /path/for/backups
-# builds the source as it is, such as with changes of your own.
+# takes the source as it is, such as with changes of your own.
 set -eu
 from=$PWD
 cd "$(dirname "$0")"
 . ./common.sh
 
-update=yes
-# Older versions of this script start this one with it, so it always has to work like this.
-if [ "${1-}" = --without-update ]; then
-  update=
+update=yes from_source=''
+while :; do
+  case ${1-} in
+    # Older versions of this script start this one with it, so it always has to work like this.
+    --without-update) update= ;;
+    --build) from_source=yes ;;
+    *) break ;;
+  esac
   shift
-fi
+done
 # A copy that didn't come from Git can only be built as it is.
 [ -e ../.git ] || update=
 
@@ -53,7 +60,7 @@ fit_source() {
 if [ -n "$update" ]; then
   was=$(git rev-parse HEAD) || exit 1
   SWARM_UPGRADING=yes ../update ||
-    fail "The server still runs as before. To build this source as it is: ./deploy/upgrade --without-update"
+    fail "The server still runs as before. To use this source as it is: ./deploy/upgrade --without-update"
   SWARM_VERSION=$(../version)
   SWARM_COMMIT=$(git rev-parse HEAD)
   if runs_this; then
@@ -64,7 +71,7 @@ if [ -n "$update" ]; then
   # one waits for that.
   trap : HUP INT TERM
   code=0
-  ./upgrade --without-update "$folder" || code=$?
+  ./upgrade --without-update ${from_source:+--build} "$folder" || code=$?
   [ "$code" = 0 ] || fit_source
   exit "$code"
 fi
@@ -85,7 +92,7 @@ if [ "$has" -ge 4194304 ]; then
   echo "work after a while without the server. Their owners can continue them afterward."
 fi
 
-with_new build || fail "The new version can't be built. Nothing was changed, and the server still runs."
+with_new get_whole_server || fail "Nothing was changed, and the server still runs."
 # Only the new version may know what is wrong with this name.
 if [ -n "$(setting SWARM_PREVIEW_NAME)" ]; then
   with_new ./start --check || fail "Nothing was changed, and the server still runs."

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Gives the images of a version their final name, which is its number, for people who look for them by hand:
+#   ./deploy/ready-made/name 0.1.0-beta.4 <file with the lines of ./push> <registry>
+# The scripts of deploy/ don't use these names. They take what the version's tag says.
+set -eu
+version=$1 lines=$2 registry=${3:-ghcr.io/briandilley/oc-swarm}
+for name in server builder phones tools; do
+  set --
+  for digest in $(sed -nE "s/^download $name [a-z0-9]+ (sha256:[0-9a-f]{64}) [0-9]+\$/\1/p" "$lines"); do
+    set -- "$@" "$registry/$name@$digest"
+  done
+  [ $# != 0 ] || { echo "There is no $name in $lines." >&2; exit 1; }
+  docker buildx imagetools create -t "$registry/$name:$version" "$@"
+done

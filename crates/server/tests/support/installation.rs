@@ -332,8 +332,15 @@ impl Installation {
         self.write(&format!("stand-in/images/{CURRENT}"), program);
     }
 
-    /// The next version, which also runs this script when it changes the database at `$url`.
+    /// The next version, which also runs this script when it changes the database at `$url`. Whoever
+    /// builds gets it.
     pub fn next_version(&self, script: &str) {
+        let next = self.program("next-version", script);
+        self.write("stand-in/next", &next);
+    }
+
+    /// A server that does the same, in a file with this name. Returns its path.
+    pub fn program(&self, name: &str, script: &str) -> String {
         let psql = format!("docker exec {} psql -qAtX -U swarm", self.container.0);
         let settings = self.path("stand-in/settings");
         let program = format!(
@@ -343,10 +350,42 @@ impl Installation {
             psql.replacen("docker", "$docker", 1),
             env!("CARGO_BIN_EXE_swarm-server"),
         );
-        self.write("next-version", &program);
-        let next = self.path("next-version");
-        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).unwrap();
-        self.write("stand-in/next", next.to_str().unwrap());
+        self.write(name, &program);
+        let path = self.path(name);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    /// Where `deploy` finds downloads from now on.
+    pub fn has_downloads(&self) {
+        fs::create_dir_all(self.path("stand-in/registry")).unwrap();
+        let files = self.path("stand-in/files");
+        let settings = format!(
+            "SWARM_IMAGES_FROM=registry.test\nSWARM_FILES_FROM=file://{}\n",
+            files.display()
+        );
+        self.write("deploy/.env", &settings);
+    }
+
+    /// Makes this commit a version whose images have this program, as CI does. Returns the lines of its tag.
+    pub fn build_downloads(
+        &self,
+        version: &str,
+        commit: &str,
+        program: &str,
+        arch: &str,
+    ) -> String {
+        let mut lines = String::new();
+        for name in ["server", "builder", "phones"] {
+            let sum = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+            let image = format!("{program}\n{version}\n{commit}\n");
+            self.write(&format!("stand-in/registry/{name}@sha256:{sum}"), &image);
+            lines += &format!("download {name} {arch} sha256:{sum} 1500000\n");
+        }
+        let files = format!("stand-in/files/v{version}");
+        fs::create_dir_all(self.path(&files)).unwrap();
+        self.write(&format!("{files}/oc-swarm-downloads.txt"), &lines);
+        lines
     }
 
     /// Makes the source here a copy of a repository on this disk, which has no version yet.
@@ -381,13 +420,29 @@ impl Installation {
 
     /// Publishes a beta in which this file of the source is different. This copy stays as it is.
     pub async fn publish_beta(&self, version: &str, file: &str, contents: &str) {
+        let nothing = |_: &str| String::new();
+        self.publish_beta_with(version, file, contents, nothing)
+            .await;
+    }
+
+    /// `downloads` gets the commit, and returns what else its tag says.
+    pub async fn publish_beta_with(
+        &self,
+        version: &str,
+        file: &str,
+        contents: &str,
+        downloads: impl FnOnce(&str) -> String,
+    ) {
         let branch = self.git("symbolic-ref --short HEAD").await;
         self.git("fetch -q origin").await;
         self.git("switch -q --detach origin/main").await;
         self.write(file, contents);
         self.git("add -A").await;
         self.git(&format!("commit -q -m {version}")).await;
-        self.git(&format!("tag -a v{version} -m {version}")).await;
+        let downloads = downloads(&self.git("rev-parse HEAD").await);
+        self.write("stand-in/message", &format!("{version}\n\n{downloads}"));
+        self.git(&format!("tag -a v{version} -F stand-in/message"))
+            .await;
         let to = format!("push -q origin HEAD:refs/heads/main HEAD:refs/heads/develop v{version}");
         self.git(&to).await;
         self.git(&format!("tag -d v{version}")).await;

@@ -497,6 +497,158 @@ async fn an_upgrade_gets_the_newest_version_of_what_its_copy_follows() {
     has_everything(&home, &alex, "the upgrades").await;
 }
 
+/// The server was built here until now, and the new version is there to download.
+#[tokio::test]
+async fn an_upgrade_downloads_a_published_version_and_only_the_right_one() {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    home.has_downloads();
+    home.comes_from_git().await;
+    home.git("switch -q -c develop").await;
+    let built = home.runs();
+    // If anything gets built, it is this.
+    home.next_version("");
+    let next = home.read("stand-in/next");
+    let upgrade = async |arguments: &[&str]| home.run("upgrade", arguments).await;
+    let new = home.path("stand-in/images/oc-swarm-server:new");
+
+    // Someone changed an image. The server goes on, and nothing gets built instead.
+    let process = home.read("stand-in/process");
+    let first = home.program("first", "");
+    let version = "0.1.0-beta.1";
+    home.publish_beta_with(version, "deploy/notes", "one", |commit| {
+        home.build_downloads(version, commit, &first, "amd64")
+    })
+    .await;
+    let source = home.git("rev-parse HEAD").await;
+    for part in ["server", "builder"] {
+        home.write("stand-in/tampered", part);
+        let refused = upgrade(&["backups"]).await;
+        assert!(!refused.worked, "{}", refused.text);
+        for words in [
+            "isn't what was built for version 0.1.0-beta.1",
+            "Nothing was changed, and the server still runs",
+            "The source is back at 0.0.0+",
+        ] {
+            assert!(refused.text.contains(words), "{}", refused.text);
+        }
+        assert!(!refused.text.contains("Building"), "{}", refused.text);
+        assert!(!new.exists() && home.backups().is_empty());
+        assert_eq!(home.read("stand-in/process"), process);
+        assert_eq!(home.git("rev-parse HEAD").await, source);
+    }
+    fs::remove_file(home.path("stand-in/tampered")).unwrap();
+
+    // Its tag is there, but not its files.
+    let files = home.path("stand-in/files");
+    fs::rename(&files, home.path("later")).unwrap();
+    let early = upgrade(&["backups"]).await;
+    assert!(!early.worked && early.text.contains("The source is back"));
+    assert_eq!(home.read("stand-in/process"), process);
+    fs::rename(home.path("later"), &files).unwrap();
+
+    let upgraded = upgrade(&["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
+    let says = "Downloading the server, version 0.1.0-beta.1. That is up to 3 MB.";
+    assert!(upgraded.text.contains(says), "{}", upgraded.text);
+    assert!(!upgraded.text.contains("Building"), "{}", upgraded.text);
+    assert_eq!(
+        [home.runs(), home.read("stand-in/builder").trim().into()],
+        [&*first, &*first]
+    );
+    // Docker doesn't keep them under a second name.
+    let left = fs::read_dir(home.path("stand-in/images/registry.test")).unwrap();
+    assert_eq!(left.count(), 0);
+    has_everything(&home, &alex, "the download").await;
+    let again = upgrade(&["backups"]).await;
+    assert!(again.text.contains("The server runs this version already"));
+
+    // This one doesn't work, so the downloaded one from before goes on.
+    let broken = home.program("broken", "exit 1");
+    let version = "0.1.0-beta.2";
+    home.publish_beta_with(version, "deploy/notes", "two", |commit| {
+        home.build_downloads(version, commit, &broken, "amd64")
+    })
+    .await;
+    let failed = upgrade(&["backups"]).await;
+    assert!(!failed.worked && failed.text.contains("version from before runs again"));
+    assert!(failed.text.contains("source is back at 0.1.0-beta.1 too"));
+    assert_eq!(home.runs(), first);
+    has_everything(&home, &alex, "the failure").await;
+
+    // Whoever wants to build can, and then nothing gets downloaded.
+    let own = upgrade(&["--build", "backups"]).await;
+    assert!(own.worked, "{}", own.text);
+    assert!(own.text.contains("from source, because you asked for that"));
+    assert_eq!(home.runs(), next.trim());
+    assert_ne!(home.runs(), built);
+
+    // The images say another commit than this copy has.
+    let version = "0.1.0-beta.3";
+    home.publish_beta_with(version, "deploy/notes", "three", |_| {
+        home.build_downloads(version, &source, &first, "amd64")
+    })
+    .await;
+    let other = upgrade(&["backups"]).await;
+    assert!(!other.worked && other.text.contains("was built from another commit"));
+    assert_eq!(home.runs(), next.trim());
+
+    // Nothing is there for this kind of computer.
+    let version = "0.1.0-beta.4";
+    home.publish_beta_with(version, "deploy/notes", "four", |commit| {
+        home.build_downloads(version, commit, &first, "arm64")
+    })
+    .await;
+    let builds = upgrade(&["backups"]).await;
+    assert!(builds.worked, "{}", builds.text);
+    let says = "because version 0.1.0-beta.4 has no download for this computer (amd64)";
+    assert!(builds.text.contains(says), "{}", builds.text);
+    has_everything(&home, &alex, "all of it").await;
+}
+
+/// On a new computer, all of it has to be there. One that runs doesn't wait for what is beside it.
+#[tokio::test]
+async fn a_new_server_is_downloaded_or_nothing_starts() {
+    let home = Installation::new().await;
+    home.has_downloads();
+    home.comes_from_git().await;
+    home.git("switch -q -c develop").await;
+    let program = home.program("first", "");
+    let version = "0.1.0-beta.1";
+    home.publish_beta_with(version, "deploy/notes", "one", |commit| {
+        home.build_downloads(version, commit, &program, "amd64")
+    })
+    .await;
+    home.git("fetch -q origin").await;
+    home.git("merge -q --ff-only v0.1.0-beta.1").await;
+    let image = home.path("stand-in/images/oc-swarm-server:local");
+    fs::remove_file(&image).unwrap();
+    let start = async |arguments: &[&str]| home.run("start", arguments).await;
+
+    home.write("stand-in/tampered", "builder");
+    let refused = start(&[]).await;
+    assert!(!refused.worked && refused.text.contains("Nothing was started"));
+    assert!(!image.exists() && !home.path("stand-in/process").exists());
+    fs::remove_file(home.path("stand-in/tampered")).unwrap();
+    let started = start(&[]).await;
+    assert!(started.worked, "{}", started.text);
+    assert!(started.text.contains("Downloading the server"));
+    assert_eq!(home.runs(), program);
+
+    // Someone deleted this one, and it can't be had again.
+    let builder = home.path("stand-in/images/oc-swarm-server-builder:local");
+    fs::remove_file(&builder).unwrap();
+    home.write("stand-in/tampered", "builder");
+    let without = start(&[]).await;
+    assert!(without.worked, "{}", without.text);
+    assert!(without.text.contains("Nobody can try other versions"));
+    // Compose would have built it.
+    assert!(!builder.exists());
+    let own = start(&["--build"]).await;
+    assert!(own.worked && own.text.contains("because you asked for that"));
+    assert!(builder.exists());
+}
+
 /// `start` and `backup` are part of the source, so the old server needs the old one.
 #[tokio::test]
 async fn after_a_failed_upgrade_the_source_fits_the_server_again() {

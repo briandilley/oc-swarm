@@ -9,10 +9,8 @@ A **host** is a computer that runs agents. It can be the one running the server.
 
 It needs Linux with systemd, on a 64-bit processor from Intel, AMD or ARM. For a Mac, see [Use a Mac as a host](mac.md). It also needs:
 
-- [Docker](https://docs.docker.com/engine/install/) with its part for building. Docker's own packages have that. With those of Debian or
-  Ubuntu, also install `docker-buildx`. Docker Desktop, Docker without root and Podman don't work for this.
-- Git, to get this repository, and 6 GB of free space where Docker keeps its files. About 4 GB of that stay in use. Rust and Node
-  aren't needed, because Docker builds everything.
+- [Docker](https://docs.docker.com/engine/install/). Docker Desktop, Docker without root and Podman don't work for this.
+- Git, to get this repository, and 3 GB of free space where Docker keeps its files.
 
 1. In the web page, open **Hosts** and press **Add host**. Give it a name, and press **Create a code** on its page. The code works once,
    for one hour.
@@ -24,8 +22,8 @@ It needs Linux with systemd, on a 64-bit processor from Intel, AMD or ARM. For a
    ./deploy/host https://192.168.1.20:8080 --fingerprint 3f9a…
    ```
 
-3. It builds the host's program first, and then asks for the code. That took 7 minutes on a computer with 4 processors and 4 GB of memory,
-   and can take much longer on a small one. Once you enter the code, the host's page says **Online**.
+3. It downloads the host's program first, about 15 MB, and then asks for the code. After that, it downloads the image for
+   sandboxes, about 175 MB. Once you enter the code, the host's page says **Online**.
 
 Run it as your own user, if that one may use Docker, or as root. It asks for your password when it needs `sudo`. If something is
 missing, it says what, and what to type, before it changes anything. If anything ends it in the middle, run it again.
@@ -33,7 +31,7 @@ missing, it says what, and what to type, before it changes anything. If anything
 The fingerprint says how to recognize the server, and the host never connects to another one. A host opens no ports.
 
 **What it does:** it puts the host's program, the **worker**, into `/usr/local/lib/swarm-worker`. systemd starts it with the computer, as the
-service `swarm-worker`. It also makes the image `swarm-tools`, which sandboxes can start from. If something goes wrong later, look at
+service `swarm-worker`. It also gets the image `swarm-tools`, which sandboxes can start from. If something goes wrong later, look at
 `sudo journalctl -u swarm-worker`.
 
 **A name that ends in `.local`** often doesn't work here. Use the server's address in numbers.
@@ -41,8 +39,16 @@ service `swarm-worker`. It also makes the image `swarm-tools`, which sandboxes c
 | Option | What it does |
 | --- | --- |
 | `--ca-file /path/to/authority.pem` | Instead of `--fingerprint`, for a server with a certificate from your own authority |
-| `--no-tools` | Doesn't make the image `swarm-tools` |
+| `--no-tools` | Doesn't get the image `swarm-tools` |
+| `--build` | Builds everything from your copy of the repository instead of downloading it. See below |
 | `--join-again` | Joins with a new code, although the computer is a host already. The page adds this after **Create a new code** |
+
+**Building instead of downloading:** with `--build`, or if your copy of the repository isn't exactly a published version, Docker builds the
+worker and `swarm-tools`. That needs 6 GB of free space, and Docker's part for building, which Docker's own packages have. With those of Debian
+or Ubuntu, also install `docker-buildx`. It took 7 minutes on a computer with 4 processors and 4 GB of memory, and can take much longer on
+a small one.
+
+**Without the internet,** a host can [take everything from a folder](server.md#without-the-internet).
 
 For a Mac, or a worker that you [run by hand](#run-the-worker-by-hand), the page has another command under **On a Mac, or by hand**.
 

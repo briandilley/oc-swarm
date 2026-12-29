@@ -4,12 +4,14 @@ The server is what everyone connects to: OpenCode, browsers, phones and hosts. O
 
 ## Start it
 
-You need Docker with Compose. This builds the server, starts it with PostgreSQL
+You need Docker with Compose. This downloads the server, starts it with PostgreSQL
 and waits until both are ready:
 
 ```sh
 ./deploy/start
 ```
+
+It says what it downloads, about 215 MB in all, and [checks it](how-it-works.md#where-the-programs-come-from) before anything runs.
 
 The first time, it also prints a link for creating the administrator. The link
 works once, for one hour. Open it on any device in the same network, such as your phone.
@@ -52,6 +54,40 @@ Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
 | `SWARM_BACKUPS_TO_KEEP=14` | How many backups stay there |
 | `SWARM_PROJECT=second` | Another name in Docker, for a second server on this computer. It also needs its own copy of the source, port, ports for previews and image |
 | `SWARM_IMAGE=second:local` | Another name for the server's image |
+| `SWARM_IMAGES_FROM=registry.example/oc-swarm` | Your own copy of the images, instead of GitHub's registry. They are checked in the same way |
+| `SWARM_FILES_FROM=https://files.example/oc-swarm` | The same for the files of each release |
+
+## Build it yourself
+
+`./deploy/start --build` builds the server from the source in your copy, instead of downloading it. `./deploy/upgrade`, `./deploy/restore` and
+`./deploy/host` know `--build` too. It takes some minutes, and needs about 8 GB where Docker keeps its files.
+
+This also happens by itself if your copy isn't exactly a published version, for example because you changed something. Each script says
+which of the two it does, and why.
+
+## Without the internet
+
+On a computer with the internet and Docker, get the repository, and download everything into it:
+
+```sh
+git clone https://github.com/briandilley/oc-swarm.git
+cd oc-swarm
+./deploy/download
+```
+
+That is for the kind of processor that this computer has. For another one, add `--for amd64` (Intel and AMD) or `--for arm64`.
+
+Copy the whole folder `oc-swarm` to the other computer, for example with a USB drive of 4 GB or more. There, use `./deploy/start` and
+`./deploy/host` as usual. They find the files in `deploy/downloads` and say so.
+
+**To update,** do the same with a new folder. Then, on the server and on each host, in the copy that is there already:
+
+```sh
+git remote set-url origin /path/to/the/new/oc-swarm
+cp -r /path/to/the/new/oc-swarm/deploy/downloads deploy/
+```
+
+After that, [update](updates.md) as usual. You can delete the older folders in `deploy/downloads`.
 
 ## After the computer restarts
 
