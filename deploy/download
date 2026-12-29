@@ -20,6 +20,7 @@ case ${1:+${for_arch:-none}} in "" | amd64 | arm64) ;; *) fail "Say --for amd64 
 
 # For any server, whether it has phones or not.
 set -- server builder phones tools
+take_finished_version download "worker $*" ${for_arch:+--for "$for_arch"}
 choose_source worker "$@"
 [ -z "$why" ] || fail "Nothing can be downloaded, because $why. Get a version with ./update first."
 to=downloads/$SWARM_VERSION-$arch

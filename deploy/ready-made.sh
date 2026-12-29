@@ -69,15 +69,17 @@ take_finished_version() {
   # Not one with commits of its own, and not an older one that someone chose.
   here=$(git rev-parse --verify -q HEAD) &&
     [ "$here" = "$(git rev-parse --verify -q "refs/remotes/origin/$branch")" ] || return 0
-  no_server_yet || return 0
+  # What ./download puts together is for another computer, so only a server of this copy matters then.
+  if [ "$script" = download ]; then [ ! -e secrets/encryption-key ]; else no_server_yet; fi || return 0
   finished=$(../version --newest "$follows" 2>/dev/null) || return 0
   # It would be built too if it has no downloads for this computer.
   # shellcheck disable=SC2086 # One word for each part.
   (SWARM_VERSION=$finished && choose_source $parts && [ -z "$why" ]) >/dev/null 2>&1 || return 0
   # Unlike --hard, this stops if it would replace a file of someone.
   git reset -q --keep "refs/tags/v$finished" 2>/dev/null || return 0
-  echo "Taking version $finished, because what came after it isn't a finished version yet. To build that instead, end this, run
-git pull, and then the same command with --build."
+  echo "Taking version $finished, because what came after it isn't a finished version yet."
+  [ "$script" = download ] ||
+    echo "To build that instead, end this, run git pull, and then the same command with --build."
   # Git has replaced this file by now, so nothing here may run any more.
   exec env SWARM_TOOK_VERSION=yes "./$script" "$@"
 }

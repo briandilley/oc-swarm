@@ -813,6 +813,62 @@ async fn a_new_copy_starts_the_script_of_an_older_version_once() {
     assert!(!home.path("deploy/new").exists());
 }
 
+/// Someone gets everything for a computer without the internet, just before the next version is out.
+#[tokio::test]
+async fn a_new_copy_downloads_the_newest_version_that_is_out() {
+    let home = Installation::new().await;
+    home.has_downloads();
+    home.comes_from_git().await;
+    home.git("switch -q -c develop").await;
+    let now = home.read("deploy/download");
+    let version = "0.1.0-beta.1";
+    // It only says how it was started.
+    home.publish_beta_with(
+        version,
+        "deploy/download",
+        "#!/bin/sh\necho \"older: $*.\"\n",
+        |commit| {
+            let lines = home.build_downloads(version, commit, "none", "arm64");
+            let sum = "0".repeat(64);
+            lines
+                + &format!(
+                    "download worker arm64 sha256:{sum} 1\ndownload tools arm64 sha256:{sum} 1\n"
+                )
+        },
+    )
+    .await;
+    home.git("fetch -q origin").await;
+    home.git("reset -q --hard v0.1.0-beta.1").await;
+    home.write("deploy/download", &now);
+    home.git("commit -q -a -m Next").await;
+    home.git("push -q origin develop").await;
+    let newest = home.git("rev-parse HEAD").await;
+
+    // The copy of a server stays as it is.
+    let key = "deploy/secrets/encryption-key";
+    home.write(key, "0123");
+    let refused = home.run("download", &["--for", "arm64"]).await;
+    assert!(!refused.worked, "{}", refused.text);
+    assert!(refused.text.contains("Nothing can be downloaded, because"));
+    assert_eq!(home.git("rev-parse HEAD").await, newest);
+    fs::remove_file(home.path(key)).unwrap();
+
+    // This computer has the image of a server, which is in nobody's way.
+    let started = home.run("download", &["--for", "arm64"]).await;
+    assert!(started.worked, "{}", started.text);
+    assert!(
+        started
+            .text
+            .contains("Taking version 0.1.0-beta.1, because")
+    );
+    assert!(
+        started.text.contains("older: --for arm64."),
+        "{}",
+        started.text
+    );
+    assert!(!started.text.contains("--build"), "{}", started.text);
+}
+
 /// Guides come out without a version, so most copies are some commits after the newest one.
 #[tokio::test]
 async fn newer_guides_change_nothing_about_a_server() {

@@ -79,7 +79,8 @@ cd oc-swarm
 ./deploy/download
 ```
 
-That is for the kind of processor that this computer has. For another one, add `--for amd64` (Intel and AMD) or `--for arm64`.
+In a new copy, this also takes [the newest version that is out](#build-it-yourself). It gets everything for the kind of processor that this
+computer has. For another one, add `--for amd64` (Intel and AMD) or `--for arm64`.
 
 Copy the whole folder `oc-swarm` to the other computer, for example with a USB drive of 4 GB or more. There, use `./deploy/start` and
 `./deploy/host` as usual. They find the files in `deploy/downloads` and say so.
