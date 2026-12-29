@@ -107,6 +107,10 @@ make `STABLE_VERSIONS` with the value `on`. That alone publishes nothing. The ne
 If `main` already is where you want it, open the newest run of **Publish** for `main` and press **Re-run jobs > Re-run all jobs**. Its first job
 has to say `This will be 0.1.0`. If it still says that stable versions aren't turned on, push another commit to `main`.
 
+**The first run stops at "Everyone can download the images",** because GitHub makes new packages private. On your profile, open **Packages**.
+For each of `oc-swarm/server`, `oc-swarm/builder`, `oc-swarm/phones` and `oc-swarm/tools`, open **Package settings > Change visibility** and choose
+**Public**. Then press **Re-run failed jobs**. Nothing is published before that.
+
 ## Where the number is
 
 Only in Git's tags. No file has it, so please don't add one. `./version` says what a copy is:

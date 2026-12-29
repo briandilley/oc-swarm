@@ -60,6 +60,9 @@ for image in "$SWARM_IMAGE" "$SWARM_BUILDER_IMAGE"; do
   docker volume rm "$name" >/dev/null
 done
 
+# The same as downloads, which is how most people get it.
+./check-ready-made
+
 if [ "$(uname)" != Linux ]; then
   echo "SKIPPED: building another version of OpenCode, because a container can't use a socket of a Mac."
   exit
