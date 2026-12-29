@@ -8,7 +8,10 @@ use std::{
     io::Write,
     path::Path,
     process::{Command, Stdio, id},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -105,6 +108,12 @@ fn docker(arguments: &[&str]) {
 /// Its name says what it was made from, because another version of this project may make its own at
 /// the same time.
 fn image() -> String {
+    // Docker refuses one of two builds that make the same image at once, if it had nothing of it before.
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(make_image).clone()
+}
+
+fn make_image() -> String {
     let mut version = DefaultHasher::new();
     DOCKERFILE.hash(&mut version);
     let name = format!("swarm-test-accounts:{:016x}", version.finish());
