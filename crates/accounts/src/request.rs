@@ -147,7 +147,12 @@ impl Read for Upload<'_> {
             if left.is_zero() {
                 return Err(io::Error::new(ErrorKind::TimedOut, "it took too long"));
             }
-            self.worker.set_read_timeout(Some(left))?;
+            match self.worker.set_read_timeout(Some(left)) {
+                // macOS says this once the worker has left. Then nothing waits any more, and what it sent
+                // before is still there.
+                Err(error) if error.kind() == ErrorKind::InvalidInput => {}
+                done => done?,
+            }
             match self.worker.read(into) {
                 Err(error)
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
@@ -294,13 +299,18 @@ mod tests {
     fn requests_are_short_and_quick() {
         let read = |sent: Vec<u8>, ends: bool| {
             let (mut worker, program) = UnixStream::pair().unwrap();
-            worker.write_all(&sent).unwrap();
-            let still_open = (!ends).then_some(worker);
+            // macOS has less room for what nobody reads, so this waits there until the program leaves.
+            let sends = thread::spawn(move || {
+                let _ = worker.write_all(&sent);
+                (!ends).then_some(worker)
+            });
             let line = read_line(&program, Duration::from_millis(200));
-            drop(still_open);
+            drop(program);
+            sends.join().unwrap();
             line
         };
         assert_eq!(read(b"1 list\nmore".into(), false), Ok("1 list".into()));
+        assert_eq!(read(b"1 list\n".into(), true), Ok("1 list".into()));
         assert_eq!(
             read(vec![b'x'; 1 << 16], false),
             read(vec![b'x'; 129], false)

@@ -27,7 +27,7 @@ and ends. Only after `start`, it stays until the sandbox ends.
 | Takes nothing but these words, a sandbox's ID and numbers: no path, command, name or setting. The files for `start` have fixed names | `Request::parse` and `Id::parse` in `request.rs` |
 | Reads a line of at most 128 bytes, for at most 5 seconds in total. The files for `start` have at most 64 MB, for 30 seconds | `read_line`, `Upload` and `MOST_UPLOAD` in `request.rs` |
 | Only follows settings that nobody but root can change | `Settings::read` in `settings.rs` |
-| Runs no shell, and only the tools at the top of `accounts.rs` and `unit.rs`, with an empty environment | `command` in `tools.rs` |
+| Runs no shell, and only the tools at the top of the files in `accounts` and of `unit.rs`, with an empty environment. On a Mac also those in `programs/macos.rs` | `command` in `tools.rs` |
 | Never runs what the worker sends as root, only as the sandbox's account, which can't change it | `fill` in `folders.rs`, and `start` in `unit.rs` |
 | Gives every sandbox the same settings for systemd: no more rights than its account, and little to see of the computer | `SETTINGS` in `unit.rs` |
 | Starts nothing unless the limits for all sandboxes really apply | `limits.rs` |
@@ -38,16 +38,16 @@ and ends. Only after `start`, it stays until the sandbox ends.
 | Only gives out numbers from 70000 to 99998, never one twice, and none that something else has | `Records::add` in `records.rs`, and `make` in `accounts.rs` |
 | Leaves out numbers that somebody's containers may use, by `/etc/subuid` and `/etc/subgid`. Makes nothing if it can't read or understand these files | `Ranges` in `ranges.rs`, and `Records::add` in `records.rs` |
 | Makes no more accounts than the administrator allows | `Records::add` in `records.rs` |
-| Gives accounts no password, no shell to sign in, no other group, and no `cron` or `at` | `add_account` in `accounts.rs` |
-| Never removes an account that has our name but another number | `remove_account` in `accounts.rs` |
-| Only ends programs of that sandbox. The process that sends the signal gives up root's rights first. Then it checks its three user numbers, that the number is one of ours, and that no capability is left | `end` and `may_end` in `programs.rs` |
-| Can't be hindered by the sandbox while it ends it, and never says that it has stopped without having sent that signal | `programs.rs`, with the reasons at its top |
+| Gives accounts no password, no shell to sign in, no other group, and no `cron` or `at` | `add` in `accounts/linux.rs` and `accounts/macos.rs` |
+| Never removes an account that has our name but another number | `remove` in `accounts/linux.rs` |
+| Only ends programs of that sandbox. The process that sends the signal gives up root's rights first. Then it checks its three user numbers, that the number is one of ours, and that no capability is left | `end` in `programs.rs`, and `may_end` in `programs/linux.rs` |
+| Can't be hindered by the sandbox while it ends it, and never says that it has stopped without having sent that signal | `programs/linux.rs`, with the reasons at its top |
 | Makes nothing if somebody has the number 99999, because that signal reaches it too | `make` in `accounts.rs` |
-| Follows no link while it deletes or measures, and never goes into something that is mounted there | `open_within`, `empty` and `measure` in `folders.rs` |
+| Follows no link while it deletes or measures, and never goes into something that is mounted there | `open_within` and `empty` in `folders/linux.rs`, and `measure` in `folders.rs` |
 | Takes at most 5 minutes to measure, and holds up no other request meanwhile | `measure` in `accounts.rs` |
 | Only uses a folder for sandboxes that nobody but root can change, all the way up | `open_parent` in `folders.rs` |
 
-It contains no `unsafe` code. Its only dependency is `nix`, for calls to Linux.
+It contains no `unsafe` code. Its only dependency is `nix`, for calls to the system.
 
 ## What gets deleted
 
@@ -59,15 +59,19 @@ Outside of that folder, only files of the account's number in the folders of `cr
 
 ## Accounts that stay
 
-**The program only works on Linux so far.** On a Mac, nobody in the background can delete accounts, not even root. So there, they are
-emptied and used again. These rules for that are already in the program, and its unit tests run on Linux. Making and emptying
-accounts on a Mac isn't written yet. [ADR 0067](../../docs/adr/0067-accounts-on-a-mac-stay-with-one-person.md) has the reasons.
+**Sandboxes can't start on a Mac yet,** so `check` says no there. The program has the code to make and empty accounts on one, but only its unit tests ran there, without root rights. Nobody in the
+background can delete an account on a Mac, not even root. So there, they are emptied and used again.
+[ADR 0067](../../docs/adr/0067-accounts-on-a-mac-stay-with-one-person.md) has the reasons.
 
 | Rule | Where |
 | --- | --- |
 | `make` also needs the ID of the person whose sandbox it is | `Request::parse` in `request.rs` |
 | The record of an account keeps that ID for good, and nobody else ever gets the account | `Records::reuse` in `records.rs` |
-| An account with anything in it that we don't know is never used again | `delete` in `accounts.rs`, `find_unknown` in `folders.rs`, and the list in `leftovers.rs` |
+| An account with anything in it that we don't know is never used again | `delete` in `accounts.rs`, `find_unknown` in `folders.rs` and `accounts/macos.rs`, and the lists in `leftovers.rs` |
+| Only deletes in the sandbox's own folder, in the one that macOS made for its account in `/private/var/folders`, and what belongs to its number right in `/tmp`, `/var/tmp` and `/Users/Shared` | `empty` in `accounts/macos.rs` |
+| Unmounts what the account mounted, but only with that account's own rights, because the sandbox chose the names | `unmount_all_of` in `accounts/macos.rs` |
+| Only ends programs of that account. The process that sends the signal becomes the account for good first, and checks that it can't become root again | `become_account` in `programs/macos.rs` |
+| Says that a sandbox has stopped only once nothing of it was left twice in a row | `stop` in `programs.rs`, with the reasons in `programs/macos.rs` |
 | Empty accounts count towards the most that the administrator allows | `Records::add` in `records.rs` |
 
 The worker says whose sandbox it is, so whoever takes over the worker can also get at accounts that wait for somebody. They could

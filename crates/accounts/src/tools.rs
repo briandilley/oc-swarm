@@ -1,6 +1,12 @@
 //! Runs the computer's own programs: by their full path, with an empty environment and no shell.
 
 use std::process::{Command, Output, Stdio};
+#[cfg(target_os = "macos")]
+use std::{
+    process::ExitStatus,
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 pub fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
     let done = output(program, arguments)?;
@@ -14,6 +20,31 @@ pub fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
 pub fn output(program: &str, arguments: &[&str]) -> Result<Output, String> {
     let done = command(program, arguments).stdin(Stdio::null()).output();
     done.map_err(|error| format!("Can't run {program}: {error}."))
+}
+
+/// Runs one that may take long, and doesn't care what it says. Returns nothing if it took too long, and has
+/// ended it then.
+#[cfg(target_os = "macos")]
+pub fn run_within(
+    program: &str,
+    arguments: &[&str],
+    longest: Duration,
+) -> Result<Option<ExitStatus>, String> {
+    let problem = |error| format!("Can't run {program}: {error}.");
+    let mut command = command(program, arguments);
+    let quiet = command.stdin(Stdio::null()).stdout(Stdio::null());
+    let mut runs = quiet.stderr(Stdio::null()).spawn().map_err(problem)?;
+    let late = Instant::now() + longest;
+    loop {
+        if let Some(status) = runs.try_wait().map_err(problem)? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= late {
+            let ended = runs.kill().and_then(|()| runs.wait());
+            return ended.map(|_| None).map_err(problem);
+        }
+        sleep(Duration::from_millis(5));
+    }
 }
 
 pub fn command(program: &str, arguments: &[&str]) -> Command {

@@ -1,10 +1,19 @@
 //! Makes and deletes the accounts that sandboxes directly on a host run in. It has root rights, so
 //! that the worker needs none. `README.md` says what it may do, and where each rule is.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg_attr(
+    target_os = "macos",
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "starting a sandbox on a Mac comes next"
+    )
+)]
 
 mod accounts;
 mod folders;
 mod leftovers;
+#[cfg(target_os = "linux")]
 mod limits;
 mod programs;
 mod ranges;
@@ -12,6 +21,7 @@ mod records;
 mod request;
 mod settings;
 mod tools;
+#[cfg(target_os = "linux")]
 mod unit;
 
 use std::{
@@ -23,24 +33,31 @@ use std::{
 
 use nix::{
     sys::{
-        socket::{getsockopt, sockopt::PeerCredentials},
+        socket::getsockopt,
         stat::{Mode, umask},
     },
     unistd::{alarm, geteuid},
 };
 
+#[cfg(target_os = "macos")]
+use nix::sys::socket::sockopt::LocalPeerCred;
+#[cfg(target_os = "linux")]
+use nix::sys::socket::sockopt::PeerCredentials;
+
+#[cfg(target_os = "linux")]
 pub use limits::CHECK;
 pub use programs::END;
 use ranges::Ranges;
 use records::{Record, Records};
 use request::{Id, Request, VERSION};
 use settings::Settings;
+#[cfg(target_os = "linux")]
 pub use unit::{RUN, WAIT, become_helper};
 
 /// Both are fixed, so that nobody can point this program at others.
 const SETTINGS: &str = "/etc/swarm-accounts.conf";
 const RECORDS: &str = "/var/lib/swarm-accounts";
-/// In seconds. Then Linux ends this program, so that a request that hangs doesn't keep its place for
+/// In seconds. Then the system ends this program, so that a request that hangs doesn't keep its place for
 /// good. Whatever it left can be asked for again.
 const LONGEST_REQUEST: u32 = 600;
 
@@ -55,8 +72,10 @@ const END_OF_LIST: &str = "end";
 enum Done {
     /// Send this, after the word that says that it worked.
     Answer(String),
+    #[cfg(target_os = "linux")]
     /// Somebody else has answered already, and the connection is the sandbox's now.
     Runs(Id, File),
+    #[cfg(target_os = "linux")]
     /// The same, but the sandbox has ended since.
     Ended,
 }
@@ -72,10 +91,12 @@ pub fn answer_worker() -> Result<(), String> {
     let mut worker = UnixStream::from(connection.map_err(|error| error.to_string())?);
     let done = work(&worker);
     let done = match done {
+        #[cfg(target_os = "linux")]
         Ok(Done::Runs(id, group)) => {
             alarm::cancel();
             return Err(unit::become_waiting(&id, group));
         }
+        #[cfg(target_os = "linux")]
         Ok(Done::Ended) => return Ok(()),
         Ok(Done::Answer(lines)) => Ok(lines),
         Err(problem) => Err(problem),
@@ -95,8 +116,11 @@ fn work(worker: &UnixStream) -> Result<Done, String> {
         return Err("This program needs root rights.".into());
     }
     let settings = Settings::read(Path::new(SETTINGS), 0)?;
-    let asks = getsockopt(worker, PeerCredentials)
-        .map_err(|error| format!("Can't tell who asks: {error}."))?;
+    #[cfg(target_os = "linux")]
+    let asks = getsockopt(worker, PeerCredentials);
+    #[cfg(target_os = "macos")]
+    let asks = getsockopt(worker, LocalPeerCred);
+    let asks = asks.map_err(|error| format!("Can't tell who asks: {error}."))?;
     if asks.uid() != settings.worker {
         return Err("Only the worker may ask.".into());
     }
@@ -111,6 +135,9 @@ fn work(worker: &UnixStream) -> Result<Done, String> {
                 all.memory, all.processes, all.processors
             )
         }
+        #[cfg(target_os = "macos")]
+        Request::Start(..) => return Err("Sandboxes can't start directly on a Mac yet.".into()),
+        #[cfg(target_os = "linux")]
         Request::Start(id, size, lengths) => {
             let group = accounts::start(worker, &settings, &records, &id, &size, lengths)?;
             return Ok(group.map_or(Done::Ended, |group| Done::Runs(id, group)));
@@ -151,6 +178,7 @@ fn work(worker: &UnixStream) -> Result<Done, String> {
 
 /// Waits until a sandbox that this program has started has to end, and ends it. Standard input is the
 /// worker's connection, and standard output is the folder of the sandbox's group. See `unit`.
+#[cfg(target_os = "linux")]
 pub fn wait_for_end(id: &str) -> Result<(), String> {
     let id = Id::parse(id)?;
     let (worker, group) = (io::stdin(), io::stdout());
@@ -168,6 +196,7 @@ pub fn end_programs(id: &str) -> Result<(), String> {
 
 /// Whether the limits of all sandboxes apply to this process, see `limits`. systemd runs this right
 /// before a sandbox's helper, and standard output is the worker's connection.
+#[cfg(target_os = "linux")]
 pub fn check_limits() -> Result<(), String> {
     let settings = Settings::read(Path::new(SETTINGS), 0);
     let fine = settings.and_then(|settings| limits::check(&settings.all));

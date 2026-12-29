@@ -2,18 +2,21 @@
 
 use std::{env, process::ExitCode};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args().skip(1).collect();
     let done = match &arguments[..] {
         [] => swarm_accounts::answer_worker(),
         [word, id] if word == swarm_accounts::END => swarm_accounts::end_programs(id),
+        #[cfg(target_os = "linux")]
         [word, helper, arguments @ ..] if word == swarm_accounts::RUN => {
             Err(swarm_accounts::become_helper(helper, arguments))
         }
+        #[cfg(target_os = "linux")]
         [word, id] if word == swarm_accounts::WAIT => swarm_accounts::wait_for_end(id),
+        #[cfg(target_os = "linux")]
         [word] if word == swarm_accounts::CHECK => swarm_accounts::check_limits(),
-        _ => Err("systemd starts this program when the worker asks for something.".into()),
+        _ => Err("The system starts this program when the worker asks for something.".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -24,8 +27,8 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn main() -> ExitCode {
-    eprintln!("This only works on Linux.");
+    eprintln!("This only works on Linux and macOS.");
     ExitCode::FAILURE
 }

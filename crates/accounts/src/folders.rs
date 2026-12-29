@@ -1,11 +1,22 @@
 //! Folders of the sandboxes. Whoever used one may have put anything into it, so everything here
-//! goes from one open folder to the next, and never follows a link.
+//! goes from one open folder to the next, and never follows a link. How to open and delete them is in a
+//! file for each system.
+
+#[cfg(target_os = "linux")]
+#[path = "folders/linux.rs"]
+mod system;
+#[cfg(target_os = "macos")]
+#[path = "folders/macos.rs"]
+mod system;
 
 use std::{
-    ffi::{CStr, CString},
-    fs::{self, File},
+    ffi::{CString, OsStr},
+    fs::File,
     io::{self, Read},
-    os::fd::{AsFd, OwnedFd},
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    },
     path::Path,
     time::Instant,
 };
@@ -14,16 +25,23 @@ use nix::{
     NixPath,
     dir::Dir,
     errno::Errno,
-    fcntl::{AtFlags, OFlag, OpenHow, ResolveFlag, openat, openat2, renameat},
-    libc::{S_IWGRP, S_IWOTH},
+    fcntl::{AtFlags, OFlag, openat},
+    libc::{S_IWGRP, S_IWOTH, mode_t},
     sys::stat::{Mode, SFlag, fchmod, fstat, fstatat, mkdirat},
     unistd::{Gid, Uid, UnlinkatFlags, fchown, fsync, symlinkat, unlinkat},
 };
 
-use crate::leftovers::Known;
+use crate::{
+    ACCOUNTS_STAY,
+    leftovers::{Kind, Known},
+};
+use system::open_within;
+#[cfg(target_os = "linux")]
+pub use system::{mounted_below, remove, remove_files_of};
 
-/// How many folders in each other `measure` keeps open, two files for each. Linux allows 1024.
-const DEEPEST: usize = 400;
+/// How many folders in each other `measure` keeps open, two files for each. Linux allows 1024, and launchd
+/// on a Mac 256.
+const DEEPEST: usize = if cfg!(target_os = "macos") { 100 } else { 400 };
 
 /// Opens a folder that has root's folders all the way up, so that nobody can put another one in its
 /// place. Makes the last one if asked to.
@@ -66,15 +84,19 @@ fn open<P: ?Sized + NixPath>(within: Option<impl AsFd>, name: &P) -> nix::Result
     }
 }
 
-/// Makes a folder that is on disk with its owner and rights when this returns.
+/// Makes a folder that is on disk with its owner and rights when this returns. Where accounts stay, it may
+/// be there already.
 pub fn make_folder(
     within: &OwnedFd,
     name: &str,
     user: u32,
     group: u32,
-    mode: u32,
+    mode: mode_t,
 ) -> nix::Result<OwnedFd> {
-    mkdirat(within, name, Mode::S_IRWXU)?;
+    match mkdirat(within, name, Mode::S_IRWXU) {
+        Err(Errno::EEXIST) if ACCOUNTS_STAY => {}
+        made => made?,
+    }
     let folder = open(Some(within), name)?;
     fchown(
         &folder,
@@ -100,7 +122,7 @@ pub fn fill(
     parent: &OwnedFd,
     number: u32,
     from: &mut impl Read,
-    files: impl Iterator<Item = ((&'static str, u32), u64)>,
+    files: impl Iterator<Item = ((&'static str, mode_t), u64)>,
 ) -> Result<(), String> {
     let problem = |error: Errno| format!("Can't write the sandbox's programs: {error}.");
     let own = open(Some(parent), number.to_string().as_str()).map_err(problem)?;
@@ -146,18 +168,6 @@ pub fn exists(within: &OwnedFd, name: &str) -> Result<bool, String> {
     }
 }
 
-/// Where another file system is mounted at or below this folder, so that nothing gets deleted
-/// before that is known. What really keeps us out of it is `open_within`.
-pub fn mounted_below(folder: &Path) -> Result<Option<String>, String> {
-    let all = fs::read_to_string("/proc/self/mountinfo");
-    let all = all.map_err(|error| format!("Can't tell what is mounted: {error}."))?;
-    // Linux writes spaces and the like as numbers. Our own folders have none.
-    let mut places = all.lines().filter_map(|line| line.split(' ').nth(4));
-    Ok(places
-        .find(|place| Path::new(place).starts_with(folder))
-        .map(Into::into))
-}
-
 /// What a folder takes on disk.
 #[derive(Debug, PartialEq)]
 pub struct Used {
@@ -166,11 +176,20 @@ pub struct Used {
     pub is_all: bool,
 }
 
+impl Used {
+    pub fn and(&self, other: &Self) -> Self {
+        Self {
+            bytes: self.bytes + other.bytes,
+            is_all: self.is_all && other.is_all,
+        }
+    }
+}
+
 /// Counts everything in a folder, without following a link or going into what is mounted there. Returns
 /// nothing if there is no such folder. The sandbox can go on and change everything meanwhile.
-pub fn measure(within: &OwnedFd, name: &str, late: Instant) -> nix::Result<Option<Used>> {
+pub fn measure(within: &OwnedFd, name: &OsStr, late: Instant) -> nix::Result<Option<Used>> {
     let look = |folder: OwnedFd| Ok((names(&folder)?, folder));
-    let name = CString::new(name).map_err(|_| Errno::EINVAL)?;
+    let name = CString::new(name.as_bytes()).map_err(|_| Errno::EINVAL)?;
     let top = match open_within(within, &name).and_then(look) {
         Ok(top) => top,
         Err(Errno::ENOENT) => return Ok(None),
@@ -193,7 +212,7 @@ pub fn measure(within: &OwnedFd, name: &str, late: Instant) -> nix::Result<Optio
             Err(Errno::ENOENT) => continue,
             Err(error) => return Err(error),
         };
-        // Linux always counts in blocks of this size.
+        // Both systems always count in blocks of this size.
         let bytes = about.st_blocks.unsigned_abs() * 512;
         if SFlag::from_bits_truncate(about.st_mode) & SFlag::S_IFMT != SFlag::S_IFDIR {
             // One that has several names comes up once for each.
@@ -208,24 +227,13 @@ pub fn measure(within: &OwnedFd, name: &str, late: Instant) -> nix::Result<Optio
             }
             // Something else is there by now, or something is mounted there.
             Err(Errno::ENOENT | Errno::ENOTDIR | Errno::ELOOP | Errno::EXDEV) => {}
+            // Of macOS itself, which keeps root out too. They are small, see `leftovers`.
+            Err(Errno::EPERM) if cfg!(target_os = "macos") => {}
             Err(error) => return Err(error),
         }
     }
     let bytes = used;
     Ok(Some(Used { bytes, is_all }))
-}
-
-/// Deletes a folder with everything in it, whoever that belongs to. What has another name somewhere
-/// else stays there.
-pub fn remove(within: &OwnedFd, name: &str) -> nix::Result<()> {
-    let name = CString::new(name).map_err(|_| Errno::EINVAL)?;
-    match open_within(within, &name) {
-        Ok(folder) => empty(&folder)?,
-        Err(Errno::ENOENT) => return Ok(()),
-        Err(error) => return Err(error),
-    }
-    unlinkat(within, &*name, UnlinkatFlags::RemoveDir)?;
-    fsync(within)
 }
 
 /// The path of the first thing in a folder that isn't one of these folders. It only goes into those, so
@@ -247,12 +255,19 @@ fn find_unknown_in(folder: &OwnedFd, at: &str, known: &[Known]) -> nix::Result<O
         let Some(one) = known.iter().find(|one| one.path == path) else {
             return Ok(Some(path));
         };
+        if one.kind == Kind::File {
+            let about = fstatat(folder, &*name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+            if SFlag::from_bits_truncate(about.st_mode) & SFlag::S_IFMT == SFlag::S_IFREG {
+                continue;
+            }
+            return Ok(Some(path));
+        }
         let below = format!("{path}/");
         let inner = open_within(folder, &name);
         match inner.and_then(|inner| find_unknown_in(&inner, &below, known)) {
             Ok(None) => {}
             Ok(found) => return Ok(found),
-            Err(Errno::EACCES | Errno::EPERM) if one.is_closed => {}
+            Err(Errno::EACCES | Errno::EPERM) if one.kind == Kind::Closed => {}
             // It isn't a folder, or it's one that we could look into so far.
             Err(Errno::ENOTDIR | Errno::ELOOP | Errno::EXDEV | Errno::EACCES | Errno::EPERM) => {
                 return Ok(Some(path));
@@ -263,103 +278,16 @@ fn find_unknown_in(folder: &OwnedFd, at: &str, known: &[Known]) -> nix::Result<O
     Ok(None)
 }
 
-/// Opens a folder that is really in there: no link, and no other file system, not even another part
-/// of the same one that is mounted there.
-fn open_within(folder: &OwnedFd, name: &CStr) -> nix::Result<OwnedFd> {
-    let how = OpenHow::new()
-        .flags(OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
-        .resolve(
-            ResolveFlag::RESOLVE_BENEATH
-                | ResolveFlag::RESOLVE_NO_SYMLINKS
-                | ResolveFlag::RESOLVE_NO_XDEV,
-        );
-    openat2(folder, name, how)
-}
-
-/// Deletes the files right in this folder that belong to this user. Does nothing if there is no such
-/// folder.
-pub fn remove_files_of(folder: &Path, user: u32) -> nix::Result<()> {
-    let folder = match open(None::<OwnedFd>, folder) {
-        Ok(folder) => folder,
-        Err(Errno::ENOENT | Errno::ENOTDIR | Errno::ELOOP) => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    for name in names(&folder)? {
-        let name = name?;
-        match fstatat(&folder, &*name, AtFlags::AT_SYMLINK_NOFOLLOW) {
-            Ok(about) if about.st_uid == user => remove_file(&folder, &name).map(drop)?,
-            Ok(_) | Err(Errno::ENOENT) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-/// Folders can be nested deeper than any path or stack allows. So this never goes down more than
-/// one: it moves the folders that it finds there up to the top.
-fn empty(top: &OwnedFd) -> nix::Result<()> {
-    let mut moved = 0_u64;
-    loop {
-        let (mut found, mut removed) = (false, false);
-        for name in names(top)? {
-            let name = name?;
-            found = true;
-            if remove_file(top, &name)? {
-                removed = true;
-                continue;
-            }
-            let folder = open_within(top, &name)?;
-            for inner in names(&folder)? {
-                let inner = inner?;
-                if !remove_file(&folder, &inner)? {
-                    move_up(&folder, &inner, top, &mut moved)?;
-                }
-            }
-            match unlinkat(top, &*name, UnlinkatFlags::RemoveDir) {
-                Ok(()) => removed = true,
-                // While a folder changes, Linux may leave something out. The next round finds it.
-                Err(Errno::ENOTEMPTY) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        if !found {
-            return Ok(());
-        }
-        if !removed {
-            return Err(Errno::ENOTEMPTY);
-        }
-    }
-}
-
 fn names(folder: &OwnedFd) -> nix::Result<impl Iterator<Item = nix::Result<CString>> + use<>> {
     let entries = Dir::from_fd(open(Some(folder), c".")?)?.into_iter();
     let names = entries.map(|entry| entry.map(|entry| entry.file_name().to_owned()));
     Ok(names.filter(|name| !matches!(name, Ok(name) if **name == *c"." || **name == *c"..")))
 }
 
-/// Says no if it's a folder. A link counts as a file, and what it leads to stays.
-fn remove_file(folder: &OwnedFd, name: &CStr) -> nix::Result<bool> {
-    match unlinkat(folder, name, UnlinkatFlags::NoRemoveDir) {
-        Ok(()) => Ok(true),
-        Err(Errno::EISDIR) => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-fn move_up(folder: &OwnedFd, name: &CStr, top: &OwnedFd, moved: &mut u64) -> nix::Result<()> {
-    loop {
-        *moved += 1;
-        match renameat(folder, name, top, format!("moved-{moved}").as_str()) {
-            // The sandbox had that name too.
-            Err(Errno::EEXIST | Errno::ENOTEMPTY | Errno::ENOTDIR) => {}
-            result => return result,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
+        fs,
         os::unix::fs::{PermissionsExt, symlink},
         time::Duration,
     };
@@ -374,7 +302,9 @@ mod tests {
         fs::create_dir_all(parent.path().join("own/folder")).unwrap();
         fs::write(parent.path().join("own/folder/file"), [1; 100_000]).unwrap();
         let parent = OwnedFd::from(File::open(parent.path()).unwrap());
-        let measure = |name, longest| measure(&parent, name, Instant::now() + longest).unwrap();
+        let measure = |name: &str, longest| {
+            measure(&parent, name.as_ref(), Instant::now() + longest).unwrap()
+        };
         let used = measure("own", Duration::from_secs(60)).unwrap();
         assert!(used.bytes >= 100_000 && used.is_all, "{used:?}");
         let used = measure("own", Duration::ZERO).unwrap();
@@ -384,28 +314,18 @@ mod tests {
 
     #[test]
     fn finds_whatever_may_not_stay() {
-        const KNOWN: [Known; 4] = [
-            Known {
-                path: "home",
-                is_closed: false,
-            },
-            Known {
-                path: "home/Library",
-                is_closed: false,
-            },
-            Known {
-                path: "home/Library/Caches",
-                is_closed: false,
-            },
-            Known {
-                path: "home/Library/Containers",
-                is_closed: true,
-            },
+        let known = |path, kind| Known { path, kind };
+        let all = [
+            known("home", Kind::Open),
+            known("home/Library", Kind::Open),
+            known("home/Library/Caches", Kind::Open),
+            known("home/Library/Containers", Kind::Closed),
+            known("home/Library/list", Kind::File),
         ];
         let folder = tempfile::tempdir().unwrap();
         let at = |path: &str| folder.path().join("own").join(path);
         let parent = OwnedFd::from(File::open(folder.path()).unwrap());
-        let find = || find_unknown(&parent, "own", &KNOWN).unwrap();
+        let find = || find_unknown(&parent, "own", &all).unwrap();
         assert_eq!(find(), None);
         for known in ["home/Library/Caches", "home/Library/Containers"] {
             fs::create_dir_all(at(known)).unwrap();
@@ -426,7 +346,17 @@ mod tests {
             assert_eq!(find().as_deref(), Some(path));
             fs::remove_dir(at(path)).unwrap();
         }
-        // Something else with the name of a folder that may stay.
+        // Something else with the name of a file or a folder that may stay.
+        let list = at("home/Library/list");
+        fs::write(&list, "").unwrap();
+        assert_eq!(find(), None);
+        fs::remove_file(&list).unwrap();
+        symlink(at("home"), &list).unwrap();
+        assert_eq!(find().as_deref(), Some("home/Library/list"));
+        fs::remove_file(&list).unwrap();
+        fs::create_dir(&list).unwrap();
+        assert_eq!(find().as_deref(), Some("home/Library/list"));
+        fs::remove_dir(&list).unwrap();
         let caches = at("home/Library/Caches");
         fs::remove_dir(&caches).unwrap();
         fs::write(&caches, "").unwrap();
@@ -437,7 +367,7 @@ mod tests {
         fs::remove_file(&caches).unwrap();
         fs::create_dir(&caches).unwrap();
 
-        // Root can look into everything on Linux.
+        // Root can look into these.
         if geteuid().is_root() {
             return;
         }

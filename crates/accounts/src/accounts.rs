@@ -1,5 +1,12 @@
 //! Makes and deletes accounts with the computer's own tools. They get their full path, an empty
-//! environment and no shell.
+//! environment and no shell. Which tools those are is in a file for each system.
+
+#[cfg(target_os = "linux")]
+#[path = "accounts/linux.rs"]
+mod system;
+#[cfg(target_os = "macos")]
+#[path = "accounts/macos.rs"]
+mod system;
 
 use std::{
     fs::File,
@@ -11,8 +18,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nix::errno::Errno;
+use nix::libc::mode_t;
 
+#[cfg(target_os = "linux")]
+use crate::unit;
 use crate::{
     folders::{self, Used},
     leftovers, programs,
@@ -20,34 +29,15 @@ use crate::{
     records::{NOBODYS_NUMBER, Records, Stage},
     request::{Id, Size, Upload},
     settings::Settings,
-    tools::{explain, output, run},
-    unit,
 };
 
-const GETENT: &str = "/usr/bin/getent";
-const GROUPADD: &str = "/usr/sbin/groupadd";
-const GROUPDEL: &str = "/usr/sbin/groupdel";
-const NOLOGIN: &str = "/usr/sbin/nologin";
-const USERADD: &str = "/usr/sbin/useradd";
-const USERDEL: &str = "/usr/sbin/userdel";
-const USERMOD: &str = "/usr/sbin/usermod";
 /// In bytes. The helper's socket for logins is in there, and Linux has room for 107 bytes, but macOS
 /// only for 103.
 const LONGEST_HOME: usize = 103 - "/.swarm-logins/socket".len();
 /// For all sandboxes together.
 const LONGEST_MEASURE: Duration = Duration::from_secs(300);
 /// What the worker brings along for a sandbox, in this order, and the rights of each.
-pub const FILES: [(&str, u32); 3] = [("helper", 0o750), ("rg", 0o750), ("gitconfig", 0o640)];
-/// Where `cron`, `at` and mail keep files of accounts. Depends on the computer.
-const SPOOLS: [&str; 6] = [
-    "/var/spool/cron",
-    "/var/spool/cron/crontabs",
-    "/var/spool/cron/atjobs",
-    "/var/spool/at",
-    "/var/spool/mail",
-    "/var/mail",
-];
-
+pub const FILES: [(&str, mode_t); 3] = [("helper", 0o750), ("rg", 0o750), ("gitconfig", 0o640)];
 fn name_of(number: u32) -> String {
     format!("swarm-{number}")
 }
@@ -55,17 +45,19 @@ fn name_of(number: u32) -> String {
 /// Whether `make` and `start` could work on this computer now. Makes nothing but the folder for all
 /// sandboxes, if that's missing.
 pub fn check(settings: &Settings) -> Result<(), String> {
-    for tool in [
-        GETENT, GROUPADD, GROUPDEL, NOLOGIN, USERADD, USERDEL, USERMOD,
-    ] {
+    for tool in system::TOOLS {
         if !Path::new(tool).exists() {
             return Err(format!("This computer has no {tool}. Install it first."));
         }
     }
     let parent = open_folder(settings)?;
     check_nobody(&parent, &Ranges::read()?)?;
+    #[cfg(target_os = "linux")]
     unit::check_room(settings.most_accounts)?;
-    unit::check_limits()
+    #[cfg(target_os = "linux")]
+    return unit::check_limits();
+    #[cfg(target_os = "macos")]
+    Err("Sandboxes can't start directly on a Mac yet.".into())
 }
 
 /// Opens the folder for all sandboxes, and makes it if it's missing.
@@ -100,12 +92,10 @@ fn check_nobody(parent: &OwnedFd, ranges: &Ranges) -> Result<(), String> {
 
 /// Whether something on this computer has a number or its name already.
 fn is_taken(parent: &OwnedFd, number: u32) -> Result<bool, String> {
-    let (key, name) = (number.to_string(), name_of(number));
-    Ok(folders::exists(parent, &key)?
-        || look_up("passwd", &key)?.is_some()
-        || look_up("passwd", &name)?.is_some()
-        || look_up("group", &key)?.is_some()
-        || look_up("group", &name)?.is_some())
+    Ok(
+        folders::exists(parent, &number.to_string())?
+            || system::is_known(number, &name_of(number))?,
+    )
 }
 
 /// Makes a sandbox's account and folders. Nothing runs in it yet. Where accounts stay, it says whose
@@ -131,14 +121,22 @@ pub fn make(
     let is_taken = |number| is_taken(&parent, number);
     let most = settings.most_accounts;
     let reused = person.map(|person| records.reuse(id, person)).transpose()?;
-    let mut record = if let Some(record) = reused.flatten() {
-        record
-    } else {
-        let record = records.add(id, person, &settings.folder, most, &ranges, is_taken)?;
-        add_account(record.number, &home_of(settings, record.number))?;
-        record
+    let reused = reused.flatten();
+    let is_new = reused.is_none();
+    let mut record = match reused {
+        Some(record) => record,
+        None => records.add(id, person, &settings.folder, most, &ranges, is_taken)?,
     };
-    let number = record.number;
+    let (number, name, home) = (
+        record.number,
+        name_of(record.number),
+        record.folder().join("home"),
+    );
+    // One that is used again is there, unless an administrator has removed it.
+    if is_new || !system::exists(number, &name, &home)? {
+        system::add(number, &name, &home)?;
+    }
+    let parent = folders::open_parent(&record.parent, false)?;
 
     let folders = || {
         // Closed for the account too, until everything is in place.
@@ -155,6 +153,7 @@ pub fn make(
 
 /// Starts a sandbox with the worker's connection. Returns the folder of its group in Linux, or nothing
 /// if it has ended already.
+#[cfg(target_os = "linux")]
 pub fn start(
     worker: &UnixStream,
     settings: &Settings,
@@ -206,9 +205,20 @@ pub fn measure(records: &Records) -> Result<Vec<(Id, Used)>, String> {
         let now = Instant::now();
         let share = late.saturating_duration_since(now) / left;
         left -= 1;
-        let used = folders::open_parent(&record.parent, false).and_then(|parent| {
-            let used = folders::measure(&parent, &record.number.to_string(), now + share);
+        let measure = |folder: &Path| {
+            let (Some(parent), Some(name)) = (folder.parent(), folder.file_name()) else {
+                return Ok(None);
+            };
+            let used = folders::measure(&folders::open_parent(parent, false)?, name, now + share);
             used.map_err(|error| format!("Can't measure the sandbox {id}: {error}."))
+        };
+        let used = measure(&record.folder()).and_then(|used| {
+            let other = system::other_folder(record.number)?;
+            let other = other.map_or(Ok(None), |other| measure(&other))?;
+            Ok(used.map(|used| match other {
+                Some(other) => used.and(&other),
+                None => used,
+            }))
         });
         match used {
             Ok(Some(used)) => measured.push((id, used)),
@@ -230,6 +240,7 @@ pub fn stop(records: &Records, id: &Id) -> Result<(), String> {
 }
 
 /// The same, for the process that waited for the end of this start of the sandbox.
+#[cfg(target_os = "linux")]
 pub fn stop_after(records: &Records, id: &Id, group: &File) -> Result<(), String> {
     let _lock = records.lock(id)?;
     match records.get(id)? {
@@ -243,9 +254,12 @@ pub fn stop_after(records: &Records, id: &Id, group: &File) -> Result<(), String
 /// systemd first, so that it doesn't start anything any more. The signal then reaches whatever isn't in
 /// the unit, also if systemd has a problem.
 fn end_everything(id: &Id, number: u32) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
     let unit = unit::stop(number);
     programs::stop(id, number)?;
-    unit
+    #[cfg(target_os = "linux")]
+    unit?;
+    Ok(())
 }
 
 /// Deletes a sandbox's files and account. Goes on with what an earlier request didn't finish.
@@ -268,116 +282,34 @@ pub fn delete(records: &Records, id: &Id) -> Result<(), String> {
              gone for good, make an empty folder there. Then delete the sandbox again."
         ));
     }
-    let mounted = |place: &str| {
-        format!("Something is mounted at {place}. Unmount it, then delete the sandbox again.")
-    };
-    if let Some(place) = folders::mounted_below(&path)? {
+    if let Some(place) = system::mounted_below(&path, &name)? {
         return Err(mounted(&place));
     }
 
     record.stage = Stage::Deleting;
     records.write(id, &record)?;
     end_everything(id, number)?;
-    folders::remove(&parent, &number.to_string()).map_err(|error| match error {
-        Errno::EXDEV | Errno::EBUSY => mounted(&folder.to_string()),
-        error => format!("Can't delete {folder}: {error}."),
-    })?;
-    clear_spools(number)?;
+    system::empty(&record)?;
     // If it was never made, there is nothing to keep.
-    if record.person.is_some() && number_of("passwd", &name)? == Some(number) {
+    if record.person.is_some() && system::exists(number, &name, &path.join("home"))? {
         let unknown = folders::find_unknown(&parent, &number.to_string(), &leftovers::KNOWN);
         let unknown = unknown.map_err(|error| format!("Can't look into {folder}: {error}."))?;
+        let unknown = match unknown {
+            Some(left) => Some(path.join(left).display().to_string()),
+            None => system::find_unknown(number)?,
+        };
         record.stage = if let Some(left) = unknown {
-            eprintln!("{left:?} stays in {folder}, so nobody gets the account {name} any more.");
+            eprintln!("{left:?} stays, so nobody gets the account {name} any more.");
             Stage::Spent
         } else {
             Stage::Empty
         };
         return records.keep(id, &record);
     }
-    remove_account(number, &name)?;
+    system::remove(number, &name)?;
     records.remove(id)
 }
 
-fn add_account(number: u32, home: &Path) -> Result<(), String> {
-    let (key, name) = (number.to_string(), name_of(number));
-    run(GROUPADD, &["--gid", &key, &name])?;
-    let home = home.to_str().ok_or("The home folder's name isn't text.")?;
-    let arguments = [
-        // Without mail, and without the extra numbers that others get for containers.
-        "--system",
-        "--uid",
-        &key,
-        "--gid",
-        &key,
-        "--home-dir",
-        home,
-        "--no-create-home",
-        "--shell",
-        NOLOGIN,
-        "--no-log-init",
-        "--comment",
-        "Sandbox of OpenCode Swarm",
-        &name,
-    ];
-    run(USERADD, &arguments)?;
-    // Since 1970, so `cron` and `at` don't work either. For system accounts, `useradd` ignores this.
-    run(USERMOD, &["--expiredate", "1", &name])?;
-    if number_of("passwd", &name)? == Some(number) {
-        Ok(())
-    } else {
-        Err(format!(
-            "The account {name} didn't get the number {number}."
-        ))
-    }
-}
-
-/// Never removes one that has our name, but another number.
-fn remove_account(number: u32, name: &str) -> Result<(), String> {
-    for (list, program) in [("passwd", USERDEL), ("group", GROUPDEL)] {
-        match number_of(list, name)? {
-            None => {}
-            Some(found) if found == number => run(program, &[name])?,
-            Some(found) => {
-                return Err(format!(
-                    "{name} has the number {found} now, so somebody else has made it again. It \
-                     stays. Rename or remove it, then delete the sandbox again."
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The number of an account or a group.
-fn number_of(list: &str, name: &str) -> Result<Option<u32>, String> {
-    let Some(line) = look_up(list, name)? else {
-        return Ok(None);
-    };
-    let number = line
-        .split(':')
-        .nth(2)
-        .and_then(|number| number.parse().ok());
-    number
-        .map(Some)
-        .ok_or_else(|| format!("Can't read the number of {name}."))
-}
-
-/// Finds a name or a number, also in lists that this computer gets from others.
-fn look_up(list: &str, key: &str) -> Result<Option<String>, String> {
-    let done = output(GETENT, &[list, key])?;
-    match done.status.code() {
-        Some(0) => Ok(Some(String::from_utf8_lossy(&done.stdout).trim().into())),
-        Some(2) => Ok(None),
-        _ => Err(explain(GETENT, &done)),
-    }
-}
-
-/// Only takes files, and only those of this number.
-fn clear_spools(number: u32) -> Result<(), String> {
-    for spool in SPOOLS {
-        folders::remove_files_of(Path::new(spool), number)
-            .map_err(|error| format!("Can't delete the sandbox's files in {spool}: {error}."))?;
-    }
-    Ok(())
+fn mounted(place: &str) -> String {
+    format!("Something is mounted at {place}. Unmount it, then delete the sandbox again.")
 }

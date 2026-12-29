@@ -5,7 +5,8 @@ On Linux, a sandbox directly on a host has an account of its own, and deleting t
 doesn't work there.
 
 **So on a Mac, an account is made once and emptied after each sandbox. It is only ever used again for the same person.** Two
-sandboxes that exist at the same time still never share one. Nothing of this is built yet.
+sandboxes that exist at the same time still never share one. The program with root rights has the code to make and empty accounts there
+by now. Only its unit tests ran on a Mac, without root. Nothing starts in such an account yet.
 
 ## What we tried
 
@@ -17,8 +18,9 @@ With scripts that launchd ran as root, on one Mac with Apple silicon and macOS 1
   background has nobody to ask. The home folder can't be deleted either.
 - **An account can be emptied, except for some folders.** The project, keychain, simulators and builds were gone. Eight
   folders in `Library` stayed, and four in the account's temporary folder. Apple's services make them.
-- **Root hardly gets further than the account itself.** Afterwards it found one more folder in `Library/Preferences` and could delete
-  it. We don't know whether the account had left that, or macOS made it again. All others were refused to both.
+- **Xcode makes more of them.** After its version 26.3 had installed its own parts of the system and `xcodebuild` had run, there were eight
+  more in `Library`. Two of these are files.
+- **Root can empty an account alone.** The same things stayed as when the account had emptied itself first.
 - **Nobody can check that what stays is empty,** because macOS doesn't even let root look into some of these folders.
 - **An emptied account works again.** It built and tested the app a second time.
 
@@ -36,8 +38,8 @@ before somebody turns this on for a Mac.
 - It has to know whose sandbox it makes. So on a Mac, `make` gets the person's ID as well, and the record of an account keeps it for good.
   The program itself refuses an account of somebody else, and doesn't leave that to the worker.
 - That ID has to be different on every server. If the host joins another one, nobody there gets an account from before.
-- Deleting a sandbox ends all programs of the account, has the account empty its own places, and then has root do the same. That includes what it
-  left in `/tmp` and `/var/tmp`. Simulators leave files there.
+- Deleting a sandbox ends all programs of the account, unmounts the disk images that it left, and then has root empty its places. That
+  includes what it left in `/tmp`, `/var/tmp` and `/Users/Shared`. Simulators leave files in the first two.
 - **If anything stays apart from the folders that we know, the account isn't used again.** The same goes for one that couldn't be emptied
   completely because something stopped it, until that has been repeated.
 - Numbers are still never given to a second account.
@@ -71,5 +73,7 @@ before somebody turns this on for a Mac.
 ## Still open
 
 - Whether simulators also work after a restart, before anybody signs in at the screen.
-- Building with Xcode itself, and tests that press buttons. So far only its compiler and the simulator were tried.
-- Whether other versions of macOS leave the same folders. The list has to be checked for each one.
+- Building with Xcode itself, and tests that press buttons. Xcode 26.3 refused both because its simulator for iOS 26.2 wasn't installed. So
+  far only its compiler and an older simulator were tried.
+- Signing with a real development certificate. With one that we made ourselves, `codesign` didn't find the key.
+- Whether other versions of macOS and Xcode leave the same folders. The list has to be checked for each one.
