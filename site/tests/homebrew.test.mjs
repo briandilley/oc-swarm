@@ -12,13 +12,16 @@ const FILES = { "macos-arm64": "macprogram arm64", "macos-amd64": "macprogram am
 const sum = (text) => createHash("sha256").update(text).digest("hex")
 let folder
 let tap
+let releases = 0
 
 /** `$GITHUB/releases` has a line for each version, `proven` what was really built, and the files are in a folder each. */
 const GH = `#!/bin/sh
 echo "$*" >> "$GITHUB/asked"
 [ ! -e "$GITHUB/silent" ] || exit 1
 case "$1 $2" in
-  "api --paginate") sed -n 's/^out //p' "$GITHUB/releases" ;;
+  "api --paginate") sed -n 's/^out //p' "$GITHUB/releases" | while read -r tag age; do
+    echo "$tag $age $(find "$GITHUB/$tag" -name 'oc-swarm-*.tar.gz' 2>/dev/null | wc -l | tr -d ' ')"
+  done ;;
   "release download")
     while [ $# != 0 ]; do
       case $1 in v*) from=$GITHUB/$1 ;; --dir) to=$2 ;; --pattern) cp "$from"/$2 "$to/" || exit 1 ;; esac
@@ -44,7 +47,7 @@ const formula = () => readFileSync(join(tap, "Formula/oc-swarm.rb"), "utf8")
 const add = (name, text, first = false) => writeFileSync(github(name), first ? text + readFileSync(github(name), "utf8") : readFileSync(github(name), "utf8") + text)
 
 /** Out for everybody, unless it is a draft or could still be changed. */
-function release(version, state = "out", age = 86400) {
+function release(version, state = "out", age = 86400 - 60 * releases++) {
   mkdirSync(github(`v${version}`))
   let lines = ""
   for (const [name, part] of Object.entries(FILES)) {
@@ -56,6 +59,8 @@ function release(version, state = "out", age = 86400) {
   }
   writeFileSync(github(`v${version}/oc-swarm-downloads.txt`), lines)
   add("releases", `${state} v${version} ${age}\n`, true)
+  // GitHub sorts them as text, and not by the time or the number.
+  writeFileSync(github("releases"), readFileSync(github("releases"), "utf8").split(/(?<=\n)/).sort((one, other) => (one.split(" ")[1] < other.split(" ")[1] ? 1 : -1)).join(""))
 }
 function update() {
   const path = `${join(folder, "bin")}:${process.env.PATH}`
@@ -76,7 +81,12 @@ function refuses(wanted) {
 }
 
 test("has the newest beta until there is a stable version", () => {
-  refuses("No version is out.")
+  works("No version has the program yet, so there is no formula.")
+  // It is from before there was a program.
+  release("0.1.0-beta.8")
+  for (const name of Object.keys(FILES)) rmSync(github(`v0.1.0-beta.8/oc-swarm-${name}.tar.gz`))
+  works("No version has the program yet, so there is no formula.")
+  assert.ok(!existsSync(join(tap, "Formula")))
   release("0.1.0-beta.9")
   release("0.1.0-beta.10")
   // Nobody sees the first of these, and somebody could still change the second.
@@ -89,8 +99,14 @@ test("has the newest beta until there is a stable version", () => {
     assert.ok(formula().includes(`${url}      sha256 "${sum(`${name} 0.1.0-beta.10`)}"\n`), name)
   }
   works("The formula has 0.1.0-beta.10 already.")
+  // The next one came out without any program, and with a later one all is well again.
+  release("0.1.0-beta.13")
+  for (const name of Object.keys(FILES)) rmSync(github(`v0.1.0-beta.13/oc-swarm-${name}.tar.gz`))
+  works("The formula has 0.1.0-beta.10 already.")
+  release("0.1.0-beta.14")
+  works("The formula has 0.1.0-beta.14 now, instead of 0.1.0-beta.10.")
   release("0.1.0")
-  works("The formula has 0.1.0 now, instead of 0.1.0-beta.10.")
+  works("The formula has 0.1.0 now, instead of 0.1.0-beta.14.")
   release("0.1.1-beta.1")
   works("The formula has 0.1.0 already.")
   release("0.10.0")

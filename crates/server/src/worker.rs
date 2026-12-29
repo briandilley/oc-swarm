@@ -102,7 +102,10 @@ async fn serve(
             name,
             outage_limit_seconds,
         } => (id, name, outage_limit_seconds),
-        Admission::Refused(reason) => return reject(&mut socket, reason).await,
+        Admission::Refused {
+            reason,
+            may_know_version,
+        } => return reject(&mut socket, reason, may_know_version).await,
     };
     let (tunnel, io) = Tunnel::new();
     let Tunnel {
@@ -278,7 +281,7 @@ async fn serve(
     match end? {
         Ending::Removed => {
             let reason = hosts.why_unknown(&hello.public_key).await?;
-            reject(&mut sink, reason).await
+            reject(&mut sink, reason, false).await
         }
         Ending::Closed => Ok(()),
     }
@@ -395,12 +398,13 @@ enum Ending {
 async fn reject(
     socket: &mut (impl Sink<Frame, Error = axum::Error> + Unpin),
     reason: Reason,
+    may_know_version: bool,
 ) -> anyhow::Result<()> {
     let rejected = Rejected {
         reason: reason.into(),
         protocol_version: PROTOCOL_VERSION,
         server_version: match reason {
-            Reason::ProtocolVersion => VERSION.into(),
+            Reason::ProtocolVersion if may_know_version => VERSION.into(),
             _ => String::new(),
         },
     };

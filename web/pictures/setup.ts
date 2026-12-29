@@ -133,7 +133,7 @@ export const alex: Record<string, unknown> = {
   "GET /hosts": [],
   [`GET /hosts/${HOST}`]: added,
   [`GET /hosts/${HOST}/model-addresses`]: [],
-  [`POST /hosts/${HOST}/code`]: { code: secret("code for a host"), install: "curl -fsSL https://ocswarm.com/install | sh -s -- 0.1.0", command: `oc-swarm host ${join}`, fromSource: `./deploy/host ${join}`, byHand: `swarm-worker join ${join}` },
+  [`POST /hosts/${HOST}/code`]: { code: secret("code for a host"), install: "curl -fsSL https://ocswarm.com/install.sh | sh -s -- 0.1.0", command: `oc-swarm host ${join}`, fromSource: `./deploy/host ${join}`, byHand: `swarm-worker join ${join}` },
   [`GET /hosts/${HOST}/machines/${MACHINE}`]: machine,
   "GET /people": people,
   "GET /groups": groups,

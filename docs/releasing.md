@@ -43,6 +43,16 @@ Next version: 0.2.0
 It counts until that version is stable. If several commits say one, the newest counts, so another commit can correct it. If a beta with
 the higher number is out already, the badge in the README keeps showing that one until a version is higher.
 
+## The first version with the program
+
+Once, in this order, so that no guide or page names a command that doesn't work yet:
+
+1. **`main` gets `site/install.sh`,** together with `site/build`, which puts it onto the website. Look whether
+   `curl -fsSL https://ocswarm.com/install.sh` shows the script.
+2. **`develop` gets the rest.** That publishes the first beta that has the program. Try the install command with it.
+3. **[Homebrew's repository](#homebrew)** is made, and its first run writes the formula. Try `brew install briandilley/oc-swarm/oc-swarm`.
+4. **`main` gets the guides and the website,** which name both ways.
+
 ## Fix a stable version
 
 If `develop` has things that aren't ready, start from `main`:
@@ -121,7 +131,7 @@ has to say `This will be 0.1.0`. If it still says that stable versions aren't tu
 
 ## The install command
 
-`curl -fsSL https://ocswarm.com/install | sh` runs `site/install`. It comes from `main` with the website, so a change on `develop` only counts
+`curl -fsSL https://ocswarm.com/install.sh | sh` runs `site/install.sh`. It comes from `main` with the website, so a change on `develop` only counts
 once it is on `main`. It has to work with every version that is out, also with those from before the change.
 
 It asks GitHub without a login, and not at `api.github.com`, which only answers 60 times an hour for each address:
@@ -138,7 +148,8 @@ So the checksum finds a damaged or changed download. It doesn't help against som
 
 `node --test site/tests/install.test.mjs` tries it against a stand-in for GitHub, also in Debian and Alpine if it runs on Linux with Docker. The
 sh of macOS is only on a Mac, so run it there too after a change.
-`./deploy/tests/host-macos` needs a Mac too. It tests how one becomes a host, without changing that Mac, and the quick check runs it.
+`./deploy/tests/host-macos` and `./deploy/tests/server-macos` need a Mac too. They try the scripts for a host and a server with the shell of macOS,
+without changing that Mac, and the quick check runs both.
 
 ## Homebrew
 
@@ -147,8 +158,8 @@ sh of macOS is only on a Mac, so run it there too after a change.
 
 Each hour, a workflow over there looks for a new version. If there is one, it checks that our workflow built its programs, installs it on macOS and
 Linux, and commits the formula with GitHub's own token. So neither repository has a key for the other. Whoever could trick it would only get another
-number and other checksums into the formula. It takes the newest stable version. As long as there is none, it takes the newest beta, or the
-command wouldn't work at all. After the first stable version, nobody gets a beta from Homebrew any more.
+number and other checksums into the formula. It takes the newest stable version. As long as there is none, it takes the beta that came out last, or the
+command wouldn't work at all. It passes over versions from before there was a program. After the first stable version, nobody gets a beta from Homebrew any more.
 
 **To make that repository,** once the first version with the program is out:
 
@@ -164,9 +175,9 @@ that repository, and writes an email before. Press **Enable workflow** then.
 
 ## Try all of it before it is out
 
-`./check-install` builds two versions as GitHub does, and then does what people do, from the install command on, in new virtual machines. These have
-no internet. Stand-ins in `rehearsal/` answer as GitHub, the registries and the website. It needs Linux with Docker, QEMU, KVM, Node and OpenSSL.
-It keeps what it built in `target/install`. Delete that folder after a change of the source. For the step that takes over a copy of the source, it
+`./check-install` builds two versions as GitHub does, and the server of a third one that goes wrong on purpose. Then it does what people do, from the
+install command on, in new virtual machines. These have no internet. Stand-ins in `rehearsal/` answer as GitHub, the registries and the website.
+It needs Linux with Docker, QEMU, KVM, Node and OpenSSL. It keeps what it built in `target/install`. Delete that folder after a change of the source. For the step that takes over a copy of the source, it
 gets `0.1.0-beta.5` from the real GitHub, once.
 
 ## Where the number is

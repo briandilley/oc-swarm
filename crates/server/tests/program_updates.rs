@@ -10,7 +10,7 @@ use std::{
     process::Command,
 };
 
-use serde_json::json;
+use serde_json::{Value, json};
 use support::{
     browser::{Browser, PASSWORD, choice, done},
     installation::{Ended, Installation},
@@ -27,6 +27,11 @@ fn commit(version: &str) -> String {
 
 fn make_executable(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn released(version: &str, day: &str) -> Value {
+    json!({ "tag_name": format!("v{version}"), "draft": false, "prerelease": version.contains("beta"),
+        "published_at": format!("{day}T00:00:00Z"), "body": "What changed" })
 }
 
 struct Home {
@@ -98,23 +103,39 @@ impl Home {
             &format!("{lines}download program amd64 sha256:{sum} {size}\n"),
         );
 
-        let list = home.path("stand-in/files/about/releases?per_page=100");
-        let all =
-            fs::read(&list).map_or_else(|_| json!([]), |all| serde_json::from_slice(&all).unwrap());
-        let mut all = all.as_array().unwrap().clone();
+        let mut all = self.all();
         // Whatever versions are here already.
         for older in &all {
             let older = older["tag_name"].as_str().unwrap()[1..].to_owned();
             self.compare(&older, version, "ahead");
             self.compare(version, &older, "behind");
         }
-        all.insert(
-            0,
-            json!({ "tag_name": format!("v{version}"), "draft": false, "prerelease": version.contains("beta"),
-                "published_at": format!("{day}T00:00:00Z"), "body": "What changed" }),
-        );
-        fs::write(list, serde_json::to_vec(&all).unwrap()).unwrap();
+        all.push(released(version, day));
+        self.list(all);
         program
+    }
+
+    fn all(&self) -> Vec<Value> {
+        let all = fs::read(self.installation.path("stand-in/all"));
+        all.map_or_else(|_| Vec::new(), |all| serde_json::from_slice(&all).unwrap())
+    }
+
+    /// GitHub sorts them by name, as text, and gives at most 100 at once. It says which stable one is the latest.
+    fn list(&self, mut all: Vec<Value>) {
+        let about = self.installation.path("stand-in/files/about");
+        let all_of_them = serde_json::to_vec(&all).unwrap();
+        fs::write(self.installation.path("stand-in/all"), all_of_them).unwrap();
+        let latest = all.iter().rfind(|one| one["prerelease"] == false);
+        if let Some(latest) = latest {
+            fs::create_dir_all(about.join("releases")).unwrap();
+            fs::write(about.join("releases/latest"), latest.to_string()).unwrap();
+        }
+        all.sort_by_key(|one| std::cmp::Reverse(one["tag_name"].as_str().unwrap().to_owned()));
+        for page in 0..=all.len() / 100 {
+            let on_it: Vec<_> = all.iter().skip(page * 100).take(100).collect();
+            let name = format!("releases?per_page=100&page={}", page + 1);
+            fs::write(about.join(name), serde_json::to_vec(&on_it).unwrap()).unwrap();
+        }
     }
 
     fn tag(&self, version: &str, lines: &str) {
@@ -218,7 +239,47 @@ async fn one_command_updates_the_program_and_then_the_server() {
     let key = fs::read(home.installation.kept("secrets/encryption-key")).unwrap();
 
     home.publish(NEW, &home.installation.program("next", ""), "2026-12-02");
+    // Another terminal downloads something now.
+    let lock = home.installation.kept("update.lock");
+    let holds = |path: &Path| {
+        let mut other = Command::new("flock");
+        let other = other.arg("-F").arg(path);
+        let other = other.args(["sh", "-c", "echo; exec sleep 100"]);
+        let mut other = other.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Read::read_exact(other.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+        other
+    };
+    let mut other = holds(&lock);
+    for command in [
+        &["update"][..],
+        &["host", "https://127.0.0.1:1"],
+        &["host-of", NEW],
+    ] {
+        home.fails(
+            command,
+            "Something like this runs already, in another terminal.",
+        )
+        .await;
+    }
+    other.kill().unwrap();
+    other.wait().unwrap();
+    // A backup of the old version still runs. The shell reads its script bit by bit.
+    let old = fs::read_dir(home.installation.kept("versions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut backup = Command::new("sh")
+        .args(["-c", "sleep 100; :"])
+        .arg(old.join("deploy/backup"))
+        .spawn()
+        .unwrap();
     let updated = home.works(&["update"]).await;
+    assert_eq!(home.scripts(), [OLD, NEW]);
+    backup.kill().unwrap();
+    backup.wait().unwrap();
+    home.works(&["update"]).await;
     for words in [
         format!("This program has version {NEW} now. Before, it was {OLD}."),
         "Backup made: ".into(),
@@ -384,6 +445,9 @@ async fn it_follows_what_someone_chose_and_never_goes_back() {
     home.works(&["update"]).await;
     assert_eq!(home.versions().await, both("0.1.0", "0.1.0"));
 
+    // So many that the newest ones are only on GitHub's second page.
+    let others = (1..=120).map(|number| released(&format!("0.1.1-beta.9{number}"), "2026-11-01"));
+    home.list(others.chain(home.all()).collect());
     home.publish("0.1.1-beta.1", server, "2026-12-08");
     home.publish("0.1.1-beta.2", server, "2026-12-09");
     home.works(&["update"]).await;
@@ -408,6 +472,79 @@ async fn it_follows_what_someone_chose_and_never_goes_back() {
     );
     home.works(&["update", "stable"]).await;
     assert_eq!(home.versions().await, both("0.1.1", "0.1.1"));
+}
+
+/// A newer server would change the database without a backup, and without a way back.
+#[tokio::test]
+async fn data_that_was_kept_gets_the_server_that_it_had() {
+    let (home, alex) = Home::new().await;
+    let place = &home.installation;
+    let remove = async |typed: &str| {
+        place.type_in(typed);
+        let removed = place.run_program_in_terminal(&home.program, "remove").await;
+        assert!(removed.worked, "{}", removed.text);
+    };
+    remove("remove\n\n").await;
+    // Meanwhile, someone installed a newer program.
+    let new = home.publish(NEW, env!("CARGO_BIN_EXE_swarm-server"), "2026-12-02");
+    fs::remove_file(&home.program).unwrap();
+    fs::copy(new, &home.program).unwrap();
+    // The one of the old version can't come now.
+    let archive = place.path(&format!(
+        "stand-in/files/v{OLD}/oc-swarm-linux-amd64.tar.gz"
+    ));
+    let away = place.path("away");
+    fs::rename(&archive, &away).unwrap();
+    home.fails(&["server"], "can't be downloaded. Nothing was changed.")
+        .await;
+    fs::rename(&away, &archive).unwrap();
+    let started = home.works(&["server"]).await;
+    let says = format!("The data of this server is from version {OLD}");
+    assert!(
+        started.contains(&says) && started.contains("oc-swarm update"),
+        "{started}"
+    );
+    has_alex(&alex).await;
+    assert_eq!(home.versions().await, both(NEW, OLD));
+
+    // `oc-swarm adopt` may have brought a version from before there was a program. Nothing of it is here any more.
+    remove("remove\n\n").await;
+    fs::remove_dir_all(place.kept("versions")).unwrap();
+    fs::remove_file(&archive).unwrap();
+    let tag = place.path(&format!("stand-in/files/about/git/tags/tag-{OLD}"));
+    let mut without: Value = serde_json::from_slice(&fs::read(&tag).unwrap()).unwrap();
+    let message = without["message"].as_str().unwrap();
+    let message: Vec<_> = message
+        .lines()
+        .filter(|line| !line.starts_with("download program "))
+        .collect();
+    without["message"] = message.join("\n").into();
+    fs::write(&tag, without.to_string()).unwrap();
+    let started = home.works(&["server"]).await;
+    assert!(started.contains(&says), "{started}");
+    has_alex(&alex).await;
+    assert_eq!(home.versions().await, both(NEW, OLD));
+    home.works(&["backup"]).await;
+
+    // From here on it goes as usual, with a backup.
+    home.works(&["update"]).await;
+    assert_eq!(home.versions().await, both(NEW, NEW));
+    has_alex(&alex).await;
+
+    // The same version comes back without a detour.
+    remove("remove\n\n").await;
+    let started = home.works(&["server"]).await;
+    assert!(!started.contains("The data of this server"), "{started}");
+    has_alex(&alex).await;
+
+    // Nobody can download what somebody built.
+    remove("remove\n\n").await;
+    fs::write(place.kept("server-version"), "0.1.0-beta.2+5\n").unwrap();
+    home.fails(&["server"], "Somebody built it, so it can't be downloaded.")
+        .await;
+    // Without the data, nothing depends on that any more.
+    remove("remove\ndelete\n").await;
+    assert!(!place.kept("server-version").exists());
 }
 
 #[tokio::test]

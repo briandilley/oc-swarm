@@ -119,7 +119,7 @@ You need a Linux computer or a Mac with [Docker](https://docs.docker.com/engine/
 **1. Start the server.**
 
 ```sh
-curl -fsSL https://ocswarm.com/install | sh
+curl -fsSL https://ocswarm.com/install.sh | sh
 oc-swarm server
 ```
 

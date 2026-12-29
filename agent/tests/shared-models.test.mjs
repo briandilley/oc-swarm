@@ -232,5 +232,6 @@ test("a session can't use another shared model than its own", async () => {
   )
   const { problem } = await ask(child, "only answer")
   assert.match(problem, /own shared model/)
-  assert.deepEqual(byAgents(), [])
+  // The session above may hear of that and ask its own model.
+  assert.deepEqual(byAgents().filter(({ body }) => JSON.parse(body).model !== ALL[0].id), [])
 })

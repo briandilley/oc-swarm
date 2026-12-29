@@ -1,0 +1,181 @@
+#!/bin/sh
+# Starts a server, makes backups, restores, upgrades and removes it with the shell of this Mac, as the program oc-swarm does with
+# the scripts in ./deploy. That shell is older than others, and only fails once it gets to a line that it doesn't understand. Docker
+# and the server are stand-ins that know as little as possible, so this shows nothing about data. The tests of crates/server do.
+# Changes nothing on this Mac:
+#   ./deploy/tests/server-macos
+set -eu
+[ "$(uname -s)" = Darwin ] || { echo "This needs a Mac."; exit 1; }
+tests=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$here"' EXIT
+trap 'exit 1' HUP INT TERM
+folder="$here/Application Support/oc-swarm" said=$here/said
+mkdir -p "$here/bin" "$here/images" "$here/labels" "$here/volumes" "$here/versions" "$folder"
+
+step() { echo "# $1"; }
+wrong() {
+  echo "WRONG: $1"
+  sed 's/^/  | /' "$said"
+  exit 1
+}
+instead() { printf '#!/bin/sh\n%s\n' "$2" > "$here/bin/$1" && chmod +x "$here/bin/$1"; }
+
+# A version, as the program has it. An image is a file with that.
+version() {
+  commit=$(printf %s "$1" | shasum | cut -d ' ' -f 1)
+  mkdir "$here/versions/$1"
+  cp -R "$tests/.." "$here/versions/$1/deploy"
+  {
+    printf 'version %s\ncommit %s\n' "$1" "$commit"
+    for part in server builder phones; do echo "download $part arm64 sha256:$(printf '%s %s' "$part" "$1" | shasum -a 256 | cut -d ' ' -f 1) 1000"; done
+  } > "$here/versions/$1/deploy/release.txt"
+}
+cat > "$here/bin/docker" <<'DOCKER'
+#!/bin/sh
+# One server, whose database is a file with a word in it.
+here=$(cd "$(dirname "$0")/.." && pwd)
+image() { echo "$here/images/$(echo "$1" | tr '/:@' '___')"; }
+all=$*
+for last; do :; done
+case $all in
+  "version --format {{.Server.Arch}}") echo arm64; exit ;;
+  "context inspect "*) echo unix:///var/run/docker.sock; exit ;;
+  "image inspect "*) exec test -e "$(image "$last")" ;;
+  "image ls "*) [ ! -e "$(image "$last")" ] || echo "$last"; exit ;;
+  "image rm "*) exec rm "$(image "$last")" ;;
+  "pull "*) cat "$here/next" > "$(image "$last")"; exit ;;
+  "tag "*) exec cp "$(image "$2")" "$(image "$3")" ;;
+  *RestartCount*) echo 0; exit ;;
+  "inspect "*Mounts*) echo /run/database; exit ;;
+  "inspect "*image.version*) if [ "$last" = one ]; then cat "$here/runs"; else cat "$(image "$last")"; fi | cut -d ' ' -f 1; exit ;;
+  "inspect "*image.revision*) if [ "$last" = one ]; then cat "$here/runs"; else cat "$(image "$last")"; fi | cut -d ' ' -f 2; exit ;;
+  "ps "*working_dir*) [ ! -e "$here/runs" ] || cat "$here/place"; exit ;;
+  "ps "* | "run "* | "port "* | "network "*) exit ;;
+  "volume ls "*volume=phones-people*) exit ;;
+  "volume ls "*) ls "$here/volumes"; exit ;;
+  "volume rm "*) echo "$last"; exec rm "$here/volumes/$last" ;;
+  "compose "*) ;;
+  *) echo "The test knows no docker $all" >&2; exit 64 ;;
+esac
+shift
+while [ $# != 0 ]; do
+  case $1 in --project-directory) place=$2; shift 2 ;; -p | -f) shift 2 ;; *) break ;; esac
+done
+what=$1; shift
+case "$what $*" in
+  "up -d database") echo "$place" > "$here/place"; echo data > "$here/volumes/oc-swarm_database" ;;
+  "up -d "*server*) cat "$(image oc-swarm-server:local)" > "$here/runs"; echo "$place" > "$here/place"; echo data > "$here/volumes/oc-swarm_database" ;;
+  "up "* | "rm "* | "pull "*) ;;
+  "ps "*) [ ! -e "$here/runs" ] || echo one ;;
+  "stop server" | "down "*) rm -f "$here/runs" ;;
+  "restart server") echo yes > "$here/restarted" ;;
+  "logs "*) printf '%s\n' "Open this to begin:" "" "  https://localhost:8080/setup/abc" "" ;;
+  "exec "*pg_dump*) echo "the database" ;;
+  "exec "*pg_restore*) cat > /dev/null ;;
+  "exec "*" df "*) printf 'x\nx 99999999 1 99999999 1%% /\n' ;;
+  "exec "*"to_regclass('public.users')"*) echo t ;;
+  "exec "*to_regclass*) echo f ;;
+  "exec "*"FROM users"*string_agg* | "exec "*string_agg*) echo alex ;;
+  "exec "*"count(*) FROM users"*) cat "$here/people" ;;
+  "exec "*pg_database_size*) echo 1000 ;;
+  "exec "*"datname = 'swarm_"*) echo 0 ;;
+  "exec "*) ;;
+  "run "*describe-backup) printf 'installation=0123456789ab\nencryption-key=5\n' ;;
+  "run "*seal-backup) shasum -a 256 ;;
+  "run "*--replace-encryption-key) echo "The new encryption key is in use." ;;
+  "run "*check-backup*) echo "a certificate's key" ;;
+  "run "*) ;;
+  *) echo "The test knows no docker compose $what $*" >&2; exit 64 ;;
+esac
+DOCKER
+chmod +x "$here/bin/docker"
+echo 0 > "$here/people"
+instead curl "case \"\$*\" in
+  */ready*) [ -e '$here/runs' ] ;;
+  */api/status*) if [ -e '$here/set-up' ]; then echo '{\"setUp\":true}'; else echo '{\"setUp\":false}'; fi ;;
+  *) exit 0 ;;
+esac"
+instead scutil "echo Alexs-Mac"
+instead route "echo '  interface: en0'"
+instead ifconfig "printf 'en0: flags\n\tinet 192.168.1.20 netmask 0xffffff00\n'"
+
+# What someone types in a terminal, and then the script with its arguments.
+run() {
+  typed=$1 && shift
+  # Stays open, because script types Ctrl+D before anything else once its input ends.
+  { printf "$typed"; while [ ! -e "$here/ended" ]; do sleep 0.1; done; } | {
+    code=0
+    env HOME="$here" PATH="$here/bin:$PATH" SWARM_FOLDER="$folder" script -q /dev/null "$here/versions/$now/deploy/$@" > "$said" 2>&1 || code=$?
+    : > "$here/ended"
+    exit "$code"
+  } && code=0 || code=$?
+  rm "$here/ended"
+  # What a shell says about itself is never meant for people.
+  ! grep -E 'deploy/[a-z.-]+: line [0-9]+:|bad substitution|unbound variable|syntax error' "$said" || wrong "the shell doesn't understand $1"
+  return "$code"
+}
+works() { run "$@" || wrong "failed: $2"; }
+fails() {
+  words=$1 && shift
+  ! run "$@" || wrong "worked: $2"
+  says "$words"
+}
+says() { tr '\r\n' '  ' < "$said" | tr -s ' ' | grep -qF -- "$1" || wrong "doesn't say: $1"; }
+# The version whose scripts run from now on, and that is downloaded.
+use() { now=$1 && echo "$1 $(printf %s "$1" | shasum | cut -d ' ' -f 1)" > "$here/next"; }
+says_not() { ! grep -qF -- "$1" "$said" || wrong "says: $1"; }
+publish() { version "$1" && use "$1"; }
+
+publish 1.2.3
+step "a new server"
+fails "There is no server here. Nothing was changed." '' remove
+works '' start
+says "Downloading the server, version 1.2.3."
+says "/setup/abc"
+says "OpenCode Swarm is ready at https://192.168.1.20:8080"
+: > "$here/set-up"; echo 1 > "$here/people"
+works '' start
+works '' start --check
+fails "The server has its encryption key" '' start --replace-encryption-key
+works '' sign-in-link alex
+
+step "backups"
+works '' backup
+says "Another disk is better."
+works '' backup "$here/backups"
+works '' backup --show-key
+says "$(cat "$folder/secrets/encryption-key")"
+backup=$(ls "$here"/backups/*.backup)
+
+step "an upgrade, and one that fails"
+publish 1.2.4
+works '' upgrade --without-update
+says "The server has version 1.2.4 now."
+publish 1.2.5
+sed -i '' 's|^  "run "\*) ;;|  "run "*migrate) echo "it is broken" >\&2; exit 1 ;;\n&|' "$here/bin/docker"
+fails "The version from before runs again, with all its data." '' upgrade --without-update
+use 1.2.4
+
+step "restoring"
+fails "already has a server with people" '' restore "$backup"
+works '' restore --replace "$backup"
+says "These people are administrators now: alex"
+
+step "removal"
+fails "Nothing was changed." 'no\n' remove
+says "Your backups stay too, in $folder/backups."
+[ -e "$here/runs" ] || wrong "the server is gone"
+works 'remove\n\n' remove
+says "The data stays. To bring the server back: oc-swarm server"
+[ ! -e "$here/runs" ] && [ -s "$folder/secrets/encryption-key" ] && [ -e "$here/volumes/oc-swarm_database" ] || wrong "not the right things are gone"
+works '' start
+mv "$folder/secrets/encryption-key" "$here/key"
+fails "The encryption key of this server is missing." '' start
+works 'replace\n' start --replace-encryption-key
+says "The new encryption key is in use."
+says_not "going-back"
+works 'remove\ndelete\n' remove
+says "All data of the server is deleted, except for backups"
+[ ! -e "$folder/secrets" ] && [ ! -e "$folder/.env" ] && [ -z "$(ls "$here/volumes")" ] && [ -d "$folder/backups" ] || wrong "not the right things are gone"
+echo "All of it works."

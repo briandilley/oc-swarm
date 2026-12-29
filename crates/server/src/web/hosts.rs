@@ -325,7 +325,7 @@ fn install_command(version: &str) -> Option<String> {
     let is_number = |text: &str| !text.is_empty() && text.bytes().all(|one| one.is_ascii_digit());
     let is_published =
         number.split('.').count() == 3 && number.split('.').chain(beta).all(is_number);
-    is_published.then(|| format!("curl -fsSL https://ocswarm.com/install | sh -s -- {version}"))
+    is_published.then(|| format!("curl -fsSL https://ocswarm.com/install.sh | sh -s -- {version}"))
 }
 
 #[derive(Deserialize)]

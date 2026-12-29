@@ -527,6 +527,79 @@ fn a_wrong_name_stops_nothing() {
 const PHONES: (&str, &str) = ("SWARM_PHONES", "on");
 
 /// What builds agent programs is always there. If it can't start, everyone goes on without it.
+/// A computer whose server is ready once this has been asked for that so many times. `ends` is what Docker says about how
+/// often it ended, with $n for how often it was asked before. Nobody waits for real, and `slept` counts how often.
+fn slow_server(ready_after: u32, ends: &str) -> Computer {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    home.program("sleep", "echo >> ../slept");
+    let count = |file: &str| {
+        format!("n=$(($(cat ../{file} 2>/dev/null || echo 0) + 1)); echo $n > ../{file}")
+    };
+    home.program(
+        "curl",
+        &format!(
+            "case $* in */ready*) {}; [ $n -gt {ready_after} ] ;; \n\
+             *) echo '{{\"setUp\":true,\"fingerprint\":\"{FINGERPRINT}\",\"user\":null}}' ;; esac",
+            count("asked")
+        ),
+    );
+    home.program(
+        "docker",
+        &format!(
+            "case $* in\n\
+             *RestartCount*) {}; echo $(({ends})) ;;\n\
+             *' ps -aq server') echo one ;;\n\
+             *' logs '*) for time in 1 2 3; do echo http://localhost:8080/setup/secret; \
+             echo 'Error: this version is broken'; done ;;\n\
+             esac",
+            count("counted")
+        ),
+    );
+    home
+}
+
+impl Computer {
+    /// How long `deploy/start` waited, in seconds.
+    fn waited(&self) -> usize {
+        let slept = fs::read_to_string(self.path("slept")).unwrap_or_default();
+        slept.lines().count() / 5
+    }
+}
+
+#[test]
+fn a_server_that_keeps_ending_is_given_up_early_and_says_why() {
+    // Docker still counts what was before.
+    let home = slow_server(100_000, "7 + $n");
+    let started = home.start(&[]);
+    assert!(!started.worked, "{}", started.text);
+    // Hosts stop their work after a minute without a server.
+    assert!(home.waited() < 15, "{} seconds", home.waited());
+    let why =
+        "It ends each time that Docker starts it. It says:\nError: this version is broken\n\n";
+    assert!(started.text.contains(why), "{}", started.text);
+    assert!(!started.text.contains("/setup/"), "{}", started.text);
+
+    // One that doesn't end has a minute.
+    let home = slow_server(100_000, "7");
+    let started = home.start(&[]);
+    assert!(!started.worked, "{}", started.text);
+    assert!(home.waited() > 55, "{} seconds", home.waited());
+    let why = "it isn't ready after a minute. It says:\nError: this version is broken\n";
+    assert!(started.text.contains(why), "{}", started.text);
+}
+
+#[test]
+fn a_server_whose_database_comes_late_isnt_broken() {
+    // It waits for that and doesn't end, however often it did before.
+    for ends in ["0", "7"] {
+        let home = slow_server(200, ends);
+        let started = home.start(&[]);
+        assert!(started.worked, "{}", started.text);
+        assert!(started.text.contains("is ready at"), "{}", started.text);
+        assert!(home.waited() > 35, "{} seconds", home.waited());
+    }
+}
+
 #[test]
 fn the_builder_comes_after_the_server() {
     let home = Computer::with(&[("eth0", "192.168.1.20")]);

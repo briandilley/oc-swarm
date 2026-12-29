@@ -32,8 +32,8 @@ const AT_ONCE = 2
 
 /** Tests of what people could be without. All others belong to `sandbox`. */
 const PLANS = { claude: ["claude-plans.test.mjs"], chatgpt: ["chatgpt.test.mjs", "requests.test.mjs"] }
-/** These are about how we build, about this script, and about a Mac. The builder runs in Alpine, which can't say anything about that. */
-const NOT_ABOUT_OPENCODE = ["origin.test.mjs", "source.test.mjs", "try.test.mjs", "mac.test.ts"]
+/** These are about how we build and test, about this script, and about a Mac. The builder runs in Alpine, which can't say anything about that. */
+const NOT_ABOUT_OPENCODE = ["origin.test.mjs", "running.test.mjs", "source.test.mjs", "try.test.mjs", "mac.test.ts"]
 
 /** Which tests each part runs. If one of `sandbox` fails, nobody can use that version. */
 export function testsOf(agent) {

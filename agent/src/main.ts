@@ -111,7 +111,7 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
   if (kind === "end") {
     // From the worker, which stops this daemon as soon as it has the answer.
     isEnding = true
-    await chatgpt.end()
+    await Promise.all([chatgpt.end(), claude.end()])
     return void response.writeHead(204).end()
   }
   // As if it had stopped already. The server asks the next daemon again.

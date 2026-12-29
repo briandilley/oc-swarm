@@ -28,7 +28,7 @@ and sandboxes [directly on the host](directly-on-a-host.md) also need a Linux ho
 2. Sign in to the Mac as the user who runs Docker, open Terminal, and run what the page shows, **without `sudo`** before it:
 
    ```sh
-   curl -fsSL https://ocswarm.com/install | sh -s -- 0.1.0
+   curl -fsSL https://ocswarm.com/install.sh | sh -s -- 0.1.0
    oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
    ```
 

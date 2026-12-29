@@ -174,8 +174,13 @@ export class Claude {
   /** In the background, because one that is stuck takes a while, and other sessions shouldn't wait. */
   private endNow = async () => {
     await this.closeSessions().catch((error) => this.say(`OpenCode can't stop using Claude Code: ${error}`))
+    // The login stays, for when this plan may be used here again.
+    await this.renewed()
     await this.folder.endAll()
   }
+
+  /** Returns once Claude Code doesn't renew its login any more. */
+  renewed = () => this.folder.renewed()
 
   /** Whether anything is saved for it here, also if the server doesn't want it. */
   isSaved = () => this.folder.hasAnything()

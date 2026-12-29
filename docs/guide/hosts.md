@@ -18,14 +18,15 @@ It needs Linux with systemd, on a 64-bit processor from Intel, AMD or ARM. A Mac
 2. On the new computer, run what the page shows:
 
    ```sh
-   curl -fsSL https://ocswarm.com/install | sh -s -- 0.1.0
+   curl -fsSL https://ocswarm.com/install.sh | sh -s -- 0.1.0
    oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
    ```
 
    The first line gets [the program `oc-swarm`](setup.md#1-install-the-server) in the version of your server.
 
 3. It downloads the host's program first, about 15 MB, and then asks for the code. After that, it downloads the image for
-   sandboxes, about 175 MB. Once you enter the code, the host's page says **Online**.
+   sandboxes, about 175 MB. Once you enter the code, the host's page says **Online**. If the program has another version than the server, it
+   says so, and gets the host's program again in the version of the server.
 
 Run it as your own user, without `sudo` before it. It asks for your password when it needs root's rights. If something is
 missing, it says what, and what to type, before it changes anything. If anything ends it in the middle, run it again.

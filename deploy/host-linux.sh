@@ -53,6 +53,11 @@ only_one() {
   flock -n 9 || fail "This runs already, in another terminal."
 }
 
+# For another version of this, while this one waits.
+let_another() {
+  exec 9<&-
+}
+
 check_computer() {
   case $(uname -m) in
     x86_64 | aarch64) ;;

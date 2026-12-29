@@ -82,6 +82,16 @@ enum Command {
         #[arg(long, value_parser = fingerprint::parse, conflicts_with = "ca_file")]
         fingerprint: Option<String>,
     },
+    /// Says which version the server has, to whoever has a code. That stays unused. For `deploy/host`
+    #[command(hide = true)]
+    ServerVersion {
+        #[arg(value_parser = address::parse)]
+        server: Url,
+        #[arg(long)]
+        ca_file: Option<PathBuf>,
+        #[arg(long, value_parser = fingerprint::parse, conflicts_with = "ca_file")]
+        fingerprint: Option<String>,
+    },
     /// Stay connected to the swarm this host joined
     Run {
         /// Never take a program for agents from the server, only the one that came with this
@@ -154,6 +164,11 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
                 ca_file,
                 fingerprint,
             } => join(settings.state_dir, server, ca_file, fingerprint).await,
+            Command::ServerVersion {
+                server,
+                ca_file,
+                fingerprint,
+            } => server_version(server, ca_file, fingerprint).await,
             Command::Run { only_own_agent } => {
                 let state = State::load(&settings.state_dir)?;
                 let _only = state::claim(&settings.state_dir)?;
@@ -226,17 +241,9 @@ async fn join(
         None => (server, fingerprint),
     };
     let joining = Joining::start(&folder, server, ca_file.as_deref(), fingerprint)?;
-    // Read from input, because other programs can see a command's arguments.
-    if stdin().is_terminal() {
-        eprint!("Code from the server's web settings: ");
-    }
-    let code = read_line().await?;
-    let code = code.trim();
-    if code.is_empty() {
-        bail!("enter the code from the host's page in web settings");
-    }
+    let code = read_code().await?;
     let (_, nothing) = watch::channel(Vec::new());
-    match connection::open(joining.state(), code, &Lock::new(None), &nothing).await {
+    match connection::open(joining.state(), &code, &Lock::new(None), &nothing).await {
         Ok((_, welcome)) => {
             joining.finish(welcome.host_id)?;
             println!("This host joined the swarm as {}.", welcome.host_name);
@@ -247,15 +254,58 @@ async fn join(
             bail!(reason)
         }
         Err(Failure::Removed) => bail!("an administrator removed this host. Try again"),
-        Err(Failure::Lost(error)) => {
-            let unknown = format!("{error:#}").contains("invalid peer certificate");
-            Err(error).context(if unknown {
-                "can't trust the server's certificate. Run the whole command from the host's page \
-                 in web settings, which says how to recognize the server"
-            } else {
-                "can't reach the server"
-            })
+        Err(Failure::Lost(error)) => Err(not_reached(error)),
+    }
+}
+
+/// From input, because other programs can see a command's arguments.
+async fn read_code() -> anyhow::Result<String> {
+    if stdin().is_terminal() {
+        eprint!("Code from the server's web settings: ");
+    }
+    let code = read_line().await?;
+    let code = code.trim();
+    if code.is_empty() {
+        bail!("enter the code from the host's page in web settings");
+    }
+    Ok(code.into())
+}
+
+fn not_reached(error: anyhow::Error) -> anyhow::Error {
+    let unknown = format!("{error:#}").contains("invalid peer certificate");
+    error.context(if unknown {
+        "can't trust the server's certificate. Run the whole command from the host's page \
+         in web settings, which says how to recognize the server"
+    } else {
+        "can't reach the server"
+    })
+}
+
+/// Prints nothing for a server from before it could say that.
+async fn server_version(
+    server: Url,
+    ca_file: Option<PathBuf>,
+    fingerprint: Option<String>,
+) -> anyhow::Result<()> {
+    let (server, fingerprint) = match connection::moved(&server).await {
+        Some((server, known)) => (server, Some(known)),
+        None => (server, fingerprint),
+    };
+    let settings = state::Settings::new(server, ca_file.as_deref(), fingerprint)?;
+    let code = read_code().await?;
+    match connection::server_version(settings, &code).await {
+        Ok(version) => {
+            // Shown to people and used in commands, and a server could say anything.
+            let fits = |one: char| one.is_ascii_alphanumeric() || ".-+".contains(one);
+            if version.len() >= 60 || !version.chars().all(fits) {
+                bail!("the server says a version that can't be one");
+            }
+            println!("{version}");
+            Ok(())
         }
+        Err(Failure::Rejected { reason, .. }) => bail!(reason),
+        Err(Failure::Removed) => bail!("an administrator removed this host. Try again"),
+        Err(Failure::Lost(error)) => Err(not_reached(error)),
     }
 }
 

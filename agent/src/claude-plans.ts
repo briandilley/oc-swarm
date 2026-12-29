@@ -96,6 +96,9 @@ export class ClaudePlans {
   /** What is saved here, also of plans that the server doesn't want. */
   saved = async () => ({ claude: this.first.isSaved(), claudePlans: await savedPlans() })
 
+  /** For a daemon that is about to stop. Returns once every login that Claude Code renews is saved. */
+  end = () => Promise.all(this.all().map((plan) => plan.renewed()))
+
   /** Returns whether it is done. The server asks until it is. */
   signOut = async (id?: string) => {
     // After a restore, the server may not know it, and then this doesn't either.

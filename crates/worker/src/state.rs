@@ -88,6 +88,38 @@ pub fn forget_earlier(folder: &Path, host_id: &str) -> anyhow::Result<()> {
     state.save(folder)
 }
 
+impl Settings {
+    /// Of a server that this computer hasn't joined.
+    pub fn new(
+        server: Url,
+        ca_file: Option<&Path>,
+        fingerprint: Option<String>,
+    ) -> anyhow::Result<Self> {
+        let trusted = ca_file
+            .map(|path| {
+                fs::read_to_string(path).with_context(|| format!("can't read {}", path.display()))
+            })
+            .transpose()?;
+        Ok(Self {
+            server,
+            trusted,
+            fingerprint,
+            host_id: None,
+            earlier_host_ids: Vec::new(),
+        })
+    }
+}
+
+impl State {
+    /// With a new key.
+    pub fn new(settings: Settings) -> anyhow::Result<Self> {
+        let mut secret = [0; 32];
+        getrandom::fill(&mut secret)?;
+        let key = SigningKey::from_bytes(&secret);
+        Ok(Self { key, settings })
+    }
+}
+
 /// A new identity that the server hasn't accepted yet. It's saved first, so that
 /// losing the connection at the wrong moment can't strand the host.
 pub struct Joining {
@@ -102,18 +134,7 @@ impl Joining {
         ca_file: Option<&Path>,
         fingerprint: Option<String>,
     ) -> anyhow::Result<Self> {
-        let trusted = ca_file
-            .map(|path| {
-                fs::read_to_string(path).with_context(|| format!("can't read {}", path.display()))
-            })
-            .transpose()?;
-        let settings = Settings {
-            server,
-            trusted,
-            fingerprint,
-            host_id: None,
-            earlier_host_ids: Vec::new(),
-        };
+        let settings = Settings::new(server, ca_file, fingerprint)?;
         create_private(folder)?;
         let pending = folder.join(JOINING);
         create_private(&pending)?;
@@ -121,10 +142,7 @@ impl Joining {
         let state = match State::load(&pending) {
             Ok(earlier) if earlier.settings == settings => earlier,
             _ => {
-                let mut secret = [0; 32];
-                getrandom::fill(&mut secret)?;
-                let key = SigningKey::from_bytes(&secret);
-                let state = State { key, settings };
+                let state = State::new(settings)?;
                 state.save(&pending)?;
                 state
             }

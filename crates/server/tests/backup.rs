@@ -6,7 +6,7 @@ use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
     process::Command,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::json;
@@ -446,6 +446,73 @@ async fn a_failed_upgrade_goes_back_to_the_version_from_before() {
     let upgraded = home.run("upgrade", &["backups"]).await;
     assert!(upgraded.worked, "{}", upgraded.text);
     assert_eq!(home.names_of_hosts(&alex).await, ["Tower"]);
+}
+
+/// It changes the database, does everything else that a script asks for, and ends whenever it should run.
+#[tokio::test]
+async fn a_version_that_ends_at_once_is_gone_before_hosts_stop_their_work() {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    let old = home.runs();
+    let server = env!("CARGO_BIN_EXE_swarm-server");
+    let never = format!(
+        "#!/bin/sh\n[ $# != 0 ] || {{ echo 'Error: this version never starts' >&2; exit 1; }}\nexec {server} \"$@\"\n"
+    );
+    home.write("never", &never);
+    let executable = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(home.path("never"), executable).unwrap();
+    home.write("stand-in/next", home.path("never").to_str().unwrap());
+
+    let began = Instant::now();
+    let failed = home.run("upgrade", &["backups"]).await;
+    let took = began.elapsed();
+    assert!(
+        !failed.worked && failed.text.contains("version from before runs again"),
+        "{}",
+        failed.text
+    );
+    let why = "It says:";
+    let why = &failed.text[failed.text.find(why).expect(&failed.text)..];
+    assert!(why.contains("this version never starts"), "{}", failed.text);
+    assert!(took < Duration::from_secs(45), "{took:?}");
+    assert_eq!(home.runs(), old);
+    assert_eq!(home.names_of_hosts(&alex).await, ["Tower"]);
+}
+
+/// As on a slow computer, where PostgreSQL still sets itself up or recovers.
+#[tokio::test]
+async fn a_server_waits_for_a_database_that_comes_late() {
+    let home = Installation::new().await;
+    let settings = home.read("stand-in/settings");
+    let real = settings
+        .lines()
+        .find_map(|line| line.strip_prefix("database="));
+    let real = real.unwrap().to_owned();
+    let place = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let late = place.local_addr().unwrap();
+    drop(place);
+    home.write(
+        "stand-in/settings",
+        &settings.replace(&real, &late.to_string()),
+    );
+    let comes = async {
+        sleep(Duration::from_secs(12)).await;
+        let listener = tokio::net::TcpListener::bind(late).await.unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut from, _) = listener.accept().await.unwrap();
+                let mut to = tokio::net::TcpStream::connect(&real).await.unwrap();
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
+                });
+            }
+        });
+    };
+    let (started, ()) = tokio::join!(home.run("start", &[]), comes);
+    assert!(started.worked, "{}", started.text);
+    assert!(started.text.contains("/setup/"), "{}", started.text);
+    // It never ended meanwhile.
+    assert_eq!(home.read("stand-in/ends").trim(), "0");
 }
 
 #[tokio::test]

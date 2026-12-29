@@ -30,8 +30,22 @@ static int join(char **words) {
   return 0;
 }
 
+/* swarm-worker server-version <server> ... The server has the version in HERE/server-version, or the same one. */
+static int server_version(void) {
+  char code[100] = "", version[100] = VERSION "\n";
+  if (!fgets(code, sizeof code, stdin) || strcmp(code, "right\n")) { fputs("The server doesn't know this code.\n", stderr); return 1; }
+  FILE *file = fopen(HERE "/server-version", "r");
+  if (file) {
+    if (!fgets(version, sizeof version, file)) version[0] = 0;
+    fclose(file);
+  }
+  fputs(version, stdout);
+  return 0;
+}
+
 int main(int count, char **words) {
   if (count > 1 && !strcmp(words[1], "--version")) { puts("swarm-worker " VERSION); return 0; }
+  if (count > 1 && !strcmp(words[1], "server-version")) return server_version();
   if (count > 4 && !strcmp(words[3], "join")) return join(words);
   signal(SIGTERM, on);
   fprintf(stderr, "worker " VERSION " starts\n");

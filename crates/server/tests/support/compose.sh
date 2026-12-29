@@ -53,7 +53,7 @@ case $1 in
     case $2 in
       inspect) exec test -f "$images/$3" ;;
       ls) [ ! -f "$images/$4" ] || echo "$4"; exit ;;
-      rm) exec rm "$images/$3" ;;
+      rm) rm -f "$STAND_IN/labels/$3"; exec rm "$images/$3" ;;
     esac ;;
   version) echo amd64; exit ;;
   # $STAND_IN/registry has a file for each image: the program, its version and its commit. ./check-ready-made does
@@ -71,6 +71,13 @@ case $1 in
     exec sed 1d "$from" > "$STAND_IN/labels/$one" ;;
   # Which source it was built from. Only the server that runs has no colon in its name.
   inspect)
+    # Docker starts one that ended again, and each time it ends again. Nothing here does that, so it only counts.
+    case $* in *RestartCount*)
+      ends=$(cat "$STAND_IN/ends" 2>/dev/null || echo 0)
+      [ -f "$STAND_IN/process" ] && kill -0 "$(cat "$STAND_IN/process")" 2>/dev/null || ends=$((ends + 2))
+      echo "$ends" > "$STAND_IN/ends"
+      echo "$ends"; exit ;;
+    esac
     case $* in *image.version*) line=1 ;; *image.revision*) line=2 ;; *) line= ;; esac
     case $* in *.Config.Env*) sed -n 1p "$STAND_IN/labels/server"; echo "SWARM_URL=$(cat "$STAND_IN/url")"; exit ;; esac
     if [ -n "$line" ]; then sed -n "${line}p" "$STAND_IN/labels/$4" 2>/dev/null || :; exit; fi
@@ -84,6 +91,7 @@ case $1 in
   ps)
     # What the program asks for, about the server and about another one that Docker has.
     case $* in
+      *service=database*'{{.ID}}'*) echo "$container"; exit ;;
       *'compose.project"}} {{.ID}}'*) [ ! -f "$STAND_IN/started-as" ] || cat "$STAND_IN/started-as"; exit ;;
       *'{{.State}}'*)
         [ -f "$STAND_IN/process" ] || exit 0
@@ -94,7 +102,7 @@ case $1 in
     [ -f "$STAND_IN/leftovers" ] || exit 0
     "$docker" "$@" | sed "s/ .*/ $(cat "$STAND_IN/leftovers")/"
     exit ;;
-  rm) exec "$docker" "$@" ;;
+  rm | exec) exec "$docker" "$@" ;;
   # What `start` does to find out which ports are free.
   run)
     for one; do case $one in 127.0.0.1:*) all=${all-},${one##*:} ;; esac; done
@@ -102,7 +110,9 @@ case $1 in
     exit ;;
   volume)
     case $2 in
-      ls) [ ! -f "$STAND_IN/phones" ] || echo oc-swarm_phones-people; exit ;;
+      ls)
+        case $* in *volume=database*) [ ! -f "$STAND_IN/kept" ] || echo oc-swarm_database; exit ;; esac
+        [ ! -f "$STAND_IN/phones" ] || echo oc-swarm_phones-people; exit ;;
       rm) echo "$3" >> "$STAND_IN/deleted"; rm -f "$STAND_IN/phones"; exit ;;
     esac ;;
   port)
@@ -167,6 +177,7 @@ case $command in
       exec cp "$images/$SWARM_PHONES_IMAGE" "$STAND_IN/phones"
     fi
     now=$(cat "$images/${SWARM_IMAGE:-oc-swarm-server:local}")
+    case $* in *--force-recreate*) stop ;; esac
     # It may have ended without anyone asking for that. Compose also starts it again if its
     # settings changed.
     if [ ! -f "$STAND_IN/without-socket" ] && [ "$(cat "$STAND_IN/runs" 2>/dev/null)" = "$now" ] &&
@@ -174,6 +185,8 @@ case $command in
       kill -0 "$(cat "$STAND_IN/process")" 2>/dev/null; then exit 0; fi
     stop
     rm -f "$STAND_IN/without-socket"
+    # Docker reads the keys from there again at each start of the container, and never from another place.
+    pwd > "$STAND_IN/keys-from"
     : > "$STAND_IN/ports"
     if [ -n "$previews" ]; then
       if taken "$SWARM_PREVIEW_PORTS"; then exit 1; fi

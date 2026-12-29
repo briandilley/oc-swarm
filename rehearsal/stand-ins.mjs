@@ -9,7 +9,7 @@
 //   releases/<version>/   the files of that version
 //   commits               lines like "0.9.0-beta.1 3f9a…", for the commit of each
 //   npm/<version>/        its plugin for OpenCode: plugin.tgz, and package.json from in there
-//   hosts/<name>/         the files of any other server, such as hosts/ocswarm.com/install
+//   hosts/<name>/         the files of any other server, such as hosts/ocswarm.com/install.sh
 //   trouble               lines like "oc-swarm-linux changed": answers for addresses with that in them go wrong
 //   asked                 it writes each address that a machine asked for there
 // It listens on sockets in that folder: `internet` for the machines, `ai` for a model server in their own network, `link` for the

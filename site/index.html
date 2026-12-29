@@ -46,6 +46,7 @@
     <a class="roomy" href="#ai">Any AI</a>
     <a class="roomy" href="#how">How it works</a>
     <a href="#install">Install</a>
+    <a href="#compare">Compare</a>
     <a href="https://github.com/briandilley/oc-swarm">GitHub</a>
   </nav>
 </header>
@@ -71,6 +72,61 @@
   </a>
   <p class="notice"><strong>This is early.</strong> Expect changes, and keep backups.
     <a href="#status">What works today</a></p>
+</section>
+</div>
+
+<div class="trail" aria-hidden="true"><svg viewBox="0 0 1120 180"><path d="M1160 96C970 20 820 170 680 96S470 20 420 84 508 150 526 92 320 40 -40 100"/></svg><svg class="bee" viewBox="-66 -92 132 142"><use href="#bee-left"/></svg></div>
+
+<div class="sheet">
+<section id="install">
+  <h2>Install</h2>
+  <div class="split start">
+    <div>
+      <p>On a Linux computer or a Mac with <a href="https://docs.docker.com/engine/install/">Docker</a> and its Compose plugin, this
+        starts your server:</p>
+      <div class="commands whole two"><pre tabindex="0" aria-label="Commands"><code>curl -fsSL <wbr><span>https://ocswarm.com/install.sh</span> <span>| sh</span>
+oc-swarm server</code></pre></div>
+      <p>The first line installs the program <code>oc-swarm</code>. The second one starts the server. The first time, it downloads about
+        215 MB. No stable version is out yet, so you get the newest beta.</p>
+    </div>
+    <ol class="steps">
+      <li><strong>Open the link that it prints,</strong> and create the first account. Your browser warns once, because the server made
+        its own certificate.</li>
+      <li><strong>Add a host.</strong> That's a computer that runs agents, and it can be the same one. Open <strong>Hosts</strong>, press
+        <strong>Add host</strong> and then <strong>Create a code</strong>, and run the commands that you see there.</li>
+      <li><strong>Offer a machine on it.</strong> Choose how its sandboxes are made (Docker, with the image <code>swarm-tools</code>), what
+        they can connect to, and who may use it. Don't forget yourself.</li>
+      <li><strong>Install the plugin</strong> in OpenCode on your own computer:
+        <div class="commands whole"><pre tabindex="0" aria-label="Command"><code>opencode plugin add <span>oc-swarm@latest</span></code></pre></div></li>
+      <li><strong>Open OpenCode again and type <code>/swarm</code>.</strong> Enter your server's address, and sign in with your browser.</li>
+      <li><strong>Give your agents an AI.</strong> <code>/swarm-add-account</code> copies an API key from OpenCode, or take
+        <a href="#ai">a plan or your own models</a>. Then <code>/swarm</code> starts your first agent.</li>
+    </ol>
+    <div>
+      <details>
+        <summary>More people, Homebrew, Macs, updates, backups and removing it</summary>
+        <ul class="plain">
+          <li><strong>To invite people,</strong> open <strong>People</strong>. Each gets a private link and chooses how they sign in.</li>
+          <li><strong>With Homebrew,</strong> use <code>brew install briandilley/oc-swarm/oc-swarm</code> instead of the first line.</li>
+          <li><strong>A Mac can be a host</strong> if it has Apple silicon. Agents can't use Xcode there yet.
+            <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/mac.md">Use a Mac as a host</a></li>
+          <li><strong>To update,</strong> run <code>oc-swarm update</code> on the server, and then on each host. The plugin updates itself.
+            <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/updates.md">Update the swarm</a></li>
+          <li><strong>To back up the server,</strong> run <code>oc-swarm backup /path/to/folder</code>.
+            <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/backups.md">Back up and restore</a></li>
+          <li><strong>If your server runs from a copy of the source,</strong> <code>oc-swarm adopt</code> takes it over with all its data.
+            <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/from-source.md#change-to-the-program">Change to the program</a></li>
+          <li><strong>To build it yourself,</strong> or use it without the internet,
+            <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/from-source.md">run it from a copy of the source</a>.</li>
+          <li><strong>To remove it,</strong> press <strong>Remove</strong> on each host's page, and run <code>oc-swarm host --remove</code>
+            there. Then run <code>oc-swarm remove</code> on the server.
+            <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/server.md#remove-the-server">Remove the server</a></li>
+          <li><strong>To see what the first line does,</strong> <a href="https://github.com/briandilley/oc-swarm/blob/main/site/install.sh">read the script</a>.</li>
+        </ul>
+      </details>
+      <p><a class="button" href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/setup.md">Each step with pictures</a></p>
+    </div>
+  </div>
 </section>
 </div>
 
@@ -421,27 +477,102 @@
 <div class="trail" aria-hidden="true"><svg viewBox="0 0 1120 180"><path d="M-40 96C150 20 300 170 440 96S650 20 700 84 612 150 594 92 800 40 1160 100"/></svg><svg class="bee" viewBox="-66 -92 132 142"><use href="#bee-right"/></svg></div>
 
 <div class="sheet">
-<section id="install">
-  <h2>Install</h2>
-  <p class="lead">You need a Linux computer or a Mac with <a href="https://docs.docker.com/engine/install/">Docker</a> and its Compose
-    plugin.</p>
-  <ol class="steps">
-    <li><strong>Start the server.</strong> The first line installs the program <code>oc-swarm</code>. The second one starts the
-      server. The first time, it downloads about 215 MB. It then prints a link, where you create the first account.
-      <div class="commands whole"><pre tabindex="0" aria-label="Commands"><code>curl -fsSL <wbr><span>https://ocswarm.com/install</span> | sh
-oc-swarm server</code></pre></div></li>
-    <li><strong>Add a host.</strong> That's a computer that runs agents, and it can be the same one.</li>
-    <li><strong>Offer a machine on it.</strong> Choose how its sandboxes are made, what they can connect to, and who may use it.</li>
-    <li><strong>Invite people.</strong> Each gets a private link and chooses how they sign in.</li>
-    <li><strong>Connect OpenCode.</strong> On your own computer, install the plugin. If OpenCode is open, close it. Then run
-      <code>opencode</code> and type <code>/swarm</code>. <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/setup.md#7-connect-opencode-on-your-laptop">The guide</a> has the rest.
-      New versions of the plugin install themselves, or ask you first if you like that more.
-      <div class="commands whole"><pre tabindex="0" aria-label="Command"><code>opencode plugin add <span>oc-swarm@latest</span></code></pre></div></li>
-  </ol>
-  <p>Later, <code>oc-swarm update</code> brings the server and each host to the newest version, after a backup. If you want to change or build
-    the swarm yourself, or use it without the internet,
-    <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/from-source.md">run it from a copy of the source</a>.</p>
-  <p><a class="button" href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/setup.md">Each step with pictures</a></p>
+<section id="compare">
+  <h2>Compare</h2>
+  <p>OpenCode Swarm is young, and no stable version is out yet. <a href="#status">What works today</a></p>
+  <div class="compare">
+    <fieldset>
+      <legend>OpenCode Swarm next to</legend>
+      <label><input type="radio" name="next-to" value="3" checked>T3 Code</label>
+      <label><input type="radio" name="next-to" value="4">Claude Code in the cloud</label>
+      <label><input type="radio" name="next-to" value="5">Coder</label>
+      <label><input type="radio" name="next-to" value="6">OpenCode on its own</label>
+    </fieldset>
+    <table>
+      <thead>
+        <tr><td></td><th scope="col">OpenCode Swarm</th><th scope="col">T3 Code</th><th scope="col">Claude Code in the cloud</th><th scope="col">Coder</th><th scope="col">OpenCode on its own</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Where agents run</th>
+          <td><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/hosts.md">On computers that you have already, several in one swarm</a></td>
+          <td><a href="https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md">On your computer, or on a server of yours</a></td>
+          <td><a href="https://code.claude.com/docs/en/cloud-environments">In a virtual machine at Anthropic</a>. Team and Enterprise plans can use <a href="https://code.claude.com/docs/en/self-hosted-environments">machines of their own, in a beta</a></td>
+          <td><a href="https://coder.com/docs/coder-agents">On your own infrastructure</a></td>
+          <td><a href="https://opencode.ai/docs/web/">On your computer, or on a server of yours</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Which AI</th>
+          <td><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/ai.md">API keys, a Claude or ChatGPT plan, and models on your own hardware</a></td>
+          <td><a href="https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md">Through the agents that you have, such as Claude Code or Codex, with their plans. No local models</a></td>
+          <td><a href="https://code.claude.com/docs/en/llm-gateway">Only Claude</a></td>
+          <td><a href="https://coder.com/docs/coder-agents">The services that an administrator adds, and models on your own hardware</a></td>
+          <td><a href="https://opencode.ai/docs/providers/">Nearly any service, several plans, and local models</a></td>
+        </tr>
+        <tr>
+          <th scope="row">What keeps agents from your files</th>
+          <td><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/how-it-works.md#what-is-kept-apart">A sandbox, usually a container or a virtual machine</a></td>
+          <td><a href="https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md">Agents run commands without asking, unless you change that</a>. We found no sandbox</td>
+          <td><a href="https://code.claude.com/docs/en/cloud-environments">A new virtual machine for each session</a></td>
+          <td><a href="https://coder.com/docs/coder-agents/architecture">A workspace apart from the agent</a>. <a href="https://coder.com/docs/templates">Your template</a> says what it runs on</td>
+          <td><a href="https://opencode.ai/docs/permissions/">Agents run commands without asking, unless you change that</a>. <a href="https://github.com/anomalyco/opencode/blob/dev/SECURITY.md">No sandbox</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Several people, shared compute</th>
+          <td><strong>Shared compute:</strong> <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/people.md#decide-who-uses-what">everyone has an account and gets a fair part of each computer</a></td>
+          <td><a href="https://github.com/pingdotgg/t3code/blob/main/docs/user/guest-links.md">A link lets one guest into a thread for 24 hours</a>. We found no accounts for a team</td>
+          <td><a href="https://code.claude.com/docs/en/cloud-environments">Team and Enterprise plans, with shared settings for these machines</a></td>
+          <td><a href="https://coder.com/pricing">Made for teams, with single sign-on and roles. Groups and quotas are paid</a></td>
+          <td><a href="https://opencode.ai/docs/web/">One password for the whole server</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Goes on while your laptop is closed</th>
+          <td><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/how-it-works.md">Yes, on your hosts</a></td>
+          <td><a href="https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md">Yes, if it runs on another computer that stays on</a></td>
+          <td><a href="https://code.claude.com/docs/en/claude-code-on-the-web">Yes</a></td>
+          <td><a href="https://coder.com/docs/coder-agents/architecture">Yes, agents run on the server</a></td>
+          <td><a href="https://opencode.ai/docs/web/">Yes, if it runs on a server that stays on</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Open source, and what it costs</th>
+          <td><strong>100% free at every size.</strong> <a href="https://github.com/briandilley/oc-swarm/blob/main/LICENSE">All of it is open source (MIT)</a>. You only pay for your AI and your own computers</td>
+          <td><a href="https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md">Free and open source (MIT)</a>. Its relay is <a href="https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md">free for 3 computers</a></td>
+          <td><a href="https://github.com/anthropics/claude-code/blob/main/LICENSE.md">Not open source</a>. <a href="https://code.claude.com/docs/en/claude-code-on-the-web">Part of a paid Claude plan</a></td>
+          <td><a href="https://github.com/coder/coder/blob/main/LICENSE">Open source (AGPL-3.0)</a>, except <a href="https://github.com/coder/coder/blob/main/LICENSE.enterprise">its enterprise part</a>. The free version runs <a href="https://coder.com/docs/coder-agents/licensing-usage">up to 5 agents at once</a>. <a href="https://coder.com/pricing">Groups, quotas and the audit log are paid</a></td>
+          <td><a href="https://github.com/anomalyco/opencode/blob/dev/LICENSE">Free and open source (MIT)</a></td>
+        </tr>
+        <tr>
+          <th scope="row">What you have to set up</th>
+          <td><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/setup.md">A server, a host with a machine on it, and a plugin for each person</a></td>
+          <td><a href="https://github.com/pingdotgg/t3code/blob/main/docs/user/install.md">One app, and at least one agent</a></td>
+          <td><a href="https://code.claude.com/docs/en/web-quickstart">Nearly nothing. You connect GitHub</a></td>
+          <td><a href="https://coder.com/docs/coder-agents/getting-started">A server, an AI and templates</a></td>
+          <td><a href="https://opencode.ai/">One command</a></td>
+        </tr>
+        <tr>
+          <th scope="row">How mature it is</th>
+          <td><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/status.md">Very young. Only betas are out, and whole agents have only run with stand-ins for the AI</a></td>
+          <td><a href="https://github.com/pingdotgg/t3code/releases">Since February 2026, still at version 0.1</a>, but with <a href="https://github.com/pingdotgg/t3code">over 100,000 stars</a></td>
+          <td><a href="https://code.claude.com/docs/en/claude-code-on-the-web">Part of all paid plans</a>. Machines of your own are <a href="https://code.claude.com/docs/en/self-hosted-environments">a beta</a></td>
+          <td><a href="https://github.com/coder/coder">Public since 2021</a>, with <a href="https://coder.com/pricing">a yearly security audit and paid support</a></td>
+          <td><a href="https://opencode.ai/">Over 22 million people use it each month</a>, as its makers say</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="checked">Checked on 29 December 2026. Each answer links to where it comes from, mostly the makers' own pages. We read those, but didn't test the other products for this.
+    Something is wrong or out of date? <a href="https://github.com/briandilley/oc-swarm/issues">Tell us</a></p>
+  <h3>Which one fits you?</h3>
+  <ul class="extras">
+    <li><strong>OpenCode on its own</strong> if you're one person with one computer. It's one command, and nothing else has to run.</li>
+    <li><strong>T3 Code</strong> if you want one app for many kinds of agents, with <a href="https://github.com/pingdotgg/t3code/blob/main/docs/user/install.md#mobile-app">apps for iPhone and Android</a>, and a sandbox doesn't matter to you.</li>
+    <li><strong>Claude Code in the cloud</strong> if you want to set up nothing, and Claude is all you need.</li>
+    <li><strong>Coder</strong> if you set this up for a company, on any infrastructure that Terraform knows, with support and an audit log. Those two are paid, and its free version runs up to 5 agents at once. OpenCode Swarm is 100% free at every size, and all of it is open source.</li>
+    <li><strong>OpenCode Swarm</strong> if you work in OpenCode, want agents on computers that you have already, maybe share that compute with others, and can live with something young.</li>
+  </ul>
+  <h3>Others</h3>
+  <p><a href="https://learn.chatgpt.com/docs/environments/cloud-environments">Codex</a>, <a href="https://docs.grok.com/build/agents-window/cloud-agent">Grok Build</a> (formerly Cursor), <a href="https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/about-cloud-sandboxes">GitHub Copilot</a> and <a href="https://docs.devin.ai/enterprise/deployment/overview">Devin</a> run agents in their makers' clouds too, with little to set up. With <a href="https://docs.grok.com/build/agents-window/cloud-agent/self-hosted">Grok Build</a>, <a href="https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/customize-the-agent-environment">Copilot</a> and <a href="https://docs.devin.ai/cloud/outposts/overview">Devin</a>, commands can also run on computers of yours, but the service itself stays with them.</p>
+  <p><a href="https://github.com/OpenHands/OpenHands">OpenHands</a> is nearer to the swarm: you can run it on your own computers, with any AI. It is open source, and <a href="https://openhands.dev/pricing">accounts for several people are paid</a>.</p>
 </section>
 </div>
 

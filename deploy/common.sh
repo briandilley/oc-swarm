@@ -69,6 +69,11 @@ If nobody has it any more: oc-swarm server --replace-encryption-key" ;;
     */deploy | */deploy"$there") fail "This computer has a server already, from the copy of the source in ${where%/deploy}. Nothing was changed.
 To have this program look after it, with all its data:
   oc-swarm adopt '${where%/deploy}'" ;;
+    "$there") fail "Docker has the data of a server here, but its encryption key isn't in $shown. Nothing was changed.
+If someone else started it, or you did it with sudo, do the same again. If it was yours, put the key back from
+where you kept it:
+  $shown/secrets/encryption-key
+If nobody has it any more: oc-swarm server --replace-encryption-key" ;;
     *) fail "This computer has a server already, but its keys aren't in $shown${where:+, but in $where}. Nothing was changed.
 If someone else started it, or you did it with sudo, do the same again. For a second server beside
 that one, first choose other names and ports, such as these:
@@ -170,6 +175,12 @@ read_version
 # before there were versions. Also works for a container.
 label_of() {
   docker inspect -f "{{index .Config.Labels \"org.opencontainers.image.$1\"}}" "$2" 2>/dev/null || true
+}
+
+# Which server has the data from now on. The program looks here if the image is gone, such as after ./remove.
+note_version() {
+  [ -n "$by_program" ] || return 0
+  label_of version "$image" > .server-version.new && mv .server-version.new server-version
 }
 
 # Not every command needs all files. Without this, Compose advises to remove the container for phones.
@@ -298,9 +309,10 @@ has_database() {
 # write down first what they are about to do, and whichever script runs next goes on from
 # there. All steps can run twice, because the power may go again.
 settle() {
-  for note in secrets/restoring/process secrets/going-back; do
-    [ -s "$note" ] || continue
-    process=$(cat "$note")
+  # Not in $note, which has what ./start still wants to say.
+  for writer in secrets/restoring/process secrets/going-back; do
+    [ -s "$writer" ] || continue
+    process=$(cat "$writer")
     if [ "$process" != $$ ] && ps -p "$process" -o args= 2>/dev/null | grep -Eq 'restore|upgrade'; then
       echo "A restore or an upgrade is under way here. Wait until it is done." >&2
       return 1

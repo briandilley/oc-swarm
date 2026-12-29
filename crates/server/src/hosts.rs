@@ -8,7 +8,7 @@ use std::{
 use ed25519_dalek::{Signature, VerifyingKey};
 use sqlx::{Connection as _, PgConnection, PgExecutor, PgPool, types::Json};
 use swarm_protocol::{
-    ACCOUNTS, HOST_MODEL_REQUESTS, OLDEST_WORKER, PROTOCOL_VERSION, boot_id,
+    ACCOUNTS, HOST_MODEL_REQUESTS, OLDEST_WORKER, ONLY_ASKS, PROTOCOL_VERSION, boot_id,
     capacity::Need,
     proof,
     streams::Opener,
@@ -759,7 +759,11 @@ pub enum Admission {
         name: String,
         outage_limit_seconds: u32,
     },
-    Refused(Reason),
+    Refused {
+        reason: Reason,
+        /// Strangers could look up what is wrong with it.
+        may_know_version: bool,
+    },
 }
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
@@ -1463,9 +1467,17 @@ impl Hosts {
     /// code. `nonce` is the one this worker was just sent.
     pub async fn admit(&self, hello: &WorkerHello, nonce: &[u8]) -> sqlx::Result<Admission> {
         let mut host = None;
+        let mut may_know_version = false;
         let refused = if signature_matches(hello, nonce) {
             let mut change = self.pool.begin().await?;
             host = known_host(&mut change, &hello.public_key).await?;
+            may_know_version = host.is_some() || is_code(&mut *change, &hello.code).await?;
+            if hello.protocol_version == ONLY_ASKS && may_know_version {
+                return Ok(Admission::Refused {
+                    reason: Reason::ProtocolVersion,
+                    may_know_version,
+                });
+            }
             let result = admit_known(&mut change, hello, host.clone()).await?;
             // Finished before recording a refusal, which needs a connection too.
             change.commit().await?;
@@ -1490,7 +1502,10 @@ impl Hosts {
             None => entry,
         };
         entry.record_occasionally(&self.pool).await?;
-        Ok(Admission::Refused(refused))
+        Ok(Admission::Refused {
+            reason: refused,
+            may_know_version,
+        })
     }
 
     /// Marks the host online until the returned value is dropped. An earlier
@@ -1848,6 +1863,9 @@ async fn admit_known(
     hello: &WorkerHello,
     host: Option<(Uuid, String)>,
 ) -> sqlx::Result<Result<Admission, Reason>> {
+    if hello.protocol_version == ONLY_ASKS {
+        return Ok(Err(Reason::CodeInvalid));
+    }
     // Checked before the code, so an outdated worker doesn't use it up.
     if !(OLDEST_WORKER..=PROTOCOL_VERSION).contains(&hello.protocol_version) {
         let older = if hello.protocol_version < PROTOCOL_VERSION {
@@ -1953,6 +1971,19 @@ async fn admit_known(
         name,
         outage_limit_seconds: outage_limit.unsigned_abs(),
     }))
+}
+
+/// Whether a host could join with it now.
+async fn is_code(from: impl PgExecutor<'_>, code: &str) -> sqlx::Result<bool> {
+    if code.is_empty() {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM host_codes WHERE token_hash = $1 AND expires_at > now())",
+    )
+    .bind(Token::received(code).hash())
+    .fetch_one(from)
+    .await
 }
 
 /// Uses up a code to give a host this worker's key.

@@ -26,6 +26,17 @@ struct Published {
     published_at: Option<String>,
 }
 
+impl Published {
+    fn version(&self) -> Option<String> {
+        let name = self.tag_name.strip_prefix('v')?;
+        is_version(name).then(|| name.to_owned())
+    }
+}
+
+/// The most that GitHub gives at once.
+const PER_PAGE: usize = 100;
+const MOST_PAGES: usize = 50;
+
 #[derive(Deserialize)]
 struct Reference {
     object: Object,
@@ -56,7 +67,7 @@ pub struct Version {
     pub message: String,
 }
 
-/// The newest one of each kind that everybody can get.
+/// The newest one of each kind that everybody can get. The beta only if someone asked for it.
 pub struct Newest {
     pub stable: Option<String>,
     pub beta: Option<String>,
@@ -120,28 +131,33 @@ impl GitHub {
         })
     }
 
-    /// Nobody goes by the order of numbers, because a later version can correct them.
-    pub fn newest(&self) -> anyhow::Result<Newest> {
-        let all = match self.ask::<Vec<Published>>("releases?per_page=100")? {
-            Answer::Found(all) => all,
-            Answer::Missing => Vec::new(),
+    /// Betas go by the day when they came out and not by their number, because a later one can correct that.
+    pub fn newest(&self, beta: bool) -> anyhow::Result<Newest> {
+        // `./release` says at GitHub which one that is.
+        let stable = match self.ask::<Published>("releases/latest")? {
+            Answer::Found(latest) if !latest.prerelease => latest.version(),
+            _ => None,
         };
-        let of_kind = |beta| {
-            let of_kind = all
-                .iter()
-                .filter(|one| !one.draft && one.prerelease == beta);
-            let named = of_kind.filter_map(|one| {
-                let name = one.tag_name.strip_prefix('v')?;
-                Some((
-                    one.published_at.as_ref()?,
-                    is_version(name).then_some(name)?,
-                ))
-            });
-            named.max().map(|(_, name)| name.to_owned())
-        };
+        let mut newest = None;
+        // GitHub sorts their names as text, so 0.1.0-beta.100 may be some pages after 0.1.0-beta.99.
+        for page in 1..=MOST_PAGES {
+            if !beta {
+                break;
+            }
+            let address = format!("releases?per_page={PER_PAGE}&page={page}");
+            let Answer::Found(all) = self.ask::<Vec<Published>>(&address)? else {
+                break;
+            };
+            let betas = all.iter().filter(|one| !one.draft && one.prerelease);
+            let named = betas.filter_map(|one| Some((one.published_at.clone()?, one.version()?)));
+            newest = named.chain(newest).max();
+            if all.len() < PER_PAGE {
+                break;
+            }
+        }
         Ok(Newest {
-            stable: of_kind(false),
-            beta: of_kind(true),
+            stable,
+            beta: newest.map(|(_, name)| name),
         })
     }
 

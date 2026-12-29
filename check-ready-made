@@ -63,7 +63,14 @@ in_copy commit -q -m All
 commit=$(in_copy rev-parse HEAD)
 
 echo "Building what people download."
-docker buildx create --name "$name" --driver docker-container --driver-opt network=host \
+# On a computer that has other things to do, CHECK_CPUS=8 lets the builds use only so many processors.
+set --
+case ${CHECK_CPUS-} in
+  "") ;;
+  *[!0-9]* | 0*) echo "Set CHECK_CPUS to a number of processors, such as 8." >&2; exit 1 ;;
+  *) set -- --driver-opt cpu-period=100000 --driver-opt "cpu-quota=$((CHECK_CPUS * 100000))" ;;
+esac
+docker buildx create --name "$name" --driver docker-container "$@" --driver-opt network=host \
   --driver-opt image=moby/buildkit:buildx-stable-1 >/dev/null
 export BUILDX_BUILDER="$name"
 deploy/ready-made/build 9.9.9 "$commit" "$folder/built" > "$folder/said" 2>&1 || wrong "it can't be built"

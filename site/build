@@ -7,7 +7,7 @@ mkdir -p "$1/pictures" "$1/fonts"
 to=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
 
-cp site/index.html site/404.html site/style.css site/stars.svg site/preview.png site/install web/public/icon.svg "$to/"
+cp site/index.html site/404.html site/style.css site/stars.svg site/preview.png site/install.sh web/public/icon.svg "$to/"
 cp site/fonts/* "$to/fonts/"
 for picture in $(grep -oh 'pictures/[a-z0-9.-]*' site/index.html site/404.html | sort -u); do
   cp "docs/$picture" "$to/pictures/"

@@ -345,12 +345,34 @@ ask() {
   curl -fsSk --http1.1 --noproxy 127.0.0.1 "$local$1" 2>/dev/null
 }
 
+# How often Docker has started the server again because it ended.
+restarts() {
+  docker inspect -f '{{.RestartCount}}' "$server" 2>/dev/null | grep -E '^[0-9]+$' || echo 0
+}
+
+# If an upgrade goes back after this, that server is gone, and what it said too.
+give_up() {
+  # The same each time that it ended. Without the link for the first account, which isn't for whoever reads this later.
+  said=$(compose logs --no-log-prefix --tail 50 server 2>/dev/null | grep -v /setup/ | awk '!seen[$0]++' | tail -n 10)
+  fail "$1${said:+ It says:
+$said
+}
+To see more of it, as long as no other version runs: docker compose -p $project$(either " -f deploy/compose.yaml" "") logs"
+}
+
+# The server waits for its database by itself, however long that takes. It only ends if trying again can't help. So one
+# that keeps ending is broken, and an upgrade can go back before hosts stop their work, which is after a minute.
 wait_until_ready() {
-  tries=0
+  # Also while Docker waits before it starts it again.
+  server=$(compose ps -aq server 2>/dev/null) || server=
+  # Docker may still count from earlier.
+  had=$(restarts) tries=0
   until ask /ready >/dev/null; do
     tries=$((tries + 1))
-    [ "$tries" -lt 300 ] ||
-      fail "The server isn't ready. See: docker compose -p $project$(either " -f deploy/compose.yaml" "") logs"
+    # For Docker, that is about four seconds.
+    [ $((tries % 5)) != 0 ] || [ $(($(restarts) - had)) -lt 5 ] ||
+      give_up "The server doesn't start. It ends each time that Docker starts it."
+    [ "$tries" -lt 300 ] || give_up "The server runs, but it isn't ready after a minute."
     sleep 0.2
   done
 }
@@ -359,6 +381,7 @@ wait_until_ready() {
 # from starting.
 [ -z "$phones" ] || files="$files -f phones.yaml"
 [ $# != 0 ] || set -- server database
+note_version || fail "Nothing can be written to $shown. Is the disk full?"
 compose up -d "$@" || fail "The server doesn't start, as it says above. If that is about address pools, Docker has no addresses
 left for another network. This shows all of them:
   docker network ls

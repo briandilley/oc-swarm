@@ -129,8 +129,8 @@ its version, and runs them. A copy of the source runs the same scripts without i
    the line for the new program. It replaces itself, and the new program goes on with the server and then the host.
 3. For the server, the script makes a backup, changes a copy of the database, and goes back if anything fails. The older image then says its
    version, and the program uses the scripts that belong to that.
-4. A host gets the version of its server. The server says it in its `Welcome`, and the worker writes it down. If the program has another version,
-   it gets the program of that version, checks it, and has it do the work.
+4. A host gets the version of its server. The server says it in its `Welcome`, and the worker writes it down. Before a computer joins, the worker
+   asks with the code, which stays unused. If the program has another version, it gets the program of that version, checks it, and has it do the work.
 5. `oc-swarm adopt` takes over a server from a copy of the source. It copies the keys, then has the scripts of the copy stop with a message, and only then
    starts the server itself. So one of both is in charge at each moment.
 
@@ -293,7 +293,8 @@ sequenceDiagram
 6. The daemon stops when none of the user's sessions there were active for 15 minutes. It
    keeps the sessions, and the next prompt starts it again. It stays while an agent or one
    of its subagents works or waits for an answer. Before the worker stops a daemon, or ends
-   itself, the daemon finishes renewing its logins. The worker waits up to 40 seconds for that.
+   itself, the daemon finishes renewing its logins, and waits up to 10 seconds while Claude Code
+   renews one. The worker waits up to 40 seconds for that.
 
 If the owner chose another model or AI connection meanwhile, the next prompt waits until the agent
 and its subagents are done. Then the server changes the model, says so in the history, and hands

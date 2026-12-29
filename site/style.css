@@ -129,6 +129,13 @@ li strong { color: var(--text); }
 
 .split { display: grid; gap: 2rem 3rem; }
 .text-first > div:first-child { display: grid; gap: 1.1rem; align-content: center; }
+.start > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.1rem; align-content: start; justify-items: start; }
+.start > div > .commands { margin-top: 0; width: 100%; }
+
+/* What only some people need. */
+summary { width: fit-content; padding-block: 0.6rem; font-weight: 600; cursor: pointer; }
+summary:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+details[open] > summary { margin-bottom: 0.8rem; }
 blockquote { padding: 1rem 1.2rem; background: var(--note); border-radius: 14px; font-size: 1.1rem; }
 
 figure { display: grid; gap: 0.8rem; align-content: start; }
@@ -158,10 +165,48 @@ th, td { text-align: left; vertical-align: top; padding: 0.7rem 1rem 0.7rem 0; b
 thead th { border-top: 0; }
 thead th, td { color: var(--quiet); }
 
+/* The swarm next to others. With little room, each question is a block with two answers: the swarm's and the one of what was chosen. */
+h3 { margin: 0; color: var(--heading); font-size: 1.2rem; font-weight: 700; }
+.compare table { margin: 0; }
+.compare td a { color: inherit; text-decoration: underline dotted 1px; }
+.compare td a:hover { text-decoration-style: solid; }
+.compare td:nth-child(2), .compare td strong { color: var(--text); }
+.compare fieldset { margin: 0 0 1.4rem; padding: 0; border: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.compare legend { padding: 0 0 0.6rem; font-weight: 600; }
+.compare label { position: relative; display: flex; align-items: center; min-height: 2.75rem; padding: 0.3rem 0.75rem; border: 2px solid var(--line); border-radius: 10px; font-weight: 500; cursor: pointer; }
+.compare label:has(:checked) { background: var(--yellow); border-color: var(--yellow); color: var(--ink); }
+.compare label:has(:focus-visible) { outline: 3px solid var(--text); outline-offset: 3px; }
+.compare input { position: absolute; opacity: 0; }
+.checked { color: var(--quiet); font-size: 0.95rem; }
+@media (max-width: 63.99rem) {
+  .compare thead { display: none; }
+  .compare table, .compare tbody, .compare tbody th { display: block; }
+  .compare tr { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 1.1rem; padding-block: 1.1rem; border-top: 1px solid var(--line); }
+  .compare tr > * { padding: 0; border: 0; overflow-wrap: break-word; min-width: 0; }
+  .compare tbody th { grid-column: 1 / -1; color: var(--heading); font-size: 1.1rem; font-weight: 700; }
+  .compare td { display: none; font-size: 0.95rem; line-height: 1.5; }
+  .compare td::before { display: block; margin-bottom: 0.1rem; color: var(--text); font-weight: 600; }
+  .compare td:nth-child(2)::before { content: "OpenCode Swarm"; }
+  .compare td:nth-child(3)::before { content: "T3 Code"; }
+  .compare td:nth-child(4)::before { content: "Claude Code in the cloud"; }
+  .compare td:nth-child(5)::before { content: "Coder"; }
+  .compare td:nth-child(6)::before { content: "OpenCode on its own"; }
+  .compare td:nth-child(2), .compare:has([value="3"]:checked) td:nth-child(3), .compare:has([value="4"]:checked) td:nth-child(4),
+  .compare:has([value="5"]:checked) td:nth-child(5), .compare:has([value="6"]:checked) td:nth-child(6) { display: block; }
+}
+@media (min-width: 64rem) {
+  .compare fieldset { display: none; }
+  .compare table { table-layout: fixed; font-size: 0.92rem; line-height: 1.5; }
+  .compare thead tr > * { position: sticky; top: 0; border: 0; background: var(--sheet); }
+  .compare th[scope="row"], .compare thead th { font-weight: 600; color: var(--text); }
+}
+
 .commands { position: relative; margin-top: 1rem; background: #0b0e14; color: #f4f1e2; border-radius: 12px; max-width: 44rem; }
 .commands pre { overflow-x: auto; padding: 1.2rem 1.4rem; line-height: 1.8; }
 /* One command, which shows all of itself and leaves room for its button. */
 .commands.whole pre { padding-right: 7.5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The second line is short, so the button only needs room there. */
+.commands.two pre { padding-right: 1.4rem; }
 .commands.whole span { white-space: nowrap; }
 .commands code { padding: 0; background: none; }
 .commands button { position: absolute; right: 0.7rem; bottom: 0.7rem; padding: 0.5rem 1rem; background: var(--yellow); color: var(--ink); }
@@ -314,6 +359,10 @@ footer { margin-top: 5rem; }
   .pair img:last-child { display: none; }
 }
 
+/* The footer links to GitHub too. */
+@media (max-width: 24rem) { .top nav a:last-of-type { display: none; } }
+@media (max-width: 22rem) { .top nav { gap: 0.45rem; } .top a { font-size: 0.82rem; } }
+
 @media (min-width: 48rem) {
   .rows > div { grid-template-columns: minmax(12rem, 17rem) 1fr; }
   .extras { grid-template-columns: 1fr 1fr; }
@@ -324,5 +373,7 @@ footer { margin-top: 5rem; }
   .picture-first { grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); }
   .text-first { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
   .even { grid-template-columns: 1fr 1fr; }
+  .start { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .start > .steps { grid-area: 1 / 2 / 3; align-content: start; }
   .phones { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
 }

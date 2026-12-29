@@ -111,18 +111,79 @@ pub fn run(
         needs_downloads(release)?;
         with_docker(computer, "host", arguments)?;
     }
-    if is_here() && arguments.is_empty() {
-        ask_for_root()?;
-        computer.make_folder()?;
-        return update(computer, release, &GitHub::of(computer)?);
-    }
     computer.make_folder()?;
+    // Until a script goes on, which has its own.
+    let _only_one = if only_reads {
+        None
+    } else {
+        update::only_one(computer)?
+    };
+    // To join again, it has to ask the new server. The script does that, and says what is wrong with the arguments.
+    if is_here() && !only_reads && !is("--remove") && !is("--join-again") && are_known(arguments) {
+        ask_for_root()?;
+        return update(computer, release, &GitHub::of(computer)?, arguments);
+    }
     if !only_reads && !is("--remove") {
         prepare_tools(computer, release);
     }
     let scripts = Scripts::own(computer, release)?;
     let error = system::become_command(scripts.command(computer, "host").args(arguments));
     Err(anyhow::Error::from(error).context("The scripts of this version can't be started"))
+}
+
+/// Whether the script would take them. It says what is wrong before it changes anything.
+fn are_known(arguments: &[OsString]) -> bool {
+    let mut has_server = false;
+    let mut needs_server = false;
+    let mut rest = arguments.iter().map(|one| one.to_string_lossy());
+    while let Some(one) = rest.next() {
+        match &*one {
+            "--no-tools" => {}
+            "--fingerprint" | "--ca-file" => {
+                needs_server = true;
+                if rest.next().is_none() {
+                    return false;
+                }
+            }
+            _ if one.starts_with("--fingerprint=") || one.starts_with("--ca-file=") => {
+                needs_server = true;
+            }
+            _ if one.starts_with("https://") || one.starts_with("http://") => has_server = true,
+            _ => return false,
+        }
+    }
+    has_server || !needs_server
+}
+
+/// The script has asked the server for its version, and that isn't this program's. The code comes in from there.
+pub fn of_version(
+    computer: &mut Computer,
+    version: &str,
+    arguments: Vec<OsString>,
+) -> anyhow::Result<()> {
+    if !is_version(version) {
+        bail!(
+            "Somebody built this server from source, as version {version}, so nothing fits it that this could download. \
+             Nothing was changed. In a copy of the same source, run the same command with ./deploy/host instead of oc-swarm host."
+        );
+    }
+    computer.make_folder()?;
+    let _only_one = update::only_one(computer)?;
+    let github = GitHub::of(computer)?;
+    let wanted = github.version(version)?;
+    if let Some(here) = self::version().filter(|here| is_version(here))
+        && !github.has_all(&github.version(&here)?.commit, &wanted.commit)?
+    {
+        bail!(
+            "This host has version {here}, and that server has {version}, which doesn't have all of that. Nothing was changed. \
+             Update the server first, and then run this again."
+        );
+    }
+    let arguments: Vec<_> = std::iter::once("host".into()).chain(arguments).collect();
+    if !update::have_version(computer, &github, &wanted, &arguments)? {
+        bail!("\nThis computer didn't join, as it says above.");
+    }
+    Ok(())
 }
 
 fn has_tools() -> bool {
@@ -139,8 +200,13 @@ fn say_if_tools_are_missing() {
     }
 }
 
-/// Brings the worker to the version of its server.
-pub fn update(computer: &Computer, release: &Release, github: &GitHub) -> anyhow::Result<()> {
+/// Brings the worker to the version of its server. The arguments are those of `oc-swarm host`.
+pub fn update(
+    computer: &Computer,
+    release: &Release,
+    github: &GitHub,
+    arguments: &[OsString],
+) -> anyhow::Result<()> {
     let here = version().unwrap_or_else(|| "unknown".into());
     let ours = release.version();
     match version_of_server() {
@@ -158,15 +224,15 @@ pub fn update(computer: &Computer, release: &Release, github: &GitHub) -> anyhow
             return Ok(());
         }
         // The script of that version also gets the image swarm-tools if that is missing.
-        Some(wanted) if wanted == here && has_tools() => {
+        Some(wanted) if wanted == here && has_tools() && arguments.is_empty() => {
             println!("The host has the version of its server already: {here}");
             return Ok(());
         }
-        Some(wanted) => return update_with(computer, github, &here, &wanted),
+        Some(wanted) => return update_with(computer, github, &here, &wanted, arguments),
     }
     prepare_tools(computer, release);
     let scripts = Scripts::own(computer, release)?;
-    if !system::run_and_wait(&mut scripts.command(computer, "host"))?.success() {
+    if !system::run_and_wait(scripts.command(computer, "host").args(arguments))?.success() {
         bail!("\nThe host wasn't updated, as it says above. To try again: oc-swarm update");
     }
     Ok(())
@@ -178,6 +244,7 @@ fn update_with(
     github: &GitHub,
     here: &str,
     wanted: &str,
+    arguments: &[OsString],
 ) -> anyhow::Result<()> {
     let version = github.version(wanted)?;
     if is_version(here) && !github.has_all(&github.version(here)?.commit, &version.commit)? {
@@ -191,10 +258,10 @@ fn update_with(
     println!(
         "The server has version {wanted}, so this gets the program of that version for the host."
     );
-    let program = update::get_program(computer, github, &version)?;
-    let status = system::run_and_wait(Command::new(&program).arg("host"));
-    let _ = fs::remove_file(&program);
-    if !status?.success() {
+    let arguments: Vec<_> = std::iter::once("host".into())
+        .chain(arguments.iter().cloned())
+        .collect();
+    if !update::have_version(computer, github, &version, &arguments)? {
         bail!("\nThe host wasn't updated, as it says above. To try again: oc-swarm update");
     }
     Ok(())

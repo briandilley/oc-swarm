@@ -52,6 +52,42 @@ for (const file of ["site/index.html", "site/404.html"]) {
   }
 }
 
+// The comparison is on the website and in a guide, both written by hand.
+const COMPARED = "docs/guide/compared.md"
+const tidy = (text) => text.replace(/\s+/g, " ").trim()
+/** A cell of the website as the guide writes it. */
+const asGuide = (html) =>
+  tidy(
+    html
+      .replace(/<a href="([^"]*)">(.*?)<\/a>/gs, (_, link, text) => `[${text}](${link.replace(`${OURS}docs/guide/`, "").replace(OURS, "../../")})`)
+      .replace(/<\/?strong>/g, "**")
+      .replace(/<[^>]*>/g, ""),
+  )
+const section = /<section id="compare">.*?<\/section>/s.exec(read("site/index.html"))?.[0] ?? ""
+const onWebsite = [...section.matchAll(/<tr>(.*?)<\/tr>/gs)].map(([, row]) =>
+  [...row.matchAll(/<(t[hd])([^>]*)>(.*?)<\/\1>/gs)].map(([, , more, cell]) => (more.includes('"row"') ? `**${asGuide(cell)}**` : asGuide(cell))),
+)
+const inGuide = read(COMPARED)
+  .split("\n")
+  .filter((line) => line.startsWith("|") && !line.startsWith("| ---"))
+  .map((line) => line.split("|").slice(1, -1).map(tidy))
+if (!onWebsite.length || onWebsite.length !== inGuide.length) problems.push(`site/index.html: "Compare" has other rows than ${COMPARED}`)
+else
+  onWebsite.forEach((row, n) => {
+    for (let column = 0; column < Math.max(row.length, inGuide[n].length); column++)
+      if (row[column] !== inGuide[n][column])
+        problems.push(`site/index.html: "Compare" says "${row[column]}", and ${COMPARED} says "${inGuide[n][column]}"`)
+  })
+const checkedOn = (text) => /Checked on (\d+ \w+ \d{4})/.exec(text)?.[1]
+if (!checkedOn(section) || checkedOn(section) !== checkedOn(read(COMPARED)))
+  problems.push(`site/index.html: "Compare" has another date than ${COMPARED}`)
+// On a phone, each answer has the name of its product from the styles, and a button chooses the product.
+;(onWebsite[0] ?? []).slice(1).forEach((name, n) => {
+  if (!read("site/style.css").includes(`.compare td:nth-child(${n + 2})::before { content: "${name}"; }`))
+    problems.push(`site/style.css: no name for the answers of ${name} in "Compare"`)
+  if (n && !new RegExp(`value="${n + 2}"[^>]*>${name}</label>`).test(section)) problems.push(`site/index.html: "Compare" has no button for ${name}`)
+})
+
 for (const [, path] of read("site/style.css").matchAll(/url\("([^"]+)"\)/g))
   if (!existsSync(`site/${path}`)) problems.push(`site/style.css: ${path} doesn't exist`)
 

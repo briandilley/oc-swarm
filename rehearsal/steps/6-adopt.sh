@@ -38,7 +38,7 @@ garage=$host
 typing old "$join_code\n" "cd oc-swarm && $command" || wrong "the old host can't be added"
 wait_for "Garage is online" 'is_online old "$garage"'
 
-works old 'curl -fsSL https://ocswarm.com/install | sh'
+works old 'curl -fsSL https://ocswarm.com/install.sh | sh'
 new=$(head -n 1 "$state/newest")
 for one in update backup server; do
   fails old "oc-swarm adopt '/home/alex/oc-swarm'" "oc-swarm $one"
@@ -53,7 +53,20 @@ for one in start 'backup /tmp' host; do
 done
 works old '[ -f oc-swarm/deploy/secrets ] && oc-swarm status'
 says "Server: runs, version $old"
-# Alex is still signed in, and the host still belongs to it.
+# Alex is still signed in, and the host still belongs to it. Also after the computer was off, when Docker looks for the keys again.
+wait_for "Garage is online" 'is_online old "$garage"'
+turn_off old
+machine old
+wait_for "the server is back" 'try_to_ask old GET /people'
+wait_for "Garage is online" 'is_online old "$garage"'
+
+# Its data stays without it, and it comes back in the same version, although that one never had a program.
+typing old 'remove\n\n' 'oc-swarm remove' || wrong "the server can't be removed"
+says "The data stays."
+works old 'oc-swarm server'
+says "The data of this server is from version $old"
+works old 'oc-swarm status'
+says "Server: runs, version $old"
 wait_for "Garage is online" 'is_online old "$garage"'
 
 works old 'oc-swarm update'

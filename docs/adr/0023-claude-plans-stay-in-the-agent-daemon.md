@@ -48,6 +48,10 @@ through the server would break Anthropic's rules.
 - Nothing switches to another connection, another account or paid use by itself. At a limit,
   or without a login, the session says so and waits. Extra usage that someone turned on at
   Anthropic is their own choice there. We can't see it.
+- Claude Code renews its login itself. If it's killed in the middle of that, the new one is lost, and
+  the old one may have ended. So before the daemon ends, or a plan is taken from a host, the daemon
+  waits up to 10 seconds while Claude Code has its `.oauth_refresh.lock`. Nothing documents that
+  file. If a version works without it, nobody waits, and the login could be lost as before.
 - Someone who signs in to Claude Code with an account that pays for each use can't use it
   here, because they chose a plan. Such a login never gets to the folder of a plan, so a plan that
   is there stays signed in.

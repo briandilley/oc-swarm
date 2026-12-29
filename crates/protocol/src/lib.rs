@@ -18,6 +18,10 @@ use std::net::Ipv4Addr;
 /// `agent/label.mjs`, and doesn't rise with this.
 pub const PROTOCOL_VERSION: u32 = 46;
 
+/// In place of that number, from a worker that only asks for the server's version before it joins. No server
+/// ever lets it in, so older ones refuse it too.
+pub const ONLY_ASKS: u32 = 0;
+
 /// Workers from this version on are let in, so that hosts can be updated after their server.
 ///
 /// Raise it to the new `PROTOCOL_VERSION` when an older worker would get something wrong. It
