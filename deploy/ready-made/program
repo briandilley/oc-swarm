@@ -13,8 +13,8 @@ cd "$(dirname "$0")/../.."
 
 kind=$(uname -m | sed 's/arm64/aarch64/')
 case $(uname -s) in
-  Linux) system=linux part=program from=unknown-linux-musl kinds=$kind ;;
-  Darwin) system=macos part=macprogram from=apple-darwin kinds="aarch64 x86_64" ;;
+  Linux) system=linux part=program from=unknown-linux-musl kinds=$kind nobody="--owner=0 --group=0" ;;
+  Darwin) system=macos part=macprogram from=apple-darwin kinds="aarch64 x86_64" nobody="--uid 0 --gid 0" ;;
   *) echo "This builds for Linux and macOS, each on its own system." >&2; exit 1 ;;
 esac
 # Rust includes everything needed to link this, so no C compiler for musl is.
@@ -36,12 +36,17 @@ for kind in $kinds; do
   mkdir "$work/$arch"
   cp "target/$target/release/oc-swarm" LICENSE "$work/$arch/"
   { cat LICENSE; deploy/licenses/crates --target "$target" swarm-program; } > "$work/$arch/licenses.txt"
-  if [ "$system" = macos ]; then codesign -v "$work/$arch/oc-swarm" || [ "$arch" = amd64 ] || exit 1; fi >&2
+  if [ "$system" = macos ]; then
+    # Rust only signs those for Apple silicon.
+    [ "$arch" = arm64 ] || codesign -s - "$work/$arch/oc-swarm" >&2
+    codesign -v "$work/$arch/oc-swarm" >&2 || { echo "The signature of the program for $arch is missing or wrong." >&2; exit 1; }
+  fi
   # Macs with Apple silicon can start both.
   says=$("$work/$arch/oc-swarm" --version)
   [ "$says" = "oc-swarm $version" ] || { echo "The program says that it is $says instead of $version." >&2; exit 1; }
   file=$folder/oc-swarm-$system-$arch.tar.gz
   # Nothing about this computer's user, and none of the extra files that macOS adds.
-  COPYFILE_DISABLE=1 tar -C "$work/$arch" --numeric-owner -cf - oc-swarm LICENSE licenses.txt | gzip -9n > "$file"
+  # shellcheck disable=SC2086 # Two options.
+  COPYFILE_DISABLE=1 tar -C "$work/$arch" $nobody --numeric-owner -cf - oc-swarm LICENSE licenses.txt | gzip -9n > "$file"
   echo "download $part $arch sha256:$(sum_of "$file") $(wc -c < "$file" | tr -d ' ')"
 done
