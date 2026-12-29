@@ -41,12 +41,17 @@ If the plugin's line is still in `cli.json`, from an earlier version, move it. O
 
 ![The list after /swarm](../pictures/opencode-swarm.png)
 
-`/swarm` lists your machines and your remote sessions, first those that need you. Type to search.
+`/swarm` lists your machines and your remote sessions, first those that need you. Type to search. A machine that you haven't set up
+yet says **Set up**, and choosing it opens the web page for that. You do it once for each machine.
 
-**Choose a machine to start a session there,** then an AI connection and a model. Before anything starts, OpenCode shows which
+**Choose a machine to start a session there,** then an AI connection and a model. If a Claude plan needs you to sign in, the list
+says so, and choosing it opens the right page. In a Git repository, OpenCode suggests its address and branch for the agent. Before anything starts, OpenCode shows which
 repository and branch the agent begins with, and what it won't get from your computer, such as changes you haven't pushed. Press Enter to
 start, or choose **Change** for another repository or branch. Nothing about your repository leaves your computer before your
 first prompt. If the repository is private, [connect GitHub](sessions.md#private-repositories-at-github) first.
+
+Such a session works in your own sandbox on that machine. To give one a new sandbox, for code that you don't trust, start it on the
+web page.
 
 **Or choose a session to go on with it.** Either way it opens as a normal session of OpenCode, in a tab of its own, with everything
 that happened so far. `/new` starts a local one again.
@@ -95,7 +100,7 @@ OpenCode can show one while you use another window. Turn that on for OpenCode an
 Drop a file on the prompt. `[File 1: error.log]` appears there, and the file goes with your prompt. Delete that
 to leave it out, or drop the file again if you meant its path. You can also paste a picture that you copied. A prompt takes up
 to 10 files, 20 MB together, and no folders. If a file can't be sent, your prompt isn't sent either. It stays in the session with
-the reason, and the up arrow gets it back.
+the reason, and the up arrow gets it back. For larger files, use **Files** on the [web page](sessions.md#files).
 
 If a name often belongs to secrets, such as `.env` or `id_ed25519`, OpenCode asks before anything leaves your computer. It keeps no copy
 of the files in such a session, except that its terminal keeps pictures you paste from the clipboard as long as your prompt is in its history. It
@@ -109,14 +114,14 @@ Run `/models`. In a remote session, it lists only what agents can use on that ma
 
 **OpenCode asks first** if the model belongs to another AI connection or is another shared model, because the whole conversation then goes
 there. It also asks if you changed the model in another way than in this list, such as with a key or on your phone. Until you
-answer, nothing is sent. If the agent is still working, it finishes with the model from before.
+answer, nothing is sent. If the agent is still working, it finishes with the model from before. Its subagents use the same model as it does.
 
 **Some AI services don't list their models,** so `/models` can't either. Then run `/swarm` once, choose the same machine and that
 AI connection, type the model's name and start. No prompt is needed. From then on, `/models` has that model in all your
 sessions on this machine.
 
-To add an account, see [AI connections](ai.md). `/swarm-add-account` copies an API key that you saved in OpenCode to the server, and
-`/swarm-chatgpt` signs in to your ChatGPT plan.
+To add an account, see [AI connections](ai.md). `/swarm-add-account` copies an API key that you saved in OpenCode to the server, which keeps it encrypted until
+you disconnect it there. Your account in OpenCode stays as it is. Sign-ins to plans can't be copied, and `/swarm-chatgpt` signs in to your ChatGPT plan.
 
 ## Let your local agent do it
 
@@ -151,18 +156,22 @@ For work that several agents can do side by side, ask for that:
 3. **The server starts the agents by itself,** also if you close the laptop right after. They can write to each other, up to the number
    of messages in the plan, and still ask you before they run commands.
 4. **Your chat hears by itself** when an agent is done, can't go on, or has waited for you for half a minute. Once all are done, your
-   local agent sums up what came of it.
+   local agent sums up what came of it. If you closed OpenCode, the chat catches up when you open it again.
 
-While it runs, `/swarm-plan` shows the agents next to your chat. Press `enter` to open the session of one and correct it, while the
+While it runs, a line above the prompt says how the agents are doing, and `/swarm-plan` shows the agents next to your chat. Press `enter` to open the session of one and correct it, while the
 others go on, `v` to read the plan again, or `e` to end it. All of them stop after the hours in the plan. For other hours or another
 number of messages, approve it in the web page.
 
 If an agent needs something that you share, such as a browser, the plan says which one and from which computer. It can't use anything
-else that you share, and asks you before it uses this one. If you write to an agent yourself, the chat only hears that you did.
+else that you share, and asks you before it uses this one. If you write to an agent yourself, the chat only hears that you did. If you stop
+one yourself, no other agent can make it go on.
+
+The chat hears the end of what each agent wrote, so that goes to the AI service of the chat too.
 
 ## Share your tools
 
-Remote agents can use MCP servers of your laptop, such as Playwright with its browser. Run `/swarm-share` and choose one.
+Remote agents can use MCP servers of your laptop, such as Playwright with its browser. Run `/swarm-share` and choose one. This doesn't
+work on Windows yet.
 
 - OpenCode shows the exact command first, and nothing is shared before you agree.
 - **The tools work outside the sandbox,** so each session asks before it uses an MCP server for the first time.
