@@ -252,12 +252,14 @@ mod tests {
     /// Whoever adds a setting to the scripts has to add it here too.
     #[test]
     fn all_settings_of_the_scripts_are_known() {
-        // The scripts set these for each other and for Compose.
+        // The scripts and this program set these for the scripts and for Compose.
         const INNER: &[&str] = &[
             "SWARM_BUILDER_IMAGE",
             "SWARM_CERTIFICATE_NAMES",
             "SWARM_COMMIT",
             "SWARM_FOLDER",
+            "SWARM_HAS_ROOT",
+            "SWARM_HOST_IS_NEXT",
             "SWARM_PHONES_IMAGE",
             "SWARM_PREVIEW_PORTS",
             "SWARM_PREVIEW_RANGE",
