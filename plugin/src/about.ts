@@ -87,9 +87,11 @@ type FromNpm = { version: string; registry: string }
 async function installed(folder: string): Promise<FromGit | FromNpm | undefined> {
   const read = async (name: string) => JSON.parse(await readFile(join(folder, "..", name), "utf8"))
   try {
-    const [asked, got] = await Promise.all([read("package.json"), read("package-lock.json")])
-    const name = NAME in asked.dependencies ? NAME : NAME_IN_GIT
-    const from = asked.dependencies[name]
+    const got = await read("package-lock.json")
+    // When OpenCode updates a package of npm by itself, it leaves only the other file, which says the same.
+    const { dependencies } = await read("package.json").catch(() => got.packages[""])
+    const name = NAME in dependencies ? NAME : NAME_IN_GIT
+    const from = dependencies[name]
     const { resolved, version } = got.packages[`node_modules/${name}`]
     const [, registry] = new RegExp(`^(https?://.+)/${NAME}/-/[^/]+\\.tgz$`).exec(resolved) ?? []
     if (registry && typeof version === "string") return { version, registry }

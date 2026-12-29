@@ -164,7 +164,7 @@ test("a plugin from npm knows its version too, and how to get the server's", asy
   const install = (version: string, target?: string) => {
     mkdirSync(join(cache, "node_modules/oc-swarm"), { recursive: true })
     writeFileSync(join(cache, "package.json"), JSON.stringify({ dependencies: { "oc-swarm": version } }))
-    const packages = { "node_modules/oc-swarm": { version, resolved: `${registry}/oc-swarm/-/oc-swarm-${version}.tgz` } }
+    const packages = { "": { dependencies: { "oc-swarm": version } }, "node_modules/oc-swarm": { version, resolved: `${registry}/oc-swarm/-/oc-swarm-${version}.tgz` } }
     writeFileSync(join(cache, "package-lock.json"), JSON.stringify({ packages }))
     const around = { folder: join(cache, "node_modules"), open: "/home/riley/shop", target: async () => target }
     return (server?: string) => versionsWith(server, around)
@@ -173,6 +173,9 @@ test("a plugin from npm knows its version too, and how to get the server's", asy
     const first = install("0.1.0-beta.1", "oc-swarm@latest")
     assert.deepEqual(await first(), { server: undefined, here: "0.1.0-beta.1" })
     assert.deepEqual(await first("0.1.0-beta.1"), { server: "0.1.0-beta.1", here: "0.1.0-beta.1" })
+    // As after an update that OpenCode made by itself.
+    rmSync(join(cache, "package.json"))
+    assert.deepEqual(await first(), { server: undefined, here: "0.1.0-beta.1" })
     // What is no version can't be at npm.
     assert.deepEqual(await first("0.1.0; rm -rf ~"), { server: "0.1.0; rm -rf ~", here: "0.1.0-beta.1" })
     assert.equal(asked, 0)

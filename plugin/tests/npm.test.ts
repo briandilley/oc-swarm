@@ -2,13 +2,14 @@
 
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, afterEach, before, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
+import { versionsWith } from "../src/about.ts"
 import { Registry } from "./registry.ts"
 import { Computer } from "./terminal.ts"
 
@@ -30,6 +31,12 @@ async function lists(version: string) {
     if (all.split(/\s+/).includes(version)) return
     if (Date.now() > deadline) throw new Error(`OpenCode never listed ${version}:\n${all}`)
   }
+}
+/** What `/swarm-details` says about the plugin that OpenCode installed last. */
+async function knows(version: string) {
+  const all = join(laptop.home, ".cache/opencode/npm/oc-swarm@latest")
+  const last = readdirSync(all).filter((time) => /^\d+$/.test(time)).sort().at(-1)!
+  assert.equal((await versionsWith(undefined, { folder: join(all, last, "node_modules") })).here, version)
 }
 /** Starts OpenCode's service again, as after someone turned on the computer. */
 const restarts = () => laptop.shellIn("project", "opencode service restart")
@@ -68,6 +75,7 @@ test("one short command installs the plugin from npm, and it goes from betas to 
   await terminal.shows("End this device's access to the swarm")
   await terminal.type("\x15")
   await lists("0.1.0-beta.1")
+  await knows("0.1.0-beta.1")
   await terminal.close()
 
   for (const next of ["0.1.0-beta.2", "0.1.0"]) {
@@ -75,6 +83,8 @@ test("one short command installs the plugin from npm, and it goes from betas to 
     await restarts()
     terminal = await laptop.opencode()
     await lists(next)
+    // OpenCode leaves fewer files there than after the command.
+    await knows(next)
     await terminal.close()
   }
   assert.deepEqual(await plugins(), ["oc-swarm@latest"])
