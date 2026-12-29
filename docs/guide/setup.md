@@ -202,20 +202,15 @@ If the model server runs on one of your hosts, it [doesn't have to listen in the
 
 ## 7. Connect OpenCode on your laptop
 
-Each person does this on their own computer, with macOS or Linux and [OpenCode](https://opencode.ai/).
+Each person does this on their own computer, with macOS or Linux, Git and [OpenCode](https://opencode.ai/).
 
-1. Get the plugin, which is in this repository:
+1. Install the plugin. OpenCode gets it from this repository:
 
    ```sh
-   git clone https://github.com/briandilley/oc-swarm.git
+   opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'
    ```
 
-2. Add the full path of its `plugin` folder to `~/.config/opencode/opencode.json`:
-
-   ```json
-   { "plugins": ["/path/to/oc-swarm/plugin"] }
-   ```
-
+2. If OpenCode is open, close it.
 3. Run `opencode`, type `/swarm`, and enter the server's address. Compare the fingerprint with the one from step 1, and type `yes` if they're
    the same.
 4. Your browser opens. Sign in, type the code that OpenCode shows, and press **Continue** and **Allow**.

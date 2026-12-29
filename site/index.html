@@ -375,8 +375,9 @@ cd oc-swarm
     <li><strong>Add a host.</strong> That's a computer that runs agents, and it can be the same one.</li>
     <li><strong>Offer a machine on it.</strong> Choose how its sandboxes are made, what they can connect to, and who may use it.</li>
     <li><strong>Invite people.</strong> Each gets a private link and chooses how they sign in.</li>
-    <li><strong>Connect OpenCode.</strong> <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/setup.md#7-connect-opencode-on-your-laptop">Add the plugin to its
-      settings</a>, and type <code>/swarm</code>.</li>
+    <li><strong>Connect OpenCode.</strong> On your own computer, install the plugin. If OpenCode is open, close it. Then run
+      <code>opencode</code> and type <code>/swarm</code>. <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/setup.md#7-connect-opencode-on-your-laptop">The guide</a> has the rest.
+      <div class="commands whole"><pre tabindex="0" aria-label="Command"><code>opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'</code></pre></div></li>
   </ol>
   <p><a class="button" href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/setup.md">Each step with pictures</a></p>
 </section>
@@ -398,7 +399,7 @@ cd oc-swarm
     <div>
       <dt>Only with a stand-in</dt>
       <dd>An agent in the swarm with a real AI, whether by API key, Claude or ChatGPT plan, or shared local model. Connecting a real GitHub
-        account. OpenCode Mobile on an iPhone.</dd>
+        account. OpenCode Mobile on an iPhone. Installing and updating the plugin with OpenCode's own commands.</dd>
     </div>
     <div>
       <dt>Not tried yet</dt>
@@ -434,9 +435,8 @@ cd oc-swarm
 </footer>
 
 <script>
-  // Only adds a button. Without it, people select the commands themselves.
-  if (navigator.clipboard) {
-    const commands = document.querySelector(".commands")
+  // Only adds buttons. Without them, people select the commands themselves.
+  for (const commands of navigator.clipboard ? document.querySelectorAll(".commands") : []) {
     const button = document.createElement("button")
     button.type = "button"
     button.textContent = "Copy"

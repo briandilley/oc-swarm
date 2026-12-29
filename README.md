@@ -138,12 +138,13 @@ It needs Docker and a copy of this repository, and nothing else has to be instal
 
 **4. Invite people** under **People**. Each gets a private link and chooses how they sign in.
 
-**5. Connect OpenCode.** On your own computer, get a copy of this repository too, and add its `plugin` folder to
-`~/.config/opencode/opencode.json`:
+**5. Connect OpenCode.** On your own computer, install the plugin:
 
-```json
-{ "plugins": ["/path/to/oc-swarm/plugin"] }
+```sh
+opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'
 ```
+
+If OpenCode is open, close it and open it again. [Keep it up to date](docs/guide/opencode.md#keep-it-up-to-date) says how to update it.
 
 ## Your first agent
 

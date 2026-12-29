@@ -77,14 +77,9 @@ that. It doesn't change images for virtual machines either. To make a newer one,
 
 ## The plugin
 
-On your own computer, in your copy of this repository:
-
-```sh
-./update
-opencode service restart
-```
-
-If the server has another version, `/swarm-details` shows the command for exactly that one, such as `./update 0.1.0-beta.2`.
+In OpenCode, run `/plugins`, move to `oc-swarm` under **Server**, and press Ctrl+U if it says **update available**. Then close OpenCode and
+open it again. If the server has another version, `/swarm-details` shows the command for exactly that one.
+[Keep it up to date](opencode.md#keep-it-up-to-date) has the rest, such as betas and copies of this repository.
 
 ## OpenCode for agents
 

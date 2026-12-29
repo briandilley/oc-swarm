@@ -84,3 +84,11 @@ The server, the worker, the web pages and OpenCode's plugin show the same. Progr
 - **Nothing is signed by us.** If your Git signs tags, that isn't used, because nobody's copy would check it.
 - **To compare by hand:** the notes of each version name its full commit. `git rev-parse HEAD` says yours. Git works that number
   out from all files and their history, so two copies with the same number have the same source.
+
+## OpenCode's plugin
+
+`opencode plugin add` takes the newest commit of a branch, not the newest version. So whatever is merged into `main` reaches people's
+OpenCode right away, also before it has a number. Only merge there what should be published.
+
+**At the first stable version,** delete the sentence "No version is out yet" under **Stable versions or betas** in
+[OpenCode](guide/opencode.md#stable-versions-or-betas). The commands stay the same.

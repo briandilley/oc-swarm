@@ -20,6 +20,8 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - **An agent in the swarm with a real AI.** That goes for API keys, for Claude and ChatGPT plans, and for shared local models
 - Connecting a real GitHub account
 - Updating to a stable version or a beta. None has been published yet
+- Installing and updating the plugin with OpenCode's own commands, which were tested with a Git repository on the same computer instead
+  of GitHub
 - OpenCode Mobile on an iPhone, which was tried by hand with a stand-in for the swarm
 
 ## Not tried yet

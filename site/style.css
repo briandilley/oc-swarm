@@ -169,6 +169,8 @@ thead th, td { color: var(--quiet); }
 
 .commands { position: relative; margin-top: 1rem; background: #0b0e14; color: #f4f1e2; border-radius: 12px; max-width: 44rem; }
 .commands pre { overflow-x: auto; padding: 1.2rem 1.4rem; line-height: 1.8; }
+/* One command, which shows all of itself and leaves room for its button. */
+.commands.whole pre { padding-right: 7.5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .commands code { padding: 0; background: none; }
 .commands button { position: absolute; right: 0.7rem; bottom: 0.7rem; padding: 0.5rem 1rem; background: var(--yellow); color: var(--ink); }
 .commands button:hover { background: #f4f1e2; }
@@ -206,6 +208,7 @@ footer { margin-top: 5rem; }
   .mascot { width: 5.8rem; right: -0.4rem; top: -4.9rem; }
   .corner { margin-top: 5.2rem; }
   .sky .light { width: 4.5rem; height: 4.5rem; top: 5rem; }
+  .commands.whole pre { padding-right: 1.4rem; }
   .commands button { position: static; display: block; width: 100%; min-height: 2.9rem; border-radius: 0 0 12px 12px; }
   .pair { grid-template-columns: 1fr; max-width: 19rem; margin-inline: auto; }
   .pair img:last-child { display: none; }

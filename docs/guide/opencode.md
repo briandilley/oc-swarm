@@ -18,14 +18,13 @@ native to [OpenCode](https://opencode.ai/), and has no fork of it:
 
 ## Connect it
 
-You need OpenCode on macOS or Linux, tested with version 2.6.7, and a copy of this repository. Add the full path of its `plugin`
-folder to `~/.config/opencode/opencode.json`, next to any plugins you already have:
+You need Git and OpenCode on macOS or Linux, tested with version 2.6.7. Install the plugin with one command:
 
-```json
-{
-  "plugins": ["/path/to/oc-swarm/plugin"]
-}
+```sh
+opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'
 ```
+
+If OpenCode is open, close it. Then:
 
 1. Run `opencode` as usual, then `/swarm`, and enter the server's address.
 2. If the server made its own certificate, OpenCode shows a **fingerprint**. Compare it with the one that `./deploy/start` printed,
@@ -35,7 +34,20 @@ folder to `~/.config/opencode/opencode.json`, next to any plugins you already ha
 
 To use several computers, connect each in the same way. All of them can stay open, next to your browser, and show the same sessions.
 
-If the plugin's line is still in `cli.json`, from an earlier version, move it. Only part of the plugin works there.
+If the plugin's line is still in `cli.json`, from an earlier version, move it to `opencode.json`. Only part of the plugin works in
+`cli.json`.
+
+**If you want to change the plugin,** use your own copy of this repository. Add the full path of its `plugin` folder to `plugins` in
+`~/.config/opencode/opencode.json`:
+
+```json
+{
+  "plugins": ["/path/to/oc-swarm/plugin"]
+}
+```
+
+Have only one of the two in your settings. With both, only the first one runs, and OpenCode says **Plugin failed: oc-swarm** when it
+starts. Delete the line that you don't want.
 
 ## Work with a remote agent
 
@@ -243,18 +255,64 @@ choose another model.
 
 ## Keep it up to date
 
-Update the plugin along with the server: run `./update` in your copy of this repository, then `opencode service restart`. Small differences do no
-harm. If the two are too different to work together, OpenCode says which one to update. After an update of the server, you may have to
+OpenCode looks for a new version of the plugin when it starts, and then once a day. It doesn't install it before you say so:
+
+1. Run `/plugins`, and move to `oc-swarm` under **Server** with the arrow keys. If there is a new version, it says **update available**.
+   Press Ctrl+R to look again.
+2. Press Ctrl+U to update.
+3. Close OpenCode and open it again.
+
+In another terminal, this does the same. Run it in the folder where you have OpenCode open. In any other folder, it can say
+**No plugin updates available** although there is one:
+
+```sh
+opencode plugin update
+```
+
+**The version of your server:** `/swarm-details` in a remote session shows the version of the server and of your plugin. If they differ,
+it also has a command that gives your plugin the server's version. To find it, the plugin fetches the list of commits from GitHub. Without
+GitHub, it may only say something like `commit af79cc89`. If the command takes you to a version that isn't the newest, the plugin stays
+there. To get new ones again, change its address as [below](#stable-versions-or-betas).
+
+Update the plugin along with the server. Small differences do no harm. If the two are too different to work together, OpenCode says which one to update. After an update of the server, you may have to
 approve OpenCode again, because it can do more than before.
+
+### Stable versions or betas
+
+**No version is out yet,** so for now you get the newest state of the branch.
+
+| Address | You get |
+| --- | --- |
+| `git+https://github.com/briandilley/oc-swarm.git#path:plugin` | Stable versions, when you update |
+| `git+https://github.com/briandilley/oc-swarm.git#main::path:plugin` | Stable versions. OpenCode installs new ones by itself |
+| `git+https://github.com/briandilley/oc-swarm.git#develop::path:plugin` | Betas. OpenCode installs new ones by itself |
+
+To change, add the new address and remove the old one, then open OpenCode again:
+
+```sh
+opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#develop::path:plugin'
+opencode plugin remove 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'
+```
+
+If OpenCode installs new versions by itself, it does so when it starts or within a day, and your plugin can be newer than your server.
+
+**With a copy of this repository,** run `./update` there, then `opencode service restart`.
 
 ## Remove the plugin
 
 1. Run `/swarm-sign-out`. That ends the token and deletes it from this computer.
-2. Delete the plugin's line from `opencode.json`. OpenCode and your local sessions are then as they
-   were before, and your remote sessions stay in the server's web pages.
+2. Remove the plugin with the address that you installed it with. `opencode plugin list` shows it in a folder where you have OpenCode open:
+
+   ```sh
+   opencode plugin remove 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'
+   ```
+
+   If you use a copy of this repository, delete its line from `opencode.json` instead.
+
+OpenCode and your local sessions are then as they were before, and your remote sessions stay in the server's web pages.
 
 Remote sessions that you opened in OpenCode stay in its list to read. Don't go on with them there, because
 without the plugin a local agent would answer, and read what the remote one wrote.
 
-If you deleted the line first, the token is still in `~/.local/share/oc-swarm`, or in `oc-swarm` under `XDG_DATA_HOME`. Delete that
+If you removed the plugin first, the token is still in `~/.local/share/oc-swarm`, or in `oc-swarm` under `XDG_DATA_HOME`. Delete that
 folder, and end the device in the web pages under **Where you're signed in**. Only your account on the computer can read it.
