@@ -18,7 +18,7 @@ use support::{
     worker::{FakeWorker, add_host, create_code},
 };
 use swarm_protocol::{
-    ACCOUNTS, OLDEST_WORKER, PROTOCOL_VERSION, boot_id,
+    ACCOUNTS, OLDEST_WORKER, PROTOCOL_VERSION,
     v1::{
         Backend, Backends, Limits, NetworkKind, SandboxReport, SandboxReports, sandbox::Wanted,
         sandbox_report::Status, worker_message,
@@ -476,6 +476,8 @@ async fn all_of_them_together_have_the_limits_of_the_host() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_servers_own_computer_needs_more() {
+    use swarm_protocol::boot_id;
+
     let tower = Tower::new().await;
     let worker = tower.connect(1, &boot_id(), vec![accounts("")]).await;
     assert_eq!(tower.alex.json(&tower.host).await["besideServer"], true);

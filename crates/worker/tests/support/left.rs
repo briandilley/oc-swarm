@@ -48,8 +48,8 @@ fn try_to_remove(host: &str) -> Result<(), String> {
                 left.push(format!("image {image}"));
             }
         } else if left.is_empty() {
-            // Most tests never make one.
-            let normal = ["not found", "has active endpoints"];
+            // Most tests never make one. Docker 20 says that in other words.
+            let normal = ["not found", "No such network", "has active endpoints"];
             docker(&["network", "rm", &network], &normal)?;
             let filter = format!("name=^{network}$");
             let format = "network {{.Name}}";
