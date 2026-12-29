@@ -66,6 +66,8 @@ done
 # The tests run the programs themselves.
 cargo build --workspace --locked
 ./crates/helper/build
+# Some tests run it directly on the Mac.
+if [ "$(uname)" = Darwin ]; then ./crates/helper/build "" macos; fi
 ./crates/accounts/build
 ./crates/phones/build
 for image in alpine:3.20 node:24-alpine alpine/git:2.49.1 debian:stable-slim \
