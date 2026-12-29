@@ -37,9 +37,9 @@ jobs:
           cache-dependency-path: "*/package-lock.json"
       - name: Links and pictures of the guides
         run: node docs/check.mjs
-      - name: Install command
+      - name: Install command and Homebrew
         if: ${{ !cancelled() }}
-        run: node --test site/tests/install.test.mjs
+        run: node --test site/tests/*.test.mjs
       - name: Pages
         working-directory: web
         run: |

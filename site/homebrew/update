@@ -1,0 +1,107 @@
+#!/bin/sh
+# Writes Formula/oc-swarm.rb for the newest version of OpenCode Swarm that is out: the newest stable one, or the newest beta
+# as long as there is no stable one. .github/workflows/update.yml runs it each hour. It needs gh, which reads public things
+# of the other repository, and changes nothing but that file.
+#
+# Only the number and four checksums come from there. Everything else that Homebrew runs on people's computers is written
+# here, so a change of that needs a commit in this repository. It never runs what it downloads.
+set -eu
+cd "$(dirname "$0")"
+repository=briandilley/oc-swarm
+formula=Formula/oc-swarm.rb
+
+fail() {
+  echo "$1 The formula stays as it is." >&2
+  exit 1
+}
+sum_of() {
+  if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi < "$1" | cut -d ' ' -f 1
+}
+
+number='(0|[1-9][0-9]{0,5})'
+stable="$number\\.$number\\.$number"
+# Those that nobody can change any more, with the newest first.
+tags=$(gh api --paginate "repos/$repository/releases?per_page=100" \
+  --jq '.[] | select(.draft == false and .immutable == true) | .tag_name') || fail "GitHub doesn't say which versions there are."
+versions=$(printf '%s\n' "$tags" | sed -nE "s/^v($stable(-beta\\.[1-9][0-9]*)?)\$/\\1/p")
+version=$(printf '%s\n' "$versions" | grep -Ex "$stable" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1) branch=main
+if [ -z "$version" ]; then version=$(printf '%s\n' "$versions" | head -n 1) branch=develop; fi
+[ -n "$version" ] || fail "No version is out."
+now=$(sed -nE 's/^  version "(.*)"$/\1/p' "$formula" 2>/dev/null) || now=
+if [ "$version" = "$now" ]; then
+  echo "The formula has $version already."
+  exit
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+gh release download "v$version" --repo "$repository" --dir "$work" --pattern oc-swarm-downloads.txt \
+  --pattern 'oc-swarm-macos-*.tar.gz' --pattern 'oc-swarm-linux-*.tar.gz' || fail "The files of $version can't be downloaded."
+# Sets the checksum of one of them, after three questions: whether it is there, whether it is what the version says, and whether
+# our own workflow made it from a commit of the right branch. Without the last one, somebody could have written the lines by hand.
+check() {
+  file=$work/oc-swarm-$1-$2.tar.gz
+  [ -f "$file" ] || fail "Version $version has no program for $1 on $2."
+  sum=$(sum_of "$file")
+  grep -Eqx "download $3 $2 sha256:$sum [0-9]+" "$work/oc-swarm-downloads.txt" ||
+    fail "The program for $1 on $2 isn't the one that belongs to $version."
+  gh attestation verify "$file" --repo "$repository" --signer-workflow "$repository/.github/workflows/build.yml" \
+    --source-ref "refs/heads/$branch" >/dev/null || fail "Nothing proves that GitHub built the program for $1 on $2."
+}
+check macos arm64 macprogram && mac_arm=$sum
+check macos amd64 macprogram && mac_intel=$sum
+check linux arm64 program && linux_arm=$sum
+check linux amd64 program && linux_intel=$sum
+
+mkdir -p Formula
+cat > "$work/formula" <<END
+# ./update writes this file. Change it there.
+class OcSwarm < Formula
+  desc "Install, update and look after an OpenCode Swarm server and its hosts"
+  homepage "https://ocswarm.com/"
+  version "$version"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/$repository/releases/download/v$version/oc-swarm-macos-arm64.tar.gz"
+      sha256 "$mac_arm"
+    end
+    on_intel do
+      url "https://github.com/$repository/releases/download/v$version/oc-swarm-macos-amd64.tar.gz"
+      sha256 "$mac_intel"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/$repository/releases/download/v$version/oc-swarm-linux-arm64.tar.gz"
+      sha256 "$linux_arm"
+    end
+    on_intel do
+      url "https://github.com/$repository/releases/download/v$version/oc-swarm-linux-amd64.tar.gz"
+      sha256 "$linux_intel"
+    end
+  end
+
+  def install
+    bin.install "oc-swarm"
+    prefix.install "licenses.txt"
+  end
+
+  def caveats
+    <<~EOS
+      To start a server on this computer:
+        oc-swarm server
+      To update it later, together with this program:
+        brew update && brew upgrade oc-swarm && oc-swarm update
+    EOS
+  end
+
+  test do
+    assert_equal "oc-swarm #{version}", shell_output("#{bin}/oc-swarm --version").strip
+  end
+end
+END
+mv "$work/formula" "$formula"
+echo "The formula has $version now${now:+, instead of $now}."
