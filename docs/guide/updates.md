@@ -91,8 +91,8 @@ To update at once, run this in the folder where you have OpenCode open:
 opencode plugin update
 ```
 
-If the server has another version, `/swarm-details` shows the command for exactly that one.
-[Keep it up to date](opencode.md#keep-it-up-to-date) has the rest, such as being asked first, betas, and copies of this repository.
+If the server has another version, `/swarm-details` shows the command for exactly that one, if npm has it.
+[Keep it up to date](opencode.md#keep-it-up-to-date) has the rest, such as being asked first, betas, Git, and copies of this repository.
 
 ## OpenCode for agents
 

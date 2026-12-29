@@ -436,7 +436,7 @@ oc-swarm server</code></pre></div></li>
     <li><strong>Connect OpenCode.</strong> On your own computer, install the plugin. If OpenCode is open, close it. Then run
       <code>opencode</code> and type <code>/swarm</code>. <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/setup.md#7-connect-opencode-on-your-laptop">The guide</a> has the rest.
       New versions of the plugin install themselves, or ask you first if you like that more.
-      <div class="commands whole"><pre tabindex="0" aria-label="Command"><code>opencode plugin add 'git+https://<wbr>github.com/<wbr>briandilley/<wbr><span>oc-swarm.git</span><wbr>#main::path:plugin'</code></pre></div></li>
+      <div class="commands whole"><pre tabindex="0" aria-label="Command"><code>opencode plugin add <span>oc-swarm@latest</span></code></pre></div></li>
   </ol>
   <p>Later, <code>oc-swarm update</code> brings the server and each host to the newest version, after a backup. If you want to change or build
     the swarm yourself, or use it without the internet,
@@ -457,7 +457,7 @@ oc-swarm server</code></pre></div></li>
       <dt>Tried for real</dt>
       <dd>The server and hosts on Linux with an x86 processor, with sandboxes in Docker and in QEMU. The server and a host on a Mac with
         Apple silicon, with a stand-in for the AI. OpenCode 2.6.7 on Linux and macOS, with the plugin.
-        Installing the plugin from GitHub with one command, on Linux. From a copy of the source:
+        Installing the plugin with one command, from npm on a Mac and from GitHub on Linux. From a copy of the source:
         installing betas with the real downloads, with a host on the same
         computer, and updating both, also without the internet.</dd>
     </div>

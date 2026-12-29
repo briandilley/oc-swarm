@@ -854,8 +854,9 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
   that doesn't know the kind shows the question, but nobody can answer it there.
 
 Which version of the swarm the plugin is from matters only to people, in `/swarm-details`. In a copy of the repository, `./version`
-says it. OpenCode installs the plugin with npm, which leaves nothing of Git but writes the commit into a `package-lock.json`. So
-`plugin/src/about.ts` fetches the commits of the repository without their files, and names that commit as `./version` would. It only
+says it. The package at npm has its number in it. For the server's version, `plugin/src/about.ts` asks npm whether it exists. From Git,
+OpenCode installs the plugin with npm's code, which leaves nothing of Git but writes the commit into a `package-lock.json`. So
+`about.ts` fetches the commits of the repository without their files, and names that commit as `./version` would. It only
 offers the server's version if its commit is on `main` or `develop`. Otherwise a server could name a commit that a stranger brought
 to the same address with a pull request.
 
@@ -905,6 +906,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Sandboxes directly on a host have an account each](adr/0054-sandboxes-directly-on-a-host-have-an-account-each.md)
 - [Accounts on a Mac stay with one person](adr/0067-accounts-on-a-mac-stay-with-one-person.md), which no Mac offers yet
 - [An agent on a Mac runs under a profile of macOS](adr/0068-an-agent-on-a-mac-runs-under-a-profile-of-macos.md), the same
+- [The plugin comes from npm too](adr/0070-the-plugin-comes-from-npm-too.md), published by the same workflow as everything else
 - [Repositories only give agents text](adr/0020-repositories-only-give-agents-text.md)
 - [Interrupted work waits for its owner](adr/0021-interrupted-work-waits-for-its-owner.md)
 - [The server makes its own certificate](adr/0022-the-server-makes-its-own-certificate.md)

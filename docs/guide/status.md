@@ -20,7 +20,7 @@ stand-ins for services that need someone's own account. This page says which is 
   the AI was a stand-in
 - The service that starts the worker on that Mac, also again after a crash
 - OpenCode 2.6.7 on Linux and macOS, with the plugin
-- Installing the plugin from GitHub with one command, on Linux
+- Installing the plugin with one command, from npm on a Mac and from GitHub on Linux
 - Building and trying a newer OpenCode version from the real npm registry
 - Sign-in with Keycloak, Authentik and Authelia
 - Previews and phones behind Caddy and nginx
@@ -35,7 +35,7 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - The program `oc-swarm`: starting a server, adding a host, updating both, going back, backups, and taking over a server from a copy of the source.
   Our tests run it with real servers and Docker, but the versions that it got were made up and came from the same computer
 - Going back by itself if a new version of the server or of a host can't start. These versions were made up for the test
-- Updates of the plugin, by itself or with a command. They were tested with a Git repository on the same computer instead of GitHub
+- Updates of the plugin, by itself or with a command. They were tested with stand-ins for npm and GitHub on the same computer
 - OpenCode Mobile on an iPhone, which was tried by hand with a stand-in for the swarm
 
 ## Not tried yet

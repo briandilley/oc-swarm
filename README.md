@@ -144,7 +144,7 @@ It needs Docker, and nothing else has to be installed. For a Mac, see [Use a Mac
 **5. Connect OpenCode.** On your own computer, install the plugin:
 
 ```sh
-opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#main::path:plugin'
+opencode plugin add oc-swarm@latest
 ```
 
 If OpenCode is open, close it and open it again. New versions of the plugin
@@ -208,4 +208,5 @@ for a paid version. There is no account with us, and the swarm sends us nothing.
 Want to change something? [Work on the code](CONTRIBUTING.md) says how to start.
 
 OpenCode Swarm is an independent project, and isn't made by the people behind OpenCode. The
-[`opencode-swarm` npm package](https://www.npmjs.com/package/opencode-swarm) belongs to a different project.
+[`opencode-swarm` npm package](https://www.npmjs.com/package/opencode-swarm) belongs to a different project. Ours is
+[`oc-swarm`](https://www.npmjs.com/package/oc-swarm).

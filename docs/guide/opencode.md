@@ -18,10 +18,10 @@ native to [OpenCode](https://opencode.ai/), and has no fork of it:
 
 ## Connect it
 
-You need Git and OpenCode on macOS or Linux, tested with version 2.6.7. Install the plugin with one command:
+You need OpenCode on macOS or Linux, tested with version 2.6.7. Install the plugin with one command:
 
 ```sh
-opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#main::path:plugin'
+opencode plugin add oc-swarm@latest
 ```
 
 If OpenCode is open, close it. Then:
@@ -48,8 +48,8 @@ If the plugin's line is still in `cli.json`, from an earlier version, move it to
 }
 ```
 
-Have only one of the two in your settings. With both, only the first one runs, and OpenCode says **Plugin failed: oc-swarm** when it
-starts. Delete the line that you don't want.
+Have the plugin only once in your settings, from npm, from Git or as a copy. With more, only the first one runs, and OpenCode says **Plugin failed: oc-swarm** when it
+starts. Delete the lines that you don't want.
 
 ## Work with a remote agent
 
@@ -279,16 +279,16 @@ opencode plugin update
 In any other folder, it can say **No plugin updates available** although there is one.
 
 **To get the version of your server,** run `/swarm-details` in a remote session. It shows the version of the server and of your plugin. If they
-differ, it also has a command that gives your plugin the server's version. To find it, the plugin fetches the list of commits from GitHub.
-Without GitHub, it may only say something like `commit af79cc89`. If the command takes you to a version that isn't the newest, the plugin
-stays there. To get new ones again, [change its address](#change-the-address).
+differ, it also has a command that gives your plugin the server's version, or says that npm doesn't have that one. That is so for versions up to
+`0.1.0-beta.5`, and for servers built from what isn't a version yet. [From Git](#install-it-from-git), you can get those too. If the command takes you to a version that isn't the newest, the
+plugin stays there. To get new ones again, [install it as before](#choose-which-versions-you-get).
 
 ### Be asked first
 
-Install the plugin with an address that names no branch:
+Install the plugin without `@latest`:
 
 ```sh
-opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#path:plugin'
+opencode plugin add oc-swarm
 ```
 
 OpenCode then only says that there is a new version, and you install it:
@@ -297,7 +297,27 @@ OpenCode then only says that there is a new version, and you install it:
 2. Press Ctrl+U to update.
 3. Close OpenCode and open it again.
 
-### Change the address
+### Choose which versions you get
+
+| Install | You get |
+| --- | --- |
+| `oc-swarm@latest` | Stable versions, by themselves |
+| `oc-swarm` | Stable versions, when you say so |
+| `oc-swarm@beta` | Betas, when you say so |
+| `oc-swarm@0.1.0` | Only this version |
+
+**No stable version is out yet.** Until then, `oc-swarm@latest` and `oc-swarm` give you the newest beta, so don't use `oc-swarm@beta` yet.
+
+To change, run `opencode plugin add` with the other one, then open OpenCode again. It takes the place of the one you had.
+
+### Install it from Git
+
+OpenCode can also get the plugin from this repository instead of npm. You need Git for that. It's the way to get betas by themselves once
+there is a stable version:
+
+```sh
+opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#develop::path:plugin'
+```
 
 | Address | You get |
 | --- | --- |
@@ -305,24 +325,28 @@ OpenCode then only says that there is a new version, and you install it:
 | `git+https://github.com/briandilley/oc-swarm.git#path:plugin` | Stable versions, when you say so |
 | `git+https://github.com/briandilley/oc-swarm.git#develop::path:plugin` | Betas, by themselves |
 
-**No stable version is out yet,** so for now you get the newest commit of `main` instead.
+Until a stable version is out, the first two give you the newest commit of `main` instead.
 
-To change, add the new address and remove the old one, then open OpenCode again. This changes from stable versions to betas:
+**To change between Git and npm, or to another address,** add the new one and remove the old one, then open OpenCode again. This changes
+from Git to npm:
 
 ```sh
-opencode plugin add 'git+https://github.com/briandilley/oc-swarm.git#develop::path:plugin'
+opencode plugin add oc-swarm@latest
 opencode plugin remove 'git+https://github.com/briandilley/oc-swarm.git#main::path:plugin'
 ```
+
+For `/swarm-details`, the plugin fetches the list of commits from GitHub. Without GitHub, it may only say something like `commit af79cc89`.
 
 **With a copy of this repository,** run `./update` there, then `opencode service restart`.
 
 ## Remove the plugin
 
 1. Run `/swarm-sign-out`. That ends the token and deletes it from this computer.
-2. Remove the plugin with the address that you installed it with. `opencode plugin list` shows it in a folder where you have OpenCode open:
+2. Remove the plugin in the same words that you installed it with. `opencode plugin list` shows them under **SOURCE**, in a folder where you
+   have OpenCode open:
 
    ```sh
-   opencode plugin remove 'git+https://github.com/briandilley/oc-swarm.git#main::path:plugin'
+   opencode plugin remove oc-swarm@latest
    ```
 
    If you use a copy of this repository, delete its line from `opencode.json` instead.
