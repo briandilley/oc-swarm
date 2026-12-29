@@ -57,6 +57,25 @@ folder, nothing gets deleted, and the answer says where it is.
 
 Outside of that folder, only files of the account's number in the folders of `cron`, `at` and mail.
 
+## Accounts that stay
+
+**The program only works on Linux so far.** On a Mac, nobody in the background can delete accounts, not even root. So there, they are
+emptied and used again. These rules for that are already in the program, and its unit tests run on Linux. Making and emptying
+accounts on a Mac isn't written yet. [ADR 0067](../../docs/adr/0067-accounts-on-a-mac-stay-with-one-person.md) has the reasons.
+
+| Rule | Where |
+| --- | --- |
+| `make` also needs the ID of the person whose sandbox it is | `Request::parse` in `request.rs` |
+| The record of an account keeps that ID for good, and nobody else ever gets the account | `Records::reuse` in `records.rs` |
+| An account with anything in it that we don't know is never used again | `delete` in `accounts.rs`, `find_unknown` in `folders.rs`, and the list in `leftovers.rs` |
+| Empty accounts count towards the most that the administrator allows | `Records::add` in `records.rs` |
+
+The worker says whose sandbox it is, so whoever takes over the worker can also get at accounts that wait for somebody. They could
+open that person's sandboxes anyway.
+
+The record of an account without a sandbox is `account-` and its number, and says `empty`, or `spent` if nobody may get it. If an
+administrator removes such an account by hand, they delete this file too. Its number isn't given out again.
+
 ## If it's interrupted
 
 Each step is on disk before the next one begins, in `/var/lib/swarm-accounts`:

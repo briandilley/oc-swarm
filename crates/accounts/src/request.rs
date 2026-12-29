@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::accounts::FILES;
+use crate::{ACCOUNTS_STAY, accounts::FILES};
 
 /// Of the requests and answers. The worker says the same one.
 pub const VERSION: &str = "1";
@@ -24,7 +24,8 @@ pub enum Request {
     Check,
     List,
     Measure,
-    Make(Id),
+    /// Where accounts stay, also the person whose sandbox it is.
+    Make(Id, Option<Id>),
     /// The files come after the line, with these lengths.
     Start(Id, Size, [u64; FILES.len()]),
     Stop(Id),
@@ -43,10 +44,10 @@ pub struct Size {
 
 impl Request {
     pub fn read(worker: &UnixStream) -> Result<Self, String> {
-        Self::parse(&read_line(worker, LONGEST)?)
+        Self::parse(&read_line(worker, LONGEST)?, ACCOUNTS_STAY)
     }
 
-    fn parse(line: &str) -> Result<Self, String> {
+    fn parse(line: &str, accounts_stay: bool) -> Result<Self, String> {
         let words: Vec<_> = line.split(' ').collect();
         let [version, request @ ..] = &words[..] else {
             return Err(NOT_ALLOWED.into());
@@ -61,7 +62,10 @@ impl Request {
             ["check"] => Ok(Self::Check),
             ["list"] => Ok(Self::List),
             ["measure"] => Ok(Self::Measure),
-            ["make", id] => Ok(Self::Make(Id::parse(id)?)),
+            ["make", id] if !accounts_stay => Ok(Self::Make(Id::parse(id)?, None)),
+            ["make", id, person] if accounts_stay => {
+                Ok(Self::Make(Id::parse(id)?, Some(Id::parse(person)?)))
+            }
             ["start", id, memory, processes, processors, lengths @ ..] => {
                 let size = Size {
                     memory: number(memory)?,
@@ -94,7 +98,7 @@ fn number(text: &str) -> Result<u32, String> {
 
 const NOT_ALLOWED: &str = "The program for accounts doesn't know this request.";
 
-/// A sandbox's ID. Names of files come from it, so nothing else gets through.
+/// The ID of a sandbox or a person. Names of files come from it, so nothing else gets through.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Id(String);
 
@@ -108,7 +112,7 @@ impl Id {
         if text.len() == 36 && text.bytes().enumerate().all(fits) {
             Ok(Self(text.into()))
         } else {
-            Err("This isn't the ID of a sandbox.".into())
+            Err("This isn't the ID of a sandbox or a person.".into())
         }
     }
 }
@@ -189,7 +193,7 @@ mod tests {
             ("1 check".into(), Request::Check),
             ("1 list".into(), Request::List),
             ("1 measure".into(), Request::Measure),
-            (format!("1 make {ID}"), Request::Make(id())),
+            (format!("1 make {ID}"), Request::Make(id(), None)),
             (
                 format!("1 start {ID} 512 100 50 7 8 9"),
                 Request::Start(
@@ -206,7 +210,7 @@ mod tests {
             (format!("1 delete {ID}"), Request::Delete(id())),
         ] {
             assert!(line.len() <= MOST_BYTES);
-            assert_eq!(Request::parse(&line), Ok(request), "{line}");
+            assert_eq!(Request::parse(&line, false), Ok(request), "{line}");
         }
         for line in [
             "",
@@ -239,7 +243,24 @@ mod tests {
             &format!("1 start {ID} 512 100 50 7 8 67108864"),
             "1 start ../../etc 512 100 50 7 8 9",
         ] {
-            assert!(Request::parse(line).is_err(), "{line}");
+            assert!(Request::parse(line, false).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn asks_whose_sandbox_it_is_where_accounts_stay() {
+        let person = "1b1c2d3e-4f50-4a6b-8c7d-9e8f70615243";
+        let line = format!("1 make {ID} {person}");
+        let expected = Request::Make(Id::parse(ID).unwrap(), Some(Id::parse(person).unwrap()));
+        assert_eq!(Request::parse(&line, true), Ok(expected));
+        assert!(Request::parse(&line, false).is_err());
+        for line in [
+            &format!("1 make {ID}"),
+            &format!("1 make {ID} "),
+            &format!("1 make {ID} riley"),
+            &format!("1 make {ID} {person} {person}"),
+        ] {
+            assert!(Request::parse(line, true).is_err(), "{line}");
         }
     }
 
@@ -248,7 +269,7 @@ mod tests {
         let (most, file) = (u32::MAX, MOST_UPLOAD / 3);
         let line = format!("1 start {ID} {most} {most} {most} {file} {file} {file}");
         assert_eq!(line.len(), 104);
-        assert!(Request::parse(&line).is_ok());
+        assert!(Request::parse(&line, false).is_ok());
     }
 
     #[test]

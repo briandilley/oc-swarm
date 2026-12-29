@@ -4,6 +4,7 @@
 
 mod accounts;
 mod folders;
+mod leftovers;
 mod limits;
 mod programs;
 mod ranges;
@@ -42,6 +43,10 @@ const RECORDS: &str = "/var/lib/swarm-accounts";
 /// In seconds. Then Linux ends this program, so that a request that hangs doesn't keep its place for
 /// good. Whatever it left can be asked for again.
 const LONGEST_REQUEST: u32 = 600;
+
+/// Whether accounts are emptied and kept for their person instead of deleted. macOS doesn't let a program
+/// in the background delete any. See `docs/adr/0067-accounts-on-a-mac-stay-with-one-person.md`.
+const ACCOUNTS_STAY: bool = cfg!(target_os = "macos");
 
 /// The last line of an answer with several, so that the worker notices if some are missing.
 const END_OF_LIST: &str = "end";
@@ -121,7 +126,7 @@ fn work(worker: &UnixStream) -> Result<Done, String> {
             };
             let all = records.all()?.into_iter();
             let lines = all.map(|(id, record)| {
-                let (stage, folder) = (record.stage.name(), record.folder());
+                let (stage, folder) = (record.stage.name_for_worker(), record.folder());
                 let warning = warning(&record);
                 format!("{id} {stage} folder={}{warning}\n", folder.display())
             });
@@ -135,7 +140,9 @@ fn work(worker: &UnixStream) -> Result<Done, String> {
             });
             lines.chain([format!("{END_OF_LIST}\n")]).collect()
         }
-        Request::Make(id) => accounts::make(&settings, &records, &id).map(|()| String::new())?,
+        Request::Make(id, person) => {
+            accounts::make(&settings, &records, &id, person.as_ref()).map(|()| String::new())?
+        }
         Request::Stop(id) => accounts::stop(&records, &id).map(|()| String::new())?,
         Request::Delete(id) => accounts::delete(&records, &id).map(|()| String::new())?,
     };

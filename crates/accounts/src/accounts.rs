@@ -15,7 +15,7 @@ use nix::errno::Errno;
 
 use crate::{
     folders::{self, Used},
-    programs,
+    leftovers, programs,
     ranges::Ranges,
     records::{NOBODYS_NUMBER, Records, Stage},
     request::{Id, Size, Upload},
@@ -108,24 +108,37 @@ fn is_taken(parent: &OwnedFd, number: u32) -> Result<bool, String> {
         || look_up("group", &name)?.is_some())
 }
 
-/// Makes a sandbox's account and folders. Nothing runs in it yet.
-pub fn make(settings: &Settings, records: &Records, id: &Id) -> Result<(), String> {
+/// Makes a sandbox's account and folders. Nothing runs in it yet. Where accounts stay, it says whose
+/// sandbox it is, and may get an account that an earlier one of theirs had.
+pub fn make(
+    settings: &Settings,
+    records: &Records,
+    id: &Id,
+    person: Option<&Id>,
+) -> Result<(), String> {
     let _lock = records.lock(id)?;
-    match records.get(id)?.map(|record| record.stage) {
+    match records.get(id)? {
         None => {}
-        Some(Stage::Ready) => return Ok(()),
-        Some(Stage::Making | Stage::Deleting) => {
-            return Err("This sandbox isn't complete. Delete it first.".into());
+        Some(record) if record.person.as_ref() != person => {
+            return Err("This sandbox belongs to somebody else.".into());
         }
+        Some(record) if record.stage == Stage::Ready => return Ok(()),
+        Some(_) => return Err("This sandbox isn't complete. Delete it first.".into()),
     }
     let parent = open_folder(settings)?;
     let ranges = Ranges::read()?;
     check_nobody(&parent, &ranges)?;
     let is_taken = |number| is_taken(&parent, number);
     let most = settings.most_accounts;
-    let mut record = records.add(id, &settings.folder, most, &ranges, is_taken)?;
+    let reused = person.map(|person| records.reuse(id, person)).transpose()?;
+    let mut record = if let Some(record) = reused.flatten() {
+        record
+    } else {
+        let record = records.add(id, person, &settings.folder, most, &ranges, is_taken)?;
+        add_account(record.number, &home_of(settings, record.number))?;
+        record
+    };
     let number = record.number;
-    add_account(number, &home_of(settings, number))?;
 
     let folders = || {
         // Closed for the account too, until everything is in place.
@@ -241,6 +254,10 @@ pub fn delete(records: &Records, id: &Id) -> Result<(), String> {
     let Some(mut record) = records.get(id)? else {
         return Ok(());
     };
+    // Something stopped us right before the end.
+    if record.stage.is_emptied() {
+        return records.keep(id, &record);
+    }
     let (number, name) = (record.number, name_of(record.number));
     let path = record.folder();
     let folder = path.display();
@@ -266,6 +283,18 @@ pub fn delete(records: &Records, id: &Id) -> Result<(), String> {
         error => format!("Can't delete {folder}: {error}."),
     })?;
     clear_spools(number)?;
+    // If it was never made, there is nothing to keep.
+    if record.person.is_some() && number_of("passwd", &name)? == Some(number) {
+        let unknown = folders::find_unknown(&parent, &number.to_string(), &leftovers::KNOWN);
+        let unknown = unknown.map_err(|error| format!("Can't look into {folder}: {error}."))?;
+        record.stage = if let Some(left) = unknown {
+            eprintln!("{left:?} stays in {folder}, so nobody gets the account {name} any more.");
+            Stage::Spent
+        } else {
+            Stage::Empty
+        };
+        return records.keep(id, &record);
+    }
     remove_account(number, &name)?;
     records.remove(id)
 }

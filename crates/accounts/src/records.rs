@@ -23,6 +23,8 @@ use crate::{ranges::Ranges, request::Id, settings::is_plain};
 pub const NUMBERS: RangeInclusive<u32> = 70000..=99998;
 /// Nobody may have this one, because the signal that ends a sandbox reaches it too. See `programs`.
 pub const NOBODYS_NUMBER: u32 = 99999;
+/// Before the number of an account that has no sandbox now, in the name of its record.
+const KEPT: &str = "account-";
 /// The next number that no account had yet.
 const NEXT: &str = "next";
 const NUMBERS_LOCK: &str = "numbers.lock";
@@ -36,16 +38,43 @@ pub enum Stage {
     Ready,
     /// Some of it may be gone already.
     Deleting,
+    /// Nothing of its sandbox is left, and another one of the same person can get the account.
+    Empty,
+    /// Something stayed in it that we don't know, so nobody gets it any more.
+    Spent,
 }
 
 impl Stage {
-    const ALL: [Self; 3] = [Self::Making, Self::Ready, Self::Deleting];
+    const ALL: [Self; 5] = [
+        Self::Making,
+        Self::Ready,
+        Self::Deleting,
+        Self::Empty,
+        Self::Spent,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Making => "making",
             Self::Ready => "ready",
             Self::Deleting => "deleting",
+            Self::Empty => "empty",
+            Self::Spent => "spent",
+        }
+    }
+
+    /// Whether everything of its sandbox is gone, apart from the record that says whose it was.
+    pub fn is_emptied(self) -> bool {
+        matches!(self, Self::Empty | Self::Spent)
+    }
+
+    /// What the worker hears. A sandbox has the other two only if something stopped us in between, and
+    /// can then only be deleted.
+    pub fn name_for_worker(self) -> &'static str {
+        if self.is_emptied() {
+            Self::Deleting.name()
+        } else {
+            self.name()
         }
     }
 }
@@ -57,6 +86,8 @@ pub struct Record {
     pub stage: Stage,
     /// Where the sandbox's own folder is. The settings may say something else by now.
     pub parent: PathBuf,
+    /// Whose sandboxes may use the account, where accounts stay. Never changes.
+    pub person: Option<Id>,
 }
 
 impl Record {
@@ -69,19 +100,28 @@ impl Record {
         let mut words = text.strip_suffix('\n')?.split(' ');
         let number = words.next()?.parse().ok()?;
         let stage = words.next()?;
+        let stage = Stage::ALL.into_iter().find(|one| one.name() == stage)?;
         let parent = words.next().filter(|parent| is_plain(parent))?;
-        if words.next().is_some() || !NUMBERS.contains(&number) {
+        let person = match words.next() {
+            Some(person) => Some(Id::parse(person).ok()?),
+            None => None,
+        };
+        let is_complete = person.is_some() || !stage.is_emptied();
+        if words.next().is_some() || !is_complete || !NUMBERS.contains(&number) {
             return None;
         }
         Some(Self {
             number,
-            stage: Stage::ALL.into_iter().find(|one| one.name() == stage)?,
+            stage,
             parent: parent.into(),
+            person,
         })
     }
 }
 
-/// A folder that only root can open. A file for each sandbox is named after its ID.
+/// A folder that only root can open. A file for each sandbox is named after its ID, and one for each
+/// account without a sandbox after its number. An account never has both, because its file only gets
+/// another name.
 pub struct Records(PathBuf);
 
 impl Records {
@@ -130,6 +170,55 @@ impl Records {
         Ok(all)
     }
 
+    /// Those without a sandbox. Only looks while it has the lock for numbers.
+    fn kept(&self) -> Result<Vec<Record>, String> {
+        let entries = fs::read_dir(&self.0).map_err(|error| self.problem("records", &error))?;
+        let mut all = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| self.problem("records", &error))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(number) = name.strip_prefix(KEPT) else {
+                continue;
+            };
+            let record = Record::parse(&self.read(&name)?.unwrap_or_default());
+            let record = record
+                .filter(|record| record.stage.is_emptied() && record.number.to_string() == number);
+            let damaged = || format!("The record {} is damaged.", self.0.join(&name).display());
+            all.push(record.ok_or_else(damaged)?);
+        }
+        Ok(all)
+    }
+
+    /// The last step of deleting where accounts stay. The record says that it's emptied, and goes on
+    /// without the sandbox.
+    pub fn keep(&self, id: &Id, record: &Record) -> Result<(), String> {
+        let _lock = self.lock_file(NUMBERS_LOCK)?;
+        self.write(id, record)?;
+        self.rename(&id.to_string(), &format!("{KEPT}{}", record.number))
+    }
+
+    /// Gives a new sandbox an account that an earlier one of the same person had. Returns nothing if
+    /// there is none.
+    pub fn reuse(&self, id: &Id, person: &Id) -> Result<Option<Record>, String> {
+        let _lock = self.lock_file(NUMBERS_LOCK)?;
+        let fits = |one: &Record| one.stage == Stage::Empty && one.person.as_ref() == Some(person);
+        let all = self.kept()?.into_iter().filter(fits);
+        let Some(mut record) = all.min_by_key(|record| record.number) else {
+            return Ok(None);
+        };
+        // If something stops us in between, the sandbox has an emptied account, which can be deleted.
+        self.rename(&format!("{KEPT}{}", record.number), &id.to_string())?;
+        record.stage = Stage::Making;
+        self.write(id, &record)?;
+        Ok(Some(record))
+    }
+
+    fn rename(&self, from: &str, to: &str) -> Result<(), String> {
+        fs::rename(self.0.join(from), self.0.join(to))
+            .and_then(|()| self.save_names())
+            .map_err(|error| self.problem(from, &error))
+    }
+
     pub fn get(&self, id: &Id) -> Result<Option<Record>, String> {
         let name = id.to_string();
         let Some(text) = self.read(&name)? else {
@@ -142,7 +231,9 @@ impl Records {
 
     pub fn write(&self, id: &Id, record: &Record) -> Result<(), String> {
         let (number, stage) = (record.number, record.stage.name());
-        let text = format!("{number} {stage} {}\n", record.parent.display());
+        let person = record.person.iter().map(|person| format!(" {person}"));
+        let person: String = person.collect();
+        let text = format!("{number} {stage} {}{person}\n", record.parent.display());
         self.replace(&id.to_string(), &text)
     }
 
@@ -159,13 +250,22 @@ impl Records {
     pub fn add(
         &self,
         id: &Id,
+        person: Option<&Id>,
         parent: &Path,
         most: usize,
         ranges: &Ranges,
         is_taken: impl Fn(u32) -> Result<bool, String>,
     ) -> Result<Record, String> {
         let _lock = self.lock_file(NUMBERS_LOCK)?;
-        let all = self.all()?;
+        let (all, kept) = (self.all()?, self.kept()?);
+        if all.len() + kept.len() >= most && !kept.is_empty() {
+            return Err(format!(
+                "This host already has {most} accounts for sandboxes, as many as its administrator \
+                 allows. {} of them are empty, but only the people who had them before can use those \
+                 again. An administrator can remove accounts on the host itself, or allow more.",
+                kept.len()
+            ));
+        }
         if all.len() >= most {
             return Err(format!(
                 "This host already has {most} sandboxes directly on it, as many as its \
@@ -179,7 +279,8 @@ impl Records {
                 .map_err(|_| format!("The file {} is damaged.", self.0.join(NEXT).display()))?,
             None => *NUMBERS.start(),
         };
-        let used = all.iter().map(|(_, record)| record.number + 1).max();
+        let all = all.iter().map(|(_, record)| record).chain(&kept);
+        let used = all.map(|record| record.number + 1).max();
         let (mut number, mut any_covered) = (next.max(used.unwrap_or(0)), false);
         loop {
             if !NUMBERS.contains(&number) {
@@ -204,6 +305,7 @@ impl Records {
             number,
             stage: Stage::Making,
             parent: parent.into(),
+            person: person.cloned(),
         };
         self.write(id, &record)?;
         Ok(record)
@@ -318,7 +420,7 @@ mod tests {
     }
 
     fn add(records: &Records, one: u32) -> Result<u32, String> {
-        let record = records.add(&id(one), Path::new("/a"), 5, &none(), |_| Ok(false));
+        let record = records.add(&id(one), None, Path::new("/a"), 5, &none(), |_| Ok(false));
         record.map(|record| record.number)
     }
 
@@ -331,7 +433,7 @@ mod tests {
         assert_eq!(add(&records, 3), Ok(70002));
 
         let is_taken = |number| Ok(number < 70005);
-        let record = records.add(&id(4), Path::new("/a"), 5, &none(), is_taken);
+        let record = records.add(&id(4), None, Path::new("/a"), 5, &none(), is_taken);
         let record = record.unwrap();
         assert_eq!(record.number, 70005);
         // Not even if the file with the next one is gone.
@@ -355,7 +457,7 @@ mod tests {
         let (_folder, records) = records();
         let add = |one, range: std::ops::Range<u64>| {
             let ranges = Ranges(vec![range]);
-            let record = records.add(&id(one), Path::new("/a"), 5, &ranges, |_| Ok(false));
+            let record = records.add(&id(one), None, Path::new("/a"), 5, &ranges, |_| Ok(false));
             record.map(|record| record.number)
         };
         let problem = add(1, 65536..131_072).unwrap_err();
@@ -390,10 +492,123 @@ mod tests {
             "70000 ready /\n",
             "70000 ready /a/..\n",
             "70000 ready /a b\n",
+            // Nobody could say whose it was.
+            "70000 empty /a\n",
+            "70000 spent /a\n",
         ] {
             fs::write(&path, bad).unwrap();
             assert!(records.get(&id(1)).is_err(), "{bad}");
             assert!(records.all().is_err(), "{bad}");
+        }
+    }
+
+    const ALEX: u32 = 101;
+    const RILEY: u32 = 102;
+
+    /// Makes a sandbox for a person as the program does where accounts stay. Returns the number.
+    fn make_for(records: &Records, one: u32, person: u32) -> Result<u32, String> {
+        let (one, person) = (id(one), id(person));
+        if let Some(record) = records.reuse(&one, &person)? {
+            assert_eq!(
+                (record.stage, records.get(&one)?),
+                (Stage::Making, Some(record.clone()))
+            );
+            return Ok(record.number);
+        }
+        let (parent, ranges) = (Path::new("/a"), none());
+        let record = records.add(&one, Some(&person), parent, 3, &ranges, |_| Ok(false))?;
+        Ok(record.number)
+    }
+
+    fn keep(records: &Records, one: u32, stage: Stage) {
+        let mut record = records.get(&id(one)).unwrap().unwrap();
+        record.stage = stage;
+        records.keep(&id(one), &record).unwrap();
+        assert_eq!(records.get(&id(one)), Ok(None));
+    }
+
+    #[test]
+    fn an_account_that_stays_is_only_used_again_for_its_person() {
+        let (_folder, records) = records();
+        assert_eq!(make_for(&records, 1, ALEX), Ok(70000));
+        // While it has a sandbox, not even another one of the same person gets it.
+        assert_eq!(make_for(&records, 2, ALEX), Ok(70001));
+        keep(&records, 1, Stage::Empty);
+        assert_eq!(records.all().unwrap().len(), 1);
+        assert_eq!(make_for(&records, 3, RILEY), Ok(70002));
+        assert_eq!(make_for(&records, 4, ALEX), Ok(70000));
+        assert_eq!(records.get(&id(4)).unwrap().unwrap().person, Some(id(ALEX)));
+
+        // Somebody else stays shut out, also after many sandboxes.
+        for one in 5..8 {
+            keep(&records, one - 1, Stage::Empty);
+            assert_eq!(records.reuse(&id(one), &id(RILEY)), Ok(None));
+            assert_eq!(make_for(&records, one, ALEX), Ok(70000));
+        }
+    }
+
+    #[test]
+    fn an_account_with_something_unknown_is_never_used_again() {
+        let (_folder, records) = records();
+        assert_eq!(make_for(&records, 1, ALEX), Ok(70000));
+        keep(&records, 1, Stage::Spent);
+        assert_eq!(make_for(&records, 2, ALEX), Ok(70001));
+    }
+
+    #[test]
+    fn empty_accounts_count_too() {
+        let (_folder, records) = records();
+        for (one, stage) in [(1, Stage::Empty), (2, Stage::Spent), (3, Stage::Empty)] {
+            make_for(&records, one, ALEX + one).unwrap();
+            keep(&records, one, stage);
+        }
+        let problem = make_for(&records, 4, RILEY + 9).unwrap_err();
+        assert!(problem.contains("already has 3 accounts"), "{problem}");
+        assert!(problem.contains("3 of them are empty"), "{problem}");
+        // Their own people don't need new ones.
+        assert_eq!(make_for(&records, 4, ALEX + 1), Ok(70000));
+        // Their numbers stay theirs, also if the file with the next one is gone.
+        fs::remove_file(records.0.join(NEXT)).unwrap();
+        let record = records.add(&id(5), None, Path::new("/a"), 9, &none(), |_| Ok(false));
+        assert_eq!(record.unwrap().number, 70003);
+    }
+
+    /// As if the power went between two steps.
+    #[test]
+    fn an_account_is_in_one_place_at_any_time() {
+        let (_folder, records) = records();
+        make_for(&records, 1, ALEX).unwrap();
+        let mut record = records.get(&id(1)).unwrap().unwrap();
+        record.stage = Stage::Empty;
+        // Emptied, but still under the name of its sandbox. So the sandbox can be deleted again.
+        records.write(&id(1), &record).unwrap();
+        assert_eq!(records.kept(), Ok(Vec::new()));
+        assert_eq!(records.reuse(&id(2), &id(ALEX)), Ok(None));
+        assert_eq!(record.stage.name_for_worker(), "deleting");
+        records.keep(&id(1), &record).unwrap();
+        assert_eq!(records.all(), Ok(Vec::new()));
+        assert_eq!(records.kept(), Ok(vec![record]));
+    }
+
+    #[test]
+    fn damaged_records_of_empty_accounts_are_never_guessed() {
+        let (_folder, records) = records();
+        make_for(&records, 1, ALEX).unwrap();
+        keep(&records, 1, Stage::Empty);
+        let path = records.0.join("account-70000");
+        let good = fs::read_to_string(&path).unwrap();
+        assert_eq!(good, format!("70000 empty /a {}\n", id(ALEX)));
+        for (from, to) in [
+            ("70000", "70001"),
+            ("empty", "ready"),
+            (" /a", ""),
+            ("0b1c", "0B1C"),
+            ("\n", ""),
+            ("\n", " x\n"),
+        ] {
+            fs::write(&path, good.replacen(from, to, 1)).unwrap();
+            assert!(records.reuse(&id(2), &id(ALEX)).is_err(), "{from} {to}");
+            assert!(make_for(&records, 2, RILEY).is_err(), "{from} {to}");
         }
     }
 

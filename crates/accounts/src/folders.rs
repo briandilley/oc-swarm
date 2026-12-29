@@ -20,6 +20,8 @@ use nix::{
     unistd::{Gid, Uid, UnlinkatFlags, fchown, fsync, symlinkat, unlinkat},
 };
 
+use crate::leftovers::Known;
+
 /// How many folders in each other `measure` keeps open, two files for each. Linux allows 1024.
 const DEEPEST: usize = 400;
 
@@ -226,6 +228,41 @@ pub fn remove(within: &OwnedFd, name: &str) -> nix::Result<()> {
     fsync(within)
 }
 
+/// The path of the first thing in a folder that isn't one of these folders. It only goes into those, so
+/// nothing in there can make this take long. Returns nothing if there is only what is known, or no
+/// such folder.
+pub fn find_unknown(within: &OwnedFd, name: &str, known: &[Known]) -> nix::Result<Option<String>> {
+    let name = CString::new(name).map_err(|_| Errno::EINVAL)?;
+    match open_within(within, &name) {
+        Ok(folder) => find_unknown_in(&folder, "", known),
+        Err(Errno::ENOENT) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn find_unknown_in(folder: &OwnedFd, at: &str, known: &[Known]) -> nix::Result<Option<String>> {
+    for name in names(folder)? {
+        let name = name?;
+        let path = format!("{at}{}", name.to_string_lossy());
+        let Some(one) = known.iter().find(|one| one.path == path) else {
+            return Ok(Some(path));
+        };
+        let below = format!("{path}/");
+        let inner = open_within(folder, &name);
+        match inner.and_then(|inner| find_unknown_in(&inner, &below, known)) {
+            Ok(None) => {}
+            Ok(found) => return Ok(found),
+            Err(Errno::EACCES | Errno::EPERM) if one.is_closed => {}
+            // It isn't a folder, or it's one that we could look into so far.
+            Err(Errno::ENOTDIR | Errno::ELOOP | Errno::EXDEV | Errno::EACCES | Errno::EPERM) => {
+                return Ok(Some(path));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
 /// Opens a folder that is really in there: no link, and no other file system, not even another part
 /// of the same one that is mounted there.
 fn open_within(folder: &OwnedFd, name: &CStr) -> nix::Result<OwnedFd> {
@@ -322,7 +359,12 @@ fn move_up(folder: &OwnedFd, name: &CStr, top: &OwnedFd, moved: &mut u64) -> nix
 
 #[cfg(test)]
 mod tests {
-    use std::{os::fd::OwnedFd, time::Duration};
+    use std::{
+        os::unix::fs::{PermissionsExt, symlink},
+        time::Duration,
+    };
+
+    use nix::unistd::geteuid;
 
     use super::*;
 
@@ -338,5 +380,75 @@ mod tests {
         let used = measure("own", Duration::ZERO).unwrap();
         assert!(used.bytes < 100_000 && !used.is_all, "{used:?}");
         assert_eq!(measure("other", Duration::ZERO), None);
+    }
+
+    #[test]
+    fn finds_whatever_may_not_stay() {
+        const KNOWN: [Known; 4] = [
+            Known {
+                path: "home",
+                is_closed: false,
+            },
+            Known {
+                path: "home/Library",
+                is_closed: false,
+            },
+            Known {
+                path: "home/Library/Caches",
+                is_closed: false,
+            },
+            Known {
+                path: "home/Library/Containers",
+                is_closed: true,
+            },
+        ];
+        let folder = tempfile::tempdir().unwrap();
+        let at = |path: &str| folder.path().join("own").join(path);
+        let parent = OwnedFd::from(File::open(folder.path()).unwrap());
+        let find = || find_unknown(&parent, "own", &KNOWN).unwrap();
+        assert_eq!(find(), None);
+        for known in ["home/Library/Caches", "home/Library/Containers"] {
+            fs::create_dir_all(at(known)).unwrap();
+        }
+        assert_eq!(find(), None);
+
+        // Also where only root could put something, and in folders that may stay.
+        for path in [
+            "note",
+            "home/.zshrc",
+            "home/Library/Caches/x",
+            "home/Library/Containers/x",
+        ] {
+            fs::write(at(path), "").unwrap();
+            assert_eq!(find().as_deref(), Some(path));
+            fs::remove_file(at(path)).unwrap();
+            fs::create_dir(at(path)).unwrap();
+            assert_eq!(find().as_deref(), Some(path));
+            fs::remove_dir(at(path)).unwrap();
+        }
+        // Something else with the name of a folder that may stay.
+        let caches = at("home/Library/Caches");
+        fs::remove_dir(&caches).unwrap();
+        fs::write(&caches, "").unwrap();
+        assert_eq!(find().as_deref(), Some("home/Library/Caches"));
+        fs::remove_file(&caches).unwrap();
+        symlink(folder.path(), &caches).unwrap();
+        assert_eq!(find().as_deref(), Some("home/Library/Caches"));
+        fs::remove_file(&caches).unwrap();
+        fs::create_dir(&caches).unwrap();
+
+        // Root can look into everything on Linux.
+        if geteuid().is_root() {
+            return;
+        }
+        let close = |path: &str, mode| {
+            fs::set_permissions(at(path), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        close("home/Library/Containers", 0o000);
+        assert_eq!(find(), None);
+        close("home/Library/Caches", 0o000);
+        assert_eq!(find().as_deref(), Some("home/Library/Caches"));
+        close("home/Library/Caches", 0o700);
+        close("home/Library/Containers", 0o700);
     }
 }
