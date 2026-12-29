@@ -89,12 +89,18 @@ async function whereItIs() {
   }
 }
 
-/** OpenCode's public API, as every client gets it. */
-async function api(method: string, path: string, body?: object) {
+/** What a client needs for OpenCode's API. This starts OpenCode twice, and nothing here goes on meanwhile. */
+async function reach() {
   const url = await whereItIs()
   const login = Buffer.from(`opencode:${laptop.run("service", "get", "password").trim()}`).toString("base64")
   // The commands above keep Node from hearing that a restart closed its connections. It would use one again.
   await sleep(20)
+  return { url, login }
+}
+
+/** OpenCode's public API, as every client gets it. */
+async function api(method: string, path: string, body?: object, known?: Awaited<ReturnType<typeof reach>>) {
+  const { url, login } = known ?? (await reach())
   const response = await fetch(`${url}/api${path}`, {
     method,
     headers: { authorization: `Basic ${login}`, "content-type": "application/json" },
@@ -1031,6 +1037,7 @@ test("a question of a remote agent only opens in the terminal once Alex stops ty
   await session.send("One")
   await session.ends("Agent: One")
   const terminal = await laptop.opencode("project", "--session", session.id)
+  const known = await reach()
   await terminal.type("My next")
   await session.send("$ echo asked")
   const typing = async (key = ".") => {
@@ -1038,15 +1045,15 @@ test("a question of a remote agent only opens in the terminal once Alex stops ty
     await sleep(200)
     assert.doesNotMatch(terminal.text(), /Allow once/)
   }
+  // Never stops for as long as a second, because then the question may come.
+  const typeUntil = async (what: string, look: () => unknown) => {
+    for (const deadline = Date.now() + PATIENCE; !(await look()); await typing())
+      if (Date.now() > deadline) throw new Error(`never: ${what}, but:\n${(await session.story()).join("\n")}\n${terminal.text()}`)
+  }
   // It waits for an answer already, which other apps show.
-  await until("form", async () => {
-    await typing()
-    return (await api("GET", `${session.at}/form`)).body.data[0]
-  }).catch(async (error) => {
-    throw new Error(`${error.message}, but:\n${(await session.story()).join("\n")}\n${terminal.text()}`)
-  })
+  await typeUntil("form", async () => (await api("GET", `${session.at}/form`, undefined, known)).body.data[0])
   // The line at the bottom says it all the time.
-  await terminal.shows("This session has a question for you stop typing to see it")
+  await typeUntil("line", () => terminal.line().includes("This session has a question for you stop typing to see it"))
   for (let i = 0; i < 10; i++) {
     await typing()
     assert.match(terminal.line(), /This session has a question for you/)
