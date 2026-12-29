@@ -37,6 +37,13 @@ const OF_ONE = any(
   `session/${ONE}/(form|inbox|message|permission)/${ONE}|session/${ONE}/form/${ONE}/reply|experimental/session/${ONE}/wait`,
 )
 
+/**
+ * What can be the ID of a session that OpenCode made: `ses_` and 26 letters. A program can choose any other for its own,
+ * so all texts that begin like one are looked up, also the whole content of a file. But if that fails for one that isn't
+ * like this, it's no reason to refuse the file.
+ */
+const LIKE_AN_ID = /^ses\S{0,200}$/
+
 /** Every text in what a tool was given, or in what it asks for. */
 const textsIn = (value: unknown): string[] => {
   if (typeof value === "string") return [value]
@@ -68,7 +75,7 @@ export function callOf(resource: string, input: { url?: string; directory?: stri
 
 /** `isRemote` says it for one session, and rejects if there is none with this ID. */
 export function keepApart({ location, tool }: Context, isRemote: (id: string) => Promise<boolean>) {
-  /** Which of these texts are sessions. Without an answer, one counts as remote. */
+  /** Which of these texts are sessions. Without an answer, what can be one counts as remote. */
   const sessionsIn = async (texts: string[]) => {
     const [remote, others] = [new Set<string>(), new Set<string>()]
     // Any text that begins like this can be the ID of one.
@@ -78,7 +85,9 @@ export function keepApart({ location, tool }: Context, isRemote: (id: string) =>
         ;((await isRemote(id)) ? remote : others).add(id)
       } catch (error) {
         const isGone = (error as { _tag?: string } | undefined)?._tag === "SessionNotFoundError"
-        if (!isGone) remote.add(id)
+        if (!isGone) {
+          if (LIKE_AN_ID.test(id)) remote.add(id)
+        }
         // Then OpenCode says so itself.
         else if (id.startsWith("ses_")) others.add(id)
       }

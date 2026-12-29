@@ -2,7 +2,7 @@
 
 import { createHash } from "node:crypto"
 import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises"
-import { isAbsolute, join, relative, sep } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
 import { Rpc } from "@opencode/plugin/rpc"
 
@@ -63,10 +63,16 @@ export async function prepareFolder(machine: string, servers: string[]) {
   if (now !== before) await writeFile(file, now, { mode: 0o600 })
 }
 
+/**
+ * Where a path really is: without links, and with the letters that it has there, because macOS takes any. Of one that
+ * isn't there yet, this goes for the part that is.
+ */
+const placeOf = (path: string): Promise<string> =>
+  realpath(path).catch(async () => (dirname(path) === path ? path : join(await placeOf(dirname(path)), basename(path))))
+
 /** The name of the machine that a folder belongs to, if it is one of those. */
 export async function machineAt(directory: string) {
-  const root = await realpath(ROOT).catch(() => ROOT)
-  const from = relative(root, await realpath(directory).catch(() => directory))
+  const from = relative(await placeOf(ROOT), await placeOf(resolve(directory)))
   return from && !from.startsWith("..") && !isAbsolute(from) ? from.split(sep)[0] : undefined
 }
 

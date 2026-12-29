@@ -2,7 +2,7 @@
 // still can. `npm run test:newer` runs this with a newer OpenCode, whose API agents can call.
 
 import assert from "node:assert/strict"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { after, before, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -150,6 +150,25 @@ test("OpenCode's own tools don't reach a remote session, and other sessions as b
   await until("the search", async () => (await search("Between")).includes(here))
   const found = await search("words")
   assert.ok(!found.includes(there) && !found.includes("Remote"), found)
+})
+
+test("a local agent still writes files that begin like the ID of a session", async () => {
+  await remote("Remote words")
+  const texts = {
+    long: `sessions:\n${"  - name: one\n".repeat(15_000)}`,
+    line: `ses_${"x".repeat(200_000)}`,
+    nul: "sessions:\0one",
+    half: "ses_\ud800",
+    word: "sessions",
+  }
+  for (const [name, content] of Object.entries(texts)) {
+    const id = await local()
+    await api("POST", `/session/${id}/prompt`, { text: `write ${JSON.stringify({ path: `${name}.txt`, content })}` })
+    await until("the end", async () => (await messagesOf(id))[0]?.type === "idle")
+    const written = await readFile(join(project(), `${name}.txt`), "utf8").catch(() => ai.returned.slice(0, 500))
+    // A file can't have half a character.
+    assert.ok(written === content.toWellFormed(), `${name}: ${written.slice(0, 500)}`)
+  }
 })
 
 test("the API of OpenCode doesn't open a remote session to agents", async (t) => {

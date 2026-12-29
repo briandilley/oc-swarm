@@ -2,17 +2,19 @@
 
 import assert from "node:assert/strict"
 import { mkdtempSync, rmSync } from "node:fs"
-import { mkdir } from "node:fs/promises"
+import { mkdir, readdir, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { after, test } from "node:test"
 
 const home = mkdtempSync(join(tmpdir(), "apart-"))
 process.env.XDG_DATA_HOME = home
 const { keepApart, NOT_YOURS, UNSURE } = await import("../src/apart.ts")
-const { folderOf } = await import("../src/native-session.ts")
+const { folderOf, machineAt } = await import("../src/native-session.ts")
 
 const [REMOTE, LOCAL, BROKEN] = ["ses_remote", "ses_local", "ses_broken"]
+/** A program chose this ID for a session on a machine. */
+const CHOSEN = "ses of a program"
 type Hook = (event: object) => Promise<void>
 const hooks: Record<string, Hook> = {}
 const context = {
@@ -20,9 +22,9 @@ const context = {
   tool: { hook: async (name: string, hook: Hook) => void (hooks[name] = hook) },
 }
 const apart = keepApart(context as never, async (id) => {
-  if (id === BROKEN) throw new Error("the database is busy")
-  if (id !== REMOTE && id !== LOCAL) throw Object.assign(new Error("none"), { _tag: "SessionNotFoundError" })
-  return id === REMOTE
+  if (id === BROKEN || /^sessions:|x{300}/.test(id)) throw new Error("the database is busy")
+  if (![REMOTE, LOCAL, CHOSEN].includes(id)) throw Object.assign(new Error("none"), { _tag: "SessionNotFoundError" })
+  return id !== LOCAL
 })
 
 /** What OpenCode says about a call, with only the beginning of a long text. */
@@ -105,6 +107,45 @@ test("no tool gets a remote session, and only OpenCode's own ones no folder of a
   const asks = { action: "opencode_session_move", resources: ["/home/alex"], metadata: { input: { sessionID: REMOTE } } }
   assert.equal(await apart.refusal(asks), NOT_YOURS)
   assert.equal(await apart.refusal({ action: "opencode_session_create", resources: [folderOf("Linux containers")] }), NOT_YOURS)
+})
+
+test("a file can begin like the ID of a session, also if that can't be looked up", async () => {
+  await apart.before()
+  const write = (content: string) => hooks["execute.before"]!({ tool: "write", input: { path: "a.yml", content } })
+  await write("sessions:\n  - one")
+  await write(`sessions:${"y".repeat(200_000)}`)
+  await write(`ses_${long}`)
+  await assert.rejects(write(BROKEN), { message: NOT_YOURS })
+  await assert.rejects(write(CHOSEN), { message: NOT_YOURS })
+})
+
+test("the folder of a machine is the same one, however it is written", async () => {
+  const machine = folderOf("Linux containers")
+  await mkdir(machine, { recursive: true })
+  const link = join(home, "link")
+  await symlink(dirname(machine), link)
+  const [name, other] = ["Linux containers", join(home, "other")]
+  assert.equal(await machineAt(machine), name)
+  assert.equal(await machineAt(join(link, name)), name)
+  assert.equal(await machineAt(`${machine}/../${name}/.`), name)
+  // Also below it, where nothing is yet.
+  for (const place of [machine, join(link, name), `${other}/../link/${name}`])
+    assert.equal(await machineAt(join(place, "new/one")), name, place)
+  assert.equal(await machineAt(join(link, "New machine")), "New machine")
+  for (const place of [home, other, dirname(machine), link, `${machine}/../..`, `${dirname(machine)}-2/${name}`])
+    assert.equal(await machineAt(place), undefined, place)
+})
+
+test("the folder of a machine is the same one in other letters, where the system says so", async (t) => {
+  const machine = folderOf("Linux containers")
+  const loud = join(dirname(home), basename(home).toUpperCase())
+  if (!(await readdir(loud).catch(() => undefined))) return t.skip("this system tells letters apart")
+  const name = "Linux containers"
+  assert.equal(await machineAt(machine.replace(home, loud).replace(name, "LINUX Containers")), name)
+  assert.equal(await machineAt(join(loud, "LINK", "linux containers")), name)
+  // What isn't there yet has the letters that were given, and is still below it.
+  assert.equal(await machineAt(join(loud, "LINK", "linux containers", "new/one")), name)
+  assert.equal(await call("POST /api/session", { location: { directory: join(loud, "LINK/linux containers/new") } }), NOT_YOURS)
 })
 
 test("a search leaves out what is in remote sessions", async () => {
