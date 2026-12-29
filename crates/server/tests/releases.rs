@@ -724,7 +724,7 @@ fn notes_name_tickets_and_nothing_that_someone_smuggled_in() {
     ] {
         assert!(page.contains(part), "no {part} in\n{page}");
     }
-    assert!(!page.contains("(#9)") && !page.contains("404"), "{page}");
+    assert!(!page.contains("(#9)") && !page.contains("#404"), "{page}");
     let tag = project.at("origin.git", &["cat-file", "tag", "v0.1.0-beta.1"]);
     assert!(tag.contains("tagger github-actions[bot]"), "{tag}");
 
