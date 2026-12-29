@@ -163,7 +163,7 @@ machine() {
     -kernel "$folder/disks/kernel" -initrd "$folder/disks/initrd" \
     -append "root=/dev/vda rw quiet console=$console machine=$1" -serial "file:$folder/console-$1" \
     -drive "file=$folder/disks/$1,format=qcow2,if=virtio,cache=unsafe" \
-    -netdev "user,id=internet,restrict=on,guestfwd=tcp:10.0.2.100:443-$pipe/internet,guestfwd=tcp:10.0.2.100:81-$pipe/control" \
+    -netdev "user,id=internet,restrict=on,guestfwd=tcp:10.0.2.100:443-$pipe/internet,guestfwd=tcp:10.0.2.100:81-$pipe/control,guestfwd=tcp:10.0.2.100:80-$pipe/ai" \
     -device "virtio-net-pci,netdev=internet,mac=52:54:00:00:00:0$number" \
     -netdev "stream,id=link,server=off,addr.type=unix,addr.path=$state/link" \
     -device "virtio-net-pci,netdev=link,mac=52:54:00:00:01:0$number" > "$folder/qemu-$1" 2>&1 &
@@ -244,6 +244,11 @@ publish() {
       > "$folder/lines" 2> "$said" || wrong "the program of $1 can't be built"
     cat "$folder/lines" >> "$to/oc-swarm-downloads.txt"
     echo "$1 ${COMMIT:-$(commit_of "$1")}" >> "$state/commits"
+    npm=$state/npm/$1
+    mkdir -p "$npm"
+    node plugin/npm/pack.mjs "$1" "${COMMIT:-$(commit_of "$1")}" "$npm" > "$said" 2>&1 || wrong "the plugin of $1 can't be packed"
+    mv "$npm/oc-swarm-$1.tgz" "$npm/plugin.tgz"
+    tar -xzOf "$npm/plugin.tgz" package/package.json > "$npm/package.json"
   fi
   { echo "$1"; grep -vFx "$1" "$state/newest" 2>/dev/null || :; } > "$state/newest.new"
   mv "$state/newest.new" "$state/newest"
@@ -329,6 +334,21 @@ hub=127.0.0.1:$(cat "$state/registry")/library/postgres:17-alpine
 docker tag postgres:17-alpine "$hub"
 docker push -q "$hub" > "$said" 2>&1 || wrong "the database can't be pushed"
 docker image rm "$hub" >/dev/null
+
+# OpenCode as npm has it, with the checksum in the plugin's lock file. $OPENCODE is where the machines find it.
+arch=x64
+[ "$(uname -m)" != aarch64 ] || arch=arm64
+about=$(node -p "const one = require('./plugin/package-lock.json').packages['node_modules/@opencode/cli-linux-$arch']; one.resolved + ' ' + one.integrity")
+OPENCODE=${about%% *}
+OPENCODE=${OPENCODE#https://registry.npmjs.org}
+file=$built/${OPENCODE##*/}
+[ -f "$file" ] || curl -fsSL -o "$file" "${about%% *}"
+if [ "sha512-$(openssl dgst -sha512 -binary "$file" | base64 | tr -d '\n')" != "${about#* }" ]; then
+  rm "$file"
+  wrong "OpenCode has another checksum"
+fi
+mkdir -p "$state/hosts/registry.npmjs.org${OPENCODE%/*}"
+cp "$file" "$state/hosts/registry.npmjs.org$OPENCODE"
 
 publish "$A"
 for step in $steps; do
