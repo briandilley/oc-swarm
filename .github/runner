@@ -1,0 +1,46 @@
+#!/bin/sh
+# What complete-check.yml needs around ./check on one of GitHub's computers. It changes the whole computer, so never run
+# it on one that you keep. A virtual machine with Ubuntu 24.04 does for trying it.
+#   .github/runner prepare          installs QEMU, lets this user have virtual machines, and makes room
+#   .github/runner pack <file>      saves what `./check --part build` has built
+#   .github/runner unpack <file>    has it here as if it was built here, before anything else
+set -eu
+cd "$(dirname "$0")/.."
+
+prepare() {
+  # The largest parts need about 18 GB, and GitHub only promises 14. Nothing here uses these programs for Android, .NET,
+  # Haskell, Swift, Python and CodeQL, which take more than that. Anywhere else, they belong to someone.
+  if [ -n "${GITHUB_ACTIONS-}" ]; then
+    df -h /
+    sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /usr/share/miniconda \
+      /opt/hostedtoolcache/CodeQL
+  fi
+  sudo apt-get update -q >/dev/null
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends \
+    qemu-system-x86 qemu-utils e2fsprogs >/dev/null
+  # Only this user is here.
+  sudo chmod 666 /dev/kvm
+  # Chrome drops all its connections when this computer gets another address. The network card of each new container would
+  # get one by itself. Containers still get theirs, because that is another network.
+  sudo sysctl -q net.ipv6.conf.default.addr_gen_mode=1
+  df -h / /mnt 2>/dev/null || df -h /
+}
+
+pack() {
+  # Downloads and disks of the tests aren't among it. Neither is what only building needs.
+  tar -c --exclude='target/*/incremental' --exclude='target/*/examples' web/dist target/debug target/sandbox \
+    target/phones-keeper target/*-unknown-linux-musl target/*.tar.gz | zstd -q -T0 -3 -f -o "$1"
+  ls -lh "$1"
+}
+
+unpack() {
+  # Cargo builds everything again whose source is newer than the program, and all of this was just fetched.
+  find . \( -path ./target -o -path ./.git \) -prune -o -type f -exec touch -d 2020-01-01 {} +
+  zstd -dc "$1" | tar -x
+}
+
+case ${1-} in
+  prepare) prepare ;;
+  pack | unpack) "$1" "$2" ;;
+  *) echo "See the first lines of .github/runner." >&2; exit 1 ;;
+esac

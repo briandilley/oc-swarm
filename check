@@ -3,8 +3,32 @@
 # OpenSSL and Docker, and on Linux also QEMU and KVM for the tests of virtual machines.
 #   ./check --complete
 # stops at once where it would leave some of them out. A stable version needs all.
+#   ./check --parts
+# says what it consists of. GitHub runs these beside each other, each on a computer of its own.
+#   ./check --complete --part sessions-1
+# runs only that one, after `./check --part build` has built everything for all of them.
 set -eu
 cd "$(dirname "$0")"
+
+# In this order. `quick` and `build` need nothing before them, and the others need `build`. Those with
+# "machine" in their name need virtual machines.
+PARTS="quick build rust sessions-1 sessions-2 sessions-3 machines machine-server machine-sessions-1
+machine-sessions-2 machine-sessions-3 pages plugin plugin-remote machine-pages machine-plugin
+machine-plugin-remote images update"
+
+complete='' only=''
+while [ $# != 0 ]; do
+  case $1 in
+    --complete) complete=yes ;;
+    --parts) echo "$PARTS" | tr ' ' '\n' && exit ;;
+    --part)
+      only=${2-}
+      echo "$PARTS" | tr ' ' '\n' | grep -Fqx -- "$only" || { echo "Say which part: ./check --parts" >&2; exit 1; }
+      shift ;;
+    *) echo "See the first lines of ./check." >&2; exit 1 ;;
+  esac
+  shift
+done
 
 # Virtual machines need QEMU and a processor that helps it.
 no_machines=
@@ -17,103 +41,213 @@ elif ! command -v mkfs.ext4 >/dev/null && ! [ -x /usr/sbin/mkfs.ext4 ]; then
 elif ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; then
   no_machines="/dev/kvm is missing or not allowed"
 fi
-if [ "${1-}" = --complete ] && [ -n "$no_machines" ]; then
+if [ -n "$complete" ] && [ -n "$no_machines" ]; then
   echo "Not everything can be checked here, because $no_machines. Use Linux with QEMU and /dev/kvm." >&2
   exit 1
 fi
 
-node docs/check.mjs
+# Runs tests, and goes on with the part if some fail. So whoever looks at a part sees all of it at once.
+failed=
+try() {
+  "$@" || failed=yes
+}
 
-# The server includes the built pages, so they come first.
-(
-  cd web
-  npm ci --no-audit --no-fund --loglevel=error
-  npm run build
-  npx playwright install chromium
-)
+# Everything that these folders need, once for each run.
+installed=
+packages() {
+  for folder; do
+    case " $installed " in *" $folder "*) continue ;; esac
+    (cd "$folder" && npm ci --no-audit --no-fund --loglevel=error)
+    installed="$installed $folder"
+  done
+}
 
-(
-  cd plugin
-  npm ci --no-audit --no-fund --loglevel=error
-  npm run check
-)
+browser() {
+  packages web
+  (cd web && npx playwright install chromium)
+}
 
-(
-  cd agent
-  npm ci --no-audit --no-fund --loglevel=error
-  npm run build
-  npm test
+# The server includes the built pages, and hosts get the agent.
+build_typescript() {
+  packages web agent
+  (cd web && npm run build)
+  (cd agent && npm run build)
+}
+
+quick() {
+  node docs/check.mjs
+  build_typescript
+  packages plugin
+  try npm --prefix plugin run check
+  try npm --prefix agent test
   # With a second OpenCode, whose packages only this uses.
-  npm run test:older
-)
+  try npm --prefix agent run test:older
+  try cargo fmt --all --check
+  try cargo clippy --workspace --all-targets --locked -- -D warnings
+}
 
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
+build() {
+  build_typescript
+  # The tests run the programs themselves.
+  cargo build --workspace --locked
+  ./crates/helper/build
+  # Some tests run it directly on the Mac.
+  if [ "$(uname)" = Darwin ]; then ./crates/helper/build "" macos; fi
+  ./crates/accounts/build
+  ./crates/phones/build
+  # Cargo builds some of it differently for each of these, as the parts ask for them.
+  cargo test --workspace --locked --no-run
+  for package in accounts worker server; do cargo test -p "swarm-$package" --locked --no-run; done
+}
 
-postgres=$(docker run --rm -d -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 postgres:17-alpine)
-trap 'docker stop "$postgres" >/dev/null' EXIT
-trap 'exit 1' INT TERM
-TEST_POSTGRES=$(docker port "$postgres" 5432/tcp | head -n 1)
-export TEST_POSTGRES
-# The image briefly runs a private server while it sets up, so check over TCP.
-tries=0
-until docker exec "$postgres" pg_isready -q -h 127.0.0.1; do
-  tries=$((tries + 1))
-  [ "$tries" -lt 60 ] || { echo "PostgreSQL did not start" >&2; exit 1; }
-  sleep 1
-done
+postgres=
+database() {
+  if [ -z "$postgres" ]; then
+    postgres=$(docker run --rm -d -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 postgres:17-alpine)
+    trap 'docker stop "$postgres" >/dev/null' EXIT
+    trap 'exit 1' INT TERM
+    TEST_POSTGRES=$(docker port "$postgres" 5432/tcp | head -n 1)
+    export TEST_POSTGRES
+    # The image briefly runs a private server while it sets up, so check over TCP.
+    tries=0
+    until docker exec "$postgres" pg_isready -q -h 127.0.0.1; do
+      tries=$((tries + 1))
+      [ "$tries" -lt 60 ] || { echo "PostgreSQL did not start" >&2; exit 1; }
+      sleep 1
+    done
+  fi
+  # One with this name, for the pages and the plugin.
+  if [ $# != 0 ]; then
+    docker exec "$postgres" createdb -U postgres "$1"
+    TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/$1"
+    export TEST_PAGES_DATABASE
+  fi
+}
 
-# The tests run the programs themselves.
-cargo build --workspace --locked
-./crates/helper/build
-# Some tests run it directly on the Mac.
-if [ "$(uname)" = Darwin ]; then ./crates/helper/build "" macos; fi
-./crates/accounts/build
-./crates/phones/build
-for image in alpine:3.20 node:24-alpine alpine/git:2.49.1 debian:stable-slim \
-  caddy:2-alpine nginx:alpine; do
-  docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"
-done
-cargo test --workspace --locked
-if [ -n "$no_machines" ]; then
-  echo "Leaving out the tests of virtual machines, because $no_machines."
-else
+# What the tests start sandboxes from, the packages of the services that `agent/tests` has for them, and the stock OpenCode
+# of `plugin`. The image for phones isn't in `target`.
+prepare_tests() {
+  packages agent plugin
+  for image in alpine:3.20 node:24-alpine alpine/git:2.49.1 debian:stable-slim \
+    caddy:2-alpine nginx:alpine; do
+    docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"
+  done
+  docker image inspect swarm-phones:test >/dev/null 2>&1 || ./crates/phones/build
+}
+
+# Everything but the sessions, which take about as long as all of this.
+rust() {
+  database
+  try cargo test --no-fail-fast --workspace --exclude swarm-server --locked
+  set --
+  for file in crates/server/tests/*.rs; do
+    name=$(basename "$file" .rs)
+    [ "$name" = sessions ] || set -- "$@" --test "$name"
+  done
+  try cargo test --no-fail-fast -p swarm-server --bins "$@" --locked
+}
+
+# One share of three, with the options after it for the tests' own program.
+sessions() {
+  share=$1
+  shift
+  database
+  # Every third one, because those that take long are next to each other.
+  tests=$(cargo test -p swarm-server --test sessions --locked -- --list "$@" | sed -n 's/: test$//p' |
+    awk -v share="$share" 'NR % 3 == share - 1')
+  [ -n "$tests" ] || { echo "Cargo named no tests of sessions" >&2; exit 1; }
+  # What the options leave out isn't in the list any more.
+  case " $* " in *" --include-ignored "*) set -- --include-ignored ;; *) set -- ;; esac
+  # shellcheck disable=SC2086 # One word for each test.
+  try cargo test --no-fail-fast -p swarm-server --test sessions --locked -- "$@" --exact $tests
+}
+
+machines() {
+  database
   # Sandboxes directly on a host, with a systemd of their own.
-  cargo test -p swarm-accounts --test machine --locked -- --ignored --nocapture
-  cargo test -p swarm-worker --test directly_on_the_host --locked -- --ignored --nocapture
-  cargo test -p swarm-server --test directly_on_a_real_host --locked -- --ignored --nocapture
+  try cargo test --no-fail-fast -p swarm-accounts --test machine --locked -- --ignored --nocapture
+  try cargo test --no-fail-fast -p swarm-worker --test directly_on_the_host --locked -- --ignored --nocapture
+  try cargo test --no-fail-fast -p swarm-server --test directly_on_a_real_host --locked -- --ignored --nocapture
   # A new host with one command, its updates and its removal.
-  cargo test -p swarm-server --test new_host --locked -- --ignored --nocapture
-  cargo test -p swarm-worker --test backends --test browse --test qemu --test terminals --locked -- --ignored --skip accounts
+  try cargo test --no-fail-fast -p swarm-server --test new_host --locked -- --ignored --nocapture
+  try cargo test --no-fail-fast -p swarm-worker --test backends --test browse --test qemu --test terminals --locked -- --ignored --skip accounts
   # One after the other, because their services always have the same ports.
-  cargo test -p swarm-worker --test virtual_network --test programs --locked -- --ignored --test-threads=1
-  cargo test -p swarm-server --test virtual_machines --locked -- --ignored
+  try cargo test --no-fail-fast -p swarm-worker --test virtual_network --test programs --locked -- --ignored --test-threads=1
   # Sandboxes, files and agents have to work the same way there, so these are tests from above.
   # Only those for agent daemons are left out, because daemons always use containers.
-  SWARM_TEST_BACKEND=qemu cargo test -p swarm-worker \
+  try env SWARM_TEST_BACKEND=qemu cargo test --no-fail-fast -p swarm-worker \
     --test helper --test network --test keeper --test ports --locked
-  SWARM_TEST_BACKEND=qemu cargo test -p swarm-server \
-    --test files --test forwards --test ports --test previews --test sandbox_models --test sandboxes --test sessions --test terminals --locked -- --include-ignored --skip directly:: --skip without_the_internet
-  SWARM_TEST_BACKEND=qemu cargo test -p swarm-server --test git_connections --locked -- normal_network
-fi
+}
 
-docker exec "$postgres" createdb -U postgres pages
-docker exec "$postgres" createdb -U postgres plugin
-(cd web && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/pages" npm test)
-# Runs a stock OpenCode of its own, apart from the one you use.
-(cd plugin && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/plugin" npm test)
-if [ -z "$no_machines" ]; then
-  docker exec "$postgres" createdb -U postgres starting
-  docker exec "$postgres" createdb -U postgres plugin_machines
-  export SWARM_TEST_BACKEND=qemu
-  (cd web && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/starting" npm test -- starting)
-  (cd plugin && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/plugin_machines" npm test)
-fi
+machine_server() {
+  database
+  try cargo test --no-fail-fast -p swarm-server --test virtual_machines --locked -- --ignored
+  try env SWARM_TEST_BACKEND=qemu cargo test --no-fail-fast -p swarm-server \
+    --test files --test forwards --test ports --test previews --test sandbox_models --test sandboxes --test terminals \
+    --locked -- --include-ignored --skip directly:: --skip without_the_internet
+  try env SWARM_TEST_BACKEND=qemu cargo test --no-fail-fast -p swarm-server --test git_connections --locked -- normal_network
+}
 
-# What people install, which nothing above builds.
-./check-images
-# An update of OpenCode between two real versions, without the internet.
-./check-update
+# With a database for these pages alone.
+pages() {
+  database "pages_${SWARM_TEST_BACKEND:-docker}"
+  browser
+  (cd web && npm test -- "$@")
+}
+
+# Runs a stock OpenCode of its own, apart from the one you use. Its sessions are in the one file `remote`,
+# which takes longer than all others together.
+plugin() {
+  database "plugin_$1_${SWARM_TEST_BACKEND:-docker}"
+  # The tests open the web page too.
+  browser
+  if [ "$1" = remote ]; then
+    (cd plugin && node --test tests/remote.test.ts)
+  else
+    (cd plugin && ls tests/*.test.ts | grep -v '^tests/remote\.' | xargs node --test)
+  fi
+}
+
+run() {
+  case $1 in
+    quick | build | images) ;;
+    *) prepare_tests ;;
+  esac
+  case $1 in
+    quick) quick ;;
+    build) build ;;
+    rust) rust ;;
+    sessions-*) sessions "${1##*-}" ;;
+    machines) machines ;;
+    machine-server) machine_server ;;
+    machine-*)
+      # The same tests as above, with virtual machines.
+      (
+        export SWARM_TEST_BACKEND=qemu
+        case $1 in
+          *-sessions-*) sessions "${1##*-}" --include-ignored --skip directly:: --skip without_the_internet ;;
+          *-pages) pages starting ;;
+          *-plugin) plugin others ;;
+          *-plugin-remote) plugin remote ;;
+        esac
+        [ -z "$failed" ]
+      ) ;;
+    pages) pages ;;
+    plugin) plugin others ;;
+    plugin-remote) plugin remote ;;
+    # What people install, which nothing else builds.
+    images) ./check-images ;;
+    # An update of OpenCode between two real versions, without the internet.
+    update) ./check-update ;;
+  esac
+}
+
+for part in ${only:-$PARTS}; do
+  case $part in machine*) [ -z "$no_machines" ] || continue ;; esac
+  echo "== $part"
+  run "$part"
+  [ -z "$failed" ] || { echo "The part $part failed, see above." >&2; exit 1; }
+done
 
 if [ -n "$no_machines" ]; then
   echo
