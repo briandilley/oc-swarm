@@ -37,7 +37,7 @@ use crate::{
 };
 pub use system::open_within;
 #[cfg(target_os = "macos")]
-pub use system::{CHFLAGS, clear, clear_of};
+pub use system::{clear, clear_of};
 #[cfg(target_os = "linux")]
 pub use system::{mounted_below, remove, remove_files_of};
 

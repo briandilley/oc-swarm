@@ -23,7 +23,7 @@ use nix::{
 };
 
 use crate::{
-    folders::{self, CHFLAGS},
+    folders,
     leftovers::KNOWN_TEMPORARY,
     programs::{LAUNCHCTL, become_account},
     records::Record,
@@ -37,7 +37,7 @@ const NO_SHELL: &str = "/usr/bin/false";
 /// The word that starts this program as the one that unmounts something for an account.
 pub const UNMOUNT: &str = "unmount";
 const UMOUNT: &str = "/sbin/umount";
-pub const TOOLS: [&str; 7] = [CRONTAB, DSCL, CHFLAGS, LAUNCHCTL, MOUNT, NO_SHELL, UMOUNT];
+pub const TOOLS: [&str; 6] = [CRONTAB, DSCL, LAUNCHCTL, MOUNT, NO_SHELL, UMOUNT];
 /// Where macOS makes a folder for each account, two below this one.
 const TEMPORARY: &str = "/private/var/folders";
 /// What is in such a folder. macOS wants these to stay.

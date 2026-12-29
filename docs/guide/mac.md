@@ -16,6 +16,8 @@ one is emptied after its sandbox, and only the same person gets it again. This i
   from Apple's App Store for Macs have the App Sandbox, and Xcode turns it on for new Mac apps. We tried this with such a
   folder, but not with a real app.
 - **Apps for iPhones in a simulator don't do that.** We tried it with one small app in a simulator with iOS 18.0.
+- **Somebody else can use it up too,** if a sandbox opens a folder in `/tmp`, `/var/tmp` or `/Users/Shared` for everybody. What
+  other people put in there isn't deleted, and then nobody gets the account again.
 - **Used-up accounts count towards the most that this Mac's settings allow.** The page of the host says how many there are, and how
   many more can be made, as soon as one is used up.
 - **Only a person can remove them,** in Terminal on the Mac itself. We haven't tried that yet, so the commands aren't here.

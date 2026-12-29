@@ -1,7 +1,6 @@
 use std::{
-    env::set_current_dir,
-    ffi::{CStr, OsStr},
-    os::{fd::OwnedFd, unix::ffi::OsStrExt},
+    ffi::CStr,
+    os::fd::{AsRawFd, OwnedFd},
     path::Path,
     time::Instant,
 };
@@ -10,20 +9,18 @@ use nix::{
     errno::Errno,
     fcntl::{AtFlags, OFlag, openat, renameat},
     libc::{UF_APPEND, UF_IMMUTABLE},
-    sys::stat::{FileStat, Mode, SFlag, fstat, fstatat},
-    unistd::{UnlinkatFlags, fchdir, unlinkat},
+    sys::stat::{FileFlag, FileStat, Mode, SFlag, fstat, fstatat},
+    unistd::{UnlinkatFlags, chflags, unlinkat},
 };
 
 use super::names;
-use crate::tools::command;
 
 /// Anybody can set these for their own files.
 const LOCKED: u32 = UF_IMMUTABLE | UF_APPEND;
-pub const CHFLAGS: &str = "/usr/bin/chflags";
 /// How many folders in each other `clear` goes into, with two files open for each. launchd allows 256. What
 /// macOS keeps is nested less deep.
 const DEEPEST: usize = 60;
-/// How many names one command gets.
+/// How many names to read before deleting them.
 const MOST_NAMES: usize = 500;
 
 /// Opens a folder that is really in there: no link, and no other disk that is mounted there. The name is
@@ -57,9 +54,7 @@ fn clear_folder(top: &OwnedFd, number: u32, only_own: bool, late: Instant) -> ni
         late,
         moved: 0,
     };
-    if clearing.is_locked(&fstat(top)?) {
-        unlock(top, &[c"."]);
-    }
+    unlock(top, number);
     // What was nested too deep is at the top after a round.
     while clearing.round(top, 0)? {}
     Ok(())
@@ -74,10 +69,8 @@ pub fn clear_of(shared: &Path, number: u32, late: Instant) -> nix::Result<()> {
         let Some(about) = look(&shared, &name)?.filter(|about| about.st_uid == number) else {
             continue;
         };
-        if about.st_flags & LOCKED != 0 {
-            unlock(&shared, &[&name]);
-        }
         if !is_folder(&about) {
+            unlock_within(&shared, &name, &about, number);
             is_done(unlinkat(&shared, &*name, UnlinkatFlags::NoRemoveDir))?;
             continue;
         }
@@ -129,13 +122,12 @@ impl Clearing<'_> {
                     _ => {}
                 }
             }
-            let locked = some.iter().filter(|(_, about)| self.is_locked(about));
-            unlock(folder, &locked.map(|(name, _)| &**name).collect::<Vec<_>>());
             for (name, about) in some {
                 self.check_time()?;
                 has_changed |= if is_folder(&about) {
                     self.remove_folder(folder, &name, depth)?
                 } else {
+                    unlock_within(folder, &name, &about, self.number);
                     is_done(unlinkat(folder, &*name, UnlinkatFlags::NoRemoveDir))?
                 };
             }
@@ -144,9 +136,6 @@ impl Clearing<'_> {
     }
 
     fn remove_folder(&mut self, within: &OwnedFd, name: &CStr, depth: usize) -> nix::Result<bool> {
-        if depth == DEEPEST {
-            return self.move_up(within, name);
-        }
         let inner = match open_within(within, name) {
             Ok(inner) => inner,
             Err(Errno::EXDEV) => return Err(Errno::EXDEV),
@@ -155,6 +144,10 @@ impl Clearing<'_> {
         // Somebody may have put another one there since.
         if self.only_own && fstat(&inner)?.st_uid != self.number {
             return Ok(false);
+        }
+        unlock(&inner, self.number);
+        if depth == DEEPEST {
+            return self.move_up(within, name);
         }
         let has_changed = self.round(&inner, depth + 1)?;
         Ok(is_done(unlinkat(within, name, UnlinkatFlags::RemoveDir))? || has_changed)
@@ -178,11 +171,6 @@ impl Clearing<'_> {
             return Err(Errno::ETIMEDOUT);
         }
         Ok(())
-    }
-
-    /// Only the account's own files. Others may have locked theirs for a reason.
-    fn is_locked(&self, about: &FileStat) -> bool {
-        about.st_uid == self.number && about.st_flags & LOCKED != 0
     }
 }
 
@@ -217,19 +205,30 @@ fn is_folder(about: &FileStat) -> bool {
     SFlag::from_bits_truncate(about.st_mode) & SFlag::S_IFMT == SFlag::S_IFDIR
 }
 
-/// Anybody can lock their own files, and then not even root can delete them. Only `chflags` can do this
-/// without `unsafe` code here. It starts in this very folder, wherever that is by now, and with `-h` it
-/// changes a link itself. Whether it worked shows when they are deleted.
-fn unlock(folder: &OwnedFd, names: &[&CStr]) {
-    if names.is_empty() || fchdir(folder).is_err() {
+/// Anybody can lock their own files, and then not even root can delete them. Whether it worked shows when it's
+/// deleted.
+///
+/// This only changes what is already open, and only if it's the account's own. By its name, it could be somebody
+/// else's by now: macOS refuses another name for a file that is locked, but not for one that gets locked later.
+fn unlock(open: &OwnedFd, number: u32) {
+    let Ok(about) = fstat(open) else { return };
+    if about.st_uid == number && about.st_flags & LOCKED != 0 {
+        let flags = FileFlag::from_bits_retain(about.st_flags & !LOCKED);
+        let _ = chflags(format!("/dev/fd/{}", open.as_raw_fd()).as_str(), flags);
+    }
+}
+
+/// The same for something that isn't a folder. A link that is locked itself can't be opened, so it stays, and the
+/// account is used up.
+fn unlock_within(folder: &OwnedFd, name: &CStr, about: &FileStat, number: u32) {
+    if about.st_uid != number || about.st_flags & LOCKED == 0 {
         return;
     }
-    let mut chflags = command(CHFLAGS, &["-h", "nouchg,nouappnd"]);
-    for name in names {
-        chflags.arg(OsStr::from_bytes(&[b"./", name.to_bytes()].concat()));
+    // A pipe would wait for somebody otherwise.
+    let flags = OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_NOCTTY | OFlag::O_CLOEXEC;
+    if let Ok(open) = openat(folder, name, flags, Mode::empty()) {
+        unlock(&open, number);
     }
-    let _ = chflags.current_dir(".").output();
-    let _ = set_current_dir("/");
 }
 
 #[cfg(test)]
@@ -243,6 +242,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::tools::run;
 
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(60)
@@ -275,13 +275,15 @@ mod tests {
             deep.push("in");
             fs::create_dir(&deep).unwrap();
         }
-        let lock = |path: &str| {
-            let mut chflags = command(CHFLAGS, &["-h", "uchg"]);
-            assert!(chflags.arg(at(path)).status().unwrap().success());
+        let change = |flag: &str, path: &str| {
+            let path = at(path);
+            run("/usr/bin/chflags", &["-h", flag, path.to_str().unwrap()]).unwrap();
         };
+        let lock = |path: &str| change("uchg", path);
+        run("/usr/bin/mkfifo", &[at("own/pipe").to_str().unwrap()]).unwrap();
         for path in [
             "own/-rf",
-            "own/link",
+            "own/pipe",
             "own/locked/two",
             "own/locked",
             "own",
@@ -312,10 +314,20 @@ mod tests {
         clear_of(&at("own"), us, soon()).unwrap();
         assert_eq!(count(&at("own")), 0);
         assert!(at("others/note").exists());
-        unlock(
-            &OwnedFd::from(File::open(at("others")).unwrap()),
-            &[c"note"],
-        );
+
+        // Only what is of the account gets unlocked, whatever name it has.
+        let note = OwnedFd::from(File::open(at("others/note")).unwrap());
+        let is_locked = || fstat(&note).unwrap().st_flags & LOCKED != 0;
+        unlock(&note, us + 1);
+        assert!(is_locked());
+        // A link that is locked stays, and nothing happens to where it leads.
+        symlink(at("others/note"), at("own/link")).unwrap();
+        lock("own/link");
+        clear(&own, us, soon()).unwrap();
+        assert!(is_locked() && at("own/link").is_symlink());
+        change("nouchg", "own/link");
+        unlock(&note, us);
+        assert!(!is_locked());
     }
 
     /// As another account could, in a folder that the sandbox had opened for everybody.

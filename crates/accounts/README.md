@@ -27,7 +27,7 @@ and ends. Only after `start`, it stays until the sandbox ends.
 | Takes nothing but these words, a sandbox's ID and numbers: no path, command, name or setting. The files for `start` have fixed names | `Request::parse` and `Id::parse` in `request.rs` |
 | Reads a line of at most 128 bytes, for at most 5 seconds in total. The files for `start` have at most 64 MB, for 30 seconds | `read_line`, `Upload` and `MOST_UPLOAD` in `request.rs` |
 | Only follows settings that nobody but root can change | `Settings::read` in `settings.rs` |
-| Runs no shell, and only the tools at the top of the files in `accounts` and of `unit.rs`, with an empty environment. On a Mac also those in `folders/macos.rs`, `programs/macos.rs` and `unit/macos.rs` | `command` in `tools.rs` |
+| Runs no shell, and only the tools at the top of the files in `accounts` and of `unit.rs`, with an empty environment. On a Mac also those in `programs/macos.rs` and `unit/macos.rs` | `command` in `tools.rs` |
 | Never runs what the worker sends as root, only as the sandbox's account, which can't change it | `fill` in `folders.rs`, and `start` in `unit.rs` |
 | Gives every sandbox the same settings for systemd: no more rights than its account, and little to see of the computer | `SETTINGS` in `unit.rs` |
 | Starts nothing unless the limits for all sandboxes really apply | `limits.rs` |
@@ -69,7 +69,8 @@ background can delete an account on a Mac, not even root. So there, they are emp
 | The record of an account keeps that ID for good, and nobody else ever gets the account | `Records::reuse` in `records.rs` |
 | An account with anything in it that we don't know is never used again | `delete` in `accounts.rs`, `find_unknown` in `folders.rs` and `accounts/macos.rs`, and the lists in `leftovers.rs` |
 | Never uses a path to delete on a Mac, only folders that it has open, and never follows a link | `clear` in `folders/macos.rs` |
-| Only deletes in the sandbox's own folder, in the one that macOS made for its account in `/private/var/folders`, and what belongs to its number in `/tmp`, `/var/tmp` and `/Users/Shared`. If somebody else has put a file into a folder of the sandbox there, that file and the folder stay, and nobody gets the account again | `empty` in `accounts/macos.rs`, and `clear_of` in `folders/macos.rs` |
+| Unlocks only files of the account, and only once it has them open. So nobody can put another one there first | `unlock` in `folders/macos.rs` |
+| Only deletes in the sandbox's own folder, in the one that macOS made for its account in `/private/var/folders`, and what belongs to its number in `/tmp`, `/var/tmp` and `/Users/Shared`. If somebody else has put a file into a folder of the sandbox there, that file and the folder stay | `empty` in `accounts/macos.rs`, and `clear_of` in `folders/macos.rs` |
 | Unmounts what the account mounted, but only with that account's own rights, because the sandbox chose the names | `unmount_all_of` and `become_unmounting` in `accounts/macos.rs` |
 | Only ends programs of that account. The process that sends the signal becomes the account for good first, without root's groups, and checks that it can't become root again. So do the one that turns into the helper and the one that unmounts | `become_account` in `programs/macos.rs`, and `ourselves` in `tools.rs` |
 | Says that a sandbox has stopped only once nothing of it was left twice in a row | `stop` in `programs.rs`, with the reasons in `programs/macos.rs` |
@@ -77,6 +78,12 @@ background can delete an account on a Mac, not even root. So there, they are emp
 
 The worker says whose sandbox it is, so whoever takes over the worker can also get at accounts that wait for somebody. They could
 open that person's sandboxes anyway.
+
+**An account can be used up on purpose.** Its own sandbox can do that, for example with a link that it locks. Somebody else can do it too, but
+only if the sandbox has opened a folder in `/tmp`, `/var/tmp` or `/Users/Shared` for everybody: whatever they put in there stays. We chose
+that, because deleting files of others as root would be worse. The log says what stayed.
+
+In the sandbox's own folder and in the temporary one of its account, everything goes, whoever it belongs to.
 
 The record of an account without a sandbox is `account-` and its number, and says `empty`, or `spent` if nobody may get it. `check` says how
 many are spent, so that the page can tell an administrator before the limit is reached. Once somebody has removed such an account from
