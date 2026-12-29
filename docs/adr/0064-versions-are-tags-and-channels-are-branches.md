@@ -1,0 +1,27 @@
+# Versions are tags, and channels are branches
+
+People choose between stable versions, betas and `main`. Their copy of the repository updates itself with `./update`, which
+`./deploy/upgrade` runs too. Copies out there will go on looking for versions in the way that we choose now, so it is hard to change.
+
+**A version is an annotated tag** on a commit of `main`, such as `v0.1.0-beta.1`. No file has the number. So a stable
+version is a second tag on the same commit as its beta, and what the beta's check showed still counts. With the number in a file, a
+stable version would be a new commit that nobody has tested. The cost is that a build needs to be told its number, because Docker
+doesn't get Git's folder. `./version` works it out, and `deploy/` passes it on.
+
+**A channel is a branch,** `stable` or `beta`, which only ever moves forward to a version. What a copy follows is the branch that it is
+on. We decided against a setting, because it could say something else than what is there. Git's own commands work too, such as
+`git clone --branch stable` and `git pull`.
+
+**Older means an earlier commit.** Whoever changes from `main` to `stable` usually has something newer. They keep it, and
+get the first stable version that comes after it. An older server can't use a newer database, so going back needs `--older`.
+
+**The source goes back together with the server.** `./deploy/start` and `./deploy/backup` are part of a version. So the server's image says in a
+label which commit it is from, and a failed upgrade returns to that one. The label also works after a power cut, when nobody
+remembers what was there before.
+
+## Consequences
+
+- Nothing may be merged into `stable` or `beta`, and only `./release` moves them.
+- A fix for a stable version goes through `main` and a beta like everything else. There are no branches for older versions.
+- `./deploy/upgrade --without-update <folder>` always has to work. Older versions of that script start newer ones with it.
+- The tag is what a copy recognizes a version by. Nothing is signed yet, see [Release a version](../releasing.md).

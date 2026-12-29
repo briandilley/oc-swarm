@@ -35,6 +35,9 @@ old version just goes on with the old database.
 The new version makes the backup, because servers from before this decision can't describe
 themselves. So what describes a backup has to work with databases from older versions.
 
+*Changed since:* `deploy/upgrade` also gets the newest source, and takes it back if the new version fails. See
+[ADR 0064](0064-versions-are-tags-and-channels-are-branches.md).
+
 ## When the power goes
 
 Restoring changes the database, two keys and the server's image, and nothing can change all of
