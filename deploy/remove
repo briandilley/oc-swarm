@@ -12,7 +12,25 @@ needs_keys
 for note in secrets/restoring secrets/going-back; do
   [ ! -e "$note" ] || fail "A restore or an upgrade isn't finished. Run $do_start first. Nothing was changed."
 done
+# Settings can get lost, such as when something ended this in the middle. Without them, this would look at the server with
+# the usual name, which may be another one.
+where=$(docker ps -a --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=server \
+  --format '{{.Label "com.docker.compose.project.working_dir"}}') || fail "Docker doesn't answer. Nothing was changed."
+where=$(echo "$where" | head -n 1)
+if [ -n "$where" ] && [ "$(cd "$where" 2>/dev/null && pwd -P)" != "$(pwd -P)" ]; then
+  # Only a folder that somebody has moved may be missing.
+  case $(LC_ALL=C ls -d "$where" 2>&1) in
+    *"No such file"*) ;;
+    *) fail "The server with the name $project belongs to $where, and not to $shown. Nothing was changed.
+If this is about another server, the setting SWARM_PROJECT has to say its name." ;;
+  esac
+fi
 backups=$(backup_folder)
+kept=
+[ -z "$backups" ] || kept="
+Your backups stay too, in $backups. They are worth nothing without the encryption key. If you
+have not kept that yet, press Enter now, and run this first: $do_backup --show-key
+"
 [ -t 0 ] || fail "This asks before it removes anything, so run it in a terminal. Nothing was changed."
 
 cat <<T
@@ -21,10 +39,7 @@ This removes the server from this computer. Nobody can use the swarm then, and i
 It stays, so that $do_start brings everything back:
 - the database, with all people, sessions and AI accounts
 - the keys and settings, in $shown
-${backups:+
-Your backups stay too, in $backups. They are worth nothing without the encryption key. If you haven't kept
-that yet, press Enter now, and run this first: $do_backup --show-key
-}
+$kept
 T
 printf 'To remove the server, type remove: '
 read -r answer || answer=
@@ -48,7 +63,12 @@ fi
 for volume in $(docker volume ls -q --filter "label=com.docker.compose.project=$project"); do
   docker volume rm "$volume" >/dev/null || fail "Docker can't delete $volume, as it says above. Run this again."
 done
-# The keys last, so that this can go on if something ends it.
-rm -f .env .env.from-backup
+# In this order, because something may end this in between. As long as there is an encryption key, this can go on. And as
+# long as there are keys, the settings say which server they belong to.
+rm -f .env.from-backup
+for one in secrets/* secrets/.[!.]*; do
+  [ "$one" = secrets/encryption-key ] || rm -rf "$one"
+done
 rm -rf secrets
+rm -f .env
 echo "All data of the server is deleted${backups:+, except for backups in $backups}."

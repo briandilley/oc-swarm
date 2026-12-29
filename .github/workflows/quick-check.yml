@@ -65,7 +65,7 @@ jobs:
           ls tests/*.test.ts | grep -vE '/(npm|phones|plans|plugin|remote|shared-models)\.' | xargs node --test
 
   mac:
-    name: A Mac as a host
+    name: A Mac as a host and a server
     runs-on: macos-26
     timeout-minutes: 15
     steps:
@@ -74,6 +74,9 @@ jobs:
           persist-credentials: false
       # With stand-ins for launchd, Docker and the worker.
       - run: ./deploy/tests/host-macos
+      # The same for the server. Only here does the shell of macOS run those scripts.
+      - run: ./deploy/tests/server-macos
+        if: ${{ !cancelled() }}
 
   rust:
     name: Server and worker

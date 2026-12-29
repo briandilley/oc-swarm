@@ -298,9 +298,10 @@ has_database() {
 # write down first what they are about to do, and whichever script runs next goes on from
 # there. All steps can run twice, because the power may go again.
 settle() {
-  for note in secrets/restoring/process secrets/going-back; do
-    [ -s "$note" ] || continue
-    process=$(cat "$note")
+  # Not in $note, which has what ./start still wants to say.
+  for writer in secrets/restoring/process secrets/going-back; do
+    [ -s "$writer" ] || continue
+    process=$(cat "$writer")
     if [ "$process" != $$ ] && ps -p "$process" -o args= 2>/dev/null | grep -Eq 'restore|upgrade'; then
       echo "A restore or an upgrade is under way here. Wait until it is done." >&2
       return 1
