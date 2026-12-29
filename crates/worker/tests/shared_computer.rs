@@ -5,7 +5,7 @@ mod support;
 
 use std::{env::consts::ARCH, process::Stdio, time::Duration};
 
-use support::{Helper, TestDocker, helpers, reply};
+use support::{HAS_IPV6, Helper, TestDocker, helpers, reply};
 use swarm_protocol::{
     SHARES_COMPUTER, WORKSPACE,
     streams::{self, Stream},
@@ -299,7 +299,15 @@ async fn each_account_only_has_its_own_ports() {
 
     // Both have the same port, at different addresses.
     let _four = riley.listen("127.0.0.1", 8002).await;
-    let _five = alex.listen("::1", 8002).await;
+    let newer = !alex.run(HAS_IPV6).await.is_empty();
+    let address = if newer { "::1" } else { "127.0.0.2" };
+    let _five = alex.listen(address, 8002).await;
+    if !newer {
+        eprintln!("This Docker has no IPv6 in containers, and nothing connects to other addresses");
+        riley.wait_for(&[8000, 8001, 8002]).await;
+        assert_eq!(alex.whose(8002).await, nothing(8002));
+        return;
+    }
     alex.wait_for(&[3128, 3129, 8002]).await;
     riley.wait_for(&[8000, 8001, 8002]).await;
     assert_eq!(alex.whose(8002).await, Ok(ALEX.to_string()));

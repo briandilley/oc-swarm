@@ -166,13 +166,24 @@ async fn a_host_never_connects_to_special_addresses() {
     assert!(problem.contains("can't find nothing.invalid"), "{problem}");
 
     // The swarm's server on the same computer, however it is written.
-    for address in [
+    let mut addresses = vec![
         service.url.clone(),
         service.url.replace("127.0.0.1", "localhost"),
-        service.url.replace("127.0.0.1", "127.0.0.2"),
-    ] {
+    ];
+    // Leads nowhere on a Mac, which only has the first one.
+    if cfg!(not(target_os = "macos")) {
+        addresses.push(service.url.replace("127.0.0.1", "127.0.0.2"));
+    }
+    for address in addresses {
         let problem = ask_from(&service.url, &address, list).await.unwrap_err();
         assert!(problem.contains("swarm server itself"), "{address}");
+    }
+
+    assert_eq!(service.heard(), [""; 0]);
+    // On a Mac, the next one is in Docker's virtual machine. Nothing leads there from the Mac itself, so its
+    // worker doesn't know it either.
+    if cfg!(target_os = "macos") {
+        return;
     }
 
     // Docker's own network, where ports are reachable that nobody published.

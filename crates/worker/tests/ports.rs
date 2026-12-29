@@ -4,7 +4,7 @@ mod support;
 
 use std::time::Duration;
 
-use support::{Helper, TestSandboxes, on_the_host, reply};
+use support::{HAS_IPV6, Helper, TestSandboxes, on_the_host, reply};
 use swarm_protocol::v1::{
     Connect, ListPorts, Port, Ports, helper_reply::Body, helper_request::Body as Request,
 };
@@ -108,7 +108,9 @@ async fn lists_what_can_be_reached_and_connects_to_it() {
     let own = sandbox.helper.start(&greet("127.0.0.1", 8001)).await;
     let _all = sandbox.helper.start(&greet("0.0.0.0", 8000)).await;
     // Where `localhost` leads some development servers.
-    let _newer = sandbox.helper.start(&greet("::1", 8002)).await;
+    let newer = !sandbox.helper.shell(HAS_IPV6).await.0.is_empty();
+    let address = if newer { "::1" } else { "127.0.0.1" };
+    let _newer = sandbox.helper.start(&greet(address, 8002)).await;
     // Nothing connects there.
     let _elsewhere = sandbox.helper.start(&greet("127.0.0.2", 8003)).await;
     let ports = sandbox.wait_for(&[8000, 8001, 8002]).await;
@@ -117,6 +119,10 @@ async fn lists_what_can_be_reached_and_connects_to_it() {
         assert_eq!(sandbox.says(port.number).await, "hello riley\n");
     }
 
+    if !newer {
+        eprintln!("This Docker has no IPv6 in containers, so the rest can't be tried");
+        return;
+    }
     // One that listens in both places is one port.
     let _both = sandbox.helper.start(&greet("::1", 8001)).await;
     sleep(Duration::from_millis(500)).await;

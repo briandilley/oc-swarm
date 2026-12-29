@@ -12,7 +12,7 @@ use std::{
 
 #[cfg(target_os = "linux")]
 use support::tools;
-use support::{Helper, IMAGE, PROXY, TestDocker, helpers, no_agents, spec};
+use support::{CARDS, Helper, IMAGE, PROXY, TestDocker, helpers, no_agents, spec};
 use swarm_protocol::v1::{
     Agent, Machine, Network, NetworkKind, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted,
     sandbox_report::Status,
@@ -139,8 +139,9 @@ async fn every_start_sets_the_network_and_keeps_files() {
     let id = &sandbox.id;
     backend.create(&sandbox).await.unwrap();
     docker.inside(id, "echo kept > file").await;
-    let look = "env | grep -ic _proxy; netstat -ln | grep -c :3128; \
-         ls /sys/class/net | tr '\\n' ' '; cat file";
+    let look = &format!(
+        "env | grep -ic _proxy; netstat -ln | grep -c :3128; {CARDS} | tr '\\n' ' '; cat file"
+    );
     let seen = async || {
         let helper = Helper::connect(backend, id).await;
         // The helper needs a moment until its proxy listens.

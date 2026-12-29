@@ -14,7 +14,10 @@ use std::{
     time::Duration,
 };
 
-use support::{Helper, OWN, TestDocker, TestQemu, export, helpers, no_agents, spec, tools};
+use rustix::process::{Resource, getrlimit, setrlimit};
+use support::{
+    CARDS, HAS_IPV6, Helper, OWN, TestDocker, TestQemu, export, helpers, no_agents, spec, tools,
+};
 use swarm_protocol::{
     PROGRAM_CONNECTIONS,
     v1::{Machine, Network as Policy, NetworkKind, Refused, Sandbox, Sandboxes, sandbox::Wanted},
@@ -93,11 +96,14 @@ todo[what](...how.map((one) => (isNaN(one) ? one : Number(one)))).catch((error) 
 "#;
 
 /// Docker's own address on this computer. An address like [`OWN`] always means the sandbox itself
-/// in there, so programs need a name for that.
-static BRIDGE: LazyLock<IpAddr> = LazyLock::new(|| {
+/// in there, so programs need a name for that. A Mac has none, because Docker runs in a virtual machine.
+static BRIDGE: LazyLock<Option<IpAddr>> = LazyLock::new(|| {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
     let networks = own_networks().unwrap();
     let mut bridges = networks.iter().filter(|one| one.interface == "docker0");
-    bridges.find(|one| one.address.is_ipv4()).unwrap().address
+    Some(bridges.find(|one| one.address.is_ipv4()).unwrap().address)
 });
 
 /// Whether that name leads to this computer's metadata service by now.
@@ -111,7 +117,8 @@ fn known(name: &str) -> Option<Option<IpAddr>> {
         "moves.test" if !MOVED.load(Ordering::Relaxed) => Some(OWN.0.into()),
         "moves.test" | "metadata.test" => Some("169.254.169.254".parse().unwrap()),
         "gone.test" => None,
-        _ => Some("127.0.0.1".parse().unwrap()),
+        // Not the one that tests on a Mac use.
+        _ => Some("127.0.0.9".parse().unwrap()),
     })
 }
 
@@ -122,7 +129,7 @@ static LOOKED_UP: Mutex<Vec<String>> = Mutex::new(Vec::new());
 fn network() -> Network {
     Network::with_names(
         4096,
-        |address| address == OWN.0 || address == *BRIDGE,
+        |address| address == OWN.0 || Some(address) == *BRIDGE,
         known,
     )
 }
@@ -304,6 +311,17 @@ impl Home {
 
 /// The destinations, until this is dropped.
 async fn serve() -> JoinSet<()> {
+    // Each connection has several files open. macOS starts programs with 256, and the real worker raises
+    // that itself.
+    let mut limit = getrlimit(Resource::Nofile);
+    limit.current = Some(
+        limit
+            .maximum
+            .unwrap_or(4096)
+            .min(4096)
+            .max(limit.current.unwrap_or(0)),
+    );
+    setrlimit(Resource::Nofile, limit).unwrap();
     let mut all = JoinSet::new();
     let bind = async |port| TcpListener::bind((OWN.0, port)).await.unwrap();
     let (echoes, cuts_off) = (bind(ECHOES).await, bind(CUTS_OFF).await);
@@ -339,8 +357,6 @@ async fn programs_connect_by_the_same_rules(home: &Home) {
         format!("shop.test:{ECHOES}"),
         format!("other.test:{ECHOES}"),
     );
-    let direct = TcpListener::bind((*BRIDGE, 0)).await.unwrap();
-    let itself = direct.local_addr().unwrap().to_string();
     home.allow(
         false,
         &[
@@ -405,13 +421,19 @@ async fn programs_connect_by_the_same_rules(home: &Home) {
     assert_eq!(kept, format!("connected\n{REFUSED}\n"));
 
     // Without a name, it is the address that counts.
-    home.allow(false, &[&itself]);
-    let places = [&*itself, &shop];
-    assert_eq!(home.connect(&places).await, ["connected", REFUSED]);
+    if let Some(bridge) = *BRIDGE {
+        let direct = TcpListener::bind((bridge, 0)).await.unwrap();
+        let itself = direct.local_addr().unwrap().to_string();
+        home.allow(false, &[&itself]);
+        let places = [&*itself, &shop];
+        assert_eq!(home.connect(&places).await, ["connected", REFUSED]);
+        home.allow(true, &[]);
+        assert_eq!(home.connect(&[&itself]).await, ["connected"]);
+    }
     home.allow(true, &[]);
-    let places = [&*shop, &other, &itself, "shop.test:25"];
+    let places = [&*shop, &other, "shop.test:25"];
     let heard = home.connect(&places).await;
-    assert_eq!(heard, ["connected", "connected", "connected", REFUSED]);
+    assert_eq!(heard, ["connected", "connected", REFUSED]);
 
     // Nothing else than connections works, and nobody waits for an answer.
     for host in ["shop.test", "203.0.113.9"] {
@@ -425,8 +447,11 @@ async fn programs_connect_by_the_same_rules(home: &Home) {
         "[2606:4700::1111]:8443",
         "[fd00::1]:80",
     ];
+    let has_ipv6 = !home.shell(HAS_IPV6).await.is_empty();
     let heard = home.connect(&newer).await;
-    assert_eq!(heard, [REFUSED; 3]);
+    // Without it, Linux refuses these before our device sees them.
+    let how = if has_ipv6 { REFUSED } else { "EADDRNOTAVAIL" };
+    assert_eq!(heard, [how; 3]);
     // The administrator sees these too, each once, and why.
     let listed = home.listed().await;
     let (udp, newer) = ("not UDP", "IPv6 addresses only work through the proxy");
@@ -438,7 +463,12 @@ async fn programs_connect_by_the_same_rules(home: &Home) {
         ("[fd00::1]", newer),
     ] {
         let is = |one: &&Refused| one.destination == place && one.reason.contains(reason);
-        assert_eq!(listed.iter().filter(is).count(), 1, "{place}: {listed:?}");
+        let expected = usize::from(has_ipv6 || reason != newer);
+        assert_eq!(
+            listed.iter().filter(is).count(),
+            expected,
+            "{place}: {listed:?}"
+        );
     }
     // An ordinary user can't change any of that.
     let change = "ip link set net0 down 2>&1; ip addr add 10.9.9.9/32 dev net0 2>&1; \
@@ -497,6 +527,10 @@ async fn nothing_private_is_ever_reached_from_containers() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "its services use the host's network, which on a Mac is that of Docker's virtual machine"
+)]
 async fn everyday_tools_need_no_settings_in_containers_with_the_proxy() {
     let (_alone, docker) = (ALONE.lock().await, TestDocker::new());
     let image = tools::make_image();
@@ -518,7 +552,7 @@ async fn many_containers_get_their_devices_at_once() {
     }
     let connect = sandboxes.iter().map(async |sandbox| {
         let connections = docker.backend.connections(&sandbox.id).await.unwrap();
-        let on = docker.inside(&sandbox.id, "ls /sys/class/net").await;
+        let on = docker.inside(&sandbox.id, CARDS).await;
         assert_eq!(on, "lo\nnet0");
         connections
     });
@@ -628,7 +662,7 @@ async fn a_container_without_a_device_still_has_the_proxy() {
     let home = Home::start("docker", backend.clone(), sandbox, network(), state).await;
     home.allow(true, &[]);
     let shop = format!("shop.test:{ECHOES}");
-    assert_eq!(home.shell("ls /sys/class/net").await, "lo\n");
+    assert_eq!(home.shell(CARDS).await, "lo\n");
     let ask = format!(
         "(printf 'CONNECT {shop} HTTP/1.1\\r\\n\\r\\nhello'; sleep 1) | nc -w 5 127.0.0.1 3128"
     );

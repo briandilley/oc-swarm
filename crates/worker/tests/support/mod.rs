@@ -67,6 +67,14 @@ pub fn spec(image: &str) -> Spec {
     }
 }
 
+/// Lists a container's connections. The Linux of Docker Desktop adds two to each that are always off.
+/// Turning them on takes a right that no sandbox has.
+pub const CARDS: &str = "ls /sys/class/net | grep -vxE 'tunl0|ip6tnl0'";
+
+/// Says something if programs in there have IPv6, also for `::1`. Older versions of Docker, such as 20,
+/// turn it off in containers.
+pub const HAS_IPV6: &str = "grep ' lo$' /proc/net/if_inet6 2>/dev/null";
+
 /// Where `./check` puts the programs that go into every sandbox.
 pub fn helpers() -> Vec<PathBuf> {
     vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox").into()]
@@ -672,18 +680,27 @@ pub fn export(image: &str, to: &Path) {
     assert!(done.success());
 }
 
-/// Taken by whoever uses an address.
-const TAKEN: u16 = 7000;
+/// Taken by whoever uses an address. Not 7000, because AirPlay has that on many Macs.
+const TAKEN: u16 = 7009;
 
 /// One of this computer's many own addresses, which no other run of these tests has. So all can
 /// use the same ports, which programs in the sandbox know.
+///
+/// macOS only has one such address. So there, a run waits for the one before.
 pub static OWN: LazyLock<(Ipv4Addr, TcpListener)> = LazyLock::new(|| {
     loop {
         let [a, b, c, ..] = uuid::Uuid::new_v4().into_bytes();
-        let address = Ipv4Addr::new(127, a.max(1), b, c.clamp(1, 254));
+        let address = if cfg!(target_os = "macos") {
+            Ipv4Addr::LOCALHOST
+        } else {
+            Ipv4Addr::new(127, a.max(1), b, c.clamp(1, 254))
+        };
         match TcpListener::bind((address, TAKEN)) {
             Ok(taken) => return (address, taken),
             Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse),
+        }
+        if cfg!(target_os = "macos") {
+            std::thread::sleep(Duration::from_millis(200));
         }
     }
 });
