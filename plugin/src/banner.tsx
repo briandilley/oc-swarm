@@ -25,19 +25,26 @@ export function Banner(props: { swarm: Swarm }) {
       }
     }),
   )
+  /** OpenCode shows it instead of the prompt, so it waits while someone types there. */
+  const isHeld = () => {
+    const { local, open } = forms()
+    return open.length > (context.data.session.form.list(local)?.length ?? 0)
+  }
   const what = () => {
+    if (isHeld()) return "This session has a question for you"
     const [first, ...more] = swarm.elsewhere()
     if (!first) return ""
     if (more.length) return `Remote agents wait for ${more.length + 1} answers`
     return `A remote agent needs your answer: ${titleOf(first)} on ${first.machineName}`
   }
   // The key first answers what the session on the screen asks.
-  const how = () =>
-    swarm.elsewhere().length < swarm.asking().length
-      ? "click"
-      : (context.keymap.shortcuts(ANSWER)[0] ?? "/swarm-answer")
+  const how = () => {
+    if (isHeld()) return "stop typing to see it"
+    const isHereToo = swarm.elsewhere().length < swarm.asking().length
+    return `${isHereToo ? "click" : (context.keymap.shortcuts(ANSWER)[0] ?? "/swarm-answer")} to see it`
+  }
   return (
-    <Show when={swarm.elsewhere().length}>
+    <Show when={isHeld() || swarm.elsewhere().length}>
       <box
         flexDirection="row"
         height={1}
@@ -51,7 +58,7 @@ export function Banner(props: { swarm: Swarm }) {
           <b>{what()}</b>
         </text>
         <text fg={context.theme.background.base} flexShrink={0}>
-          {how()} to see it
+          {how()}
         </text>
       </box>
     </Show>

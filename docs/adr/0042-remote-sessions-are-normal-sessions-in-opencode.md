@@ -225,6 +225,9 @@ that isn't a machine's, the plugin looks at each call of an agent before it runs
 - **It takes remote sessions out of what OpenCode's own tools find.** With a setting of OpenCode, those can search all sessions.
 - **The agent hears why** something was refused, and that it can use our tools, or leave it to Alex.
 
+Versions up to `0.1.0-beta.10` did none of this. With OpenCode 2.6.7, a local agent could send prompts to a remote one there. With
+2.7.0, it could also read the session, stop it, start another one, and answer its questions.
+
 What Alex does in the terminal, on a phone or in another client doesn't go through these hooks, and nobody's settings
 change. An automation of OpenCode doesn't get further than an agent, also if Alex made it. Its script is refused like one of
 an agent. What it sends to a remote session is a notice to OpenCode and not a prompt, so it stays on this computer.

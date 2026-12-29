@@ -84,6 +84,9 @@ that. It doesn't change images for virtual machines either. To make a newer one,
 
 ## The plugin
 
+**If your plugin is from `0.1.0-beta.10` or before, update it,** because agents in your local chats can use your remote sessions there without
+asking you.
+
 It updates itself when OpenCode's background service starts, and then once a day. Close OpenCode and open it again to use the new version.
 To update at once, run this in the folder where you have OpenCode open:
 

@@ -1045,12 +1045,28 @@ test("a question of a remote agent only opens in the terminal once Alex stops ty
   }).catch(async (error) => {
     throw new Error(`${error.message}, but:\n${(await session.story()).join("\n")}\n${terminal.text()}`)
   })
-  for (let i = 0; i < 10; i++) await typing()
+  // The line at the bottom says it all the time.
+  await terminal.shows("This session has a question for you stop typing to see it")
+  for (let i = 0; i < 10; i++) {
+    await typing()
+    assert.match(terminal.line(), /This session has a question for you/)
+  }
   // Also with keys that OpenCode uses itself, such as to move in the prompt.
   for (let i = 0; i < 10; i++) await typing(i % 2 ? "\x1b[C" : "\x1b[D")
   // An Enter for the prompt would have allowed it.
   assert.equal((await api("GET", `${session.at}/form`)).body.data.length, 1)
   await terminal.shows("Allow once")
+  await terminal.hides("has a question for you")
+  // Someone who closes the terminal while the question waits finds it in the next one.
+  const other = await laptop.opencode("project", "--session", session.id)
+  await other.shows("Allow once")
+  await other.type("x")
+  await other.hides("Allow once")
+  await other.shows("This session has a question for you")
+  await other.close()
+  const next = await laptop.opencode("project", "--session", session.id)
+  await next.shows("Allow once")
+  await next.close()
   await terminal.answer("\r")
   await session.ends("Agent: [shell asked\n] | Nothing left")
   // What Alex wrote is still there.

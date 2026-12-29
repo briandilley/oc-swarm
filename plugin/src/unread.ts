@@ -35,15 +35,23 @@ const CLOSES = ["ctrl+c", "ctrl+d"]
 type Whole = { whole?: { question: string }; asks?: { question: string } }
 
 /**
- * Does this for the session that is `ours`, until `left`. `typed` says when the person last used the keyboard. Returns
+ * Does this for one of our sessions, while it's the one on the screen, until `left`. `typed` says when the person last used the keyboard. Returns
  * all questions of a session, also those that aren't on the screen yet.
  */
 export function keepUnread(
   { data, keymap, renderer }: Context,
-  ours: () => string | undefined,
+  session: () => string | undefined,
   typed: () => number,
   left: AbortSignal,
 ): Forms {
+  /** Without an answer, nothing is held back. */
+  const ours = () => {
+    try {
+      return session()
+    } catch {
+      return undefined
+    }
+  }
   const { form } = data.session as { form: { list: Forms } }
   const all = form.list
   const [changed, setChanged] = createSignal(0)
@@ -73,16 +81,18 @@ export function keepUnread(
     // Then the terminal shows each at once.
   }
 
+  let before: string | undefined
   let shown: string | undefined
   let read = false
   let since = 0
   let hasPrompt = false
   const look = () => {
     const local = ours()
-    if ((!local || isQuiet()) && [...waits.values()].includes(true)) {
+    if ((local !== before || isQuiet()) && [...waits.values()].includes(true)) {
       for (const id of waits.keys()) waits.set(id, false)
       setChanged((times) => times + 1)
     }
+    before = local
     const now = local ? form.list(local)?.[0] : undefined
     const isAsking = keymap.mode.current() === ASKING
     // Something else can cover it, such as a dialog.
@@ -101,9 +111,9 @@ export function keepUnread(
   let early: (() => void)[] = []
   /** What the prompt gets once it's there again. */
   let later: (() => void)[] = []
-  const handOver = (until: number) => {
+  const handOver = () => {
     const isThere = keymap.mode.current() !== ASKING && renderer.currentFocusedEditor
-    if (!isThere && Date.now() < until && !left.aborted) return void setTimeout(handOver, 5, until)
+    if (!isThere && Date.now() < wentBack + PATIENCE && !left.aborted) return void setTimeout(handOver, 5)
     const keys = later
     later = []
     if (isThere) for (const key of keys) key()
@@ -118,12 +128,14 @@ export function keepUnread(
     later = [...early, key]
     early = []
     setChanged((times) => times + 1)
-    handOver(Date.now() + PATIENCE)
+    handOver()
   }
 
   /** Keeps something away from a question that nobody has read. `where` says what it's for, or nothing if it may pass. */
   const isKept = (event: KeyEvent | PasteEvent, again: () => void, where: () => "prompt" | "either" | "question" | undefined) => {
     look()
+    // Whatever went wrong then, keys work again.
+    if (Date.now() > wentBack + 2 * PATIENCE) later = []
     if (!later.length) {
       if (!shown || read) return
       since = Date.now()
