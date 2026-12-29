@@ -226,7 +226,7 @@ async fn one_connection_serves_all_personal_sandboxes() {
     assert!(!said.contains("password="), "{said}");
 }
 
-/// What someone does who follows the README. The sites are those of every new machine, and
+/// What someone does who follows the guide. The sites are those of every new machine, and
 /// these are the real `git` and `gh`.
 #[tokio::test]
 async fn git_and_gh_work_on_a_new_machine() {

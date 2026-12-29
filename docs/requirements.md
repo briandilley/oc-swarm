@@ -414,7 +414,9 @@ and [Max monthly API credits and overages](https://support.claude.com/en/article
 See the [OpenCode integration feasibility review](research/opencode-feasibility.md)
 for tested behavior, remaining risks and proposed validation steps.
 
-- Use OpenCode as the primary client. Let the user select a machine per task
+- Use OpenCode as the primary client. It's the main interface for people who
+  write code, and the web page is for administration, setup and checking on
+  agents from elsewhere. Let the user select a machine per task
   inside the OpenCode CLI and other OpenCode apps. One client must support
   both local and remote agents. Custom plugins are acceptable.
 - Target two installs on the user's device: standard OpenCode and our plugin.

@@ -1,9 +1,11 @@
-# Work with agents
+# Sandboxes and the web page
 
 ![Riley's machines](../pictures/machines.png)
 
 A **session** is a conversation with one agent. It works in a **sandbox** of yours on one of the **machines** that you may use.
-This page is about the web pages. In [OpenCode](opencode.md) you see the same sessions.
+
+**To write code, use [OpenCode](opencode.md).** The web page has the same sessions, for when you're on your phone or away from your
+computer, and it's where you look after your sandboxes. This guide explains both.
 
 ## Your sandbox on a machine
 

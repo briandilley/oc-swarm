@@ -4,8 +4,8 @@ New here? Start with [Install](../../README.md#install) and [Your first agent](.
 
 ## For everyone
 
-- [Work with agents](sessions.md): sandboxes, sessions, files, terminals, previews and private repositories
-- [OpenCode](opencode.md): remote agents in your own OpenCode, plans for several agents, your tools and ports
+- **[OpenCode](opencode.md)**, where you write code: remote agents, plans for several agents, your tools and ports
+- [Sandboxes and the web page](sessions.md): your sandboxes, sessions in the browser, files, terminals, previews and private repositories
 - [AI connections](ai.md): API keys, your Claude and ChatGPT plans, and shared local models
 - [OpenCode Mobile](phone.md): the swarm in the phone app
 - [How it works](how-it-works.md): what happens with a prompt, and what is kept apart

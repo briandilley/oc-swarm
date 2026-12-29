@@ -23,7 +23,7 @@ fn number(account: &str) -> &str {
     account.strip_prefix("swarm-").unwrap()
 }
 
-/// As the README's settings say.
+/// As the guide's settings say.
 fn folder_of(account: &str) -> PathBuf {
     Path::new("/var/lib/swarm-sandboxes").join(number(account))
 }
@@ -92,7 +92,7 @@ async fn an_agent_works_directly_on_the_host_until_alex_turns_that_off() {
     let home = &place.home;
     let (alex, riley) = (&home.alex, &home.riley);
 
-    // What the README says to do is enough.
+    // What the guide says to do is enough.
     let host = alex
         .wait_for(&home.host, |host| {
             let mut all = host["backends"].as_array().unwrap().iter();

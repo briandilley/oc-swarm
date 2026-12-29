@@ -1,4 +1,4 @@
-# A small computer with systemd and Docker, on which somebody follows the README. Tests turn it into the
+# A small computer with systemd and Docker, on which somebody follows the guide. Tests turn it into the
 # disk of a virtual machine.
 FROM debian:stable-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \

@@ -42,7 +42,7 @@ const LONGEST_FOLDER: usize = 200;
 const NO_SYSTEMD: &str = "Sandboxes directly on the host need systemd, which this host doesn't use. \
      Choose containers or virtual machines instead.";
 const NOT_INSTALLED: &str = "The program that makes accounts for sandboxes isn't installed on this \
-     host. The README of OpenCode Swarm says how to install it.";
+     host. The guide \"Sandboxes directly on a host\" says how to install it.";
 const TURNED_OFF: &str = "The program that makes accounts for sandboxes is turned off on this host. \
      Run this there: sudo systemctl enable --now swarm-accounts.socket";
 const NOT_ALLOWED: &str = "The user that runs this host's worker may not ask the program that makes \

@@ -1,5 +1,5 @@
 # Runs as root in the virtual machine that `directly_on_a_real_host.rs` starts, which puts what the tests
-# need into /tests. Alex follows the README, and then a test runs as the worker's user.
+# need into /tests. Alex follows the guide, and then a test runs as the worker's user.
 set -eu
 installed=/usr/local/lib/swarm-worker
 hostname tower

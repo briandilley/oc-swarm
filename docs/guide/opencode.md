@@ -1,7 +1,13 @@
 # OpenCode
 
-The swarm lives inside stock [OpenCode](https://opencode.ai/), through one plugin. There is no fork, no second program and nothing to
-build. Your local sessions stay as they are.
+OpenCode is where you write code with the swarm. The web page is for setting things up, and for a look from elsewhere. The swarm is
+native to [OpenCode](https://opencode.ai/), and has no fork of it:
+
+- **You use your own, stock OpenCode.** One plugin adds the swarm to it. There is no second program and nothing to build, and your
+  local sessions stay as they are.
+- **Remote sessions are normal sessions.** They have OpenCode's own look, tabs, history, keys and questions.
+- **Remote agents run on OpenCode too,** from its public packages, and follow your repository's `AGENTS.md` and skills. An administrator
+  can [try new versions](updates.md#try-a-newer-version-of-opencode) as soon as they come out.
 
 - [Connect it](#connect-it)
 - [Work with a remote agent](#work-with-a-remote-agent), [send files](#send-files), [change the model](#change-the-model)

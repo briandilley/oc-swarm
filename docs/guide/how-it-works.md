@@ -10,10 +10,7 @@ flowchart TB
     web["Browser"]
     phone["Phone"]
   end
-  subgraph central["One computer runs the server"]
-    direction LR
-    server["Server"] --- db[("Database")]
-  end
+  server["Server"] --- db[("Database")]
   subgraph host["Each host"]
     worker["Worker"]
     subgraph riley["Riley"]
@@ -73,7 +70,11 @@ sequenceDiagram
   S-->>R: The answer
 ```
 
-The agent is the same OpenCode that you run yourself. It keeps the conversation on the host, and the server has a copy. So you can read
+OpenCode is at both ends. Riley's own one shows the session, and another one on the host does the work, with OpenCode's own way of
+calling models, using tools and shortening long conversations. The swarm adds what lies between: people, access, sandboxes and
+questions that reach Riley anywhere.
+
+The agent keeps the conversation on the host, and the server has a copy. So you can read
 a session while its host is offline, and an agent goes on for a moment without the server.
 
 **After an interruption, nothing runs twice.** Whatever was cut off waits for you, and says why.

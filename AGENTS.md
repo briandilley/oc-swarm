@@ -4,6 +4,12 @@ Before writing application code, discuss the server-side architecture with
 the user and agree on the design. Treat the current requirements and diagrams
 as inputs to that discussion.
 
+## OpenCode comes first
+
+People who write code do it in OpenCode, so it's the main interface. The web page is for administration, for setting things up once,
+and for checking on agents from a phone or another computer. Whatever someone needs while coding has to work in OpenCode, with its
+own commands, keys and looks. Guides explain it there first.
+
 ## Documentation
 
 People read `README.md` and `docs/guide/`. A change isn't done until they match it, in the same commit or pull request:
