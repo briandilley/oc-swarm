@@ -39,7 +39,7 @@ use crate::{
     programs::become_account,
     records::Record,
     request::{Id, Size, VERSION},
-    tools::output,
+    tools::{ourselves, output},
 };
 
 /// The word that starts this program as the one that waits.
@@ -101,32 +101,34 @@ pub fn start(worker: &UnixStream, record: &Record, size: &Size) -> Result<Option
 
     let connection = || worker.as_fd().try_clone_to_owned().map(Stdio::from);
     let name = name_of(number);
-    let helper = Command::new(current_exe().map_err(problem)?)
-        .arg(RUN)
-        .arg(folder.join("programs/helper"))
-        .arg(number.to_string())
-        .arg(size.processes.to_string())
-        .args(["serve", "shares-computer"])
-        .env_clear()
-        .env("HOME", folder.join("home"))
-        .env("USER", &name)
-        .env("LOGNAME", &name)
-        .env("SHELL", "/bin/zsh")
-        .env("LANG", "en_US.UTF-8")
-        .env(
-            "PATH",
-            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        )
-        .env("SWARM_WORKSPACE", folder.join("workspace"))
-        .current_dir(folder.join("workspace"))
-        .stdin(connection().map_err(problem)?)
-        .stdout(connection().map_err(problem)?)
-        .stderr(Stdio::null())
-        // Still root, but this takes away root's other groups. `become_helper` does the rest. Rust can't: on
-        // macOS, taking away the groups makes root's group the first one again, after `gid` had changed it.
-        .uid(0)
-        .spawn()
-        .map_err(problem)?;
+    let helper = folder.join("programs/helper");
+    let helper = helper.to_str().ok_or("The folder's name isn't text.")?;
+    let (account, processes) = (number.to_string(), size.processes.to_string());
+    let helper = ourselves(&[
+        RUN,
+        helper,
+        &account,
+        &processes,
+        "serve",
+        "shares-computer",
+    ])?
+    .env_remove("LC_ALL")
+    .env("HOME", folder.join("home"))
+    .env("USER", &name)
+    .env("LOGNAME", &name)
+    .env("SHELL", "/bin/zsh")
+    .env("LANG", "en_US.UTF-8")
+    .env(
+        "PATH",
+        "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    )
+    .env("SWARM_WORKSPACE", folder.join("workspace"))
+    .current_dir(folder.join("workspace"))
+    .stdin(connection().map_err(problem)?)
+    .stdout(connection().map_err(problem)?)
+    .stderr(Stdio::null())
+    .spawn()
+    .map_err(problem)?;
     writeln!(mark, "{}", helper.id()).map_err(problem)?;
     Ok(Some(mark))
 }

@@ -23,7 +23,7 @@ With scripts that launchd ran as root, on one Mac with Apple silicon and macOS 1
 - **Root can empty an account alone.** The same things stayed as when the account had emptied itself first.
 - **Nobody can check that what stays is empty,** because macOS doesn't even let root look into some of these folders.
 - **An emptied account works again.** It built and tested the app a second time.
-- **Any folder that a program makes in `Library/Containers` stays,** even an empty one. Every app with Apple's App Sandbox gets one there.
+- **Any folder that a program makes in `Library/Containers` stays,** even an empty one. Every app with Apple's App Sandbox gets one there, but we haven't run one.
 - **The program with root rights did what it should,** also when it was ended in the middle of deleting. It refused the account of somebody
   else, and one more than the limit. In three rounds it ended programs that kept replacing themselves, within 1 to 5 seconds.
   It never used the account again in which it found something unknown. But it couldn't measure how much an account takes on disk.
@@ -57,8 +57,10 @@ before somebody turns this on for a Mac.
 - **Only a person can remove the accounts,** in Terminal on that Mac. The guide for removing a host has to have these commands. We
   haven't tried them yet.
 - The page can't say that a sandbox on a Mac was deleted completely.
-- **Whoever runs an app with the App Sandbox uses up the account,** because that app's folder stays. It then counts until an administrator
-  removes it.
+- **Whoever runs a Mac app with the App Sandbox uses up the account,** because that app's folder stays. We could have allowed
+  these folders, but nobody can check what is in them. An app for iPhones in a simulator left none.
+- Used-up accounts count until an administrator removes them. So `check` says how many there are, and the page of the host shows that
+  before the limit is reached. Once an account is gone from macOS, the program forgets it by itself.
 - **Several people can share a Mac, also at the same time.** The project's owner decided that. We don't say that Apple's
   [license](https://www.apple.com/legal/sla/docs/macOSSequoia.pdf) allows it, so whoever runs a Mac as a host has to check that for
   themselves. Section 2B lets a company or school share a Mac between several people. But 2J says that "only one user may use the

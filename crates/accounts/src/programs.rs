@@ -13,17 +13,13 @@ mod system;
 mod system;
 
 use std::{
-    env::current_exe,
     fmt::Display,
     io::Read,
     os::unix::process::ExitStatusExt,
-    process::{Command, Stdio},
+    process::Stdio,
     thread::sleep,
     time::{Duration, Instant},
 };
-
-#[cfg(target_os = "macos")]
-use std::os::unix::process::CommandExt;
 
 use nix::{
     errno::Errno,
@@ -31,6 +27,10 @@ use nix::{
     unistd::Pid,
 };
 
+#[cfg(target_os = "linux")]
+use crate::tools::command;
+#[cfg(target_os = "macos")]
+use crate::tools::ourselves;
 use crate::{records::Records, request::Id};
 
 #[cfg(target_os = "macos")]
@@ -85,23 +85,14 @@ fn ends_within(number: u32, longest: Duration) -> Result<bool, String> {
 /// Starts the process that sends the signal. Says no if that was ended before it was done.
 fn send_signal(id: &Id) -> Result<bool, String> {
     let problem = |error: &dyn Display| format!("Can't end the sandbox's programs: {error}");
-    // Linux also finds this program while a new version replaces it.
-    let program = if cfg!(target_os = "linux") {
-        "/proc/self/exe".into()
-    } else {
-        current_exe().map_err(|error| problem(&error))?
-    };
-    let mut process = Command::new(program);
-    process
-        .args([END, &id.to_string()])
-        .env_clear()
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    // Still root, but Rust also takes away root's other groups then. On Linux, `become_account` does.
+    let id = id.to_string();
     #[cfg(target_os = "macos")]
-    process.uid(0);
+    let mut process = ourselves(&[END, &id])?;
+    // Linux also finds this program while a new version replaces it.
+    #[cfg(target_os = "linux")]
+    let mut process = command("/proc/self/exe", &[END, &id]);
+    process.stdin(Stdio::null()).stdout(Stdio::null());
+    process.stderr(Stdio::piped());
     let mut process = process.spawn().map_err(|error| problem(&error))?;
     let late = Instant::now() + LONGEST_TRY;
     let done = loop {

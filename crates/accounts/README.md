@@ -47,7 +47,7 @@ and ends. Only after `start`, it stays until the sandbox ends.
 | Takes at most 5 minutes to measure, and holds up no other request meanwhile | `measure` in `accounts.rs` |
 | Only uses a folder for sandboxes that nobody but root can change, all the way up | `open_parent` in `folders.rs` |
 
-It contains no `unsafe` code. Its only dependency is `nix`, for calls to the system.
+It contains no `unsafe` code. Its only dependencies are `nix`, and `rustix` on a Mac, for calls to the system.
 
 ## What gets deleted
 
@@ -70,16 +70,21 @@ background can delete an account on a Mac, not even root. So there, they are emp
 | An account with anything in it that we don't know is never used again | `delete` in `accounts.rs`, `find_unknown` in `folders.rs` and `accounts/macos.rs`, and the lists in `leftovers.rs` |
 | Never uses a path to delete on a Mac, only folders that it has open, and never follows a link | `clear` in `folders/macos.rs` |
 | Only deletes in the sandbox's own folder, in the one that macOS made for its account in `/private/var/folders`, and what belongs to its number right in `/tmp`, `/var/tmp` and `/Users/Shared` | `empty` in `accounts/macos.rs` |
-| Unmounts what the account mounted, but only with that account's own rights, because the sandbox chose the names | `unmount_all_of` in `accounts/macos.rs` |
-| Only ends programs of that account. The process that sends the signal becomes the account for good first, without root's groups, and checks that it can't become root again. On a Mac, the one that turns into the helper does the same | `become_account` in `programs/macos.rs` |
+| Unmounts what the account mounted, but only with that account's own rights, because the sandbox chose the names | `unmount_all_of` and `become_unmounting` in `accounts/macos.rs` |
+| Only ends programs of that account. The process that sends the signal becomes the account for good first, without root's groups, and checks that it can't become root again. So do the one that turns into the helper and the one that unmounts | `become_account` in `programs/macos.rs`, and `ourselves` in `tools.rs` |
 | Says that a sandbox has stopped only once nothing of it was left twice in a row | `stop` in `programs.rs`, with the reasons in `programs/macos.rs` |
 | Empty accounts count towards the most that the administrator allows | `Records::add` in `records.rs` |
 
 The worker says whose sandbox it is, so whoever takes over the worker can also get at accounts that wait for somebody. They could
 open that person's sandboxes anyway.
 
-The record of an account without a sandbox is `account-` and its number, and says `empty`, or `spent` if nobody may get it. If an
-administrator removes such an account by hand, they delete this file too. Its number isn't given out again.
+The record of an account without a sandbox is `account-` and its number, and says `empty`, or `spent` if nobody may get it. `check` says how
+many are spent, so that the page can tell an administrator before the limit is reached. Once somebody has removed such an account from
+macOS, `check` and `make` delete its record. Its number isn't given out again.
+
+On a Mac, launchd listens instead of systemd, with [`launchd/swarm-accounts.plist`](launchd/swarm-accounts.plist). While a sandbox runs,
+the program stays its parent. If launchd ends the program, it ends the helper with it, but what the helper has started can go on
+until the worker asks for that sandbox again.
 
 ## If it's interrupted
 

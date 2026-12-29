@@ -170,6 +170,42 @@ impl Records {
         Ok(all)
     }
 
+    /// Leaves out the accounts without a sandbox that an administrator has removed, so that they don't count
+    /// any more. Their numbers aren't given out again.
+    pub fn forget_removed(
+        &self,
+        is_there: impl Fn(u32) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let _lock = self.lock_file(NUMBERS_LOCK)?;
+        for record in self.kept()? {
+            if !is_there(record.number)? {
+                self.use_up(record.number)?;
+                let name = format!("{KEPT}{}", record.number);
+                fs::remove_file(self.0.join(&name))
+                    .and_then(|()| self.save_names())
+                    .map_err(|error| self.problem(&name, &error))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Usually it's used up already, but the file that says so could be gone.
+    fn use_up(&self, number: u32) -> Result<(), String> {
+        let next = self.read(NEXT)?;
+        let next = next.and_then(|text| text.trim().parse::<u32>().ok());
+        if next.is_none_or(|next| next <= number) {
+            self.replace(NEXT, &format!("{}\n", number + 1))?;
+        }
+        Ok(())
+    }
+
+    /// All of them, with those without a sandbox, and how many of these nobody may use again.
+    pub fn count(&self) -> Result<(usize, usize), String> {
+        let _lock = self.lock_file(NUMBERS_LOCK)?;
+        let kept = self.kept()?;
+        Ok((self.all()?.len() + kept.len(), spent(&kept)))
+    }
+
     /// Those without a sandbox. Only looks while it has the lock for numbers.
     fn kept(&self) -> Result<Vec<Record>, String> {
         let entries = fs::read_dir(&self.0).map_err(|error| self.problem("records", &error))?;
@@ -259,11 +295,13 @@ impl Records {
         let _lock = self.lock_file(NUMBERS_LOCK)?;
         let (all, kept) = (self.all()?, self.kept()?);
         if all.len() + kept.len() >= most && !kept.is_empty() {
+            let spent = spent(&kept);
             return Err(format!(
                 "This host already has {most} accounts for sandboxes, as many as its administrator \
-                 allows. {} of them are empty, but only the people who had them before can use those \
-                 again. An administrator can remove accounts on the host itself, or allow more.",
-                kept.len()
+                 allows. Empty ones that only the people who had them before can use again: {}. Used-up \
+                 ones that nobody can use again: {spent}. An administrator can remove accounts on the host \
+                 itself, or allow more.",
+                kept.len() - spent
             ));
         }
         if all.len() >= most {
@@ -373,6 +411,11 @@ impl Records {
     fn problem(&self, name: &str, error: &io::Error) -> String {
         format!("Problem with {} in {}: {error}.", name, self.0.display())
     }
+}
+
+fn spent(kept: &[Record]) -> usize {
+    let is_spent = |record: &&Record| record.stage == Stage::Spent;
+    kept.iter().filter(is_spent).count()
 }
 
 fn lock_of(id: &Id) -> String {
@@ -564,13 +607,38 @@ mod tests {
         }
         let problem = make_for(&records, 4, RILEY + 9).unwrap_err();
         assert!(problem.contains("already has 3 accounts"), "{problem}");
-        assert!(problem.contains("3 of them are empty"), "{problem}");
+        for part in ["can use again: 2.", "nobody can use again: 1."] {
+            assert!(problem.contains(part), "{problem}");
+        }
+        assert_eq!(records.count(), Ok((3, 1)));
         // Their own people don't need new ones.
         assert_eq!(make_for(&records, 4, ALEX + 1), Ok(70000));
         // Their numbers stay theirs, also if the file with the next one is gone.
         fs::remove_file(records.0.join(NEXT)).unwrap();
         let record = records.add(&id(5), None, Path::new("/a"), 9, &none(), |_| Ok(false));
         assert_eq!(record.unwrap().number, 70003);
+    }
+
+    #[test]
+    fn an_account_that_somebody_removed_makes_room() {
+        let (_folder, records) = records();
+        for one in 1..=3 {
+            make_for(&records, one, ALEX).unwrap();
+        }
+        keep(&records, 1, Stage::Spent);
+        keep(&records, 3, Stage::Spent);
+        // If nobody can tell, everything stays.
+        assert!(records.forget_removed(|_| Err("no answer".into())).is_err());
+        records.forget_removed(|_| Ok(true)).unwrap();
+        assert_eq!(records.count(), Ok((3, 2)));
+        assert!(make_for(&records, 4, ALEX).is_err());
+        // One with a sandbox is never forgotten.
+        fs::remove_file(records.0.join(NEXT)).unwrap();
+        records
+            .forget_removed(|number| Ok(number == 70000))
+            .unwrap();
+        assert_eq!(records.count(), Ok((2, 1)));
+        assert_eq!(make_for(&records, 4, ALEX), Ok(70003));
     }
 
     /// As if the power went between two steps.

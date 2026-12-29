@@ -11,6 +11,10 @@ fn main() -> ExitCode {
         [word, helper, arguments @ ..] if word == swarm_accounts::RUN => {
             Err(swarm_accounts::become_helper(helper, arguments))
         }
+        #[cfg(target_os = "macos")]
+        [word, number, place] if word == swarm_accounts::UNMOUNT => {
+            Err(swarm_accounts::become_unmounting(number, place))
+        }
         [word, id] if word == swarm_accounts::WAIT => swarm_accounts::wait_for_end(id),
         #[cfg(target_os = "linux")]
         [word] if word == swarm_accounts::CHECK => swarm_accounts::check_limits(),

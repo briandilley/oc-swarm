@@ -8,6 +8,9 @@ mod system;
 #[path = "accounts/macos.rs"]
 mod system;
 
+#[cfg(target_os = "macos")]
+pub use system::{UNMOUNT, become_unmounting};
+
 use std::{
     fs::File,
     os::{
@@ -37,6 +40,7 @@ const LONGEST_HOME: usize = 103 - "/.swarm-logins/socket".len();
 const LONGEST_MEASURE: Duration = Duration::from_secs(300);
 /// What the worker brings along for a sandbox, in this order, and the rights of each.
 pub const FILES: [(&str, mode_t); 3] = [("helper", 0o750), ("rg", 0o750), ("gitconfig", 0o640)];
+
 pub fn name_of(number: u32) -> String {
     format!("swarm-{number}")
 }
@@ -53,6 +57,16 @@ pub fn check(settings: &Settings) -> Result<(), String> {
     check_nobody(&parent, &Ranges::read()?)?;
     unit::check_room(settings.most_accounts)?;
     unit::check_limits()
+}
+
+/// How many accounts there are where they stay, and how many of them are used up.
+pub fn count(records: &Records) -> Result<(usize, usize), String> {
+    forget_removed(records)?;
+    records.count()
+}
+
+fn forget_removed(records: &Records) -> Result<(), String> {
+    records.forget_removed(|number| system::is_known(number, &name_of(number)))
 }
 
 /// Opens the folder for all sandboxes, and makes it if it's missing.
@@ -115,6 +129,9 @@ pub fn make(
     check_nobody(&parent, &ranges)?;
     let is_taken = |number| is_taken(&parent, number);
     let most = settings.most_accounts;
+    if person.is_some() {
+        forget_removed(records)?;
+    }
     let reused = person.map(|person| records.reuse(id, person)).transpose()?;
     let reused = reused.flatten();
     let is_new = reused.is_none();

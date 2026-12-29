@@ -23,6 +23,11 @@ export function DirectSandboxes({ host }: { host: Host }) {
           {problem}
         </Alert>
       )}
+      {host.direct && !problem && offered?.warning && (
+        <Alert color="yellow" mb="sm">
+          {offered.warning}
+        </Alert>
+      )}
       <Setting
         title={host.direct ? "On" : "Off"}
         about={
@@ -148,7 +153,8 @@ function TurnOn({ path, host, offered }: { path: string; host: Host; offered?: B
             <>
               <Points.Item>
                 <b>A deleted sandbox can leave something behind.</b> macOS doesn't let its account be deleted, so the account is
-                emptied, and only the same person gets it again. A few folders of macOS stay in it, and nobody can check that
+                emptied, and only the same person gets it again. If it can't be emptied well enough, nobody does, and an
+                administrator has to remove it here by hand. A few folders of macOS stay in it, and nobody can check that
                 they are empty. So something could still get from one project of a person into another one of theirs.
               </Points.Item>
               <Points.Item>macOS can't limit how much memory a sandbox uses. One can slow down everything else here.</Points.Item>

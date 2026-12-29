@@ -36,6 +36,8 @@ use nix::sys::socket::sockopt::LocalPeerCred;
 #[cfg(target_os = "linux")]
 use nix::sys::socket::sockopt::PeerCredentials;
 
+#[cfg(target_os = "macos")]
+pub use accounts::{UNMOUNT, become_unmounting};
 #[cfg(target_os = "linux")]
 pub use limits::CHECK;
 pub use programs::END;
@@ -117,8 +119,14 @@ fn work(worker: &UnixStream) -> Result<Done, String> {
         Request::Check => {
             accounts::check(&settings)?;
             let (most, all) = (settings.most_accounts, &settings.all);
+            let counts = if ACCOUNTS_STAY {
+                let (accounts, spent) = accounts::count(&records)?;
+                format!("accounts {accounts}\nspent-accounts {spent}\n")
+            } else {
+                String::new()
+            };
             format!(
-                "most-accounts {most}\nall-memory {}\nall-processes {}\nall-processors {}\n{END_OF_LIST}\n",
+                "most-accounts {most}\nall-memory {}\nall-processes {}\nall-processors {}\n{counts}{END_OF_LIST}\n",
                 all.memory, all.processes, all.processors
             )
         }

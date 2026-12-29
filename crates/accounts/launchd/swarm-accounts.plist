@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Where the worker of a Mac asks for accounts. Goes to /Library/LaunchDaemons, and has to belong to root. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>swarm-accounts</string>
+	<!-- Runs once for each connection, which is its standard input and output. -->
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/libexec/swarm-accounts</string>
+	</array>
+	<key>inetdCompatibility</key>
+	<dict>
+		<key>Wait</key>
+		<false/>
+	</dict>
+
+	<key>Sockets</key>
+	<dict>
+		<key>Listeners</key>
+		<dict>
+			<key>SockPathName</key>
+			<string>/var/run/swarm-accounts.sock</string>
+			<!-- The number of the user that runs the worker, as in /etc/swarm-accounts.conf. -->
+			<key>SockPathOwner</key>
+			<integer>501</integer>
+			<!-- Only that user: 600, which this file can only say as 384. -->
+			<key>SockPathMode</key>
+			<integer>384</integer>
+		</dict>
+	</dict>
+
+	<!-- Never add AbandonProcessGroup. If the program is ended while a sandbox runs, launchd ends the sandbox's
+	     helper with it, so that nothing goes on that nobody watches. -->
+
+	<!-- Otherwise macOS slows down its processor and disk use, and that of the sandboxes. -->
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardErrorPath</key>
+	<string>/Library/Logs/swarm-accounts.log</string>
+</dict>
+</plist>

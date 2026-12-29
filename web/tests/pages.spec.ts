@@ -494,6 +494,14 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await expect(section.getByText("allow 20 sandboxes. All that run can use 2 CPU and 4 GB of memory together.")).toBeVisible()
   await picture("on")
 
+  // A Mac tells before it runs out of accounts.
+  accounts.warning = "3 of the 20 accounts that this Mac's settings allow are used up, and nobody can use them again. 12 more can be made."
+  await alex.reload()
+  await expect(section.getByText(accounts.warning)).toBeVisible()
+  await picture("used-up")
+  accounts.warning = ""
+  await alex.reload()
+
   await section.getByRole("button", { name: "Turn off" }).click()
   await picture("turn-off")
   await dialog(alex).getByRole("button", { name: "Turn off" }).click()

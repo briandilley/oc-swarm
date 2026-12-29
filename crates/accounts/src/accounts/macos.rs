@@ -25,15 +25,17 @@ use nix::{
 use crate::{
     folders::{self, CHFLAGS},
     leftovers::KNOWN_TEMPORARY,
-    programs::LAUNCHCTL,
+    programs::{LAUNCHCTL, become_account},
     records::Record,
-    tools::{command, explain, output, run},
+    tools::{command, explain, ourselves, output, run},
 };
 
 const CRONTAB: &str = "/usr/bin/crontab";
 const DSCL: &str = "/usr/bin/dscl";
 const MOUNT: &str = "/sbin/mount";
 const NO_SHELL: &str = "/usr/bin/false";
+/// The word that starts this program as the one that unmounts something for an account.
+pub const UNMOUNT: &str = "unmount";
 const UMOUNT: &str = "/sbin/umount";
 pub const TOOLS: [&str; 7] = [CRONTAB, DSCL, CHFLAGS, LAUNCHCTL, MOUNT, NO_SHELL, UMOUNT];
 /// Where macOS makes a folder for each account, two below this one.
@@ -218,14 +220,14 @@ pub fn empty(record: &Record) -> Result<(), String> {
     Ok(())
 }
 
-/// A disk image stays mounted after the programs that did it. The account takes it down itself: whoever
-/// had the sandbox chose these names, and root must not follow them.
+/// A disk image stays mounted after the programs that did it. That is taken down with the account's rights:
+/// whoever had the sandbox chose these names, and root must not follow them.
 fn unmount_all_of(number: u32, name: &str) -> Result<(), String> {
     for line in mounted()?.lines().filter(|line| is_mounted_by(line, name)) {
         let place = place_of(line).unwrap_or_default();
-        let mut unmount = command(UMOUNT, &["-f", place]);
-        let unmount = unmount.uid(number).gid(number).stdin(Stdio::null());
-        let _ = unmount.output();
+        let _ = ourselves(&[UNMOUNT, &number.to_string(), place])?
+            .stdin(Stdio::null())
+            .output();
     }
     match mounted()?.lines().find(|line| is_mounted_by(line, name)) {
         None => Ok(()),
@@ -233,6 +235,19 @@ fn unmount_all_of(number: u32, name: &str) -> Result<(), String> {
             "Something that {name} mounted can't be unmounted: {line}. Unmount it, then delete the \
              sandbox again."
         )),
+    }
+}
+
+/// Gives up root's rights for good, and turns this process into the one that unmounts something. Only returns if
+/// that didn't work.
+pub fn become_unmounting(number: &str, place: &str) -> String {
+    let number = number.parse().map_err(|_| "The account is wrong.".into());
+    match number.and_then(become_account) {
+        Ok(()) => {
+            let error = command(UMOUNT, &["-f", place]).exec();
+            format!("Can't run {UMOUNT}: {error}.")
+        }
+        Err(problem) => problem,
     }
 }
 

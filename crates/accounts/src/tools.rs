@@ -3,6 +3,7 @@
 use std::process::{Command, Output, Stdio};
 #[cfg(target_os = "macos")]
 use std::{
+    os::unix::process::CommandExt,
     process::ExitStatus,
     thread::sleep,
     time::{Duration, Instant},
@@ -45,6 +46,21 @@ pub fn run_within(
         }
         sleep(Duration::from_millis(5));
     }
+}
+
+/// This program itself, for something that it does with fewer rights. That process is still root, but without
+/// root's other groups, and gives up the rest with `become_account`.
+///
+/// Rust could change to an account by itself, but not on macOS: it takes away the groups last, and that makes
+/// root's group the first one again (`setgroups_internal` in XNU).
+#[cfg(target_os = "macos")]
+pub fn ourselves(arguments: &[&str]) -> Result<Command, String> {
+    let program = std::env::current_exe();
+    let program = program.map_err(|error| format!("Can't find this program: {error}."))?;
+    let program = program.to_str().ok_or("This program's name isn't text.")?;
+    let mut command = command(program, arguments);
+    command.uid(0);
+    Ok(command)
 }
 
 pub fn command(program: &str, arguments: &[&str]) -> Command {

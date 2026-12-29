@@ -829,7 +829,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
           </Alert>
         )}
         {chosen?.warning && !chosen.problem && (
-          <Alert color="yellow" title={`This host can't fully confine ${chosen.label}`}>
+          <Alert color="yellow" title={chosen.name === DIRECT ? undefined : `This host can't fully confine ${chosen.label}`}>
             {chosen.warning}
           </Alert>
         )}

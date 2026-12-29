@@ -10,7 +10,9 @@ use std::{
     time::Duration,
 };
 
-use support::{Helper, IMAGE, PROXY, TestDocker, helpers, no_agents, spec, tools};
+#[cfg(target_os = "linux")]
+use support::tools;
+use support::{Helper, IMAGE, PROXY, TestDocker, helpers, no_agents, spec};
 use swarm_protocol::v1::{
     Agent, Machine, Network, NetworkKind, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted,
     sandbox_report::Status,
@@ -24,7 +26,7 @@ use swarm_worker::{
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, UnixListener, UnixStream},
+    net::{UnixListener, UnixStream},
     process::Command,
     sync::watch,
     task::JoinSet,
@@ -214,7 +216,7 @@ async fn containers_reach_the_host_but_not_what_only_it_should_reach() {
     let gateway = self::docker(&["network", "inspect", "-f", format, &name]).await;
     let mut services = JoinSet::new();
     let mut open = async |address: &str| {
-        let listener = TcpListener::bind((address, 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind((address, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         services.spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {

@@ -76,14 +76,17 @@ pub struct Accounts {
     checks: sync::Mutex<Checks>,
 }
 
+/// What all sandboxes may use together, and what an administrator should know about the accounts.
+type Checked = (Limits, Option<String>);
+
 /// Whether sandboxes could start here. Finding that out can take half a minute on a busy host, so it
 /// goes on after `readiness` has answered.
 #[derive(Default)]
 struct Checks {
     /// At most one.
-    running: JoinSet<Result<Limits, Failure>>,
-    /// When the last one ended, and what all sandboxes may use together or what is wrong.
-    last: Option<(Instant, Result<Limits, String>)>,
+    running: JoinSet<Result<Checked, Failure>>,
+    /// When the last one ended, and what it found or what is wrong.
+    last: Option<(Instant, Result<Checked, String>)>,
 }
 
 impl Accounts {
@@ -145,13 +148,13 @@ impl Accounts {
     }
 
     /// Whether sandboxes could start, unless that was fine only just now.
-    async fn try_limits(&self) -> Result<Limits, Failure> {
+    async fn try_limits(&self) -> Result<Checked, Failure> {
         let Checks { running, last } = &mut *self.checks.lock().await;
         if running.is_empty() {
-            if let Some((ended, Ok(limits))) = last
+            if let Some((ended, Ok(checked))) = last
                 && ended.elapsed() < ASK_EVERY
             {
-                return Ok(*limits);
+                return Ok(checked.clone());
             }
             let program = self.program.clone();
             running.spawn(async move { program.check().await });
@@ -312,13 +315,13 @@ impl Backend for Accounts {
         }
         // At the same time, because each may take almost as long as this may.
         let (accounts, limits) = tokio::join!(self.look(), self.try_limits());
-        let (most, problem) = match accounts.and(limits) {
-            Ok(limits) => (Some(limits), None),
-            Err(failure) => (None, Some(failure.describe())),
+        let (most, used_up, problem) = match accounts.and(limits) {
+            Ok((limits, used_up)) => (Some(limits), used_up, None),
+            Err(failure) => (None, None, Some(failure.describe())),
         };
         Readiness {
             problem,
-            warning: numbers_warning(),
+            warning: used_up.or_else(numbers_warning),
             most,
             normal_network: NormalNetwork::default(),
             ..Default::default()

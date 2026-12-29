@@ -8,6 +8,18 @@ Agents that work directly on a Mac are [planned](https://github.com/briandilley/
 one, check for yourself whether [Apple's license for macOS](https://www.apple.com/legal/sla/docs/macOSSequoia.pdf) allows that. It says that "only one user may
 use the Apple Software at a time", with exceptions.
 
+**When they come,** each sandbox gets an account of its own on that Mac. macOS doesn't let a program delete accounts, so
+one is emptied after its sandbox, and only the same person gets it again. This is what an administrator then has to know:
+
+- **Running a Mac app with Apple's App Sandbox uses the account up.** macOS makes a folder for each such app, and
+  nobody can delete it or check what is in it. So once that sandbox is deleted, nobody gets its account again. All apps
+  from Apple's App Store for Macs have the App Sandbox, and Xcode turns it on for new Mac apps. We tried this with such a
+  folder, but not with a real app.
+- **Apps for iPhones in a simulator don't do that.** We tried it with one small app in a simulator with iOS 18.0.
+- **Used-up accounts count towards the most that this Mac's settings allow.** The page of the host says how many there are, and how
+  many more can be made, as soon as one is used up.
+- **Only a person can remove them,** in Terminal on the Mac itself. We haven't tried that yet, so the commands aren't here.
+
 Some of our tests run with Docker Desktop on a Mac with an Intel processor. On one with Apple silicon, we have
 built the worker, but **nobody has used one as a host yet, or tried the service below on any Mac.**
 

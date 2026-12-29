@@ -95,10 +95,11 @@ impl Program {
         }
     }
 
-    /// Whether sandboxes could be made and started now, and what all of them may use together.
-    pub async fn check(&self) -> Result<Limits, Failure> {
+    /// Whether sandboxes could be made and started now, what all of them may use together, and what an
+    /// administrator should know about the accounts.
+    pub async fn check(&self) -> Result<(Limits, Option<String>), Failure> {
         let lines = self.ask("check", LONGEST_CHECK).await?;
-        Ok(limits(&lines)?)
+        Ok((limits(&lines)?, used_up(&lines)?))
     }
 
     pub async fn list(&self) -> Result<HashMap<String, Account>, Failure> {
@@ -342,16 +343,44 @@ fn number_of(folder: &str) -> Option<u32> {
     (NUMBERS.contains(&number) && number.to_string() == name).then_some(number)
 }
 
-/// Lines such as `all-memory 4096`. Leaves out those that this version doesn't know.
+/// From lines such as `all-memory 4096`. Nothing if there is no such line.
+fn number(lines: &str, name: &str) -> anyhow::Result<Option<u32>> {
+    let mut words = complete(lines)?.filter_map(|line| line.split_once(' '));
+    let number = words.find(|(first, _)| *first == name);
+    let number = number.map(|(_, number)| number.parse()).transpose();
+    number.with_context(|| format!("an unusable number of accounts: {name}"))
+}
+
+/// Accounts stay on a Mac, so it can run out of them. This tells an administrator before that.
+fn used_up(lines: &str) -> anyhow::Result<Option<String>> {
+    let number = |name| number(lines, name);
+    let (Some(spent @ 1..), Some(all), Some(most)) = (
+        number("spent-accounts")?,
+        number("accounts")?,
+        number("most-accounts")?,
+    ) else {
+        return Ok(None);
+    };
+    let left = match most.saturating_sub(all) {
+        0 => "No more can be made".into(),
+        1 => "1 more can be made".into(),
+        left => format!("{left} more can be made"),
+    };
+    let are = if spent == 1 { "is" } else { "are" };
+    Ok(Some(format!(
+        "{spent} of the {most} accounts that this Mac's settings allow {are} used up, and nobody can \
+         use {} again. {left}. Something stayed in there that macOS doesn't let anybody delete, such as \
+         after somebody ran a Mac app with Apple's App Sandbox. The guide \"Use a Mac as a host\" says how \
+         to remove used-up accounts.",
+        if spent == 1 { "it" } else { "them" }
+    )))
+}
+
+/// Leaves out the lines that this version doesn't know.
 fn limits(lines: &str) -> anyhow::Result<Limits> {
-    let lines: Vec<_> = complete(lines)?.collect();
-    let number = |name: &str| -> anyhow::Result<u32> {
-        let mut words = lines.iter().filter_map(|line| line.split_once(' '));
-        let (_, number) = words
-            .find(|(first, _)| *first == name)
-            .with_context(|| format!("the limits of accounts have no {name}"))?;
-        let number = number.parse();
-        number.with_context(|| format!("an unusable limit of accounts: {name}"))
+    let number = |name: &str| {
+        let number = number(lines, name)?;
+        number.with_context(|| format!("the limits of accounts have no {name}"))
     };
     let percent = number("all-processors")?;
     Ok(Limits {
@@ -450,6 +479,44 @@ mod tests {
         for (from, to) in [("20", "-1"), ("all-memory ", "memory "), ("4096", "")] {
             assert!(limits(&good.replacen(from, to, 1)).is_err(), "{from}");
         }
+    }
+
+    #[test]
+    fn says_how_many_accounts_are_used_up() {
+        let of = |all: u32, spent: u32| {
+            let lines = format!("most-accounts 5\naccounts {all}\nspent-accounts {spent}\nend\n");
+            used_up(&lines).unwrap()
+        };
+        assert_eq!(used_up("most-accounts 5\nend\n").unwrap(), None);
+        assert_eq!(of(4, 0), None);
+        for (all, spent, says) in [
+            (
+                2,
+                1,
+                ["1 of the 5 accounts", "is used up", "3 more can be made"],
+            ),
+            (
+                4,
+                3,
+                ["3 of the 5 accounts", "are used up", "1 more can be made"],
+            ),
+            (
+                5,
+                2,
+                ["2 of the 5 accounts", "are used up", "No more can be made"],
+            ),
+            (
+                7,
+                2,
+                ["2 of the 5 accounts", "are used up", "No more can be made"],
+            ),
+        ] {
+            let said = of(all, spent).unwrap();
+            for part in says {
+                assert!(said.contains(part), "{said}");
+            }
+        }
+        assert!(used_up("most-accounts 5\naccounts x\nspent-accounts 1\nend\n").is_err());
     }
 
     #[test]
