@@ -434,6 +434,79 @@ async fn it_follows_what_someone_chose_and_never_goes_back() {
     assert_eq!(home.versions().await, both("0.1.1", "0.1.1"));
 }
 
+/// A newer server would change the database without a backup, and without a way back.
+#[tokio::test]
+async fn data_that_was_kept_gets_the_server_that_it_had() {
+    let (home, alex) = Home::new().await;
+    let place = &home.installation;
+    let remove = async |typed: &str| {
+        place.type_in(typed);
+        let removed = place.run_program_in_terminal(&home.program, "remove").await;
+        assert!(removed.worked, "{}", removed.text);
+    };
+    remove("remove\n\n").await;
+    // Meanwhile, someone installed a newer program.
+    let new = home.publish(NEW, env!("CARGO_BIN_EXE_swarm-server"), "2026-12-02");
+    fs::remove_file(&home.program).unwrap();
+    fs::copy(new, &home.program).unwrap();
+    // The one of the old version can't come now.
+    let archive = place.path(&format!(
+        "stand-in/files/v{OLD}/oc-swarm-linux-amd64.tar.gz"
+    ));
+    let away = place.path("away");
+    fs::rename(&archive, &away).unwrap();
+    home.fails(&["server"], "can't be downloaded. Nothing was changed.")
+        .await;
+    fs::rename(&away, &archive).unwrap();
+    let started = home.works(&["server"]).await;
+    let says = format!("The data of this server is from version {OLD}");
+    assert!(
+        started.contains(&says) && started.contains("oc-swarm update"),
+        "{started}"
+    );
+    has_alex(&alex).await;
+    assert_eq!(home.versions().await, both(NEW, OLD));
+
+    // `oc-swarm adopt` may have brought a version from before there was a program. Nothing of it is here any more.
+    remove("remove\n\n").await;
+    fs::remove_dir_all(place.kept("versions")).unwrap();
+    fs::remove_file(&archive).unwrap();
+    let tag = place.path(&format!("stand-in/files/about/git/tags/tag-{OLD}"));
+    let mut without: Value = serde_json::from_slice(&fs::read(&tag).unwrap()).unwrap();
+    let message = without["message"].as_str().unwrap();
+    let message: Vec<_> = message
+        .lines()
+        .filter(|line| !line.starts_with("download program "))
+        .collect();
+    without["message"] = message.join("\n").into();
+    fs::write(&tag, without.to_string()).unwrap();
+    let started = home.works(&["server"]).await;
+    assert!(started.contains(&says), "{started}");
+    has_alex(&alex).await;
+    assert_eq!(home.versions().await, both(NEW, OLD));
+    home.works(&["backup"]).await;
+
+    // From here on it goes as usual, with a backup.
+    home.works(&["update"]).await;
+    assert_eq!(home.versions().await, both(NEW, NEW));
+    has_alex(&alex).await;
+
+    // The same version comes back without a detour.
+    remove("remove\n\n").await;
+    let started = home.works(&["server"]).await;
+    assert!(!started.contains("The data of this server"), "{started}");
+    has_alex(&alex).await;
+
+    // Nobody can download what somebody built.
+    remove("remove\n\n").await;
+    fs::write(place.kept("server-version"), "0.1.0-beta.2+5\n").unwrap();
+    home.fails(&["server"], "Somebody built it, so it can't be downloaded.")
+        .await;
+    // Without the data, nothing depends on that any more.
+    remove("remove\ndelete\n").await;
+    assert!(!place.kept("server-version").exists());
+}
+
 #[tokio::test]
 async fn homebrew_and_root_keep_what_is_theirs() {
     let (home, alex) = Home::new().await;

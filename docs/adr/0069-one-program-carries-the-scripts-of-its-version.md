@@ -27,6 +27,12 @@ of the program, and goes back by itself if the server refuses it.
 made from ours says the same. The script takes the checksum from the tag of the version that the image names, and compares that image with the one here.
 For that, the program gets the tag of an older version from GitHub. If it can't find out, the image stays.
 
+## Which version a server gets
+
+The version that its data had last. `oc-swarm remove` deletes the images and can leave the data, and a newer server would change that without a
+backup. So the scripts write the version down beside the data, and `oc-swarm server` gets the program of that version. Only `oc-swarm update` brings
+a server to another version. If that version is from before there was a program, the scripts of this one start it, with the checksums of its tag.
+
 ## Taking over a copy of the source
 
 `adopt` never leaves two that look after one server, or none. The scripts of the copy work until all keys are copied and checked. Then one change of a

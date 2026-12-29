@@ -172,6 +172,12 @@ label_of() {
   docker inspect -f "{{index .Config.Labels \"org.opencontainers.image.$1\"}}" "$2" 2>/dev/null || true
 }
 
+# Which server has the data from now on. The program looks here if the image is gone, such as after ./remove.
+note_version() {
+  [ -n "$by_program" ] || return 0
+  label_of version "$image" > .server-version.new && mv .server-version.new server-version
+}
+
 # Not every command needs all files. Without this, Compose advises to remove the container for phones.
 export COMPOSE_IGNORE_ORPHANS=true
 

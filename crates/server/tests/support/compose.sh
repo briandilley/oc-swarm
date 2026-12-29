@@ -53,7 +53,7 @@ case $1 in
     case $2 in
       inspect) exec test -f "$images/$3" ;;
       ls) [ ! -f "$images/$4" ] || echo "$4"; exit ;;
-      rm) exec rm "$images/$3" ;;
+      rm) rm -f "$STAND_IN/labels/$3"; exec rm "$images/$3" ;;
     esac ;;
   version) echo amd64; exit ;;
   # $STAND_IN/registry has a file for each image: the program, its version and its commit. ./check-ready-made does

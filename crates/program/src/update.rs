@@ -2,7 +2,9 @@
 //! that by itself.
 
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     io::Read,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -54,7 +56,7 @@ pub fn update(
     not_of_others(computer)?;
     // A server's own user has to do it, and that one may use Docker.
     if host::is_here() && !computer.has_server() {
-        let arguments: Vec<_> = wanted
+        let arguments: Vec<OsString> = wanted
             .map(Into::into)
             .into_iter()
             .chain(rest.then(|| "--rest".into()))
@@ -62,8 +64,7 @@ pub fn update(
         host::with_docker(computer, "update", &arguments)?;
     }
     computer.make_folder()?;
-    let _only_one = system::lock(&computer.folder.join("update.lock"))?
-        .context("An update runs already, in another terminal. Nothing was changed.")?;
+    let _only_one = only_one(computer)?;
     let github = GitHub::of(computer)?;
     if !rest && host::is_here() {
         host::ask_for_root()?;
@@ -95,6 +96,34 @@ pub fn update(
         host::update(computer, release, &github)?;
     }
     Ok(())
+}
+
+/// Tells the program of another version that the one that started it waits, and has the lock.
+const HAS_LOCK: &str = "SWARM_HAS_LOCK";
+
+/// Two at once would download into the same folder, and change the same things.
+pub fn only_one(computer: &Computer) -> anyhow::Result<Option<fs::File>> {
+    if env::var_os(HAS_LOCK).is_some() {
+        return Ok(None);
+    }
+    let lock = system::lock(&computer.folder.join("update.lock"))?;
+    let lock = lock.context("Something like this runs already, in another terminal. Nothing was changed. Wait for its end.")?;
+    Ok(Some(lock))
+}
+
+/// Has the program of another version do something, and waits for that. Returns whether it worked. It asks and says
+/// everything itself.
+pub fn have_version(
+    computer: &Computer,
+    github: &GitHub,
+    version: &Version,
+    arguments: &[OsString],
+) -> anyhow::Result<bool> {
+    let program = get_program(computer, github, version)?;
+    let mut command = std::process::Command::new(&program);
+    let status = system::run_and_wait(command.args(arguments).env(HAS_LOCK, "yes"));
+    let _ = fs::remove_file(&program);
+    Ok(status?.success())
 }
 
 /// The host here may belong to the server that was just updated. Its worker hears the new version once it is back.

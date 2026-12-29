@@ -381,6 +381,7 @@ wait_until_ready() {
 # from starting.
 [ -z "$phones" ] || files="$files -f phones.yaml"
 [ $# != 0 ] || set -- server database
+note_version || fail "Nothing can be written to $shown. Is the disk full?"
 compose up -d "$@" || fail "The server doesn't start, as it says above. If that is about address pools, Docker has no addresses
 left for another network. This shows all of them:
   docker network ls

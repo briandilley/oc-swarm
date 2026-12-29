@@ -14,6 +14,7 @@ mod update;
 use std::{
     env,
     ffi::OsString,
+    fs,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
@@ -21,7 +22,7 @@ use std::{
 use anyhow::bail;
 use clap::{Parser, Subcommand};
 
-use crate::{release::Release, scripts::Scripts, settings::Settings};
+use crate::{github::GitHub, release::Release, scripts::Scripts, settings::Settings};
 
 /// OpenCode Swarm on this computer
 #[derive(Parser)]
@@ -179,6 +180,13 @@ impl Computer {
         ["restoring", "going-back"]
             .iter()
             .any(|note| secrets.join(note).exists())
+    }
+
+    /// Which server had the data last. The scripts write it down before each start, because its image can be deleted.
+    fn version_of_data(&self) -> Option<String> {
+        let kept = fs::read_to_string(self.folder.join("server-version")).ok()?;
+        let version = kept.trim();
+        (!version.is_empty()).then(|| version.to_owned())
     }
 
     /// The version and the commit of the server's image. A failed update puts the older one back, so nothing else has to
@@ -363,7 +371,55 @@ fn start_server(
             release.version()
         );
     }
+    // Such as after `oc-swarm remove`, if the data was kept. A newer server would change it without a backup or a way back.
+    if computer.has_server()
+        && computer.version_of_server().is_none()
+        && let Some(version) = computer.version_of_data()
+        && version != release.version()
+    {
+        return start_version(computer, &version, arguments);
+    }
     become_script(computer, release, "start", arguments)
+}
+
+fn start_version(
+    computer: &mut Computer,
+    version: &str,
+    arguments: &[OsString],
+) -> anyhow::Result<()> {
+    let why =
+        format!("The data of this server is from version {version}, and that isn't here any more.");
+    if !github::is_version(version) {
+        bail!(
+            "{why} Somebody built it, so it can't be downloaded. Nothing was changed. Build it again from the same source, \
+             under the same name for its image, and run this again."
+        );
+    }
+    println!("{why} So this gets it again.");
+    computer.make_folder()?;
+    let _only_one = update::only_one(computer)?;
+    let github = GitHub::of(computer)?;
+    let wanted = github.version(version)?;
+    let started = if wanted
+        .download(system::PROGRAM, system::PROCESSOR)?
+        .is_some()
+    {
+        let arguments: Vec<_> = std::iter::once("server".into())
+            .chain(arguments.iter().cloned())
+            .collect();
+        update::have_version(computer, &github, &wanted, &arguments)?
+    } else {
+        // From before there was a program, such as after `oc-swarm adopt`. The scripts here started it then too. With the
+        // lines of its tag, they also get its images.
+        let scripts = Scripts::own(computer, &Release::of(&wanted))?;
+        let mut start = scripts.command(computer, "start");
+        system::run_and_wait(start.args(arguments))?.success()
+    };
+    if !started {
+        bail!("\nThe server doesn't start, as it says above. To try again: oc-swarm server");
+    }
+    println!("\nTo bring the server to a newer version: oc-swarm update");
+    Ok(())
 }
 
 fn run(arguments: Arguments) -> anyhow::Result<()> {

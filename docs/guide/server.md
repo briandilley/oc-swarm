@@ -104,7 +104,8 @@ oc-swarm remove
 ```
 
 It says first what goes and what stays, and only goes on if you type `remove`. The data stays unless you also type `delete`, so that
-`oc-swarm server` can bring everything back. Backups always stay. To remove the program itself, delete the file that `which oc-swarm` shows, or
+`oc-swarm server` can bring everything back. It brings back the version that you had, also if the program is newer by then, and
+`oc-swarm update` updates it from there. Backups always stay. To remove the program itself, delete the file that `which oc-swarm` shows, or
 use `brew uninstall oc-swarm`.
 
 ## Without Compose

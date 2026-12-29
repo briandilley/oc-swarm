@@ -1,5 +1,7 @@
 //! Which version this program is, and what belongs to it.
 
+use crate::github::Version;
+
 /// The scripts in `deploy/` read this as `release.txt`: the version, its commit, and a line for each download. Without
 /// such lines, someone built this program themselves.
 pub struct Release {
@@ -18,6 +20,16 @@ impl Release {
             env!("SWARM_COMMIT"),
             include_str!(concat!(env!("OUT_DIR"), "/downloads.txt"))
         );
+        Self { text }
+    }
+
+    /// Another version that is out.
+    pub fn of(version: &Version) -> Self {
+        let mut text = format!("version {}\ncommit {}\n", version.name, version.commit);
+        let lines = version.message.lines();
+        for line in lines.filter(|line| line.starts_with("download ")) {
+            text += &format!("{line}\n");
+        }
         Self { text }
     }
 

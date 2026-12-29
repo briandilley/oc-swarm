@@ -60,6 +60,15 @@ machine old
 wait_for "the server is back" 'try_to_ask old GET /people'
 wait_for "Garage is online" 'is_online old "$garage"'
 
+# Its data stays without it, and it comes back in the same version, although that one never had a program.
+typing old 'remove\n\n' 'oc-swarm remove' || wrong "the server can't be removed"
+says "The data stays."
+works old 'oc-swarm server'
+says "The data of this server is from version $old"
+works old 'oc-swarm status'
+says "Server: runs, version $old"
+wait_for "Garage is online" 'is_online old "$garage"'
+
 works old 'oc-swarm update'
 says "Bringing the server to version $new, after a backup."
 works old 'oc-swarm status'
