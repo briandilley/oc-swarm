@@ -27,7 +27,7 @@ and ends. Only after `start`, it stays until the sandbox ends.
 | Takes nothing but these words, a sandbox's ID and numbers: no path, command, name or setting. The files for `start` have fixed names | `Request::parse` and `Id::parse` in `request.rs` |
 | Reads a line of at most 128 bytes, for at most 5 seconds in total. The files for `start` have at most 64 MB, for 30 seconds | `read_line`, `Upload` and `MOST_UPLOAD` in `request.rs` |
 | Only follows settings that nobody but root can change | `Settings::read` in `settings.rs` |
-| Runs no shell, and only the tools at the top of the files in `accounts` and of `unit.rs`, with an empty environment. On a Mac also those in `programs/macos.rs` | `command` in `tools.rs` |
+| Runs no shell, and only the tools at the top of the files in `accounts` and of `unit.rs`, with an empty environment. On a Mac also those in `folders/macos.rs`, `programs/macos.rs` and `unit/macos.rs` | `command` in `tools.rs` |
 | Never runs what the worker sends as root, only as the sandbox's account, which can't change it | `fill` in `folders.rs`, and `start` in `unit.rs` |
 | Gives every sandbox the same settings for systemd: no more rights than its account, and little to see of the computer | `SETTINGS` in `unit.rs` |
 | Starts nothing unless the limits for all sandboxes really apply | `limits.rs` |
@@ -59,7 +59,7 @@ Outside of that folder, only files of the account's number in the folders of `cr
 
 ## Accounts that stay
 
-**Sandboxes can't start on a Mac yet,** so `check` says no there. The program has the code to make and empty accounts on one, but only its unit tests ran there, without root rights. Nobody in the
+**Sandboxes can't run on a Mac yet,** so `check` says no there. The program made, stopped and emptied accounts on one. It has the code to start a sandbox too, but only its unit tests ran there, without root rights. Nobody in the
 background can delete an account on a Mac, not even root. So there, they are emptied and used again.
 [ADR 0067](../../docs/adr/0067-accounts-on-a-mac-stay-with-one-person.md) has the reasons.
 
@@ -68,9 +68,10 @@ background can delete an account on a Mac, not even root. So there, they are emp
 | `make` also needs the ID of the person whose sandbox it is | `Request::parse` in `request.rs` |
 | The record of an account keeps that ID for good, and nobody else ever gets the account | `Records::reuse` in `records.rs` |
 | An account with anything in it that we don't know is never used again | `delete` in `accounts.rs`, `find_unknown` in `folders.rs` and `accounts/macos.rs`, and the lists in `leftovers.rs` |
+| Never uses a path to delete on a Mac, only folders that it has open, and never follows a link | `clear` in `folders/macos.rs` |
 | Only deletes in the sandbox's own folder, in the one that macOS made for its account in `/private/var/folders`, and what belongs to its number right in `/tmp`, `/var/tmp` and `/Users/Shared` | `empty` in `accounts/macos.rs` |
 | Unmounts what the account mounted, but only with that account's own rights, because the sandbox chose the names | `unmount_all_of` in `accounts/macos.rs` |
-| Only ends programs of that account. The process that sends the signal becomes the account for good first, and checks that it can't become root again | `become_account` in `programs/macos.rs` |
+| Only ends programs of that account. The process that sends the signal becomes the account for good first, without root's groups, and checks that it can't become root again. On a Mac, the one that turns into the helper does the same | `become_account` in `programs/macos.rs` |
 | Says that a sandbox has stopped only once nothing of it was left twice in a row | `stop` in `programs.rs`, with the reasons in `programs/macos.rs` |
 | Empty accounts count towards the most that the administrator allows | `Records::add` in `records.rs` |
 

@@ -20,8 +20,6 @@ use std::{
 
 use nix::libc::mode_t;
 
-#[cfg(target_os = "linux")]
-use crate::unit;
 use crate::{
     folders::{self, Used},
     leftovers, programs,
@@ -29,6 +27,7 @@ use crate::{
     records::{NOBODYS_NUMBER, Records, Stage},
     request::{Id, Size, Upload},
     settings::Settings,
+    unit,
 };
 
 /// In bytes. The helper's socket for logins is in there, and Linux has room for 107 bytes, but macOS
@@ -38,7 +37,7 @@ const LONGEST_HOME: usize = 103 - "/.swarm-logins/socket".len();
 const LONGEST_MEASURE: Duration = Duration::from_secs(300);
 /// What the worker brings along for a sandbox, in this order, and the rights of each.
 pub const FILES: [(&str, mode_t); 3] = [("helper", 0o750), ("rg", 0o750), ("gitconfig", 0o640)];
-fn name_of(number: u32) -> String {
+pub fn name_of(number: u32) -> String {
     format!("swarm-{number}")
 }
 
@@ -52,12 +51,8 @@ pub fn check(settings: &Settings) -> Result<(), String> {
     }
     let parent = open_folder(settings)?;
     check_nobody(&parent, &Ranges::read()?)?;
-    #[cfg(target_os = "linux")]
     unit::check_room(settings.most_accounts)?;
-    #[cfg(target_os = "linux")]
-    return unit::check_limits();
-    #[cfg(target_os = "macos")]
-    Err("Sandboxes can't start directly on a Mac yet.".into())
+    unit::check_limits()
 }
 
 /// Opens the folder for all sandboxes, and makes it if it's missing.
@@ -151,9 +146,8 @@ pub fn make(
     records.write(id, &record)
 }
 
-/// Starts a sandbox with the worker's connection. Returns the folder of its group in Linux, or nothing
-/// if it has ended already.
-#[cfg(target_os = "linux")]
+/// Starts a sandbox with the worker's connection. Returns what stands for this start, see `unit`, or
+/// nothing if it has ended already.
 pub fn start(
     worker: &UnixStream,
     settings: &Settings,
@@ -177,7 +171,7 @@ pub fn start(
     }
     let most = settings.most_accounts.max(records.all()?.len());
     unit::check_room(most)?;
-    unit::wait_until_gone(number)?;
+    unit::wait_until_gone(&record)?;
     programs::stop(id, number)?;
 
     let parent = folders::open_parent(&record.parent, false)?;
@@ -186,7 +180,7 @@ pub fn start(
     // They would hold for the helper too.
     let unlimited = worker.set_read_timeout(None);
     unlimited.map_err(|error| format!("Can't pass on the connection: {error}."))?;
-    let started = unit::start(worker, number, &record.parent, size);
+    let started = unit::start(worker, &record, size);
     if started.is_err() {
         // It could still begin in a moment, and nobody would watch it.
         let _ = unit::stop(number);
@@ -240,13 +234,10 @@ pub fn stop(records: &Records, id: &Id) -> Result<(), String> {
 }
 
 /// The same, for the process that waited for the end of this start of the sandbox.
-#[cfg(target_os = "linux")]
 pub fn stop_after(records: &Records, id: &Id, group: &File) -> Result<(), String> {
     let _lock = records.lock(id)?;
     match records.get(id)? {
-        Some(record) if !unit::is_another(record.number, group) => {
-            end_everything(id, record.number)
-        }
+        Some(record) if !unit::is_another(&record, group) => end_everything(id, record.number),
         _ => Ok(()),
     }
 }
@@ -254,12 +245,9 @@ pub fn stop_after(records: &Records, id: &Id, group: &File) -> Result<(), String
 /// systemd first, so that it doesn't start anything any more. The signal then reaches whatever isn't in
 /// the unit, also if systemd has a problem.
 fn end_everything(id: &Id, number: u32) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
     let unit = unit::stop(number);
     programs::stop(id, number)?;
-    #[cfg(target_os = "linux")]
-    unit?;
-    Ok(())
+    unit
 }
 
 /// Deletes a sandbox's files and account. Goes on with what an earlier request didn't finish.

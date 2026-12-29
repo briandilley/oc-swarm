@@ -5,8 +5,8 @@ On Linux, a sandbox directly on a host has an account of its own, and deleting t
 doesn't work there.
 
 **So on a Mac, an account is made once and emptied after each sandbox. It is only ever used again for the same person.** Two
-sandboxes that exist at the same time still never share one. The program with root rights has the code to make and empty accounts there
-by now. Only its unit tests ran on a Mac, without root. Nothing starts in such an account yet.
+sandboxes that exist at the same time still never share one. The program with root rights has made, stopped and emptied such accounts on
+a Mac. It also has the code to start a sandbox in one, but only its unit tests ran there, without root.
 
 ## What we tried
 
@@ -23,6 +23,11 @@ With scripts that launchd ran as root, on one Mac with Apple silicon and macOS 1
 - **Root can empty an account alone.** The same things stayed as when the account had emptied itself first.
 - **Nobody can check that what stays is empty,** because macOS doesn't even let root look into some of these folders.
 - **An emptied account works again.** It built and tested the app a second time.
+- **Any folder that a program makes in `Library/Containers` stays,** even an empty one. Every app with Apple's App Sandbox gets one there.
+- **The program with root rights did what it should,** also when it was ended in the middle of deleting. It refused the account of somebody
+  else, and one more than the limit. In three rounds it ended programs that kept replacing themselves, within 1 to 5 seconds.
+  It never used the account again in which it found something unknown. But it couldn't measure how much an account takes on disk.
+  That is changed since, as is the way it deletes files, and neither was tried with root again.
 
 ## Why only for the same person
 
@@ -52,6 +57,8 @@ before somebody turns this on for a Mac.
 - **Only a person can remove the accounts,** in Terminal on that Mac. The guide for removing a host has to have these commands. We
   haven't tried them yet.
 - The page can't say that a sandbox on a Mac was deleted completely.
+- **Whoever runs an app with the App Sandbox uses up the account,** because that app's folder stays. It then counts until an administrator
+  removes it.
 - **Several people can share a Mac, also at the same time.** The project's owner decided that. We don't say that Apple's
   [license](https://www.apple.com/legal/sla/docs/macOSSequoia.pdf) allows it, so whoever runs a Mac as a host has to check that for
   themselves. Section 2B lets a company or school share a Mac between several people. But 2J says that "only one user may use the

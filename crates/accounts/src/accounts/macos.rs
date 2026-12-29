@@ -1,35 +1,41 @@
 //! macOS has `dscl` for its accounts. It lets root make them, but nobody in the background delete them. So
 //! they are emptied and stay, see `docs/adr/0067-accounts-on-a-mac-stay-with-one-person.md`.
 //!
-//! **`rm` deletes the files,** because only macOS knows all that can keep a file from being deleted, and `rm`
-//! goes on after what it can't. Whether enough is gone doesn't come from its answer: `find_unknown` looks.
+//! macOS keeps some of what is in them. So deleting goes on after what it can't delete, and whether enough is
+//! gone shows afterwards: `find_unknown` looks.
 
 use std::{
+    ffi::CString,
     fs::{self, symlink_metadata},
     io::ErrorKind,
-    os::unix::{fs::MetadataExt, process::CommandExt},
+    os::{
+        fd::OwnedFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt},
+    },
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant},
 };
 
-use nix::unistd::{Gid, Group, Uid, User};
+use nix::{
+    errno::Errno,
+    unistd::{Gid, Group, Uid, User},
+};
 
 use crate::{
-    folders,
+    folders::{self, CHFLAGS},
     leftovers::KNOWN_TEMPORARY,
+    programs::LAUNCHCTL,
     records::Record,
-    tools::{command, explain, output, run, run_within},
+    tools::{command, explain, output, run},
 };
 
 const CRONTAB: &str = "/usr/bin/crontab";
 const DSCL: &str = "/usr/bin/dscl";
-const FIND: &str = "/usr/bin/find";
 const MOUNT: &str = "/sbin/mount";
 const NO_SHELL: &str = "/usr/bin/false";
-const RM: &str = "/bin/rm";
 const UMOUNT: &str = "/sbin/umount";
-pub const TOOLS: [&str; 7] = [CRONTAB, DSCL, FIND, MOUNT, NO_SHELL, RM, UMOUNT];
+pub const TOOLS: [&str; 7] = [CRONTAB, DSCL, CHFLAGS, LAUNCHCTL, MOUNT, NO_SHELL, UMOUNT];
 /// Where macOS makes a folder for each account, two below this one.
 const TEMPORARY: &str = "/private/var/folders";
 /// What is in such a folder. macOS wants these to stay.
@@ -38,8 +44,7 @@ const PARTS: [&str; 4] = ["0", "C", "T", "X"];
 const SHARED: [&str; 3] = ["/private/tmp", "/private/var/tmp", "/Users/Shared"];
 /// Where launchd notes which of an account's services are off.
 const SERVICES: &str = "/private/var/db/com.apple.xpc.launchd";
-/// Shorter than the longest request, so that nothing goes on deleting after it. Together with
-/// everything else.
+/// Shorter than the longest request, so that somebody hears about it.
 const LONGEST_EMPTY: Duration = Duration::from_secs(480);
 
 /// Whether an account or a group has this number or name.
@@ -188,14 +193,27 @@ pub fn empty(record: &Record) -> Result<(), String> {
     }
     unmount_all_of(number, &name)?;
 
-    empty_folder(&record.folder(), None, late)?;
+    let mut all = vec![record.folder()];
     if let Some(folder) = other_folder(number)? {
-        for part in PARTS {
-            empty_folder(&folder.join(part), None, late)?;
+        all.extend(PARTS.map(|part| folder.join(part)));
+    }
+    let problem = |folder: &Path, error| {
+        let folder = folder.display();
+        match error {
+            Errno::EXDEV => super::mounted(&folder.to_string()),
+            Errno::ETIMEDOUT => {
+                format!("Deleting everything in {folder} takes too long. Delete the sandbox again.")
+            }
+            error => format!("Can't delete what is in {folder}: {error}."),
+        }
+    };
+    for folder in all {
+        if let Some(open) = open_folder(&folder)? {
+            folders::clear(&open, number, late).map_err(|error| problem(&folder, error))?;
         }
     }
-    for folder in SHARED {
-        empty_folder(Path::new(folder), Some(number), late)?;
+    for folder in SHARED.map(Path::new) {
+        folders::clear_of(folder, number, late).map_err(|error| problem(folder, error))?;
     }
     Ok(())
 }
@@ -218,31 +236,24 @@ fn unmount_all_of(number: u32, name: &str) -> Result<(), String> {
     }
 }
 
-/// Deletes everything in a folder, or only what is right in it and has this number. Never follows a link,
-/// and never goes to another disk (`-x`).
-fn empty_folder(folder: &Path, of: Option<u32>, late: Instant) -> Result<(), String> {
-    match symlink_metadata(folder) {
-        Ok(about) if about.is_dir() => {}
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            return Err(format!("Can't look into {}: {error}.", folder.display()));
-        }
-        _ => return Ok(()),
+/// Goes there from one open folder to the next. All of them belong to root, but not the last one, and if it's a
+/// part of the temporary folder, not the one before.
+fn open_folder(folder: &Path) -> Result<Option<OwnedFd>, String> {
+    let problem = |error| format!("Can't open {}: {error}.", folder.display());
+    let is_part = folder.starts_with(TEMPORARY);
+    let owned_by_root = folder.ancestors().nth(if is_part { 2 } else { 1 });
+    let owned_by_root = owned_by_root.unwrap_or(folder);
+    let mut open = folders::open_parent(owned_by_root, false)?;
+    for name in folder.strip_prefix(owned_by_root).unwrap_or(folder) {
+        let name = CString::new(name.as_bytes()).map_err(|_| problem(Errno::EINVAL))?;
+        open = match folders::open_within(&open, &name) {
+            Ok(inner) => inner,
+            // If it's something else than a folder, `find_unknown` finds that.
+            Err(Errno::ENOENT | Errno::ENOTDIR | Errno::ELOOP) => return Ok(None),
+            Err(error) => return Err(problem(error)),
+        };
     }
-    let path = folder.to_str().ok_or("A folder's name isn't text.")?;
-    let mut arguments = vec![path, "-xdev", "-mindepth", "1", "-maxdepth", "1"];
-    let number = of.map(|number| number.to_string());
-    if let Some(number) = &number {
-        arguments.extend(["-user", number]);
-    }
-    arguments.extend(["-exec", RM, "-rfx", "--", "{}", "+"]);
-    let left = late.saturating_duration_since(Instant::now());
-    match run_within(FIND, &arguments, left)? {
-        // It also fails because of what macOS wants to keep.
-        Some(_) => Ok(()),
-        None => Err(format!(
-            "Deleting everything in {path} takes too long. Delete the sandbox again."
-        )),
-    }
+    Ok(Some(open))
 }
 
 /// The first thing outside of the sandbox's folder that may not stay.
@@ -292,8 +303,6 @@ fn first_of(folder: &Path, number: u32) -> Result<Option<PathBuf>, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
-
     use nix::unistd::getuid;
 
     use super::*;
@@ -325,45 +334,6 @@ mod tests {
     }
 
     #[test]
-    fn empties_a_folder_and_nothing_else() {
-        let all = tempfile::tempdir().unwrap();
-        let at = |path: &str| all.path().join(path);
-        fs::create_dir_all(at("own/deep/er")).unwrap();
-        fs::create_dir(at("others")).unwrap();
-        for file in ["own/-rf", "own/deep/er/a b\nc", "others/note"] {
-            fs::write(at(file), "").unwrap();
-        }
-        symlink(at("others"), at("own/link")).unwrap();
-        // For root, `rm` also deletes what somebody has locked.
-        if getuid().is_root() {
-            run(
-                "/usr/bin/chflags",
-                &["uchg", at("own/-rf").to_str().unwrap()],
-            )
-            .unwrap();
-        }
-        let soon = Instant::now() + Duration::from_secs(60);
-
-        let us = symlink_metadata(all.path()).unwrap().uid();
-        empty_folder(&at("own"), Some(us + 1), soon).unwrap();
-        assert_eq!(fs::read_dir(at("own")).unwrap().count(), 3);
-        // Not a link to a folder either.
-        empty_folder(&at("own/link"), None, soon).unwrap();
-        empty_folder(&at("own/nothing"), None, soon).unwrap();
-        assert!(at("others/note").exists());
-
-        assert!(first_of(&at("own"), us).unwrap().is_some());
-        empty_folder(&at("own"), Some(us), soon).unwrap();
-        assert_eq!(first_of(&at("own"), us), Ok(None));
-        assert_eq!(fs::read_dir(at("own")).unwrap().count(), 0);
-        assert!(at("others/note").exists());
-
-        let late = Instant::now();
-        fs::write(at("own/file"), "").unwrap();
-        assert!(empty_folder(&at("own"), None, late).is_err());
-    }
-
-    #[test]
     fn finds_the_accounts_of_a_mac() {
         assert_eq!(is_known(0, "swarm-0"), Ok(true));
         assert_eq!(is_known(99998, "root"), Ok(true));
@@ -374,6 +344,8 @@ mod tests {
         let us = getuid().as_raw();
         let folder = other_folder(us).unwrap().unwrap();
         assert!(folder.join("T").is_dir(), "{folder:?}");
+        assert!(open_folder(&folder.join("T")).unwrap().is_some());
+        assert!(open_folder(&folder.join("nothing")).unwrap().is_none());
         assert_eq!(other_folder(99998), Ok(None));
     }
 }

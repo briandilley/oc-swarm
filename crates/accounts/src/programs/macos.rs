@@ -11,14 +11,14 @@
 
 use std::time::Duration;
 
-use nix::unistd::{Gid, Uid, geteuid, getuid, seteuid, setgid, setuid};
+use nix::unistd::{Gid, Uid, getegid, geteuid, getgid, getuid, setegid, seteuid, setgid, setuid};
 
 use crate::{
     records::NUMBERS,
     tools::{explain, output, run_within},
 };
 
-const LAUNCHCTL: &str = "/bin/launchctl";
+pub const LAUNCHCTL: &str = "/bin/launchctl";
 const PS: &str = "/bin/ps";
 pub const ROUNDS: u32 = 2;
 pub const SPARES_SENDER: bool = false;
@@ -36,7 +36,12 @@ pub fn end_services(number: u32) {
     );
 }
 
-/// Gives up root's rights for good. The signal of this process then only reaches the account.
+/// Gives up root's rights for good. A signal of this process then only reaches the account. Root's other
+/// groups have to be gone already: whoever starts this process takes them away.
+///
+/// Programs of the account can't get into this process, although it has their number: it was root, and for
+/// macOS that counts until it turns into another program (`P_SUGID` in `task_for_pid_posix_check` and
+/// `cantrace` of XNU).
 pub fn become_account(number: u32) -> Result<(), String> {
     if !NUMBERS.contains(&number) {
         return Err(format!("{number} isn't the number of a sandbox."));
@@ -49,10 +54,14 @@ pub fn become_account(number: u32) -> Result<(), String> {
     become_it().map_err(|error| format!("Can't become the sandbox's account: {error}."))?;
     let is_account = [getuid(), geteuid()]
         .iter()
-        .all(|one| one.as_raw() == number);
+        .all(|one| one.as_raw() == number)
+        && [getgid(), getegid()]
+            .iter()
+            .all(|one| one.as_raw() == number);
     // With root in any of the three, the signal could reach the whole computer.
-    if !is_account || seteuid(Uid::from_raw(0)).is_ok() || geteuid().is_root() {
-        return Err(format!("This still has rights of root to end {number}."));
+    let is_root_again = seteuid(Uid::from_raw(0)).is_ok() || setegid(Gid::from_raw(0)).is_ok();
+    if !is_account || is_root_again || geteuid().is_root() {
+        return Err(format!("This still has rights of root in {number}."));
     }
     Ok(())
 }

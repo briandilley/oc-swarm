@@ -22,6 +22,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "macos")]
+use std::os::unix::process::CommandExt;
+
 use nix::{
     errno::Errno,
     sys::signal::{Signal, kill},
@@ -29,6 +32,9 @@ use nix::{
 };
 
 use crate::{records::Records, request::Id};
+
+#[cfg(target_os = "macos")]
+pub use system::{LAUNCHCTL, become_account};
 
 /// The word that starts this program as the process that sends the signal.
 pub const END: &str = "end";
@@ -85,15 +91,18 @@ fn send_signal(id: &Id) -> Result<bool, String> {
     } else {
         current_exe().map_err(|error| problem(&error))?
     };
-    let mut process = Command::new(program)
+    let mut process = Command::new(program);
+    process
         .args([END, &id.to_string()])
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| problem(&error))?;
+        .stderr(Stdio::piped());
+    // Still root, but Rust also takes away root's other groups then. On Linux, `become_account` does.
+    #[cfg(target_os = "macos")]
+    process.uid(0);
+    let mut process = process.spawn().map_err(|error| problem(&error))?;
     let late = Instant::now() + LONGEST_TRY;
     let done = loop {
         if let Some(done) = process.try_wait().map_err(|error| problem(&error))? {

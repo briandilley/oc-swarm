@@ -35,7 +35,9 @@ use crate::{
     ACCOUNTS_STAY,
     leftovers::{Kind, Known},
 };
-use system::open_within;
+pub use system::open_within;
+#[cfg(target_os = "macos")]
+pub use system::{CHFLAGS, clear, clear_of};
 #[cfg(target_os = "linux")]
 pub use system::{mounted_below, remove, remove_files_of};
 
@@ -206,7 +208,14 @@ pub fn measure(within: &OwnedFd, name: &OsStr, late: Instant) -> nix::Result<Opt
             open.pop();
             continue;
         };
-        let name = name?;
+        let name = match name {
+            // Of macOS itself. Root may open these, but not list them. They are small, see `leftovers`.
+            Err(Errno::EPERM) if cfg!(target_os = "macos") => {
+                open.pop();
+                continue;
+            }
+            name => name?,
+        };
         let about = match fstatat(&*folder, &*name, AtFlags::AT_SYMLINK_NOFOLLOW) {
             Ok(about) => about,
             Err(Errno::ENOENT) => continue,
@@ -227,7 +236,7 @@ pub fn measure(within: &OwnedFd, name: &OsStr, late: Instant) -> nix::Result<Opt
             }
             // Something else is there by now, or something is mounted there.
             Err(Errno::ENOENT | Errno::ENOTDIR | Errno::ELOOP | Errno::EXDEV) => {}
-            // Of macOS itself, which keeps root out too. They are small, see `leftovers`.
+            // Or not even open them.
             Err(Errno::EPERM) if cfg!(target_os = "macos") => {}
             Err(error) => return Err(error),
         }

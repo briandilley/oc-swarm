@@ -32,6 +32,7 @@ use nix::{
 
 use crate::{
     limits,
+    records::Record,
     request::{Id, Size},
     settings::is_plain,
     tools::{command, explain, output},
@@ -169,9 +170,14 @@ pub fn check_limits() -> Result<(), String> {
 }
 
 /// Waits until systemd has forgotten the last time that this sandbox ran.
-pub fn wait_until_gone(number: u32) -> Result<(), String> {
+pub fn wait_until_gone(record: &Record) -> Result<(), String> {
     let late = Instant::now() + LONGEST_END;
-    let shown = ["show", "--property=LoadState", "--value", &name_of(number)];
+    let shown = [
+        "show",
+        "--property=LoadState",
+        "--value",
+        &name_of(record.number),
+    ];
     loop {
         let done = output(SYSTEMCTL, &shown)?;
         if !done.status.success() {
@@ -190,12 +196,8 @@ pub fn wait_until_gone(number: u32) -> Result<(), String> {
 /// Has systemd start the helper. The check of the limits runs right before it, and that one answers
 /// the worker, so that its answer always comes first. Returns the folder of the unit's group, or
 /// nothing if it has ended already.
-pub fn start(
-    worker: &UnixStream,
-    number: u32,
-    parent: &Path,
-    size: &Size,
-) -> Result<Option<File>, String> {
+pub fn start(worker: &UnixStream, record: &Record, size: &Size) -> Result<Option<File>, String> {
+    let (number, parent) = (record.number, &*record.parent);
     let own_program = own_program()?;
     limits::check_space()?;
     let properties = properties(&own_unit()?, &own_program, number, parent, size);
@@ -367,9 +369,9 @@ pub fn wait(worker: BorrowedFd<'_>, group: BorrowedFd<'_>) -> Result<(), String>
 }
 
 /// Whether this sandbox was started again since. Then its new unit is none of our business.
-pub fn is_another(number: u32, group: &File) -> bool {
+pub fn is_another(record: &Record, group: &File) -> bool {
     let inode = |about: std::io::Result<fs::Metadata>| about.ok().map(|about| about.ino());
-    let now = inode(fs::metadata(group_of(number)));
+    let now = inode(fs::metadata(group_of(record.number)));
     now.is_some() && now != inode(group.metadata())
 }
 
