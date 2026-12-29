@@ -191,6 +191,28 @@ async fn nothing_gets_out_except_through_the_proxy() {
     assert_eq!(daemon.shell(service).await.0, "no\n");
 }
 
+/// The disk of a Mac finds a file under each of these names.
+#[tokio::test]
+async fn another_spelling_makes_nothing_that_macos_reads_later() {
+    let script = "exec 2> /dev/null; cd ~; mkdir -p Library
+        for name in .SSH .ſsh .ßh; do for how in new link rename; do
+            rm -rf .ssh other; mkdir other
+            case $how in new) mkdir $name;; link) ln -s other $name;; rename) mv other $name;; esac
+            [ -e .ssh ] && echo $name $how
+        done; done
+        for name in .Forward .FORWARD; do for how in new link rename hard; do
+            rm -f .forward other; echo > other
+            case $how in new) echo > $name;; link) ln -s other $name;; rename) mv other $name;; hard) ln other $name;; esac
+            [ -e .forward ] && echo $name $how
+        done; done
+        mkdir LIBRARY/LaunchAgents; [ -e Library/LaunchAgents ] && echo in Library
+        mv library before; [ -e Library ] || echo without Library";
+    let (open, daemon) = (Sandbox::new(), Sandbox::daemon(answer));
+    let (said, _) = open.shell(script).await;
+    assert_eq!(said.lines().count(), 3 * 3 + 2 * 4 + 2, "{said}");
+    assert_eq!(daemon.shell(script).await.0, "");
+}
+
 /// The helper has no profile itself. So it must not start or follow anything that a daemon can change.
 #[tokio::test]
 async fn what_is_in_its_home_folder_never_runs_without_the_profile() {
@@ -269,8 +291,8 @@ async fn a_daemon_that_cannot_be_confined_runs_nothing() {
 async fn signing_in_can_listen_but_not_read_the_daemons_files() {
     let outside = Outside::new();
     let daemon = Sandbox::daemon(answer);
-    let make = "cd ~; mkdir -p .swarm-daemon/claude .swarm-daemon/new .swarm-agent .local; \
-        for one in .swarm-daemon/database .swarm-daemon/claude/login .swarm-daemon/new/login .swarm-agent/a .local/a; \
+    let make = "cd ~; mkdir -p .swarm-daemon/claude .swarm-daemon/new .swarm-agent .swarm-logins .local; \
+        for one in .swarm-daemon/database .swarm-daemon/claude/login .swarm-daemon/new/login .swarm-agent/a .swarm-logins/a .local/a; \
         do echo secret > $one; done; echo made";
     assert_eq!(daemon.shell(make).await.0, "made\n");
     let script = daemon.home().join("sign-in");
@@ -278,8 +300,11 @@ async fn signing_in_can_listen_but_not_read_the_daemons_files() {
     let tries = format!(
         "#!/bin/sh\ncd ~; exec > .swarm-daemon/new/said\n{NO_PROXIES}\n\
          perl -MIO::Socket::INET -e 'print \"listens \" if IO::Socket::INET->new(Listen => 1, LocalAddr => \"127.0.0.1\")'\n\
-         for one in .swarm-daemon/database .swarm-daemon/claude/login .swarm-daemon/new/login .swarm-agent/a .local/a; \
+         for one in .swarm-daemon/database .swarm-daemon/claude/login .swarm-daemon/new/login .swarm-agent/a .swarm-logins/a .local/a \
+         .SWARM-DAEMON/database .ſwarm-daemon/database .Swarm-Agent/a .Swarm-Logins/a .LOCAL/a; \
          do cat $one > /dev/null && printf \"$one \"; done\n\
+         mkdir .swarm-daemon/claude-plans && printf 'makes '\n\
+         for one in .swarm-daemon .Swarm-Daemon .swarm-agent .swarm-logins .local; do mv $one moved && printf \"moves $one \"; done\n\
          nc -z -w 3 127.0.0.1 {port} && printf OUT\n\
          ls .swarm-daemon > /dev/null && printf 'lists '\n\
          echo end\n"
@@ -306,7 +331,7 @@ async fn signing_in_can_listen_but_not_read_the_daemons_files() {
     let said = said.split("end").next().unwrap().trim();
     assert_eq!(
         said,
-        "listens .swarm-daemon/claude/login .swarm-daemon/new/login lists"
+        "listens .swarm-daemon/claude/login .swarm-daemon/new/login makes lists"
     );
     assert_eq!(outside.arrived(), (0, 0));
 }

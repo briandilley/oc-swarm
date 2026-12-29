@@ -14,3 +14,5 @@
     (require-not (subpath (string-append (param "HOME") "/.swarm-daemon/new")))
     (require-not (subpath (string-append (param "HOME") "/.swarm-daemon/claude")))
     (require-not (subpath (string-append (param "HOME") "/.swarm-daemon/claude-plans")))))
+; Under another name, no rule would fit what is in there.
+(deny file-write* (literal (string-append (param "HOME") "/.swarm-daemon")))

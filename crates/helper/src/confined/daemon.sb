@@ -9,7 +9,7 @@
 (deny mach-lookup mach-priv-task-port mach-task-name appleevent-send lsopen job-creation file-mount)
 ; Others read these later, without a profile: launchd starts what is in Library/LaunchAgents, the mail
 ; service what .forward names, and sshd lets in whoever .ssh names. All of Library, because another folder
-; or a link could get its name.
+; or a link could get its name. For rules, as for the disk, .SSH and .ssh are the same.
 (deny file-write*
   (subpath (string-append (param "HOME") "/Library"))
   (subpath (string-append (param "HOME") "/.ssh"))

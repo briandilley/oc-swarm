@@ -34,10 +34,13 @@ its owner reads why.
 - Nothing in there can take the profile off or get another one. Programs with root rights don't start, such as `ps`, `crontab` and `at`.
 - **Nothing in the home folder that others read later:** `Library`, `.ssh`, and `.forward`. launchd, `sshd` and the mail service could start something from there
   without the profile. This means all of `Library`, because a folder or a link with another name could take its place.
+  Another spelling doesn't help. The disk finds `.ssh` under `.SSH` and `.ßh` too, but so do the rules. We tried 469 ways that work without
+  the profile, on macOS 15.6 and 26.6, and the helper tries one at each start.
 
 **Signing in to Claude Code needs a wider one.** `claude auth login` ends if it can't listen on a port, and has no option without that. macOS has no
 rule for listening only on this Mac: `localhost` also allows every address. So somebody on the network could connect to a program that
-listens there. That is why only signing in gets this, for as long as it runs. It can't read the daemon's conversations and other keys, but it can still read the logins
+listens there. That is why only signing in gets this, for as long as it runs. It can't read the daemon's conversations and other keys. It can't
+move their folder either, because then no rule would fit any more. But it can still read the logins
 of the person's other Claude plans.
 
 ## What could start something later

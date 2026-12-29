@@ -228,6 +228,10 @@ pub fn ways_out(proxy: &str, other: &str, alone: bool) -> io::Result<()> {
         std::fs::create_dir(&new).err(),
     ));
     let _ = std::fs::remove_dir(new);
+    // The mail service finds it under its usual name.
+    let new = home.join(".FORWARD+swarm-try");
+    ways.push(("names in capital letters", std::fs::create_dir(&new).err()));
+    let _ = std::fs::remove_dir(new);
     if alone {
         ways.push(("listening", TcpListener::bind((here, 0)).err()));
     }
