@@ -57,13 +57,15 @@ first.
    oc-swarm restore /path/to/file.backup
    ```
 
-3. If the server has another address now, run this on each host. It only accepts your own server:
+3. If you once chose the server's address with `SWARM_ADDRESS`, the backup brought the old one along. Choose the new one with
+   `oc-swarm settings SWARM_ADDRESS=192.168.1.21`, and run `oc-swarm server` again.
+4. If the server has another address now, run this on each host. It only accepts your own server:
 
    ```sh
    sudo /usr/local/lib/swarm-worker/swarm-worker move https://the-new-address:8080
    ```
 
-4. Sign in as an administrator. What was removed after the backup is back, such as people,
+5. Sign in as an administrator. What was removed after the backup is back, such as people,
    administrators, hosts, access and AI keys, and so are passwords that changed, passkeys that
    people removed, and accounts at your sign-in provider that they unlinked. Look through "People"
    first, and remove whoever shouldn't be there or be an administrator any more. Then look under
