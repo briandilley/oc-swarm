@@ -8,6 +8,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{Value, json};
@@ -16,6 +17,7 @@ use support::{
     installation::{Ended, Installation},
 };
 use tempfile::TempDir;
+use tokio::time::sleep;
 
 const OLD: &str = "0.1.0-beta.1";
 const NEW: &str = "0.1.0-beta.2";
@@ -811,6 +813,9 @@ async fn an_update_survives_a_power_cut_at_every_step() {
         }
         last = call;
         assert!(!ended.worked, "it went on after the cut at {call}");
+        // Backups are named after the second, and no computer starts again within the same one.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        sleep(Duration::from_secs(1) - Duration::from_nanos(now.subsec_nanos().into())).await;
         home.works(&["update"]).await;
         assert_eq!(
             home.versions().await,
