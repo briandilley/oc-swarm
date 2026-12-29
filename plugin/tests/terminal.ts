@@ -321,9 +321,10 @@ export class Terminal {
 
   async command(name: string) {
     await this.type(name)
-    // Ours are there a moment after the screen, and Enter would send the name as a prompt until then.
+    // Ours are there a moment after the screen, and Enter would send the name as a prompt until then. While they
+    // arrive, OpenCode can also lose an Enter for its own.
     const listed = new RegExp(`${name} {2,}\\S`)
-    if (name.startsWith("/swarm")) for (let i = 0; i < 100 && !listed.test(this.text()); i++) await sleep(50)
+    if (/^\/(swarm|models)/.test(name)) for (let i = 0; i < 100 && !listed.test(this.text()); i++) await sleep(50)
     await this.enter()
   }
 

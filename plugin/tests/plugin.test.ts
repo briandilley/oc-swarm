@@ -581,6 +581,8 @@ test("Alex compares a server's fingerprint once, and no other server gets anythi
     await terminal.escape()
     await terminal.hides("Remote agents")
     assert.equal(JSON.parse(await readFile(laptop.account, "utf8")).fingerprint, fingerprint)
+    // Its machine may still start, and the list keeps the titles that it opened with.
+    await until(id, ({ title }) => title === "Half of the work")
     await openSession(terminal, "Half of the work")
     // The prompt has that word too.
     await terminal.shows(/Half \.\.\. of it Half/)
