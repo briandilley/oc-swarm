@@ -57,8 +57,9 @@ site/build target/site
 node docs/check.mjs
 ```
 
-The second command finds dead links. A push to `main` publishes the page at [ocswarm.com](https://ocswarm.com/). What is only on `develop`
-shows there once `main` moves on.
+The second command finds dead links. It also compares the table in the section "Compare" with the one in [Compared with
+others](docs/guide/compared.md): change both together, and set the date on both once you read the sources again. A push to `main` publishes
+the page at [ocswarm.com](https://ocswarm.com/). What is only on `develop` shows there once `main` moves on.
 
 The bee is in `docs/pictures/mascot.svg`, and with its friends in `docs/pictures/bees.svg`. On the page, the bees rest for people whose
 system asks for less motion.

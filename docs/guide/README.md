@@ -10,6 +10,7 @@ New here? **[Set up a swarm, step by step](setup.md)** goes from an empty comput
 - [OpenCode Mobile](phone.md): the swarm in the phone app
 - [How it works](how-it-works.md): what happens with a prompt, and what is kept apart
 - [What works today](status.md): what was tried for real, and what comes later
+- [Compared with others](compared.md): T3 Code, Claude Code in the cloud, Coder and others, and when they fit better
 
 ## For whoever runs it
 
