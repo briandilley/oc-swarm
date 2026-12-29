@@ -34,10 +34,11 @@
 	<key>ProcessType</key>
 	<string>Interactive</string>
 
-	<!-- Only its user can read what it writes, such as this log. -->
+	<!-- Only its user can read what it writes, such as this log. launchd makes the log as that user, who may
+	     write in this folder, but not in /Library/Logs. With a log there, the worker would never start. -->
 	<key>Umask</key>
 	<string>077</string>
 	<key>StandardErrorPath</key>
-	<string>/Library/Logs/swarm-worker.log</string>
+	<string>/var/lib/swarm-worker/worker.log</string>
 </dict>
 </plist>

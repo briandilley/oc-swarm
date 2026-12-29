@@ -92,8 +92,8 @@ a Linux computer like any other. We haven't tried this on Windows.
 
 ### Mac
 
-A Mac can be a host for Linux containers. **Agents can't use Xcode there yet,** and nobody has tried the service in step 4, or used a Mac with
-Apple silicon as a host. We have only built the program for hosts on one. There is no single command for it, so it takes a few more
+A Mac can be a host for Linux containers. **Agents can't use Xcode there yet.** We have tried these steps on a Mac with Apple
+silicon, but nobody has restarted a Mac that is a host. There is no single command for it, so it takes a few more
 steps. [Use a Mac as a host](mac.md) explains each one, and what to set up first: Docker, Apple's command line tools, Rust and Node.
 
 1. Add the host and create a code, as for Linux. Then open **On a Mac, or by hand** below the code, and leave it open.
