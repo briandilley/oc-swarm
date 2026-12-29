@@ -1,20 +1,34 @@
 #!/bin/sh
 # What complete-check.yml needs around ./check on one of GitHub's computers. It changes the whole computer, so never run
 # it on one that you keep. A virtual machine with Ubuntu 24.04 does for trying it.
-#   .github/runner prepare          installs QEMU, lets this user have virtual machines, and makes room
+#   .github/runner prepare          installs QEMU, and lets this user have virtual machines
+#   .github/runner room <GB>        deletes programs that we don't need, if less than that is free
 #   .github/runner pack <file>      saves what `./check --part build` has built
 #   .github/runner unpack <file>    has it here as if it was built here, before anything else
 set -eu
 cd "$(dirname "$0")/.."
 
+free() { df -BG --output=avail / | tail -n 1 | tr -dc 0-9; }
+
+# GitHub only promises 14 GB, and usually there is more. So this looks first, and stops deleting once it is enough.
+room() {
+  # Anywhere else, these programs belong to someone.
+  [ -n "${GITHUB_ACTIONS-}" ] || { echo "Only on GitHub's computers." >&2; exit 1; }
+  df -h /
+  echo "$(free) GB are free, and this part gets at least $1."
+  # For Android, .NET, CodeQL, Haskell, Swift and Python. Nothing here uses them. What there is:
+  # https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md
+  for folder in /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift \
+    /usr/share/miniconda; do
+    [ "$(free)" -lt "$1" ] || return 0
+    [ -e "$folder" ] || continue
+    sudo rm -rf "$folder"
+    echo "Deleted $folder, so $(free) GB are free."
+  done
+  [ "$(free)" -ge "$1" ] || echo "::warning::Only $(free) GB are free, and this part may need $1."
+}
+
 prepare() {
-  # The largest parts need about 18 GB, and GitHub only promises 14. Nothing here uses these programs for Android, .NET,
-  # Haskell, Swift, Python and CodeQL, which take more than that. Anywhere else, they belong to someone.
-  if [ -n "${GITHUB_ACTIONS-}" ]; then
-    df -h /
-    sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /usr/share/miniconda \
-      /opt/hostedtoolcache/CodeQL
-  fi
   sudo apt-get update -q >/dev/null
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends \
     qemu-system-x86 qemu-utils e2fsprogs >/dev/null
@@ -41,6 +55,7 @@ unpack() {
 
 case ${1-} in
   prepare) prepare ;;
+  room) room "$2" ;;
   pack | unpack) "$1" "$2" ;;
   *) echo "See the first lines of .github/runner." >&2; exit 1 ;;
 esac

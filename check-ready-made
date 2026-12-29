@@ -93,6 +93,9 @@ rm -r "$folder/built"
 deploy/ready-made/name 9.9.9 "$lines" "$registry" > "$folder/said" 2>&1 || wrong "the images can't get their names"
 curl -fsS -o /dev/null -H 'accept: application/vnd.oci.image.index.v1+json' "http://$registry" 2>/dev/null ||
   curl -fsS "http://127.0.0.1:$port/v2/alex/oc-swarm/server/tags/list" | grep -q '"9.9.9"' || wrong "the server has no name"
+# It keeps almost 10 GB of what it built, and everything after this only downloads.
+unset BUILDX_BUILDER
+docker buildx rm "$name" >/dev/null
 
 echo "Starting a second Docker."
 # In the network of the registry, because Docker only takes one without HTTPS on its own computer.
@@ -100,7 +103,6 @@ mkdir "$folder/docker" "$folder/home"
 docker run -d --privileged --name "$name-docker" --network "container:$name" -v "$folder/docker:/run/second" \
   -v "$folder/home:$folder/home" \
   "${SWARM_TEST_DOCKER:-docker:28.1.1-dind}" dockerd --host=unix:///run/second/docker.sock --group="$(id -g)" >/dev/null
-unset BUILDX_BUILDER
 export DOCKER_HOST="unix://$folder/docker/docker.sock"
 tries=0
 until docker info >/dev/null 2>&1; do

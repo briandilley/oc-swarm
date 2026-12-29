@@ -12,6 +12,10 @@ if ! docker info >/dev/null 2>&1; then
   exit
 fi
 
+# The same as downloads, which is how most people get it. It builds almost all of the below too, and removes that again,
+# so it comes first. Otherwise, both would need their 10 GB at the same time.
+./check-ready-made
+
 # Names of their own, so that a server on this computer keeps its images, and so does a second check.
 name=swarm-check-images-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 export SWARM_IMAGE=$name:server SWARM_PHONES_IMAGE=$name:phones SWARM_BUILDER_IMAGE=$name:builder
@@ -59,9 +63,6 @@ for image in "$SWARM_IMAGE" "$SWARM_BUILDER_IMAGE"; do
   docker run --rm --network none -v "$name:/run/builder" "$SWARM_BUILDER_IMAGE" touch /run/builder/socket
   docker volume rm "$name" >/dev/null
 done
-
-# The same as downloads, which is how most people get it.
-./check-ready-made
 
 if [ "$(uname)" != Linux ]; then
   echo "SKIPPED: building another version of OpenCode, because a container can't use a socket of a Mac."

@@ -53,6 +53,7 @@ jobs:
           node-version: 24
       - id: parts
         run: echo "parts=$(./check --parts | grep -vxE 'quick|build' | jq -cRn '[inputs]')" >> "$GITHUB_OUTPUT"
+      - run: .github/runner room 16
       - run: .github/runner prepare
       - run: ./check --part build
       - run: .github/runner pack "$RUNNER_TEMP/built.tar.zst"
@@ -86,6 +87,8 @@ jobs:
         with:
           name: built
           path: ${{ runner.temp }}
+      # What the largest parts need, with what they unpack.
+      - run: .github/runner room 24
       - run: .github/runner prepare
       - run: .github/runner unpack "$RUNNER_TEMP/built.tar.zst" && rm "$RUNNER_TEMP/built.tar.zst"
       - run: ./check --complete --part "$PART"
