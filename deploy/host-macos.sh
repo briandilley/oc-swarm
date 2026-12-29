@@ -8,8 +8,14 @@ part=macworker
 log=$state/worker.log
 see_log="tail $log"
 keeper=macOS
+docker_guide=https://docs.docker.com/desktop/setup/install/mac-install/
+# Before commands of the worker that people type. With it, the worker couldn't read what they save.
+sudo=''
 
-# The one who runs this also runs Docker and the worker.
+# The one who runs this also runs Docker and the worker. Root would find neither that Docker nor its sandboxes.
+as_host() {
+  "$@"
+}
 as_worker() {
   "$@"
 }
@@ -68,6 +74,12 @@ check_computer() {
     fail "On Macs, the worker needs Apple silicon. This one has an Intel processor."
   [ "$(id -u)" != 0 ] || fail "Run this without sudo, as the user who runs Docker here. The worker runs as that user too. For what needs
 an administrator, this asks for the password by itself."
+  find_user
+  # The sandboxes of this host are in the Docker that its worker has. So this goes on with that one, also if its user has
+  # chosen another one for other work since.
+  had=
+  ! is_ours || had=$(sed -n '/<key>DOCKER_HOST</{n;s|.*<string>\(.*\)</string>.*|\1|p;}' "$unit")
+  if [ -n "$had" ] && [ -z "${DOCKER_HOST-}" ]; then export DOCKER_HOST="$had"; fi
 }
 
 # Docker belongs to one user on a Mac, and its socket is in that user's folder.
@@ -79,7 +91,11 @@ find_docker() {
   esac
   # They would end up in the service's file.
   case $socket in *[\<\>\&\"\|\\]*) fail "The worker can't use Docker at $socket, because of a character in that name." ;; esac
-  docker version >/dev/null 2>&1 || fail "Docker doesn't answer at $socket. Start it, and run this again."
+  # From here on, every command uses this one.
+  export DOCKER_HOST="$socket"
+  docker version >/dev/null 2>&1 || fail "Docker doesn't answer at $socket. Start it, and run this again.${had:+
+The worker here uses that one, with all sandboxes that this host has. To have it use another Docker, where it has none
+yet, run this again with DOCKER_HOST=unix://<path of its socket> before it.}"
 }
 
 find_user() {

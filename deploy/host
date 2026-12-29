@@ -75,7 +75,7 @@ as_root() {
 
 check_docker() {
   command -v docker >/dev/null ||
-    fail "Docker is missing. Install it as https://docs.docker.com/engine/install/ says, and run this again."
+    fail "Docker is missing. Install it as $docker_guide says, and run this again."
   case $(docker --version 2>/dev/null) in
     *odman*) fail "This computer has Podman under the name of Docker. The worker needs Docker itself." ;;
   esac
@@ -115,13 +115,12 @@ look_at_state() {
   joined='' connected=''
   find_user
   [ -d "$state" ] || return 0
-  if [ "$(id -u)" != 0 ]; then echo "Only root can see whether this computer is a host already."; fi
-  if as_root test -f "$state/key"; then
+  if as_host test -f "$state/key"; then
     joined=yes
-    connected=$(as_root sed -n 's/.*"server":"\([^"]*\)".*/\1/p' "$state/settings.json") || connected=
+    connected=$(as_host sed -n 's/.*"server":"\([^"]*\)".*/\1/p' "$state/settings.json") || connected=
   fi
-  if [ "$(about swarm-worker MainPID)" = 0 ] && as_root test -f "$state/lock" && command -v flock >/dev/null; then
-    as_root flock -n "$state/lock" true ||
+  if [ "$(about swarm-worker MainPID)" = 0 ] && as_host test -f "$state/lock" && command -v flock >/dev/null; then
+    as_host flock -n "$state/lock" true ||
       fail "Another worker uses $state, perhaps in a container. End it first. Nothing was changed."
   fi
 }
@@ -136,7 +135,7 @@ check_server() {
     [ -z "$server" ] || [ "$(plain "$server")" = "$(plain "$connected")" ] ||
       fail "This computer is a host already, of the swarm at ${connected%/}. Nothing was changed.
 To update its worker: $(either ./deploy/host "oc-swarm update")
-If the same server has another address now: sudo $place/swarm-worker move $server
+If the same server has another address now: $sudo$place/swarm-worker move $server
 To leave that swarm for this one, run the same command again with --join-again."
     return 0
   fi
@@ -149,7 +148,7 @@ the same network. Nothing was changed."
 }
 
 host_id() {
-  as_root sed -n 's/.*"host_id":"\([^"]*\)".*/\1/p' "$state/settings.json" 2>/dev/null || :
+  as_host sed -n 's/.*"host_id":"\([^"]*\)".*/\1/p' "$state/settings.json" 2>/dev/null || :
 }
 
 say_what_restarts() {
@@ -160,7 +159,7 @@ say_what_restarts() {
   [ $((containers + others)) != 0 ] || return 0
   echo
   echo "Sandboxes run here now. If there is something new, the worker restarts once it is here:"
-  if [ "$containers" != 0 ]; then
+  if [ "$containers" -ne 0 ]; then
     echo "- Containers go on. Agents that are at work stop, and wait for their owner's next prompt."
   fi
   if [ "$others" != 0 ]; then
@@ -223,7 +222,7 @@ https://192.168.1.20:8080." >&2 ;;
 
 # The worker writes this file with each answer of the server.
 is_online() {
-  as_root find "$state/last-answer" -newer "$out/started" 2>/dev/null | grep -q .
+  as_host find "$state/last-answer" -newer "$out/started" 2>/dev/null | grep -q .
 }
 
 # Also returns once it has ended twice by itself.
@@ -316,18 +315,24 @@ clean_up() {
 }
 
 confirm_removal() {
-  left=0
-  [ -z "$id" ] || left=$(as_root docker ps -aq --filter "label=swarm.host=$id" --filter label=swarm.sandbox 2>/dev/null | wc -l)
+  left=
+  if [ -z "$id" ]; then
+    return
+  elif left=$(as_host docker ps -aq --filter "label=swarm.host=$id" --filter label=swarm.sandbox 2>/dev/null); then
+    left=$(echo "$left" | grep -c . || :)
+  else
+    left="an unknown number, because Docker doesn't answer,"
+  fi
   last=$(last_words 1000 | grep -E ' online |removed this host' | tail -n 1)
   case $last in *"removed this host"*) removed=yes ;; *) removed= ;; esac
-  if [ -z "$id" ] || { [ -n "$removed" ] && [ "$left" -eq 0 ]; }; then return 0; fi
+  if [ -n "$removed" ] && [ "$left" = 0 ]; then return 0; fi
   if [ -n "$removed" ]; then
-    echo "The host was removed in the swarm, and its worker still deletes sandboxes: $((left)) are left. Better wait a
+    echo "The host was removed in the swarm, and its worker still deletes sandboxes: $left are left. Better wait a
 minute, and run this again."
   else
     echo "This host still belongs to the swarm. First press \"Remove\" on its page, while the worker runs, because the
 worker then deletes its sandboxes. Without that, they stay on this computer with people's files, and
-nobody can use them any more: $((left)) in containers, and those in virtual machines or directly on it."
+nobody can use them any more: $left in containers, and those in virtual machines or directly on it."
   fi
   printf 'To remove the worker anyway, type remove: '
   read -r answer || answer=
@@ -398,7 +403,7 @@ else
   if [ "$(id -u)" != 0 ]; then echo "Installing the worker, which needs root's rights."; fi
   was_online=
   if [ "$(about swarm-worker ActiveState)" = active ] &&
-    as_root find "$state/last-answer" -mmin -1 2>/dev/null | grep -q .; then was_online=yes; fi
+    as_host find "$state/last-answer" -mmin -1 2>/dev/null | grep -q .; then was_online=yes; fi
   install_version
   if [ -z "$joined" ] || [ -n "$again" ]; then join; fi
   switched=yes

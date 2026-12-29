@@ -139,7 +139,7 @@ pub const HOST_FOLDER: &str = "/var/lib/swarm-worker";
 
 /// What shows people the worker's log.
 pub const WORKER_LOG: &str = if cfg!(target_os = "macos") {
-    "sudo tail /var/lib/swarm-worker/worker.log"
+    "tail /var/lib/swarm-worker/worker.log"
 } else {
     "sudo journalctl -u swarm-worker"
 };
@@ -149,7 +149,7 @@ pub fn worker_runs() -> bool {
     if cfg!(target_os = "macos") {
         // Apple doesn't promise this text to programs. Without that line, it counts as not running.
         let said = crate::answer(Command::new("launchctl").args(["print", "system/swarm-worker"]));
-        return said.is_some_and(|said| said.lines().any(|line| line.trim() == "state = running"));
+        return said.is_some_and(|said| said.lines().any(|line| line == "\tstate = running"));
     }
     crate::answer(Command::new("systemctl").args(["is-active", "swarm-worker"])).is_some()
 }

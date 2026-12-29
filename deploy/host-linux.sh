@@ -8,6 +8,14 @@ part=worker
 socket=/var/run/docker.sock
 see_log="sudo journalctl -u swarm-worker"
 keeper=systemd
+docker_guide=https://docs.docker.com/engine/install/
+# Before commands of the worker that people type.
+sudo="sudo "
+
+# As someone who may read the worker's folder and use its Docker.
+as_host() {
+  as_root "$@"
+}
 
 # As the worker's user, for whatever writes into its folder.
 as_worker() {
@@ -89,6 +97,7 @@ that should run the worker, such as with: sudo chown -R root: $state"
   sudo usermod -aG $group $user"
     echo "The worker runs as the user $user, because $state belongs to them."
   fi
+  [ "$(id -u)" = 0 ] || echo "Only root can see whether this computer is a host already."
 }
 
 # The worker makes its folder itself.

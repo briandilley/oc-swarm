@@ -30,11 +30,14 @@ pub fn version() -> Option<String> {
 /// What its server said last about itself. Missing if the worker is from before it kept that.
 pub fn version_of_server() -> Option<String> {
     let file = Path::new(HOST_FOLDER).join("server-version");
-    let said = answer(
-        system::as_root("cat")
-            .arg(file)
-            .stderr(std::process::Stdio::null()),
-    )?;
+    // On a Mac, the folder belongs to whoever runs this.
+    let said = fs::read_to_string(&file).ok().or_else(|| {
+        answer(
+            system::as_root("cat")
+                .arg(file)
+                .stderr(std::process::Stdio::null()),
+        )
+    })?;
     // It goes into addresses and to people, and the server could say anything.
     let fits = |one: char| one.is_ascii_alphanumeric() || ".-+".contains(one);
     let said = said.trim();
@@ -105,13 +108,6 @@ pub fn run(
     let is = |name: &str| arguments.iter().any(|one| one == name);
     let only_reads = is("--help") || is("-h");
     if !only_reads && !is("--remove") {
-        // Goes away with ticket #51, once somebody has tried it there.
-        if cfg!(target_os = "macos") {
-            bail!(
-                "This program can't make a Mac a host yet. Nothing was changed. The host's page shows another way, under \"On a \
-                 Mac, or by hand\"."
-            );
-        }
         needs_downloads(release)?;
         with_docker(computer, "host", arguments)?;
     }
