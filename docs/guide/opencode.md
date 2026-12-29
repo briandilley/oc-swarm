@@ -64,7 +64,10 @@ your answer, a question shows exactly what it wants to do. Allow it once, for th
 - **While you work on something else,** a line at the bottom says when a remote agent needs you. Click it, press Ctrl+Y or run
   `/swarm-answer`. You can also answer in your browser or on your phone. The first answer counts.
 - **`/diff`** shows what the agent changed.
-- **`/swarm-list`** keeps your remote sessions open beside your chat, and updates by itself.
+- **`/swarm-list`** keeps your remote sessions open beside your chat, and updates by itself:
+
+  ![Remote sessions beside a local chat](../pictures/opencode-list.png)
+
 - **`/swarm-details`** shows the state of the session, its repository, its model and what it used, with links to its web pages.
 - **If a session can't go on,** a line above the prompt says why and what helps. For a repository that couldn't be cloned, that is
   `/swarm-clone`, which tries again.
@@ -157,6 +160,8 @@ For work that several agents can do side by side, ask for that:
    of messages in the plan, and still ask you before they run commands.
 4. **Your chat hears by itself** when an agent is done, can't go on, or has waited for you for half a minute. Once all are done, your
    local agent sums up what came of it. If you closed OpenCode, the chat catches up when you open it again.
+
+![A plan at work beside the chat that proposed it](../pictures/opencode-plan.png)
 
 While it runs, a line above the prompt says how the agents are doing, and `/swarm-plan` shows the agents next to your chat. Press `enter` to open the session of one and correct it, while the
 others go on, `v` to read the plan again, or `e` to end it. All of them stop after the hours in the plan. For other hours or another
