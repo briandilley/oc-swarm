@@ -1656,12 +1656,15 @@ test("Riley works with an agent", async () => {
   await expect(asked).toContainText("cat missing.txt", { timeout: 15_000 })
   // On a small phone, all answers are next to each other.
   await riley.setViewportSize({ width: 360, height: 700 })
+  // As wide as the letters of phones. Some computers without a screen only have much wider ones.
+  await riley.evaluate(() => document.documentElement.style.setProperty("--mantine-font-family", "Arial, sans-serif"))
   const answers = asked.getByRole("button", { name: /^(Allow|Refuse)/ })
   await expect(answers).toHaveCount(3)
   // All at once, because the page may still scroll.
   const rows = () => answers.evaluateAll((all) => new Set(all.map((one) => Math.round(one.getBoundingClientRect().y))).size)
   await expect.poll(rows).toBe(1)
   await riley.screenshot({ path: "test-results/session-approval-phone.png" })
+  await riley.evaluate(() => document.documentElement.style.removeProperty("--mantine-font-family"))
   await riley.setViewportSize({ width: 1280, height: 720 })
   await choose(asked, "Allow for this session")
   await expect(replies).toHaveText("This is Linux, and I wrote", { timeout: 60_000 })
