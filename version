@@ -7,6 +7,11 @@
 # the beta that it was. See docs/releasing.md.
 #   ./version --is 0.1.0-beta.2
 # only says by its result whether this is the same source. A stable version and its beta are.
+#   ./version --follows
+# says what this copy follows, which is the branch that it is on: `stable` for main, and `beta` for develop.
+#   ./version --newest [stable | beta]
+# says which version that is now, such as 0.1.0, as far as this copy has heard. ./update asks GitHub first. It says
+# nothing and fails if there is none yet. Whatever wants to know what a copy should get asks here.
 set -eu
 cd "$(dirname "$0")"
 
@@ -16,6 +21,29 @@ if ! [ -e .git ] || ! commit=$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/
   echo unknown
   exit
 fi
+
+follows() {
+  case $(git symbolic-ref -q --short HEAD) in main) echo stable ;; develop) echo beta ;; *) return 1 ;; esac
+}
+
+# A version is out once it has a tag. The commits after it still wait for their checks. Each one contains the one
+# before it, so the nearest is the newest.
+newest() {
+  case $1 in
+    stable) found=$(git describe --abbrev=0 --match 'v[0-9]*' --exclude '*-*' refs/remotes/origin/main 2>/dev/null) ;;
+    beta) found=$(git describe --abbrev=0 --match 'v[0-9]*-beta.*' refs/remotes/origin/develop 2>/dev/null) ;;
+    *) return 1 ;;
+  esac && echo "${found#v}"
+}
+
+case ${1-} in
+  --follows) follows; exit ;;
+  --newest)
+    of=${2-}
+    [ -n "$of" ] || of=$(follows) || exit 1
+    newest "$of"
+    exit ;;
+esac
 # Reading must not get in the way of a Git command that someone runs meanwhile.
 changed=$(git --no-optional-locks status --porcelain --untracked-files=no)
 

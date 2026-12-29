@@ -1,0 +1,28 @@
+# Builds what people download for a version. See #93, which replaces this stand-in.
+#
+# It only reads, like everything before the last job of publish.yml. Files for the release go into artifacts named
+# release-*, whose files are put together into one folder, so each name can only be there once.
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Such as 0.1.0-beta.4, which has no tag yet
+        type: string
+        required: true
+      commit:
+        description: The full name of the commit that it is built from
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  stand-in:
+    name: Nothing to download yet
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "Everybody builds this version from its source."

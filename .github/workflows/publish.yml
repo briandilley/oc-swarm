@@ -1,0 +1,110 @@
+# Publishes a version with each push that changes code: a beta from develop, and a stable version from main.
+# docs/releasing.md explains all of it. The scripts that this runs also work elsewhere, against stand-ins.
+#
+# Only the last job may change anything, and it runs nothing but ./release. All others only read. Nothing from a commit,
+# such as its message, gets into a command here: scripts read that from Git themselves.
+name: Publish
+
+on:
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+# One after the other for each branch, and none is left out, so two pushes never get the same number.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Which version this will be. Nobody sees it before the last job.
+  plan:
+    name: Plan
+    # Copies of this repository publish nothing.
+    if: github.repository == 'briandilley/oc-swarm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Whether this commit has passed the complete check already.
+      actions: read
+    outputs:
+      # Such as 0.1.0-beta.4. Empty if there is nothing to publish.
+      version: ${{ steps.plan.outputs.version }}
+      # beta or stable
+      channel: ${{ steps.plan.outputs.channel }}
+      # true or false
+      publish: ${{ steps.plan.outputs.publish }}
+      # Whether the complete check still has to run: true or false
+      check: ${{ steps.plan.outputs.check }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The number comes from all tags and what is in between.
+          fetch-depth: 0
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./release plan "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+
+  # For each push, also one that only changes a guide.
+  quick-check:
+    name: Quick check
+    needs: plan
+    uses: ./.github/workflows/quick-check.yml
+
+  # Everything that ./check --complete runs. Betas come out without it.
+  check:
+    name: Check
+    needs: [plan, quick-check]
+    if: needs.plan.outputs.check == 'true'
+    uses: ./.github/workflows/complete-check.yml
+
+  # The files and images of this version. It leaves what belongs to the release as artifacts named release-*.
+  build:
+    name: Build
+    needs: [plan, quick-check, check]
+    # Without this, a check that wasn't needed would skip the rest too.
+    if: >-
+      !cancelled() && needs.plan.outputs.publish == 'true' && needs.quick-check.result == 'success' &&
+      (needs.check.result == 'success' || needs.plan.outputs.check == 'false')
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      commit: ${{ github.sha }}
+
+  publish:
+    name: Publish
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Each only takes its own branch, which GitHub makes sure of.
+    environment: ${{ needs.plan.outputs.channel }}
+    permissions:
+      # The tag and the release.
+      contents: write
+      # The titles of tickets, for the notes.
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+      # Images get their final names before this step, so that nobody gets a version whose images aren't there.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: ./release publish "$VERSION" "$RUNNER_TEMP/release"

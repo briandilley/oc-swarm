@@ -1,0 +1,16 @@
+# Everything that ./check --complete runs, before a stable version comes out.
+name: Complete check
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Until its parts are here, nothing passes.
+  stand-in:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: exit 1
