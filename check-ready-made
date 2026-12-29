@@ -99,8 +99,9 @@ docker buildx rm "$name" >/dev/null
 
 echo "Starting a second Docker."
 # In the network of the registry, because Docker only takes one without HTTPS on its own computer.
+# Without a /tmp of its own, it puts an empty one over ours, where `mktemp` makes our folder on most computers.
 mkdir "$folder/docker" "$folder/home"
-docker run -d --privileged --name "$name-docker" --network "container:$name" -v "$folder/docker:/run/second" \
+docker run -d --privileged --name "$name-docker" --network "container:$name" --tmpfs /tmp -v "$folder/docker:/run/second" \
   -v "$folder/home:$folder/home" \
   "${SWARM_TEST_DOCKER:-docker:28.1.1-dind}" dockerd --host=unix:///run/second/docker.sock --group="$(id -g)" >/dev/null
 export DOCKER_HOST="unix://$folder/docker/docker.sock"
