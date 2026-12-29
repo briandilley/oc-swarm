@@ -1,7 +1,7 @@
 # Publishes a version with each push that changes code: a beta from develop, and a stable version from main.
 # docs/releasing.md explains all of it. The scripts that this runs also work elsewhere, against stand-ins.
 #
-# Only the last two jobs may change anything that people get. One runs nothing but ./release, and the other only
+# Only the jobs `publish` and `npm` may change anything that people get. One runs nothing but ./release, and the other only
 # plugin/npm/publish.mjs. Building puts images into the registry that nobody can find yet, and all others only read.
 # Nothing from a commit, such as its message, gets into a command here: scripts read that from Git themselves.
 name: Publish

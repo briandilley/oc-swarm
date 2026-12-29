@@ -188,8 +188,11 @@ The server, the worker, the web pages and OpenCode's plugin show the same. Progr
   repository. With immutable releases, GitHub itself refuses to move a published version, also for maintainers.
 - **Someone who takes over a maintainer's account can publish a new version** with anything in it, only by a push. Nothing here prevents that,
   so use a passkey or a second factor at GitHub.
-- **Pull requests of others can publish nothing.** They run without secrets and can only read. Only the last two jobs of a push to `develop`
-  or `main` may write. One runs nothing but `./release`, and the other only `plugin/npm/publish.mjs`.
+- **Pull requests of others can publish nothing.** They run without secrets and can only read.
+- **Only three jobs change what people get,** and only after a push to `develop` or `main`. **Publish** runs nothing but `./release`.
+  **Publish the plugin at npm** runs only `plugin/npm/publish.mjs`. The website's job runs `site/build`, only on `main`, and that brings the
+  install command too. Two more jobs may write, before **Publish**, and start nothing that was built: one puts images into the registry, where
+  nobody can find them by a name yet, and one signs where the files were built.
 - **To compare by hand:** the notes of each version name its full commit. `git rev-parse HEAD` says yours. Git works that number
   out from all files and their history, so two copies with the same number have the same source.
 
