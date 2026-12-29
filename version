@@ -1,0 +1,55 @@
+#!/bin/sh
+# Says which version of OpenCode Swarm this source is, for everything that is built from it:
+#   0.1.0-beta.2              exactly that version
+#   0.1.0-beta.2+3.af79cc89   three commits later, at that one
+#   0.1.0-beta.2+changed      with changes that nobody else has
+# Only the tags in Git know the number. No file has it, so a stable version can be the same commit as
+# the beta that it was. See docs/releasing.md.
+#   ./version --is 0.1.0-beta.2
+# only says by its result whether this is the same source. A stable version and its beta are.
+set -eu
+cd "$(dirname "$0")"
+
+# Without this, a copy from an archive would take the version of any repository around it.
+if ! [ -e .git ] || ! commit=$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null); then
+  [ $# = 0 ] || exit 1
+  echo unknown
+  exit
+fi
+# Reading must not get in the way of a Git command that someone runs meanwhile.
+changed=$(git --no-optional-locks status --porcelain --untracked-files=no)
+
+if [ "${1-}" = --is ]; then
+  [ -z "$changed" ] || exit 1
+  case $2 in
+    *+*.*) wanted=${2##*.} ;;
+    *+changed) exit 1 ;;
+    *+*) wanted=${2##*+} ;;
+    *) wanted=refs/tags/v$2 ;;
+  esac
+  [ "$(git rev-parse --verify -q "$wanted^{commit}")" = "$commit" ]
+  exit
+fi
+
+# Without --tags, Git only looks at those with a date and a text, and `./release` makes no others.
+if found=$(git describe --long --abbrev=8 --match 'v[0-9]*' 2>/dev/null); then
+  hash=${found##*-g}
+  found=${found%-g*}
+  since=${found##*-}
+  name=${found%-*}
+  name=${name#v}
+  # One commit can be a beta and the stable version that came of it.
+  stable=${name%-beta.*}
+  if [ "$(git rev-parse --verify -q "refs/tags/v$stable^{commit}")" = "$(git rev-parse "refs/tags/v$name^{commit}")" ]; then
+    name=$stable
+  fi
+else
+  name=0.0.0 since= hash=$(git rev-parse --short=8 HEAD)
+fi
+if [ "$since" = 0 ]; then
+  more=
+else
+  more=${since:+$since.}$hash
+fi
+[ -z "$changed" ] || more=${more:+$more.}changed
+echo "$name${more:++$more}"

@@ -1,8 +1,26 @@
 #!/bin/sh
 # Runs every check: formatting, linting, tests and building the images. Needs Rust with rustup, Node,
 # OpenSSL and Docker, and on Linux also QEMU and KVM for the tests of virtual machines.
+#   ./check --complete
+# stops at once where it would leave some of them out. `./release` needs all.
 set -eu
 cd "$(dirname "$0")"
+
+# Virtual machines need QEMU and a processor that helps it.
+no_machines=
+if [ "$(uname)" != Linux ]; then
+  no_machines="this isn't Linux"
+elif ! command -v "qemu-system-$(uname -m)" >/dev/null || ! command -v qemu-img >/dev/null; then
+  no_machines="QEMU isn't installed"
+elif ! command -v mkfs.ext4 >/dev/null && ! [ -x /usr/sbin/mkfs.ext4 ]; then
+  no_machines="mkfs.ext4 isn't installed"
+elif ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; then
+  no_machines="/dev/kvm is missing or not allowed"
+fi
+if [ "${1-}" = --complete ] && [ -n "$no_machines" ]; then
+  echo "Not everything can be checked here, because $no_machines. Use Linux with QEMU and /dev/kvm." >&2
+  exit 1
+fi
 
 node docs/check.mjs
 
@@ -55,16 +73,8 @@ for image in alpine:3.20 node:24-alpine alpine/git:2.49.1 debian:stable-slim \
   docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"
 done
 cargo test --workspace --locked
-# Virtual machines need QEMU and a processor that helps it.
-no_machines=
-if [ "$(uname)" != Linux ]; then
-  no_machines="this isn't Linux"
-elif ! command -v "qemu-system-$(uname -m)" >/dev/null || ! command -v qemu-img >/dev/null; then
-  no_machines="QEMU isn't installed"
-elif ! command -v mkfs.ext4 >/dev/null && ! [ -x /usr/sbin/mkfs.ext4 ]; then
-  no_machines="mkfs.ext4 isn't installed"
-elif ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; then
-  no_machines="/dev/kvm is missing or not allowed"
+if [ -n "$no_machines" ]; then
+  echo "Leaving out the tests of virtual machines, because $no_machines."
 else
   # Sandboxes directly on a host, with a systemd of their own.
   cargo test -p swarm-accounts --test machine --locked -- --ignored --nocapture

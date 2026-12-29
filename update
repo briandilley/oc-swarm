@@ -1,0 +1,150 @@
+#!/bin/sh
+# Brings this copy of OpenCode Swarm to the newest version. It only changes the source, so it is all
+# that OpenCode's plugin needs. A server also needs ./deploy/upgrade, which runs this by itself.
+#   ./update                 the newest version of what this copy follows
+#   ./update stable          follow the stable versions from now on
+#   ./update beta            follow the betas, which come first
+#   ./update main            follow every single change, which nobody has tried for long
+#   ./update 0.1.0-beta.2    exactly this version, such as the one that your server shows
+# What a copy follows is the branch that it is on, so `git status` says it too. This never touches
+# changes of your own, and never goes back to something older. Only --older does that:
+#   ./update --older 0.1.0
+set -eu
+
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+# Whether commit $1 is in the history of $2. It is in its own too.
+is_in() {
+  git merge-base --is-ancestor "$1" "$2"
+}
+
+commit_of() {
+  git rev-parse --verify -q "$1^{commit}"
+}
+
+update() {
+  cd "$(dirname "$0")"
+  older= wanted=
+  for one; do
+    case $one in
+      --older) older=yes ;;
+      -*) fail "This has no option $one. See the first lines of ./update." ;;
+      *)
+        [ -z "$wanted" ] || fail "Say only one version, or only one of stable, beta and main."
+        wanted=$one ;;
+    esac
+  done
+  [ -e .git ] ||
+    fail "This copy didn't come from Git, so it can't be updated. Get a new one with git clone."
+  # It may belong to somebody else. Git says so.
+  here=$(git rev-parse --verify 'HEAD^{commit}') || exit 1
+  was=$(./version)
+  branch=$(git symbolic-ref -q --short HEAD || :)
+  case $branch in stable | beta | main) follows=$branch ;; *) follows= ;; esac
+
+  changed=$(git status --porcelain --untracked-files=no)
+  [ -z "$changed" ] || fail "Files of this copy were changed, so it stays as it is:
+$changed
+Undo that or commit it, and try again."
+
+  case $wanted in
+    "") [ -n "$follows" ] || fail "This copy doesn't follow anything yet. Choose with ./update stable, ./update beta or ./update main." ;;
+    stable | beta | main) follows=$wanted wanted= ;;
+    *changed) fail "Someone changed the source of $wanted, so it is only where it was built. Copy it from there." ;;
+    *)
+      echo "$wanted" | grep -Eqx 'v?[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?(\+([0-9]+\.)?[0-9a-f]{8,40})?' ||
+        fail "$wanted isn't a version. They look like 0.1.0 or 0.1.0-beta.2."
+      wanted=${wanted#v} ;;
+  esac
+
+  # A copy without all of its history can't tell what is older.
+  shallow=
+  [ "$(git rev-parse --is-shallow-repository)" = false ] || shallow=--unshallow
+  # Without the + of the branches, Git never replaces a version that is here already. That is how
+  # people notice a changed one.
+  # shellcheck disable=SC2086 # Nothing if it's empty.
+  if ! told=$(LC_ALL=C git fetch $shallow --no-tags origin '+refs/heads/*:refs/remotes/origin/*' 'refs/tags/v*:refs/tags/v*' 2>&1); then
+    case $told in
+      *"would clobber existing tag"*)
+        fail "Stop: a version was changed after this copy got it, and that never happens to a real one:
+$(echo "$told" | grep 'would clobber')
+Someone may have taken over the repository. Nothing was changed here. Ask its maintainers, and don't
+get a new copy before you know." ;;
+    esac
+    fail "$told
+The newest version can't be fetched. Nothing was changed."
+  fi
+  main=$(commit_of refs/remotes/origin/main) || fail "The repository that this copy came from has no branch main. Nothing was changed."
+  is_in "$here" "$main" || fail "This copy has commits of its own, or its history was changed at the other end. So it stays as it is.
+Use Git to bring both together."
+
+  if [ -n "$wanted" ]; then
+    case $wanted in
+      *+*) hash=${wanted##*+} target=$(commit_of "${hash##*.}") || target= ;;
+      *) target=$(commit_of "refs/tags/v$wanted") || target= ;;
+    esac
+    [ -n "$target" ] || fail "There is no version $wanted. Nothing was changed."
+  elif [ "$follows" = main ]; then
+    target=$main
+  else
+    if ! target=$(commit_of "refs/remotes/origin/$follows"); then
+      other=
+      [ "$follows" != stable ] || ! commit_of refs/remotes/origin/beta >/dev/null || other=" ./update beta follows the betas."
+      what=beta
+      [ "$follows" != stable ] || what="stable version"
+      fail "There is no $what yet, so nothing was changed.$other"
+    fi
+    # The branch only ever moves to one. Otherwise someone pushed to it by mistake.
+    git tag --points-at "$target" | grep -Eqx "v[0-9]+\.[0-9]+\.[0-9]+$([ "$follows" = stable ] || echo '-beta\.[0-9]+')" ||
+      fail "The newest commit of $follows isn't a version. Nothing was changed. Tell the maintainers."
+  fi
+  is_in "$target" "$main" || fail "This version isn't part of main, so nobody checked it there. Nothing was changed. Tell the maintainers."
+
+  behind=
+  if [ -z "$older" ] && [ "$target" != "$here" ] && is_in "$target" "$here"; then
+    behind=$target target=$here
+  fi
+  if [ -n "$wanted" ] && [ -n "$behind" ]; then
+    fail "This copy has $was, which is newer than $wanted. Nothing was changed. To go back anyway:
+  ./update --older $wanted"
+  fi
+
+  if [ -z "$follows" ]; then
+    git -c advice.detachedHead=false checkout -q --detach "$target" || fail "Nothing was changed, as it says above."
+  elif [ "$branch" != "$follows" ] || [ "$target" != "$here" ]; then
+    if known=$(commit_of "refs/heads/$follows") && ! is_in "$known" "$main"; then
+      fail "The branch $follows here has commits of its own, so nothing was changed. Give it another name:
+  git branch -m $follows my-$follows"
+    fi
+    git checkout -q -B "$follows" "$target" || fail "Nothing was changed, as it says above."
+    # For git pull and git status. A copy with only one branch may not know the others.
+    git branch -q --set-upstream-to="origin/$follows" 2>/dev/null || true
+  fi
+
+  now=$(./version)
+  if [ -n "$behind" ]; then
+    echo "This copy keeps $was, because the newest of $follows is older. It changes once $follows has something newer."
+    [ -e deploy/secrets/encryption-key ] ||
+      echo "If nothing here is in use yet, go back to that one with ./update --older $follows"
+  elif [ -n "$wanted" ] && [ "$target" = "$here" ]; then
+    echo "This copy has $now already."
+  elif [ "$target" = "$here" ]; then
+    echo "This copy has the newest version of $follows already: $now"
+  else
+    echo "This copy has $now now. Before, it was $was."
+    if [ -n "${SWARM_UPGRADING-}" ]; then
+      :
+    elif [ -e deploy/secrets/encryption-key ]; then
+      echo "The server still runs as before. Bring it to this version with ./deploy/upgrade"
+    else
+      echo "If OpenCode uses the plugin in this copy, restart OpenCode."
+    fi
+  fi
+}
+
+# At the end, so that the shell has read all of this before the update replaces it.
+update "$@"
+exit
