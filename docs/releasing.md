@@ -9,8 +9,11 @@ For maintainers. Nobody publishes by hand. GitHub does it for each push that cha
 
 A push that only changes these publishes nothing: `docs/`, `site/`, `*.md`, the license, the scripts that take pictures, and `.agents/`,
 `.claude/`, `skills-lock.json` and `.gitignore` at the top. Everything else counts, also `.github/`, because its workflows can change what is
-built. **Actions > Publish** shows each run, and its first job says which version it will be, or why there is none. The badges in the README
-follow by themselves.
+built. **Actions > Publish** shows each run, and its first job says which version it will be, or why there is none. The badges in the README,
+the [install command](#the-install-command) and [Homebrew](#homebrew) follow by themselves.
+
+A version has the server's images, the worker for Linux and for Macs with Apple silicon, and the program `oc-swarm` for Linux and macOS. The
+program is built last, because it has the checksums of everything else in it.
 
 ## Publish a stable version
 
@@ -63,6 +66,10 @@ if they shouldn't wait for the next version.
 - **A check failed:** fix it on the same branch. The next push publishes both changes with the same number. If it only failed by chance, press
   **Re-run jobs > Re-run failed jobs**.
 - **Publishing ended in the middle:** press **Re-run failed jobs**. It finishes the same version. Nobody gets a version before all its files are there.
+- **`Say if it wasn't published` failed:** another job above it failed or was cancelled. Press **Re-run failed jobs**.
+- **No Mac comes:** the job waits, and later versions of the same branch wait behind it. GitHub gives up after a day. A version never comes out without
+  its files for Macs. Look at [githubstatus.com](https://www.githubstatus.com/), and run the failed jobs again later. If the run says that there is no
+  `macos-26` any more, take a newer one in `.github/workflows/build.yml`.
 - **It says something about workflows:** a later push changed the files in `.github/workflows`, and GitHub then doesn't let the run make a tag.
   That push gets the number.
 - **A version has a serious problem:** publish the next one. A published version never changes and never goes away.
@@ -108,6 +115,54 @@ make `STABLE_VERSIONS` with the value `on`. That alone publishes nothing. The ne
 
 If `main` already is where you want it, open the newest run of **Publish** for `main` and press **Re-run jobs > Re-run all jobs**. Its first job
 has to say `This will be 0.1.0`. If it still says that stable versions aren't turned on, push another commit to `main`.
+
+## The install command
+
+`curl -fsSL https://ocswarm.com/install | sh` runs `site/install`. It comes from `main` with the website, so a change on `develop` only counts
+once it is on `main`. It has to work with every version that is out, also with those from before the change.
+
+It asks GitHub without a login, and not at `api.github.com`, which only answers 60 times an hour for each address:
+
+| What | From |
+| --- | --- |
+| The newest stable version | The repository's tags, as Git sees them. The highest number counts |
+| The newest beta | `releases.atom`, in GitHub's order, because a [corrected number](#choose-a-higher-number) can be lower |
+| Whether it is out, and its checksums | `oc-swarm-downloads.txt` of that release. Drafts and versions that aren't finished have none |
+
+It trusts what someone trusts who clones the repository for the first time: GitHub, and everyone who may write here. The checksums are those of the
+version's tag. `./release` compares both before a version comes out, and with immutable releases, nobody can change the file after that.
+So the checksum finds a damaged or changed download. It doesn't help against someone who can publish a version.
+
+`node --test site/tests/install.test.mjs` tries it against a stand-in for GitHub, also in Debian and Alpine if it runs on Linux with Docker. The
+sh of macOS is only on a Mac, so run it there too after a change.
+
+## Homebrew
+
+`brew install briandilley/oc-swarm/oc-swarm` takes the formula from a repository of its own, `briandilley/homebrew-oc-swarm`. Its files are in
+`site/homebrew` here. After a change there, copy them. Nothing does that by itself, because they run on people's computers.
+
+Each hour, a workflow over there looks for a new version. If there is one, it checks that our workflow built its programs, installs it on macOS and
+Linux, and commits the formula with GitHub's own token. So neither repository has a key for the other. Whoever could trick it would only get another
+number and other checksums into the formula. It takes the newest stable version. As long as there is none, it takes the newest beta, or the
+command wouldn't work at all. After the first stable version, nobody gets a beta from Homebrew any more.
+
+**To make that repository,** once the first version with the program is out:
+
+1. Make a new public repository with the name `homebrew-oc-swarm`, without any files.
+2. Copy everything in `site/homebrew` into it, with the hidden folder `.github`, and the file `LICENSE` from here. Push it to `main`.
+3. Under **Settings > Actions > General**, turn on **Require actions to be pinned to a full-length commit SHA**, and choose **Read repository
+   contents and packages permissions**.
+4. Under **Settings > Rules > Rulesets**, make a branch ruleset for `main` with **Restrict deletions** and **Block force pushes**.
+5. Open **Actions > Update > Run workflow**. After some minutes, there is a file `Formula/oc-swarm.rb`.
+
+**If Homebrew stays behind,** look at **Actions > Update** over there. GitHub turns such a workflow off after 60 days in which nothing changed in
+that repository, and writes an email before. Press **Enable workflow** then.
+
+## Try all of it before it is out
+
+`./check-install` builds two versions as GitHub does, and then does what people do, from the install command on, in new virtual machines. These have
+no internet. Stand-ins in `rehearsal/` answer as GitHub, the registries and the website. It needs Linux with Docker, QEMU, KVM, Node and OpenSSL.
+It keeps what it built in `target/install`. Delete that folder after a change of the source.
 
 ## Where the number is
 
