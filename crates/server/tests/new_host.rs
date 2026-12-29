@@ -53,6 +53,7 @@ fn one_command_makes_a_host_and_updates_and_removes_it() {
         fs::copy(source.join("target/sandbox").join(name), next.join(name)).unwrap();
     }
     for name in [
+        "version",
         "deploy/host",
         "deploy/common.sh",
         "deploy/Dockerfile",

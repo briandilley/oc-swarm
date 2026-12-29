@@ -44,6 +44,8 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY --from=agent /src/target/sandbox/agent-daemon.mjs /host/
+ARG SWARM_VERSION=
+ENV SWARM_VERSION=$SWARM_VERSION
 # What Cargo has built stays on this computer, so that an update takes less time. It goes by the times of
 # files, and another copy of this source can have older ones with something else in them.
 RUN --mount=type=cache,id=swarm-worker-target,target=/src/target,sharing=locked \

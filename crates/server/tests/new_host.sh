@@ -55,6 +55,7 @@ stand_in() {
 case " $* " in
   *" --target host "*)
     [ ! -f /tests/meanwhile ] || . /tests/meanwhile
+    case " $* " in *" --build-arg SWARM_VERSION "*) echo "$SWARM_VERSION" > /tests/built/version ;; esac
     exec tar -C /tests/next -cf - . ;;
   *" -t swarm-tools "*) cat > /dev/null; exec /usr/bin/docker tag node:24-alpine swarm-tools ;;
 esac
@@ -98,6 +99,9 @@ END
 first_half() {
   mv /tests/project /home/alex/oc-swarm
   chown -R alex: /home/alex/oc-swarm
+  install -d -o alex /tests/built
+  alex '' 'git init -q . && git add . && git -c user.name=Alex -c user.email=alex@swarm.test commit -qm All &&
+    git -c user.name=Alex -c user.email=alex@swarm.test tag -a -m Version v1.2.3'
 
   step "what is missing"
   fails "isn't a host yet" '' ./deploy/host
@@ -107,6 +111,20 @@ first_half() {
   systemctl stop -q docker.socket docker
   fails "sudo systemctl enable --now docker" '' ./deploy/host $server
   systemctl start docker
+  fails "Docker without root" '' DOCKER_HOST=unix:///run/user/1000/docker.sock ./deploy/host $server
+  # Computers that this one isn't.
+  instead() { printf '#!/bin/sh\n%s\n' "$2" > "/usr/local/bin/$1" && chmod +x "/usr/local/bin/$1"; }
+  instead uname 'echo Darwin'
+  fails 'under "On a Mac, or by hand"' '' ./deploy/host $server
+  instead uname '[ "$1" = -s ] && echo Linux || echo armv7l'
+  fails "this Linux is for armv7l" '' ./deploy/host $server
+  rm /usr/local/bin/uname
+  mv /usr/local/bin/docker /tests/docker
+  instead docker '[ "$1" != buildx ] && exec /tests/docker "$@"'
+  fails "docker-buildx" '' ./deploy/host $server
+  instead docker '[ "$1" = --version ] && echo "podman version 5.4.2"'
+  fails "Podman" '' ./deploy/host $server
+  mv /tests/docker /usr/local/bin/docker
   fails "server doesn't answer" '' ./deploy/host https://127.0.0.1:1
   fallocate -l 8G /much
   fails "Building needs 6 GB" '' ./deploy/host $server
@@ -127,6 +145,11 @@ first_half() {
   cat "$said"
   says "This host is online."
   is_online "$host" || wrong "it isn't online"
+  # Docker builds with the version of this copy, and the page shows what the program says. `./check-images`
+  # tests that it is the same one.
+  says "The worker has version 1.2.3."
+  [ "$(cat /tests/built/version)" = 1.2.3 ] || wrong "it was built as another version"
+  case $(ask GET "/hosts/$host" | jq -r .workerVersion) in "" | null | unknown) wrong "the page doesn't show the version" ;; esac
   docker image inspect swarm-tools > /dev/null
   ! journalctl -q | grep -qF -- "$code" || wrong "the code is in the logs"
   ! grep -rqF -- "$code" /etc/systemd "$place" "$said" || wrong "the code is in a file"
@@ -138,6 +161,17 @@ first_half() {
   works '' ./deploy/host
   [ "$(process)" = "$before" ] || wrong "it started again"
   fails "a host already, of the swarm at $server" '' ./deploy/host https://127.0.0.1:1
+
+  step "joining again"
+  code=$(ask POST "/hosts/$host/code" | jq -r .code)
+  fails "stays the host that it was" 'a-wrong-code
+' "$command" --join-again
+  [ "$(process)" = "$before" ] && is_online "$host" || wrong "a wrong code changed something"
+  works "$code
+" "$command" --join-again
+  says "This host is online."
+  is_online "$host" || wrong "it isn't online"
+  before=$(process)
 
   step "a sandbox"
   ask POST "/hosts/$host/machines" -d '{"name":"Linux containers","system":"linux"}'
@@ -291,6 +325,15 @@ second_half() {
   is_online "$host" || wrong "it isn't online"
   [ "$(stat -c %U "/proc/$(process)")" = swarm ] || wrong "it runs as another user"
   [ "$(find $place -mindepth 1 -maxdepth 1 | wc -l)" = 2 ] || wrong "the files from before are left"
+
+  step "an update while the server is away"
+  systemctl stop server
+  new_worker four
+  touch -d '5 minutes ago' $state/last-answer
+  works '' ./deploy/host
+  says "it isn't connected, as before"
+  systemctl start server
+  wait_for 'is_online "$host"' 90
   step "done"
 }
 

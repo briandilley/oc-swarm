@@ -2,7 +2,8 @@
 # Makes this Linux computer a host of the swarm. It needs Docker and systemd, and nothing else has to be
 # installed, because Docker builds the worker. The host's page shows the whole command:
 #   ./deploy/host https://192.168.1.20:8080 --fingerprint 3f9a…
-# To update the worker, get the new source, such as with git pull, and run it without anything:
+# To update the worker, get the version that the server has, and run this without anything:
+#   ./update 0.1.0-beta.2
 #   ./deploy/host
 # More about its options:
 #   ./deploy/host --help
@@ -257,7 +258,8 @@ build_worker() {
     echo "Building the worker. The first time, this takes some minutes."
     if [ -z "$joined" ]; then echo "After that, this asks for the code."; fi
   fi
-  DOCKER_BUILDKIT=1 docker build --target host --output type=tar,dest=- -f Dockerfile .. > "$out/all.tar" &&
+  DOCKER_BUILDKIT=1 docker build --target host --build-arg SWARM_VERSION --output type=tar,dest=- \
+    -f Dockerfile .. > "$out/all.tar" &&
     mkdir "$out/new" && tar -xf "$out/all.tar" -C "$out/new" --no-same-owner && rm "$out/all.tar" &&
     sed "s/^User=.*/User=$user/" ../crates/worker/systemd/swarm-worker.service > "$out/new/swarm-worker.service" ||
     fail "The worker can't be built, as it says above. Nothing was changed. If it says \"signal: 9\" or \"Killed\", this
@@ -477,4 +479,5 @@ is gone, add the host again. Then run the command that you see there, with --joi
 fi
 make_tools
 echo
-echo "Done. To update it later: git pull, and then ./deploy/host"
+[ "$SWARM_VERSION" = unknown ] || echo "The worker has version $SWARM_VERSION."
+echo "Done. To update it later: ./update, and then ./deploy/host"

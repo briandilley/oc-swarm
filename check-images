@@ -40,14 +40,14 @@ docker image inspect "$SWARM_PHONES_IMAGE" >/dev/null
 echo "The images of deploy/ can be built."
 
 # What ./deploy/host installs, and the image that it makes for sandboxes.
-DOCKER_BUILDKIT=1 docker build --target host --output type=tar,dest=- -f deploy/Dockerfile . > "$folder/host.tar"
+DOCKER_BUILDKIT=1 docker build --target host --build-arg SWARM_VERSION --output type=tar,dest=- -f deploy/Dockerfile . > "$folder/host.tar"
 tar -xf "$folder/host.tar" -C "$folder"
 for file in agent-daemon.mjs "swarm-helper-$(uname -m | sed s/arm64/aarch64/)" "rg-$(uname -m | sed s/arm64/aarch64/)"; do
   [ -s "$folder/$file" ] || { echo "The worker for hosts comes without $file." >&2; exit 1; }
 done
 # In an image with nothing in it, so it needs no libraries of the host.
 printf 'FROM scratch\nCOPY swarm-worker /\n' | docker build -q -t "$name:tools" -f - "$folder" >/dev/null
-docker run --rm "$name:tools" /swarm-worker --version
+docker run --rm "$name:tools" /swarm-worker --version | grep -Fx "swarm-worker $SWARM_VERSION"
 DOCKER_BUILDKIT=1 docker build --load -t "$name:tools" - < deploy/tools.Dockerfile
 docker run --rm --network none "$name:tools" sh -c 'git --version && gh --version'
 echo "A host's worker and tools can be built."
