@@ -12,6 +12,7 @@ pub mod links;
 mod meter;
 pub mod models;
 pub mod network;
+pub mod node;
 mod notes;
 pub mod outside;
 pub mod programs;

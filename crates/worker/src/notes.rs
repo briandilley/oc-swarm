@@ -30,6 +30,9 @@ pub struct Made {
     pub machine: String,
     pub cpu_millis: u32,
     pub memory_mb: u32,
+    /// Whether it is for an agent daemon. Older notes are all about sandboxes.
+    #[serde(default)]
+    pub daemon: bool,
 }
 
 impl Notes {
@@ -104,13 +107,31 @@ impl Notes {
             machine: sandbox.machine.clone(),
             cpu_millis: sandbox.cpu_millis,
             memory_mb: sandbox.memory_mb,
+            daemon: sandbox.daemon,
         };
-        let mut about = File::create(new.join(ABOUT))?;
-        about.write_all(&serde_json::to_vec(&made)?)?;
-        about.sync_all()?;
+        write(&made, &new.join(ABOUT))?;
         fs::rename(new, &folder)?;
         Ok(folder)
     }
+
+    /// Counts from its next start.
+    pub fn resize(&self, id: &str, cpu_millis: u32, memory_mb: u32) -> anyhow::Result<()> {
+        let folder = self.existing(id)?;
+        let made = Made {
+            cpu_millis,
+            memory_mb,
+            ..made(&folder)?
+        };
+        let new = unlisted(&folder.join(ABOUT));
+        write(&made, &new)?;
+        Ok(fs::rename(new, folder.join(ABOUT))?)
+    }
+}
+
+fn write(made: &Made, to: &Path) -> anyhow::Result<()> {
+    let mut about = File::create(to)?;
+    about.write_all(&serde_json::to_vec(made)?)?;
+    Ok(about.sync_all()?)
 }
 
 pub fn made(folder: &Path) -> anyhow::Result<Made> {

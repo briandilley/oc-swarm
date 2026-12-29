@@ -12,10 +12,12 @@ use std::{
 use anyhow::{Context, bail, ensure};
 use tokio::{process::Command, time::timeout};
 
-use crate::backend::Activity;
+use crate::backend::{Activity, System};
 
 /// Fixed, and only root can put something there.
 pub const SOCKET: &str = "/var/run/swarm-accounts.sock";
+/// The helper has macOS keep an agent daemon to its allowed destinations.
+pub const AGENTS: Option<System> = Some(System::MacOs);
 /// What launchd knows about the program.
 const SERVICE: &str = "/Library/LaunchDaemons/swarm-accounts.plist";
 const PS: &str = "/bin/ps";

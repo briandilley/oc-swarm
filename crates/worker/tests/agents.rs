@@ -25,7 +25,7 @@ use swarm_protocol::{
 };
 use swarm_worker::{
     agents::{self, Program},
-    backend::{Backend, Condition, Spec},
+    backend::{Backend, Condition, Spec, System},
     claude::{Claude, Source},
     docker::Docker,
     keeper::Keeper,
@@ -690,7 +690,7 @@ async fn claude_code_comes_once_someone_needs_it_and_nothing_of_it_stays_behind(
         }],
         ..Default::default()
     };
-    wrong.want(&list(true));
+    wrong.want(&list(true), |_| Some(System::Linux));
     let mut state = wrong.state();
     let keeping = tokio::spawn(wrong.keep());
     let failed = state.wait_for(|state| !state.problem.is_empty());
@@ -765,7 +765,7 @@ async fn a_download_that_keeps_failing_waits_longer_each_time() {
     let pauses = (Duration::from_secs(1), Duration::from_secs(4));
     let claude = Claude::with_pauses(folder.path().into(), source, pauses);
     let want = |asked: i64| {
-        claude.want(&Sandboxes {
+        let list = Sandboxes {
             sandboxes: vec![Sandbox {
                 id: "agent".into(),
                 agent: Some(Agent {
@@ -776,7 +776,8 @@ async fn a_download_that_keeps_failing_waits_longer_each_time() {
                 ..Default::default()
             }],
             ..Default::default()
-        });
+        };
+        claude.want(&list, |_| Some(System::Linux));
     };
     let keeping = tokio::spawn(claude.clone().keep());
     let reaches = async |count: usize| {

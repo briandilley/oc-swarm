@@ -28,7 +28,7 @@ const MOST_AHEAD: u64 = 256 * 1024;
 enum Host {
     Docker(TestDocker),
     Qemu(TestQemu),
-    Accounts(TestAccounts),
+    Accounts(Box<TestAccounts>),
 }
 
 struct Sandbox {
@@ -57,7 +57,11 @@ impl Sandbox {
     }
 
     async fn account() -> Self {
-        Self::on(Host::Accounts(TestAccounts::new()), account_spec()).await
+        Self::on(
+            Host::Accounts(Box::new(TestAccounts::new())),
+            account_spec(),
+        )
+        .await
     }
 
     fn folders(&self) -> Folders {

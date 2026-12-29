@@ -10,7 +10,7 @@ use std::{sync::Arc, time::Duration};
 use swarm_protocol::v1::{Run, helper_reply::Body, helper_request};
 use tokio::time::timeout;
 
-use super::{GROUP, ask, end_all, folders_of, reply, write};
+use super::{GROUP, ask, end_all, folders_of, node, reply, write};
 use crate::{
     backend::clean,
     links::Links,
@@ -34,7 +34,7 @@ for one in .local/share/opencode/*; do
   case "$one" in */tool-output | */log | */auth.json | */mcp-auth.json) continue ;; esac
   [ ! -e "$one" ] || set -- "$@" "$one"
 done
-needed=$(find "$@" -type f -exec stat -c %s {} + | awk '{ all += $1 } END { printf "%.0f", all / 1024 }')
+needed=$(find "$@" -type f -exec ls -ln {} + | awk '{ all += $5 } END { printf "%.0f", all / 1024 }')
 free=$(df -Pk . | awk 'END { print $4 }')
 [ "$free" -gt $((2 * needed + 256 * 1024)) ] || exit 4
 mkdir -p .swarm-copy/.swarm-daemon .swarm-copy/.local/share/opencode
@@ -89,7 +89,8 @@ async fn check(links: &Arc<Links>, id: &str, program: &[u8]) -> anyhow::Result<R
     let folders = folders_of(links, id).map_err(anyhow::Error::msg)?;
     write(links, id, &folders.at_home(PROGRAM), program).await?;
     // With threads for V8, Node 24 can hang forever when it ends (nodejs/node#64274).
-    let command = ["node", "--single-threaded", PROGRAM, "check", COPY];
+    let node = node(links, id, &folders);
+    let command = [&node, "--single-threaded", PROGRAM, "check", COPY];
     let Ended { code, last, .. } = run(links, id, &command).await?;
     if code == 0 {
         return Ok(Ok(()));

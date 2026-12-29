@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, bail};
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
-use swarm_protocol::v1::{ClaudeCode, Sandboxes};
+use swarm_protocol::v1::{ClaudeCode, Sandbox, Sandboxes};
 use tokio::{
     fs::File,
     io::AsyncWriteExt,
@@ -76,34 +76,31 @@ pub struct Checked {
     pub sum: String,
 }
 
-/// Both files, once they are here.
+/// Both files for one system.
 #[derive(Clone)]
 pub struct Files {
     pub package: Checked,
     pub program: Checked,
 }
 
-/// Where the program comes from.
-pub struct Source {
-    address: String,
-    sum: String,
-}
+/// Those that are here. A Mac can have daemons in containers and in accounts, which need another program.
+type Here = HashMap<System, Files>;
 
-impl Default for Source {
-    /// For daemons in containers.
-    fn default() -> Self {
-        Self::of(System::Linux)
-    }
+/// Where the program comes from.
+#[derive(Default)]
+pub struct Source {
+    /// The address and checksum of another one, for every system.
+    stand_in: Option<(String, String)>,
 }
 
 impl Source {
     /// Goes by where the daemons run, which isn't always what the worker runs on.
-    pub fn of(system: System) -> Self {
-        let (system, sum) = program(system);
-        Self {
-            address: format!("{SOURCE}/{VERSION}/{system}/claude"),
-            sum: sum.into(),
-        }
+    fn of(&self, system: System) -> (String, String) {
+        self.stand_in.clone().unwrap_or_else(|| {
+            let (system, sum) = program(system);
+            let address = format!("{SOURCE}/{VERSION}/{system}/claude");
+            (address, sum.into())
+        })
     }
 
     /// Lets tests of the whole swarm use a program of their own. Takes its address and
@@ -113,22 +110,30 @@ impl Source {
         let setting = setting.unwrap_or_default();
         match setting.split_once(' ') {
             Some((address, sum)) => Self {
-                address: address.into(),
-                sum: sum.into(),
+                stand_in: Some((address.into(), sum.into())),
             },
             None => self,
         }
     }
 }
 
-/// The sandboxes of daemons that need it. Each number changes when their owner asks for it,
-/// and is 0 while they don't.
-type Wanted = HashMap<String, i64>;
+/// The sandboxes of daemons that need it, and what they run on. Each number changes when their owner asks
+/// for it, and is 0 while they don't.
+type Wanted = HashMap<String, (System, i64)>;
 
 /// Whether anyone asked who didn't before.
 fn has_new(now: &Wanted, before: &Wanted) -> bool {
     now.iter()
-        .any(|(agent, asked)| *asked != 0 && before.get(agent) != Some(asked))
+        .any(|(agent, asked)| asked.1 != 0 && before.get(agent) != Some(asked))
+}
+
+/// The systems that need files which aren't here yet.
+fn missing(wanted: &Wanted, here: &Here) -> Vec<System> {
+    let systems = [System::Linux, System::MacOs].into_iter();
+    let wanted = |system: &System| wanted.values().any(|(one, _)| one == system);
+    systems
+        .filter(|one| wanted(one) && !here.contains_key(one))
+        .collect()
 }
 
 pub struct Claude {
@@ -137,7 +142,7 @@ pub struct Claude {
     /// Between two tries, the shortest and the longest.
     pauses: (Duration, Duration),
     wanted: watch::Sender<Wanted>,
-    files: watch::Sender<Option<Files>>,
+    files: watch::Sender<Here>,
     state: watch::Sender<ClaudeCode>,
 }
 
@@ -158,10 +163,11 @@ impl Claude {
         })
     }
 
-    pub fn want(&self, list: &Sandboxes) {
+    /// `runs_on` says which system a daemon runs on, if it can run here.
+    pub fn want(&self, list: &Sandboxes, runs_on: impl Fn(&Sandbox) -> Option<System>) {
         let agents = list.sandboxes.iter().filter_map(|sandbox| {
             let agent = sandbox.agent.as_ref().filter(|agent| agent.claude)?;
-            Some((sandbox.id.clone(), agent.claude_asked))
+            Some((sandbox.id.clone(), (runs_on(sandbox)?, agent.claude_asked)))
         });
         let new = agents.collect();
         self.wanted.send_if_modified(|old| {
@@ -183,10 +189,16 @@ impl Claude {
         // Neither ever closes, because this has the other end.
         let _ = wanted.wait_for(|wanted| wanted.contains_key(agent)).await;
         loop {
-            if let Some(files) = files.borrow_and_update().clone() {
+            let system = wanted.borrow().get(agent).map(|(system, _)| *system);
+            if let Some(files) =
+                system.and_then(|system| files.borrow_and_update().get(&system).cloned())
+            {
                 return files;
             }
-            let _ = files.changed().await;
+            tokio::select! {
+                _ = files.changed() => {}
+                _ = wanted.changed() => {}
+            }
         }
     }
 
@@ -197,16 +209,19 @@ impl Claude {
         let mut pause = shortest;
         let mut before = Wanted::new();
         loop {
-            let _ = wanted.wait_for(|wanted| !wanted.is_empty()).await;
+            let here = self.files.borrow().clone();
+            let missing = match wanted.wait_for(|now| !missing(now, &here).is_empty()).await {
+                Ok(now) => missing(&now, &here),
+                Err(_) => return,
+            };
             self.state.send_replace(ClaudeCode::default());
-            match self.prepare().await {
+            match self.prepare(&missing).await {
                 Ok(files) => {
-                    self.files.send_replace(Some(files));
+                    self.files.send_modify(|here| here.extend(files));
                     self.state.send_replace(ClaudeCode {
                         ready: true,
                         ..Default::default()
                     });
-                    return;
                 }
                 Err(error) => {
                     let problem = format!("{error:#}");
@@ -230,7 +245,7 @@ impl Claude {
         }
     }
 
-    async fn prepare(&self) -> anyhow::Result<Files> {
+    async fn prepare(&self, systems: &[System]) -> anyhow::Result<Here> {
         // Older versions go, because each is large.
         let folder = self.folder.join(VERSION);
         for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
@@ -239,10 +254,6 @@ impl Claude {
             }
         }
         fs::create_dir_all(&folder)?;
-        let program = Checked {
-            path: folder.join("claude"),
-            sum: self.source.sum.clone(),
-        };
         let archive = Checked {
             path: folder.join("package.tgz"),
             sum: PACKAGE_SUM.into(),
@@ -258,19 +269,32 @@ impl Claude {
                 tell
             });
         };
-        get(&self.source.address, &program, arrived).await?;
         let path = folder.join("sdk.mjs");
-        let package = unpack(&archive.path, &path).context("Anthropic's package is damaged")?;
-        Ok(Files { package, program })
+        let package =
+            unpack(&archive.path, PART, &path).context("Anthropic's package is damaged")?;
+        let mut all = Here::new();
+        for &system in systems {
+            let (address, sum) = self.source.of(system);
+            let name = match system {
+                System::Linux => "claude",
+                System::MacOs => "claude-macos",
+            };
+            let path = folder.join(name);
+            let program = Checked { path, sum };
+            get(&address, &program, arrived).await?;
+            let package = package.clone();
+            all.insert(system, Files { package, program });
+        }
+        Ok(all)
     }
 }
 
-/// Writes one file of the package, which was checked as a whole.
-fn unpack(archive: &Path, to: &Path) -> anyhow::Result<Checked> {
+/// Writes one file of an archive, which was checked as a whole.
+pub fn unpack(archive: &Path, part: &str, to: &Path) -> anyhow::Result<Checked> {
     let mut archive = tar::Archive::new(GzDecoder::new(fs::File::open(archive)?));
     for entry in archive.entries()? {
         let mut entry = entry?;
-        if entry.path()?.as_ref() == Path::new(PART) {
+        if entry.path()?.as_ref() == Path::new(part) {
             let mut contents = Vec::new();
             entry.read_to_end(&mut contents)?;
             fs::write(to, &contents)?;
@@ -280,15 +304,19 @@ fn unpack(archive: &Path, to: &Path) -> anyhow::Result<Checked> {
             });
         }
     }
-    bail!("{PART} is missing");
+    bail!("{part} is missing");
 }
 
 /// Downloads a file, unless it is already here.
-async fn get(address: &str, file: &Checked, arrived: impl Fn(u32) + Send) -> anyhow::Result<()> {
+pub async fn get(
+    address: &str,
+    file: &Checked,
+    arrived: impl Fn(u32) + Send,
+) -> anyhow::Result<()> {
     if is_here(file).await? {
         return Ok(());
     }
-    tracing::info!(address, "downloading for Claude plans");
+    tracing::info!(address, "downloading for agents");
     let client = reqwest::Client::builder()
         // Only a stand-in comes from elsewhere.
         .https_only(!cfg!(debug_assertions))
@@ -349,10 +377,28 @@ mod tests {
 
     #[test]
     fn each_system_gets_its_own_program() {
-        let [linux, macos] = [System::Linux, System::MacOs].map(Source::of);
-        assert!(linux.address.contains("/linux-") && linux.address.ends_with("-musl/claude"));
-        assert!(macos.address.contains("/darwin-"));
-        assert_ne!(linux.sum, macos.sum);
-        assert_eq!(Source::default().address, linux.address);
+        let source = Source::default();
+        let [linux, macos] = [System::Linux, System::MacOs].map(|system| source.of(system));
+        assert!(linux.0.contains("/linux-") && linux.0.ends_with("-musl/claude"));
+        assert!(macos.0.contains("/darwin-"));
+        assert_ne!(linux.1, macos.1);
+    }
+
+    #[test]
+    fn a_program_comes_for_each_system_that_has_daemons() {
+        let file = |name: &str| Checked {
+            path: name.into(),
+            sum: String::new(),
+        };
+        let files = Files {
+            package: file("sdk.mjs"),
+            program: file("claude"),
+        };
+        let mut wanted = Wanted::from([("one".into(), (System::Linux, 0))]);
+        assert_eq!(missing(&wanted, &Here::new()), [System::Linux]);
+        let here = Here::from([(System::Linux, files)]);
+        assert_eq!(missing(&wanted, &here), []);
+        wanted.insert("two".into(), (System::MacOs, 0));
+        assert_eq!(missing(&wanted, &here), [System::MacOs]);
     }
 }

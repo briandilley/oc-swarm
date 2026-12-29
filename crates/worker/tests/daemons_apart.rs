@@ -17,7 +17,9 @@ use swarm_protocol::{
 };
 use swarm_worker::{
     agents::{IMAGE, Program},
-    backend::{About, Activity, Backend, Condition, Failure, Folders, Found, Io, Readiness, Spec},
+    backend::{
+        About, Activity, Backend, Condition, Failure, Folders, Found, Io, Readiness, Spec, System,
+    },
     keeper::Keeper,
     network,
 };
@@ -117,6 +119,7 @@ impl Backend for Computer {
             label: "Accounts",
             systems: &["linux"],
             containers: true,
+            agents: Some(System::Linux),
             least_memory_mb: 64,
             networks: &[PROXY],
         }

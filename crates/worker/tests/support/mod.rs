@@ -2,6 +2,7 @@
 #![allow(dead_code, reason = "each test program uses only a part")]
 
 pub mod left;
+pub mod stand_in;
 pub mod tools;
 
 use std::{
@@ -347,7 +348,7 @@ pub struct TestSandboxes {
 enum Owner {
     Docker(TestDocker),
     Qemu(TestQemu),
-    Accounts(TestAccounts),
+    Accounts(Box<TestAccounts>),
 }
 
 impl TestSandboxes {
@@ -358,7 +359,7 @@ impl TestSandboxes {
                 name: "accounts",
                 image: "",
                 backend: Arc::new(accounts.another_worker()),
-                owner: Owner::Accounts(accounts),
+                owner: Owner::Accounts(Box::new(accounts)),
             }
         } else if on_qemu() {
             let qemu = TestQemu::new();

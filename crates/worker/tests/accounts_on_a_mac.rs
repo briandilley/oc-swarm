@@ -9,18 +9,40 @@
 mod support;
 
 use std::{
+    collections::HashMap,
     env, fs,
-    path::Path,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use support::{Helper, helpers, reply, spec};
-use swarm_protocol::v1::{NetworkKind, helper_reply::Body};
+use sha2::{Digest, Sha256};
+use support::{Helper, helpers, no_claude, no_programs, reply, spec};
+use swarm_protocol::{
+    ACCOUNTS,
+    streams::Stream,
+    v1::{Agent, NetworkKind, Sandbox, Sandboxes, helper_reply::Body, sandbox::Wanted},
+};
 use swarm_worker::{
     accounts::{Accounts, SOCKET},
+    agents::Program,
     backend::{Activity, Backend, Condition, Spec},
+    claude::Checked,
+    keeper::Keeper,
+    network,
+    node::Node,
 };
-use tokio::time::sleep;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::watch,
+    time::{sleep, timeout},
+};
 
 /// Somebody who has nothing else on that Mac.
 const OWNER: &str = "0b1c2d3e-4f50-4a6b-8c7d-000000000102";
@@ -29,9 +51,12 @@ const PATIENCE: Duration = Duration::from_secs(30);
 
 fn worker(notes: &Path) -> Accounts {
     let socket = env::var("SWARM_TEST_SOCKET").unwrap_or(SOCKET.into());
+    Accounts::new(notes.into(), "test", Path::new(&socket), programs())
+}
+
+fn programs() -> Vec<PathBuf> {
     let programs = env::var("SWARM_TEST_PROGRAMS").map(|folder| vec![folder.into()]);
-    let programs = programs.unwrap_or_else(|_| helpers());
-    Accounts::new(notes.into(), "test", Path::new(&socket), programs)
+    programs.unwrap_or_else(|_| helpers())
 }
 
 fn sandbox() -> Spec {
@@ -155,4 +180,131 @@ async fn sees_what_nobody_watches_any_more() {
     second.start(id, NORMAL).await.unwrap();
     assert_eq!(condition(&second, id).await, Some(Condition::Running));
     second.delete(id).await.unwrap();
+}
+
+/// Answers and counts what comes through the proxy of a daemon.
+async fn hear(mut stream: Stream, asked: Arc<AtomicUsize>) {
+    asked.fetch_add(1, Ordering::Relaxed);
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        if stream.read_buf(&mut head).await.unwrap_or_default() == 0 {
+            return;
+        }
+    }
+    let answer = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nheard";
+    let _ = stream.write_all(answer.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+/// The program that makes accounts needs one for an agent of this owner. Nobody but the agent may use what it
+/// may reach. This test itself is somebody else on the Mac.
+#[tokio::test]
+#[ignore = "needs the real program for accounts, and uses up an account"]
+async fn an_agent_has_an_account_and_its_destinations_to_itself() {
+    tracing_subscriber::fmt().with_ansi(false).init();
+    let notes = tempfile::tempdir().unwrap();
+    let path = env::var("SWARM_TEST_NODE").expect("SWARM_TEST_NODE has to be the path of Node");
+    let sum = Sha256::digest(fs::read(&path).unwrap());
+    let sum = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+    let path = path.into();
+    let backend = Arc::new(worker(notes.path()).with_node(Node::at(Checked { path, sum })));
+    let network = network::Network::new(100);
+    let (_lock, unlocked) = watch::channel(false);
+    let runs = Program {
+        folders: programs(),
+        claude: no_claude(),
+        sent: no_programs(),
+    };
+    let backends = HashMap::from([(ACCOUNTS, backend.clone() as Arc<dyn Backend>)]);
+    let keeper = Keeper::start(backends, network, unlocked, runs);
+    let id = spec("").id;
+    keeper.want(Sandboxes {
+        sandboxes: vec![Sandbox {
+            id: id.clone(),
+            owner_id: OWNER.into(),
+            wanted: Wanted::Running.into(),
+            backend: ACCOUNTS.into(),
+            cpu_millis: 1000,
+            memory_mb: 1024,
+            agent: Some(Agent {
+                destinations: vec!["ai.test".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let began = Instant::now();
+    let answers = async {
+        loop {
+            if let Ok(mut stream) = keeper.open_agent(&id, OWNER).await {
+                let request = "POST /sessions HTTP/1.1\r\nHost: agent\r\nContent-Length: 4\r\n\
+                    Connection: close\r\n\r\nnull";
+                stream.write_all(request.as_bytes()).await.unwrap();
+                stream.flush().await.unwrap();
+                let mut answer = String::new();
+                stream.read_to_string(&mut answer).await.unwrap();
+                return answer;
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+    };
+    let answer = timeout(PATIENCE * 2, answers).await.unwrap();
+    assert!(answer.contains(r#"{"sessions":[]}"#), "{answer}");
+    println!("it answered after {:?}", began.elapsed());
+
+    // It gets out through the proxy, and only there.
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let connection = backend.connect(&id).await.unwrap();
+    let helper = Helper::over(connection, move |stream| hear(stream, count.clone()));
+    let outside = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let outside = outside.local_addr().unwrap().port();
+    let (said, problem, _) = helper.shell("id -u; echo $http_proxy").await;
+    println!("{said}{problem}");
+    let mut lines = said.lines();
+    let user = lines.next().unwrap();
+    let proxy = lines.next().unwrap().strip_prefix("http://").unwrap();
+    let asks = "curl -sS -m 9 http://ai.test/one";
+    let (heard, problem, _) = helper.shell(asks).await;
+    assert_eq!((&*heard, &*problem), ("heard", ""));
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    let around = format!("unset http_proxy HTTP_PROXY; nc -z -w 3 127.0.0.1 {outside} && echo out");
+    assert_eq!(helper.shell(&around).await.0, "");
+
+    // Another account does get to the port, but no further.
+    let mut other = TcpStream::connect(proxy).await.unwrap();
+    let request = "GET http://ai.test/two HTTP/1.1\r\nHost: ai.test\r\nConnection: close\r\n\r\n";
+    let _ = other.write_all(request.as_bytes()).await;
+    let mut said = String::new();
+    let _ = timeout(PATIENCE, other.read_to_string(&mut said))
+        .await
+        .unwrap();
+    assert_eq!(said, "");
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    println!("another account got nothing through {proxy}");
+
+    // Nor to its files and its socket. Everybody sees its command lines.
+    let home = PathBuf::from(backend.folders(&id).home);
+    let refused = fs::read_dir(&home).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+    let socket = std::os::unix::net::UnixStream::connect(home.join(".swarm-agent/socket"));
+    assert_eq!(socket.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    let lines = Command::new("ps")
+        .args(["-axww", "-o", "uid=,command="])
+        .output();
+    let lines = String::from_utf8_lossy(&lines.unwrap().stdout).into_owned();
+    for line in lines.lines().filter(|line| line.trim().starts_with(user)) {
+        println!("ps: {}", line.chars().take(300).collect::<String>());
+    }
+
+    drop(keeper);
+    backend.stop(&id).await.unwrap();
+    assert!(helper.has_ended().await);
+    backend.delete(&id).await.unwrap();
+    // The account stays one for agents.
+    let sandbox = sandbox();
+    let refused = backend.create(&sandbox).await.unwrap_err();
+    println!("a sandbox of the same person: {}", refused.describe());
+    backend.delete(&sandbox.id).await.unwrap();
 }

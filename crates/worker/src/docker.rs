@@ -515,6 +515,7 @@ impl Backend for Docker {
             label: "Docker",
             systems: &["linux"],
             containers: true,
+            agents: Some(System::Linux),
             least_memory_mb: 64,
             networks: &[NetworkKind::Proxy, NetworkKind::Normal],
         }

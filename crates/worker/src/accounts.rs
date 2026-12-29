@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{anyhow, ensure};
+use anyhow::anyhow;
 use async_trait::async_trait;
 use program::{Account, LONGEST_LOOK, Program, Size, Stage, too_slow};
 use relay::Relay;
@@ -27,7 +27,7 @@ use swarm_protocol::{
     },
 };
 pub use system::SOCKET;
-use system::{GIT_SETTINGS, Uses, why_it_ended};
+use system::{AGENTS, GIT_SETTINGS, Uses, why_it_ended};
 use tokio::{
     sync,
     task::JoinSet,
@@ -36,10 +36,12 @@ use tokio::{
 
 use crate::{
     backend::{
-        About, Activity, Backend, Condition, Failure, Folders, Found, Io, NormalNetwork, Programs,
-        Readiness, Spec, System,
+        About, Activity, Backend, Condition, Failure, Folders, Found, Io, NormalNetwork, OwnNode,
+        Programs, Readiness, Spec, System,
     },
+    claude,
     links::NOT_RUNNING,
+    node::Node,
     notes::{self, Notes, made, may_have_run},
 };
 
@@ -52,6 +54,8 @@ const LONGEST_ANSWER: Duration = Duration::from_secs(20);
 
 const ONLY_NORMAL: &str = "Sandboxes directly on the host always have the normal network. An \
      administrator has to allow that for this machine.";
+const NO_AGENTS: &str = "Agents can't run directly on this host.";
+const ONLY_PROXY: &str = "An agent only gets its allowed destinations.";
 /// What owners then read.
 const FILES_ARE_GONE: &str = "This sandbox's account is gone from its host, along with its files. \
      Delete the sandbox.";
@@ -69,6 +73,7 @@ pub struct Accounts {
     notes: Notes,
     program: Program,
     programs: Programs,
+    node: Node,
     uses: Uses,
     running: Mutex<HashMap<String, Arc<Relay>>>,
     /// Locked while asking, so that only one asks.
@@ -94,6 +99,7 @@ struct Checks {
 impl Accounts {
     /// Only ever touches sandboxes it made for this host.
     pub fn new(folder: PathBuf, host: &str, socket: &Path, helpers: Vec<PathBuf>) -> Self {
+        let node = Node::new(folder.join("node"));
         let notes = Notes::new(folder, host);
         if let Err(error) = notes.finish_removing() {
             tracing::warn!(%error, "can't remove what is left of old sandboxes");
@@ -102,12 +108,18 @@ impl Accounts {
             notes,
             program: Program::at(socket),
             programs: Programs(helpers),
+            node,
             uses: Uses::default(),
             running: Mutex::default(),
             asked: sync::Mutex::default(),
             known: Mutex::default(),
             checks: sync::Mutex::default(),
         }
+    }
+
+    /// With this Node instead of the one from its makers, for tests.
+    pub fn with_node(self, node: Node) -> Self {
+        Self { node, ..self }
     }
 
     /// Nothing if it isn't running.
@@ -195,6 +207,10 @@ impl Accounts {
         if account.stage == Stage::Deleting {
             return Err(Failure::Explained(DELETING.into()));
         }
+        if made.daemon {
+            // Before it starts, so that its owner hears why it doesn't.
+            self.its_node().await?;
+        }
         let [helper, search] = self.programs.read(System::HOST, PROCESSOR)?;
         let size = Size {
             memory_mb: made.memory_mb,
@@ -207,6 +223,15 @@ impl Accounts {
         let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         running.insert(id.into(), Arc::new(relay));
         Ok(())
+    }
+
+    async fn its_node(&self) -> Result<claude::Checked, Failure> {
+        let node = self.node.get().await;
+        node.map_err(|error| {
+            Failure::Explained(format!(
+                "This host can't get Node, which agents need: {error:#}."
+            ))
+        })
     }
 
     /// The program says that it worked just before the helper runs. So only the helper can say
@@ -234,6 +259,7 @@ impl Accounts {
             {
                 Ok(())
             }
+            Some(helper_reply::Body::Problem(problem)) => Err(Failure::Explained(problem)),
             Some(other) => Err(anyhow!("a new sandbox has an unusual answer: {other:?}").into()),
             None => Err(Failure::Explained(format!(
                 "This sandbox ended right after it had started. {}",
@@ -262,6 +288,7 @@ impl Backend for Accounts {
                 System::MacOs => &["macos"],
             },
             containers: false,
+            agents: AGENTS,
             least_memory_mb: LEAST_MEMORY_MB,
             networks: &[NetworkKind::Normal],
         }
@@ -318,10 +345,10 @@ impl Backend for Accounts {
                 owner: made.owner,
                 machine: made.machine,
                 condition,
-                network: if is_running {
-                    NetworkKind::Normal
-                } else {
-                    NetworkKind::Unspecified
+                network: match made.daemon {
+                    _ if !is_running => NetworkKind::Unspecified,
+                    true => NetworkKind::Proxy,
+                    false => NetworkKind::Normal,
                 },
                 problem,
             });
@@ -337,17 +364,19 @@ impl Backend for Accounts {
                 sandbox.image
             ));
         }
-        if sandbox.network != NetworkKind::Normal {
-            return refuse(ONLY_NORMAL.into());
+        if sandbox.daemon && AGENTS.is_none() {
+            return refuse(NO_AGENTS.into());
         }
+        check_network(sandbox.daemon, sandbox.network)?;
         if sandbox.memory_mb < LEAST_MEMORY_MB {
             return refuse(format!(
                 "A sandbox directly on the host needs at least {LEAST_MEMORY_MB} MB of memory."
             ));
         }
-        ensure_not_daemon(sandbox)?;
         let folder = self.notes.add(sandbox)?;
-        self.program.make(&sandbox.id, &sandbox.owner).await?;
+        self.program
+            .make(&sandbox.id, &sandbox.owner, sandbox.daemon)
+            .await?;
         self.look_again().await?;
         let first = notes::first_start(&folder)?;
         self.run(&sandbox.id, &folder).await?;
@@ -357,13 +386,24 @@ impl Backend for Accounts {
 
     async fn start(&self, id: &str, network: NetworkKind) -> Result<(), Failure> {
         let folder = self.notes.existing(id)?;
-        if network != NetworkKind::Normal {
-            return Err(Failure::Explained(ONLY_NORMAL.into()));
-        }
+        check_network(made(&folder)?.daemon, network)?;
         if self.relay(id).is_some() {
             return Ok(());
         }
         self.run(id, &folder).await
+    }
+
+    /// Nothing limits an account on a Mac. Node hears it at its next start.
+    async fn resize(&self, id: &str, cpu_millis: u32, memory_mb: u32) -> Result<(), Failure> {
+        Ok(self.notes.resize(id, cpu_millis, memory_mb)?)
+    }
+
+    async fn node(&self, id: &str) -> Result<Option<OwnNode>, Failure> {
+        let made = made(&self.notes.existing(id)?)?;
+        let file = self.its_node().await?;
+        // The rest is for what Node keeps elsewhere, and for the programs that it starts.
+        let memory_mb = made.memory_mb / 2;
+        Ok(Some(OwnNode { file, memory_mb }))
     }
 
     async fn stop(&self, id: &str) -> Result<(), Failure> {
@@ -419,11 +459,15 @@ impl Backend for Accounts {
     }
 }
 
-/// Those come as container images, so the keeper never asks for one here.
-fn ensure_not_daemon(sandbox: &Spec) -> anyhow::Result<()> {
-    ensure!(
-        !sandbox.daemon,
-        "agent daemons can't run directly on a host"
-    );
-    Ok(())
+/// A sandbox shares the network of the host. An agent daemon has keys, so its helper keeps it to the proxy.
+fn check_network(daemon: bool, network: NetworkKind) -> Result<(), Failure> {
+    let (needed, problem) = match daemon {
+        true => (NetworkKind::Proxy, ONLY_PROXY),
+        false => (NetworkKind::Normal, ONLY_NORMAL),
+    };
+    if network == needed {
+        Ok(())
+    } else {
+        Err(Failure::Explained(problem.into()))
+    }
 }

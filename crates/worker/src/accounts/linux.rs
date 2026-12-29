@@ -9,10 +9,12 @@ use std::{
 use anyhow::Context;
 pub use swarm_protocol::GIT_SETTINGS;
 
-use crate::backend::Activity;
+use crate::backend::{Activity, System};
 
 /// Fixed, and only root can put something there.
 pub const SOCKET: &str = "/run/swarm-accounts.sock";
+/// Nothing here keeps an agent daemon to its allowed destinations.
+pub const AGENTS: Option<System> = None;
 /// Where Linux says what each running sandbox uses.
 const GROUPS: &str = "/sys/fs/cgroup/swarm.slice/swarm-sandboxes.slice";
 

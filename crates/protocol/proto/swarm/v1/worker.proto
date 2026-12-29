@@ -69,7 +69,7 @@ message Backend {
   string problem = 4;
   // The images to choose from. Empty if it downloads whatever it is asked for.
   repeated string images = 5;
-  // Whether it uses container images. Agents need one that does, on every machine.
+  // Whether it uses container images. Agents can run there. This is all that older workers say.
   bool containers = 6;
   // What this host can't prevent, although it can be used, and what to do about that.
   string warning = 7;
@@ -89,6 +89,8 @@ message Backend {
   // What all its sandboxes may take together on this host, whatever the server allows. Missing if it
   // has no limits of its own, or can't know them now. Storage and running ones are never in here.
   Limits most = 14;
+  // Whether agents can run there, also without container images.
+  bool agents = 15;
 }
 
 enum NetworkKind {

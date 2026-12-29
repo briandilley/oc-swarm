@@ -23,6 +23,8 @@ use tokio::{
     sync::mpsc,
 };
 
+use crate::claude::Checked;
+
 #[async_trait]
 pub trait Backend: Send + Sync {
     fn about(&self) -> About;
@@ -44,8 +46,7 @@ pub trait Backend: Send + Sync {
     async fn start(&self, id: &str, network: NetworkKind) -> Result<(), Failure>;
 
     /// Gives a sandbox another size, if it has one of these. While it runs, it never gets less
-    /// memory, because that could end what uses it. Only agent daemons change, which always run
-    /// where container images do.
+    /// memory, because that could end what uses it. Only agent daemons change.
     async fn resize(&self, _id: &str, _cpu_millis: u32, _memory_mb: u32) -> Result<(), Failure> {
         Ok(())
     }
@@ -74,6 +75,11 @@ pub trait Backend: Send + Sync {
         Ok(None)
     }
 
+    /// What an agent daemon runs with, unless Node is in its image.
+    async fn node(&self, _id: &str) -> Result<Option<OwnNode>, Failure> {
+        Ok(None)
+    }
+
     /// Runs a program for agent daemons once, with its own check. It gets a place like a daemon's,
     /// but an empty one without any network, and nothing of it stays, also if this is dropped. Only
     /// fails if that says nothing about the program. Only asked of what uses container images.
@@ -99,8 +105,10 @@ pub struct About {
     pub label: &'static str,
     /// The systems that can run inside: `linux`, `windows` or `macos`.
     pub systems: &'static [&'static str],
-    /// Whether it uses container images from registries. Agent daemons need one of those.
+    /// Whether it uses container images from registries.
     pub containers: bool,
+    /// What an agent daemon runs on here, if one can. It only has the proxy, whatever `networks` says.
+    pub agents: Option<System>,
     /// The least that a sandbox works with.
     pub least_memory_mb: u32,
     /// What it can give a sandbox, unless something on this host prevents that.
@@ -145,7 +153,7 @@ impl NormalNetwork {
 }
 
 /// What the programs in a sandbox run on. In a container that is always Linux, also on a Mac.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum System {
     Linux,
     MacOs,
@@ -182,6 +190,13 @@ impl Programs {
         };
         Ok([read("swarm-helper")?, read("rg")?])
     }
+}
+
+/// Node for one agent daemon.
+pub struct OwnNode {
+    pub file: Checked,
+    /// What Node may use for the daemon's own data. Nothing else limits it.
+    pub memory_mb: u32,
 }
 
 /// How a program for agent daemons did in its check.

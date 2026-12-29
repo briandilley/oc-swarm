@@ -1,5 +1,5 @@
-//! Runs agent daemons. Each has a container like a sandbox, but its program is ours and
-//! it can also reach the sandboxes of the same person.
+//! Runs agent daemons. Each has a container like a sandbox, or an account of its own on a Mac. But its
+//! program is ours, and it can also reach the sandboxes of the same person.
 
 pub mod copy;
 
@@ -7,7 +7,7 @@ use std::{
     collections::HashMap, future::pending, path::PathBuf, pin::pin, sync::Arc, time::Duration,
 };
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use swarm_protocol::{
     AGENT_PORT,
     streams::{self, Stream},
@@ -24,7 +24,7 @@ use tokio::{
 };
 
 use crate::{
-    backend::Folders,
+    backend::{Folders, OwnNode, System},
     claude::{Checked, Claude},
     links::{Links, NOT_RUNNING},
     programs::{self, AgentPrograms, Next, Sum, Watching},
@@ -41,6 +41,8 @@ const PLACE: &str = ".swarm-daemon.mjs";
 /// Where the daemon expects Claude Code. The program comes last, because it looks for that.
 const CLAUDE_PACKAGE: &str = ".swarm-claude/sdk.mjs";
 const CLAUDE_PROGRAM: &str = ".swarm-claude/claude";
+/// Where there is no image that has it.
+const NODE: &str = ".swarm-node/node";
 /// Everything that a daemon starts belongs to this, so that nothing outlives it.
 const GROUP: &str = "daemon";
 /// Where a daemon finds the certificate of what stands in for AI services in tests.
@@ -186,6 +188,7 @@ async fn run(
     // An earlier daemon may have ended without ending what it started, and an earlier worker in the
     // middle of a check.
     copy::remove(links, id).await?;
+    let memory_mb = add_node(links, id, folders).await?;
     let (before, next) = (program.sent.before(id), program.sent.next(id));
     let never_ready = last.never_ready.take();
     // Also if the server wants the one from before again. A host that refuses the new one has to
@@ -223,7 +226,7 @@ async fn run(
     drop(contents);
     let before = killed_for_memory(links, id, folders).await?;
     let told = std::mem::take(&mut last.out_of_memory);
-    let mut daemon = pin!(run_daemon(links, id, folders, told));
+    let mut daemon = pin!(run_daemon(links, id, folders, told, memory_mb));
     // Meanwhile, since only some sessions need it.
     let with_claude = async {
         add_claude(links, id, folders, &program.claude).await;
@@ -384,6 +387,7 @@ async fn run_daemon(
     id: &str,
     folders: &Folders,
     out_of_memory: bool,
+    memory_mb: Option<u32>,
 ) -> anyhow::Result<(i32, bool)> {
     let mut is_full = false;
     #[cfg_attr(
@@ -402,8 +406,11 @@ async fn run_daemon(
         write(links, id, &place, File::open(certificate).await?).await?;
         environment.insert("NODE_EXTRA_CA_CERTS".into(), place);
     }
+    let mut command = vec![node(links, id, folders)];
+    command.extend(memory_mb.map(|most| format!("--max-old-space-size={most}")));
+    command.push(folders.at_home(PLACE));
     let run = Run {
-        command: vec!["node".into(), folders.at_home(PLACE)],
+        command,
         folder: folders.home.clone(),
         environment,
         input: false,
@@ -428,24 +435,71 @@ async fn run_daemon(
     }
 }
 
+/// What starts Node next to a daemon.
+fn node(links: &Links, id: &str, folders: &Folders) -> String {
+    let runs_on = links
+        .running(id)
+        .and_then(|daemon| daemon.backend.about().agents);
+    match runs_on {
+        Some(System::MacOs) => folders.at_home(NODE),
+        _ => "node".into(),
+    }
+}
+
+/// Puts Node next to a daemon whose image doesn't have it. Nothing of the daemon may run. Returns what Node
+/// may use then, because nothing else limits it there.
+async fn add_node(links: &Arc<Links>, id: &str, folders: &Folders) -> anyhow::Result<Option<u32>> {
+    let backend = links.running(id).context(NOT_RUNNING)?.backend;
+    let node = backend.node(id).await;
+    let Some(OwnNode { file, memory_mb }) = node.map_err(|failure| anyhow!(failure.describe()))?
+    else {
+        return Ok(None);
+    };
+    let place = folders.at_home(NODE);
+    add(links, id, folders, &file, &place).await?;
+    make_program(links, id, folders, &place).await?;
+    Ok(Some(memory_mb))
+}
+
+/// Puts a file next to a daemon, unless it is there.
+async fn add(
+    links: &Arc<Links>,
+    id: &str,
+    folders: &Folders,
+    file: &Checked,
+    place: &str,
+) -> anyhow::Result<()> {
+    if !has(links, id, folders, file, place).await? {
+        write(links, id, place, File::open(&file.path).await?).await?;
+    }
+    Ok(())
+}
+
+async fn make_program(
+    links: &Arc<Links>,
+    id: &str,
+    folders: &Folders,
+    place: &str,
+) -> anyhow::Result<()> {
+    let command = ["chmod", "755", place].map(String::from);
+    run_briefly(links, id, folders, command.into())
+        .await
+        .map(drop)
+}
+
 /// Puts Claude Code next to a daemon that needs it, and tries until that works.
 async fn add_claude(links: &Arc<Links>, id: &str, folders: &Folders, claude: &Claude) {
     let files = claude.files_for(id).await;
-    let add = async || {
+    let add_both = async || {
         for (file, place) in [
             (&files.package, CLAUDE_PACKAGE),
             (&files.program, CLAUDE_PROGRAM),
         ] {
-            let place = folders.at_home(place);
-            if !has(links, id, folders, file, &place).await? {
-                write(links, id, &place, File::open(&file.path).await?).await?;
-            }
+            add(links, id, folders, file, &folders.at_home(place)).await?;
         }
-        let program = folders.at_home(CLAUDE_PROGRAM);
-        let command = ["chmod", "755", &program].map(String::from);
-        run_briefly(links, id, folders, command.into()).await
+        make_program(links, id, folders, &folders.at_home(CLAUDE_PROGRAM)).await
     };
-    while let Err(error) = add().await {
+    while let Err(error) = add_both().await {
         let reason = format!("{error:#}");
         tracing::warn!(agent = id, reason, "can't add Claude Code, trying again");
         sleep(RETRY_AFTER).await;
@@ -525,7 +579,9 @@ pub async fn sign_in_to_claude(
     let request = match asked.body {
         Some(Asked::Start(start)) => {
             let folders = folders_of(links, id)?;
-            helper_request::Body::StartTerminal(sign_in(start, &folders).ok_or(TOO_OLD)?)
+            helper_request::Body::StartTerminal(
+                sign_in(start, &folders, &node(links, id, &folders)).ok_or(TOO_OLD)?,
+            )
         }
         Some(Asked::Show(show)) => helper_request::Body::ShowTerminal(show),
         Some(Asked::List(list)) => helper_request::Body::ListTerminals(list),
@@ -539,11 +595,11 @@ pub async fn sign_in_to_claude(
         .map_err(|_| "Your agent on this machine isn't answering.".into())
 }
 
-fn sign_in(start: StartClaudeSignIn, folders: &Folders) -> Option<StartTerminal> {
+fn sign_in(start: StartClaudeSignIn, folders: &Folders, node: &str) -> Option<StartTerminal> {
     let program = folders.at_home(PLACE);
     // With threads for V8, Node 24 can hang forever when it ends (nodejs/node#64274). The page
     // would then never hear how signing in ended.
-    let mut command = vec!["node", "--single-threaded", &program];
+    let mut command = vec![node, "--single-threaded", &program];
     match start.own_folder {
         // The daemon's program checks the ID, because that becomes the name of a folder.
         true => command.extend(["claude-plan", &start.id]),

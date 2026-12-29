@@ -485,6 +485,7 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             warning: state.warning.unwrap_or_default(),
             images: state.images,
             containers: about.containers,
+            agents: about.agents.is_some(),
             least_memory_mb: about.least_memory_mb,
             networks: networks.into_iter().map(Into::into).collect(),
             normal_network_problem: normal.problem.unwrap_or_default(),

@@ -52,7 +52,7 @@ const STILL_SAVING: &str =
 
 const NO_NETWORK_CHOSEN: &str = "An administrator hasn't chosen this machine's network yet.";
 
-/// Also true for machines whose sandboxes are made in another way.
+/// Also true for machines whose sandboxes are made in another way, unless their agents run in accounts.
 const NEEDS_CONTAINERS: &str =
     "This machine's host has to be able to run containers, because agents use one.";
 
@@ -61,7 +61,8 @@ const NEEDS_CONTAINERS: &str =
 const STUCK: &str = "Your agent can't start on this host. An administrator has to look at it. Your \
     conversations are still there.";
 
-const NO_CONTAINERS: &str = "This host can't run containers, which agents need.";
+const NO_CONTAINERS: &str =
+    "This host can't run containers, which it needs to try a program for agents.";
 
 pub type Backends = HashMap<&'static str, Arc<dyn Backend>>;
 
@@ -73,6 +74,7 @@ type Lists = HashMap<&'static str, (Result<Vec<Found>, Failure>, Arc<dyn Backend
 pub struct Keeper {
     network: Arc<Network>,
     links: Arc<Links>,
+    backends: Backends,
     claude: Arc<Claude>,
     programs: Arc<AgentPrograms>,
     wanted: watch::Sender<Option<Sandboxes>>,
@@ -104,7 +106,7 @@ impl Keeper {
         let programs = daemon.sent.clone();
         work.spawn(programs.clone().keep(links.clone()));
         let keep = Work::new(
-            backends,
+            backends.clone(),
             meter,
             network.clone(),
             links.clone(),
@@ -115,6 +117,7 @@ impl Keeper {
         Self {
             network,
             links,
+            backends,
             claude,
             programs,
             wanted,
@@ -130,7 +133,10 @@ impl Keeper {
         let chosen = list.sandboxes.iter();
         let chosen = chosen.map(|one| (one.id.clone(), network_for(one, &networks)));
         self.links.set_networks(chosen.collect());
-        self.claude.want(&list);
+        self.claude.want(&list, |daemon| {
+            let name = runs_through(&self.backends, daemon)?;
+            self.backends[name].about().agents
+        });
         self.programs.want(&list);
         self.wanted.send_replace(Some(list));
     }
@@ -635,7 +641,7 @@ impl Work {
                 }
                 continue;
             }
-            let name = self.backend_for(&sandbox);
+            let name = runs_through(&self.backends, &sandbox);
             let (found, backend) = match name.and_then(|name| lists.get(name)) {
                 Some((Ok(found), backend)) => (found, backend.clone()),
                 Some((Err(failure), _)) => {
@@ -769,7 +775,7 @@ impl Work {
         let Some(program) = programs.to_try().filter(|_| self.check.is_none()) else {
             return;
         };
-        let backend = match self.for_containers().and_then(|name| lists.get(name)) {
+        let backend = match for_containers(&self.backends).and_then(|name| lists.get(name)) {
             Some((Ok(_), backend)) => backend.clone(),
             Some((Err(failure), _)) => return programs.has_to_wait(&program, &failure.describe()),
             None => return programs.has_to_wait(&program, NO_CONTAINERS),
@@ -806,23 +812,6 @@ impl Work {
         });
         // Ends what still tries the size before.
         self.sizes.insert(daemon.id.clone(), (size, work));
-    }
-
-    /// Agent daemons come as a container image. So on a machine whose own backend can't
-    /// use one, they run through another backend of this host.
-    fn backend_for(&self, sandbox: &Sandbox) -> Option<&'static str> {
-        let own = self.backends.get_key_value(sandbox.backend.as_str());
-        if sandbox.agent.is_none() || own.is_some_and(|(_, own)| own.about().containers) {
-            return own.map(|(name, _)| *name);
-        }
-        self.for_containers()
-    }
-
-    /// Where agent daemons run if their machine doesn't say.
-    fn for_containers(&self) -> Option<&'static str> {
-        let others = self.backends.iter();
-        let fitting = others.filter(|(_, backend)| backend.about().containers);
-        fitting.map(|(name, _)| *name).min()
     }
 
     fn take(
@@ -884,7 +873,8 @@ impl Work {
                         owner: sandbox.owner_id,
                         machine: sandbox.machine_id,
                         image: match sandbox.agent {
-                            Some(_) => agents::IMAGE.into(),
+                            Some(_) if backend.about().containers => agents::IMAGE.into(),
+                            Some(_) => String::new(),
                             None => sandbox.image,
                         },
                         cpu_millis: sandbox.cpu_millis,
@@ -944,6 +934,23 @@ impl Work {
             kept: self.kept.clone(),
         }
     }
+}
+
+/// Usually what the server says. But older servers named the backend of the machine, whatever that can run.
+/// Then an agent daemon runs through one that uses container images, and has always done so.
+fn runs_through(backends: &Backends, sandbox: &Sandbox) -> Option<&'static str> {
+    let own = backends.get_key_value(sandbox.backend.as_str());
+    if sandbox.agent.is_none() || own.is_some_and(|(_, own)| own.about().agents.is_some()) {
+        return own.map(|(name, _)| *name);
+    }
+    for_containers(backends)
+}
+
+fn for_containers(backends: &Backends) -> Option<&'static str> {
+    let fitting = backends
+        .iter()
+        .filter(|(_, backend)| backend.about().containers);
+    fitting.map(|(name, _)| *name).min()
 }
 
 /// What the server wants now, without what can't be a sandbox.

@@ -95,12 +95,13 @@ impl Program {
         Ok(accounts(&lines)?)
     }
 
-    /// Accounts on a Mac can't be deleted. So the program there asks whose sandbox it is, and only gives
-    /// an account to its own person again.
-    pub async fn make(&self, id: &str, owner: &str) -> Result<(), Failure> {
+    /// Accounts on a Mac can't be deleted. So the program there asks whom it is for, and only gives an account
+    /// to its own person again, and never one of a sandbox to a daemon. It also remembers that for `start`.
+    pub async fn make(&self, id: &str, owner: &str, daemon: bool) -> Result<(), Failure> {
+        let kind = if daemon { " agent" } else { "" };
         let request = match self.system {
             System::Linux => format!("make {}", valid(id)?),
-            System::MacOs => format!("make {} {}", valid(id)?, valid(owner)?),
+            System::MacOs => format!("make {} {}{kind}", valid(id)?, valid(owner)?),
         };
         self.ask(&request, LONGEST_REQUEST).await.map(drop)
     }
@@ -578,9 +579,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_mac_also_hears_whose_sandbox_it_is() {
-        for (system, line) in [
-            (System::Linux, format!("1 make {ONE}\n")),
-            (System::MacOs, format!("1 make {ONE} {TWO}\n")),
+        for (system, daemon, line) in [
+            (System::Linux, false, format!("1 make {ONE}\n")),
+            (System::MacOs, false, format!("1 make {ONE} {TWO}\n")),
+            (System::MacOs, true, format!("1 make {ONE} {TWO} agent\n")),
         ] {
             let folder = tempfile::tempdir().unwrap();
             let socket = folder.path().join("socket");
@@ -593,7 +595,7 @@ mod tests {
                 String::from_utf8(said[..length].into()).unwrap()
             });
             let program = Program { socket, system };
-            program.make(ONE, TWO).await.unwrap();
+            program.make(ONE, TWO, daemon).await.unwrap();
             assert_eq!(heard.await.unwrap(), line);
         }
         let mac = Program {
@@ -601,7 +603,7 @@ mod tests {
             system: System::MacOs,
         };
         for owner in ["", "riley", &format!("{TWO} x"), &TWO.to_uppercase()] {
-            let refused = mac.make(ONE, owner).await;
+            let refused = mac.make(ONE, owner, false).await;
             assert!(matches!(refused, Err(Failure::Unexpected(_))), "{owner}");
         }
     }

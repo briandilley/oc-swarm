@@ -18,7 +18,7 @@ use swarm_protocol::v1::{
     sandbox::Wanted, sandbox_report::Status,
 };
 use swarm_worker::{
-    backend::{About, Activity, Backend, Condition, Failure, Found, Io, Readiness, Spec},
+    backend::{About, Activity, Backend, Condition, Failure, Found, Io, Readiness, Spec, System},
     docker::Docker,
     keeper::{Backends, Keeper},
     network,
@@ -248,6 +248,7 @@ impl Backend for Stuck {
             label: "Stuck",
             systems: &["linux"],
             containers: false,
+            agents: None,
             least_memory_mb: 0,
             networks: &[NetworkKind::Proxy, NetworkKind::Normal],
         }
@@ -517,6 +518,7 @@ impl Backend for StuckOnResize {
             label: "Stuck on one",
             systems: &["linux"],
             containers: true,
+            agents: Some(System::Linux),
             least_memory_mb: 0,
             networks: &[NetworkKind::Proxy, NetworkKind::Normal],
         }

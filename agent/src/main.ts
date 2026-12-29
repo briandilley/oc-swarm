@@ -1,6 +1,8 @@
 // The agent daemon. The worker runs one for each person, usually in a container without a
 // network. It answers only the server, whose requests the worker passes on.
 
+import "./account"
+
 import { OpenCode } from "@opencode/sdk/effect"
 import { Effect, Exit, Scope } from "effect"
 import http from "node:http"

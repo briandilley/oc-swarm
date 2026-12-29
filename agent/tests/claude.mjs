@@ -106,6 +106,13 @@ const option = (name) => {
 }
 if (option("--tools") !== "" || option("--permission-mode") !== "dontAsk") throw new Error("its own tools are on")
 
+// Other accounts on a Mac can read these of every program there. So nothing of a person may be in them, not
+// even where it is.
+const shown = (secret) => {
+  if (args.some((one) => one.includes(secret))) throw new Error(`everybody can read ${secret}`)
+}
+for (const secret of [LOGIN, "sk-ant", credentials, settings]) shown(secret)
+
 const login = () => existsSync(credentials)
 /** Whose login this uses. */
 const person = () => (login() ? JSON.parse(readFileSync(credentials, "utf8")).person : undefined)
@@ -269,6 +276,8 @@ const reach = (host) =>
 
 async function answer(text) {
   const own = ++turn
+  const last = text.trim().split("\n").at(-1)
+  if (last.length > 5) shown(last)
   const isOver = () => own !== turn
   if (hasTools && !connected) {
     await mcp("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude", version: VERSION } })

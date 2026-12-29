@@ -228,6 +228,7 @@ impl Backend for Qemu {
             label: "QEMU",
             systems: &["linux"],
             containers: false,
+            agents: None,
             least_memory_mb: LEAST_MEMORY_MB,
             networks: &[NetworkKind::Proxy, NetworkKind::Normal],
         }
