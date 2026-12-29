@@ -224,6 +224,21 @@ came
 try 'choose_source tools; download_images tools' || wrong "swarm-tools can't be downloaded"
 in_licenses swarm-tools '^git .*snapshot'
 docker run --rm --network none swarm-tools gh --version
+# A host replaces it later only if it is exactly the one that its version has, whatever it says about itself.
+whose() {
+  try 'choose_source tools; look_whose_tools; echo "It is $whose."' || wrong "nobody can say whose image it is"
+  says "It is $1."
+}
+whose ours
+one=$(docker create swarm-tools none)
+docker commit "$one" swarm-tools >/dev/null
+docker rm "$one" >/dev/null
+whose theirs
+docker build -q -t swarm-tools --label org.opencontainers.image.version=9.9.7 - >/dev/null <<'END'
+FROM scratch
+LABEL nothing=else
+END
+whose unknown
 docker image rm swarm-tools >/dev/null
 
 echo "With the program oc-swarm, and without any source."

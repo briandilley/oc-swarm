@@ -33,7 +33,7 @@ $do_host --remove
 END
 }
 
-server='' fingerprint='' ca_file='' tools=yes kept='' again='' remove='' from_source=''
+server='' fingerprint='' ca_file='' tools=yes kept='' old_tools='' again='' remove='' from_source=''
 while [ $# != 0 ]; do
   case $1 in
     --fingerprint=* | --ca-file=*) option=${1%%=*} value=${1#*=} && shift && set -- "$option" "$value" "$@" ;;
@@ -134,8 +134,7 @@ sign in again. Whoever has it can become root on this computer:
 
 # Whether to download or to build, and what that needs.
 choose_way() {
-  # It may be someone's own.
-  [ -z "$tools" ] || ! has_image swarm-tools || tools='' kept=yes
+  [ -z "$tools" ] || ! has_image swarm-tools || look_at_tools
   choose_source worker ${tools:+tools}
   if [ -z "$why$carried" ] && ! command -v curl >/dev/null && ! command -v wget >/dev/null; then
     why="there is neither curl nor wget here to download it"
@@ -145,6 +144,23 @@ choose_way() {
     fail "The worker has to be built, because $why.
 Docker's part for building is missing. Install the package docker-buildx-plugin if you have Docker's own
 packages, or docker-buildx from Debian or Ubuntu. Then run this again."
+}
+
+# Newer ones come by themselves if what is here is exactly what a version of ours has.
+look_at_tools() {
+  tools=''
+  choose_source worker tools
+  if [ -n "$why" ]; then
+    kept="newer tools would have to be built here"
+    return
+  fi
+  look_whose_tools
+  case $whose in
+    # It has this version already.
+    ours) [ "$sum" = "$(sum_of tools)" ] || tools=yes old_tools=$(image_id swarm-tools) ;;
+    theirs) kept="it isn't one that we published" ;;
+    unknown) kept="nothing here can tell now whether it is one that we published" ;;
+  esac
 }
 
 # Never two workers for one folder, and never something else in place of what somebody made.
@@ -401,18 +417,46 @@ get_tools() {
     # Some images don't know it, and say a year long ago.
     case $made in 20[2-9][0-9]-*) made=${made%%T*} ;; *) made= ;; esac
     echo
-    echo "The image swarm-tools stays as it is${made:+, from $made}. For newer tools: $(either "docker build --pull -t swarm-tools - < deploy/tools.Dockerfile" \
-      "docker image rm swarm-tools, and then oc-swarm host")"
+    echo "The image swarm-tools stays as it is${made:+, from $made}, because $kept.
+To get newer tools anyway: $(either "docker build --pull -t swarm-tools - < deploy/tools.Dockerfile" "
+  docker tag swarm-tools swarm-tools:before && docker image rm swarm-tools && oc-swarm host")"
   fi
-  [ -n "$tools" ] || return 0
+  if [ -z "$tools" ]; then
+    remove_old_tools
+    return
+  fi
   echo
+  # Before it loses its name, because the power may go.
+  if [ -n "$old_tools" ]; then
+    { cat "$place/tools-before" 2>/dev/null || :; echo "$old_tools"; } | sort -u > "$out/tools-before" &&
+      as_root install -m 644 "$out/tools-before" "$place/tools-before" || fail "The worker runs, but newer tools can't be noted, as it says above."
+  fi
   say_source "the image swarm-tools for sandboxes" tools
   if [ -z "$why" ]; then
     (download_images tools) || fail "The worker runs. To try only this again, run $do_host"
+    [ -z "$old_tools" ] || echo "New sandboxes get these tools. Those that are here already keep theirs."
+    remove_old_tools
     return
   fi
   DOCKER_BUILDKIT=1 docker build --pull --load -t swarm-tools - < tools.Dockerfile ||
     fail "The image swarm-tools can't be made, as it says above. The worker runs. To try only this again, run $do_host"
+}
+
+# Those that this script gave a newer one for. Docker keeps an image as long as a container uses it.
+remove_old_tools() {
+  [ -f "$place/tools-before" ] || return 0
+  : > "$out/tools-before"
+  while read -r one; do
+    # Not one that somebody has given a name since.
+    [ "$(docker image inspect -f '{{len .RepoTags}}' "$one" 2>/dev/null)" = 0 ] || continue
+    docker image rm "$one" >/dev/null 2>&1 || echo "$one" >> "$out/tools-before"
+  done < "$place/tools-before"
+  if [ -s "$out/tools-before" ]; then
+    as_root install -m 644 "$out/tools-before" "$place/tools-before" || :
+    echo "Sandboxes here still use older tools, so that image stays too. An update removes it once nothing uses it."
+  else
+    as_root rm "$place/tools-before"
+  fi
 }
 
 clean_up() {
@@ -534,7 +578,7 @@ is gone, add the host again. Then run the command that you see there, with --joi
   switched='' now=$new new=
   # The older versions, and what somebody put there by hand before.
   for file in "$place"/*; do
-    case ${file##*/} in "$now" | swarm-worker) ;; *) as_root rm -rf "$file" ;; esac
+    case ${file##*/} in "$now" | swarm-worker | tools-before) ;; *) as_root rm -rf "$file" ;; esac
   done
   echo
   if wait_until_online 1; then echo "This host is online. The worker starts with the computer."; fi

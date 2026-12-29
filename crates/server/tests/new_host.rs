@@ -69,7 +69,10 @@ fn one_command_makes_a_host_and_updates_and_removes_it() {
         fs::copy(source.join(name), project.join(name)).unwrap();
     }
     let images = files.join("images.tar");
-    run("docker", &["save", "-o", text(&images), "node:24-alpine"]);
+    let registry = "docker image inspect registry:2 > /dev/null 2>&1 || docker pull -q registry:2";
+    run("sh", &["-c", registry]);
+    let names = ["node:24-alpine", "registry:2"];
+    run("docker", &["save", "-o", text(&images), names[0], names[1]]);
     fs::write(files.join("all"), SCRIPT).unwrap();
 
     let said = machine.run("swarm-test-new-host", DOCKERFILE, "sh /tests/all", &SIZE);

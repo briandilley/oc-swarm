@@ -183,6 +183,25 @@ Tell the maintainers.$(either " To build from source instead, add --build." "")"
   for part; do docker image rm "$(downloaded "$part")" >/dev/null 2>&1 || :; done
 }
 
+# The image swarm-tools can be someone's own, and then nothing here may replace it. What it says about itself isn't enough,
+# because one that somebody made from ours says the same. So this compares it with what its version really has, and Docker
+# only gets a few KB for that if it is ours. After this, $whose is `ours`, `theirs`, or `unknown`.
+look_whose_tools() {
+  whose=theirs was=$(label_of version swarm-tools)
+  case $was in "" | *[!0-9a-z.-]*) return 0 ;; esac
+  sum=$(downloads_of "$was" | sed -nE "s/^download tools $arch sha256:([0-9a-f]{64}) [0-9]{1,12}\$/\1/p")
+  # A build of someone's own, or no answer from GitHub.
+  [ ${#sum} = 64 ] || { whose=unknown; return 0; }
+  there=$images_from/tools@sha256:$sum
+  docker pull -q "$there" >/dev/null 2>&1 || { whose=unknown; return 0; }
+  [ "$(image_id "$there")" != "$(image_id swarm-tools)" ] || whose=ours
+  docker image rm "$there" >/dev/null 2>&1 || :
+}
+
+image_id() {
+  docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || echo "no $1"
+}
+
 # With the names that with_new gives them.
 image_of() {
   case $1 in

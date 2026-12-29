@@ -147,9 +147,16 @@ read_version() {
   fi
   export SWARM_VERSION SWARM_COMMIT
 }
-# The text with a line for each download of a version. ready-made.sh says why it can be trusted.
+# The text with a line for each download of a version. ready-made.sh says why it can be trusted. The program only has its
+# own by itself, and gets that of an older one from GitHub if the image swarm-tools here says that it is from there.
 downloads_of() {
-  if [ -n "$by_program" ]; then cat "$scripts/release.txt"; else git cat-file tag "v$1" 2>/dev/null; fi
+  if [ -z "$by_program" ]; then
+    git cat-file tag "v$1" 2>/dev/null
+  elif [ "$1" = "$SWARM_VERSION" ]; then
+    cat "$scripts/release.txt"
+  else
+    cat "$SWARM_FOLDER/tags/$1" 2>/dev/null
+  fi
 }
 read_version
 

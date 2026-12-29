@@ -1,5 +1,5 @@
 # Tools that agents use in sandboxes: Git, GitHub's `gh` and what is often needed to build programs.
-# ./deploy/host makes the image `swarm-tools` from this if there is none. This makes it again, with newer
+# ./deploy/host downloads the image `swarm-tools`, or makes it from this if there is none. This makes it again, with newer
 # tools: docker build --pull -t swarm-tools - < deploy/tools.Dockerfile
 FROM buildpack-deps:stable-scm
 ADD https://cli.github.com/packages/githubcli-archive-keyring.gpg /etc/apt/keyrings/github.gpg

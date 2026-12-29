@@ -411,7 +411,7 @@ END
     chmod -R a+rX /tests/files
     printf '%s\n' "OpenCode Swarm 1.2.4" "" "- download worker $arch sha256:0 1 (#1)" "" \
       "download worker $arch sha256:$(sha256sum < "$archive" | cut -d ' ' -f 1) $(wc -c < "$archive")" \
-      "download tools $arch sha256:$(printf x | sha256sum | cut -d ' ' -f 1) 1000000" > /tmp/message
+      "download tools $arch sha256:${tools:-$(printf x | sha256sum | cut -d ' ' -f 1)} 1000000" > /tmp/message
     chmod a+r /tmp/message
     git_as_alex "tag -f -a -F /tmp/message v1.2.4" > /dev/null
   }
@@ -452,6 +452,82 @@ END
   works '' ./deploy/host
   says "Downloading the worker, version 1.2.4."
   cmp "$place/$(dirname "$(version)")/agent-daemon.mjs" /tests/next/agent-daemon.mjs || wrong "it is still damaged"
+  goes_on
+
+  step "newer tools"
+  docker run -d --name registry -p 127.0.0.1:5000:5000 registry:2 > /dev/null
+  wait_for 'curl -fsS -o /dev/null http://127.0.0.1:5000/v2/'
+  echo "SWARM_IMAGES_FROM=127.0.0.1:5000" >> /home/alex/oc-swarm/deploy/.env
+  # As CI makes one for a version. Its checksum is in $tools after that.
+  publish_tools() {
+    one=127.0.0.1:5000/tools:$1
+    made=$(docker create "${2:-node:24-alpine}" true)
+    docker commit --change "LABEL org.opencontainers.image.version=$1 org.opencontainers.image.revision=$(git_as_alex "rev-parse v1.2.4^{commit}")" \
+      "$made" "$one" > /dev/null
+    docker rm "$made" > /dev/null
+    docker push -q "$one" > /dev/null
+    tools=$(docker inspect -f '{{index .RepoDigests 0}}' "$one")
+    tools=${tools#*@sha256:}
+    docker image rm "$one" > /dev/null
+  }
+  # What the version from before had, as a host got it then.
+  has_tools() {
+    docker pull -q "127.0.0.1:5000/tools@sha256:$1" > /dev/null
+    docker tag "127.0.0.1:5000/tools@sha256:$1" swarm-tools
+    docker image rm "127.0.0.1:5000/tools@sha256:$1" > /dev/null
+  }
+  tools_are() { [ "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' swarm-tools)" = "$1" ] || wrong "swarm-tools isn't from $1"; }
+  publish_tools 1.2.2
+  older=$tools
+  printf '%s\n' "OpenCode Swarm 1.2.2" "" "download tools $arch sha256:$older 1000000" > /tmp/message
+  git_as_alex "tag -a -F /tmp/message v1.2.2 v1.2.3^{commit}"
+  has_tools "$older"
+  old=$(docker image inspect -f '{{.Id}}' swarm-tools)
+  docker create --name uses-it swarm-tools true > /dev/null
+  publish_tools 1.2.4
+  publish
+  before=$(process)
+  works '' ./deploy/host
+  cat "$said"
+  says "Downloading the image swarm-tools for sandboxes, version 1.2.4."
+  says "New sandboxes get these tools. Those that are here already keep theirs."
+  says "Sandboxes here still use older tools, so that image stays too."
+  tools_are 1.2.4
+  docker image inspect "$old" > /dev/null || wrong "the image from before is gone, and something uses it"
+  [ "$(process)" = "$before" ] || wrong "the worker started again"
+  goes_on
+  docker rm uses-it > /dev/null
+  works '' ./deploy/host
+  ! grep -q "swarm-tools\|older tools" "$said" || wrong "it says something about tools that are right"
+  ! docker image inspect "$old" > /dev/null 2>&1 || wrong "the image from before stays"
+  [ ! -e $place/tools-before ] || wrong "it still remembers the image from before"
+
+  # Somebody's own, made from ours, so it says the same about itself.
+  has_tools "$older"
+  made=$(docker create swarm-tools true)
+  docker commit "$made" swarm-tools > /dev/null
+  docker rm "$made" > /dev/null
+  own=$(docker image inspect -f '{{.Id}}' swarm-tools)
+  works '' ./deploy/host
+  says "The image swarm-tools stays as it is, from 20"
+  says "because it isn't one that we published"
+  [ "$(docker image inspect -f '{{.Id}}' swarm-tools)" = "$own" ] || wrong "somebody's own image is gone"
+  # One of ours that somebody also calls something else.
+  has_tools "$older"
+  docker tag swarm-tools mine
+  works '' ./deploy/host
+  tools_are 1.2.4
+  docker image inspect mine > /dev/null || wrong "a name that somebody gave is gone"
+  docker image rm mine > /dev/null
+  # Nobody answers that could say so.
+  has_tools "$older"
+  docker stop -t 0 registry > /dev/null
+  works '' ./deploy/host
+  says "because nothing here can tell now whether it is one that we published"
+  tools_are 1.2.2
+  docker rm registry > /dev/null
+  docker tag node:24-alpine swarm-tools
+  sed -i '/^SWARM_IMAGES_FROM/d' /home/alex/oc-swarm/deploy/.env
   goes_on
 
   # One that was built right, and doesn't work.
