@@ -283,8 +283,9 @@ impl Network {
                 if message.contains("address pools") =>
             {
                 Err(Failure::Explained(
-                    "Docker has no addresses left for another network on this host. Remove \
-                     networks that nothing uses with: docker network prune"
+                    "Docker has no addresses left for another network on this host. See \
+                     them with: docker network ls. Remove one that nobody needs any more with: \
+                     docker network rm, and its name"
                         .into(),
                 ))
             }
