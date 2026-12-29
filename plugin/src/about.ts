@@ -1,5 +1,6 @@
 // Which version of the swarm this plugin is from. In a copy of the repository, its script `version` knows that. If
-// OpenCode installed the plugin, there is no Git around it, but npm wrote down the commit.
+// OpenCode installed the plugin, there is no Git around it. A package from npm has the number, and for one from Git, npm
+// wrote down the commit.
 
 import { execFile } from "node:child_process"
 import { mkdtemp, readFile, rm } from "node:fs/promises"
@@ -9,12 +10,14 @@ import { fileURLToPath } from "node:url"
 
 const top = fileURLToPath(new URL("../..", import.meta.url)).replace(/[\\/]$/, "")
 const PATIENCE = 5_000
-/** For everything that comes from the repository's host. */
+/** For everything that comes from the repository's host, or from npm. */
 const PATIENCE_FOR_COMMITS = 15_000
 /** What `./update` takes. A server could also have changes that nobody else can get. */
 const CAN_BE_FETCHED = /^\d+\.\d+\.\d+(-beta\.\d+)?(\+(\d+\.)?[0-9a-f]{8,40})?$/
-/** As in the plugin's `package.json`. */
-const NAME = "swarm-plugin"
+/** As in the plugin's `package.json`, for everyone who has it from Git. */
+const NAME_IN_GIT = "swarm-plugin"
+/** What `npm/pack.mjs` calls it. */
+const NAME = "oc-swarm"
 /** The maintainers decide what is on these. Anyone's commit can be at the same address, from a pull request. */
 const CHECKED = ["main", "develop"]
 /** What comes out without a version, as in the script `version`. */
@@ -38,6 +41,8 @@ export type Versions = {
   here?: string
   /** What gives the plugin the version of its server, if it has another one. */
   update?: string
+  /** The plugin is from npm, which doesn't have the server's version. */
+  isMissing?: true
 }
 
 /** Runs a program, and says nothing if that doesn't work. */
@@ -53,10 +58,19 @@ const run = (program: string, args: string[], timeout = PATIENCE) =>
 /** Something that people can copy into a terminal. */
 const quoted = (path: string) => (/^[\w./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`)
 
-/** `folder` is what the plugin's folder is in, and `open` is one that OpenCode has open. */
-export async function versionsWith(server: string | undefined, folder = top, open = process.cwd()): Promise<Versions> {
+type Around = {
+  /** What the plugin's folder is in. */
+  folder?: string
+  /** A folder that OpenCode has open. */
+  open?: string
+  /** Asks OpenCode by which name it knows this plugin, such as `oc-swarm@latest`. */
+  target?: () => Promise<string | undefined>
+}
+
+export async function versionsWith(server: string | undefined, around: Around = {}): Promise<Versions> {
+  const { folder = top, open = process.cwd(), target } = around
   const found = await installed(folder)
-  if (found) return versionsOf(found, server, open)
+  if (found) return "commit" in found ? versionsOf(found, server, open) : published(found, server, open, target)
   const said = await run("/bin/sh", [`${folder}/version`])
   const here = said === "unknown" ? undefined : said
   if (!server || !here || !CAN_BE_FETCHED.test(server)) return { server, here }
@@ -66,14 +80,20 @@ export async function versionsWith(server: string | undefined, folder = top, ope
 }
 
 /** `from` is what the person gave to `opencode plugin add`, so OpenCode knows the plugin by it. */
-type Installed = { from: string; commit: string }
+type FromGit = { from: string; commit: string }
+/** `registry` is where npm has the package from, usually `https://registry.npmjs.org`. */
+type FromNpm = { version: string; registry: string }
 
-async function installed(folder: string): Promise<Installed | undefined> {
+async function installed(folder: string): Promise<FromGit | FromNpm | undefined> {
   const read = async (name: string) => JSON.parse(await readFile(join(folder, "..", name), "utf8"))
   try {
     const [asked, got] = await Promise.all([read("package.json"), read("package-lock.json")])
-    const from = asked.dependencies[NAME]
-    const [, commit] = /#([0-9a-f]{40,64})(?=::|$)/.exec(got.packages[`node_modules/${NAME}`].resolved) ?? []
+    const name = NAME in asked.dependencies ? NAME : NAME_IN_GIT
+    const from = asked.dependencies[name]
+    const { resolved, version } = got.packages[`node_modules/${name}`]
+    const [, registry] = new RegExp(`^(https?://.+)/${NAME}/-/[^/]+\\.tgz$`).exec(resolved) ?? []
+    if (registry && typeof version === "string") return { version, registry }
+    const [, commit] = /#([0-9a-f]{40,64})(?=::|$)/.exec(resolved) ?? []
     return typeof from === "string" && commit ? { from, commit } : undefined
   } catch {
     // The usual case for a copy of the repository.
@@ -81,7 +101,31 @@ async function installed(folder: string): Promise<Installed | undefined> {
   }
 }
 
-async function versionsOf({ from, commit }: Installed, server: string | undefined, open: string): Promise<Versions> {
+/** What npm says about all versions of a package. */
+type Published = { "dist-tags"?: Record<string, string>; versions?: Record<string, { gitHead?: string }> }
+
+async function published({ version, registry }: FromNpm, server: string | undefined, open: string, target?: Around["target"]): Promise<Versions> {
+  const same = { server, here: version }
+  if (!server || server === version || !CAN_BE_FETCHED.test(server)) return same
+  const all = await fetch(`${registry}/${NAME}`, { signal: AbortSignal.timeout(PATIENCE_FOR_COMMITS) })
+    .then((answer) => (answer.ok ? (answer.json() as Promise<Published>) : undefined))
+    .catch(() => undefined)
+  if (!all) return same
+  // Only versions that the maintainers published are there. The server doesn't get to choose what people run.
+  const wanted = all.versions?.[server]
+  if (!wanted) return { ...same, isMissing: true }
+  // A stable version and the beta that it was are the same commit with two names.
+  if (wanted.gitHead && wanted.gitHead === all.versions?.[version]?.gitHead) return same
+  const from = await target?.().catch(() => undefined)
+  const [, follows] = from === NAME ? [, "latest"] : (from?.split(`${NAME}@`) ?? [])
+  // Whoever follows a tag goes on doing so if that is enough. See below for the folder.
+  if (from && follows && all["dist-tags"]?.[follows] === server)
+    return { ...same, update: `cd ${quoted(open)} && opencode plugin update ${quoted(from)}` }
+  // This takes the place of the plugin's line in the settings.
+  return { ...same, update: `opencode plugin add ${NAME}@${server}` }
+}
+
+async function versionsOf({ from, commit }: FromGit, server: string | undefined, open: string): Promise<Versions> {
   const [address = "", more = ""] = from.split("#")
   const canBeFetched = server !== undefined && CAN_BE_FETCHED.test(server)
   const hash = canBeFetched ? /[0-9a-f]+$/.exec(server.split("+")[1] ?? "")?.[0] : undefined

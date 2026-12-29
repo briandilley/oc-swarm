@@ -448,13 +448,20 @@ export class Swarm {
     this.context.ui.toast.show({ message: "This opens in a remote session, once its agent has a prompt." })
   }
 
+  /** What the person gave to `opencode plugin add`, if OpenCode has this plugin from there. */
+  private installedAs = async () => {
+    const { data } = await this.context.client.plugin.list()
+    const source = data.find((one) => one.id === ID && one.state.status !== "failed")?.source
+    return source?.type === "package" ? source.target : undefined
+  }
+
   /** Says in what state the session on the screen is, what it uses, and where it is on the web. */
   details = () =>
     this.signedInFirst(async () => {
       const id = this.native()?.remote
       if (!id) return this.context.ui.toast.show({ message: "This opens in a remote session, once its agent has a prompt." })
       const [now, swarm] = await this.patiently(
-        Promise.all([this.ask((access) => session(access, id)), this.ask(swarmVersion).then((server) => versionsWith(server))]),
+        Promise.all([this.ask((access) => session(access, id)), this.ask(swarmVersion).then((server) => versionsWith(server, { target: this.installedAs }))]),
       )
       const { dialog } = this.context.ui
       const read = dialog.alert({ title: titleOf(now), message: detailsOf(now, this.server, swarm) })
