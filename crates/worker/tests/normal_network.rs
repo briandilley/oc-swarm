@@ -55,7 +55,9 @@ async fn docker(arguments: &[&str]) -> String {
 
 async fn address_of(id: &str) -> String {
     let format = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
-    docker(&["inspect", "-f", format, &format!("swarm-{id}")]).await
+    let address = docker(&["inspect", "-f", format, &format!("swarm-{id}")]).await;
+    // What Docker 29 says for none.
+    address.replace("invalid IP", "")
 }
 
 async fn network_of(docker: &TestDocker, id: &str) -> NetworkKind {
