@@ -271,6 +271,56 @@ forget_asked() {
   rm -f "$state/asked"
 }
 
+# ask <machine> <method> <path> [<JSON>]: what Alex's browser asks the server at the address $server, on that machine. The
+# answer is in $said, and field <.name> gets one part of it.
+ask() {
+  try_to_ask "$@" || wrong "the server refused this: $2 $3"
+}
+try_to_ask() {
+  on "$1" "curl -ksS --fail-with-body -b ~/.cookies -c ~/.cookies -X $2 -H 'sec-fetch-site: same-origin' \\
+    -H 'content-type: application/json' ${4:+-d '$4'} '$server/api$3'"
+}
+field() {
+  node -p "JSON.parse(require('node:fs').readFileSync('$said', 'utf8'))$1"
+}
+
+# wait_for <what> <command>: tries it each second, for two minutes.
+wait_for() {
+  tries=0
+  until eval "$2"; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 120 ] || wrong "this never came: $1"
+    sleep 1
+  done
+}
+PASSWORD="correct horse battery"
+
+# create_alex <machine>: the first account, with the link that the last command showed.
+create_alex() {
+  link=$(grep -o '/setup/[A-Za-z0-9_-]*' "$said" | head -n 1)
+  [ -n "$link" ] || wrong "there is no link for the first account"
+  ask "$1" POST "$link" "{\"username\":\"Alex\",\"password\":\"$PASSWORD\"}"
+}
+# add_host <machine> <name>: as on the page "Hosts". What its page shows is in $install, $command and $join_code, and
+# $host is its number.
+add_host() {
+  ask "$1" POST /hosts "{\"name\":\"$2\"}"
+  host=$(field .id)
+  ask "$1" POST "/hosts/$host/code"
+  install=$(field .install) command=$(field .command) join_code=$(field .code)
+}
+is_online() {
+  try_to_ask "$1" GET "/hosts/$2" && [ "$(field .online)" = true ]
+}
+# Whoever has just signed in has to type the password for sudo again.
+needs_password() {
+  as_root "$1" "mv /etc/sudoers.d/no-password /root/"
+}
+version_of_worker() {
+  as_root "$1" "/usr/local/lib/swarm-worker/swarm-worker --version" || wrong "$1 has no worker"
+  sed 's/.* //' "$said"
+}
+
 # --- The steps -----------------------------------------------------------------------------------------------------
 
 # Docker Hub has the database, and the machines get it from there.
