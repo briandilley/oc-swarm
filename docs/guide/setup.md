@@ -140,6 +140,9 @@ People don't choose a host, but one of its **machines**, such as "Linux containe
 
 1. On the host's page, under **Machines**, press **Add machine** and give it a name. Then click that name in the list. The next steps are
    further down on the machine's page, under **Settings**.
+
+   ![A new machine, with nothing chosen yet](../pictures/setup-machine.png)
+
 2. Next to **Sandboxes**, press **Set up**. Choose Docker, enter the image `swarm-tools`, which the host has already, and how much CPU and
    memory each sandbox gets. Press **Save**.
 
