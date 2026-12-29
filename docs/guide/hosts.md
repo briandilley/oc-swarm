@@ -171,8 +171,8 @@ To let work finish before you restart the computer, press **Start draining** on 
 1. On the host's page, press **Remove** while its worker runs. The worker then deletes its sandboxes with their files.
 2. On the host, run `oc-swarm host --remove`.
 
-That stops the worker, and deletes its programs and its service. The key of this host, images, and what is left of sandboxes stay. It
-shows how to delete them too. If the host still belongs to the swarm, it says so first, and only goes on if you type `remove`.
+That stops the worker, and deletes its programs, its service, and older images with tools that nothing uses. The key of this host, other
+images, and what is left of sandboxes stay. It shows how to delete them too. If the host still belongs to the swarm, it says so first, and only goes on if you type `remove`.
 
 ## Settings for the worker
 

@@ -47,7 +47,7 @@ can read. macOS starts the worker with the Mac, as the service `swarm-worker`, a
 **If you have several Dockers,** it takes the one that your `docker` command uses. The host's updates stay with that one, because its sandboxes
 are there, also if you choose another one for your own work later.
 
-**If you installed the worker yourself before,** as this guide said until now, it finds that one and changes nothing. It shows two
+**If somebody installed the worker by hand,** it finds that one and changes nothing. It shows two
 commands that put the old service away. Run them, and then `oc-swarm host`. It stays the same host, with all sandboxes.
 
 ## Look after it
