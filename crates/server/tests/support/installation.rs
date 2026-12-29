@@ -227,7 +227,8 @@ impl Installation {
     ) -> Ended {
         let mut command = hears_ctrl_c(&format!("./deploy/{script}"));
         command.args(arguments);
-        self.finish(command, settings).await
+        let typed = fs::File::open(self.path("input")).unwrap();
+        self.finish(command, typed.into(), settings).await
     }
 
     /// Runs one with a terminal, where someone types what `type_in` got.
@@ -240,10 +241,16 @@ impl Installation {
             let line = format!("{script} {}", arguments.join(" "));
             command.args(["-qec", &line, "/dev/null"]);
         }
-        self.finish(command, &[]).await
+        // Stays open meanwhile, because `script` of macOS types Ctrl+D before anything else once its input ends.
+        let (typed, mut types) = std::io::pipe().unwrap();
+        let input = fs::read(self.path("input")).unwrap();
+        types.write_all(&input).unwrap();
+        let ended = self.finish(command, typed.into(), &[]).await;
+        drop(types);
+        ended
     }
 
-    async fn finish(&self, mut command: Command, settings: &[(&str, &str)]) -> Ended {
+    async fn finish(&self, mut command: Command, input: Stdio, settings: &[(&str, &str)]) -> Ended {
         for left in ["stand-in/calls", "stand-in/called"] {
             let _ = fs::remove_file(self.path(left));
         }
@@ -262,7 +269,7 @@ impl Installation {
             .envs(settings.iter().copied())
             // So that a power cut can end all of it.
             .process_group(0)
-            .stdin(fs::File::open(self.path("input")).unwrap())
+            .stdin(input)
             .stdout(fs::File::create(&output).unwrap())
             .stderr(fs::File::create(&printed).unwrap())
             .status()
