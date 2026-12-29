@@ -411,12 +411,17 @@ async fn a_command_on_purpose_keeps_its_sandbox_for_some_hours_after_the_last_us
     // Longer than the server takes to stop a daemon that nothing needs.
     sleep(Duration::from_secs(20)).await;
     assert!(place.daemon_runs().await);
-    let shown = place.falls_asleep(&sandbox).await;
-    let ended = shown["endedPrograms"].to_string();
-    assert!(ended.contains("sleep"), "{shown}");
-    place.wait_for_commands(0).await;
-    let shown = place.home.riley.json(&session).await;
+    place.falls_asleep(&sandbox).await;
+    // The time of the daemon is over at the same moment. If it stops first, the sandbox has no program left to name. The
+    // session names the command either way, and once.
+    let is_named = |shown: &Value| {
+        let ended = shown["endedPrograms"].as_str().unwrap_or_default();
+        let names = ended.rsplit_once(": ").map_or("", |(_, names)| names);
+        names.contains("sleep") && ended.matches("These ended").count() == 1
+    };
+    let shown = place.home.riley.wait_for(&session, is_named).await;
     assert!(shown["stoppedBecause"].is_null(), "{shown}");
+    place.wait_for_commands(0).await;
 }
 
 /// A sandbox that never sleeps doesn't keep the daemon for ever.
