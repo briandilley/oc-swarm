@@ -14,7 +14,10 @@ stand-ins for services that need someone's own account. This page says which is 
 - `./deploy/host` on Debian 13, with everything built there: a new host, updates, and removing it
 - The published server for ARM processors, and a host that was built there, on a Mac with Apple silicon and Docker Desktop. The AI was
   a stand-in. Sandboxes on a Mac are Linux containers
-- The service that starts the worker on that Mac, also again after a crash and after an update, and removing it
+- `oc-swarm host` on one Mac with Apple silicon, macOS 15 and Docker Desktop 4.15: a new host, an update, going back from a version that
+  doesn't start, and removing it. The sandbox and its agent went on. The server ran on the same Mac, its versions were made up, and
+  the AI was a stand-in
+- The service that starts the worker on that Mac, also again after a crash
 - OpenCode 2.6.7 on Linux and macOS, with the plugin
 - Installing the plugin from GitHub with one command, on Linux
 - Building and trying a newer OpenCode version from the real npm registry
@@ -38,7 +41,7 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - Linux computers with an ARM processor, as a server or a host. Each version has downloads for them. Of those, only the server has run, and
   only on a Mac
 - `./deploy/host` on Fedora and other systems with SELinux, and with Docker as a snap
-- A restart of a Mac that is a host
+- A restart of a Mac that is a host, a Mac with a server on another computer, and `oc-swarm host` on a Mac with a published version
 - A database's client through the proxy, with a Mac as the host
 - OpenCode Mobile on Android
 - OpenCode Desktop. It doesn't load the plugin

@@ -92,49 +92,14 @@ a Linux computer like any other. We haven't tried this on Windows.
 
 ### Mac
 
-A Mac can be a host for Linux containers. **Agents can't use Xcode there yet.** We have tried these steps on a Mac with Apple
-silicon, but nobody has restarted a Mac that is a host. There is no single command for it, so it takes a few more
-steps. [Use a Mac as a host](mac.md) explains each one, and what to set up first: Docker, Apple's command line tools, Rust and Node.
+A Mac with Apple silicon can be a host for Linux containers. **Agents can't use Xcode there yet.**
 
-1. Add the host and create a code, as for Linux. Then open **On a Mac, or by hand** below the code, and leave it open.
+1. Install Docker there, and see that the Mac doesn't go to sleep. [Use a Mac as a host](mac.md#before-you-start) says how.
+2. Then follow the steps for Linux above. The page shows the same commands for a Mac. Run them **without `sudo`**, as the user who runs
+   Docker there. They ask for that user's password.
+3. macOS may say that a background item was added. Leave that on, because it starts the host's program.
 
-   ![The command for a Mac](../pictures/setup-host-by-hand.png)
-
-2. On the Mac, get the files, and build and install the host's program:
-
-   ```sh
-   git clone https://github.com/briandilley/oc-swarm.git
-   cd oc-swarm
-   ./crates/helper/build
-   (cd agent && npm ci && npm run build)
-   cargo build --release -p swarm-worker
-   sudo mkdir -p /usr/local/lib/swarm-worker /var/lib/swarm-worker
-   sudo install target/release/swarm-worker target/sandbox/* /usr/local/lib/swarm-worker
-   sudo chown -R "$(whoami)" /var/lib/swarm-worker
-   ```
-
-3. Join with the command from the page, but with the installed program and **without `sudo`**. Enter the code when it asks:
-
-   ```sh
-   /usr/local/lib/swarm-worker/swarm-worker join https://192.168.1.20:8080 --fingerprint 3f9a…
-   ```
-
-4. Have macOS start it and keep it running:
-
-   ```sh
-   cp crates/worker/launchd/swarm-worker.plist target/
-   plutil -replace UserName -string "$(whoami)" target/swarm-worker.plist
-   plutil -replace EnvironmentVariables.DOCKER_HOST -string \
-     "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" target/swarm-worker.plist
-   sudo install -m 644 target/swarm-worker.plist /Library/LaunchDaemons/
-   sudo launchctl bootstrap system /Library/LaunchDaemons/swarm-worker.plist
-   ```
-
-5. Make the image that sandboxes start from. On Linux, the one command does this too:
-
-   ```sh
-   docker build --pull -t swarm-tools - < deploy/tools.Dockerfile
-   ```
+We tried this on one Mac. Nobody has restarted a Mac that is a host yet.
 
 ## 4. Offer a machine on it
 

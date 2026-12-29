@@ -7,7 +7,8 @@ A **host** is a computer that runs agents. It can be the one running the server.
 
 ## Add a host
 
-It needs Linux with systemd, on a 64-bit processor from Intel, AMD or ARM. For a Mac, see [Use a Mac as a host](mac.md). It also needs:
+It needs Linux with systemd, on a 64-bit processor from Intel, AMD or ARM. A Mac with Apple silicon works too, and
+[has a guide of its own](mac.md). On Linux, it also needs:
 
 - [Docker](https://docs.docker.com/engine/install/). Docker Desktop, Docker without root and Podman don't work for this.
 - Git, to get this repository, and 3 GB of free space where Docker keeps its files.
@@ -50,7 +51,7 @@ a small one. A new copy that nobody changed [takes the newest version that is ou
 
 **Without the internet,** a host can [take everything from a folder](server.md#without-the-internet).
 
-For a Mac, or a worker that you [run by hand](#run-the-worker-by-hand), the page has another command under **On a Mac, or by hand**.
+For a worker that you [run by hand](#run-the-worker-by-hand), the page has another command under **By hand**.
 
 ## Add a machine
 

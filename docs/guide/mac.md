@@ -1,8 +1,101 @@
 # Use a Mac as a host
 
-A Mac with Docker can be a host too. Its sandboxes are Linux containers, as on any other host. **They
+A Mac with Apple silicon and Docker can be a host too. Its sandboxes are Linux containers, as on any other host. **They
 can't use Xcode, so agents can't build iPhone apps there yet.** [Virtual machines](virtual-machines.md)
 and sandboxes [directly on the host](directly-on-a-host.md) also need a Linux host.
+
+## Before you start
+
+- **Docker.** Docker Desktop only runs while its user is signed in to the Mac. So turn on "Start Docker
+  Desktop when you sign in to your computer" in its settings. They also say how much memory all containers
+  can use together. [Lima](https://lima-vm.io/docs/usage/autostart/) 2.2 or newer can start Docker before
+  anyone signs in, but we haven't tried the swarm with it.
+- **The user.** The worker, which is the host's program, runs as the user who runs Docker, and never as root. Best, nobody uses that account
+  for anything else. It has to be an administrator of the Mac, because installing the worker needs `sudo`.
+- **No sleep.** While a sandbox or an agent runs, the worker keeps the Mac awake. After that it may go to
+  sleep, and is then offline until somebody wakes it up. If it is only a host, turn that off, and have it
+  start again after a power cut: `sudo pmset -a sleep 0 autorestart 1`. Nothing keeps a laptop awake once
+  you close it.
+- **FileVault.** With it, nothing starts after a restart until somebody enters a password at the Mac. With
+  Apple silicon and macOS 26 or newer, that also works over SSH, if "Remote Login" is on. Without FileVault,
+  the worker starts by itself, but no password protects the Mac's disk.
+- **4 GB of free space** on the Mac's disk.
+
+## Add the Mac
+
+1. In the web page, open **Hosts** and press **Add host**. Give it a name, and press **Create a code** on its page. The code works once,
+   for one hour.
+2. Sign in to the Mac as the user who runs Docker, open Terminal, and run what the page shows, **without `sudo`** before it:
+
+   ```sh
+   curl -fsSL https://ocswarm.com/install | sh -s -- 0.1.0
+   oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
+   ```
+
+3. It downloads the worker, about 17 MB, asks for your password, and then for the code. After that, it downloads the image for sandboxes,
+   about 175 MB. The host's page says **Online**.
+4. macOS may say that a background item was added. Leave that on, or the worker won't start any more.
+
+Then [add a machine](hosts.md#add-a-machine), with the image `swarm-tools`.
+
+If something is missing, it says what before it changes anything. If anything ends it in the middle, run it again.
+[Its options](hosts.md#add-a-host) are the same as on Linux.
+
+**What it does:** it puts the worker into `/usr/local/lib/swarm-worker`, and what the host knows into `/var/lib/swarm-worker`, which only you
+can read. macOS starts the worker with the Mac, as the service `swarm-worker`, and again whenever it ends.
+
+**If you have several Dockers,** it takes the one that your `docker` command uses. The host's updates stay with that one, because its sandboxes
+are there, also if you choose another one for your own work later.
+
+**If you installed the worker yourself before,** as this guide said until now, it finds that one and changes nothing. It shows two
+commands that put the old service away. Run them, and then `oc-swarm host`. It stays the same host, with all sandboxes.
+
+## Look after it
+
+- **What runs:** `oc-swarm status`
+- **What the worker says:** `tail /var/lib/swarm-worker/worker.log`. Once that has more than 10 MB, the worker only keeps the end of it. If the host
+  isn't online and there is no such file, look at `last exit code` in what `launchctl print system/swarm-worker` shows. With `78`, macOS can't
+  write that file: the folder has to belong to the user who runs Docker.
+- **To update:** [update the server first](updates.md), and then run this on the Mac. It brings the host to the version of its server:
+
+  ```sh
+  oc-swarm update
+  ```
+
+  Containers go on meanwhile. Agents that are at work stop, and wait for their owner's next prompt. If the new worker doesn't reach the server
+  within 30 seconds, the one from before comes back.
+- **To stop it** until the Mac starts again: `sudo launchctl bootout system/swarm-worker`. To start it earlier:
+
+  ```sh
+  sudo launchctl bootstrap system /Library/LaunchDaemons/swarm-worker.plist
+  ```
+
+- **If the server has another address now:** `/usr/local/lib/swarm-worker/swarm-worker move https://192.168.1.30:8080`, **without `sudo`**. Otherwise,
+  the worker can't read what this saves.
+
+**To remove the host,** first press **Remove** on its page while the worker runs, because it then deletes its sandboxes. Then run this on the Mac:
+
+```sh
+oc-swarm host --remove
+```
+
+It shows what stays, such as the image `swarm-tools`, and how to delete that too.
+
+## What we tried
+
+We did all of this on one Mac Studio with Apple silicon, macOS 15 and Docker Desktop 4.15: a new host, an agent that worked in a sandbox, an update,
+an update to a version that doesn't start, and the removal. The server ran on the same Mac, and the AI was a stand-in. **Nobody has restarted
+a Mac with it yet.**
+
+- Through the [proxy](hosts.md#choose-how-sandboxes-connect), Git got files from GitHub over HTTPS, and SSH reached GitHub. Nobody has tried a
+  database's client there.
+- Older versions of Docker, such as 20, have no IPv6 in containers. Programs in there can't listen on `::1`, as some development
+  servers do.
+
+**To build the worker yourself,** run `./deploy/host` in a copy of the source instead, with `--build`. That needs Apple's command line tools
+(`xcode-select --install`), Rust with `rustup`, and Node 24 or newer. We haven't tried that whole way yet.
+
+## Sandboxes and agents directly on a Mac
 
 Agents that work directly on a Mac are [planned](https://github.com/briandilley/oc-swarm/issues/51). Before you let those of several people share
 one, check for yourself whether [Apple's license for macOS](https://www.apple.com/legal/sla/docs/macOSSequoia.pdf) allows that. It says that "only one user may
@@ -32,95 +125,3 @@ one is emptied after its sandbox, and only the same person gets it again. This i
 - **Used-up accounts count towards the most that this Mac's settings allow.** The page of the host says how many there are, and how
   many more can be made, as soon as one is used up.
 - **Only a person can remove them,** in Terminal on the Mac itself. We haven't tried that yet, so the commands aren't here.
-
-We followed this guide on a Mac Studio with Apple silicon, macOS 15 and Docker Desktop 4.15, up to an agent that worked in a sandbox
-there. The AI was a stand-in. The service in step 3 started the worker, also again after a crash and after an update. **Nobody has
-restarted a Mac with it yet.**
-
-- Through the [proxy](hosts.md#choose-how-sandboxes-connect), Git got files from GitHub over HTTPS, and SSH reached GitHub. Nobody has tried a
-  database's client there.
-- Older versions of Docker, such as 20, have no IPv6 in containers. Programs in there can't listen on `::1`, as some development
-  servers do.
-
-There is no download for a Mac yet, so you build the worker yourself.
-
-Install and set up this first:
-
-- **Apple's command line tools,** with `xcode-select --install`, then Rust with `rustup` and Node 24 or
-  newer. You don't need Xcode itself.
-- **Docker.** Docker Desktop only runs while its user is signed in to the Mac. So turn on "Start Docker
-  Desktop when you sign in to your computer" in its settings. They also say how much memory all containers
-  can use together. [Lima](https://lima-vm.io/docs/usage/autostart/) 2.2 or newer can start Docker before
-  anyone signs in, but we haven't tried the swarm with it.
-- **No sleep.** While a sandbox or an agent runs, the worker keeps the Mac awake. After that it may go to
-  sleep, and is then offline until somebody wakes it up. If it is only a host, turn that off, and have it
-  start again after a power cut: `sudo pmset -a sleep 0 autorestart 1`. Nothing keeps a laptop awake once
-  you close it.
-- **FileVault.** With it, nothing starts after a restart until somebody enters a password at the Mac. With
-  Apple silicon and macOS 26 or newer, that also works over SSH, if "Remote Login" is on. Without FileVault,
-  the worker starts by itself, but no password protects the Mac's disk.
-
-The worker runs as the user who runs Docker there, and not as root. Best, nobody uses that account for
-anything else. Do all of this as that user. `sudo` needs an administrator:
-
-1. Get the files, then build the worker and install it. Stay in this folder for the other steps:
-
-   ```sh
-   git clone https://github.com/briandilley/oc-swarm.git
-   cd oc-swarm
-   ./crates/helper/build
-   (cd agent && npm ci && npm run build)
-   cargo build --release -p swarm-worker
-   sudo mkdir -p /usr/local/lib/swarm-worker /var/lib/swarm-worker
-   sudo install target/release/swarm-worker target/sandbox/* /usr/local/lib/swarm-worker
-   sudo chown -R "$(whoami)" /var/lib/swarm-worker
-   ```
-
-2. Join with the command from the host's page, under **On a Mac, or by hand**, but **without `sudo`** and with the installed worker. Do the
-   same for `move`. Otherwise, the service can't read what they save:
-
-   ```sh
-   /usr/local/lib/swarm-worker/swarm-worker join https://192.168.1.20:8080 --fingerprint 3f9a…
-   ```
-
-3. Fill in who you are and where your Docker is, and start the service:
-
-   ```sh
-   cp crates/worker/launchd/swarm-worker.plist target/
-   plutil -replace UserName -string "$(whoami)" target/swarm-worker.plist
-   plutil -replace EnvironmentVariables.DOCKER_HOST -string \
-     "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" target/swarm-worker.plist
-   sudo install -m 644 target/swarm-worker.plist /Library/LaunchDaemons/
-   sudo launchctl bootstrap system /Library/LaunchDaemons/swarm-worker.plist
-   ```
-
-   macOS may say that it added a background item. Leave that on. What the worker says is in
-   `/var/lib/swarm-worker/worker.log`, which only you can read. Once that has more than 10 MB, the worker only keeps the
-   end of it. If the host's page doesn't say that it's online, and there is no such file, look at `last exit code` in what
-   `launchctl print system/swarm-worker` shows. With `78`, macOS can't write that file: the folder has to belong to you.
-
-Then make [the image with tools](hosts.md#the-image-with-tools) and [add a machine](hosts.md#add-a-machine).
-
-**To update** the worker, [update the server first](updates.md). Then run this in the folder from step 1, with the version
-that the server shows. The last command has the worker save people's logins and end, and the new one starts by itself.
-Containers go on meanwhile. Agents that are at work stop, and wait for their owner's next prompt:
-
-```sh
-./update 0.1.0-beta.2
-./crates/helper/build
-(cd agent && npm ci && npm run build)
-cargo build --release -p swarm-worker
-sudo install target/release/swarm-worker target/sandbox/* /usr/local/lib/swarm-worker
-sudo launchctl kill SIGTERM system/swarm-worker
-```
-
-**To stop** it until the Mac starts again, run `sudo launchctl bootout system/swarm-worker`. The last command
-of step 3 starts it earlier.
-
-**To remove** the host, first press "Remove" on its page while the worker runs, because it then deletes its
-sandboxes. Once `docker ps --all --filter label=swarm.host` shows none any more:
-
-```sh
-sudo launchctl bootout system/swarm-worker
-sudo rm -r /Library/LaunchDaemons/swarm-worker.plist /usr/local/lib/swarm-worker /var/lib/swarm-worker
-```

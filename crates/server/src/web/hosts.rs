@@ -287,7 +287,7 @@ struct JoinCode {
     /// Gets the program `oc-swarm` in this server's version. Missing if nobody published that one.
     #[serde(skip_serializing_if = "Option::is_none")]
     install: Option<String>,
-    /// With that program, on Linux.
+    /// With that program, on Linux and on Macs.
     command: String,
     /// The same in a copy of this project, for people who change it.
     from_source: String,

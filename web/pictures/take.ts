@@ -117,13 +117,6 @@ const PICTURES: Record<string, Picture> = {
     only: dialog,
   },
   "setup-host-code": { ...HOST, first: (page) => press(page, "Create a code") },
-  "setup-host-by-hand": {
-    ...HOST,
-    first: async (page) => {
-      await press(page, "Create a code")
-      await press(page, "On a Mac, or by hand")
-    },
-  },
   "setup-machine": { ...MACHINE, only: section("Settings") },
   "setup-machine-sandboxes": {
     ...MACHINE,

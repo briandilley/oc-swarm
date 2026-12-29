@@ -415,10 +415,10 @@ function Another({ way, children }: { way: string; children: ReactNode }) {
 
 function ByHand({ command }: { command: string }) {
   return (
-    <Another way="On a Mac, or by hand">
+    <Another way="By hand">
       <Text size="sm">
-        Build the worker there first, as the guide says. Then run this instead, and enter the same code. A worker that you start
-        by hand also needs something that keeps it running.
+        For a Linux computer without systemd. Build the worker there first, as the guide says. Then run this instead, and enter the
+        same code. A worker that you start by hand also needs something that keeps it running.
       </Text>
       <ToCopy label="Command by hand" value={command} />
     </Another>
@@ -451,7 +451,7 @@ function HostDetails({ host }: { host: HostWithDetails }) {
       const whole = (command: string) => (host.joined ? `${command} --join-again` : command)
       reveal({
         title: `Code for ${host.name}`,
-        about: "On the host, which needs Linux, run these commands and enter the code when it asks. The code works once, for one hour, and won't be shown again.",
+        about: "On the host, a Linux computer or a Mac with Apple silicon, run these commands and enter the code when it asks. The code works once, for one hour, and won't be shown again.",
         items: [
           ...(install
             ? [

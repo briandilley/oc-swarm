@@ -62,7 +62,7 @@ test("Alex sets up a new server on a phone and follows a session", async ({ brow
     await expect(dialog.getByText(`./deploy/host ${swarm.url} --fingerprint ${fingerprint}`, { exact: true })).toBeVisible()
     const hostCode = await dialog.locator("pre").nth(2).innerText()
     await page.screenshot({ path: "test-results/phone-join-command.png" })
-    await dialog.getByRole("button", { name: "On a Mac, or by hand" }).click()
+    await dialog.getByRole("button", { name: "By hand", exact: true }).click()
     const command = await dialog.getByText("swarm-worker join").innerText()
     expect(command).toBe(`swarm-worker join ${swarm.url} --fingerprint ${fingerprint}`)
     await dialog.getByRole("button", { name: "Copy command by hand" }).scrollIntoViewIfNeeded()
