@@ -2,7 +2,7 @@
 # Runs every check: formatting, linting, tests and building the images. Needs Rust with rustup, Node,
 # OpenSSL and Docker, and on Linux also QEMU and KVM for the tests of virtual machines.
 #   ./check --complete
-# stops at once where it would leave some of them out. `./release` needs all.
+# stops at once where it would leave some of them out. A stable version needs all.
 set -eu
 cd "$(dirname "$0")"
 
