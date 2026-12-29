@@ -13,7 +13,7 @@ use std::{
 
 use rustix::process::{Pid, getpid, setsid, test_kill_process};
 use swarm_protocol::{
-    SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, SHARES_COMPUTER, WORKSPACE,
+    AGENT_DAEMON, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, SHARES_COMPUTER, WORKSPACE,
     streams::{self, End, Opener, Stream},
     v1::{HelperReply, HelperRequest, Run, helper_reply::Body, helper_request::Body as Request},
 };
@@ -45,14 +45,41 @@ impl Sandbox {
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        Self::begin(&[], true, answer)
+    }
+
+    /// For an agent daemon. `answer` also gets what connects through its proxy.
+    pub fn daemon<F>(answer: impl Fn(Stream) -> F + Send + 'static) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        Self::begin(&[AGENT_DAEMON], true, answer)
+    }
+
+    /// The same, but its home folder is missing.
+    pub fn daemon_without_home() -> Self {
+        Self::begin(&[AGENT_DAEMON], false, streams::refuse)
+    }
+
+    fn begin<F>(
+        more: &[&str],
+        has_home: bool,
+        answer: impl Fn(Stream) -> F + Send + 'static,
+    ) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         // A short path, because the one of a socket may not be long.
         let folder = tempfile::Builder::new().prefix("swarm-").tempdir_in("/tmp");
         let folder = folder.unwrap();
         for name in ["home", "workspace"] {
-            std::fs::create_dir(folder.path().join(name)).unwrap();
+            if has_home || name != "home" {
+                std::fs::create_dir(folder.path().join(name)).unwrap();
+            }
         }
         let mut helper = Command::new(HELPER)
             .args(["serve", SHARES_COMPUTER])
+            .args(more)
             .env("HOME", folder.path().join("home"))
             .env(WORKSPACE.0, folder.path().join("workspace"))
             .stdin(Stdio::piped())
@@ -79,6 +106,10 @@ impl Sandbox {
         self.folder
     }
 
+    pub fn number(&self) -> u32 {
+        self.helper.id().unwrap()
+    }
+
     pub fn home(&self) -> PathBuf {
         self.folder.path().join("home")
     }
@@ -102,12 +133,15 @@ impl Sandbox {
 
     /// Starts a shell with this script, in this group of commands.
     pub async fn start(&self, group: &str, script: &str) -> Stream {
-        let run = Run {
+        self.ask(Self::script(group, script)).await
+    }
+
+    pub fn script(group: &str, script: &str) -> Request {
+        Request::Run(Run {
             command: ["sh", "-c", script].map(String::from).into(),
             group: group.into(),
             ..Default::default()
-        };
-        self.ask(Request::Run(run)).await
+        })
     }
 
     /// Runs a script to its end. Returns everything that it printed, and its exit code.

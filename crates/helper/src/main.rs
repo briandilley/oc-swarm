@@ -6,6 +6,8 @@
 mod boot;
 mod browse;
 mod commands;
+#[cfg(target_os = "macos")]
+mod confined;
 #[cfg(target_os = "linux")]
 mod device;
 mod files;
@@ -51,6 +53,7 @@ use tokio::{
         split, stdin, stdout,
     },
     net::{TcpListener, TcpStream, UnixStream},
+    process::Command,
     signal::unix::{SignalKind, signal},
     time::sleep,
 };
@@ -77,6 +80,9 @@ fn around() -> Around {
 const DAEMON: &str = ".swarm-agent/socket";
 /// Where the agent daemon listens, if one runs here and others share the computer.
 static DAEMON_SOCKET: OnceLock<PathBuf> = OnceLock::new();
+
+/// Why nothing may run here, although the helper does.
+static PROBLEM: OnceLock<String> = OnceLock::new();
 
 /// Where relative paths start.
 fn workspace() -> &'static Path {
@@ -132,7 +138,23 @@ async fn main() -> ExitCode {
                 let home = var_os("HOME").unwrap_or_default();
                 DAEMON_SOCKET.get_or_init(|| Path::new(&home).join(DAEMON));
             }
+            #[cfg(target_os = "macos")]
+            let port = match DAEMON_SOCKET.get() {
+                Some(_) => match confined::prepare().await {
+                    Ok(port) => Some(port),
+                    // The worker hears that with its first question.
+                    Err(problem) => {
+                        PROBLEM.get_or_init(|| problem);
+                        None
+                    }
+                },
+                None => None,
+            };
             let (opener, work) = streams::connect(join(stdin(), stdout()), end, handle);
+            #[cfg(target_os = "macos")]
+            if let Some(port) = port {
+                tokio::spawn(confined::proxy(port, opener.clone()));
+            }
             tokio::select! {
                 () = work => {}
                 () = proxy(opener.clone()), if around == Around::OnlyProxy => {}
@@ -151,6 +173,11 @@ async fn main() -> ExitCode {
             let places = arguments.map(|place| place.to_string_lossy().into_owned());
             reach::reach(secret, places.collect()).await;
             Ok(())
+        }
+        #[cfg(target_os = "macos")]
+        Some(confined::TRY) => {
+            let (proxy, other) = (next(&mut arguments), next(&mut arguments));
+            confined::ways_out(&proxy, &other, arguments.next().is_some())
         }
         Some("sum") => files::print_sum(Path::new(&arguments.next().unwrap_or_default())),
         Some(commands::SUPERVISE) => commands::supervise(arguments.collect()).await,
@@ -196,7 +223,28 @@ fn environment() -> Vec<(OsString, OsString)> {
     let daemon = DAEMON_SOCKET.get();
     let daemon = daemon.map(|socket| (AGENT_SOCKET.into(), socket.into()));
     let all = logins::environment().into_iter();
+    #[cfg(target_os = "macos")]
+    let all = all.chain(confined::environment());
     all.chain(models).chain(daemon).collect()
+}
+
+/// This program once more, to look after a command. In a terminal, that is for a person.
+fn supervisor(in_terminal: bool) -> io::Result<Command> {
+    #[cfg(target_os = "macos")]
+    {
+        use confined::What;
+
+        let what = if in_terminal {
+            What::SignIn
+        } else {
+            What::Daemon
+        };
+        if let Some(command) = confined::command(what) {
+            return command;
+        }
+    }
+    let _ = in_terminal;
+    processes::own_file().map(Command::new)
 }
 
 fn next(arguments: &mut impl Iterator<Item = OsString>) -> String {
@@ -299,6 +347,9 @@ async fn handle(mut stream: Stream) {
     let Ok(request) = streams::read::<HelperRequest>(&mut stream).await else {
         return;
     };
+    if let Some(problem) = PROBLEM.get() {
+        return join_with(stream, Err::<UnixStream, _>(problem.clone())).await;
+    }
     if let Some(Body::Connect(connect)) = request.body {
         return pass_on(stream, connect).await;
     }

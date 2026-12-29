@@ -80,7 +80,8 @@ pub async fn run(
     send_file(&control, reader.map_err(cant_start)?).map_err(cant_start)?;
     control.set_nonblocking(true).map_err(cant_start)?;
     let mut control = tokio::net::UnixStream::from_std(control).map_err(cant_start)?;
-    let mut supervisor = tokio::process::Command::new(processes::own_file().map_err(cant_start)?)
+    let mut supervisor = crate::supervisor(false)
+        .map_err(cant_start)?
         .arg(SUPERVISE)
         .arg(&run.group)
         .args(&run.command)

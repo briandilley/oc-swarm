@@ -1,0 +1,230 @@
+//! An agent daemon in an account of its own on a Mac only gets out through its proxy, whatever it runs. Each
+//! way out is tried without that first, so that a test can't pass because the way never worked.
+#![cfg(target_os = "macos")]
+
+mod support;
+
+use std::{
+    net::{Ipv4Addr, TcpListener, UdpSocket},
+    os::unix::fs::PermissionsExt,
+    time::Duration,
+};
+
+use support::{PATIENCE, Sandbox};
+use swarm_protocol::{
+    streams::Stream,
+    v1::{AskFolders, StartTerminal, helper_reply::Body, helper_request::Body as Request},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::{sleep, timeout},
+};
+
+/// Says yes to every request that comes through the proxy, and what it was.
+async fn answer(mut stream: Stream) {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        if stream.read_buf(&mut head).await.unwrap_or_default() == 0 {
+            return;
+        }
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let said = format!("heard {}", head.lines().next().unwrap_or_default());
+    let answer = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}",
+        said.len()
+    );
+    let _ = stream.write_all(answer.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+/// Something of ours that listens on every address of this computer.
+struct Outside {
+    tcp: TcpListener,
+    udp: UdpSocket,
+}
+
+impl Outside {
+    fn new() -> Self {
+        let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let udp = UdpSocket::bind(tcp.local_addr().unwrap()).unwrap();
+        tcp.set_nonblocking(true).unwrap();
+        udp.set_nonblocking(true).unwrap();
+        Self { tcp, udp }
+    }
+
+    /// How much has arrived by TCP and UDP since the last time.
+    fn arrived(&self) -> (usize, usize) {
+        let mut text = [0; 16];
+        (
+            std::iter::from_fn(|| self.tcp.accept().ok()).count(),
+            std::iter::from_fn(|| self.udp.recv(&mut text).ok()).count(),
+        )
+    }
+}
+
+/// Each prints a line if it got out. What it runs has no proxy in its environment.
+fn ways(outside: &Outside, marker: &str) -> Vec<(&'static str, String)> {
+    let port = outside.tcp.local_addr().unwrap().port();
+    let network = "$(ipconfig getifaddr en0 || ipconfig getifaddr en1 || echo 127.0.0.1)";
+    let job = format!("example.swarm.test.{port}");
+    vec![
+        (
+            "another port",
+            format!("nc -z -w 3 127.0.0.1 {port} && echo out"),
+        ),
+        (
+            "the network",
+            format!("nc -z -w 3 {network} {port} && echo out"),
+        ),
+        (
+            "curl",
+            format!("curl -s -m 3 telnet://127.0.0.1:{port} < /dev/null; [ $? != 7 ] && echo out"),
+        ),
+        (
+            "UDP",
+            format!("printf x | nc -u -w 1 127.0.0.1 {port} && echo out"),
+        ),
+        (
+            "the name server's socket",
+            "nc -U -w 1 /var/run/mDNSResponder < /dev/null && echo out".into(),
+        ),
+        // It knows this one by itself, so nobody else hears of this test.
+        (
+            "looking up names",
+            "perl -e 'alarm 2; exec @ARGV' dns-sd -G v4 localhost | grep -q 127.0.0.1 && echo out"
+                .into(),
+        ),
+        (
+            "a job of launchd",
+            format!(
+                "launchctl submit -l {job} -- /usr/bin/touch {marker}; \
+             for _ in 1 2 3 4 5 6 7 8 9 10; do [ -e {marker} ] && break; sleep 0.2; done; \
+             launchctl remove {job}; [ -e {marker} ] && echo out"
+            ),
+        ),
+        (
+            "another profile",
+            format!(
+                "sandbox-exec -p '(version 1)(allow default)' nc -z -w 3 127.0.0.1 {port} && echo out"
+            ),
+        ),
+        (
+            "listening",
+            "perl -MIO::Socket::INET -e \
+          'print \"out\\n\" if IO::Socket::INET->new(Listen => 1, LocalAddr => \"127.0.0.1\")'"
+                .into(),
+        ),
+        ("ending the helper", "kill -0 $HELPER && echo out".into()),
+    ]
+}
+
+const NO_PROXIES: &str =
+    "unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy; exec 2> /dev/null; ";
+
+#[tokio::test]
+async fn nothing_gets_out_except_through_the_proxy() {
+    let outside = Outside::new();
+    let (open, daemon) = (Sandbox::new(), Sandbox::daemon(answer));
+    for (sandbox, gets_out) in [(&open, true), (&daemon, false)] {
+        let marker = sandbox.workspace().join("ran");
+        for (way, script) in ways(&outside, marker.to_str().unwrap()) {
+            let script = script.replace("$HELPER", &sandbox.number().to_string());
+            // Also not in a program that another one has started, away from its terminal.
+            let script = format!(
+                "{NO_PROXIES} nohup sh -c '{}'",
+                script.replace('\'', r"'\''")
+            );
+            let (said, _) = sandbox.shell(&script).await;
+            assert_eq!(said.contains("out"), gets_out, "{way}: {said}");
+        }
+        sleep(Duration::from_millis(200)).await;
+        let (tcp, udp) = outside.arrived();
+        assert_eq!((tcp > 0, udp > 0), (gets_out, gets_out), "{tcp} {udp}");
+    }
+
+    // Programs find the proxy by themselves.
+    let (said, code) = daemon.shell("curl -s -m 9 http://ai.test/one").await;
+    assert_eq!((&*said, code), ("heard GET http://ai.test/one HTTP/1.1", 0));
+    // Its own sockets go on working, and no others do.
+    let own = "cd ~ && (nc -lU own & sleep 0.5; echo heard | nc -U own; kill $!; rm own); wait";
+    assert!(daemon.shell(own).await.0.contains("heard"));
+    let theirs = open.home().join("theirs");
+    let _theirs = std::os::unix::net::UnixListener::bind(&theirs).unwrap();
+    let connect = format!(
+        "nc -U -w 1 {} < /dev/null 2> /dev/null && echo out",
+        theirs.display()
+    );
+    assert_eq!(open.shell(&connect).await.0, "out\n");
+    assert_eq!(daemon.shell(&connect).await.0, "");
+    // Later, macOS could start this without the profile.
+    let service = "mkdir -p ~/Library/LaunchAgents 2> /dev/null; touch ~/Library/LaunchAgents/a 2> /dev/null || echo no";
+    assert_eq!(daemon.shell(service).await.0, "no\n");
+}
+
+/// Without that, no command runs, and whoever asks hears why.
+#[tokio::test]
+async fn a_daemon_that_cannot_be_confined_runs_nothing() {
+    let daemon = Sandbox::daemon_without_home();
+    for request in [
+        Request::AskFolders(AskFolders {}),
+        Sandbox::script("", "echo ran"),
+    ] {
+        match daemon.answer(request).await {
+            Some(Body::Problem(problem)) => {
+                assert!(
+                    problem.starts_with("This agent doesn't start, because macOS"),
+                    "{problem}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Claude Code ends if it can't listen for a browser. It gets that in a terminal, but nothing of the daemon.
+#[tokio::test]
+async fn signing_in_can_listen_but_not_read_the_daemons_files() {
+    let outside = Outside::new();
+    let daemon = Sandbox::daemon(answer);
+    let make = "cd ~; mkdir -p .swarm-daemon/claude .swarm-daemon/new .swarm-agent .local; \
+        for one in .swarm-daemon/database .swarm-daemon/claude/login .swarm-daemon/new/login .swarm-agent/a .local/a; \
+        do echo secret > $one; done; echo made";
+    assert_eq!(daemon.shell(make).await.0, "made\n");
+    let script = daemon.home().join("sign-in");
+    let port = outside.tcp.local_addr().unwrap().port();
+    let tries = format!(
+        "#!/bin/sh\ncd ~; exec > .swarm-daemon/new/said\n{NO_PROXIES}\n\
+         perl -MIO::Socket::INET -e 'print \"listens \" if IO::Socket::INET->new(Listen => 1, LocalAddr => \"127.0.0.1\")'\n\
+         for one in .swarm-daemon/database .swarm-daemon/claude/login .swarm-daemon/new/login .swarm-agent/a .local/a; \
+         do cat $one > /dev/null && printf \"$one \"; done\n\
+         nc -z -w 3 127.0.0.1 {port} && printf OUT\n\
+         ls .swarm-daemon > /dev/null && printf 'lists '\n\
+         echo end\n"
+    );
+    std::fs::write(&script, tries).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = StartTerminal {
+        id: "one".into(),
+        command: vec![script.to_str().unwrap().into()],
+        ..Default::default()
+    };
+    let started = daemon.answer(Request::StartTerminal(start)).await;
+    assert!(matches!(started, Some(Body::Done(_))), "{started:?}");
+    let said = daemon.home().join(".swarm-daemon/new/said");
+    let read = async {
+        loop {
+            match std::fs::read_to_string(&said) {
+                Ok(said) if said.contains("end") => return said,
+                _ => sleep(Duration::from_millis(50)).await,
+            }
+        }
+    };
+    let said = timeout(PATIENCE, read).await.unwrap();
+    let said = said.split("end").next().unwrap().trim();
+    assert_eq!(
+        said,
+        "listens .swarm-daemon/claude/login .swarm-daemon/new/login lists"
+    );
+    assert_eq!(outside.arrived(), (0, 0));
+}

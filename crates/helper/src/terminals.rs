@@ -260,7 +260,7 @@ impl Terminal {
         let (control, its_control) = UnixStream::pair()?;
         send_file(&control, Some(inside))?;
         control.set_nonblocking(true)?;
-        let mut supervisor = tokio::process::Command::new(processes::own_file()?);
+        let mut supervisor = crate::supervisor(true)?;
         if let ([shell], true) = (command, start.command.is_empty()) {
             supervisor.env("SHELL", shell);
         }

@@ -1,0 +1,16 @@
+; For signing in to Claude Code next to a daemon. It ends if it can't listen for a browser on this
+; computer, although nobody uses that here. For rules, `localhost` is also every address together, so others
+; on the network could connect to what listens. So this comes after the rules of the daemon, gives nothing
+; else, and takes away what signing in doesn't need: the daemon, its conversations and its other logins.
+(allow network-bind network-inbound (local ip "localhost:*"))
+(deny network-bind network-outbound (subpath (param "HOME")))
+(deny file-read* file-write*
+  (subpath (string-append (param "HOME") "/.local"))
+  (subpath (string-append (param "HOME") "/.swarm-agent"))
+  (subpath (string-append (param "HOME") "/.swarm-logins"))
+  (require-all
+    (subpath (string-append (param "HOME") "/.swarm-daemon"))
+    (require-not (literal (string-append (param "HOME") "/.swarm-daemon")))
+    (require-not (subpath (string-append (param "HOME") "/.swarm-daemon/new")))
+    (require-not (subpath (string-append (param "HOME") "/.swarm-daemon/claude")))
+    (require-not (subpath (string-append (param "HOME") "/.swarm-daemon/claude-plans")))))

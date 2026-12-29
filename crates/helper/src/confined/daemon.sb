@@ -1,0 +1,18 @@
+; For an agent daemon in an account of its own on a Mac, and all that it starts. What isn't named here
+; is as without a profile. The last rule that fits counts.
+(version 1)
+(allow default)
+
+; Also by UDP, and to the socket of the system's own name server.
+(deny network* system-socket)
+; Services of macOS connect for whoever asks them, look up names, or start programs that have no profile.
+(deny mach-lookup mach-priv-task-port mach-task-name appleevent-send lsopen job-creation file-mount)
+(deny file-write* (subpath (string-append (param "HOME") "/Library/LaunchAgents")))
+; Whatever runs without a profile stays out of reach, such as the helper.
+(deny signal)
+(allow signal (target same-sandbox))
+
+(allow system-socket (socket-domain AF_UNIX))
+(allow network-bind network-outbound (subpath (param "HOME")))
+; `localhost` also stands for this computer's own addresses on its networks. Rules know no other names.
+(allow network-outbound (remote ip (string-append "localhost:" (param "PORT"))))

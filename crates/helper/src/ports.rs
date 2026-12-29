@@ -137,6 +137,16 @@ pub async fn connect_to_ours(places: [SocketAddr; 2]) -> io::Result<TcpStream> {
     Err(problem.into())
 }
 
+/// Whether a program with our user number opened this connection, which one of our own ports got.
+#[cfg(target_os = "macos")]
+pub async fn is_from_us(connection: &TcpStream) -> io::Result<bool> {
+    let (from, to) = (connection.peer_addr()?, connection.local_addr()?);
+    let all = spawn_blocking(sockets).await??;
+    // Also if it has sent everything already, and only waits for the answer.
+    let from = all.iter().find(|one| (one.own, one.other) == (from, to));
+    Ok(from.is_some_and(|one| one.user == geteuid().as_raw()))
+}
+
 /// Whoever is at the other end of our connection.
 #[derive(Default)]
 struct OtherEnd {
