@@ -835,6 +835,12 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - A question that isn't only about allowing or refusing what it shows needs a `kind`. A plugin
   that doesn't know the kind shows the question, but nobody can answer it there.
 
+Which version of the swarm the plugin is from matters only to people, in `/swarm-details`. In a copy of the repository, `./version`
+says it. OpenCode installs the plugin with npm, which leaves nothing of Git but writes the commit into a `package-lock.json`. So
+`plugin/src/about.ts` fetches the commits of the repository without their files, and names that commit as `./version` would. It only
+offers the server's version if its commit is on `main` or `develop`. Otherwise a server could name a commit that a stranger brought
+to the same address with a pull request.
+
 The server also lets in older workers, from `OLDEST_WORKER` in `crates/protocol/src/lib.rs`, so
 that hosts can be updated after it. The host's page says which ones still wait for that. A worker
 that is newer than the server is refused, so the server always goes first. While a worker is

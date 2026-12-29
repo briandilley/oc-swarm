@@ -24,7 +24,7 @@ export function detailsOf(now: OpenSession, server: string, swarm: Versions = {}
     now.sandboxId &&
       !now.endedBecause && ["Its sandbox, with files and terminals", `${server}/sandboxes/${now.sandboxId}`],
     now.machineId && ["Your sandboxes on this machine", `${server}/machines/${now.machineId}`],
-    swarm.update && ["To give this plugin the version of the server, run this and then opencode service restart", swarm.update],
+    swarm.update && ["To give this plugin the version of the server, run this and then open OpenCode again", swarm.update],
   ].filter(Boolean) as [string, string][]
   return [
     lines

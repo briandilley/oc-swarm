@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
@@ -29,7 +29,7 @@ test("the plugin knows its version, and how to get the server's", async () => {
   git("tag", "-a", "v0.1.0-beta.1", "-m", "beta")
   assert.deepEqual(await versionsWith(undefined, folder), { server: undefined, here: "0.1.0-beta.1" })
   assert.deepEqual(await versionsWith("0.1.0-beta.1", folder), { server: "0.1.0-beta.1", here: "0.1.0-beta.1" })
-  const update = (version: string) => `'${folder.replace("'", `'\\''`)}/update' ${version}`
+  const update = (version: string) => `'${folder.replace("'", `'\\''`)}/update' ${version} && opencode service restart`
   assert.equal((await versionsWith("0.1.0", folder)).update, update("0.1.0"))
   // The same commit with another name.
   git("tag", "-a", "v0.1.0", "-m", "stable")
@@ -41,4 +41,66 @@ test("the plugin knows its version, and how to get the server's", async () => {
   // Nobody can fetch what someone changed, and a server doesn't get to choose what people run.
   for (const server of ["0.1.0+changed", "0.1.0; rm -rf ~", "$(id)", "--older", "development"])
     assert.deepEqual(await versionsWith(server, folder), { server, here })
+})
+
+test("a plugin that OpenCode installed knows its version too, and how to get the server's", async () => {
+  const [one, two] = ["v0.1.0-beta.1", "HEAD"].map((name) => git("rev-parse", `${name}^{commit}`))
+  git("branch", "-M", "main")
+  git("tag", "-a", "v0.2.0-beta.1", "-m", "beta")
+  // Anyone can bring their own commit to the same address with a pull request.
+  git("switch", "-qc", "theirs")
+  commit("theirs")
+  const theirs = git("rev-parse", "HEAD")
+  git("switch", "-q", "main")
+  git("branch", "develop")
+  git("switch", "-q", "develop")
+  commit("third")
+  const three = git("rev-parse", "HEAD")
+  git("switch", "-q", "main")
+
+  const cache = join(folder, "cache")
+  const address = `git+file://${folder.replaceAll(" ", "%20")}`
+  const install = (commit: string, more: string) => {
+    const from = `${address}#${more}`
+    mkdirSync(join(cache, "node_modules/swarm-plugin"), { recursive: true })
+    writeFileSync(join(cache, "package.json"), JSON.stringify({ dependencies: { "swarm-plugin": from } }))
+    const packages = { "node_modules/swarm-plugin": { resolved: `${address}#${commit}::path:plugin` } }
+    writeFileSync(join(cache, "package-lock.json"), JSON.stringify({ packages }))
+    return (server?: string) => versionsWith(server, join(cache, "node_modules"), "/home/riley/shop")
+  }
+  const sh = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
+  const to = (wanted: string, from: string) =>
+    `opencode plugin add ${sh(`${address}#${wanted}::path:plugin`)} && opencode plugin remove ${sh(`${address}#${from}`)}`
+
+  const stable = install(two!, "path:plugin")
+  assert.deepEqual(await stable(), { server: undefined, here: "0.2.0-beta.1" })
+  assert.deepEqual(await stable("0.2.0-beta.1"), { server: "0.2.0-beta.1", here: "0.2.0-beta.1" })
+  // The same as the script says in a copy.
+  git("tag", "-a", "v0.2.0", "-m", "stable")
+  assert.deepEqual(await stable("0.2.0-beta.1"), { server: "0.2.0-beta.1", here: "0.2.0" })
+  assert.equal((await versionsWith(undefined, folder)).here, "0.2.0")
+  assert.equal((await stable("0.1.0")).update, to("v0.1.0", "path:plugin"))
+  const later = `0.2.0+1.${three.slice(0, 8)}`
+  assert.deepEqual(await stable(later), { server: later, here: "0.2.0", update: to(three, "path:plugin") })
+
+  // Whoever follows a branch goes on doing so if that is enough.
+  const updates = (more: string) => `cd /home/riley/shop && opencode plugin update ${sh(`${address}#${more}`)}`
+  assert.equal((await install(one!, "path:plugin")("0.2.0")).update, updates("path:plugin"))
+  const beta = install(two!, "develop::path:plugin")
+  assert.equal((await beta(later)).update, updates("develop::path:plugin"))
+  assert.deepEqual(await install(three, "develop::path:plugin")(later), { server: later, here: later })
+
+  // Nobody checked these, or nobody can get them.
+  install(two!, "path:plugin")
+  for (const server of [`0.2.0+1.${theirs.slice(0, 8)}`, "0.9.0", "0.1.0+changed", "0.1.0; rm -rf ~", "development"])
+    assert.deepEqual(await stable(server), { server, here: "0.2.0" })
+
+  // Without the repository, it only says what it knows.
+  const alone = async (server: string) => {
+    writeFileSync(join(cache, "package.json"), JSON.stringify({ dependencies: { "swarm-plugin": "git+file:///nowhere#path:plugin" } }))
+    return versionsWith(server, join(cache, "node_modules"))
+  }
+  install(three, "path:plugin")
+  assert.deepEqual(await alone("0.2.0"), { server: "0.2.0", here: `commit ${three.slice(0, 8)}` })
+  assert.deepEqual(await alone(later), { server: later, here: later })
 })

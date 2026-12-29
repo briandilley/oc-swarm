@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdir, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises"
+import { cp, mkdir, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises"
 import { createServer as createWebServer, type RequestListener } from "node:http"
 import { createServer as createSecureServer } from "node:https"
 import { type AddressInfo, connect, createServer, type Socket } from "node:net"
@@ -11,6 +11,7 @@ import { after, before, beforeEach, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { onQemu, Swarm } from "../../web/tests/swarm.ts"
+import { versionsWith } from "../src/about.ts"
 import { inParts } from "../src/changes.ts"
 import { add, EMPTY, newest } from "../src/conversation.ts"
 import { machines, parseAddress, VERSION } from "../src/server.ts"
@@ -1399,6 +1400,113 @@ test("without the plugin, OpenCode and its sessions are as before", async () => 
     assert.deepEqual(found.trim().split("\n"), [laptop.account])
   } finally {
     await laptop.configure()
+  }
+})
+
+test("one command installs the plugin from the repository, updates it and removes it", async () => {
+  await work()
+  const from = (more = "") => `git+file://${laptop.home}/repository#${more}path:plugin`
+  const publish = async (version: string) => {
+    await writeFile(join(laptop.home, "repository/plugin/src/new.ts"), `// ${version}\n`)
+    laptop.git("repository", "add", "-A")
+    laptop.git("repository", "commit", "-qm", version)
+    laptop.git("repository", "tag", "-a", `v${version}`, "-m", version)
+  }
+  const plugins = async () => JSON.parse(await readFile(laptop.settings, "utf8")).plugins as string[]
+  /** What `/swarm-details` would show with a server of this version. The one of the tests has none. */
+  const commandFor = async (server: string) => {
+    const cache = join(laptop.home, ".cache/opencode/npm")
+    const [spec] = await plugins()
+    for (const name of await readdir(cache)) {
+      const times = (await readdir(join(cache, name))).filter((time) => /^\d+$/.test(time)).sort()
+      const folder = join(cache, name, times.at(-1)!)
+      if (!(await readFile(join(folder, "package.json"), "utf8")).includes(JSON.stringify(spec))) continue
+      return (await versionsWith(server, join(folder, "node_modules"), join(laptop.home, "project"))).update!
+    }
+    throw new Error(`${spec} isn't installed`)
+  }
+  const says = async (terminal: Terminal, version: string) => {
+    await openSession(terminal, usualTitle)
+    await terminal.command("/swarm-details")
+    await terminal.shows(`development on the server, ${version} in this plugin`)
+    await terminal.escape()
+  }
+
+  await mkdir(join(laptop.home, "repository"))
+  await cp(join(laptop.home, "plugin"), join(laptop.home, "repository/plugin"), { recursive: true })
+  laptop.git("repository", "init", "-q")
+  await publish("0.1.0")
+  try {
+    await laptop.configure({ plugins: [] })
+    assert.match(laptop.shell(`opencode plugin add '${from()}'`), /installed and added to/)
+    assert.deepEqual(await plugins(), [from()])
+    let terminal = await laptop.opencode()
+    await signIn(terminal)
+    await startHere(terminal, "Work", "test-model")
+    await terminal.type("$ uname")
+    await terminal.type("\n")
+    await terminal.type("This **works** here")
+    await terminal.enter()
+    await terminal.shows(/The agent wants to run this\. .*Allow once/, 90_000)
+    await terminal.answer("\r")
+    await terminal.shows("This works here")
+    await terminal.capture("installed")
+    await terminal.command("/swarm-details")
+    await terminal.shows("development on the server, 0.1.0 in this plugin")
+    await terminal.capture("installed-version")
+    await terminal.escape()
+
+    // OpenCode has the project open, and changes the plugin's server part right away.
+    await publish("0.2.0")
+    const update = await commandFor("0.2.0")
+    assert.equal(update, `cd ${laptop.home}/project && opencode plugin update '${from()}'`)
+    assert.match(laptop.shell(update), /Updated Server plugin "oc-swarm"/)
+    await terminal.close()
+    terminal = await laptop.opencode()
+    await says(terminal, "0.2.0")
+
+    // The same without leaving OpenCode.
+    await publish("0.3.0")
+    await terminal.command("/new")
+    await terminal.shows("Build · Test Nobody")
+    await terminal.command("/plugins")
+    await terminal.shows("check for updates")
+    await terminal.shows(/TUI oc-swarm Server oc-swarm/)
+    await terminal.type("\x1b[B")
+    await terminal.control("r")
+    await terminal.shows(/update available.* update ctrl\+u/)
+    await terminal.capture("installed-update")
+    await terminal.control("u")
+    await terminal.hides("update available")
+    await terminal.hides("updating")
+    await terminal.close()
+    terminal = await laptop.opencode()
+    await says(terminal, "0.3.0")
+
+    // Another version than the newest one has an address of its own.
+    assert.match(laptop.shell(await commandFor("0.1.0")), /installed and added[^]*removed from/)
+    assert.deepEqual(await plugins(), [from("v0.1.0::")])
+    await terminal.close()
+    terminal = await laptop.opencode()
+    await says(terminal, "0.1.0")
+    await terminal.close()
+
+    // With a copy of the repository too, only the first one runs, and OpenCode says so.
+    await laptop.configure({ plugins: [join(laptop.home, "plugin"), from("v0.1.0::")] })
+    terminal = await laptop.opencode()
+    await terminal.shows("1 plugin failed")
+    await terminal.type("/swarm-sign")
+    await terminal.shows("End this device's access to the swarm")
+    assert.equal(terminal.count("End this device's access to the swarm"), 1)
+    await terminal.type("\x15")
+    await terminal.command("/plugins")
+    await terminal.shows(/oc-swarm .*failed/)
+    await terminal.capture("installed-twice")
+    await terminal.close()
+    assert.match(laptop.shell(`opencode plugin remove '${from("v0.1.0::")}'`), /removed from/)
+    assert.deepEqual(await plugins(), [join(laptop.home, "plugin")])
+  } finally {
+    await laptop.reset()
   }
 })
 

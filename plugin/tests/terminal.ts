@@ -1,7 +1,7 @@
 import pty, { type IPty } from "@lydell/node-pty"
 import xterm from "@xterm/headless"
 import { execFileSync } from "node:child_process"
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { type AddressInfo, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -63,6 +63,7 @@ export class Computer {
     await mkdir(join(computer.home, "bin"))
     const opener = '#!/bin/sh\n[ ! -e "$HOME/no-browser" ] && echo "$1" >> "$HOME/opened"\n'
     for (const name of ["open", "xdg-open"]) await writeFile(join(computer.home, "bin", name), opener, { mode: 0o755 })
+    await symlink(opencode, join(computer.home, "bin/opencode"))
     // What someone gets from the repository, without anything installed.
     for (const part of ["package.json", "src"]) await cp(join(plugin, part), join(computer.home, "plugin", part), { recursive: true })
     await writeFile(join(config, "cli.json"), JSON.stringify({ attention: { notifications: true } }))
@@ -118,6 +119,11 @@ export class Computer {
 
   runIn(folder: string, ...args: string[]) {
     return execFileSync(opencode, args, { cwd: join(this.home, folder), env: this.env, encoding: "utf8", timeout: PATIENCE })
+  }
+
+  /** Runs what the person copied into another terminal, and returns everything that it says. */
+  shell(command: string) {
+    return execFileSync("/bin/sh", ["-c", `{ ${command}; } 2>&1`], { cwd: this.home, env: this.env, encoding: "utf8", timeout: PATIENCE })
   }
 
   /** Saves accounts in OpenCode, in the form that it exports them. */
