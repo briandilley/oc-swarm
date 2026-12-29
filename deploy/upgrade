@@ -27,13 +27,13 @@ done
 # A copy that didn't come from Git can only be built as it is.
 [ -e ../.git ] || update=
 
-folder=${1:-$(setting SWARM_BACKUP_FOLDER)}
-[ -n "$folder" ] || fail "Say where to keep the backup, best on another disk: ./deploy/upgrade /path/to/folder"
+folder=${1:-$(backup_folder)}
+[ -n "$folder" ] || fail "Say where to keep the backup, best on another disk: $do_upgrade /path/to/folder"
 case $folder in /*) ;; *) folder=$from/$folder ;; esac
-[ -s secrets/encryption-key ] || fail "There is no server here yet. Start it with ./deploy/start."
+[ -s secrets/encryption-key ] || fail "There is no server here yet. Start it with $do_start."
 docker image inspect "$image" >/dev/null 2>&1 ||
   fail "The current version's image $image is missing, so there would be no way back.
-Start the server once with ./deploy/start, from the source that it had until now."
+Start the server once with $do_start$(either ", from the source that it had until now" "")."
 
 # Whether the server runs exactly this version. With changes, nobody can tell.
 runs_this() {
@@ -80,7 +80,7 @@ fi
 
 start_database
 # A new version can need ports that the one from before didn't.
-./start --check || fail "Nothing was changed, and the server still runs."
+"$scripts/start" --check || fail "Nothing was changed, and the server still runs."
 
 # The new version changes a copy, so that the old one can go on if that fails.
 has=$(sql "SELECT pg_database_size('swarm') / 1024")
@@ -97,10 +97,10 @@ fi
 with_new get_whole_server || fail "Nothing was changed, and the server still runs."
 # Only the new version may know what is wrong with this name.
 if [ -n "$(setting SWARM_PREVIEW_NAME)" ]; then
-  with_new ./start --check || fail "Nothing was changed, and the server still runs."
+  with_new "$scripts/start" --check || fail "Nothing was changed, and the server still runs."
 fi
 # With the new version, because the first ones didn't know about backups.
-with_new ./backup "$folder" || fail "Without a backup there is no upgrade. Nothing was changed, and the server still runs."
+with_new "$scripts/backup" "$folder" || fail "Without a backup there is no upgrade. Nothing was changed, and the server still runs."
 echo
 
 go_back() {
@@ -112,8 +112,8 @@ go_back() {
   echo "The upgrade failed. Going back to the version from before." >&2
   undo_upgrade || fail "The database from before can't be put back now, so the server is stopped. Nothing is lost: that
 database is still there, and the backup is in $folder.
-Once Docker works, ./deploy/start tries this again."
-  ./start || fail "The version from before doesn't start either. The backup is in $folder."
+Once Docker works, $do_start tries this again."
+  "$scripts/start" || fail "The version from before doesn't start either. The backup is in $folder."
   echo >&2
   echo "The upgrade failed, as it says above. The version from before runs again, with all its data." >&2
   exit "$code"
@@ -133,7 +133,7 @@ with_new ask_server -e DATABASE_URL="$(address_of swarm_new)" server migrate
 # In this order, the new version always has a database that it can use, even after a power cut.
 tag "$new" "$image"
 swap swarm_new swarm_old
-./start
+"$scripts/start"
 trap - EXIT HUP INT TERM
 sql "DROP DATABASE swarm_old" || true
 # From when the database had one.
@@ -142,4 +142,4 @@ remove_new
 
 echo
 [ "$SWARM_VERSION" = unknown ] || echo "The server has version $SWARM_VERSION now."
-echo "The upgrade is done. Update your hosts next. Until then, their page says which ones wait."
+echo "The upgrade is done. Update your hosts next$(either "" ", with oc-swarm update on each"). Until then, their page says which ones wait."

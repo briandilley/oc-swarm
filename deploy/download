@@ -25,7 +25,7 @@ choose_source worker "$@"
 [ -z "$why" ] || fail "Nothing can be downloaded, because $why. Get a version with ./update first."
 to=downloads/$SWARM_VERSION-$arch
 if [ -n "$carried" ]; then
-  echo "Everything of version $SWARM_VERSION for $arch is in deploy/$to already."
+  echo "Everything of version $SWARM_VERSION for $arch is in $shown/$to already."
   exit
 fi
 say_source "everything for a server and hosts with $arch" worker "$@"

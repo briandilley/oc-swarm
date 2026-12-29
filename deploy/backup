@@ -12,7 +12,7 @@ cd "$(dirname "$0")"
 needs_keys
 
 key=secrets/encryption-key
-[ -s "$key" ] || fail "There is no server here yet. Start it with ./deploy/start."
+[ -s "$key" ] || fail "There is no server here yet. Start it with $do_start."
 start_database
 
 work=$(mktemp -d)
@@ -20,7 +20,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 ask_server server describe-backup > "$work/manifest" || {
   # That is how a program says that it doesn't know what it was asked.
-  [ $? != 2 ] || echo "The server here may be too old for this. ./deploy/upgrade makes a backup with the new version." >&2
+  [ $? != 2 ] || echo "The server here may be too old for this. $do_upgrade makes a backup with the new version." >&2
   fail "No backup was made."
 }
 number=$(value_of encryption-key "$work/manifest")
@@ -34,19 +34,23 @@ if [ "${1-}" = --show-key ]; then
   exit
 fi
 
-folder=${1:-$(setting SWARM_BACKUP_FOLDER)}
-[ -n "$folder" ] || fail "Say where to keep backups, best on another disk: ./deploy/backup /path/to/folder"
+folder=${1:-$(backup_folder)}
+[ -n "$folder" ] || fail "Say where to keep backups, best on another disk: $do_backup /path/to/folder"
 case $folder in /*) ;; *) folder=$from/$folder ;; esac
 mkdir -p "$folder"
 folder=$(cd "$folder" && pwd -P)
+usual=
+[ -z "$by_program" ] || [ "$folder" != "$(pwd -P)/backups" ] || usual=yes
 case $folder/ in
-  "$(pwd -P)"/*) fail "Choose a folder outside of deploy, which has the encryption key." ;;
+  "$(pwd -P)"/*) [ -n "$usual" ] || fail "Choose a folder outside of $shown, which has the encryption key." ;;
 esac
 if [ -n "$(find "$folder" -maxdepth 1 -type f -size -8 -exec grep -lF -f "$key" {} +)" ]; then
   fail "The encryption key is in $folder. Move it elsewhere first, because whoever has
 both can read everyone's AI keys."
 fi
 keep=$(setting SWARM_BACKUPS_TO_KEEP)
+# Usually on the server's own disk.
+keep=${keep:-${usual:+3}}
 keep=${keep:-14}
 case $keep in *[!0-9]* | 0*) fail "Set SWARM_BACKUPS_TO_KEEP to 1 or more." ;; esac
 
@@ -91,10 +95,16 @@ find "$folder" -maxdepth 1 -type f -name "oc-swarm-$installation-[0-9]*.backup" 
 echo "Backup made: $folder/$name"
 echo
 echo "It is sensitive, also without the key: it has everyone's conversations, hashes of their"
-echo "passwords and deploy/.env. Only you can read the file. Keep copies just as safe."
+echo "passwords and $(either deploy/.env "the server's settings"). Only you can read the file. Keep copies just as safe."
 echo
 echo "Restoring needs encryption key $number, which isn't in there. Keep that somewhere else,"
-echo "such as in a password manager. To see it: ./deploy/backup --show-key"
+echo "such as in a password manager. To see it: $do_backup --show-key"
 echo
 echo "Also not in there: the files in sandboxes and people's logins for Claude and ChatGPT, which"
 echo "are on their hosts$([ -z "$(setting SWARM_TLS_CERT)" ] || echo ", and your own certificate with its key")."
+if [ -n "$usual" ]; then
+  echo
+  echo "This folder is beside the server, and only the newest $keep stay there. If the disk breaks, all of them are gone."
+  echo "Another disk is better. This says which one to use from now on:"
+  echo "  oc-swarm settings SWARM_BACKUP_FOLDER=/path/to/folder"
+fi

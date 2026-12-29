@@ -1,5 +1,31 @@
 # What the scripts here have in common. They read this file, and it does nothing by itself.
 
+# There are two ways to have these scripts. In a copy of the source, the keys and settings of the server are beside them.
+# The program oc-swarm carries them, and writes them into a folder of their own for each version, together with
+# release.txt. The keys and settings outlive versions, so they are in another folder, which it names in SWARM_FOLDER.
+#
+# From here on, everything works in the folder with the keys, and $scripts is where the scripts are. If someone reads this
+# file a second time, that stays as it is.
+if [ -f ./release.txt ]; then
+  by_program=yes scripts=$PWD
+  cd "${SWARM_FOLDER:?Use the program oc-swarm, which starts this.}"
+  shown=$SWARM_FOLDER
+elif [ -f ./common.sh ]; then
+  by_program='' scripts=. shown=deploy
+fi
+
+# For messages: the first is for someone with a copy of the source, and the second for someone with the program, who has
+# never seen these scripts.
+either() {
+  if [ -n "$by_program" ]; then echo "$2"; else echo "$1"; fi
+}
+do_start=$(either ./deploy/start "oc-swarm server")
+do_upgrade=$(either ./deploy/upgrade "oc-swarm update")
+do_backup=$(either ./deploy/backup "oc-swarm backup")
+do_restore=$(either ./deploy/restore "oc-swarm restore")
+do_host=$(either ./deploy/host "oc-swarm host")
+do_sign_in_link=$(either ./deploy/sign-in-link "oc-swarm sign-in-link")
+
 fail() {
   echo "$1" >&2
   exit 1
@@ -21,8 +47,9 @@ cant_use_keys() {
 }
 # For each script that needs them, before it does anything.
 needs_keys() {
-  ! cant_use_keys || fail "The keys of this server belong to $(ls -ldL secrets | awk '{ print $3 }'), in deploy/secrets. Nothing was changed.
-Run the same command with sudo."
+  ! cant_use_keys || fail "The keys of this server belong to $(ls -ldL secrets | awk '{ print $3 }'), in $shown/secrets. Nothing was changed.
+$(either "Run the same command with sudo." "Give them to yourself with this, and run it again:
+  sudo chown -R $(id -un) '$shown/secrets'")"
 }
 
 # Has Git change this copy as the one whom it belongs to, also with sudo. ../update does the same for itself.
@@ -90,9 +117,18 @@ database_image=postgres:17-alpine
 # Which version this source is, for what is downloaded or built.
 # The commit is that of the version, also if this copy has newer guides.
 read_version() {
-  SWARM_VERSION=$(../version 2>/dev/null) || SWARM_VERSION=unknown
-  SWARM_COMMIT=$(../version --commit 2>/dev/null) || SWARM_COMMIT=
+  if [ -n "$by_program" ]; then
+    SWARM_VERSION=$(sed -n 's/^version //p' "$scripts/release.txt")
+    SWARM_COMMIT=$(sed -n 's/^commit //p' "$scripts/release.txt")
+  else
+    SWARM_VERSION=$(../version 2>/dev/null) || SWARM_VERSION=unknown
+    SWARM_COMMIT=$(../version --commit 2>/dev/null) || SWARM_COMMIT=
+  fi
   export SWARM_VERSION SWARM_COMMIT
+}
+# The text with a line for each download of a version. ready-made.sh says why it can be trusted.
+downloads_of() {
+  if [ -n "$by_program" ]; then cat "$scripts/release.txt"; else git cat-file tag "v$1" 2>/dev/null; fi
 }
 read_version
 
@@ -107,7 +143,12 @@ export COMPOSE_IGNORE_ORPHANS=true
 
 compose() {
   # shellcheck disable=SC2086 # Several words on purpose.
-  docker compose -p "$project" $files "$@"
+  if [ -n "$by_program" ]; then
+    # The names in $files are without folders, because one with a space would be two words.
+    (cd "$scripts" && docker compose -p "$project" --project-directory "$SWARM_FOLDER" $files "$@")
+  else
+    docker compose -p "$project" $files "$@"
+  fi
 }
 
 # Runs something with the version of this source, which is here but isn't in use yet.
@@ -175,7 +216,7 @@ start_database() {
   # Before the database gets a new container, because ./start has to work after that. While something
   # else has to be finished first, ./start would come back here.
   if [ ! -d secrets/restoring ] && [ ! -f secrets/going-back ] && lacks_socket; then
-    ./start --check || fail "Nothing was changed, and the server still runs."
+    "$scripts/start" --check || fail "Nothing was changed, and the server still runs."
   fi
   compose up -d database >/dev/null 2>&1 || fail "The database doesn't start. See: docker compose -p $project logs"
   tries=0
@@ -186,7 +227,7 @@ start_database() {
     sleep 1
   done
   remove_leftovers
-  settle || fail "Nothing is lost, but the server can't run yet. Once Docker works, ./deploy/start tries this again."
+  settle || fail "Nothing is lost, but the server can't run yet. Once Docker works, $do_start tries this again."
   give_server_the_socket
 }
 
@@ -200,7 +241,7 @@ lacks_socket() {
 # Such a server has just lost its database. The same version goes on with the socket.
 give_server_the_socket() {
   lacks_socket || return 0
-  ./start >/dev/null || fail "The server doesn't start again, as it says above. Its data is unchanged."
+  "$scripts/start" >/dev/null || fail "The server doesn't start again, as it says above. Its data is unchanged."
 }
 
 # If Ctrl+C ends ask_server right after Docker made its container, that never starts and stays.
@@ -288,4 +329,11 @@ checksums() {
   if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
 
-. ./ready-made.sh
+# Where backups go if nobody says a folder. A copy of the source has no good place for them.
+backup_folder() {
+  folder=$(setting SWARM_BACKUP_FOLDER)
+  [ -n "$folder" ] || [ -z "$by_program" ] || folder=$SWARM_FOLDER/backups
+  echo "$folder"
+}
+
+. "$scripts/ready-made.sh"

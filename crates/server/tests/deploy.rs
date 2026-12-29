@@ -27,7 +27,16 @@ impl Computer {
         let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
         fs::create_dir_all(computer.path("deploy")).unwrap();
         fs::create_dir_all(computer.path("bin")).unwrap();
-        for name in ["start", "common.sh", "ready-made.sh", "upgrade"] {
+        for name in [
+            "start",
+            "common.sh",
+            "ready-made.sh",
+            "upgrade",
+            "backup",
+            "restore",
+            "host",
+            "sign-in-link",
+        ] {
             fs::copy(from.join(name), computer.path("deploy").join(name)).unwrap();
         }
         let usual = addresses.first().map(|(_, address)| {
@@ -323,6 +332,117 @@ fn it_says_what_a_busy_computer_lacks() {
         text.contains("To download instead, run this as that one"),
         "{text}"
     );
+}
+
+/// The program `oc-swarm` keeps the scripts of each version apart from the keys, and people never see them.
+#[test]
+fn with_the_program_the_keys_are_elsewhere_and_messages_name_its_commands() {
+    let home = Computer::with(&[("eth0", "192.168.1.20"), ("eth1", "10.0.0.5")]);
+    // As on a Mac.
+    let folder = home.path("Application Support");
+    fs::create_dir(&folder).unwrap();
+    let folder = fs::canonicalize(folder).unwrap();
+    let ours = ("SWARM_FOLDER", folder.to_str().unwrap());
+    let sum = "0".repeat(64);
+    let release = format!(
+        "version 1.2.3\ncommit 0123abcd\n{}",
+        ["server", "builder", "tools", "worker"]
+            .map(|part| format!("download {part} amd64 sha256:{sum} 1000000\n"))
+            .concat()
+    );
+    fs::write(home.path("deploy/release.txt"), &release).unwrap();
+    fs::write(folder.join(".env"), "SWARM_PORT=9000\n").unwrap();
+    home.program(
+        "docker",
+        &format!(
+            r#"echo "$PWD: $*" >> {}/compose; env | grep ^SWARM_ | sort > {}/settings"#,
+            home.folder.path().display(),
+            home.folder.path().display()
+        ),
+    );
+    let said = |ended: &Started| {
+        for never in ["deploy/", "./", "--build", "git "] {
+            assert!(!ended.text.contains(never), "{never}: {}", ended.text);
+        }
+    };
+
+    let started = home.start(&[ours]);
+    started.has("SWARM_URL", "https://192.168.1.20:9000");
+    started.has("SWARM_VERSION", "1.2.3");
+    started.has("SWARM_COMMIT", "0123abcd");
+    assert!(
+        started
+            .text
+            .contains("oc-swarm settings SWARM_ADDRESS=10.0.0.5\n"),
+        "{}",
+        started.text
+    );
+    said(&started);
+    assert!(folder.join("secrets/encryption-key").exists());
+    assert!(!home.path("deploy/secrets").exists());
+    // Compose finds its files beside the scripts, and the keys and settings in the other folder.
+    let scripts = fs::canonicalize(home.path("deploy")).unwrap();
+    let up = format!(
+        "{}: compose -p oc-swarm --project-directory {} -f compose.yaml -f previews.yaml up -d server database",
+        scripts.display(),
+        folder.display()
+    );
+    let asked = home.asked();
+    assert!(asked.contains(&up), "{asked:#?}");
+
+    for (script, arguments, says) in [
+        ("backup", &["/x/secrets/.."][..], ""),
+        (
+            "restore",
+            &[],
+            "Say which backup: oc-swarm restore /path/to/file.backup",
+        ),
+        ("sign-in-link", &[], "Usage: oc-swarm sign-in-link"),
+        (
+            "host",
+            &["https://a.test", "a-code"],
+            "For all options: oc-swarm host --help",
+        ),
+        ("host", &["--help"], "\noc-swarm host --remove\n"),
+    ] {
+        let ended = home.run(script, arguments, &[ours]);
+        assert!(ended.text.contains(says), "{script}: {}", ended.text);
+        said(&ended);
+    }
+    fs::remove_dir_all(folder.join("secrets")).unwrap();
+    let none = home.run("backup", &[], &[ours]);
+    assert!(
+        none.text.contains("Start it with oc-swarm server."),
+        "{}",
+        none.text
+    );
+
+    // Whoever built the program themselves gets nothing that wasn't checked, and it has no source to build from.
+    home.program(
+        "docker",
+        "case \"$*\" in 'image inspect'*) exit 1 ;; version*) echo amd64 ;; esac",
+    );
+    for (release, why) in [
+        (
+            "version 1.2.3\ncommit 0123abcd\n",
+            "somebody built this program themselves",
+        ),
+        (
+            &release.replace("amd64", "arm64"),
+            "version 1.2.3 has no download for this computer (amd64)",
+        ),
+    ] {
+        fs::write(home.path("deploy/release.txt"), release).unwrap();
+        let refused = home.start(&[ours]);
+        assert!(!refused.worked);
+        for words in [
+            why,
+            "Nothing was started.",
+            "https://github.com/briandilley/oc-swarm",
+        ] {
+            assert!(refused.text.contains(words), "{words}: {}", refused.text);
+        }
+    }
 }
 
 const NAME: (&str, &str) = ("SWARM_PREVIEW_NAME", "swarm-previews.example");

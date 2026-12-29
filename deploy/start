@@ -117,7 +117,8 @@ for address in $all; do
     open_to=computer
     note="This computer has a public address, $address. So that nobody on the internet reaches the
 server by accident, only this computer can open it. Docker can bypass the computer's
-firewall. To open it anyway, put SWARM_OPEN_TO=network in deploy/.env and start again."
+firewall. To open it anyway, $(either "put SWARM_OPEN_TO=network in deploy/.env and start again." "run this, and then $do_start again:
+  oc-swarm settings SWARM_OPEN_TO=network")"
   fi
 done
 if [ -z "$open_to" ] && [ -z "$all" ]; then
@@ -207,7 +208,8 @@ else
     [ -n "$chosen" ] || [ -z "$more" ] || note="Hosts and people get the address $usual, because this computer uses it for the internet.
 That may be the wrong one, because there are others:
 $more
-To choose, put the right one into deploy/.env after SWARM_ADDRESS= and start again."
+To choose, $(either "put the right one into deploy/.env after SWARM_ADDRESS= and start again." "run this with the right one, and then $do_start again:
+  oc-swarm settings SWARM_ADDRESS=$(echo "$more" | sed -n '1s/^[^:]*: *\([^ ]*\).*/\1/p')")"
   fi
   local=https://127.0.0.1:$port
   choose_preview_ports
@@ -253,7 +255,7 @@ name_previews() {
   files=$without
   unset SWARM_PREVIEW_NAME SWARM_PREVIEW_PORTS SWARM_PREVIEW_RANGE
   note="This version of the server doesn't know SWARM_PREVIEW_NAME yet, so it shows no previews.
-Run ./deploy/upgrade for a newer one."
+Run $do_upgrade for a newer one."
 }
 name_previews
 
@@ -278,24 +280,29 @@ check_ports() {
     --label com.docker.compose.oneoff=True --entrypoint true "$@" "$database_image" 2>&1) && return 0
   echo "$problem" | grep -Eq 'already allocated|already in use|not available' || return 0
   if echo "$problem" | grep -Eq ":$port([^0-9]|\$)"; then
-    fail "Port $port is taken by another program, and the server needs it. End that program, or put another
-port in deploy/.env, such as SWARM_PORT=9000."
+    fail "Port $port is taken by another program, and the server needs it. End that program, or $(either "put another
+port in deploy/.env, such as SWARM_PORT=9000." "choose another
+port, such as with this, and run $do_start again:
+  oc-swarm settings SWARM_PORT=9000")"
   fi
   if [ -n "$for_phones" ] && echo "$problem" | grep -Eq ":$for_phones([^0-9]|\$)"; then
-    fail "Port $for_phones is taken by another program, and phones need it. End that program, or put another
-port in deploy/.env, such as SWARM_PHONES_PORT=29088."
+    fail "Port $for_phones is taken by another program, and phones need it. End that program, or $(either "put another
+port in deploy/.env, such as SWARM_PHONES_PORT=29088." "choose another
+port, such as with this, and run $do_start again:
+  oc-swarm settings SWARM_PHONES_PORT=29088")"
   fi
   taken="One of the ports $first to $last"
   for one in $all; do
     if echo "$problem" | grep -Eq ":$one([^0-9]|\$)"; then taken="Port $one"; fi
   done
   fail "$taken is taken by another program. Previews of sandboxes need the ports $first to $last.
-End that program, or put the first of eight other ports in deploy/.env, such as SWARM_PREVIEW_PORT=29080."
+End that program, or $(either "put the first of eight other ports in deploy/.env, such as SWARM_PREVIEW_PORT=29080." "choose the first of eight other ports, such as with this, and run $do_start again:
+  oc-swarm settings SWARM_PREVIEW_PORT=29080")"
 }
 # For a computer without the internet.
 if ! has_image "$database_image"; then
   choose_source server
-  [ -z "$carried" ] || docker load -q -i "$carried/database.tar" >/dev/null || fail "Docker can't take the database in deploy/$carried."
+  [ -z "$carried" ] || docker load -q -i "$carried/database.tar" >/dev/null || fail "Docker can't take the database in $shown/$carried."
 fi
 check_ports
 [ -z "$check" ] || exit 0
@@ -312,7 +319,7 @@ wait_until_ready() {
   until ask /ready >/dev/null; do
     tries=$((tries + 1))
     [ "$tries" -lt 300 ] ||
-      fail "The server isn't ready. See: docker compose -p $project -f deploy/compose.yaml logs"
+      fail "The server isn't ready. See: docker compose -p $project$(either " -f deploy/compose.yaml" "") logs"
     sleep 0.2
   done
 }
@@ -327,7 +334,7 @@ left for another network. This shows all of them:
 Remove one that nobody needs any more with docker network rm and its name. Better not use docker network prune: it also
 removes the networks of containers that are only stopped."
 wait_until_ready
-status=$(ask /api/status) || fail "The server doesn't answer at $local. See: docker compose -p $project -f deploy/compose.yaml logs"
+status=$(ask /api/status) || fail "The server doesn't answer at $local. See: docker compose -p $project$(either " -f deploy/compose.yaml" "") logs"
 case $status in
   *'"setUp":false'*)
     # An earlier link may have expired, and restarting makes a new one.
@@ -341,19 +348,19 @@ esac
 # the server can reach it.
 builder_note=
 { has_image "$SWARM_BUILDER_IMAGE" && compose up -d builder; } || builder_note="Nobody can try other versions of OpenCode, because the container for that doesn't start. Everything
-else works. ./deploy/start tries it again."
+else works. $do_start tries it again."
 
 # The server asks the container for phones, because nobody else can reach that.
 start_phones() {
   phones_note="Phones can't connect, because the container for them doesn't start. Everything else works. See:
-  docker compose -p $project -f deploy/compose.yaml -f deploy/phones.yaml logs phones"
+  docker compose -p $project$(either " -f deploy/compose.yaml -f deploy/phones.yaml" "") logs phones"
   has_image "$SWARM_PHONES_IMAGE" && compose up -d phones || return 0
   tries=0
   until problem=$(compose exec -T server /swarm-server check-phones 2>&1); do
     case $problem in
       *"unrecognized subcommand"* | *"unexpected argument"*)
         phones_note="This version of the server doesn't know SWARM_PHONES yet, so nobody can add a phone.
-Run ./deploy/upgrade for a newer one."
+Run $do_upgrade for a newer one."
         return ;;
     esac
     tries=$((tries + 1))

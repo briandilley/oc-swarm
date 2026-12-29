@@ -25,7 +25,7 @@ while :; do
   shift
 done
 file=${1-}
-[ -n "$file" ] && [ $# = 1 ] || fail "Say which backup: ./deploy/restore /path/to/file.backup"
+[ -n "$file" ] && [ $# = 1 ] || fail "Say which backup: $do_restore /path/to/file.backup"
 case $file in /*) ;; *) file=$from/$file ;; esac
 
 # The commands below would read what is typed or piped in, so only the question for the key gets it.
@@ -47,7 +47,7 @@ clean_up() {
   # From then on, nothing is undone.
   if cmp -s secrets/restored/checksums "$work/checksums"; then
     rm -rf "$work"
-    echo "The backup is restored, but its server doesn't run yet. Start it with ./deploy/start." >&2
+    echo "The backup is restored, but its server doesn't run yet. Start it with $do_start." >&2
     exit "$code"
   fi
   rm -rf "$work"
@@ -55,13 +55,13 @@ clean_up() {
     touch secrets/restoring/undo
     if ! settle; then
       echo "The database from before can't be put back now, so the server is stopped. Nothing is lost: that database is" >&2
-      echo "still there. Once Docker works, ./deploy/start tries this again." >&2
-      [ -z "$kept" ] || echo "Its backup is in $(dirname "$file"), and the keys for that in deploy/$kept." >&2
+      echo "still there. Once Docker works, $do_start tries this again." >&2
+      [ -z "$kept" ] || echo "Its backup is in $(dirname "$file"), and the keys for that in $shown/$kept." >&2
       exit "$code"
     fi
   fi
   [ -z "$loading" ] || sql "DROP DATABASE IF EXISTS swarm_new"
-  [ -z "$stopped" ] || ./start
+  [ -z "$stopped" ] || "$scripts/start"
   # So that trying again starts like this time.
   if [ -n "$own_settings" ]; then
     printf '%s\n' "$own_settings" > .env
@@ -127,13 +127,13 @@ load() {
     look_for_people
     # Something ended this right after the swap, and starting the database did the rest.
     if cmp -s secrets/restored/checksums "$work/checksums"; then
-      echo "This backup was loaded already, before something ended ./deploy/restore."
+      echo "This backup was loaded already, before something ended $do_restore."
       return
     fi
   fi
   if [ "${people:-0}" != 0 ] && [ -z "$replace" ]; then
     fail "This computer already has a server with people. To replace it with the backup, use:
-  ./deploy/restore --replace $file"
+  $do_restore --replace $file"
   fi
 
   if [ -n "$without_key" ]; then
@@ -169,7 +169,7 @@ again, you the client secret of your sign-in provider, and every host has to joi
     # They can name another project, which then has the database.
     new_settings=yes people=
     cp "$work/settings" .env
-    . ./common.sh
+    . "$scripts/common.sh"
     # The first name may be another one.
     with_new get_whole_server || fail "There is no server for the backup yet."
   fi
@@ -180,7 +180,7 @@ again, you the client secret of your sign-in provider, and every host has to joi
   fi
 
   # Settings from the backup may need a correction first, which is easier once they are here.
-  [ -n "$new_settings" ] || with_new ./start --check || fail "The server couldn't start here with the backup."
+  [ -n "$new_settings" ] || with_new "$scripts/start" --check || fail "The server couldn't start here with the backup."
   echo "Loading the backup."
   # Left by something that a power cut ended.
   sql "DROP DATABASE IF EXISTS swarm_new"
@@ -204,12 +204,12 @@ again, you the client secret of your sign-in provider, and every host has to joi
   if [ "$people" != 0 ]; then
     # Must not delete an older one now, which may be the one that this restores. With the new
     # version, because the first ones didn't know about backups.
-    (export SWARM_BACKUPS_TO_KEEP=1000000 && with_new ./backup "$(dirname "$file")") ||
+    (export SWARM_BACKUPS_TO_KEEP=1000000 && with_new "$scripts/backup" "$(dirname "$file")") ||
       fail "The server that was here can't be backed up, so it stays."
     kept=secrets/before-$(date -u +%Y%m%d-%H%M%S)
     mkdir "$kept"
     cp secrets/encryption-key secrets/certificate-key "$kept"
-    echo "The keys of the server that was here are in deploy/$kept. Its backup needs them."
+    echo "The keys of the server that was here are in $shown/$kept. Its backup needs them."
   fi
 
   # From here on, settle in common.sh can finish this or undo it. That includes the version.
@@ -262,9 +262,10 @@ load
 others=$(without_zone "$work/settings")
 if [ -n "$others" ] && [ "$others" != "$(without_zone .env)" ]; then
   if cat "$work/settings" > .env.from-backup; then
-    echo "The settings of the backup are in deploy/.env.from-backup, and aren't used. Copy what you need to deploy/.env."
+    echo "The settings of the backup are in $shown/.env.from-backup, and aren't used. $(either "Copy what you need to deploy/.env." \
+      "Set what you need with oc-swarm settings.")"
   else
-    echo "The settings of the backup aren't used, and couldn't be written to deploy/.env.from-backup." >&2
+    echo "The settings of the backup aren't used, and couldn't be written to $shown/.env.from-backup." >&2
   fi
 fi
 trap - EXIT
@@ -275,8 +276,8 @@ trap - HUP INT TERM
 echo
 echo "The backup from $made (UTC) is restored. Starting the server."
 # In another container, because the keys and the program may be new.
-./start --force-recreate server || fail "The backup is restored, but the server doesn't start, as it says above. Settings came from the
-backup too, such as the path of your own certificate. Correct deploy/.env, then run ./deploy/start."
+"$scripts/start" --force-recreate server || fail "The backup is restored, but the server doesn't start, as it says above. Settings came from the
+backup too, such as the path of your own certificate. Correct $(either deploy/.env "them with oc-swarm settings"), then run $do_start."
 cat <<T
 
 The server is closed until an administrator opens it. Only administrators can sign in until then,
@@ -289,7 +290,7 @@ Before you open it:
 1. Turn off the server that you replaced, if it still runs somewhere. Both would have the same
    certificate, so hosts could connect to either one and stop and start work each time.
 2. If this computer has another address than the old one, run this on each host:
-     sudo ./target/release/swarm-worker move https://the-new-address:8080
+     sudo /usr/local/lib/swarm-worker/swarm-worker move https://the-new-address:8080
 3. What was removed after the backup is back: people, hosts, access, AI and Git connections.
    Passwords that changed since are the old ones again. Passkeys that were removed work again, and
    so do accounts at your sign-in provider that were unlinked.
@@ -298,7 +299,7 @@ Before you open it:
 5. Hosts that joined after the backup have to join again as new hosts. Add them under "Hosts".
 
 Passkeys only work if the server has the same name as before. Otherwise, whoever has no password
-needs a new link from "People". If you can't sign in yourself, run ./deploy/sign-in-link <username>.
+needs a new link from "People". If you can't sign in yourself, run $do_sign_in_link <username>.
 
 If you connected a sign-in provider, its settings are the old ones again too, such as its client secret.
 If the server has another address now, the provider has to know the new one.

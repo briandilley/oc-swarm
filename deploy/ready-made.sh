@@ -3,13 +3,16 @@
 #
 # The tag of a version has a line for each download, with its checksum. People trust that tag for the source
 # already, and ./update notices if someone changes it. So it doesn't matter who could change a file on its way,
-# or where it is. ADR 0066 says more.
+# or where it is. ADR 0066 says more. The program oc-swarm has the same lines built in, for its own version.
 
 # Other places, such as a mirror. What comes from there is checked in the same way.
 images_from=$(setting SWARM_IMAGES_FROM)
 images_from=${images_from:-ghcr.io/briandilley/oc-swarm}
 files_from=$(setting SWARM_FILES_FROM)
 files_from=${files_from:-https://github.com/briandilley/oc-swarm/releases/download}
+
+or_build=$(either "
+To build from source instead, add --build." "")
 
 # Decides it for these parts. After that, $why is the reason for building, and empty for downloading.
 choose_source() {
@@ -27,9 +30,10 @@ choose_source() {
     *changed) why="files of this copy were changed" ;;
     *+*) why="this copy has changes that are in no published version" ;;
   esac
+  [ -z "$by_program" ] || downloads_of "$SWARM_VERSION" | grep -q '^download ' || why="somebody built this program themselves"
   [ -z "$why" ] || return 0
   # Whatever else the message says, only whole lines of this form count.
-  downloads=$(git cat-file tag "v$SWARM_VERSION" 2>/dev/null |
+  downloads=$(downloads_of "$SWARM_VERSION" |
     sed -nE "s/^download ([a-z]+) $arch sha256:([0-9a-f]{64}) ([0-9]{1,12})\$/\1 \2 \3/p") || downloads=
   for part; do
     case $(echo "$downloads" | grep -c "^$part ") in
@@ -47,6 +51,12 @@ no_keys_yet() {
   ! cant_use_keys && [ ! -e secrets/encryption-key ]
 }
 
+# The program has no source that it could build. $1 is what is missing.
+needs_source() {
+  [ -z "$by_program" ] || fail "There is no download of $1, because $why.
+To build it yourself, get the source: https://github.com/briandilley/oc-swarm"
+}
+
 # Whether this computer has nothing of a server yet. If Docker can't say so, it counts as having one.
 no_server_yet() {
   no_keys_yet || return 1
@@ -62,8 +72,8 @@ no_server_yet() {
 take_finished_version() {
   script=$1 parts=$2
   shift 2
-  # Only once, whatever the other script does.
-  [ -z "${from_source-}${SWARM_TOOK_VERSION-}" ] || return 0
+  # Only once, whatever the other script does. A program is always a version by itself.
+  [ -z "${from_source-}${SWARM_TOOK_VERSION-}$by_program" ] || return 0
   case $SWARM_VERSION in unknown | *changed) return 0 ;; *+*) ;; *) return 0 ;; esac
   # With sudo, Git works in someone's own copy too, but then they couldn't change these files any more.
   # shellcheck disable=SC3067 # All shells that run this know -O.
@@ -101,9 +111,10 @@ say_source() {
   name=$1 total=0
   shift
   if [ -n "$why" ]; then
+    needs_source "$name"
     echo "Building $name from source, because $why."
   elif [ -n "$carried" ]; then
-    echo "Taking $name from deploy/$carried, version $SWARM_VERSION."
+    echo "Taking $name from $shown/$carried, version $SWARM_VERSION."
   else
     for part; do total=$((total + $(size_of "$part"))); done
     echo "Downloading $name, version $SWARM_VERSION. That is up to $(((total + 999999) / 1000000)) MB."
@@ -112,12 +123,11 @@ say_source() {
 
 changed_download() {
   fail "Stop: $1 isn't what was built for version $SWARM_VERSION, so it wasn't used. It was damaged on its way, or
-someone changed it. Try again. If this comes back, tell the maintainers. What the source here says can still be
-built, with --build."
+someone changed it. Try again. If this comes back, tell the maintainers.$(either " What the source here says can still be
+built, with --build." "")"
 }
 no_download() {
-  fail "$1 can't be downloaded. Run this again, and it goes on with what is here already.
-To build from source instead, add --build."
+  fail "$1 can't be downloaded. Run this again, and it goes on with what is here already.$or_build"
 }
 
 name_of() {
@@ -152,8 +162,8 @@ pull() {
 # Everything that was carried here, once.
 load_carried() {
   (cd "$carried" && checksums -c checksums >/dev/null 2>&1) ||
-    fail "The files in deploy/$carried are damaged. Copy that folder again from where you downloaded it."
-  docker load -q -i "$carried/images.tar" >/dev/null || fail "Docker can't take the images in deploy/$carried."
+    fail "The files in $shown/$carried are damaged. Copy that folder again from where you downloaded it."
+  docker load -q -i "$carried/images.tar" >/dev/null || fail "Docker can't take the images in $shown/$carried."
 }
 
 # Images by the names of their parts. They only get their usual names once all of them are here.
@@ -162,8 +172,8 @@ download_images() {
   for part; do
     [ -n "$carried" ] || pull "$part"
     from=$(label_of revision "$(downloaded "$part")")
-    [ "$from" = "$SWARM_COMMIT" ] || fail "Stop: $(name_of "$part") was built from another commit than this copy has, so it wasn't used.
-Tell the maintainers. To build from source instead, add --build."
+    [ "$from" = "$SWARM_COMMIT" ] || fail "Stop: $(name_of "$part") was built from another commit than $(either "this copy has" "version $SWARM_VERSION"), so it wasn't used.
+Tell the maintainers.$(either " To build from source instead, add --build." "")"
   done
   for part; do
     docker tag "$(downloaded "$part")" "$(image_of "$part")" || fail "Docker can't name the image of version $SWARM_VERSION."
@@ -196,8 +206,7 @@ fetch() {
   case $code in
     0) ;;
     # A version gets its tag shortly before its files are public.
-    missing) fail "The files of version $SWARM_VERSION aren't there. It may not be out completely yet, so try again in some minutes.
-To build from source instead, add --build." ;;
+    missing) fail "The files of version $SWARM_VERSION aren't there. It may not be out completely yet, so try again in some minutes.$or_build" ;;
     *) no_download "$3" ;;
   esac
 }
@@ -232,7 +241,7 @@ missing_parts() {
 download_file() {
   file=oc-swarm-$1-linux-$arch.tar.gz
   if [ -n "$carried" ]; then
-    cp "$carried/$file" "$2" || fail "$(name_of "$1") isn't in deploy/$carried."
+    cp "$carried/$file" "$2" || fail "$(name_of "$1") isn't in $shown/$carried."
   else
     fetch "$file" "$2" "$(name_of "$1")"
   fi

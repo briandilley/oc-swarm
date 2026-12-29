@@ -5,6 +5,6 @@ set -eu
 cd "$(dirname "$0")"
 . ./common.sh
 
-[ $# = 1 ] || fail "Usage: ./deploy/sign-in-link <username>"
+[ $# = 1 ] || fail "Usage: $do_sign_in_link <username>"
 # Inside the running server, which knows its own address.
 compose exec -T server /swarm-server sign-in-link "$1"
