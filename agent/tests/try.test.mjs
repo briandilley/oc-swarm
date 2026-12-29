@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
-import { copySource, fullHeaps, tryParts } from "../try.mjs"
+import { copySource, fullHeaps, testsOf, tryParts } from "../try.mjs"
 
 const repository = fileURLToPath(new URL("../../", import.meta.url))
 const TESTED = join(repository, "target/sandbox/agent-daemon.mjs")
@@ -35,6 +35,32 @@ async function tryWith(file, before, after, parts) {
     writeFileSync(path, text)
   }
 }
+
+test("the builder only runs tests that work there", () => {
+  // It runs in Alpine, without a network. A test that needs anything else, such as a Mac or a program that Alpine doesn't
+  // have, makes it refuse every version of OpenCode. So put a new one here only if it works there, which `./check-images`
+  // tries, and otherwise into `NOT_ABOUT_OPENCODE`.
+  const { sandbox, claude, chatgpt } = testsOf(join(repository, "agent"))
+  assert.deepEqual(sandbox.sort(), [
+    "account.test.ts",
+    "apart.test.mjs",
+    "borders.test.ts",
+    "check.test.mjs",
+    "cleaning.test.ts",
+    "commands.test.ts",
+    "ending.test.ts",
+    "entries.test.ts",
+    "hooks.test.mjs",
+    "oldest.test.mjs",
+    "present.test.ts",
+    "sandbox.test.ts",
+    "shared-models.test.mjs",
+    "shared.test.ts",
+    "titles.test.mjs",
+    "usage.test.ts",
+  ])
+  assert.deepEqual([claude, chatgpt], [["claude-plans.test.mjs"], ["chatgpt.test.mjs", "requests.test.mjs"]])
+})
 
 test("an OpenCode without a hook that we use doesn't fit", async () => {
   assert.deepEqual(await tryWith("src/guidance.ts", 'hook("context"', 'hook("gone"', ["fits", "basics"]), ["fits"])

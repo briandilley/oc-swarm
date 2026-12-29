@@ -341,11 +341,12 @@ async fn riley_works_in_one_until_alex_turns_them_off() {
     assert_eq!(tower.log().await, expected);
 }
 
-/// What a Mac says about them, where agents can run like that too.
-fn on_a_mac(problem: &str) -> Backend {
+/// What a Mac says about them, where agents can run like that too. It has an answer for each.
+fn on_a_mac(problem: &str, agents: &str) -> Backend {
     Backend {
         systems: vec!["macos".into()],
-        agents: true,
+        agents: agents.is_empty(),
+        agents_problem: Some(agents.into()),
         ..accounts(problem)
     }
 }
@@ -381,7 +382,7 @@ impl Tower {
 #[tokio::test]
 async fn an_agent_runs_like_that_on_a_mac_without_containers_and_stays_there() {
     let tower = Tower::with("macos").await;
-    let mut worker = tower.connect(1, "", vec![on_a_mac("")]).await;
+    let mut worker = tower.connect(1, "", vec![on_a_mac("", "")]).await;
     // Not before an administrator wants that.
     let or_else = "or to turn on sandboxes that run directly on it";
     assert!(tower.no_agents().await.contains(or_else));
@@ -394,7 +395,7 @@ async fn an_agent_runs_like_that_on_a_mac_without_containers_and_stays_there() {
 
     // It has conversations there, so it doesn't move once Docker works.
     let both = Backends {
-        backends: vec![docker(), on_a_mac("")],
+        backends: vec![docker(), on_a_mac("", "")],
     };
     worker.send(worker_message::Body::Backends(both)).await;
     let has_docker = |host: &Value| host["backends"].as_array().unwrap().len() == 2;
@@ -414,7 +415,7 @@ async fn an_agent_runs_like_that_on_a_mac_without_containers_and_stays_there() {
 #[tokio::test]
 async fn an_agent_gets_a_container_where_there_are_some() {
     let tower = Tower::with("macos").await;
-    let mut worker = tower.connect(1, "", vec![docker(), on_a_mac("")]).await;
+    let mut worker = tower.connect(1, "", vec![docker(), on_a_mac("", "")]).await;
     done(tower.allow("elsewhere").await).await;
     done(tower.network("normal").await).await;
     done(tower.choose(ACCOUNTS).await).await;
@@ -426,12 +427,92 @@ async fn an_agent_gets_a_container_where_there_are_some() {
         problem: "Docker isn't running.".into(),
         ..docker()
     };
-    let backends = vec![broken, on_a_mac("")];
+    let backends = vec![broken, on_a_mac("", "")];
     let told = worker_message::Body::Backends(Backends { backends });
     worker.send(told).await;
     let is_broken = |host: &Value| host["backends"][0]["problem"] == "Docker isn't running.";
     tower.alex.wait_for(&tower.host, is_broken).await;
     assert!(tower.no_agents().await.contains("Docker isn't running."));
+}
+
+impl Tower {
+    /// What a Mac's worker says next, once the host shows it.
+    async fn tell(&self, worker: &mut FakeWorker, backend: Backend) {
+        // Something that changes each time.
+        let least = self.alex.json(&self.host).await["backends"][0]["leastMemoryMb"].clone();
+        let least = u32::try_from(least.as_u64().unwrap()).unwrap() + 1;
+        let backend = Backend {
+            least_memory_mb: least,
+            ..backend
+        };
+        let backends = vec![backend];
+        let told = worker_message::Body::Backends(Backends { backends });
+        worker.send(told).await;
+        let is_new = |host: &Value| host["backends"][0]["leastMemoryMb"] == least;
+        self.alex.wait_for(&self.host, is_new).await;
+    }
+}
+
+#[tokio::test]
+async fn a_mac_offers_sandboxes_and_agents_apart() {
+    let tower = Tower::with("macos").await;
+    let neither = on_a_mac("No sandboxes yet.", "No agents yet.");
+    let mut worker = tower.connect(1, "", vec![neither.clone()]).await;
+    let no = StatusCode::UNPROCESSABLE_ENTITY;
+    let reason = refused(tower.allow("elsewhere").await, no).await;
+    assert_eq!(reason, "No sandboxes yet.");
+    done(tower.network("normal").await).await;
+
+    // Only agents.
+    let agents = on_a_mac("No sandboxes yet.", "");
+    tower.tell(&mut worker, agents.clone()).await;
+    done(tower.allow("elsewhere").await).await;
+    let reason = refused(tower.choose(ACCOUNTS).await, no).await;
+    assert_eq!(reason, "No sandboxes yet.");
+
+    // Only sandboxes.
+    tower
+        .tell(&mut worker, on_a_mac("", "No agents yet."))
+        .await;
+    done(tower.choose(ACCOUNTS).await).await;
+    assert!(tower.no_agents().await.contains("can't run containers"));
+    refused(tower.sign_in_to_claude().await, StatusCode::CONFLICT).await;
+
+    // Both, and then an agent that is there already reads why it can't go on.
+    tower.tell(&mut worker, on_a_mac("", "")).await;
+    assert_eq!(tower.no_agents().await, "");
+    done(tower.sign_in_to_claude().await).await;
+    tower.tell(&mut worker, agents).await;
+    assert_eq!(tower.no_agents().await, "");
+    tower.tell(&mut worker, neither).await;
+    assert!(tower.no_agents().await.ends_with(" No agents yet."));
+}
+
+/// It said the same about both, so nobody knows whether that is still true for each.
+#[tokio::test]
+async fn an_older_worker_on_a_mac_offers_neither() {
+    let tower = Tower::with("macos").await;
+    let older = |problem| Backend {
+        agents: true,
+        agents_problem: None,
+        ..on_a_mac(problem, "")
+    };
+    let mut worker = tower.connect(1, "", vec![older("")]).await;
+    let no = StatusCode::UNPROCESSABLE_ENTITY;
+    let reason = refused(tower.allow("elsewhere").await, no).await;
+    assert!(reason.contains("too old to say"), "{reason}");
+    tower.tell(&mut worker, older("Turned off.")).await;
+    let reason = refused(tower.allow("elsewhere").await, no).await;
+    assert_eq!(reason, "Turned off.");
+
+    // It was updated, turned on, and then somebody installed the older one again.
+    tower.tell(&mut worker, on_a_mac("", "")).await;
+    done(tower.allow("elsewhere").await).await;
+    done(tower.network("normal").await).await;
+    done(tower.choose(ACCOUNTS).await).await;
+    assert_eq!(tower.no_agents().await, "");
+    tower.tell(&mut worker, older("")).await;
+    assert!(tower.no_agents().await.contains("can't run containers"));
 }
 
 /// It takes from the same as the sandboxes beside it.
@@ -443,7 +524,7 @@ async fn an_agent_like_that_counts_for_the_limits_of_the_host() {
             memory_mb: Some(memory_mb),
             ..Default::default()
         }),
-        ..on_a_mac("")
+        ..on_a_mac("", "")
     };
     let mut worker = tower.connect(1, "", vec![with(1000)]).await;
     done(tower.allow("elsewhere").await).await;
@@ -472,6 +553,7 @@ async fn an_agent_never_runs_like_that_on_linux() {
     let tower = Tower::new().await;
     let claims = Backend {
         agents: true,
+        agents_problem: Some(String::new()),
         ..accounts("")
     };
     let _worker = tower.connect(1, "another", vec![claims]).await;

@@ -12,6 +12,7 @@ and ends. Only after `start`, it stays until the sandbox ends.
 | Request | What happens |
 | --- | --- |
 | `check` | Says whether `make` and `start` could work now, and what all sandboxes may use together. For that, it runs itself for a moment in a unit with these limits |
+| `check each` | The same, but with an answer for sandboxes and one for agents. Only a worker on a Mac asks this |
 | `list` | Says which sandboxes there are, where their folders are, whether they are complete, and whether somebody's containers may use their number by now |
 | `measure` | Says how much each sandbox takes on disk |
 | `make` and an ID | Makes an account, its group, and three folders. Nothing runs in it |
@@ -59,7 +60,7 @@ Outside of that folder, only files of the account's number in the folders of `cr
 
 ## Accounts that stay
 
-**Sandboxes can't run on a Mac yet,** so `check` says no there. A copy with other paths and two fixed accounts made, started, stopped and emptied them on one with root rights, also for our worker. Nobody in the
+**Neither sandboxes nor agents can run directly on a Mac yet,** so `check each` says no to both there. `check` only says yes once both can, because older workers then offer both. A copy with other paths and two fixed accounts made, started, stopped and emptied them on one with root rights, also for our worker. Nobody in the
 background can delete an account on a Mac, not even root. So there, they are emptied and used again.
 [ADR 0067](../../docs/adr/0067-accounts-on-a-mac-stay-with-one-person.md) has the reasons.
 

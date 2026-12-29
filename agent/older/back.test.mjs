@@ -93,6 +93,7 @@ async function work(name) {
 
 test("the label names exactly the version that this goes back to", () => {
   const [older, newer] = [labelOf(OLDER), labelOf(NEWER)]
+  // Two equal versions always fail here, and the server never offers the one that it has.
   assert.notEqual(older.openCode, newer.openCode)
   assert.notEqual(older.source, newer.source)
   assert.deepEqual(newer.goesBackTo, [older.openCode])

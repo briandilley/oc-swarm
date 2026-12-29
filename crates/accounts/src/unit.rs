@@ -33,7 +33,7 @@ use nix::{
 use crate::{
     limits,
     records::Record,
-    request::{Id, Size},
+    request::{Id, Kind, Size},
     settings::is_plain,
     tools::{command, explain, output},
 };
@@ -166,6 +166,15 @@ pub fn check_limits() -> Result<(), String> {
             "systemd can't check the limits for sandboxes: {}",
             explain(SYSTEMD_RUN, &done)
         )),
+    }
+}
+
+/// Whether one that is for this could start now.
+pub fn check_kind(kind: Kind) -> Result<(), String> {
+    match kind {
+        Kind::Sandbox => check_limits(),
+        // Nothing would keep it to its allowed destinations.
+        Kind::Agent => Err("Agents can't run directly on a computer with Linux.".into()),
     }
 }
 

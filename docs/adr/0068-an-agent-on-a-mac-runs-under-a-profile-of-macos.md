@@ -88,6 +88,15 @@ ran a command in its sandbox and answered. Another session then used a newer con
 
 **Not tried:** the profile's rules for mail and `sshd` against the real services. We only tried that a daemon can't write their files.
 
+## Agents and sandboxes get an answer each
+
+An agent needs this profile, and a sandbox doesn't have one. So one can be ready for a Mac before the other. The program for accounts says for each whether
+it may run, the worker passes that on, and the server and pages only offer what has a yes. **Right now, both have a no.** If only one answer
+comes, from an older program or worker, neither may run there.
+
+An agent always works in a sandbox. So a Mac without Docker needs both. With Docker, agents run in containers anyway, and could work in
+sandboxes directly on the Mac.
+
 ## What isn't as good as in a container
 
 - **Apple calls `sandbox-exec` deprecated.** Chrome and Anthropic's own [sandbox-runtime](https://github.com/anthropic-experimental/sandbox-runtime)
@@ -97,6 +106,10 @@ ran a command in its sandbox and answered. Another session then used a newer con
   much as it wants.
 - **Command lines can be read by every account.** So keys, prompts and paths of files with logins are never in those of a daemon or of Claude
   Code. Tests look for them.
+- **OpenCode's log says `watcher callback failed` with `EMFILE`.** It isn't about too many open files, so a higher limit changes nothing. Node
+  watches folders with a service of macOS, `com.apple.FSEvents`. The profile doesn't allow that, and then Node always gives this error. We don't allow it, because
+  that service also tells about files of others. An agent doesn't miss anything: OpenCode only watches the folders of its own settings like that, and those never change while a
+  daemon runs. The files of a project are in the sandbox, and an agent reads them there each time.
 - The server's newer programs for agents are first tried in a container without a network. Without Docker, a Mac doesn't take them, and its agents go on with the one that
   came with its worker.
 

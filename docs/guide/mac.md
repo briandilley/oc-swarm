@@ -34,7 +34,8 @@ one is emptied after its sandbox, and only the same person gets it again. This i
 - **Only a person can remove them,** in Terminal on the Mac itself. We haven't tried that yet, so the commands aren't here.
 
 We followed this guide on a Mac Studio with Apple silicon, macOS 15 and Docker Desktop 4.15, up to an agent that worked in a sandbox
-there. The AI was a stand-in. **Nobody has tried the service in step 3 on any Mac yet.** We ran the worker by hand instead.
+there. The AI was a stand-in. The service in step 3 started the worker, also again after a crash and after an update. **Nobody has
+restarted a Mac with it yet.**
 
 - Through the [proxy](hosts.md#choose-how-sandboxes-connect), Git got files from GitHub over HTTPS, and SSH reached GitHub. Nobody has tried a
   database's client there.
@@ -94,7 +95,9 @@ anything else. Do all of this as that user. `sudo` needs an administrator:
    ```
 
    macOS may say that it added a background item. Leave that on. What the worker says is in
-   `/Library/Logs/swarm-worker.log`, which only you can read.
+   `/var/lib/swarm-worker/worker.log`, which only you can read. Once that has more than 10 MB, the worker only keeps the
+   end of it. If the host's page doesn't say that it's online, and there is no such file, look at `last exit code` in what
+   `launchctl print system/swarm-worker` shows. With `78`, macOS can't write that file: the folder has to belong to you.
 
 Then make [the image with tools](hosts.md#the-image-with-tools) and [add a machine](hosts.md#add-a-machine).
 
@@ -112,13 +115,12 @@ sudo launchctl kill SIGTERM system/swarm-worker
 ```
 
 **To stop** it until the Mac starts again, run `sudo launchctl bootout system/swarm-worker`. The last command
-of step 3 starts it earlier. The log only grows, so delete it now and then while the worker is stopped.
+of step 3 starts it earlier.
 
 **To remove** the host, first press "Remove" on its page while the worker runs, because it then deletes its
 sandboxes. Once `docker ps --all --filter label=swarm.host` shows none any more:
 
 ```sh
 sudo launchctl bootout system/swarm-worker
-sudo rm -r /Library/LaunchDaemons/swarm-worker.plist /Library/Logs/swarm-worker.log \
-  /usr/local/lib/swarm-worker /var/lib/swarm-worker
+sudo rm -r /Library/LaunchDaemons/swarm-worker.plist /usr/local/lib/swarm-worker /var/lib/swarm-worker
 ```

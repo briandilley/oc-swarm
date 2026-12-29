@@ -138,6 +138,8 @@ export type Backend = {
   label: string
   systems: System[]
   problem: string
+  /** Only for `DIRECT` on a Mac: why agents can't run like that, or empty if they can. `problem` is only about sandboxes. */
+  agentsProblem?: string | null
   /** What the host can't prevent, although it can be used. */
   warning: string
   images: string[]

@@ -67,10 +67,19 @@ pub fn check_room(_most: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// macOS has no limits for all sandboxes together. This says no until starting one was tried with root rights,
-/// so that no worker offers it.
+/// Older workers only ask this, and offer both if it says yes.
 pub fn check_limits() -> Result<(), String> {
-    Err("Sandboxes can't run directly on a Mac yet.".into())
+    check_kind(Kind::Sandbox)?;
+    check_kind(Kind::Agent)
+}
+
+/// macOS has no limits for all sandboxes together. This says no until enough was tried with root rights, so that
+/// no worker offers it.
+pub fn check_kind(kind: Kind) -> Result<(), String> {
+    Err(match kind {
+        Kind::Sandbox => "Sandboxes can't run directly on a Mac yet.".into(),
+        Kind::Agent => "Agents can't run directly on a Mac yet.".into(),
+    })
 }
 
 /// Waits until nobody watches the last time that this sandbox ran.

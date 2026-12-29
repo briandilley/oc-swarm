@@ -43,7 +43,7 @@ pub use limits::CHECK;
 pub use programs::END;
 use ranges::Ranges;
 use records::{Record, Records};
-use request::{Id, Request, VERSION};
+use request::{Id, Kind, Request, VERSION};
 use settings::Settings;
 pub use unit::{RUN, WAIT, become_helper};
 
@@ -116,8 +116,14 @@ fn work(worker: &UnixStream) -> Result<Done, String> {
     let request = Request::read(worker)?;
     let records = Records::open(Path::new(RECORDS))?;
     let lines = match request {
-        Request::Check => {
-            accounts::check(&settings)?;
+        Request::Check | Request::CheckEach => {
+            let each = if request == Request::CheckEach {
+                accounts::check_computer(&settings)?;
+                each(unit::check_kind)
+            } else {
+                accounts::check(&settings)?;
+                String::new()
+            };
             let (most, all) = (settings.most_accounts, &settings.all);
             let counts = if ACCOUNTS_STAY {
                 let (accounts, spent) = accounts::count(&records)?;
@@ -126,7 +132,7 @@ fn work(worker: &UnixStream) -> Result<Done, String> {
                 String::new()
             };
             format!(
-                "most-accounts {most}\nall-memory {}\nall-processes {}\nall-processors {}\n{counts}{END_OF_LIST}\n",
+                "most-accounts {most}\nall-memory {}\nall-processes {}\nall-processors {}\n{counts}{each}{END_OF_LIST}\n",
                 all.memory, all.processes, all.processors
             )
         }
@@ -199,6 +205,16 @@ pub fn check_limits() -> Result<(), String> {
     fine.and(written.map_err(|error| error.to_string()))
 }
 
+/// Lines such as `sandboxes ok` or `agents problem This doesn't work.`
+fn each(check: impl Fn(Kind) -> Result<(), String>) -> String {
+    let kinds = [("sandboxes", Kind::Sandbox), ("agents", Kind::Agent)];
+    let lines = kinds.map(|(name, kind)| match check(kind) {
+        Ok(()) => format!("{name} ok\n"),
+        Err(problem) => format!("{name} problem {}\n", one_line(&problem)),
+    });
+    lines.concat()
+}
+
 fn refusal(problem: &str) -> String {
     format!("{VERSION} problem {}\n", one_line(problem))
 }
@@ -207,4 +223,29 @@ fn one_line(problem: &str) -> String {
     let words = problem.split(|letter: char| letter.is_whitespace() || letter.is_control());
     let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
     words.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_for_sandboxes_and_agents_apart() {
+        let only_agents = |kind| match kind {
+            Kind::Sandbox => Err("Not\nagents ok\nyet.".into()),
+            Kind::Agent => Ok(()),
+        };
+        let expected = "sandboxes problem Not agents ok yet.\nagents ok\n";
+        assert_eq!(each(only_agents), expected);
+    }
+
+    /// Whoever changes this has tried it with root rights first, see ADR 0068.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nothing_runs_directly_on_a_mac_yet() {
+        let expected = "sandboxes problem Sandboxes can't run directly on a Mac yet.\n\
+                        agents problem Agents can't run directly on a Mac yet.\n";
+        assert_eq!(each(unit::check_kind), expected);
+        assert!(unit::check_limits().is_err());
+    }
 }

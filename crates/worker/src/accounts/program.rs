@@ -75,6 +75,19 @@ pub struct Size {
     pub percent: u32,
 }
 
+/// What the program says about this computer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Checked {
+    /// What all sandboxes may use together.
+    pub most: Limits,
+    /// What an administrator should know about the accounts.
+    pub used_up: Option<String>,
+    /// Why sandboxes can't run here, if so.
+    pub problem: Option<String>,
+    /// The same for agents, or empty if they can. Missing where they never can.
+    pub agents_problem: Option<String>,
+}
+
 impl Program {
     pub fn at(socket: &Path) -> Self {
         Self {
@@ -83,11 +96,25 @@ impl Program {
         }
     }
 
-    /// Whether sandboxes could be made and started now, what all of them may use together, and what an
-    /// administrator should know about the accounts.
-    pub async fn check(&self) -> Result<(Limits, Option<String>), Failure> {
-        let lines = self.ask("check", LONGEST_CHECK).await?;
-        Ok((limits(&lines)?, used_up(&lines)?))
+    /// Whether sandboxes and agents could be made and started now. An older program on a Mac doesn't know that
+    /// request, and refuses it. So neither can.
+    pub async fn check(&self) -> Result<Checked, Failure> {
+        let is_mac = self.system == System::MacOs;
+        let request = if is_mac { "check each" } else { "check" };
+        let lines = self.ask(request, LONGEST_CHECK).await?;
+        let (problem, agents_problem) = if is_mac {
+            let sandboxes = problem_of(&lines, "sandboxes")?;
+            let agents = problem_of(&lines, "agents")?;
+            (sandboxes, Some(agents.unwrap_or_default()))
+        } else {
+            (None, None)
+        };
+        Ok(Checked {
+            most: limits(&lines)?,
+            used_up: used_up(&lines)?,
+            problem,
+            agents_problem,
+        })
     }
 
     pub async fn list(&self) -> Result<HashMap<String, Account>, Failure> {
@@ -334,6 +361,20 @@ fn number(lines: &str, name: &str) -> anyhow::Result<Option<u32>> {
     number.with_context(|| format!("an unusable number of accounts: {name}"))
 }
 
+/// From lines such as `agents ok` or `agents problem This doesn't work.` Never yes without such a line.
+fn problem_of(lines: &str, kind: &str) -> anyhow::Result<Option<String>> {
+    let mut found = complete(lines)?.filter_map(|line| line.split_once(' '));
+    let said = found.find(|(first, _)| *first == kind);
+    let (_, said) = said.with_context(|| format!("nothing says whether {kind} can run"))?;
+    match said.split_once(' ').unwrap_or((said, "")) {
+        ("ok", "") => Ok(None),
+        ("problem", why) if !why.trim().is_empty() => {
+            Ok(Some(why.chars().filter(|one| !one.is_control()).collect()))
+        }
+        _ => bail!("an unusable answer about {kind}: {said:?}"),
+    }
+}
+
 /// Accounts stay on a Mac, so it can run out of them. This tells an administrator before that.
 fn used_up(lines: &str) -> anyhow::Result<Option<String>> {
     let number = |name| number(lines, name);
@@ -462,6 +503,63 @@ mod tests {
         for (from, to) in [("20", "-1"), ("all-memory ", "memory "), ("4096", "")] {
             assert!(limits(&good.replacen(from, to, 1)).is_err(), "{from}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_mac_answers_for_sandboxes_and_agents_apart() {
+        const LIMITS: &str =
+            "most-accounts 5\nall-memory 4096\nall-processes 4000\nall-processors 200\n";
+        let ask = async |system, says: String| {
+            let folder = tempfile::tempdir().unwrap();
+            let socket = folder.path().join("socket");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let heard = tokio::spawn(async move {
+                let (mut worker, _) = listener.accept().await.unwrap();
+                let mut said = vec![0; 100];
+                let length = worker.read(&mut said).await.unwrap();
+                worker.write_all(says.as_bytes()).await.unwrap();
+                String::from_utf8(said[..length].into()).unwrap()
+            });
+            let answer = Program { socket, system }.check().await;
+            let answer = answer.map(|one| (one.problem, one.agents_problem));
+            (heard.await.unwrap(), answer)
+        };
+        let some = |text: &str| Some(text.to_owned());
+        for (lines, expected) in [
+            ("sandboxes ok\nagents ok\n", (None, some(""))),
+            (
+                "sandboxes problem Not yet.\nagents ok\n",
+                (some("Not yet."), some("")),
+            ),
+            (
+                "sandboxes ok\nagents problem Not yet.\n",
+                (None, some("Not yet.")),
+            ),
+        ] {
+            let (heard, answer) = ask(System::MacOs, format!("1 ok\n{LIMITS}{lines}end\n")).await;
+            assert_eq!(heard, "1 check each\n");
+            assert_eq!(answer.unwrap(), expected, "{lines}");
+        }
+        // What isn't said clearly is never a yes.
+        for lines in [
+            "",
+            "sandboxes ok\n",
+            "agents ok\n",
+            "sandboxes ok\nagents\n",
+            "sandboxes ok\nagents okay\n",
+            "sandboxes ok\nagents ok then\n",
+            "sandboxes ok\nagents problem\n",
+            "sandboxes problem \nagents ok\n",
+        ] {
+            let (_, answer) = ask(System::MacOs, format!("1 ok\n{LIMITS}{lines}end\n")).await;
+            assert!(matches!(answer, Err(Failure::Unexpected(_))), "{lines}");
+        }
+        let older = "1 problem The program for accounts doesn't know this request.\n";
+        let (_, answer) = ask(System::MacOs, older.into()).await;
+        assert!(matches!(answer, Err(Failure::Explained(_))));
+
+        let (heard, answer) = ask(System::Linux, format!("1 ok\n{LIMITS}end\n")).await;
+        assert_eq!((&*heard, answer.unwrap()), ("1 check\n", (None, None)));
     }
 
     #[test]

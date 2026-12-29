@@ -17,14 +17,12 @@ use std::{
 
 use anyhow::anyhow;
 use async_trait::async_trait;
-use program::{Account, LONGEST_LOOK, Program, Size, Stage, too_slow};
+use program::{Account, Checked, LONGEST_LOOK, Program, Size, Stage, too_slow};
 use relay::Relay;
 use swarm_protocol::{
     SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
     streams::{self, End},
-    v1::{
-        AskFolders, HelperReply, HelperRequest, Limits, NetworkKind, helper_reply, helper_request,
-    },
+    v1::{AskFolders, HelperReply, HelperRequest, NetworkKind, helper_reply, helper_request},
 };
 pub use system::SOCKET;
 use system::{AGENTS, GIT_SETTINGS, Uses, why_it_ended};
@@ -36,8 +34,8 @@ use tokio::{
 
 use crate::{
     backend::{
-        About, Activity, Backend, Condition, Failure, Folders, Found, Io, NormalNetwork, OwnNode,
-        Programs, Readiness, Spec, System,
+        About, Activity, Backend, Condition, Failure, Folders, Found, Io, OwnNode, Programs,
+        Readiness, Spec, System,
     },
     claude,
     links::NOT_RUNNING,
@@ -82,9 +80,6 @@ pub struct Accounts {
     known: Mutex<HashMap<String, Account>>,
     checks: sync::Mutex<Checks>,
 }
-
-/// What all sandboxes may use together, and what an administrator should know about the accounts.
-type Checked = (Limits, Option<String>);
 
 /// Whether sandboxes could start here. Finding that out can take half a minute on a busy host, so it
 /// goes on after `readiness` has answered.
@@ -297,16 +292,26 @@ impl Backend for Accounts {
     async fn readiness(&self) -> Readiness {
         // At the same time, because each may take almost as long as this may.
         let (accounts, limits) = tokio::join!(self.look(), self.try_limits());
-        let (most, used_up, problem) = match accounts.and(limits) {
-            Ok((limits, used_up)) => (Some(limits), used_up, None),
-            Err(failure) => (None, None, Some(failure.describe())),
+        let state = match accounts.and(limits) {
+            Ok(checked) => Readiness {
+                problem: checked.problem,
+                agents_problem: checked.agents_problem,
+                warning: checked.used_up,
+                most: Some(checked.most),
+                ..Default::default()
+            },
+            Err(failure) => {
+                let problem = failure.describe();
+                Readiness {
+                    agents_problem: AGENTS.map(|_| problem.clone()),
+                    problem: Some(problem),
+                    ..Default::default()
+                }
+            }
         };
         Readiness {
-            problem,
-            warning: used_up.or_else(system::warning),
-            most,
-            normal_network: NormalNetwork::default(),
-            ..Default::default()
+            warning: state.warning.or_else(system::warning),
+            ..state
         }
     }
 

@@ -61,7 +61,7 @@ export class Accounts {
     const each = (about: (id: string, folder: string) => string) => [...this.made].map(([id, { folder }]) => about(id, folder))
     switch (request) {
       case "check":
-        return say("most-accounts 5", "all-memory 16384", "all-processes 4000", "all-processors 800", "end")
+        return say("most-accounts 5", "all-memory 16384", "all-processes 4000", "all-processors 800", "sandboxes ok", "agents ok", "end")
       case "list":
         return say(...each((id, folder) => `${id} ready folder=${folder}`), "end")
       case "measure":

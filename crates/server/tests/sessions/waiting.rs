@@ -439,7 +439,13 @@ async fn an_agent_stops_if_there_is_no_place_for_its_sandbox_any_more() {
     allow(&place, &session, &question).await;
     let sandbox = place.sandbox(&session).await;
     wait_for_sleeping(&place, &sandbox, "1").await;
-    let asked = place.asked.all().len();
+    // Without questions for a title. The other session may ask for its own again, because OpenCode
+    // drops one that comes in a bad moment.
+    let by_agents = || {
+        let asked = place.asked.all().into_iter();
+        asked.filter(|(_, one)| one["tools"].is_array()).count()
+    };
+    let asked = by_agents();
 
     // Both go on with a smaller share, until one of them ends by itself.
     place.share(3, 1).await;
@@ -449,7 +455,7 @@ async fn an_agent_stops_if_there_is_no_place_for_its_sandbox_any_more() {
     assert!(reason.contains("your running sandbox limit"), "{reason}");
     let entries = turn(&place, &session, 0).await;
     assert!(of(&entries, "text").is_empty(), "{entries:?}");
-    assert_eq!(place.asked.all().len(), asked);
+    assert_eq!(by_agents(), asked);
 
     // The next prompt waits for the same, and goes on once there is a place.
     place.prompt(&session, "say: Back").await;

@@ -159,10 +159,15 @@ async fn answer(mut worker: UnixStream, state: Arc<Mutex<State>>, folder: PathBu
                 let lines: String = state.accounts.iter().map(line).collect();
                 format!("1 ok\n{lines}end\n")
             }
-            ["check"] => {
+            // A Mac wants an answer for each kind.
+            ["check"] | ["check", "each"] => {
                 let limits =
                     "most-accounts 20\nall-memory 4096\nall-processes 4000\nall-processors 200";
-                format!("1 ok\n{limits}\nend\n")
+                let each = match words.len() {
+                    1 => "",
+                    _ => "sandboxes ok\nagents ok\n",
+                };
+                format!("1 ok\n{limits}\n{each}end\n")
             }
             ["measure"] => {
                 let lines = state.accounts.keys().map(|id| format!("{id} 4096\n"));

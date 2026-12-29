@@ -1,6 +1,7 @@
 mod connection;
 mod guard;
 mod lock;
+mod log;
 mod open_files;
 mod pinned;
 mod state;
@@ -26,7 +27,7 @@ use swarm_worker::{
     accounts::{self, Accounts},
     agents::Program,
     awake,
-    backend::{Backend, Programs, Readiness},
+    backend::{About, Backend, Programs, Readiness},
     claude::{Claude, Source},
     docker::Docker,
     keeper::{Backends, Keeper, clear_out},
@@ -156,6 +157,9 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
             Command::Run { only_own_agent } => {
                 let state = State::load(&settings.state_dir)?;
                 let _only = state::claim(&settings.state_dir)?;
+                if cfg!(target_os = "macos") {
+                    log::keep_short(settings.state_dir.join("worker.log"));
+                }
                 run(state, &settings.state_dir, only_own_agent, ending).await
             }
             Command::Move { server } => move_to(&settings.state_dir, server).await,
@@ -165,7 +169,7 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
                 disk_gb,
             } => {
                 let folder = virtual_machines(&settings.state_dir);
-                let (worker, programs) = (std::env::current_exe()?, Programs(folders()));
+                let (worker, programs) = (own_file()?, Programs(folders()));
                 let files = files.as_deref();
                 image::prepare(&folder, &worker, &programs, &name, files, disk_gb).await?;
                 println!("Ready. Choose {name} as the image on a machine's settings page.");
@@ -425,9 +429,16 @@ fn stand_ins(mut network: Network) -> Network {
     network
 }
 
+/// This program itself. A link may lead to it, and to another version later. Linux says where
+/// the link led at the start, but macOS only names the link.
+fn own_file() -> std::io::Result<PathBuf> {
+    let named = std::env::current_exe()?;
+    Ok(named.canonicalize().unwrap_or(named))
+}
+
 /// Where to find the programs that run in sandboxes.
 fn folders() -> Vec<PathBuf> {
-    let folder = std::env::current_exe().unwrap_or_default();
+    let folder = own_file().unwrap_or_default();
     let folder = folder.parent().unwrap_or(Path::new("."));
     match std::env::var_os("SWARM_HELPER_DIR") {
         Some(chosen) => vec![chosen.into()],
@@ -446,7 +457,7 @@ fn backends(host: &str, folder: &Path, outside: &Arc<Outside>) -> anyhow::Result
     let docker = Docker::new(host, folders()).guarded_by(move || guard.keep());
     let docker: Arc<dyn Backend> = Arc::new(docker);
     // Also where it can't work, because it says why.
-    let worker = std::env::current_exe()?;
+    let worker = own_file()?;
     let qemu = Arc::new(Qemu::new(
         virtual_machines(folder),
         host,
@@ -480,32 +491,39 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             problem: Some(format!("{} doesn't answer on this host.", about.label)),
             ..Default::default()
         });
-        let normal = state.normal_network;
-        let mut networks = about.networks.to_vec();
-        if normal.problem.is_some() {
-            networks.retain(|one| *one != v1::NetworkKind::Normal);
-        }
-        all.push(v1::Backend {
-            name: (*name).into(),
-            label: about.label.into(),
-            systems: about.systems.iter().copied().map(String::from).collect(),
-            problem: state.problem.unwrap_or_default(),
-            warning: state.warning.unwrap_or_default(),
-            images: state.images,
-            containers: about.containers,
-            agents: about.agents.is_some(),
-            least_memory_mb: about.least_memory_mb,
-            networks: networks.into_iter().map(Into::into).collect(),
-            normal_network_problem: normal.problem.unwrap_or_default(),
-            normal_network_warning: normal.warning.unwrap_or_default(),
-            proxy_only_images: state.proxy_only_images,
-            device_problem: state.device_problem.unwrap_or_default(),
-            most: state.most,
-        });
+        all.push(tell(name, about, state));
     }
     // The one that keeps the least apart comes last.
     all.sort_by_key(|one| (one.name == ACCOUNTS, one.label.clone()));
     all
+}
+
+fn tell(name: &str, about: About, state: Readiness) -> v1::Backend {
+    let normal = state.normal_network;
+    let mut networks = about.networks.to_vec();
+    if normal.problem.is_some() {
+        networks.retain(|one| *one != v1::NetworkKind::Normal);
+    }
+    // Older servers only read this, and let nothing run where there is a problem.
+    let agents_can = about.containers || state.agents_problem.as_deref() == Some("");
+    v1::Backend {
+        name: name.into(),
+        label: about.label.into(),
+        systems: about.systems.iter().copied().map(String::from).collect(),
+        problem: state.problem.unwrap_or_default(),
+        warning: state.warning.unwrap_or_default(),
+        images: state.images,
+        containers: about.containers,
+        agents: about.agents.is_some() && agents_can,
+        agents_problem: state.agents_problem,
+        least_memory_mb: about.least_memory_mb,
+        networks: networks.into_iter().map(Into::into).collect(),
+        normal_network_problem: normal.problem.unwrap_or_default(),
+        normal_network_warning: normal.warning.unwrap_or_default(),
+        proxy_only_images: state.proxy_only_images,
+        device_problem: state.device_problem.unwrap_or_default(),
+        most: state.most,
+    }
 }
 
 /// Notices when someone fixes a problem here, or adds an image.
@@ -525,4 +543,65 @@ fn random_fraction() -> f64 {
     let mut byte = [0];
     getrandom::fill(&mut byte).expect("the system can't supply random numbers");
     f64::from(byte[0]) / 255.0
+}
+
+#[cfg(test)]
+mod tests {
+    use swarm_worker::backend::System;
+
+    use super::*;
+
+    /// An older server offers both if there is no problem, and agents only if `agents` says so.
+    #[test]
+    fn an_older_server_never_offers_more_than_works() {
+        let on_a_mac = |problem: Option<&str>, agents: Option<&str>| {
+            let about = About {
+                label: "Directly on the host",
+                systems: &["macos"],
+                containers: false,
+                agents: Some(System::MacOs),
+                least_memory_mb: 64,
+                networks: &[],
+            };
+            let state = Readiness {
+                problem: problem.map(Into::into),
+                agents_problem: agents.map(Into::into),
+                ..Default::default()
+            };
+            let told = tell(ACCOUNTS, about, state);
+            assert_eq!(told.agents_problem.as_deref(), agents);
+            (told.problem.is_empty(), told.agents)
+        };
+        assert_eq!(on_a_mac(None, Some("")), (true, true));
+        assert_eq!(on_a_mac(None, Some("Not yet.")), (true, false));
+        // Then it offers neither, because it takes the problem for one of both.
+        assert_eq!(on_a_mac(Some("Not yet."), Some("")), (false, true));
+        assert_eq!(on_a_mac(Some("No answer."), None), (false, false));
+    }
+
+    /// As after an update, when a link leads to the version that runs.
+    #[test]
+    fn programs_are_beside_the_worker_and_not_beside_a_link_to_it() {
+        let place = tempfile::tempdir().unwrap();
+        let link = place.path().join("swarm-worker");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &link).unwrap();
+        let of_link = std::process::Command::new(&link)
+            .args([
+                "--exact",
+                "tests::says_its_folder",
+                "--nocapture",
+                "--ignored",
+            ])
+            .output()
+            .unwrap();
+        let real = folders()[0].display().to_string();
+        let said = String::from_utf8_lossy(&of_link.stdout).into_owned();
+        assert!(said.contains(&format!("folder: {real}\n")), "{said}");
+    }
+
+    #[test]
+    #[ignore = "only for the test above, which runs it through a link"]
+    fn says_its_folder() {
+        println!("\nfolder: {}", folders()[0].display());
+    }
 }
