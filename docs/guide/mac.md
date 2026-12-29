@@ -4,8 +4,8 @@ A Mac with Docker can be a host too. Its sandboxes are Linux containers, as on a
 can't use Xcode, so agents can't build iPhone apps there yet.** [Virtual machines](virtual-machines.md)
 and sandboxes [directly on the host](directly-on-a-host.md) also need a Linux host.
 
-Some of our tests run with Docker Desktop on a Mac with an Intel processor. **Nobody has tried a Mac with
-Apple silicon yet, or the service below on any Mac.**
+Some of our tests run with Docker Desktop on a Mac with an Intel processor. On one with Apple silicon, we have
+built the worker, but **nobody has used one as a host yet, or tried the service below on any Mac.**
 
 There is no download for a Mac yet, so you build the worker yourself.
 
@@ -26,11 +26,16 @@ Install and set up this first:
   the worker starts by itself, but no password protects the Mac's disk.
 
 The worker runs as the user who runs Docker there, and not as root. Best, nobody uses that account for
-anything else. Do all of this as that user, in the folder of this project. `sudo` needs an administrator:
+anything else. Do all of this as that user. `sudo` needs an administrator:
 
-1. Build the worker with the first three commands of [Run the worker by hand](hosts.md#run-the-worker-by-hand), and install it:
+1. Get the files, then build the worker and install it. Stay in this folder for the other steps:
 
    ```sh
+   git clone https://github.com/briandilley/oc-swarm.git
+   cd oc-swarm
+   ./crates/helper/build
+   (cd agent && npm ci && npm run build)
+   cargo build --release -p swarm-worker
    sudo mkdir -p /usr/local/lib/swarm-worker /var/lib/swarm-worker
    sudo install target/release/swarm-worker target/sandbox/* /usr/local/lib/swarm-worker
    sudo chown -R "$(whoami)" /var/lib/swarm-worker
@@ -59,11 +64,15 @@ anything else. Do all of this as that user, in the folder of this project. `sudo
 
 Then make [the image with tools](hosts.md#the-image-with-tools) and [add a machine](hosts.md#add-a-machine).
 
-**To update** the worker, build it again, and run this. It saves people's logins, ends, and the new one
-starts by itself. Containers go on meanwhile. Agents that are at work stop, and wait for their owner's next
-prompt:
+**To update** the worker, [update the server first](updates.md). Then run this in the folder from step 1, with the version
+that the server shows. The last command has the worker save people's logins and end, and the new one starts by itself.
+Containers go on meanwhile. Agents that are at work stop, and wait for their owner's next prompt:
 
 ```sh
+./update 0.1.0-beta.2
+./crates/helper/build
+(cd agent && npm ci && npm run build)
+cargo build --release -p swarm-worker
 sudo install target/release/swarm-worker target/sandbox/* /usr/local/lib/swarm-worker
 sudo launchctl kill SIGTERM system/swarm-worker
 ```

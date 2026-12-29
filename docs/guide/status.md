@@ -31,7 +31,8 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 - Servers and hosts with an ARM processor. Each version has downloads for them, but nobody has run those yet
 - `./deploy/host` on Fedora and other systems with SELinux, and with Docker as a snap
-- A Mac with Apple silicon as a host, or the service for Macs. Sandboxes on a Mac are Linux containers
+- A Mac with Apple silicon as a host, where we have only built the worker so far, or the service for Macs. Sandboxes on a Mac are
+  Linux containers
 - OpenCode Mobile on Android
 - OpenCode Desktop. It doesn't load the plugin
 
