@@ -129,7 +129,7 @@ li strong { color: var(--text); }
 
 .split { display: grid; gap: 2rem 3rem; }
 .text-first > div:first-child { display: grid; gap: 1.1rem; align-content: center; }
-.start > div { display: grid; gap: 1.1rem; align-content: start; justify-items: start; }
+.start > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.1rem; align-content: start; justify-items: start; }
 .start > div > .commands { margin-top: 0; width: 100%; }
 
 /* What only some people need. */
