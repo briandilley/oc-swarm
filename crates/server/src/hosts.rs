@@ -165,10 +165,15 @@ impl From<v1::Backend> for Backend {
         // Nobody may take them for something safer, whatever the host calls them.
         if told.name == ACCOUNTS {
             let networks = networks.filter_map(NetworkKind::told);
+            // They run on the host's own system, so it's only ever one.
+            let system = match &told.systems[..] {
+                [only] if only == System::MacOs.key() => System::MacOs,
+                _ => System::Linux,
+            };
             return Self {
                 name: ACCOUNTS.into(),
                 label: DIRECTLY.into(),
-                systems: vec![System::Linux],
+                systems: vec![system],
                 networks: networks.filter(|one| *one == NetworkKind::Normal).collect(),
                 problem: explain(&told.problem),
                 warning: explain(&told.warning),

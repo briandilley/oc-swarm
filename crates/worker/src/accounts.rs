@@ -292,7 +292,10 @@ impl Backend for Accounts {
     fn about(&self) -> About {
         About {
             label: "Directly on the host",
-            systems: &["linux"],
+            systems: match System::HOST {
+                System::Linux => &["linux"],
+                System::MacOs => &["macos"],
+            },
             containers: false,
             least_memory_mb: LEAST_MEMORY_MB,
             networks: &[NetworkKind::Normal],
@@ -387,7 +390,7 @@ impl Backend for Accounts {
         }
         ensure_not_daemon(sandbox)?;
         let folder = self.notes.add(sandbox)?;
-        self.program.make(&sandbox.id).await?;
+        self.program.make(&sandbox.id, &sandbox.owner).await?;
         self.look_again().await?;
         let first = notes::first_start(&folder)?;
         self.run(&sandbox.id, &folder).await?;

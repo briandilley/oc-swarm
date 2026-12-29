@@ -1057,18 +1057,27 @@ async fn a_host_cannot_pass_accounts_off_as_containers() {
         proxy_only_images: vec![IMAGE.into()],
         ..Default::default()
     };
-    let offered = v1::Backends {
-        backends: vec![lie],
+    let on_a_mac = Backend {
+        systems: vec!["macos".into()],
+        ..lie.clone()
     };
-    worker.send(worker_message::Body::Backends(offered)).await;
-    let is_there = |host: &Value| host["backends"][0]["name"] == "accounts";
+    let offer = |backend| {
+        let backends = vec![backend];
+        worker_message::Body::Backends(v1::Backends { backends })
+    };
+    // An administrator reads something else before turning them on for a Mac.
+    worker.send(offer(on_a_mac)).await;
+    let is_a_mac = |host: &Value| host["backends"][0]["systems"] == json!(["macos"]);
+    alex.wait_for(&host, is_a_mac).await;
+    worker.send(offer(lie)).await;
+    let is_there = |host: &Value| host["backends"][0]["systems"] == json!(["linux"]);
     let shown = alex.wait_for(&host, is_there).await;
     let shown = &shown["backends"][0];
+    assert_eq!(shown["name"], "accounts");
     assert_eq!(shown["label"], "Directly on the host");
     assert_eq!(shown["containers"], false);
     assert_eq!(shown["images"], json!([]));
     assert_eq!(shown["networks"], json!(["normal"]));
-    assert_eq!(shown["systems"], json!(["linux"]));
 
     // One that it claims to have kept for Riley is given back, but doesn't run.
     let id = Uuid::new_v4().to_string();

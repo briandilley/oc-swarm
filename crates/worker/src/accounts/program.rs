@@ -19,7 +19,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::backend::Failure;
+use crate::backend::{Failure, System};
 
 /// Fixed, and only root can put something there.
 pub const SOCKET: &str = "/run/swarm-accounts.sock";
@@ -55,6 +55,7 @@ const TOO_SLOW: &str = "The program that makes accounts for sandboxes takes too 
 #[derive(Clone)]
 pub struct Program {
     socket: PathBuf,
+    system: System,
 }
 
 /// A sandbox's account.
@@ -88,8 +89,10 @@ pub struct Size {
 
 impl Program {
     pub fn at(socket: &Path) -> Self {
-        let socket = socket.into();
-        Self { socket }
+        Self {
+            socket: socket.into(),
+            system: System::HOST,
+        }
     }
 
     /// Whether sandboxes could be made and started now, and what all of them may use together.
@@ -103,8 +106,14 @@ impl Program {
         Ok(accounts(&lines)?)
     }
 
-    pub async fn make(&self, id: &str) -> Result<(), Failure> {
-        self.change("make", id).await
+    /// Accounts on a Mac can't be deleted. So the program there asks whose sandbox it is, and only gives
+    /// an account to its own person again.
+    pub async fn make(&self, id: &str, owner: &str) -> Result<(), Failure> {
+        let request = match self.system {
+            System::Linux => format!("make {}", valid(id)?),
+            System::MacOs => format!("make {} {}", valid(id)?, valid(owner)?),
+        };
+        self.ask(&request, LONGEST_REQUEST).await.map(drop)
     }
 
     /// Returns once nothing runs in the account any more.
@@ -219,7 +228,7 @@ fn has_systemd() -> bool {
 /// The program knows IDs only in this form.
 fn valid(id: &str) -> anyhow::Result<&str> {
     let is_valid = Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id);
-    ensure!(is_valid, "a sandbox has an unusable ID");
+    ensure!(is_valid, "a sandbox or its owner has an unusable ID");
     Ok(id)
 }
 
@@ -516,6 +525,36 @@ mod tests {
         let mut rest = String::new();
         stream.read_to_string(&mut rest).await.unwrap();
         assert_eq!(rest, "1 ok\nhello");
+    }
+
+    #[tokio::test]
+    async fn a_mac_also_hears_whose_sandbox_it_is() {
+        for (system, line) in [
+            (System::Linux, format!("1 make {ONE}\n")),
+            (System::MacOs, format!("1 make {ONE} {TWO}\n")),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let socket = folder.path().join("socket");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let heard = tokio::spawn(async move {
+                let (mut worker, _) = listener.accept().await.unwrap();
+                let mut said = vec![0; 200];
+                let length = worker.read(&mut said).await.unwrap();
+                worker.write_all(b"1 ok\n").await.unwrap();
+                String::from_utf8(said[..length].into()).unwrap()
+            });
+            let program = Program { socket, system };
+            program.make(ONE, TWO).await.unwrap();
+            assert_eq!(heard.await.unwrap(), line);
+        }
+        let mac = Program {
+            socket: "/nowhere".into(),
+            system: System::MacOs,
+        };
+        for owner in ["", "riley", &format!("{TWO} x"), &TWO.to_uppercase()] {
+            let refused = mac.make(ONE, owner).await;
+            assert!(matches!(refused, Err(Failure::Unexpected(_))), "{owner}");
+        }
     }
 
     #[tokio::test]
