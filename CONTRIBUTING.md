@@ -20,6 +20,7 @@ containers, and there run a second time with virtual machines. To do that yourse
 | `plugin` | The plugin for OpenCode, in TypeScript |
 | `web` | The web pages, in TypeScript with React and Mantine |
 | `deploy` | Scripts and containers for running all of it |
+| `site` | The [website](https://briandilley.github.io/oc-swarm/), in plain HTML and CSS |
 
 To see changes to the web pages as you make them, start the server with `./deploy/start`. Then run `npm install` and
 `npm run dev` in `web/`, and use Chrome or Firefox.
@@ -29,6 +30,24 @@ To see changes to the web pages as you make them, start the server with `./deplo
 GitHub runs the quick part of `./check` for every pull request and every push to `main`: formatting, linting, types, the guides, and
 the tests that need no sandboxes. It has no secrets and can only read. It leaves out the tests of sandboxes, sessions, virtual machines
 and the web pages, so say in the pull request which of those you ran. Before a version comes out, `./release` runs all of them.
+
+## The website
+
+It is one page without a framework, and takes its pictures from `docs/pictures`. To see it, put it into a folder, and open
+`target/site/index.html` in a browser:
+
+```sh
+site/build target/site
+node docs/check.mjs
+```
+
+The second command finds dead links. If the first terminal picture or the headline changes, also take the picture again that other
+pages show with a link to the website. This needs `npm ci` and `npx playwright install chromium` in `web/` once:
+
+```sh
+cd web
+npx playwright screenshot --viewport-size=1200,630 "file://$PWD/../site/preview.html" ../site/preview.png
+```
 
 ## Releases
 

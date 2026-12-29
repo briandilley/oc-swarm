@@ -31,6 +31,27 @@ for (const file of ["README.md", "CONTRIBUTING.md", ...guides]) {
   }
 }
 
+const [OURS, SITE] = ["https://github.com/briandilley/oc-swarm/blob/main/", "https://briandilley.github.io/oc-swarm/"]
+/** Where `site/build` takes a file of the website from. */
+const sourceOf = (path) =>
+  path.startsWith("pictures/") ? `docs/${path}` : path === "icon.svg" ? "web/public/icon.svg" : `site/${path || "index.html"}`
+
+for (const file of ["site/index.html", "site/404.html"]) {
+  for (const [, kind, link] of read(file).matchAll(/ (href|src|srcset|content)="([^"]*)"/g)) {
+    if (kind === "content" && !link.startsWith(SITE)) continue
+    const ours = link.startsWith(OURS)
+    const [path, part] = link.replace(OURS, "").replace(SITE, "").replace(/^\/oc-swarm\//, "").split("#")
+    if (/^[a-z]+:/.test(path)) {
+      if (kind !== "href") problems.push(`${file}: ${link} comes from another server`)
+      continue
+    }
+    const to = ours ? path : sourceOf(path)
+    if (!existsSync(to)) problems.push(`${file}: ${link} doesn't exist`)
+    else if (part && !(ours ? anchorsOf(to).has(part) : read(to).includes(` id="${part}"`)))
+      problems.push(`${file}: ${link} has no such heading`)
+  }
+}
+
 const all = guides.map(read).join("\n")
 const commands = new Set([...read("plugin/src/tui.tsx").matchAll(/"(swarm(?:-[a-z]+)*)"/g)].map(([, name]) => name))
 const settings = new Set([...read("deploy/start").matchAll(/\$\{(SWARM_[A-Z_]+)(?=[:}-])/g)].map(([, name]) => name))

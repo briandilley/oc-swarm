@@ -12,18 +12,22 @@ own commands, keys and looks. Guides explain it there first.
 
 ## Documentation
 
-People read `README.md` and `docs/guide/`. A change isn't done until they match it, in the same commit or pull request:
+People read `README.md`, `docs/guide/` and the website in `site/`. A change isn't done until they match it, in the same commit or
+pull request:
 
 - **What people see or do changed** (a page, a button, a command, a setting, a limit): change its guide. Use the exact words from the
   screen.
 - **Something new:** put it where its reader looks for it, and link it from `docs/guide/README.md`. Only what sets the swarm apart goes
-  into `README.md`.
+  into `README.md` and onto the website.
+- **The website** only says what the README and the guides say, in the same words, and links to them for the rest. It uses their
+  pictures and loads nothing from other servers. Its part "What works today" has to match `docs/guide/status.md`.
 - **A page or OpenCode looks different:** take its picture again, with `npm run pictures` in `web/`, or `plugin/pictures/run`. Look at the
   picture before you commit it.
 - **Something was tried for real, or a limit went away:** change `docs/guide/status.md`. Never claim more there than was tried.
 
 Guides say how things are now, not how they were. Reasons go into `docs/adr/`, parts and protocols into `docs/architecture.md`.
-`node docs/check.mjs` finds dead links, missing pictures, and commands and settings that no guide names. `./check` runs it too.
+`node docs/check.mjs` finds dead links and missing pictures, also on the website, and commands and settings that no guide names.
+`./check` runs it too.
 
 ## Agent skills
 

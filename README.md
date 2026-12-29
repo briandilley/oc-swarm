@@ -16,8 +16,8 @@ sessions and AI accounts. You host all of it yourself, and it's [open source](LI
 > **This is early.** Expect changes, and keep backups. Only share it with people you trust. [What works today](docs/guide/status.md)
 > says what was tried for real, what only our tests have done, and what is planned.
 
-[Install](#install) · [Your first agent](#your-first-agent) · [What it does](#what-it-does) · [How it works](#how-it-works) ·
-[Guides](docs/guide/README.md)
+[Website](https://briandilley.github.io/oc-swarm/) · [Install](#install) · [Your first agent](#your-first-agent) ·
+[What it does](#what-it-does) · [How it works](#how-it-works) · [Guides](docs/guide/README.md)
 
 ## Why
 
