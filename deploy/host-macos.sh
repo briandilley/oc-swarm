@@ -39,6 +39,29 @@ workers() {
   }'
 }
 
+# One at a time. macOS has no flock, so this is a folder with the process in it, where only this user can write. Nothing
+# takes it away at the end: whoever comes next sees that the process is gone.
+only_one() {
+  lock=$(getconf DARWIN_USER_TEMP_DIR)swarm-worker.host
+  if mkdir "$lock" 2>/dev/null; then
+    echo $$ > "$lock/process"
+    return
+  fi
+  # Of several that want to take it over, only one gets this.
+  if mkdir "$lock/taking" 2>/dev/null; then
+    holder=$(cat "$lock/process" 2>/dev/null) || holder=
+    # Somebody may have made the folder just now, and writes this next.
+    [ -n "$holder" ] || { sleep 1 && holder=$(cat "$lock/process" 2>/dev/null); } || holder=
+    if [ "$holder" = $$ ] || ! ps -ww -p "${holder:-0}" -o args= 2>/dev/null | grep -q host; then
+      echo $$ > "$lock/process"
+      rmdir "$lock/taking"
+      return
+    fi
+    rmdir "$lock/taking"
+  fi
+  fail "This runs already, in another terminal. If it doesn't, delete the folder $lock, and run this again."
+}
+
 check_computer() {
   # In Terminal under Rosetta, uname says that this is a Mac with an Intel processor.
   [ "$(uname -m)" = arm64 ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] ||
