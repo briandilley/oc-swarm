@@ -63,10 +63,14 @@ struct Tower {
 
 impl Tower {
     async fn new() -> Self {
+        Self::with("linux").await
+    }
+
+    async fn with(system: &str) -> Self {
         let (database, server, alex) = set_up().await;
         let (_, riley) = invite(&server, &alex, "riley").await;
         let host = add_host(&alex, "Tower").await;
-        let settings = add_machine(&alex, &host, "Linux", "linux").await;
+        let settings = add_machine(&alex, &host, "Linux", system).await;
         set_access(&alex, &settings, &person(&alex, "riley").await, true).await;
         let machine = format!("/machines/{}", id(&settings));
         Self {
@@ -335,6 +339,115 @@ async fn riley_works_in_one_until_alex_turns_them_off() {
     let off = ["alex", OFF, "1 sandbox stopped"];
     let expected = [["alex", ON, ELSEWHERE], off, ["alex", ON, ELSEWHERE]];
     assert_eq!(tower.log().await, expected);
+}
+
+/// What a Mac says about them, where agents can run like that too.
+fn on_a_mac(problem: &str) -> Backend {
+    Backend {
+        systems: vec!["macos".into()],
+        agents: true,
+        ..accounts(problem)
+    }
+}
+
+impl Tower {
+    /// Why Riley can't have an agent on the machine, if so.
+    async fn no_agents(&self) -> String {
+        let shown = self.riley.json(&self.machine).await;
+        shown["noAgents"].as_str().unwrap_or_default().into()
+    }
+
+    async fn sign_in_to_claude(&self) -> Response {
+        let machine = id(&self.settings);
+        let new = json!({ "machineId": machine, "name": "Mine" });
+        self.riley.post("/claude-plans", new).await
+    }
+
+    /// The agent daemon that the server wants next, if any.
+    async fn agent(worker: &mut FakeWorker, wanted: Wanted) -> String {
+        let asked = async {
+            loop {
+                let list = worker.list().await.sandboxes;
+                let agent = list.into_iter().find(|one| one.agent.is_some());
+                if let Some(agent) = agent.filter(|one| one.wanted() == wanted) {
+                    return agent.backend;
+                }
+            }
+        };
+        timeout(Duration::from_secs(20), asked).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn an_agent_runs_like_that_on_a_mac_without_containers_and_stays_there() {
+    let tower = Tower::with("macos").await;
+    let mut worker = tower.connect(1, "", vec![on_a_mac("")]).await;
+    // Not before an administrator wants that.
+    let or_else = "or to turn on sandboxes that run directly on it";
+    assert!(tower.no_agents().await.contains(or_else));
+    done(tower.allow("elsewhere").await).await;
+    done(tower.network("normal").await).await;
+    done(tower.choose(ACCOUNTS).await).await;
+    assert_eq!(tower.no_agents().await, "");
+    done(tower.sign_in_to_claude().await).await;
+    assert_eq!(Tower::agent(&mut worker, Wanted::Running).await, ACCOUNTS);
+
+    // It has conversations there, so it doesn't move once Docker works.
+    let both = Backends {
+        backends: vec![docker(), on_a_mac("")],
+    };
+    worker.send(worker_message::Body::Backends(both)).await;
+    let has_docker = |host: &Value| host["backends"].as_array().unwrap().len() == 2;
+    tower.alex.wait_for(&tower.host, has_docker).await;
+    assert_eq!(tower.no_agents().await, "");
+    assert_eq!(Tower::agent(&mut worker, Wanted::Running).await, ACCOUNTS);
+
+    tower.turn_off().await;
+    assert_eq!(Tower::agent(&mut worker, Wanted::Stopped).await, ACCOUNTS);
+    let off = "Your agent on this machine runs directly on its computer, and an administrator has \
+        turned that off.";
+    assert_eq!(tower.no_agents().await, off);
+    let again = refused(tower.sign_in_to_claude().await, StatusCode::CONFLICT);
+    assert_eq!(again.await, off);
+}
+
+#[tokio::test]
+async fn an_agent_gets_a_container_where_there_are_some() {
+    let tower = Tower::with("macos").await;
+    let mut worker = tower.connect(1, "", vec![docker(), on_a_mac("")]).await;
+    done(tower.allow("elsewhere").await).await;
+    done(tower.network("normal").await).await;
+    done(tower.choose(ACCOUNTS).await).await;
+    done(tower.sign_in_to_claude().await).await;
+    assert_eq!(Tower::agent(&mut worker, Wanted::Running).await, "docker");
+
+    // It waits for Docker, because it can't take its conversations along.
+    let broken = Backend {
+        problem: "Docker isn't running.".into(),
+        ..docker()
+    };
+    let backends = vec![broken, on_a_mac("")];
+    let told = worker_message::Body::Backends(Backends { backends });
+    worker.send(told).await;
+    let is_broken = |host: &Value| host["backends"][0]["problem"] == "Docker isn't running.";
+    tower.alex.wait_for(&tower.host, is_broken).await;
+    assert!(tower.no_agents().await.contains("Docker isn't running."));
+}
+
+/// Nothing keeps an agent to its allowed destinations there, whatever a host says.
+#[tokio::test]
+async fn an_agent_never_runs_like_that_on_linux() {
+    let tower = Tower::new().await;
+    let claims = Backend {
+        agents: true,
+        ..accounts("")
+    };
+    let _worker = tower.connect(1, "another", vec![claims]).await;
+    done(tower.allow("elsewhere").await).await;
+    done(tower.network("normal").await).await;
+    done(tower.choose(ACCOUNTS).await).await;
+    assert!(tower.no_agents().await.contains("can't run containers"));
+    refused(tower.sign_in_to_claude().await, StatusCode::CONFLICT).await;
 }
 
 /// Its sandbox would start by itself as soon as there is a place, and keep the prompt waiting for days.

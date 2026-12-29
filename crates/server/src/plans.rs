@@ -14,7 +14,7 @@ use crate::{
     access::usable_machine,
     agents::Agents,
     claude,
-    hosts::{Hosts, Machine, lock_host, lock_host_of_machine},
+    hosts::{Hosts, lock_host, lock_host_of_machine, place_of_agent},
     identity::SignedIn,
     limits::Capacity,
     live::Update,
@@ -227,8 +227,8 @@ impl Plans {
         let Some(host) = lock_host_of_machine(change, machine).await? else {
             return Ok(Err(Denied::Missing));
         };
-        let machine = match may_sign_in(change, by, machine).await? {
-            Ok(machine) => machine,
+        let place = match may_sign_in(change, by, machine).await? {
+            Ok(place) => place,
             Err(denied) => return Ok(Err(denied)),
         };
         if !self.hosts.is_online(host) {
@@ -251,7 +251,7 @@ impl Plans {
         )
         .bind(host)
         .bind(by.user_id)
-        .bind(&machine.sandboxes.backend)
+        .bind(place)
         .fetch_one(change)
         .await?;
         Ok(Ok((host, agent)))
@@ -301,19 +301,18 @@ impl Plans {
 }
 
 /// Decides who may sign in to their own plans on a machine's host: everyone who may use that
-/// machine, because their agents run there. Nothing else decides this.
+/// machine, because their agents run there. Nothing else decides this. Returns the backend for their agent.
 async fn may_sign_in(
     change: &mut PgConnection,
     by: &SignedIn,
     machine: Uuid,
-) -> sqlx::Result<Result<Machine, Denied>> {
-    let Some(machine) = usable_machine(change, by.user_id, machine).await? else {
+) -> sqlx::Result<Result<String, Denied>> {
+    let Some(machine) = usable_machine(&mut *change, by.user_id, machine).await? else {
         return Ok(Err(Denied::Missing));
     };
-    Ok(match machine.why_no_agents(by) {
-        Some(reason) => Err(Denied::Unavailable(reason)),
-        None => Ok(machine),
-    })
+    let has = place_of_agent(change, machine.host_id, by.user_id).await?;
+    let place = machine.place_for_agent(by, has.as_deref());
+    Ok(place.map(Into::into).map_err(Denied::Unavailable))
 }
 
 /// Why a session on this machine's host can't use an AI connection, if it is a plan. Lock

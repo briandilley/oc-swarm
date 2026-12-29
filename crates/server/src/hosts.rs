@@ -108,9 +108,12 @@ pub struct Backend {
     /// Empty if it downloads whatever it is asked for.
     #[serde(default)]
     images: Vec<String>,
-    /// Whether it uses container images, as agent daemons need.
+    /// Whether it uses container images. Agent daemons can run there.
     #[serde(default)]
     containers: bool,
+    /// Whether they can run there without those.
+    #[serde(default)]
+    agents: bool,
     /// The least that a sandbox can have.
     #[serde(default)]
     least_memory_mb: u32,
@@ -179,6 +182,8 @@ impl From<v1::Backend> for Backend {
                 warning: explain(&told.warning),
                 images: Vec::new(),
                 containers: false,
+                // Nothing keeps them to their allowed destinations on Linux.
+                agents: told.agents && system == System::MacOs,
                 least_memory_mb: told.least_memory_mb,
                 normal_network_problem: explain(&told.normal_network_problem),
                 normal_network_warning: explain(&told.normal_network_warning),
@@ -202,6 +207,7 @@ impl From<v1::Backend> for Backend {
             warning: explain(&told.warning),
             images: images(&told.images),
             containers: told.containers,
+            agents: false,
             least_memory_mb: told.least_memory_mb,
             normal_network_problem: explain(&told.normal_network_problem),
             normal_network_warning: explain(&told.normal_network_warning),
@@ -583,36 +589,88 @@ impl SandboxSettings {
     }
 }
 
+impl Hosts {
+    /// Where the agent daemons of a person are, for each host that has one.
+    pub async fn agents_of(&self, by: &SignedIn) -> sqlx::Result<HashMap<Uuid, String>> {
+        let all = sqlx::query_as("SELECT host_id, backend FROM agents WHERE owner_id = $1");
+        let all: Vec<(Uuid, String)> = all.bind(by.user_id).fetch_all(self.pool()).await?;
+        Ok(all.into_iter().collect())
+    }
+}
+
 impl Machine {
     pub fn takes_new_work(&self) -> bool {
         !self.draining && !self.host_draining
     }
 
-    /// Why no agent can work there, if so. Agent daemons come as a container image,
-    /// whatever makes the machine's own sandboxes. But they work in those.
-    pub fn why_no_agents(&self, reader: &SignedIn) -> Option<String> {
-        let mut fitting = self.host_backends.iter().filter(|one| one.containers);
-        let problem = match fitting.clone().next() {
-            Some(_) if fitting.any(|one| one.problem.is_empty()) => {
-                let not_set_up = if reader.administrator {
-                    "Set up sandboxes for this machine first, on its page under Hosts."
-                } else {
-                    "An administrator has to set up this machine first."
-                };
-                let is_set_up = self.sandboxes.backend.is_some();
-                return (!is_set_up).then(|| not_set_up.into());
-            }
-            Some(first) => &first.problem,
-            None => "",
-        };
+    /// The backend for a person's agent daemon there, or why no agent of theirs can work on this machine.
+    /// It works in the machine's sandboxes, whatever makes those. The daemon itself runs in a container if
+    /// the host can do that, and otherwise directly on it, if an administrator has turned that on.
+    ///
+    /// `has` is where the daemon is already. It stays there, because its conversations do too.
+    pub fn place_for_agent(&self, reader: &SignedIn, has: Option<&str>) -> Result<&str, String> {
+        let place = self.place_on_host(has)?;
+        if self.sandboxes.backend.is_some() {
+            Ok(place)
+        } else if reader.administrator {
+            Err("Set up sandboxes for this machine first, on its page under Hosts.".into())
+        } else {
+            Err("An administrator has to set up this machine first.".into())
+        }
+    }
+
+    fn place_on_host(&self, has: Option<&str>) -> Result<&str, String> {
+        let on_host = self.host_backends.iter().find(|one| one.agents);
+        if has == Some(ACCOUNTS) {
+            return match on_host {
+                _ if !self.host_direct => Err(direct::AGENT_OFF.into()),
+                Some(one) if one.problem.is_empty() => Ok(ACCOUNTS),
+                Some(one) => Err(format!("{AGENT_IS_ON_HOST} {}", one.problem)),
+                None => Err(format!(
+                    "{AGENT_IS_ON_HOST} Its worker can't do that any more."
+                )),
+            };
+        }
+        let own = |one: &&Backend| self.sandboxes.backend.as_ref() == Some(&one.name);
+        let mut in_containers: Vec<_> = self.host_backends.iter().collect();
+        in_containers.retain(|one| one.containers);
+        in_containers.sort_by_key(|one| (!own(one), &one.name));
+        if let Some(one) = in_containers.iter().find(|one| one.problem.is_empty()) {
+            return Ok(&one.name);
+        }
+        let on_host = on_host.filter(|one| has.is_none() && one.problem.is_empty());
+        if on_host.is_some() && self.host_direct {
+            return Ok(ACCOUNTS);
+        }
+        let problem = in_containers.first().map_or("", |one| &one.problem);
         let space = if problem.is_empty() { "" } else { " " };
-        Some(format!(
+        let or_else = if on_host.is_some() {
+            ", or to turn on sandboxes that run directly on it"
+        } else {
+            ""
+        };
+        Err(format!(
             "Agents can't work on this machine, because its host can't run containers.{space}\
              {problem} Choose another machine, or ask an administrator to get Docker running on \
-             this one's host."
+             this one's host{or_else}."
         ))
     }
 }
+
+/// Where the agent daemon of a person is on a host, if they have one.
+pub async fn place_of_agent(
+    from: impl PgExecutor<'_>,
+    host: Uuid,
+    owner: Uuid,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT backend FROM agents WHERE host_id = $1 AND owner_id = $2")
+        .bind(host)
+        .bind(owner)
+        .fetch_optional(from)
+        .await
+}
+
+const AGENT_IS_ON_HOST: &str = "Your agent on this machine runs directly on its computer.";
 
 pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
         h.draining AS host_draining, backend, image, cpu_millis, memory_mb,

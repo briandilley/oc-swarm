@@ -1,5 +1,7 @@
 //! What people see of the machines they may use.
 
+use std::collections::HashMap;
+
 use axum::{
     Json, Router,
     extract::State,
@@ -70,7 +72,9 @@ impl MachineView {
         personal: Vec<Personal>,
         opening: Opening,
         hosts: &Hosts,
+        agents: &HashMap<Uuid, String>,
     ) -> Self {
+        let has = agents.get(&machine.host_id).map(String::as_str);
         let state = if !hosts.is_online(machine.host_id) {
             MachineState::Offline
         } else if !machine.takes_new_work() {
@@ -79,7 +83,7 @@ impl MachineView {
             MachineState::Online
         };
         Self {
-            no_agents: machine.why_no_agents(by),
+            no_agents: machine.place_for_agent(by, has).err(),
             id: machine.id,
             name: machine.name,
             system: machine.system,
@@ -115,9 +119,10 @@ pub async fn list(
     let machines = access.machines(by.user_id).await?;
     let openings = sandboxes.openings(&by, &machines).await?;
     let mut personal = sandboxes.personal(&by, &machines).await?;
+    let agents = hosts.agents_of(&by).await?;
     let view = |(machine, opening): (Machine, Opening)| {
         let personal = personal.remove(&machine.id).unwrap_or_default();
-        MachineView::new(&by, machine, personal, opening, &hosts)
+        MachineView::new(&by, machine, personal, opening, &hosts, &agents)
     };
     let all = machines.into_iter().zip(openings).map(view);
     Ok(Json(all.collect()))
@@ -137,8 +142,9 @@ async fn show(
     let opening = opening.ok_or(Problem::NOT_FOUND)?;
     let personal = sandboxes.personal(&by, one).await?.remove(&machine.id);
     let personal = personal.unwrap_or_default();
+    let agents = hosts.agents_of(&by).await?;
     Ok(Json(MachineView::new(
-        &by, machine, personal, opening, &hosts,
+        &by, machine, personal, opening, &hosts, &agents,
     )))
 }
 

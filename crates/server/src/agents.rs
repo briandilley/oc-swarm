@@ -29,7 +29,7 @@ use crate::{
     ai::{AiConnections, Dropped},
     background, chatgpt, claude,
     claude_sign_in::{Daemon, which},
-    comeback,
+    comeback, direct,
     folders::Folders,
     history::{self, drop_prompts, lock_session},
     hosts::{Hosts, lock_host},
@@ -1883,6 +1883,7 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
         cpu_millis: i32,
         memory_mb: i32,
         active: bool,
+        host_direct: bool,
         logins_unchecked: bool,
         wanted_program: Option<Vec<u8>>,
         program_asked: i64,
@@ -1890,6 +1891,7 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT a.id, owner_id, backend, a.cpu_millis, a.memory_mb, logins_unchecked,
              a.id IN (SELECT id FROM active_agents) AS active, program_asked,
+             h.direct AS host_direct,
              CASE WHEN NOT only_own_program THEN a.wanted_program END AS wanted_program
          FROM agents a JOIN hosts h ON h.id = host_id WHERE host_id = $1",
     )
@@ -1953,7 +1955,7 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
         id: row.id.to_string(),
         owner_id: row.owner_id.to_string(),
         machine_id: String::new(),
-        wanted: if row.active {
+        wanted: if row.active && direct::why_not(&row.backend, row.host_direct, None).is_none() {
             Wanted::Running
         } else {
             Wanted::Stopped

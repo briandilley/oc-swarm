@@ -14,11 +14,11 @@ use crate::{
     agents::{Agents, Changes, KeyHolder, delete_unneeded},
     background,
     delegations::{self, Counted},
-    folders,
+    direct, folders,
     follower::Follower,
     git,
     history::{Unread, drop_prompts, lock_session},
-    hosts::lock_host_of_machine,
+    hosts::{lock_host_of_machine, place_of_agent},
     identity::SignedIn,
     limits::AgentSize,
     live::Update,
@@ -337,9 +337,11 @@ impl Sessions {
             Ok(ready) => ready,
             Err(denied) => return Ok(Err(denied)),
         };
-        if let Some(reason) = machine.why_no_agents(by) {
-            return Ok(Err(Denied::Unavailable(reason)));
-        }
+        let has = place_of_agent(&mut *change, host, by.user_id).await?;
+        let place = match machine.place_for_agent(by, has.as_deref()) {
+            Ok(place) => place,
+            Err(reason) => return Ok(Err(Denied::Unavailable(reason))),
+        };
         if let Some(connection) = new.git_connection {
             // A personal one has its own switch.
             let is_new = new.sandbox.is_none();
@@ -371,7 +373,7 @@ impl Sessions {
         )
         .bind(host)
         .bind(by.user_id)
-        .bind(&machine.sandboxes.backend)
+        .bind(place)
         .bind(machine.id)
         .bind(&machine.name)
         .bind(sandbox)
@@ -474,11 +476,12 @@ impl Sessions {
         let Some(host) = lock_host_of_machine(&mut change, machine).await? else {
             return Ok(Err(Denied::Missing));
         };
-        if usable_machine(&mut *change, by.user_id, machine)
-            .await?
-            .is_none()
-        {
+        let Some(usable) = usable_machine(&mut *change, by.user_id, machine).await? else {
             return Ok(Denied::unavailable("You can't use this machine any more."));
+        };
+        let has = place_of_agent(&mut *change, host, by.user_id).await?;
+        if has.is_some_and(|has| direct::why_not(&has, usable.host_direct, None).is_some()) {
+            return Ok(Denied::unavailable(direct::AGENT_OFF));
         }
         if !self.sandboxes.hosts.is_online(host) {
             return Ok(Denied::unavailable("This machine is offline."));

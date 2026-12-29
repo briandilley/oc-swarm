@@ -34,6 +34,8 @@ const SERVER_IS_HERE: &str = "The swarm's server runs on this computer too. Turn
      and read what that means.";
 pub const OFF: &str = "An administrator has turned off sandboxes that run directly on the \
      computer of this machine.";
+pub const AGENT_OFF: &str = "Your agent on this machine runs directly on its computer, and an \
+     administrator has turned that off.";
 const ONLY_PROXY: &str = "This sandbox runs directly on the computer of its machine, where it \
      always has the normal network. The machine only allows the proxy now.";
 
@@ -182,19 +184,23 @@ pub async fn stop_those_in(change: &mut PgConnection, place: Uuid) -> sqlx::Resu
     .fetch_all(&mut *change)
     .await?;
     let ids: Vec<Uuid> = stopped.iter().map(|(id, _)| *id).collect();
-    // At once, also those that wait, which change below. Nobody can start one meanwhile.
-    sqlx::query(
-        "SELECT 1 FROM sessions s JOIN sandboxes b ON b.id = sandbox_id
-             JOIN machines m ON m.id = b.machine_id
-         WHERE $1 IN (host_id, m.id) AND b.backend = $2
-             AND (b.id = ANY($3) OR waits_since IS NOT NULL)
+    // At once, also those that wait, which change below. Nobody can start one meanwhile. If an agent itself
+    // runs like that, it stops too, whatever its sandboxes are. All agents in one are its owner's.
+    let with_agents: Vec<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT CASE WHEN s.agent_id IN (SELECT id FROM agents WHERE host_id = $1 AND backend = $2)
+             THEN b.id END
+         FROM sessions s JOIN sandboxes b ON b.id = sandbox_id JOIN machines m ON m.id = b.machine_id
+         WHERE $1 IN (host_id, m.id) AND (
+             s.agent_id IN (SELECT id FROM agents WHERE host_id = $1 AND backend = $2)
+             OR b.backend = $2 AND (b.id = ANY($3) OR waits_since IS NOT NULL))
          ORDER BY s.id FOR UPDATE OF s",
     )
     .bind(place)
     .bind(ACCOUNTS)
     .bind(&ids)
-    .execute(&mut *change)
+    .fetch_all(&mut *change)
     .await?;
+    let ids: Vec<Uuid> = with_agents.into_iter().flatten().chain(ids).collect();
     stop_in_sandboxes(change, &ids, Because::Direct).await?;
     // Nothing may start by itself once they are on again.
     sqlx::query(
@@ -203,7 +209,8 @@ pub async fn stop_those_in(change: &mut PgConnection, place: Uuid) -> sqlx::Resu
          WHERE id IN (
              SELECT s.id FROM sessions s JOIN sandboxes b ON b.id = sandbox_id
                  JOIN machines m ON m.id = b.machine_id
-             WHERE $1 IN (host_id, m.id) AND b.backend = $2 AND waits_since IS NOT NULL)",
+             WHERE $1 IN (host_id, m.id) AND waits_since IS NOT NULL AND (b.backend = $2
+                 OR s.agent_id IN (SELECT id FROM agents WHERE host_id = $1 AND backend = $2)))",
     )
     .bind(place)
     .bind(ACCOUNTS)

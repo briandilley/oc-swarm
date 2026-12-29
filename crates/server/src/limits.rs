@@ -415,11 +415,13 @@ impl Capacity {
         .bind(ACCOUNTS)
         .fetch_all(&mut *change)
         .await?;
-        let agents: Vec<(Uuid, i32, i32)> = sqlx::query_as(
-            "SELECT host_id, cpu_millis, memory_mb FROM agents a WHERE host_id = ANY($1)
-                 AND id IN (SELECT id FROM active_agents)",
+        let agents: Vec<(Uuid, i32, i32, bool, bool)> = sqlx::query_as(
+            "SELECT host_id, cpu_millis, memory_mb, id IN (SELECT id FROM active_agents),
+                 backend = $2
+             FROM agents WHERE host_id = ANY($1)",
         )
         .bind(hosts)
+        .bind(ACCOUNTS)
         .fetch_all(&mut *change)
         .await?;
         let exceptions = Exceptions::on(change, hosts).await?;
@@ -479,7 +481,14 @@ impl Capacity {
                 }
             }
         }
-        for (host, cpu_millis, memory_mb) in agents {
+        for (host, cpu_millis, memory_mb, active, direct) in agents {
+            if let Some(host) = all.hosts.get_mut(&host).filter(|_| direct) {
+                // It has one of the accounts there, also while it doesn't run.
+                host.direct_taken.sandboxes += 1;
+            }
+            if !active {
+                continue;
+            }
             let agent = Need {
                 cpu_millis: cpu_millis.unsigned_abs(),
                 memory_mb: memory_mb.unsigned_abs(),
