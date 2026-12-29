@@ -7,7 +7,7 @@ use anyhow::{Context, bail};
 use crate::{Computer, system};
 
 /// All that `docs/guide/server.md` explains, with what each one does.
-const KNOWN: [(&str, &str); 20] = [
+const KNOWN: [(&str, &str); 21] = [
     (
         "SWARM_OPEN_TO",
         "Who can open the server: network, or only this computer",
@@ -66,6 +66,10 @@ const KNOWN: [(&str, &str); 20] = [
     (
         "SWARM_FILES_FROM",
         "Your own copy of the files of each version",
+    ),
+    (
+        "SWARM_RELEASES_FROM",
+        "Your own copy of what GitHub says about versions",
     ),
 ];
 /// These name a file or a folder, and the scripts work in another folder than people.
@@ -166,14 +170,7 @@ impl<'a> Settings<'a> {
 
     /// All at once, because the power may go.
     fn write(&self, text: &str) -> anyhow::Result<()> {
-        let new = self.computer.folder.join(".env.new");
-        let write = || {
-            let _ = fs::remove_file(&new);
-            system::write_new(&new, text.as_bytes(), false)?;
-            fs::rename(&new, self.file())?;
-            system::write_out(&self.computer.folder)
-        };
-        write().with_context(|| {
+        system::write_all_at_once(&self.file(), text.as_bytes()).with_context(|| {
             format!(
                 "The settings can't be written to {}. Is the disk full?",
                 self.file().display()
@@ -291,7 +288,8 @@ mod tests {
                 }
             }
         }
-        used.insert("SWARM_PHONES_MOST".into());
+        // One is only in a comment's form there, and this program itself reads the other.
+        used.extend(["SWARM_PHONES_MOST", "SWARM_RELEASES_FROM"].map(str::to_owned));
         used.retain(|name| !INNER.contains(&name.as_str()));
         let known: std::collections::BTreeSet<_> =
             KNOWN.iter().map(|(name, _)| (*name).to_owned()).collect();

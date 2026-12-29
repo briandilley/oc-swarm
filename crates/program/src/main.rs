@@ -1,11 +1,13 @@
 //! `oc-swarm` installs, updates and looks after a server and a host on this computer. How that works is in the scripts of
 //! `deploy/`, which it carries. ADR 0069 says why.
 
+mod github;
 mod release;
 mod scripts;
 mod settings;
 mod status;
 mod system;
+mod update;
 
 use std::{
     env,
@@ -42,6 +44,20 @@ enum Task {
         /// The key is lost. Deletes what was saved with it, such as AI keys, and makes a new one. It asks first
         #[arg(long)]
         replace_encryption_key: bool,
+    },
+    /// Bring this program and the server to a newer version, after a backup
+    #[command(
+        after_help = "oc-swarm update                 the newest version of what this computer follows\n\
+        oc-swarm update stable          follow stable versions from now on\n\
+        oc-swarm update beta            follow betas, which come first\n\
+        oc-swarm update 0.1.0-beta.7    exactly this version"
+    )]
+    Update {
+        #[arg(value_name = "stable | beta | VERSION")]
+        to: Option<String>,
+        /// The program from before starts the new one with this, so it always has to work.
+        #[arg(long, hide = true)]
+        rest: bool,
     },
     /// Say what runs on this computer, and which version
     Status,
@@ -142,6 +158,14 @@ impl Computer {
             (Some(_), _) => Server::Stopped,
             _ => Server::Missing,
         }
+    }
+
+    /// Whether a restore or an update ended in the middle. The scripts write that down, and each of them goes on from there.
+    fn is_unfinished(&self) -> bool {
+        let secrets = self.folder.join("secrets");
+        ["restoring", "going-back"]
+            .iter()
+            .any(|note| secrets.join(note).exists())
     }
 
     /// The version and the commit of the server's image. A failed update puts the older one back, so nothing else has to
@@ -345,6 +369,7 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
             let option = flag(replace_encryption_key, "--replace-encryption-key");
             start_server(computer, &release, option.as_slice())
         }
+        Some(Task::Update { to, rest }) => update::update(computer, &release, to.as_deref(), rest),
         Some(Task::Status) => status::show(computer, &release),
         Some(Task::Settings { setting }) => {
             let Some(setting) = setting else {

@@ -1,0 +1,298 @@
+//! Brings this program and then the server to a newer version. Nothing starts that by itself.
+
+use std::{
+    env, fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, bail};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    Computer, Server, check_docker,
+    github::{GitHub, NO_CURL, Version, curl},
+    not_of_others,
+    release::Release,
+    scripts::Scripts,
+    settings::Settings,
+    system,
+};
+
+const INSTALL: &str = "curl -fsSL https://ocswarm.com/install | sh";
+/// Nothing in there is larger. Without a limit, a small file could fill the disk.
+const LARGEST: u64 = 200 << 20;
+
+/// What people can ask for.
+enum Wanted {
+    Newest { beta: bool },
+    Exactly(String),
+}
+
+/// `rest` is for a program that the one from before has just started. Every later version has to understand that.
+pub fn update(
+    computer: &mut Computer,
+    release: &Release,
+    wanted: Option<&str>,
+    rest: bool,
+) -> anyhow::Result<()> {
+    if !release.is_published() {
+        bail!(
+            "Somebody built this program themselves, so it can't know what is newer. Nothing was changed. This installs a \
+             published one, which goes on with your server:\n  {INSTALL}"
+        );
+    }
+    not_of_others(computer)?;
+    computer.make_folder()?;
+    let _only_one = system::lock(&computer.folder.join("update.lock"))?
+        .context("An update runs already, in another terminal. Nothing was changed.")?;
+    let github = GitHub::of(computer)?;
+    if !rest
+        && let Some(wanted) = wanted_by(computer, release, wanted)?
+        && let Some(program) = update_program(computer, release, &github, &wanted)?
+    {
+        // The new one brings the server to its own version, with its own scripts.
+        let mut command = std::process::Command::new(&program);
+        let error = system::become_command(command.args(["update", "--rest"]));
+        return Err(anyhow::Error::from(error).context(format!(
+                "The new program {} doesn't start. The server runs as before. Install it again:\n  {INSTALL}",
+                program.display()
+            )));
+    }
+    update_server(computer, release, &github)
+}
+
+/// Remembers the choice between stable versions and betas. Without one, a beta follows betas.
+fn wanted_by(
+    computer: &Computer,
+    release: &Release,
+    wanted: Option<&str>,
+) -> anyhow::Result<Option<Wanted>> {
+    let file = computer.folder.join("follows");
+    let beta = match wanted {
+        Some("stable") => false,
+        Some("beta") => true,
+        Some(version) => {
+            return Ok(Some(Wanted::Exactly(
+                version.trim_start_matches('v').into(),
+            )));
+        }
+        None => match fs::read_to_string(&file).unwrap_or_default().trim() {
+            "stable" => false,
+            "beta" => true,
+            _ => release.version().contains("-beta."),
+        },
+    };
+    if wanted.is_some() {
+        fs::write(&file, if beta { "beta\n" } else { "stable\n" })
+            .context("Your choice can't be saved. Is the disk full?")?;
+    }
+    Ok(Some(Wanted::Newest { beta }))
+}
+
+/// Returns where the new program is, or nothing if this one goes on.
+fn update_program(
+    computer: &Computer,
+    release: &Release,
+    github: &GitHub,
+    wanted: &Wanted,
+) -> anyhow::Result<Option<PathBuf>> {
+    let here = release.version();
+    let (name, kind) = match wanted {
+        Wanted::Exactly(name) => (name.clone(), None),
+        Wanted::Newest { beta } => {
+            let kind = if *beta { "beta" } else { "stable version" };
+            let Some(name) = github.newest(*beta)? else {
+                println!("There is no {kind} yet, so this program keeps {here}.");
+                return Ok(None);
+            };
+            (name, Some(kind))
+        }
+    };
+    if name == here {
+        match kind {
+            Some(kind) => println!("This program is the newest {kind} already: {here}"),
+            None => println!("This program has version {here} already."),
+        }
+        return Ok(None);
+    }
+    let version = github.version(&name)?;
+    // An older server can't use a newer database, and a beta can have more than a stable version that came out later.
+    if !github.has_all(release.commit(), &version.commit)? {
+        let Some(kind) = kind else {
+            bail!(
+                "Version {here} has something that {name} doesn't have, so this doesn't go back to it. Nothing was changed."
+            );
+        };
+        println!(
+            "This program keeps {here}, because the newest {kind}, {name}, doesn't have all of that."
+        );
+        return Ok(None);
+    }
+    if version.download("server", system::PROCESSOR)?.is_none() {
+        bail!("Version {name} has nothing for this kind of computer. Nothing was changed.");
+    }
+    // Not a link to it, which macOS would name here.
+    let program = env::current_exe().and_then(|program| program.canonicalize());
+    let program = program.context("This program doesn't find itself")?;
+    // It would undo this, or keep a second one.
+    if program
+        .components()
+        .any(|part| part.as_os_str() == "Cellar")
+    {
+        println!(
+            "Version {name} is out. Homebrew looks after this program, so get it with this, and then run oc-swarm update \
+             again:\n  brew upgrade oc-swarm\n"
+        );
+        return Ok(None);
+    }
+    let new = get_program(computer, github, &version)?;
+    let replaced = system::replace_program(&new, &program);
+    let _ = fs::remove_file(&new);
+    replaced?;
+    println!("This program has version {name} now. Before, it was {here}.");
+    Ok(Some(program))
+}
+
+/// Downloads the program into a folder that only this user can change, and checks it before anything runs.
+fn get_program(computer: &Computer, github: &GitHub, version: &Version) -> anyhow::Result<PathBuf> {
+    let Some(download) = version.download(system::PROGRAM, system::PROCESSOR)? else {
+        bail!(
+            "Version {} has no program oc-swarm for this kind of computer. Nothing was changed.",
+            version.name
+        );
+    };
+    let folder = computer.folder.join("download");
+    let _ = fs::remove_dir_all(&folder);
+    system::make_private(&folder)?;
+    let archive = folder.join("archive");
+    let name = format!("oc-swarm-{}-{}.tar.gz", system::NAME, system::PROCESSOR);
+    println!(
+        "Downloading the program oc-swarm, version {}. That is {} MB.",
+        version.name,
+        download.size.div_ceil(1_000_000)
+    );
+    let address = github.file(&version.name, &name);
+    let status = curl(&address)
+        .args([
+            "-f",
+            "--retry",
+            "3",
+            "--max-filesize",
+            &download.size.to_string(),
+        ])
+        .arg("-o")
+        .arg(&archive)
+        .arg(&address)
+        .status()
+        .context(NO_CURL)?;
+    if !status.success() {
+        bail!("The program can't be downloaded. Nothing was changed. Run this again.");
+    }
+    let contents = fs::read(&archive)?;
+    let sum: String = Sha256::digest(&contents)
+        .iter()
+        .map(|one| format!("{one:02x}"))
+        .collect();
+    if sum != download.sum {
+        let _ = fs::remove_file(&archive);
+        bail!(
+            "Stop: the program isn't what was built for version {}, so it wasn't used. It was damaged on its way, or someone \
+             changed it. Nothing was changed. Try again. If this comes back, tell the maintainers.",
+            version.name
+        );
+    }
+    let program =
+        unpack(&contents).context("The new program can't be unpacked. Nothing was changed.")?;
+    let new = folder.join("oc-swarm");
+    system::write_new(&new, &program, true).with_context(|| {
+        format!(
+            "The new program can't be written to {}. Is the disk full?",
+            folder.display()
+        )
+    })?;
+    let _ = fs::remove_file(&archive);
+    let says = crate::answer(std::process::Command::new(&new).arg("--version")).unwrap_or_default();
+    if says.lines().next() != Some(&format!("oc-swarm {}", version.name)) {
+        bail!(
+            "The new program doesn't start on this computer. Nothing was changed. Tell the maintainers."
+        );
+    }
+    Ok(new)
+}
+
+/// Takes only the one file that we know.
+fn unpack(archive: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(archive).take(LARGEST));
+    for file in archive.entries()? {
+        let mut file = file?;
+        let is_it = file
+            .path()?
+            .components()
+            .eq(Path::new("oc-swarm").components())
+            || file
+                .path()?
+                .components()
+                .eq(Path::new("./oc-swarm").components());
+        if is_it && file.header().entry_type().is_file() {
+            let mut program = Vec::new();
+            file.read_to_end(&mut program)?;
+            return Ok(program);
+        }
+    }
+    bail!("It has no program");
+}
+
+/// The script makes a backup first, and goes back by itself.
+fn update_server(computer: &Computer, release: &Release, github: &GitHub) -> anyhow::Result<()> {
+    if !computer.has_server() {
+        return Ok(());
+    }
+    check_docker()?;
+    let here = release.version();
+    let there = computer.version_of_server();
+    let is_same = |(version, commit): &(String, String)| {
+        (version.as_str(), commit.as_str()) == (here, release.commit())
+    };
+    if there.as_ref().is_some_and(is_same) {
+        let scripts = Scripts::own(computer, release)?;
+        // The power may have gone right before the end of an update.
+        if computer.is_unfinished() || !matches!(computer.server(), Server::Runs(_)) {
+            let status = system::run_and_wait(&mut scripts.command(computer, "start"))?;
+            if !status.success() {
+                bail!(
+                    "The server has version {here} already, but it doesn't start, as it says above."
+                );
+            }
+        }
+        println!("The server has version {here} already.");
+        scripts.remove_others(computer);
+        return Ok(());
+    }
+    if let Some((version, commit)) = &there
+        && !github.has_all(commit, release.commit())?
+    {
+        bail!("The server has version {version}, which isn't all in {here}. So it stays as it is.");
+    }
+    println!("\nBringing the server to version {here}, after a backup.");
+    let scripts = Scripts::own(computer, release)?;
+    let status =
+        system::run_and_wait(scripts.command(computer, "upgrade").arg("--without-update"))?;
+    if !status.success() {
+        let version = there.map_or_else(|| "from before".into(), |(version, _)| version);
+        bail!(
+            "\nThe server stays at version {version}, as it says above. This program has version {here} \
+             already, and goes on with the server as it is. To try again: oc-swarm update"
+        );
+    }
+    scripts.remove_others(computer);
+    let folder = Settings::of(computer).get("SWARM_BACKUP_FOLDER")?;
+    if folder.is_none() {
+        println!(
+            "\nThe backup is in {}, on the same disk as the server. Another disk is better, such as with:\n  \
+             oc-swarm settings SWARM_BACKUP_FOLDER=/path/to/folder",
+            computer.folder.join("backups").display()
+        );
+    }
+    Ok(())
+}

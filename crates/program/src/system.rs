@@ -87,6 +87,17 @@ pub fn write_new(path: &Path, contents: &[u8], executable: bool) -> io::Result<(
     file.sync_all()
 }
 
+/// Another file that only this user can read, in place of the one from before if there is one.
+pub fn write_all_at_once(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let folder = path.parent().unwrap_or(path);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let new = folder.join(format!(".{name}.new"));
+    let _ = fs::remove_file(&new);
+    write_new(&new, contents, false)?;
+    fs::rename(&new, path)?;
+    write_out(folder)
+}
+
 /// So that new names in this folder are still there after the power went.
 pub fn write_out(folder: &Path) -> io::Result<()> {
     fs::File::open(folder)?.sync_all()
@@ -99,6 +110,16 @@ pub fn is_executable(path: &Path) -> bool {
 /// Lets this command go on in place of this program, so that Ctrl+C and its end are its own. Only returns if it can't start.
 pub fn become_command(command: &mut Command) -> io::Error {
     command.exec()
+}
+
+/// Whoever is root already needs no sudo, and may not have it.
+fn as_root(program: &str) -> Command {
+    if is_root() {
+        return Command::new(program);
+    }
+    let mut command = Command::new("sudo");
+    command.arg(program);
+    command
 }
 
 pub fn is_root() -> bool {
@@ -127,4 +148,117 @@ pub fn with_sudo() -> String {
     } else {
         format!("sudo {program}")
     }
+}
+
+/// How the files of a version call this system and its processor.
+pub const NAME: &str = if cfg!(target_os = "macos") {
+    "macos"
+} else {
+    "linux"
+};
+pub const PROCESSOR: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "amd64"
+};
+/// What a version's tag calls this program.
+pub const PROGRAM: &str = if cfg!(target_os = "macos") {
+    "macprogram"
+} else {
+    "program"
+};
+
+/// Nothing if another program has it. It ends with this program, however that ends.
+pub fn lock(path: &Path) -> anyhow::Result<Option<fs::File>> {
+    let mut options = fs::OpenOptions::new();
+    let file = options
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path);
+    let file = file.with_context(|| format!("{} can't be opened", path.display()))?;
+    match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(file)),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Runs a script to its end. It hears Ctrl+C too and may have to put something back, so this waits for that.
+pub fn run_and_wait(command: &mut Command) -> anyhow::Result<std::process::ExitStatus> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()?;
+    let _entered = runtime.enter();
+    // From here on, these don't end this program. The script starts with the usual meaning of both.
+    let _heard = [
+        signal(SignalKind::interrupt())?,
+        signal(SignalKind::terminate())?,
+    ];
+    Ok(command.status()?)
+}
+
+/// Puts the new program in the place of the one that runs. Whoever starts it at any moment gets one of both, and all of it.
+pub fn replace_program(new: &Path, program: &Path) -> anyhow::Result<()> {
+    let folder = program.parent().context("This program is in no folder")?;
+    let beside = folder.join(format!(".oc-swarm-{}", std::process::id()));
+    let failed = || {
+        format!(
+            "{} can't be replaced. Nothing was changed.",
+            program.display()
+        )
+    };
+    let put = || {
+        write_new(&beside, &fs::read(new)?, true)?;
+        fs::set_permissions(&beside, fs::Permissions::from_mode(0o755))?;
+        if is_root() {
+            // It stays with whoever has it, also if root updates it for them.
+            let had = fs::symlink_metadata(program)?;
+            std::os::unix::fs::lchown(&beside, Some(had.uid()), Some(had.gid()))?;
+        }
+        fs::rename(&beside, program)?;
+        write_out(folder)
+    };
+    match put() {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+        other => {
+            let _ = fs::remove_file(&beside);
+            return other.with_context(failed);
+        }
+    }
+    println!(
+        "Only root may change {}, so this asks for your password to replace the program there.",
+        folder.display()
+    );
+    let as_root = |program: &str, arguments: &[&std::ffi::OsStr]| {
+        let status = as_root(program).args(arguments).status();
+        status
+            .context("There is no sudo here, so run this as root")
+            .and_then(|status| {
+                if status.success() {
+                    Ok(())
+                } else {
+                    bail!("It says above why")
+                }
+            })
+    };
+    let put = as_root(
+        "install",
+        &[
+            "-m".as_ref(),
+            "755".as_ref(),
+            new.as_os_str(),
+            beside.as_os_str(),
+        ],
+    )
+    .and_then(|()| {
+        as_root(
+            "mv",
+            &["-f".as_ref(), beside.as_os_str(), program.as_os_str()],
+        )
+    });
+    put.with_context(failed)
 }

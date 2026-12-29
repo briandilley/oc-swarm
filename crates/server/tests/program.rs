@@ -429,6 +429,32 @@ async fn whoever_may_not_use_docker_hears_that_and_not_that_there_is_nothing() {
 }
 
 #[tokio::test]
+async fn a_program_without_downloads_says_so_before_it_changes_anything() {
+    let home = Home::new().await;
+    let own = home
+        .installation
+        .build_program("0.0.0+01234567", COMMIT, "");
+    home.installation
+        .write("bin/sudo", "#!/bin/sh\necho 'It asked for a password'\n");
+    let sudo = home.installation.path("bin/sudo");
+    fs::set_permissions(sudo, fs::Permissions::from_mode(0o755)).unwrap();
+    for command in [&["update"][..], &["update", "beta"]] {
+        let ended = home.installation.run_program(&own, command).await;
+        let text = &ended.text;
+        assert!(!ended.worked, "{text}");
+        for says in [
+            "Somebody built this program themselves",
+            "Nothing was changed.",
+            "https://ocswarm.com/install",
+        ] {
+            assert!(text.contains(says), "{command:?}: {text}");
+        }
+        assert!(!text.contains("password"), "{text}");
+    }
+    assert!(!home.installation.kept("versions").exists());
+}
+
+#[tokio::test]
 async fn it_never_uses_what_others_could_have_put_there() {
     let home = Home::new().await;
     // Someone else could read the keys in there.

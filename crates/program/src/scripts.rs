@@ -95,6 +95,17 @@ impl Scripts {
         Self::own(computer, release)
     }
 
+    /// Once the server has this version, nobody needs the scripts of others any more. A failure does no harm.
+    pub fn remove_others(&self, computer: &Computer) {
+        let versions = computer.folder.join("versions");
+        for found in fs::read_dir(versions).into_iter().flatten().flatten() {
+            if found.path() != self.folder && !found.file_name().to_string_lossy().starts_with('.')
+            {
+                let _ = fs::remove_dir_all(found.path());
+            }
+        }
+    }
+
     pub fn command(&self, computer: &Computer, script: &str) -> Command {
         let mut command = Command::new(self.folder.join("deploy").join(script));
         command.env("SWARM_FOLDER", &computer.folder);
