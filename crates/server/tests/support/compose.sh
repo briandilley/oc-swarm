@@ -71,6 +71,13 @@ case $1 in
     exec sed 1d "$from" > "$STAND_IN/labels/$one" ;;
   # Which source it was built from. Only the server that runs has no colon in its name.
   inspect)
+    # Docker starts one that ended again, and each time it ends again. Nothing here does that, so it only counts.
+    case $* in *RestartCount*)
+      ends=$(cat "$STAND_IN/ends" 2>/dev/null || echo 0)
+      [ -f "$STAND_IN/process" ] && kill -0 "$(cat "$STAND_IN/process")" 2>/dev/null || ends=$((ends + 2))
+      echo "$ends" > "$STAND_IN/ends"
+      echo "$ends"; exit ;;
+    esac
     case $* in *image.version*) line=1 ;; *image.revision*) line=2 ;; *) line= ;; esac
     case $* in *.Config.Env*) sed -n 1p "$STAND_IN/labels/server"; echo "SWARM_URL=$(cat "$STAND_IN/url")"; exit ;; esac
     if [ -n "$line" ]; then sed -n "${line}p" "$STAND_IN/labels/$4" 2>/dev/null || :; exit; fi

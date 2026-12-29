@@ -13,8 +13,9 @@ this computer is a host too, it comes last. If everything is up to date, nothing
 
 It changes a copy of the database, so it needs room for that. If anything fails, the old version goes on with everything it had. The server is
 away for some seconds, or longer with a large database. A new version can need more ports. If another program has one, the update says so before
-it starts. If the new version doesn't start, going back takes a minute longer. Agents go on as long as that is shorter than the outage limit
-of their host, which is 60 seconds unless you change it.
+it starts. A new version that ends again each time is given up after some seconds, and one that runs but never gets ready
+after a minute. Then the old one comes back. Agents go on as long as all of that is shorter than the outage limit of their host, which is 60
+seconds unless you change it.
 
 If something ends it, such as a power cut, run it again, or run `oc-swarm server`. Both bring back a server with all data.
 
