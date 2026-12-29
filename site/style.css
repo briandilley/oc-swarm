@@ -26,12 +26,10 @@
 :root[data-time="night"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
-/* Both, because a browser uses the first one for the window. Alone, it still lets phones zoom out to what sticks out. */
-html, body { overflow-x: clip; }
 html { background: var(--sky); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .flying { scroll-behavior: smooth; }
 .flying, .flying .sheet, .flying .light, .flying .cloud, .flying .stars { transition: background-color 0.7s, fill 0.7s, opacity 0.7s; }
-body { margin: 0; color: var(--text); font: 1.0625rem/1.6 Rubik, system-ui, sans-serif; }
+body { margin: 0; overflow-x: clip; color: var(--text); font: 1.0625rem/1.6 Rubik, system-ui, sans-serif; }
 
 .top, main, .ground { width: min(100% - 2.5rem, 70rem); margin-inline: auto; }
 h1, h2 { margin: 0; text-wrap: balance; color: var(--heading); }
@@ -302,7 +300,8 @@ thead th, td { color: var(--quiet); }
   .models::after, .services::after { top: calc(50% + 1px); left: -0.65rem; transform: translate(-50%, -50%) rotate(-45deg); }
 }
 
-footer { margin-top: 5rem; }
+/* Its ground sticks out on both sides. `body` alone would hide that, but phones would still zoom out to it. */
+footer { margin-top: 5rem; overflow-x: clip; }
 .meadow { display: block; width: 100%; height: clamp(5rem, 12vw, 11rem); margin-bottom: -1px; }
 .back { fill: var(--back); }
 .front { fill: var(--front); }
