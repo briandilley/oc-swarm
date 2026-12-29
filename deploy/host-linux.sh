@@ -102,7 +102,13 @@ that should run the worker, such as with: sudo chown -R root: $state"
   sudo usermod -aG $group $user"
     echo "The worker runs as the user $user, because $state belongs to them."
   fi
-  [ "$(id -u)" = 0 ] || echo "Only root can see whether this computer is a host already."
+  # The program has said so already if it asked for the password.
+  if [ "$(id -u)" = 0 ] || [ -n "${SWARM_HAS_ROOT-}" ]; then return 0; fi
+  if [ -n "$(installed)" ]; then
+    echo "This computer is a host. Looking at it needs root's rights, so this may ask for your password."
+  else
+    echo "Only root can see whether this computer is a host already."
+  fi
 }
 
 # The worker makes its folder itself.

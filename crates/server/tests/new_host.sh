@@ -841,7 +841,7 @@ END
   before=$(process)
   rm $state/server-version
   works '' oc-swarm update
-  says "is too old to know that. So this brings it to version 1.3.3"
+  says "is too old to say which version its server has. So this brings it to version 1.3.3"
   [ "$(process)" != "$before" ] || wrong "the old worker still runs"
   cp /tests/next/swarm-worker /tests/kept
   printf '#!/bin/sh\n[ "$1" != --version ] || exit 0\necho "it is broken"\nexit 1\n' > /tests/next/swarm-worker
@@ -884,7 +884,7 @@ END
   tools_are 1.3.5
   printf 1.3.5 > $state/server-version
   works '' oc-swarm host
-  says "The host has the version of its server already: 1.3.5"
+  says "The host already has the version that its server said last: 1.3.5"
   # Nothing that is out fits this server, so at least it says how to get back the one from before.
   docker image rm swarm-tools > /dev/null
   printf development > $state/server-version

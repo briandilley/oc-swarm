@@ -185,7 +185,8 @@ get_worker() {
     echo "The one that runs goes on meanwhile."
   else
     [ -z "$why" ] || echo "The first time, this takes some minutes."
-    if [ -z "$joined" ]; then echo "After that, this asks for the code."; fi
+    # Not if another version has asked already, and gives it to this one.
+    if [ -z "$joined" ] && [ -t 0 ]; then echo "After that, this asks for the code."; fi
   fi
   if [ -n "$why" ]; then
     build_worker

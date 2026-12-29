@@ -1,7 +1,7 @@
 //! The host on this computer. It gets the version of its server and never a newer one, because the server may not understand
 //! that. So another version of this program does the work if this one doesn't fit.
 
-use std::{ffi::OsString, fs, path::Path, process::Command};
+use std::{env, ffi::OsString, fs, path::Path, process::Command};
 
 use anyhow::bail;
 
@@ -46,9 +46,12 @@ pub fn version_of_server() -> Option<String> {
 
 /// Before anything changes, because without that right, only half of it would.
 pub fn ask_for_root() -> anyhow::Result<()> {
-    println!(
-        "This computer is a host. Updating that needs root's rights, so this may ask for your password."
-    );
+    // The program that started this one has said so already.
+    if env::var_os(update::HAS_LOCK).is_none() {
+        println!(
+            "This computer is a host. Updating that needs root's rights, so this may ask for your password."
+        );
+    }
     if !system::as_root("true")
         .status()
         .is_ok_and(|status| status.success())
@@ -212,8 +215,8 @@ pub fn update(
     match version_of_server() {
         Some(wanted) if wanted == ours => {}
         None => println!(
-            "The worker, version {here}, is too old to know that. So this brings it to version {ours}, like this program. If \
-             the server doesn't understand that one, the worker from before goes on."
+            "\nThe worker here, version {here}, is too old to say which version its server has. So this brings it to version \
+             {ours}, like this program. If the server doesn't understand that one, the worker from before goes on."
         ),
         Some(wanted) if !is_version(&wanted) => {
             println!(
@@ -225,14 +228,18 @@ pub fn update(
         }
         // The script of that version also gets the image swarm-tools if that is missing.
         Some(wanted) if wanted == here && has_tools() && arguments.is_empty() => {
-            println!("The host has the version of its server already: {here}");
+            // The worker may not have heard yet that the server is newer.
+            println!("The host already has the version that its server said last: {here}");
             return Ok(());
         }
         Some(wanted) => return update_with(computer, github, &here, &wanted, arguments),
     }
     prepare_tools(computer, release);
     let scripts = Scripts::own(computer, release)?;
-    if !system::run_and_wait(scripts.command(computer, "host").args(arguments))?.success() {
+    let mut script = scripts.command(computer, "host");
+    // Whoever calls this has asked for them.
+    script.args(arguments).env("SWARM_HAS_ROOT", "yes");
+    if !system::run_and_wait(&mut script)?.success() {
         bail!("\nThe host wasn't updated, as it says above. To try again: oc-swarm update");
     }
     Ok(())

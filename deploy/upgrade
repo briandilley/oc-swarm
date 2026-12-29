@@ -142,4 +142,10 @@ remove_new
 
 echo
 [ "$SWARM_VERSION" = unknown ] || echo "The server has version $SWARM_VERSION now."
-echo "The upgrade is done. Update your hosts next$(either "" ", with oc-swarm update on each"). Until then, their page says which ones wait."
+# The program goes on with the host on this computer by itself, and says here if there is one.
+if [ -n "${SWARM_HOST_IS_NEXT-}" ]; then
+  echo "The upgrade is done. This computer is also a host, which comes next. After that, run oc-swarm update on each of your"
+  echo "other hosts. Until then, their page says which ones wait."
+else
+  echo "The upgrade is done. Update your hosts next$(either "" ", with oc-swarm update on each"). Until then, their page says which ones wait."
+fi

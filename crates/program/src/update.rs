@@ -19,7 +19,6 @@ use crate::{
     host, not_of_others,
     release::Release,
     scripts::Scripts,
-    settings::Settings,
     system,
 };
 
@@ -99,7 +98,7 @@ pub fn update(
 }
 
 /// Tells the program of another version that the one that started it waits, and has the lock.
-const HAS_LOCK: &str = "SWARM_HAS_LOCK";
+pub const HAS_LOCK: &str = "SWARM_HAS_LOCK";
 
 /// Two at once would download into the same folder, and change the same things.
 pub fn only_one(computer: &Computer) -> anyhow::Result<Option<fs::File>> {
@@ -397,8 +396,11 @@ fn update_server(computer: &Computer, release: &Release, github: &GitHub) -> any
     }
     println!("\nBringing the server to version {here}, after a backup.");
     let scripts = Scripts::own(computer, release)?;
-    let status =
-        system::run_and_wait(scripts.command(computer, "upgrade").arg("--without-update"))?;
+    let mut upgrade = scripts.command(computer, "upgrade");
+    if host::is_here() {
+        upgrade.env("SWARM_HOST_IS_NEXT", "yes");
+    }
+    let status = system::run_and_wait(upgrade.arg("--without-update"))?;
     if !status.success() {
         let version = there.map_or_else(|| "from before".into(), |(version, _)| version);
         bail!(
@@ -407,14 +409,6 @@ fn update_server(computer: &Computer, release: &Release, github: &GitHub) -> any
         );
     }
     scripts.remove_others(computer);
-    let folder = Settings::of(computer).get("SWARM_BACKUP_FOLDER")?;
-    if folder.is_none() {
-        println!(
-            "\nThe backup is in {}, on the same disk as the server. Another disk is better, such as with:\n  \
-             oc-swarm settings SWARM_BACKUP_FOLDER=/path/to/folder",
-            computer.folder.join("backups").display()
-        );
-    }
     Ok(true)
 }
 

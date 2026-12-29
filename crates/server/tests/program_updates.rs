@@ -15,6 +15,7 @@ use support::{
     browser::{Browser, PASSWORD, choice, done},
     installation::{Ended, Installation},
 };
+use tempfile::TempDir;
 
 const OLD: &str = "0.1.0-beta.1";
 const NEW: &str = "0.1.0-beta.2";
@@ -25,6 +26,60 @@ fn commit(version: &str) -> String {
     format!("{hexadecimal:0<40}")
 }
 
+fn checksum(file: &Path) -> (String, u64) {
+    let sum = Command::new("sha256sum").arg(file).output().unwrap().stdout;
+    let sum = String::from_utf8(sum).unwrap();
+    let sum = sum.split(' ').next().unwrap().to_owned();
+    (sum, fs::metadata(file).unwrap().len())
+}
+
+/// Stands in for the worker, which only joins here. What keeps running is in `SYSTEMCTL`.
+const WORKER: &str = r#"#!/bin/sh
+case "$*" in
+  --version) echo "swarm-worker $VERSION" ;;
+  server-version*) read -r code; sed -n 1p "$STAND_IN/labels/server" ;;
+  *" join "*)
+    read -r code
+    mkdir -p "$2"
+    echo key > "$2/key"
+    echo "{\"host_id\":\"h1\",\"server\":\"$4\"}" > "$2/settings.json"
+    echo "This host joined the swarm as Tower." ;;
+esac
+"#;
+
+/// Stands in for systemd. A worker that runs writes down each answer of its server, and which version that has. One from
+/// before it kept that doesn't, and then `$STAND_IN/forgets` is there.
+const SYSTEMCTL: &str = r#"
+runs() { [ -f "$STAND_IN/worker" ] && kill -0 "$(cat "$STAND_IN/worker")" 2>/dev/null; }
+case "$*" in
+  *MainPID*) if runs; then cat "$STAND_IN/worker"; else echo 0; fi ;;
+  *ActiveState*) if runs; then echo active; else echo inactive; fi ;;
+  *NRestarts*) echo 0 ;;
+  is-active*) runs ;;
+  is-enabled*) echo enabled ;;
+  restart*)
+    ! runs || kill "$(cat "$STAND_IN/worker")"
+    (while [ -d "$STATE" ]; do
+      [ -f "$STAND_IN/forgets" ] || sed -n 1p "$STAND_IN/labels/server" > "$STATE/server-version"
+      touch "$STATE/last-answer"
+      sleep 0.2
+    done) >/dev/null 2>&1 9>&- &
+    echo $! > "$STAND_IN/worker" ;;
+esac"#;
+
+/// What only the scripts of a host ask Docker. One sandbox runs.
+const DOCKER: &str = r#"
+labels=$STAND_IN/labels
+case "$*" in
+  --version) echo "Docker version 29.0.0"; exit ;;
+  "context inspect"*) echo unix:///var/run/docker.sock; exit ;;
+  info*) echo /; exit ;;
+  *label=swarm.host=h1*) echo sandbox; exit ;;
+  "image inspect -f"*Id*) cksum < "$labels/$5"; exit ;;
+  "image inspect -f"*image.version*) sed -n 1p "$labels/$5"; exit ;;
+  "image inspect -f"*) exit 1 ;;
+esac"#;
+
 fn make_executable(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -34,15 +89,75 @@ fn released(version: &str, day: &str) -> Value {
         "published_at": format!("{day}T00:00:00Z"), "body": "What changed" })
 }
 
+/// The folders of a host that belong to root, somewhere else. The program has their names, also in its scripts, and here it
+/// gets others that are just as long.
+struct Places {
+    top: TempDir,
+}
+
+impl Places {
+    fn new() -> Self {
+        let mut builder = tempfile::Builder::new();
+        let top = builder.prefix("").rand_bytes(8).tempdir_in("/tmp");
+        let places = Self { top: top.unwrap() };
+        for (_, to) in &places.names()[2..] {
+            fs::create_dir(to).unwrap();
+        }
+        places
+    }
+
+    fn names(&self) -> [(&'static str, String); 4] {
+        let to = |name: &str| format!("{}/{name}", self.top.path().display());
+        [
+            ("/usr/local/lib/swarm-worker", to("local-workers")),
+            ("/var/lib/swarm-worker", to("state-1")),
+            ("/etc/systemd/system", to("units")),
+            ("/run/systemd/system", to("runsd")),
+        ]
+    }
+
+    fn change(&self, program: &Path) {
+        let mut contents = fs::read(program).unwrap();
+        for (from, to) in self.names() {
+            assert_eq!(from.len(), to.len());
+            let all: Vec<_> = contents
+                .windows(from.len())
+                .enumerate()
+                .filter(|(_, found)| *found == from.as_bytes())
+                .map(|(place, _)| place)
+                .collect();
+            assert!(!all.is_empty(), "the program doesn't have {from}");
+            for place in all {
+                contents[place..place + to.len()].copy_from_slice(to.as_bytes());
+            }
+        }
+        fs::write(program, contents).unwrap();
+    }
+
+    /// As people read it.
+    fn as_usual(&self, text: &str) -> String {
+        let names = self.names();
+        names.iter().fold(text.to_owned(), |text, (from, to)| {
+            text.replace(to.as_str(), from)
+        })
+    }
+}
+
 struct Home {
     installation: Installation,
     /// What Alex has installed.
     program: PathBuf,
+    /// If this computer is a host too.
+    places: Option<Places>,
 }
 
 impl Home {
     /// With the program and a server of the old version.
     async fn new() -> (Self, Browser) {
+        Self::with(None).await
+    }
+
+    async fn with(places: Option<Places>) -> (Self, Browser) {
         let installation = Installation::new().await;
         fs::remove_dir_all(installation.path("stand-in/images")).unwrap();
         fs::create_dir(installation.path("stand-in/images")).unwrap();
@@ -56,6 +171,7 @@ impl Home {
         let home = Self {
             installation,
             program,
+            places,
         };
         let built = home.publish(OLD, env!("CARGO_BIN_EXE_swarm-server"), "2026-12-01");
         fs::copy(built, &home.program).unwrap();
@@ -77,8 +193,14 @@ impl Home {
     /// As CI does it. Returns the program that it built.
     fn publish(&self, version: &str, server: &str, day: &str) -> PathBuf {
         let home = &self.installation;
-        let lines = home.build_downloads(version, &commit(version), server, "amd64");
+        let mut lines = home.build_downloads(version, &commit(version), server, "amd64");
+        if self.places.is_some() {
+            lines += &self.build_host(version);
+        }
         let program = home.build_program(version, &commit(version), &lines);
+        if let Some(places) = &self.places {
+            places.change(&program);
+        }
         let archive = home.path(&format!(
             "stand-in/files/v{version}/oc-swarm-linux-amd64.tar.gz"
         ));
@@ -90,14 +212,7 @@ impl Home {
             .arg("oc-swarm")
             .status();
         assert!(packed.unwrap().success());
-        let sum = Command::new("sha256sum")
-            .arg(&archive)
-            .output()
-            .unwrap()
-            .stdout;
-        let sum = String::from_utf8(sum).unwrap();
-        let sum = sum.split(' ').next().unwrap();
-        let size = fs::metadata(&archive).unwrap().len();
+        let (sum, size) = checksum(&archive);
         self.tag(
             version,
             &format!("{lines}download program amd64 sha256:{sum} {size}\n"),
@@ -113,6 +228,79 @@ impl Home {
         all.push(released(version, day));
         self.list(all);
         program
+    }
+
+    /// The worker of this version and its image with tools. Returns their lines.
+    fn build_host(&self, version: &str) -> String {
+        let home = &self.installation;
+        let name = format!("stand-in/files/v{version}/oc-swarm-worker-linux-amd64.tar.gz");
+        fs::create_dir_all(home.path("worker")).unwrap();
+        home.write("worker/swarm-worker", &WORKER.replace("$VERSION", version));
+        make_executable(&home.path("worker/swarm-worker"));
+        let packed = Command::new("tar")
+            .arg("-czf")
+            .arg(home.path(&name))
+            .arg("-C")
+            .arg(home.path("worker"))
+            .arg("swarm-worker")
+            .status();
+        assert!(packed.unwrap().success());
+        let (sum, size) = checksum(&home.path(&name));
+        let tools = commit(version) + &"0".repeat(24);
+        home.write(
+            &format!("stand-in/registry/tools@sha256:{tools}"),
+            &format!("tools\n{version}\n{}\n", commit(version)),
+        );
+        format!(
+            "download worker amd64 sha256:{sum} {size}\ndownload tools amd64 sha256:{tools} 1500000\n"
+        )
+    }
+
+    /// Has systemd, sudo and what else a host needs, as far as the scripts use them.
+    fn can_be_a_host(&self) {
+        let home = &self.installation;
+        let state = &self.places.as_ref().unwrap().names()[1].1;
+        for (name, script) in [
+            ("sudo", "exec \"$@\""),
+            ("journalctl", ""),
+            // Whoever runs the tests isn't root, and the folders here are theirs.
+            (
+                "id",
+                "[ \"$*\" != -u ] || { echo 1000; exit; }; exec /usr/bin/id \"$@\"",
+            ),
+            (
+                "stat",
+                "case $* in '-c %U '*) echo root; exit ;; esac; exec /usr/bin/stat \"$@\"",
+            ),
+            (
+                "readlink",
+                "[ \"$1\" != /etc/localtime ] || { echo /usr/share/zoneinfo/Europe/Berlin; exit; }\n\
+                 exec /usr/bin/readlink \"$@\"",
+            ),
+            ("systemctl", &SYSTEMCTL.replace("$STATE", state)),
+        ] {
+            home.write(&format!("bin/{name}"), &format!("#!/bin/sh\n{script}\n"));
+            make_executable(&home.path(&format!("bin/{name}")));
+        }
+        home.break_docker(DOCKER);
+    }
+
+    /// What someone reads who runs this, without what is different each time.
+    async fn reads(&self, arguments: &[&str]) -> String {
+        let text = self.works(arguments).await;
+        let text = self.places.as_ref().unwrap().as_usual(&text);
+        let folder = self.installation.folder.path().to_str().unwrap();
+        let text = text.replace(folder, "~");
+        // How far curl is.
+        let text = text.split("  % Total").next().unwrap();
+        let words = text.trim().split(' ').collect::<Vec<_>>();
+        let sizes = words.iter().enumerate().map(|(place, word)| {
+            let is_size = words
+                .get(place + 1)
+                .is_some_and(|next| next.starts_with("MB."));
+            if is_size { "some" } else { word }
+        });
+        sizes.collect::<Vec<_>>().join(" ")
     }
 
     fn all(&self) -> Vec<Value> {
@@ -634,3 +822,103 @@ async fn an_update_survives_a_power_cut_at_every_step() {
     println!("ended at each of {last} steps");
     assert!(last > 20);
 }
+
+/// Alex has the server and a host on one computer. Whatever they read there has to fit together: nothing that the program
+/// does itself a moment later, nothing that it knows already, and nothing twice.
+#[tokio::test]
+async fn whoever_has_server_and_host_on_one_computer_reads_only_what_is_true_there() {
+    let (home, alex) = Home::with(Some(Places::new())).await;
+    home.can_be_a_host();
+    home.installation.type_in("the code\n");
+    let address = home.installation.url.clone();
+    let joins = home.reads(&["host", &address]).await;
+    assert!(joins.contains("This host joined the swarm"), "{joins}");
+    // It has the code already, from standard input.
+    assert!(!joins.contains("asks for the code"), "{joins}");
+    let status = home.reads(&["status"]).await;
+    assert!(status.contains("Host: its worker runs"), "{status}");
+
+    assert_eq!(home.reads(&["update"]).await, NOTHING_NEW);
+
+    home.publish(NEW, &home.installation.program("next", ""), "2026-12-02");
+    let backup = "It is sensitive, also without the key";
+    let ready = format!("OpenCode Swarm is ready at {address}");
+    // What a backup says has its own tests.
+    let without_backup = |text: &str| {
+        assert_eq!(text.matches("Another disk is better").count(), 1, "{text}");
+        let (before, rest) = text.split_once(backup).expect(text);
+        let (_, after) = rest.split_once(&ready).expect(text);
+        let (before, _) = before.split_once("Backup made: ").expect(text);
+        format!("{before}(backup){after}")
+    };
+    let text = home.reads(&["update"]).await;
+    assert_eq!(without_backup(&text), UPDATE);
+
+    // A worker from before it kept the version of its server.
+    let later = "0.1.0-beta.3";
+    home.publish(later, env!("CARGO_BIN_EXE_swarm-server"), "2026-12-03");
+    let state = &home.places.as_ref().unwrap().names()[1].1;
+    fs::write(home.installation.path("stand-in/forgets"), "").unwrap();
+    fs::remove_file(format!("{state}/server-version")).unwrap();
+    let text = home.reads(&["update"]).await;
+    let explained = UPDATE
+        .replace(NEW, later)
+        .replace(OLD, NEW)
+        .replace("\n\nSandboxes run here now.", OLDER_WORKER);
+    assert_eq!(without_backup(&text), explained);
+    has_alex(&alex).await;
+}
+
+const NOTHING_NEW: &str = "\
+This computer is a host. Updating that needs root's rights, so this may ask for your password.
+This program is the newest beta already: 0.1.0-beta.1
+The server has version 0.1.0-beta.1 already.
+
+Sandboxes run here now. If there is something new, the worker restarts once it is here:
+- Containers go on. Agents that are at work stop, and wait for their owner's next prompt.
+To let work finish first, end this with Ctrl+C, and press \"Start draining\" on the host's page.
+
+The worker of version 0.1.0-beta.1 is here already.
+Installing the worker, which needs root's rights.
+
+This host is online. The worker starts with the computer.
+
+The worker has version 0.1.0-beta.1.
+Done. To update it later: oc-swarm update";
+
+const UPDATE: &str = "\
+This computer is a host. Updating that needs root's rights, so this may ask for your password.
+Downloading the program oc-swarm, version 0.1.0-beta.2. That is some MB.
+This program has version 0.1.0-beta.2 now. Before, it was 0.1.0-beta.1.
+
+Bringing the server to version 0.1.0-beta.2, after a backup.
+Downloading the server, version 0.1.0-beta.2. That is up to some MB.
+(backup)
+
+The server has version 0.1.0-beta.2 now.
+The upgrade is done. This computer is also a host, which comes next. After that, run oc-swarm update on each of your
+other hosts. Until then, their page says which ones wait.
+
+Sandboxes run here now. If there is something new, the worker restarts once it is here:
+- Containers go on. Agents that are at work stop, and wait for their owner's next prompt.
+To let work finish first, end this with Ctrl+C, and press \"Start draining\" on the host's page.
+
+Downloading the worker, version 0.1.0-beta.2. That is up to some MB.
+The one that runs goes on meanwhile.
+Installing the worker, which needs root's rights.
+
+This host is online. The worker starts with the computer.
+
+Downloading the image swarm-tools for sandboxes, version 0.1.0-beta.2. That is up to some MB.
+New sandboxes get these tools. Those that are here already keep theirs.
+Sandboxes here still use older tools, so that image stays too. An update removes it once nothing uses it.
+
+The worker has version 0.1.0-beta.2.
+Done. To update it later: oc-swarm update";
+
+const OLDER_WORKER: &str = "
+
+The worker here, version 0.1.0-beta.2, is too old to say which version its server has. So this brings it to version \
+0.1.0-beta.3, like this program. If the server doesn't understand that one, the worker from before goes on.
+
+Sandboxes run here now.";
