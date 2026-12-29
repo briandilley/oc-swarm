@@ -1,0 +1,14 @@
+#!/bin/sh
+# Puts the website into a folder, as it gets published, with the pictures of the guides that it uses:
+#   site/build <folder>
+set -eu
+[ $# -eq 1 ] || { echo "Say where to put the website: site/build <folder>" >&2; exit 2; }
+mkdir -p "$1/pictures"
+to=$(cd "$1" && pwd)
+cd "$(dirname "$0")/.."
+
+cp site/index.html site/404.html site/style.css site/preview.png web/public/icon.svg "$to/"
+for picture in $(grep -oh 'pictures/[a-z0-9.-]*' site/index.html | sort -u); do
+  cp "docs/$picture" "$to/pictures/"
+done
+echo "The website is in $to"

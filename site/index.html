@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenCode Swarm: agents on your own machines, with any AI</title>
+<meta name="description" content="Type /swarm in the OpenCode you already have, and an agent works in a sandbox on another computer. Self-hosted, open source, for small teams and homes.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0e14">
+<link rel="canonical" href="https://briandilley.github.io/oc-swarm/">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="OpenCode Swarm">
+<meta property="og:title" content="OpenCode agents on your own machines, with any AI">
+<meta property="og:description" content="Type /swarm in the OpenCode you already have, and an agent works in a sandbox on another computer. Self-hosted, open source, for small teams and homes.">
+<meta property="og:url" content="https://briandilley.github.io/oc-swarm/">
+<meta property="og:image" content="https://briandilley.github.io/oc-swarm/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="OpenCode in a terminal, with a list of machines and remote sessions">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+
+<header class="top">
+  <a class="name" href="#main"><img src="icon.svg" alt="" width="28" height="28">OpenCode Swarm</a>
+  <nav aria-label="This page">
+    <a class="roomy" href="#opencode">OpenCode native</a>
+    <a class="roomy" href="#ai">Any AI</a>
+    <a class="roomy" href="#how">How it works</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/briandilley/oc-swarm">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+
+<section class="first">
+  <div class="intro">
+    <h1>OpenCode agents on your own machines, with any AI</h1>
+    <p>Type <code>/swarm</code> in the OpenCode you already have. An agent works in a sandbox on another computer, and its session
+      opens in a tab next to your local work.</p>
+    <p>You host it yourself, for a small team or for everyone at home.</p>
+    <p class="actions">
+      <a class="button" href="#install">Install it</a>
+      <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/README.md">Read the guides</a>
+    </p>
+  </div>
+  <a class="shot" href="pictures/opencode-swarm.png" style="--wide:1926;--high:1248;--x:453;--y:356;--w:1020;--h:576">
+    <img src="pictures/opencode-swarm.png" width="1926" height="1248" fetchpriority="high"
+      alt="OpenCode in a terminal, with the list that /swarm opens. One session needs an answer, two machines can start a new one, and two more sessions are working and ready.">
+  </a>
+  <p class="notice"><strong>This is early.</strong> Expect changes, and keep backups.
+    <a href="#status">What works today</a></p>
+</section>
+
+<section id="how">
+  <h2>A swarm is made of your own computers</h2>
+  <figure class="swarm">
+    <p class="hint">Slide the picture sideways, or <a href="pictures/swarm.svg">open it alone</a>.</p>
+    <div class="slide" role="region" aria-label="A picture of a swarm" tabindex="0">
+      <img src="pictures/swarm.svg" width="1280" height="960" loading="lazy"
+        alt="Riley works in OpenCode on a desktop, and Alex answers an agent on a phone. Both connect to the swarm's server. Its three hosts, a Linux tower, a garage server and an old laptop, offer machines with separate sandboxes for each person. The server also reaches two model servers, and the hosts can use AI services.">
+    </div>
+  </figure>
+  <dl class="rows">
+    <div>
+      <dt>The server</dt>
+      <dd>It knows people, machines and sessions, and passes everything on. OpenCode, browsers and phones connect to it. It never runs
+        project code, and it passes requests to models on your own hardware.</dd>
+    </div>
+    <div>
+      <dt>A host</dt>
+      <dd>Any computer that you add, also the server's own. It offers machines to choose from, such as “Linux containers” or “Test VMs”.
+        One small program there makes the sandboxes and keeps the limits. Hosts open no ports. They connect to the server.</dd>
+    </div>
+    <div>
+      <dt>Agents and sandboxes</dt>
+      <dd>Each person has their own on every host. Agents run beside their sandbox, not in it. They call the AI service themselves, and
+        send commands and files to the sandbox.</dd>
+    </div>
+    <div>
+      <dt>If a connection breaks</dt>
+      <dd>Agents go on while your laptop is closed, and through a short restart of the server. OpenCode then catches up with what
+        happened.</dd>
+    </div>
+  </dl>
+  <p><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/how-it-works.md">Follow a prompt from start to end</a></p>
+</section>
+
+<section id="why">
+  <h2>Why a swarm</h2>
+  <dl class="rows">
+    <div>
+      <dt>Your laptop is the wrong place for agents</dt>
+      <dd>They need it awake, use up its memory, and can reach all your files. Here they work in sandboxes on another computer.
+        Close the lid, and they go on.</dd>
+    </div>
+    <div>
+      <dt>Some of your machines do nothing at night</dt>
+      <dd>Put them into one swarm: the tower under the desk, the server in the garage, the one at work. You decide who may use which,
+        and how much of it.</dd>
+    </div>
+    <div>
+      <dt>No AI company should own your setup</dt>
+      <dd>Use the best frontier model today and one on your own GPU tomorrow. You can even switch in the middle of a session.</dd>
+    </div>
+  </dl>
+</section>
+
+<section id="opencode">
+  <h2>OpenCode at both ends</h2>
+  <p class="lead">This isn't another agent, or another client to learn. The swarm is native to OpenCode, without a fork of it. You keep
+    your habits, your theme and your keys.</p>
+  <div class="split picture-first">
+    <figure>
+      <a class="shot" href="pictures/opencode-session.png" style="--wide:1926;--high:1248;--x:56;--y:640;--w:900;--h:548">
+        <img src="pictures/opencode-session.png" width="1926" height="1248" loading="lazy"
+          alt="A remote session in a tab of OpenCode. The agent found out why a test fails, and asks before it runs npm test. The answers are: allow once, allow for this session, refuse.">
+      </a>
+      <figcaption>A remote session. It has OpenCode's own look, tabs, history and questions.</figcaption>
+    </figure>
+    <dl class="stack">
+      <div>
+        <dt>On your laptop</dt>
+        <dd>The stock OpenCode that you installed, plus one plugin. Remote agents are normal sessions, and <code>/models</code> and
+          <code>/diff</code> work there.</dd>
+      </div>
+      <div>
+        <dt>On your machines</dt>
+        <dd>Every agent runs on OpenCode too, from the same packages that everyone gets. It follows your repository's
+          <code>AGENTS.md</code> and skills.</dd>
+      </div>
+      <div>
+        <dt>On your phone</dt>
+        <dd>OpenCode Mobile, the app you may already have. The swarm is one more computer in it.</dd>
+      </div>
+    </dl>
+  </div>
+  <ul class="extras">
+    <li><strong>Your local agent can manage the remote ones.</strong> Write “Ask an agent on the Linux tower to run the tests, and tell
+      me what fails.”</li>
+    <li><strong>Remote agents can use tools of your laptop,</strong> such as a browser through Playwright. You share each one
+      yourself with <code>/swarm-share</code>, and each session asks before its first use.</li>
+    <li><strong>Remote ports feel local.</strong> <code>/swarm-ports</code> brings a development server or a database from your
+      sandbox to <code>127.0.0.1</code>.</li>
+    <li><strong>You choose when agents get a new OpenCode.</strong> Try a new version on one host first, and go back with one
+      click.</li>
+  </ul>
+  <p><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/opencode.md">Everything about OpenCode in the swarm</a></p>
+</section>
+
+<section id="flow">
+  <h2>From /swarm to a finished task</h2>
+  <div class="split picture-first">
+    <figure class="film">
+      <a class="shot moving" href="pictures/opencode-flow.gif">
+        <img src="pictures/opencode-flow.gif" width="963" height="624" loading="lazy"
+          alt="A recording of OpenCode. Someone types /swarm, chooses a machine and a local model, and asks for a fix of a flaky test. The agent finds the cause, asks before it runs the tests, and says that they pass.">
+      </a>
+      <a class="shot still" href="pictures/opencode-list.png" style="--wide:1926;--high:1248;--x:975;--y:116;--w:640;--h:330">
+        <img src="pictures/opencode-list.png" width="1926" height="1248" loading="lazy"
+          alt="A local chat in OpenCode, and beside it three remote sessions. One needs an answer, one is working, and one is ready.">
+      </a>
+      <figcaption>
+        <span class="still"><code>/swarm-list</code> keeps your remote sessions beside your chat.
+          <a class="watch" href="pictures/opencode-flow.gif">Watch a recording of the steps (3 MB)</a></span>
+        <span class="moving">Recorded in OpenCode with a real swarm. Only the answers of the AI were written for it.</span>
+        <label><input type="checkbox"> Stop the recording</label>
+      </figcaption>
+    </figure>
+    <ol class="steps">
+      <li><strong>Type <code>/swarm</code></strong> and choose a machine, an AI connection and a model.</li>
+      <li><strong>See what the agent begins with.</strong> OpenCode shows the repository and branch, and what it won't get from your
+        computer.</li>
+      <li><strong>Say what it should do.</strong> From here on, you can close the laptop.</li>
+      <li><strong>Answer when it asks.</strong> You see exactly what would run. If you're in another session, a line at the bottom says
+        so, and Ctrl+Y takes you there.</li>
+      <li><strong>Read what it did</strong> with <code>/diff</code>, or in the browser.</li>
+    </ol>
+  </div>
+  <figure class="inset">
+    <a class="shot" href="pictures/changes.png" style="--wide:2400;--high:1280;--x:872;--y:392;--w:1010;--h:332">
+      <img src="pictures/changes.png" width="2400" height="1280" loading="lazy"
+        alt="The web page of the same session, with the lines that the agent changed in two files">
+    </a>
+    <figcaption>The same changes on the session's web page, for a look from elsewhere.</figcaption>
+  </figure>
+</section>
+
+<section id="plans">
+  <h2>Several agents on one plan</h2>
+  <div class="split text-first">
+    <div>
+      <p>Some work splits well. Ask your local agent for it:</p>
+      <blockquote><p>Have one agent fix the parser on the Linux tower, and another one test it in the VMs.</p></blockquote>
+      <ul class="plain">
+        <li><strong>It proposes a plan, and nothing starts yet.</strong> You read what each agent is told, word for word, where it works
+          and what it may use.</li>
+        <li><strong>You approve it once.</strong> The server then starts the agents, also if you close the laptop right after.</li>
+        <li><strong>They write to each other,</strong> and still ask you before they run commands.</li>
+        <li><strong>They report back into your chat.</strong> Once all are done, your local agent sums up what came of it.</li>
+      </ul>
+      <p><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/opencode.md#plans-for-several-agents">How plans work</a></p>
+    </div>
+    <figure>
+      <a class="shot" href="pictures/opencode-plan.png" style="--wide:1926;--high:1248;--x:975;--y:116;--w:640;--h:370">
+        <img src="pictures/opencode-plan.png" width="1926" height="1248" loading="lazy"
+          alt="A local chat in OpenCode, and beside it a plan for 2 agents. One is working on the Linux tower, and one in the Test VMs needs an answer.">
+      </a>
+      <figcaption>A plan at work, beside the chat that proposed it.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="ai">
+  <h2>Any AI, and no lock-in</h2>
+  <p class="lead">Frontier models and your own hardware, side by side in one list. Each person brings their own accounts, and nobody else
+    can use them.</p>
+  <div class="split picture-first">
+    <figure>
+      <a class="shot" href="pictures/opencode-models.png" style="--wide:1926;--high:1248;--x:453;--y:356;--w:1020;--h:576">
+        <img src="pictures/opencode-models.png" width="1926" height="1248" loading="lazy"
+          alt="The list of /models in a remote session: a Mistral model with a work key, two Claude models from a plan, two GPT models from a ChatGPT plan, and three shared local models.">
+      </a>
+      <figcaption><code>/models</code> in a remote session, with models of different services.</figcaption>
+    </figure>
+    <dl class="stack">
+      <div>
+        <dt>Frontier models by API key</dt>
+        <dd>Anthropic, OpenAI, OpenRouter, or any service that speaks OpenAI's protocol.</dd>
+      </div>
+      <div>
+        <dt>Plans you already pay for</dt>
+        <dd>Your own Claude plan or ChatGPT plan, also several of them.</dd>
+      </div>
+      <div>
+        <dt>Models on your own hardware</dt>
+        <dd>Ollama, vLLM, llama.cpp and others. Add a server once, and choose who may use its models. People take turns when it's
+          busy.</dd>
+      </div>
+    </dl>
+  </div>
+  <ul class="extras">
+    <li><strong>Change the model in the middle of a session.</strong> The conversation stays. OpenCode asks before it goes to another
+      company.</li>
+    <li><strong>Nothing gets more expensive by itself.</strong> At a limit, the session says so and waits for you.</li>
+    <li><strong>With local models, no AI company sees your prompts or your code.</strong> Whoever runs the swarm's server or the
+      model's server could technically read them.</li>
+    <li><strong>Agents can work without the internet,</strong> if the model runs on your own hardware.</li>
+  </ul>
+  <p>So far, only our tests have run whole agents, with stand-ins for these AI services.
+    <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/ai.md">AI connections</a> explains each kind, and
+    <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/shared-models.md">Shared models</a> how to add your own.</p>
+</section>
+
+<section id="people">
+  <h2>Made for several people</h2>
+  <ul class="extras">
+    <li><strong>Everyone has their own account,</strong> with a password, a passkey, or a sign-in service that you already run.</li>
+    <li><strong>Sessions are private.</strong> Nobody else can open yours, not even an administrator.</li>
+    <li><strong>Machines are shared fairly.</strong> Groups decide who may use what, and each person has a share, so nobody takes all of
+      it.</li>
+    <li><strong>Keys stay with their owner.</strong> Nobody else can use your AI accounts, or your GitHub connection.</li>
+  </ul>
+  <figure>
+    <a class="shot" href="pictures/hosts.png" style="--wide:2400;--high:946;--x:504;--y:352;--w:790;--h:510">
+      <img src="pictures/hosts.png" width="2400" height="946" loading="lazy"
+        alt="The web page Hosts, where Alex sees four computers. Three are online, with how busy their processor, memory and disk are, and one is offline.">
+    </a>
+    <figcaption>Alex looks after the hosts in the browser. To write code, everyone stays in OpenCode.</figcaption>
+  </figure>
+  <p><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/people.md">People and access</a></p>
+</section>
+
+<section id="apart">
+  <h2>What is kept apart</h2>
+  <div class="split even">
+    <ul class="plain">
+      <li><strong>AI keys never enter a sandbox.</strong> Agents think outside of it, so project code can't steal what they use.</li>
+      <li><strong>Agents ask before they run a command.</strong> That is for mistakes. The sandbox is what holds when code is
+        hostile.</li>
+      <li><strong>Your home network stays closed</strong> if you want that. Sandboxes then only reach the sites you approve.</li>
+      <li><strong>Hosts check that it's really your server</strong> before they connect.</li>
+    </ul>
+    <div>
+      <table>
+        <caption>You choose for each machine how its sandboxes are made</caption>
+        <thead><tr><th scope="col">Sandboxes are</th><th scope="col">Choose it for</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Containers</th><td>Everyday work</td></tr>
+          <tr><th scope="row">Virtual machines</th><td>Code you trust less</td></tr>
+          <tr><th scope="row">Directly on the host</th><td>People and projects you trust completely</td></tr>
+        </tbody>
+      </table>
+      <p>Whoever has root on a host, or runs the server, could technically read what passes through. So only use computers of people you
+        trust. <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/how-it-works.md#whom-you-have-to-trust">Whom you have to trust</a></p>
+    </div>
+  </div>
+</section>
+
+<section id="phone">
+  <h2>When you're away from your code</h2>
+  <div class="split text-first phones">
+    <div>
+      <p>OpenCode is where you write code. Your phone is for everything around it: answer an agent, read its changes, or start the next
+        task from the sofa.</p>
+      <ul class="plain">
+        <li><strong>In the browser,</strong> as shown here. There is nothing to install. You can also see your development server
+          in a preview, move files, and open a terminal.</li>
+        <li><strong>In OpenCode Mobile,</strong> with a notification when an agent needs you. Whoever runs the server turns this on.</li>
+        <li><strong>The first answer counts,</strong> wherever you give it. Your sessions are the same everywhere.</li>
+      </ul>
+      <p><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/phone.md">Add your phone</a></p>
+    </div>
+    <div class="pair">
+      <img src="pictures/phone-session.png" width="780" height="1688" loading="lazy"
+        alt="The web page of a session on a phone. The agent wants to run npm test, with buttons to allow it once, allow it for this session, or refuse.">
+      <img src="pictures/phone-sessions.png" width="780" height="1688" loading="lazy"
+        alt="Riley's sessions on a phone. One needs an answer, one is working, two are ready and two are asleep.">
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <h2>Install</h2>
+  <p class="lead">You need a Linux computer or a Mac with <a href="https://docs.docker.com/engine/install/">Docker</a>, its Compose plugin,
+    and Git.</p>
+  <ol class="steps">
+    <li><strong>Start the server.</strong> The first time, this takes some minutes. It then prints a link, where you create the first
+      account.
+      <div class="commands"><pre tabindex="0" aria-label="Commands"><code>git clone https://github.com/briandilley/oc-swarm.git
+cd oc-swarm
+./deploy/start</code></pre></div></li>
+    <li><strong>Add a host.</strong> That's a computer that runs agents, and it can be the same one.</li>
+    <li><strong>Offer a machine on it.</strong> Choose how its sandboxes are made, what they can connect to, and who may use it.</li>
+    <li><strong>Invite people.</strong> Each gets a private link and chooses how they sign in.</li>
+    <li><strong>Connect OpenCode.</strong> Add the plugin to its settings, and type <code>/swarm</code>.</li>
+  </ol>
+  <p><a class="button" href="https://github.com/briandilley/oc-swarm/blob/main/README.md#install">All install steps</a></p>
+</section>
+
+<section id="status">
+  <h2>What works today</h2>
+  <p class="lead">OpenCode Swarm is young. Large parts have thorough tests, but tests use stand-ins for services that need someone's own
+    account. Only share it with people you trust.</p>
+  <dl class="rows">
+    <div>
+      <dt>Tried for real</dt>
+      <dd>The server and hosts on Linux with an x86 processor, with sandboxes in Docker and in QEMU. OpenCode 2.6.7 on Linux and macOS, with
+        the plugin.</dd>
+    </div>
+    <div>
+      <dt>Only with a stand-in</dt>
+      <dd>An agent in the swarm with a real AI, whether by API key, Claude or ChatGPT plan, or shared local model. Connecting a real GitHub
+        account. OpenCode Mobile on an iPhone.</dd>
+    </div>
+    <div>
+      <dt>Not tried yet</dt>
+      <dd>Hosts with an ARM processor, and Macs with Apple silicon as hosts. OpenCode Mobile on Android.</dd>
+    </div>
+  </dl>
+  <p><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/status.md">The whole list, with plans and known limits</a>. If you
+    try something on it, <a href="https://github.com/briandilley/oc-swarm/issues">tell us</a> whether it works or not.</p>
+</section>
+
+<section id="open">
+  <h2>Open, all the way</h2>
+  <p class="lead">The server, the hosts' program, the plugin and the pages are all in one repository under the
+    <a href="https://github.com/briandilley/oc-swarm/blob/main/LICENSE">MIT license</a>. Nothing is held back for a paid version. There is
+    no account with us, and the swarm sends us nothing.</p>
+  <p>The reasons behind the design are public too, in
+    <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/adr">architecture decisions</a>. Want to change something?
+    <a href="https://github.com/briandilley/oc-swarm/blob/main/CONTRIBUTING.md">Work on the code</a> says how to start.</p>
+</section>
+
+</main>
+
+<footer>
+  <p>OpenCode Swarm is an independent project, and isn't made by the people behind
+    <a href="https://opencode.ai/">OpenCode</a>.</p>
+  <p><a href="https://github.com/briandilley/oc-swarm">GitHub</a>
+    <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/README.md">Guides</a>
+    <a href="https://github.com/briandilley/oc-swarm/issues">Issues</a></p>
+</footer>
+
+<script>
+  // Only adds a button. Without it, people select the commands themselves.
+  if (navigator.clipboard) {
+    const commands = document.querySelector(".commands")
+    const button = document.createElement("button")
+    button.type = "button"
+    button.textContent = "Copy"
+    button.setAttribute("aria-live", "polite")
+    button.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(commands.querySelector("code").textContent)
+        button.textContent = "Copied"
+      } catch {
+        button.textContent = "Select and copy it yourself"
+      }
+      setTimeout(() => (button.textContent = "Copy"), 3000)
+    }
+    commands.append(button)
+  }
+</script>
+</body>
+</html>

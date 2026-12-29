@@ -1,0 +1,191 @@
+/* The page reads like a session in OpenCode: a prompt with a blue edge, replies below it, and one orange line when something
+   needs you. The colors are those of `docs/pictures/swarm.svg`. */
+:root {
+  color-scheme: dark;
+  --ground: #0b0e14;
+  --panel: #151a23;
+  --raised: #212938;
+  --line: #333c4d;
+  --text: #e6e9ef;
+  --quiet: #a3acbb;
+  --blue: #6e9bff;
+  --orange: #f5a742;
+  --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  --inset: 1.5rem;
+}
+
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--text);
+  font: 1.0625rem/1.6 system-ui, sans-serif;
+}
+
+.top, main, footer { width: min(100% - 2.5rem, 78rem); margin-inline: auto; }
+
+h1, h2, dt, .name, nav, code, pre, blockquote, .notice, .button, button { font-family: var(--mono); }
+h1, h2 { text-wrap: balance; }
+p, dl, ul, ol, figure, blockquote, pre { margin: 0; }
+strong, dt, b { font-weight: 600; }
+code { font-size: 0.92em; background: var(--raised); padding: 0.1em 0.35em; border-radius: 3px; }
+
+a { color: var(--blue); text-underline-offset: 0.2em; text-decoration-thickness: 1px; }
+a:hover { color: var(--text); }
+:focus-visible { outline: 3px solid var(--orange); outline-offset: 3px; border-radius: 2px; }
+
+.skip { position: absolute; left: 1rem; top: -4rem; background: var(--text); color: var(--ground); padding: 0.6rem 1rem; z-index: 1; }
+.skip:focus { top: 1rem; }
+
+/* The top of the page, like the tabs of OpenCode. */
+.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1rem; padding-block: 1rem; }
+.name { display: flex; align-items: center; gap: 0.7rem; min-height: 2.75rem; color: var(--text); font-weight: 600; text-decoration: none; }
+nav { display: flex; font-size: 0.9rem; }
+nav a { display: flex; align-items: center; min-height: 2.75rem; padding-inline: 1rem; color: var(--quiet); text-decoration: none; }
+nav a:hover { background: var(--raised); color: var(--text); }
+
+/* The first screen. */
+.first { display: grid; gap: 2rem 3rem; align-items: center; padding-block: 1.5rem 0; }
+.intro { display: grid; gap: 1.2rem; }
+.intro p { max-width: 34rem; color: var(--quiet); font-size: 1.125rem; }
+.intro code { color: var(--text); }
+h1 { margin: 0 0 0.4rem; font-size: clamp(1.75rem, 1.2rem + 2vw, 2.6rem); line-height: 1.18; letter-spacing: -0.035em; font-weight: 600; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.8rem 1.6rem; padding-top: 0.5rem; }
+.button, button { font-size: 1rem; font-weight: 600; border: 0; border-radius: 4px; cursor: pointer; }
+.button { display: inline-block; padding: 0.7rem 1.4rem; background: var(--blue); color: var(--ground); text-decoration: none; }
+.button:hover { background: #9db5ff; color: var(--ground); }
+.button:active { background: #5f84f0; }
+.notice { padding: 0.55rem var(--inset); background: var(--orange); color: var(--ground); font-size: 0.95rem; }
+.notice a { color: inherit; margin-left: 0.6em; }
+.notice a:hover { text-decoration-thickness: 3px; }
+.notice :focus-visible { outline-color: var(--ground); }
+
+/* A heading is a prompt, and what follows is the reply. */
+section:not(.first) { display: grid; gap: 2rem; padding-top: clamp(4rem, 8vw, 7rem); scroll-margin-top: -2rem; }
+section > * { min-width: 0; }
+section:not(.first) > :not(h2) { margin-inline: var(--inset); }
+h2 {
+  margin: 0;
+  padding: 1.3rem var(--inset);
+  background: var(--panel);
+  border-left: 5px solid var(--blue);
+  font-size: clamp(1.25rem, 1rem + 1.1vw, 1.75rem);
+  line-height: 1.3;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+}
+section > p:not(.notice) { max-width: 44rem; }
+.lead { font-size: 1.175rem; }
+
+.rows > div { display: grid; gap: 0.4rem 2.5rem; padding-block: 1.3rem; border-top: 1px solid var(--line); }
+.rows > div:first-child { border-top: 0; padding-top: 0; }
+.rows > div:last-child { padding-bottom: 0; }
+dt { font-size: 1rem; line-height: 1.5; }
+dd { margin: 0; color: var(--quiet); max-width: 44rem; }
+.stack { display: grid; gap: 1.5rem; align-content: center; }
+.stack dd { margin-top: 0.3rem; }
+
+ul { padding: 0; list-style: none; }
+li { color: var(--quiet); }
+li strong { color: var(--text); }
+.plain { display: grid; gap: 1rem; align-content: start; }
+.extras { display: grid; gap: 1.5rem 3rem; }
+.extras li { max-width: 36rem; }
+
+.steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.2rem; padding: 0; list-style: none; counter-reset: step; align-content: center; }
+.steps li { position: relative; padding-left: 2.4rem; counter-increment: step; }
+.steps li::before { content: counter(step) "."; position: absolute; left: 0; color: var(--blue); font: 600 1rem/1.7 var(--mono); }
+
+.split { display: grid; gap: 2rem 3rem; }
+.split > * { min-width: 0; }
+.text-first > div:first-child { display: grid; gap: 1.2rem; align-content: center; }
+blockquote { padding: 1rem 1.2rem; background: var(--panel); border-left: 4px solid var(--blue); font-size: 0.95rem; }
+
+/* Pictures are cut to what matters on a phone, and whole everywhere else. */
+figure { display: grid; gap: 0.8rem; align-content: start; }
+figcaption { color: var(--quiet); font-size: 0.95rem; }
+img { max-width: 100%; height: auto; }
+.shot { display: block; }
+.shot img { display: block; width: 100%; }
+@media (max-width: 40rem) {
+  .shot { position: relative; overflow: hidden; aspect-ratio: var(--w) / var(--h); border: 1px solid var(--line); border-radius: 6px; }
+  .shot img {
+    position: absolute;
+    max-width: none;
+    width: calc(100% * var(--wide) / var(--w));
+    left: calc(-100% * var(--x) / var(--w));
+    top: calc(-100% * var(--y) / var(--h));
+  }
+}
+.inset { max-width: 58rem; }
+
+/* The recording plays unless someone wants less motion, has a small screen or stops it. The other picture then takes its place. */
+.film label { display: flex; align-items: center; gap: 0.5rem; width: fit-content; min-height: 2rem; color: var(--text); cursor: pointer; }
+.film input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: var(--blue); }
+.film .still, .film:has(:checked) .moving { display: none; }
+.film:has(:checked) .still { display: block; }
+.film:has(:checked) .watch { display: none; }
+@media (prefers-reduced-motion: reduce), (max-width: 40rem) {
+  .film .moving, .film label { display: none; }
+  .film .still { display: block; }
+}
+
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; max-width: 36rem; }
+.pair img { display: block; }
+
+table { width: 100%; border-collapse: collapse; margin-bottom: 1.2rem; }
+caption { text-align: left; padding-bottom: 0.6rem; color: var(--text); font-weight: 600; }
+th, td { text-align: left; vertical-align: top; padding: 0.7rem 1rem 0.7rem 0; border-top: 1px solid var(--line); font-weight: 400; }
+thead th { border-top: 0; color: var(--quiet); }
+td { color: var(--quiet); }
+
+.commands { position: relative; margin-top: 1rem; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; max-width: 44rem; }
+.commands pre { overflow-x: auto; padding: 1.2rem 1.4rem; line-height: 1.8; font-size: 0.95rem; }
+.commands code { padding: 0; background: none; font-size: 1em; }
+.commands button { position: absolute; right: 0.7rem; bottom: 0.7rem; padding: 0.5rem 1rem; background: var(--raised); color: var(--text); font-size: 0.9rem; }
+.commands button:hover { background: var(--line); }
+
+/* The swarm has small text. Where it would get too small to read, it keeps its size and slides in its own frame. */
+.swarm { max-width: 72rem; }
+.slide img { display: block; width: 100%; }
+.hint { display: none; color: var(--quiet); font-size: 0.95rem; }
+@media (max-width: 55.99rem) {
+  .hint { display: block; }
+  .slide { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
+  .slide img { width: 56rem; max-width: none; }
+}
+
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1rem 3rem; margin-top: clamp(4rem, 8vw, 7rem); padding: 1.5rem var(--inset) 3rem; border-top: 1px solid var(--line); color: var(--quiet); font-size: 0.95rem; }
+footer p:last-child { display: flex; gap: 1.5rem; }
+
+@media (max-width: 40rem) {
+  :root { --inset: 1rem; }
+  body { font-size: 1rem; }
+  .top, main, footer { width: calc(100% - 2rem); }
+  section:not(.first) > :not(h2) { margin-inline: 0; }
+  .name { gap: 0.5rem; font-size: 0.95rem; }
+  nav { font-size: 0.85rem; }
+  nav a { padding-inline: 0.45rem; }
+  nav a:last-child { padding-right: 0; }
+  .commands button { position: static; display: block; width: calc(100% - 1.4rem); margin: 0 0.7rem 0.7rem; min-height: 2.75rem; }
+  .pair { grid-template-columns: 1fr; max-width: 19rem; margin-inline: auto; }
+  .pair img:last-child { display: none; }
+}
+@media (max-width: 52rem) { .roomy { display: none; } }
+
+@media (min-width: 48rem) {
+  .rows > div { grid-template-columns: minmax(12rem, 20rem) 1fr; }
+  .extras { grid-template-columns: 1fr 1fr; }
+}
+@media (min-width: 64rem) {
+  .first { grid-template-columns: minmax(0, 27rem) minmax(0, 1fr); }
+  .first .notice { grid-column: 1 / -1; }
+  .picture-first { grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); }
+  .text-first { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
+  .even { grid-template-columns: 1fr 1fr; }
+  .phones { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+}
