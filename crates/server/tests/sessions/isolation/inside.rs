@@ -336,8 +336,15 @@ async fn nothing_inside_leads_to_someone_elses_work() {
 
 /// Programs can also connect without the proxy, by the same rules.
 async fn nothing_opens_without_the_proxy(riley: &Work, allowed: &str, names: &[String]) {
-    let gateway = "{{(index .IPAM.Config 0).Gateway}}";
-    let host = docker(&["network", "inspect", "-f", gateway, "bridge"]).await;
+    let host = if cfg!(target_os = "macos") {
+        // Docker's own network is in its virtual machine there. So this is the Mac's address on its network. Nothing is sent.
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        socket.connect("192.0.2.1:9").unwrap();
+        socket.local_addr().unwrap().ip().to_string()
+    } else {
+        let gateway = "{{(index .IPAM.Config 0).Gateway}}";
+        docker(&["network", "inspect", "-f", gateway, "bridge"]).await
+    };
     let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let on_host = format!("{}:{port}", host.trim());

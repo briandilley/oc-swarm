@@ -546,8 +546,8 @@ export class Swarm {
         // The last one is a kill that Docker hasn't finished after ten seconds.
         docker(["rm", "-f", ...ids], ["is already in progress", "No such container", "did not receive an exit event", NO_ANSWER])
       } else {
-        // Most tests never make one.
-        docker(["network", "rm", network], ["not found", "has active endpoints"])
+        // Most tests never make one. Docker 20 says that in other words.
+        docker(["network", "rm", network], ["not found", "No such network", "has active endpoints"])
         left = docker(["network", "ls", "--filter", `name=^${network}$`, "--format", "network {{.Name}}"])
         if (!left.length) return
       }
