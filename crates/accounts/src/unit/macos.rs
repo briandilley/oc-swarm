@@ -39,7 +39,7 @@ use crate::{
     accounts::name_of,
     programs::become_account,
     records::Record,
-    request::{Id, Size, VERSION},
+    request::{Id, Kind, Size, VERSION},
     tools::{ourselves, output},
 };
 
@@ -105,31 +105,41 @@ pub fn start(worker: &UnixStream, record: &Record, size: &Size) -> Result<Option
     let helper = folder.join("programs/helper");
     let helper = helper.to_str().ok_or("The folder's name isn't text.")?;
     let (account, processes) = (number.to_string(), size.processes.to_string());
-    let helper = ourselves(&[
+    let mut arguments = vec![
         RUN,
         helper,
         &account,
         &processes,
         "serve",
         "shares-computer",
-    ])?
-    .env_remove("LC_ALL")
-    .env("HOME", folder.join("home"))
-    .env("USER", &name)
-    .env("LOGNAME", &name)
-    .env("SHELL", "/bin/zsh")
-    .env("LANG", "en_US.UTF-8")
-    .env(
-        "PATH",
-        "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-    )
-    .env("SWARM_WORKSPACE", folder.join("workspace"))
-    .current_dir(folder.join("workspace"))
-    .stdin(connection().map_err(problem)?)
-    .stdout(connection().map_err(problem)?)
-    .stderr(Stdio::null())
-    .spawn()
-    .map_err(problem)?;
+    ];
+    // The record says that, and not the worker. The helper then keeps everything in there to the daemon's
+    // own destinations.
+    if record
+        .whose
+        .as_ref()
+        .is_some_and(|whose| whose.kind == Kind::Agent)
+    {
+        arguments.push("agent-daemon");
+    }
+    let helper = ourselves(&arguments)?
+        .env_remove("LC_ALL")
+        .env("HOME", folder.join("home"))
+        .env("USER", &name)
+        .env("LOGNAME", &name)
+        .env("SHELL", "/bin/zsh")
+        .env("LANG", "en_US.UTF-8")
+        .env(
+            "PATH",
+            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        )
+        .env("SWARM_WORKSPACE", folder.join("workspace"))
+        .current_dir(folder.join("workspace"))
+        .stdin(connection().map_err(problem)?)
+        .stdout(connection().map_err(problem)?)
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(problem)?;
     writeln!(mark, "{}", helper.id()).map_err(problem)?;
     Ok(Some(mark))
 }
@@ -284,7 +294,7 @@ mod tests {
             number: 70001,
             stage: Stage::Ready,
             parent: folder.path().into(),
-            person: None,
+            whose: None,
         };
         std::fs::create_dir(record.folder()).unwrap();
         let make = || {

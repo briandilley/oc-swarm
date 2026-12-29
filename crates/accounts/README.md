@@ -65,8 +65,9 @@ background can delete an account on a Mac, not even root. So there, they are emp
 
 | Rule | Where |
 | --- | --- |
-| `make` also needs the ID of the person whose sandbox it is | `Request::parse` in `request.rs` |
-| The record of an account keeps that ID for good, and nobody else ever gets the account | `Records::reuse` in `records.rs` |
+| `make` also needs the ID of the person whose sandbox it is. With the word `agent` after that, the account is for the daemon of this person's agent | `Request::parse` in `request.rs` |
+| The record of an account keeps both for good. Nobody else ever gets the account, and neither does the same person for the other purpose | `Records::reuse` in `records.rs` |
+| `start` tells the helper that it is for an agent because the record says so, and not the worker. The helper then has macOS close the network, see [ADR 0068](../../docs/adr/0068-an-agent-on-a-mac-runs-under-a-profile-of-macos.md) | `start` in `unit/macos.rs` |
 | An account with anything in it that we don't know is never used again | `delete` in `accounts.rs`, `find_unknown` in `folders.rs` and `accounts/macos.rs`, and the lists in `leftovers.rs` |
 | Never uses a path to delete on a Mac, only folders that it has open, and never follows a link | `clear` in `folders/macos.rs` |
 | Unlocks only files of the account, and only once it has them open. So nobody can put another one there first | `unlock` in `folders/macos.rs` |
@@ -85,7 +86,7 @@ that, because deleting files of others as root would be worse. The log says what
 
 In the sandbox's own folder and in the temporary one of its account, everything goes, whoever it belongs to.
 
-The record of an account without a sandbox is `account-` and its number, and says `empty`, or `spent` if nobody may get it. `check` says how
+The record of an account without a sandbox is `account-` and its number, and says `empty`, or `spent` if nobody may get it. After that, it has the ID of its person, and `agent` if it is for that. `check` says how
 many are spent, so that the page can tell an administrator before the limit is reached. Once somebody has removed such an account from
 macOS, `check` and `make` delete its record. Its number isn't given out again.
 

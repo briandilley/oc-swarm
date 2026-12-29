@@ -24,8 +24,8 @@ pub enum Request {
     Check,
     List,
     Measure,
-    /// Where accounts stay, also the person whose sandbox it is.
-    Make(Id, Option<Id>),
+    /// Where accounts stay, also for whom it is.
+    Make(Id, Option<Whose>),
     /// The files come after the line, with these lengths.
     Start(Id, Size, [u64; FILES.len()]),
     Stop(Id),
@@ -64,7 +64,12 @@ impl Request {
             ["measure"] => Ok(Self::Measure),
             ["make", id] if !accounts_stay => Ok(Self::Make(Id::parse(id)?, None)),
             ["make", id, person] if accounts_stay => {
-                Ok(Self::Make(Id::parse(id)?, Some(Id::parse(person)?)))
+                let whose = Whose::new(Id::parse(person)?, Kind::Sandbox);
+                Ok(Self::Make(Id::parse(id)?, Some(whose)))
+            }
+            ["make", id, person, AGENT] if accounts_stay => {
+                let whose = Whose::new(Id::parse(person)?, Kind::Agent);
+                Ok(Self::Make(Id::parse(id)?, Some(whose)))
             }
             ["start", id, memory, processes, processors, lengths @ ..] => {
                 let size = Size {
@@ -94,6 +99,49 @@ fn number(text: &str) -> Result<u32, String> {
     let is_plain = !text.starts_with('0') && text.bytes().all(|digit| digit.is_ascii_digit());
     let number = text.parse().ok().filter(|_| is_plain);
     number.ok_or_else(|| NOT_ALLOWED.into())
+}
+
+/// Whom an account that stays is for. It never changes, so an account is only used again for the same.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Whose {
+    pub person: Id,
+    pub kind: Kind,
+}
+
+/// The daemon of somebody's agent has that person's keys. Nobody can tell whether something of a sandbox is
+/// left in an emptied account, so a daemon never gets one that had a sandbox, or the other way round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Sandbox,
+    Agent,
+}
+
+/// The word for the second kind, in requests and records.
+const AGENT: &str = "agent";
+
+impl Whose {
+    pub fn new(person: Id, kind: Kind) -> Self {
+        Self { person, kind }
+    }
+
+    /// As in a record.
+    pub fn parse(words: &[&str]) -> Option<Self> {
+        let (person, kind) = match words {
+            [person] => (person, Kind::Sandbox),
+            [person, AGENT] => (person, Kind::Agent),
+            _ => return None,
+        };
+        Some(Self::new(Id::parse(person).ok()?, kind))
+    }
+}
+
+impl fmt::Display for Whose {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            Kind::Sandbox => write!(to, "{}", self.person),
+            Kind::Agent => write!(to, "{} {AGENT}", self.person),
+        }
+    }
 }
 
 const NOT_ALLOWED: &str = "The program for accounts doesn't know this request.";
@@ -256,14 +304,23 @@ mod tests {
     fn asks_whose_sandbox_it_is_where_accounts_stay() {
         let person = "1b1c2d3e-4f50-4a6b-8c7d-9e8f70615243";
         let line = format!("1 make {ID} {person}");
-        let expected = Request::Make(Id::parse(ID).unwrap(), Some(Id::parse(person).unwrap()));
-        assert_eq!(Request::parse(&line, true), Ok(expected));
-        assert!(Request::parse(&line, false).is_err());
+        for (line, kind) in [
+            (line.clone(), Kind::Sandbox),
+            (format!("{line} agent"), Kind::Agent),
+        ] {
+            let whose = Whose::new(Id::parse(person).unwrap(), kind);
+            let expected = Request::Make(Id::parse(ID).unwrap(), Some(whose));
+            assert_eq!(Request::parse(&line, true), Ok(expected));
+            assert!(Request::parse(&line, false).is_err());
+        }
         for line in [
             &format!("1 make {ID}"),
             &format!("1 make {ID} "),
             &format!("1 make {ID} riley"),
             &format!("1 make {ID} {person} {person}"),
+            &format!("1 make {ID} {person} sandbox"),
+            &format!("1 make {ID} {person} agent agent"),
+            &format!("1 make {ID} agent"),
         ] {
             assert!(Request::parse(line, true).is_err(), "{line}");
         }

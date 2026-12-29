@@ -28,7 +28,7 @@ use crate::{
     leftovers, programs,
     ranges::Ranges,
     records::{NOBODYS_NUMBER, Records, Stage},
-    request::{Id, Size, Upload},
+    request::{Id, Size, Upload, Whose},
     settings::Settings,
     unit,
 };
@@ -113,13 +113,13 @@ pub fn make(
     settings: &Settings,
     records: &Records,
     id: &Id,
-    person: Option<&Id>,
+    whose: Option<&Whose>,
 ) -> Result<(), String> {
     let _lock = records.lock(id)?;
     match records.get(id)? {
         None => {}
-        Some(record) if record.person.as_ref() != person => {
-            return Err("This sandbox belongs to somebody else.".into());
+        Some(record) if record.whose.as_ref() != whose => {
+            return Err("This sandbox belongs to somebody else, or is of another kind.".into());
         }
         Some(record) if record.stage == Stage::Ready => return Ok(()),
         Some(_) => return Err("This sandbox isn't complete. Delete it first.".into()),
@@ -129,15 +129,15 @@ pub fn make(
     check_nobody(&parent, &ranges)?;
     let is_taken = |number| is_taken(&parent, number);
     let most = settings.most_accounts;
-    if person.is_some() {
+    if whose.is_some() {
         forget_removed(records)?;
     }
-    let reused = person.map(|person| records.reuse(id, person)).transpose()?;
+    let reused = whose.map(|whose| records.reuse(id, whose)).transpose()?;
     let reused = reused.flatten();
     let is_new = reused.is_none();
     let mut record = match reused {
         Some(record) => record,
-        None => records.add(id, person, &settings.folder, most, &ranges, is_taken)?,
+        None => records.add(id, whose, &settings.folder, most, &ranges, is_taken)?,
     };
     let (number, name, home) = (
         record.number,
@@ -297,7 +297,7 @@ pub fn delete(records: &Records, id: &Id) -> Result<(), String> {
     end_everything(id, number)?;
     system::empty(&record)?;
     // If it was never made, there is nothing to keep.
-    if record.person.is_some() && system::exists(number, &name, &path.join("home"))? {
+    if record.whose.is_some() && system::exists(number, &name, &path.join("home"))? {
         let unknown = folders::find_unknown(&parent, &number.to_string(), &leftovers::KNOWN);
         let unknown = unknown.map_err(|error| format!("Can't look into {folder}: {error}."))?;
         let unknown = match unknown {

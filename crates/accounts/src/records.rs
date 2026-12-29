@@ -16,7 +16,11 @@ use nix::{
     unistd::geteuid,
 };
 
-use crate::{ranges::Ranges, request::Id, settings::is_plain};
+use crate::{
+    ranges::Ranges,
+    request::{Id, Whose},
+    settings::is_plain,
+};
 
 /// The numbers of our accounts. People get up to 60000, and containers with numbers of their own
 /// start at 100000.
@@ -86,8 +90,8 @@ pub struct Record {
     pub stage: Stage,
     /// Where the sandbox's own folder is. The settings may say something else by now.
     pub parent: PathBuf,
-    /// Whose sandboxes may use the account, where accounts stay. Never changes.
-    pub person: Option<Id>,
+    /// Who may use the account, where accounts stay. Never changes.
+    pub whose: Option<Whose>,
 }
 
 impl Record {
@@ -102,19 +106,19 @@ impl Record {
         let stage = words.next()?;
         let stage = Stage::ALL.into_iter().find(|one| one.name() == stage)?;
         let parent = words.next().filter(|parent| is_plain(parent))?;
-        let person = match words.next() {
-            Some(person) => Some(Id::parse(person).ok()?),
-            None => None,
+        let whose = match &words.collect::<Vec<_>>()[..] {
+            [] => None,
+            words => Some(Whose::parse(words)?),
         };
-        let is_complete = person.is_some() || !stage.is_emptied();
-        if words.next().is_some() || !is_complete || !NUMBERS.contains(&number) {
+        let is_complete = whose.is_some() || !stage.is_emptied();
+        if !is_complete || !NUMBERS.contains(&number) {
             return None;
         }
         Some(Self {
             number,
             stage,
             parent: parent.into(),
-            person,
+            whose,
         })
     }
 }
@@ -233,11 +237,11 @@ impl Records {
         self.rename(&id.to_string(), &format!("{KEPT}{}", record.number))
     }
 
-    /// Gives a new sandbox an account that an earlier one of the same person had. Returns nothing if
-    /// there is none.
-    pub fn reuse(&self, id: &Id, person: &Id) -> Result<Option<Record>, String> {
+    /// Gives a new sandbox an account that an earlier one of the same person and kind had. Returns nothing
+    /// if there is none.
+    pub fn reuse(&self, id: &Id, whose: &Whose) -> Result<Option<Record>, String> {
         let _lock = self.lock_file(NUMBERS_LOCK)?;
-        let fits = |one: &Record| one.stage == Stage::Empty && one.person.as_ref() == Some(person);
+        let fits = |one: &Record| one.stage == Stage::Empty && one.whose.as_ref() == Some(whose);
         let all = self.kept()?.into_iter().filter(fits);
         let Some(mut record) = all.min_by_key(|record| record.number) else {
             return Ok(None);
@@ -267,9 +271,9 @@ impl Records {
 
     pub fn write(&self, id: &Id, record: &Record) -> Result<(), String> {
         let (number, stage) = (record.number, record.stage.name());
-        let person = record.person.iter().map(|person| format!(" {person}"));
-        let person: String = person.collect();
-        let text = format!("{number} {stage} {}{person}\n", record.parent.display());
+        let whose = record.whose.iter().map(|whose| format!(" {whose}"));
+        let whose: String = whose.collect();
+        let text = format!("{number} {stage} {}{whose}\n", record.parent.display());
         self.replace(&id.to_string(), &text)
     }
 
@@ -286,7 +290,7 @@ impl Records {
     pub fn add(
         &self,
         id: &Id,
-        person: Option<&Id>,
+        whose: Option<&Whose>,
         parent: &Path,
         most: usize,
         ranges: &Ranges,
@@ -343,7 +347,7 @@ impl Records {
             number,
             stage: Stage::Making,
             parent: parent.into(),
-            person: person.cloned(),
+            whose: whose.cloned(),
         };
         self.write(id, &record)?;
         Ok(record)
@@ -447,6 +451,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::request::Kind;
 
     fn records() -> (TempDir, Records) {
         let folder = tempfile::tempdir().unwrap();
@@ -550,8 +555,16 @@ mod tests {
 
     /// Makes a sandbox for a person as the program does where accounts stay. Returns the number.
     fn make_for(records: &Records, one: u32, person: u32) -> Result<u32, String> {
-        let (one, person) = (id(one), id(person));
-        if let Some(record) = records.reuse(&one, &person)? {
+        make(records, one, &sandbox_of(person))
+    }
+
+    fn sandbox_of(person: u32) -> Whose {
+        Whose::new(id(person), Kind::Sandbox)
+    }
+
+    fn make(records: &Records, one: u32, whose: &Whose) -> Result<u32, String> {
+        let one = id(one);
+        if let Some(record) = records.reuse(&one, whose)? {
             assert_eq!(
                 (record.stage, records.get(&one)?),
                 (Stage::Making, Some(record.clone()))
@@ -559,7 +572,7 @@ mod tests {
             return Ok(record.number);
         }
         let (parent, ranges) = (Path::new("/a"), none());
-        let record = records.add(&one, Some(&person), parent, 3, &ranges, |_| Ok(false))?;
+        let record = records.add(&one, Some(whose), parent, 3, &ranges, |_| Ok(false))?;
         Ok(record.number)
     }
 
@@ -580,14 +593,36 @@ mod tests {
         assert_eq!(records.all().unwrap().len(), 1);
         assert_eq!(make_for(&records, 3, RILEY), Ok(70002));
         assert_eq!(make_for(&records, 4, ALEX), Ok(70000));
-        assert_eq!(records.get(&id(4)).unwrap().unwrap().person, Some(id(ALEX)));
+        assert_eq!(
+            records.get(&id(4)).unwrap().unwrap().whose,
+            Some(sandbox_of(ALEX))
+        );
 
         // Somebody else stays shut out, also after many sandboxes.
         for one in 5..8 {
             keep(&records, one - 1, Stage::Empty);
-            assert_eq!(records.reuse(&id(one), &id(RILEY)), Ok(None));
+            assert_eq!(records.reuse(&id(one), &sandbox_of(RILEY)), Ok(None));
             assert_eq!(make_for(&records, one, ALEX), Ok(70000));
         }
+    }
+
+    /// Something of a sandbox could be left where nobody can look, and a daemon has its person's keys.
+    #[test]
+    fn a_daemon_and_a_sandbox_never_get_the_same_account() {
+        let (_folder, records) = records();
+        let agent = Whose::new(id(ALEX), Kind::Agent);
+        assert_eq!(make_for(&records, 1, ALEX), Ok(70000));
+        keep(&records, 1, Stage::Empty);
+        assert_eq!(make(&records, 2, &agent), Ok(70001));
+        keep(&records, 2, Stage::Empty);
+        let kept = fs::read_to_string(records.0.join("account-70001")).unwrap();
+        assert_eq!(kept, format!("70001 empty /a {} agent\n", id(ALEX)));
+        assert_eq!(make_for(&records, 3, ALEX), Ok(70000));
+        assert_eq!(records.reuse(&id(4), &sandbox_of(ALEX)), Ok(None));
+        let others = Whose::new(id(RILEY), Kind::Agent);
+        assert_eq!(records.reuse(&id(4), &others), Ok(None));
+        assert_eq!(make(&records, 4, &agent), Ok(70001));
+        assert_eq!(records.get(&id(4)).unwrap().unwrap().whose, Some(agent));
     }
 
     #[test]
@@ -651,7 +686,7 @@ mod tests {
         // Emptied, but still under the name of its sandbox. So the sandbox can be deleted again.
         records.write(&id(1), &record).unwrap();
         assert_eq!(records.kept(), Ok(Vec::new()));
-        assert_eq!(records.reuse(&id(2), &id(ALEX)), Ok(None));
+        assert_eq!(records.reuse(&id(2), &sandbox_of(ALEX)), Ok(None));
         assert_eq!(record.stage.name_for_worker(), "deleting");
         records.keep(&id(1), &record).unwrap();
         assert_eq!(records.all(), Ok(Vec::new()));
@@ -675,7 +710,10 @@ mod tests {
             ("\n", " x\n"),
         ] {
             fs::write(&path, good.replacen(from, to, 1)).unwrap();
-            assert!(records.reuse(&id(2), &id(ALEX)).is_err(), "{from} {to}");
+            assert!(
+                records.reuse(&id(2), &sandbox_of(ALEX)).is_err(),
+                "{from} {to}"
+            );
             assert!(make_for(&records, 2, RILEY).is_err(), "{from} {to}");
         }
     }

@@ -159,8 +159,8 @@ fn work(worker: &UnixStream) -> Result<Done, String> {
             });
             lines.chain([format!("{END_OF_LIST}\n")]).collect()
         }
-        Request::Make(id, person) => {
-            accounts::make(&settings, &records, &id, person.as_ref()).map(|()| String::new())?
+        Request::Make(id, whose) => {
+            accounts::make(&settings, &records, &id, whose.as_ref()).map(|()| String::new())?
         }
         Request::Stop(id) => accounts::stop(&records, &id).map(|()| String::new())?,
         Request::Delete(id) => accounts::delete(&records, &id).map(|()| String::new())?,
