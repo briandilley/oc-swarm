@@ -105,22 +105,28 @@ impl Place {
         counted
     }
 
-    /// Waits until the server counted all that the service said, and checks that it stays so.
+    /// Waits until the server counted all that the service said, and checks that it stays so. The
+    /// daemon may ask for a title again meanwhile, and then this waits for that too.
     #[track_caller]
     fn all_is_counted(&self) -> impl Future<Output = ()> {
         let caller = std::panic::Location::caller();
         async move {
             let matches = async {
-                while self.counted().await != self.asked.spent() {
-                    sleep(Duration::from_millis(100)).await;
+                loop {
+                    while self.counted().await != self.asked.spent() {
+                        sleep(Duration::from_millis(100)).await;
+                    }
+                    // Long enough to count something twice, which never matches again.
+                    sleep(Duration::from_secs(1)).await;
+                    if self.counted().await == self.asked.spent() {
+                        break;
+                    }
                 }
             };
             let in_time = timeout(Duration::from_secs(30), matches).await.is_ok();
-            // Long enough to count something twice.
-            sleep(Duration::from_secs(1)).await;
             let (counted, spent) = (self.counted().await, self.asked.spent());
             assert!(
-                in_time && counted == spent,
+                in_time,
                 "{caller}: counted {counted:#?}\ninstead of {spent:#?}\n{}",
                 self.home.server.log()
             );
@@ -130,17 +136,19 @@ impl Place {
     /// The same without looking at the models.
     async fn all_adds_up(&self) {
         let matches = async {
-            while sum(&self.counted().await) != sum(&self.asked.spent()) {
-                sleep(Duration::from_millis(100)).await;
+            loop {
+                while sum(&self.counted().await) != sum(&self.asked.spent()) {
+                    sleep(Duration::from_millis(100)).await;
+                }
+                sleep(Duration::from_secs(1)).await;
+                if sum(&self.counted().await) == sum(&self.asked.spent()) {
+                    break;
+                }
             }
         };
         let in_time = timeout(Duration::from_secs(30), matches).await.is_ok();
-        sleep(Duration::from_secs(1)).await;
         let (counted, spent) = (self.counted().await, self.asked.spent());
-        assert!(
-            in_time && sum(&counted) == sum(&spent),
-            "counted {counted:#?}\ninstead of {spent:#?}"
-        );
+        assert!(in_time, "counted {counted:#?}\ninstead of {spent:#?}");
     }
 
     async fn number(&self, what: &str) -> i64 {
@@ -413,6 +421,9 @@ async fn a_lying_daemon_harms_nobody() {
     let mut place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
     let session = place.start("say: Hello").await;
     turn(&place, &session, 0).await;
+    // If OpenCode drops it, the daemon asks for it again after the turn, and that counts too.
+    let has_title = |session: &Value| session["title"] != "";
+    place.home.riley.wait_for(&session, has_title).await;
     place.all_is_counted().await;
     let all = "SELECT coalesce(json_agg(u ORDER BY day, model), '[]')::text FROM usage u";
     let honest = place.home.database.text(all).await;
