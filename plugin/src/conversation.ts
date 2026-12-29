@@ -200,6 +200,8 @@ export type Tool = {
   left?: true
   /** The texts that the agent began before it. */
   follows?: string[]
+  /** Whether one of those may still come. */
+  waits?: boolean
   /** Whether it waits for its owner to allow it, or what they answered. */
   asked?: "waiting" | Settled | undefined
 }
@@ -342,6 +344,8 @@ export const inLineAt = (place: number, limited: boolean) => {
 type Text = Extract<Item, { kind: "text" | "thinking" }>
 
 const isWriting = (item: Item): item is Text => "writing" in item && item.writing
+/** The reply of the AI that a text or a tool belongs to. */
+const replyOf = (id: string) => id.replace(/^(text|thinking)-/, "").split("-", 1)[0]
 const kindOf = (id: string) => (id.startsWith("thinking") ? "thinking" : "text")
 
 /** Only the last parts, the one that someone looks at, and what still waits for an answer,
@@ -362,6 +366,11 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
   const addText = (text: Text) => {
     const index = items.findIndex((item) => item.kind === "tool" && item.follows?.includes(text.id))
     items.splice(index < 0 ? items.length : index, 0, text)
+  }
+  /** Texts only come during their own reply. So once that is over, its tools don't wait any more, whatever is missing. */
+  const goOn = (reply?: string) => {
+    for (const [index, item] of items.entries())
+      if (item.kind === "tool" && item.waits && replyOf(item.id) !== reply) items[index] = { ...item, waits: false }
   }
   const changeTool = (id: string, more: Partial<Tool>) => {
     const index = find(id)
@@ -410,9 +419,12 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
       }
       case "started":
         working = true
+        // The agent's daemon may have ended in the middle of a reply.
+        goOn()
         break
       case "ended": {
         working = false
+        goOn()
         place = 0
         limited = false
         // Nothing comes after this, such as the rest of a text or a result.
@@ -432,6 +444,7 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         break
       }
       case "retry":
+        goOn()
         if (entry.pictures) markPictures(items, "shown", "refused")
         items.push({
           kind: "retry",
@@ -445,10 +458,16 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         break
       case "text":
       case "thinking": {
+        goOn(replyOf(entry.id))
         const item: Text = { kind: entry.type, id: entry.id, text: entry.text, writing: false }
         const index = find(entry.id)
-        if (index < 0) addText(item)
-        else items[index] = item
+        if (index >= 0) items[index] = item
+        else if (entry.type === "text" || entry.text) addText(item)
+        // An empty thought only says that nothing comes.
+        else
+          for (const [index, item] of items.entries())
+            if (item.kind === "tool" && item.follows?.includes(entry.id))
+              items[index] = { ...item, follows: item.follows.filter((id) => id !== entry.id) }
         break
       }
       case "more": {
@@ -460,7 +479,8 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
       case "tool": {
         const { id, name, follows } = entry
         const known = Array.isArray(follows) && follows.every(isText)
-        items.push({ kind: "tool", id, name, asked: askedFor(id), ...(known && { follows }) })
+        goOn(replyOf(id))
+        items.push({ kind: "tool", id, name, asked: askedFor(id), ...(known && { follows, waits: true }) })
         break
       }
       case "dropped": {
@@ -500,16 +520,17 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         changeTool(entry.id, { input: entry.input })
         break
       case "result":
-        changeTool(entry.id, { result: { failed: entry.failed, text: entry.text } })
+        // Of those from before, a text may only have ended after the result.
+        changeTool(entry.id, { result: { failed: entry.failed, text: entry.text }, ...(ready && { waits: false }) })
         break
     }
   }
   return { ...before, items, working, ready, place, limited }
 }
 
-/** Whether a text is still to come that belongs above this. Nothing comes any more after the end of a turn. */
-export const isEarly = ({ items, working }: Conversation, item: Item) =>
-  item.kind === "tool" && working && Boolean(item.follows?.some((id) => !items.some((one) => one.id === id)))
+/** Whether a text is still to come that belongs above this. */
+export const isEarly = ({ items }: Conversation, item: Item) =>
+  item.kind === "tool" && Boolean(item.waits && item.follows?.some((id) => !items.some((one) => one.id === id)))
 
 /** Says what became of the pictures that came since the agent last did something. */
 function markPictures(items: Item[], from: "shown" | "refused", to: "shown" | "refused") {

@@ -33,15 +33,41 @@ test("a text stands above the tools that came after its start, also if it ended 
   assert.deepEqual(ids(tool("a", "text-1"), { type: "writing", texts: [{ id: "text-1", text: "Now" }] }), ["text-1", "a"])
   // An older daemon doesn't say it.
   assert.deepEqual(ids({ type: "tool", id: "a", name: "read" }, text("text-1")), ["a", "text-1"])
+})
 
-  const early = (...entries: Entry[]) => {
-    const all = add(EMPTY, entries)
-    return all.items.filter((item) => isEarly(all, item)).map(({ id }) => id)
+test("a tool waits for a text that began before it, but never longer than its reply", () => {
+  const tool: Entry = { type: "tool", id: "msg_1-a", name: "read", follows: ["thinking-msg_1-0", "text-msg_1-0"] }
+  const text = (id: string, text = id): Entry => ({ type: "text", id, text })
+  const thought = (text: string): Entry => ({ type: "thinking", id: "thinking-msg_1-0", text })
+  const result: Entry = { type: "result", id: "msg_1-a", failed: false, text: "a" }
+  /** What is there, and with a ? what still waits. */
+  const shown = (...entries: Entry[]) => {
+    const all = add(EMPTY, [{ type: "started" }, tool, ...entries])
+    return all.items.filter(({ kind }) => kind !== "retry").map((item) => `${item.id}${isEarly(all, item) ? "?" : ""}`)
   }
-  assert.deepEqual(early({ type: "started" }, tool("a", "text-1"), tool("b")), ["a"])
-  assert.deepEqual(early({ type: "started" }, tool("a", "text-1"), text("text-1")), [])
-  // The agent was stopped, so nothing is missing any more.
-  assert.deepEqual(early({ type: "started" }, tool("a", "text-1"), { type: "ended" }), [])
+  const said = text("text-msg_1-0")
+  assert.deepEqual(shown(), ["msg_1-a?"])
+  assert.deepEqual(shown(said), ["text-msg_1-0", "msg_1-a?"])
+  assert.deepEqual(shown(said, thought("Hm")), ["text-msg_1-0", "thinking-msg_1-0", "msg_1-a"])
+  // Another tool of the same reply changes nothing.
+  assert.deepEqual(shown({ ...tool, id: "msg_1-b" }), ["msg_1-a?", "msg_1-b?"])
+
+  // An empty thought ends after the tool. Nobody sees it, and the tool only waits for the other one.
+  assert.deepEqual(shown(thought("")), ["msg_1-a?"])
+  assert.deepEqual(shown(said, thought("")), ["text-msg_1-0", "msg_1-a"])
+
+  // All of these come after the reply, so what is missing never comes.
+  assert.deepEqual(shown({ type: "retry", problem: "Busy" }), ["msg_1-a"])
+  assert.deepEqual(shown({ type: "retry", problem: "Busy" }, text("text-msg_2-0")), ["msg_1-a", "text-msg_2-0"])
+  assert.deepEqual(shown(text("text-msg_2-0")), ["msg_1-a", "text-msg_2-0"])
+  assert.deepEqual(shown({ ...tool, id: "msg_2-a", follows: ["text-msg_2-0"] }), ["msg_1-a", "msg_2-a?"])
+  assert.deepEqual(shown({ type: "started" }), ["msg_1-a"])
+  assert.deepEqual(shown({ type: "ended" }), ["msg_1-a"])
+
+  // Tools begin before their reply is over. So a stored text may come after the result, but one from now is known.
+  assert.deepEqual(shown(result), ["msg_1-a?"])
+  assert.deepEqual(shown(result, thought(""), said), ["text-msg_1-0", "msg_1-a"])
+  assert.deepEqual(shown({ type: "ready" }, result), ["msg_1-a"])
 })
 
 test("a message from another agent isn't the person's prompt", () => {

@@ -20,7 +20,7 @@ export type Entry =
   | { type: "retry"; problem: string; pictures?: true }
   | { type: "text" | "thinking"; id: string; text: string }
   /** The agent chose a tool. What to do with it follows. With the texts that it began before and that aren't finished
-   * yet, because some services only end those after the tools. Their entries come later. */
+   * yet, because some services only end those after the tools. Each of them still gets an entry, also an empty one. */
   | { type: "tool"; id: string; name: string; follows?: string[] }
   | { type: "input"; id: string; input: unknown }
   | { type: "result"; id: string; failed: boolean; text: string }
@@ -175,10 +175,9 @@ export function toEntry(
     }
     case "session.text.ended":
       return { type: "text", id: textID("text", event.data), text: cut(event.data.text) }
+    // Also if it is empty, because a tool may wait for it.
     case "session.reasoning.ended":
-      return event.data.text
-        ? { type: "thinking", id: textID("thinking", event.data), text: cut(event.data.text) }
-        : undefined
+      return { type: "thinking", id: textID("thinking", event.data), text: cut(event.data.text) }
     case "session.tool.input.started":
       return { type: "tool", id: toolID(event.data), name: event.data.name, ...(open.size && { follows: [...open] }) }
     case "session.tool.called": {
