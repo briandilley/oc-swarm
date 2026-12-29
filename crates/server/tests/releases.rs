@@ -4,17 +4,22 @@
 use std::{
     cell::Cell,
     fs,
+    io::{Read, Write},
+    net::TcpListener,
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 /// The owner's copy in `work`, what is at GitHub in `origin.git`, what each run gets in `run-1` and so on, and copies of
 /// other people.
 struct Project {
     folder: TempDir,
+    /// Where the files of releases are, for whoever has no login.
+    downloads: String,
     runs: Cell<usize>,
 }
 
@@ -32,7 +37,7 @@ struct Plan {
     text: String,
 }
 
-/// Each release is a file, whose first line says whether everybody can see it.
+/// Each release is a file, whose first line says whether everybody can see it. What is attached is in a folder beside it.
 const GH: &str = r#"
 echo "$*" >> "$GITHUB/asked"
 seen() { for one in "$GITHUB"/v*; do [ ! -f "$one" ] || [ "$(head -n 1 "$one")" != "$1" ] || echo "${one##*/}"; done; }
@@ -40,7 +45,7 @@ case "$*" in
   'api --paginate repos/{owner}/{repo}/releases?per_page=100 --jq .[] | select(.draft | not) | .tag_name') seen out ;;
   'api --paginate repos/{owner}/{repo}/releases?per_page=100 --jq .[] | select(.draft and .tag_name == '*)
     for one in $(seen draft); do case "$*" in *"\"$one\""*) echo "$one" ;; esac; done ;;
-  'api -X DELETE repos/{owner}/{repo}/releases/'*) [ "$(head -n 1 "$GITHUB/${4##*/}")" = draft ] && rm "$GITHUB/${4##*/}" ;;
+  'api -X DELETE repos/{owner}/{repo}/releases/'*) [ "$(head -n 1 "$GITHUB/${4##*/}")" = draft ] && rm -r "$GITHUB/${4##*/}" "$GITHUB/files-${4##*/}" ;;
   'api --paginate repos/{owner}/{repo}/actions/runs?head_sha='*) [ ! -f "$GITHUB/passed" ] || echo 5 ;;
   'api --paginate repos/{owner}/{repo}/actions/runs/5/jobs?'*) cat "$GITHUB/passed" ;;
   'issue list '*) printf '7 CLOSED Show the \\n "size"\n8 OPEN Share a machine\n9 CLOSED Not in any commit\n10 CLOSED Ask @riley for <b>*it*</b>\n' ;;
@@ -49,8 +54,12 @@ case "$*" in
     # GitHub says so if a copy has a tag that isn't there.
     ! git rev-parse -q --verify "refs/tags/$3" >/dev/null || git ls-remote --exit-code -q origin "refs/tags/$3" >/dev/null || exit 1
     [ ! -e "$file" ] || { echo "There is one already" >&2; exit 1; }
+    mkdir -p "$GITHUB/files-$3"
+    tag=$3
     while [ "$1" != --notes-file ]; do shift; done
+    for one; do [ "$one" = "$2" ] || [ ! -f "$one" ] || cp "$one" "$GITHUB/files-$tag/"; done
     { echo draft; echo "$all"; cat "$2"; } > "$file.new" && mv "$file.new" "$file" ;;
+  'release download '*' --dir '*) [ -f "$GITHUB/$3" ] && cp "$GITHUB/files-$3"/* "$5/" ;;
   'release edit '*' --verify-tag --draft=false '*)
     git ls-remote --exit-code -q origin "refs/tags/$3" >/dev/null || exit 1
     { echo out; echo "$*"; sed 1d "$GITHUB/$3"; } > "$GITHUB/$3.new" && mv "$GITHUB/$3.new" "$GITHUB/$3" ;;
@@ -61,12 +70,27 @@ impl Project {
     fn new() -> Self {
         let project = Self {
             folder: tempfile::tempdir().unwrap(),
+            downloads: String::new(),
             runs: Cell::new(0),
         };
-        for name in ["bin", "github", "work", "files"] {
+        for name in [
+            "bin",
+            "github",
+            "work",
+            "work/deploy",
+            "work/deploy/ready-made",
+        ] {
             fs::create_dir(project.path(name)).unwrap();
         }
-        fs::write(project.path("files/program with a space"), "").unwrap();
+        let project = Self {
+            downloads: serve(project.path("github")),
+            ..project
+        };
+        project.build("first");
+        let name = project.path("work/deploy/ready-made/name");
+        let script = "#!/bin/sh\nset -eu\n[ -f \"$2\" ]\ngit --version >/dev/null\necho \"$1\" >> \"$GITHUB/named\"\n";
+        fs::write(&name, script).unwrap();
+        fs::set_permissions(&name, fs::Permissions::from_mode(0o755)).unwrap();
         project.program("gh", GH);
         let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for name in ["release", "update", "version"] {
@@ -104,6 +128,8 @@ impl Project {
             .env_clear()
             .env("PATH", format!("{}:{path}", self.path("bin").display()))
             .env("GITHUB", self.path("github"))
+            .env("SWARM_FILES_FROM", &self.downloads)
+            .env("STABLE_VERSIONS", "on")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null");
         for role in ["AUTHOR", "COMMITTER"] {
@@ -141,6 +167,43 @@ impl Project {
 
     fn commit(&self, message: &str) -> String {
         self.change("file", message)
+    }
+
+    /// What `build.yml` leaves for the last job. Each build has other files. Returns their lines.
+    fn build(&self, what: &str) -> String {
+        let folder = self.path("files");
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let mut lines = String::new();
+        for arch in ["amd64", "arm64"] {
+            for part in ["server", "builder", "phones", "tools", "worker"] {
+                let contents = format!("{part} {arch} {what}");
+                let sum = Sha256::digest(&contents);
+                let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+                lines += &format!("download {part} {arch} sha256:{sum} {}\n", contents.len());
+                if part == "worker" {
+                    let name = format!("oc-swarm-worker-linux-{arch}.tar.gz");
+                    fs::write(folder.join(name), contents).unwrap();
+                }
+            }
+        }
+        fs::write(folder.join("oc-swarm-downloads.txt"), &lines).unwrap();
+        lines
+    }
+
+    /// What the tag of a version says about its downloads, as servers and hosts read it.
+    fn lines_in(&self, version: &str) -> String {
+        let tag = format!("v{version}");
+        let text = self.at("origin.git", &["cat-file", "tag", &tag]);
+        let lines = text.lines().filter(|line| line.contains("download "));
+        lines.map(|line| format!("{line}\n")).collect()
+    }
+
+    /// Takes the release of a version back, as if its run had ended right after the tag.
+    fn hide(&self, version: &str) {
+        let page = self.path("github").join(format!("v{version}"));
+        let text = fs::read_to_string(&page).unwrap();
+        fs::write(page, text.replacen("out", "draft", 1)).unwrap();
     }
 
     /// Goes on with this branch in `work`.
@@ -251,6 +314,35 @@ impl Project {
     fn page(&self, version: &str) -> String {
         fs::read_to_string(self.path("github").join(format!("v{version}"))).unwrap()
     }
+}
+
+/// Answers as GitHub does for the files of releases: with where they are, or that there is nothing.
+fn serve(github: PathBuf) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/files", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            let mut connection = connection.unwrap();
+            let mut asked = [0; 2000];
+            let length = connection.read(&mut asked).unwrap_or(0);
+            let asked = String::from_utf8_lossy(&asked[..length]).into_owned();
+            let tag = asked.split('/').nth(2).unwrap_or_default();
+            let page = fs::read_to_string(github.join(tag)).unwrap_or_default();
+            let is_out = page.starts_with("out\n") && asked.contains("/oc-swarm-downloads.txt ");
+            let status = if github.join("silent").exists() {
+                "503 Service Unavailable"
+            } else if is_out {
+                "302 Found"
+            } else {
+                "404 Not Found"
+            };
+            let answer = format!(
+                "HTTP/1.1 {status}\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = connection.write_all(answer.as_bytes());
+        }
+    });
+    address
 }
 
 #[track_caller]
@@ -477,7 +569,7 @@ fn notes_name_tickets_and_nothing_that_someone_smuggled_in() {
     let page = project.page("0.1.0-beta.1");
     for part in [
         "--prerelease",
-        "program with a space",
+        "oc-swarm-worker-linux-arm64.tar.gz",
         // As GitHub has it, whatever a shell or a page would make of it.
         r#"- Show the \\n "size" (#7)"#,
         "Begun, and not finished yet\n\n- Share a machine (#8)",
@@ -526,6 +618,7 @@ fn publishing_that_was_ended_finishes_the_same_version() {
             let project = Project::new();
             let commit = project.at("origin.git", &["rev-parse", branch]);
             let plan = project.plan(branch, &commit);
+            let lines = project.build("first");
             // Those of the stand-in itself don't count.
             let cut = format!(
                 r#"if [ -z "${{INSIDE-}}" ]; then
@@ -544,6 +637,13 @@ fn publishing_that_was_ended_finishes_the_same_version() {
                 break;
             }
             cuts += 1;
+            // If the whole run starts again, everything is built again, and never the same.
+            let tagged = project.published().len() == 3;
+            let again = if call % 2 == 0 {
+                lines.clone()
+            } else {
+                project.build("again")
+            };
             let has = project.published().contains(&format!("v{version}"));
             let page = fs::read_to_string(project.path("github").join(format!("v{version}")));
             // Nobody gets a version whose files aren't there, and nobody sees one without its tag.
@@ -568,6 +668,13 @@ fn publishing_that_was_ended_finishes_the_same_version() {
             let name = format!("v{version}^{{commit}}");
             assert_eq!(project.at("origin.git", &["rev-parse", &name]), commit);
             assert_eq!(project.published().len(), 3, "{branch} {call}");
+            // The tag and the files fit each other, and once there is a tag, nothing else counts.
+            let right = if tagged { &lines } else { &again };
+            assert_eq!(&project.lines_in(version), right, "{branch} {call}");
+            let files = project.path("github").join(format!("files-v{version}"));
+            let list = fs::read_to_string(files.join("oc-swarm-downloads.txt")).unwrap();
+            assert_eq!(&list, right, "{branch} {call}");
+            assert_eq!(fs::read_dir(files).unwrap().count(), 3);
         }
     }
     assert!(cuts > 24, "{cuts}");
@@ -590,10 +697,8 @@ fn runs_that_get_in_the_way_of_each_other_publish_nothing_twice() {
     // The tag is out, but not its release, and the next version is. A run for the first one still finishes it.
     let commit = project.commit("Four");
     let plan = project.plan("develop", &commit);
-    let page = project.path("github/v0.1.0-beta.2");
     project.publish(&plan).says("is published");
-    let text = fs::read_to_string(&page).unwrap();
-    fs::write(&page, text.replacen("out", "draft", 1)).unwrap();
+    project.hide("0.1.0-beta.2");
     project.commit("Five");
     assert_eq!(project.push("develop"), "0.1.0-beta.3");
     let again = project.plan("develop", &commit);
@@ -619,6 +724,143 @@ fn runs_that_get_in_the_way_of_each_other_publish_nothing_twice() {
     let mut wrong = project.command("./release", &project.path(&plan.copy));
     wrong.args(["publish", "0.1.0-beta.1$(id)", "../files"]);
     ended(wrong).refused("isn't a version");
+}
+
+#[test]
+fn a_tag_has_exactly_the_checksums_of_what_was_built() {
+    let project = Project::new();
+    let zeros = "0".repeat(64);
+    let sneaky = format!("download worker amd64 sha256:{zeros} 1");
+    project.commit(&format!("{sneaky}\n\n{sneaky}\nRefs #7\n{sneaky}"));
+    let plan = project.plan("develop", "origin/develop");
+    let before = project.published();
+    let list = project.path("files/oc-swarm-downloads.txt");
+    let other = project.build("other");
+    let right = project.build("first");
+    let first = right.lines().next().unwrap();
+    let rest = right.strip_prefix(first).unwrap();
+    for wrong in [
+        String::new(),
+        rest.to_owned(),
+        format!("{right}{first}\n"),
+        format!("{right}{sneaky}\n"),
+        format!("{right}object 1\n"),
+        format!("{right}\n"),
+        format!("{right}download more amd64 sha256:{zeros} 1\n"),
+        format!(" {right}"),
+        right.replace('\n', "\r\n"),
+        right.replacen("sha256:", "sha256:A", 1),
+        right.replacen("server amd64", "server riscv64", 1),
+        format!("{first}; touch bad{rest}"),
+        // Nobody could check it against the file beside it.
+        right.replacen("worker", "tools", 1),
+        other,
+    ] {
+        fs::write(&list, &wrong).unwrap();
+        project.publish(&plan).refused("Nothing was published");
+        assert_eq!(project.published(), before, "{wrong}");
+    }
+    fs::remove_file(&list).unwrap();
+    project
+        .publish(&plan)
+        .refused("There is no oc-swarm-downloads.txt");
+    project.build("first");
+    fs::write(project.path("files/more"), "").unwrap();
+    project.publish(&plan).refused("Nothing was published");
+    assert!(!project.path("github/named").exists());
+    assert!(!project.path("github/v0.1.0-beta.1").exists());
+
+    let lines = project.build("first");
+    project.publish(&plan).says("is published");
+    assert_eq!(project.lines_in("0.1.0-beta.1"), lines);
+    let named = fs::read_to_string(project.path("github/named")).unwrap();
+    assert_eq!(named, "0.1.0-beta.1\n");
+
+    // Someone changed a file of a draft whose tag is out.
+    project.hide("0.1.0-beta.1");
+    let file = "github/files-v0.1.0-beta.1/oc-swarm-worker-linux-amd64.tar.gz";
+    fs::write(project.path(file), "bad").unwrap();
+    project
+        .publish(&plan)
+        .refused("aren't those that its checksums are for");
+    assert!(project.page("0.1.0-beta.1").starts_with("draft"));
+}
+
+#[test]
+fn main_publishes_nothing_before_stable_versions_are_turned_on() {
+    let project = Project::new();
+    project.push("develop");
+    project.forward();
+    let before = project.published();
+    project.clone("run", &["--branch", "main"]);
+    for value in [None, Some(""), Some("off")] {
+        let mut command = project.command("./release", &project.path("run"));
+        command.args(["plan", "main"]).env_remove("STABLE_VERSIONS");
+        if let Some(value) = value {
+            command.env("STABLE_VERSIONS", value);
+        }
+        let planned = ended(command);
+        planned.says("aren't turned on");
+        // Neither the complete check nor anything after it.
+        planned.says("version=\nchannel=stable\npublish=false\ncheck=false\n");
+    }
+    // Betas don't need it.
+    project.on("develop");
+    project.commit("Two");
+    project.clone("beta", &["--branch", "develop"]);
+    let mut command = project.command("./release", &project.path("beta"));
+    command
+        .args(["plan", "develop"])
+        .env_remove("STABLE_VERSIONS");
+    ended(command).says("version=0.1.0-beta.2\n");
+    assert_eq!(project.published(), before);
+
+    // The same commit gets its version once it is turned on.
+    let plan = project.plan("main", "origin/main");
+    assert!(plan.check);
+    assert_eq!(plan.version, "0.1.0");
+}
+
+#[test]
+fn a_tag_without_a_release_is_no_version_yet() {
+    let project = Project::new();
+    project.push("develop");
+    project.clone("riley", &["--branch", "develop"]);
+    let riley = |arguments: &[&str]| project.update("riley", arguments);
+    let newest = || {
+        let mut command = project.command("./version", &project.path("riley"));
+        command.args(["--newest", "beta"]);
+        ended(command)
+    };
+    let first = project.head("riley");
+    project.commit("Two");
+    project.push("develop");
+    project.hide("0.1.0-beta.2");
+    riley(&[]).says("newest beta already: 0.1.0-beta.1");
+    newest().says("0.1.0-beta.1");
+    riley(&["0.1.0-beta.2"]).refused("isn't out yet");
+    // The next push has everything that didn't come out, whatever it changes itself.
+    project.change("docs/more.md", "Explain it");
+    assert_eq!(project.push("develop"), "0.1.0-beta.3");
+    assert!(
+        project
+            .page("0.1.0-beta.3")
+            .contains("compare/v0.1.0-beta.1..")
+    );
+
+    // Nobody moves to something without knowing whether it is out.
+    fs::write(project.path("github/silent"), "").unwrap();
+    riley(&[]).refused("Nothing was changed");
+    riley(&["0.1.0-beta.3"]).refused("Nothing was changed");
+    assert!(!newest().worked);
+    assert_eq!(project.head("riley"), first);
+    fs::remove_file(project.path("github/silent")).unwrap();
+    riley(&[]).says("0.1.0-beta.3 now");
+    // Before the first one is out, there is none.
+    project.forward();
+    project.push("main");
+    project.hide("0.1.0");
+    riley(&["stable"]).says("no stable version yet");
 }
 
 #[test]

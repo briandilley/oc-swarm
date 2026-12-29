@@ -1,7 +1,8 @@
 # Publishes a version with each push that changes code: a beta from develop, and a stable version from main.
 # docs/releasing.md explains all of it. The scripts that this runs also work elsewhere, against stand-ins.
 #
-# Only the last job may change anything, and it runs nothing but ./release. All others only read. Nothing from a commit,
+# Only the last job may change anything that people get, and it runs nothing but ./release. Building puts images into the
+# registry that nobody can find yet, and all others only read. Nothing from a commit,
 # such as its message, gets into a command here: scripts read that from Git themselves.
 name: Publish
 
@@ -52,6 +53,8 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          # Not set until the first stable version may come out. Until then, main only gets the quick check.
+          STABLE_VERSIONS: ${{ vars.STABLE_VERSIONS }}
         run: ./release plan "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
   # For each push, also one that only changes a guide.
@@ -67,7 +70,7 @@ jobs:
     if: needs.plan.outputs.check == 'true'
     uses: ./.github/workflows/complete-check.yml
 
-  # The files and images of this version. It leaves what belongs to the release as artifacts named release-*.
+  # The files and images of this version. It leaves what belongs to the release as the artifact release-files.
   build:
     name: Build
     needs: [plan, quick-check, check]
@@ -76,6 +79,14 @@ jobs:
       !cancelled() && needs.plan.outputs.publish == 'true' && needs.quick-check.result == 'success' &&
       (needs.check.result == 'success' || needs.plan.outputs.check == 'false')
     uses: ./.github/workflows/build.yml
+    # A workflow that is called never gets more than this. Inside, the job that builds may only read.
+    permissions:
+      contents: read
+      # Images, only by checksum and without a name.
+      packages: write
+      # Proof of where they were built.
+      id-token: write
+      attestations: write
     with:
       version: ${{ needs.plan.outputs.version }}
       commit: ${{ github.sha }}
@@ -93,6 +104,8 @@ jobs:
       contents: write
       # The titles of tickets, for the notes.
       issues: read
+      # The final names of the images.
+      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,10 +113,12 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: release-*
-          merge-multiple: true
+          name: release-files
           path: ${{ runner.temp }}/release
-      # Images get their final names before this step, so that nobody gets a version whose images aren't there.
+      - name: Sign in to the registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
       - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}

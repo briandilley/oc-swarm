@@ -10,9 +10,14 @@
 #   ./version --follows
 # says what this copy follows, which is the branch that it is on: `stable` for main, and `beta` for develop.
 #   ./version --newest [stable | beta]
-# says which version that is now, such as 0.1.0, as far as this copy has heard. ./update asks GitHub first. It says
-# nothing and fails if there is none yet. Whatever wants to know what a copy should get asks here. With a commit after
-# the kind, it says the newest one that this commit has.
+# says which version that is now, such as 0.1.0. Whatever wants to know what a copy should get asks here. It only knows
+# the tags that this copy has, and ./update fetches them first. A version gets its tag shortly before its files are
+# public, so this asks GitHub whether they are. It says nothing and ends with 1 if no version is out yet, and with 2 if
+# GitHub doesn't answer.
+#   ./version --is-out 0.1.0
+# only says by its result whether that one is out, in the same way.
+#   ./version --tagged stable | beta [commit]
+# says the newest one with a tag, without asking anyone, and only as far as that commit. For ./release.
 set -eu
 cd "$(dirname "$0")"
 
@@ -27,9 +32,9 @@ follows() {
   case $(git symbolic-ref -q --short HEAD) in main) echo stable ;; develop) echo beta ;; *) return 1 ;; esac
 }
 
-# A version is out once it has a tag. The commits after it still wait for their checks. Each one contains the one
-# before it, so the nearest is the newest.
-newest() {
+# The commits after a version still wait for their checks. Each version contains the one before it, so the nearest is the
+# newest.
+tagged() {
   case $1 in
     stable) found=$(git describe --abbrev=0 --match 'v[0-9]*' --exclude '*-*' "${2:-refs/remotes/origin/main}" 2>/dev/null) ;;
     beta) found=$(git describe --abbrev=0 --match 'v[0-9]*-beta.*' "${2:-refs/remotes/origin/develop}" 2>/dev/null) ;;
@@ -37,13 +42,62 @@ newest() {
   esac && echo "${found#v}"
 }
 
+# Where the files of releases are. Nothing for a copy of the repository that is somewhere else, which has only tags.
+files_from() {
+  from=${SWARM_FILES_FROM-}
+  if [ -z "$from" ] && [ -f deploy/.env ]; then
+    from=$(sed -n 's/^SWARM_FILES_FROM=//p' deploy/.env | tail -n 1 | tr -d "\"'\r")
+  fi
+  [ -n "$from" ] || from=$(git remote get-url origin 2>/dev/null |
+    sed -nE 's#^(https://([^/@]*@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$#\3#p' |
+    sed 's#\.git$##; s#.*#https://github.com/&/releases/download#')
+  echo "$from"
+}
+
+# 0 if the version is out, 1 if it isn't, and 2 if nobody answers. This file is part of every release.
+is_out() {
+  from=$(files_from)
+  [ -n "$from" ] || return 0
+  file=$from/v$1/oc-swarm-downloads.txt
+  # Where it leads doesn't matter, so neither follows it.
+  if command -v curl >/dev/null; then
+    answer=$(curl -s -m 30 --retry 2 -o /dev/null -w '%{http_code}' "$file") || answer=
+  elif command -v wget >/dev/null; then
+    answer=$(LC_ALL=C wget -S --spider --max-redirect=0 -T 30 -t 2 "$file" 2>&1 | sed -nE 's#^ *HTTP/[0-9.]+ ([0-9]+).*#\1#p' | tail -n 1)
+  else
+    echo "Looking for versions needs curl or wget." >&2
+    return 2
+  fi
+  case $answer in
+    2?? | 30[12378]) ;;
+    404) return 1 ;;
+    *) echo "$from doesn't say whether version $1 is out." >&2 && return 2 ;;
+  esac
+}
+
+newest() {
+  until=
+  while one=$(tagged "$1" "$until"); do
+    code=0
+    is_out "$one" || code=$?
+    case $code in
+      0) echo "$one" && return ;;
+      1) until="refs/tags/v$one^" ;;
+      *) return "$code" ;;
+    esac
+  done
+  return 1
+}
+
 case ${1-} in
   --follows) follows; exit ;;
   --newest)
     of=${2-}
     [ -n "$of" ] || of=$(follows) || exit 1
-    newest "$of" "${3-}"
+    newest "$of"
     exit ;;
+  --tagged) tagged "$2" "${3-}"; exit ;;
+  --is-out) is_out "$2"; exit ;;
 esac
 # Reading must not get in the way of a Git command that someone runs meanwhile.
 changed=$(git --no-optional-locks status --porcelain --untracked-files=no)
@@ -68,7 +122,7 @@ if found=$(git describe --long --abbrev=8 --match 'v[0-9]*' 2>/dev/null); then
   name=${found%-*}
   name=${name#v}
   # One commit can be a beta and the stable version that came of it.
-  if stable=$(newest stable "refs/tags/v$name") &&
+  if stable=$(tagged stable "refs/tags/v$name") &&
     [ "$(git rev-parse "refs/tags/v$stable^{commit}")" = "$(git rev-parse "refs/tags/v$name^{commit}")" ]; then
     name=$stable
   fi

@@ -12,7 +12,8 @@ each run, and its first job says which version it will be, or why there is none.
 
 ## Publish a stable version
 
-Move `main` to a beta that has done well:
+`main` publishes nothing until someone has [turned on stable versions](#turn-on-stable-versions) once. After that, move `main` to a beta that
+has done well:
 
 ```sh
 git fetch --tags origin
@@ -23,7 +24,7 @@ It gets the number that the beta was for. A pull request from `develop` to `main
 `main` back, as below.
 
 To know before that whether it will pass, open **Actions > Complete check > Run workflow** and choose `develop`. If that passes, the same
-commit isn't checked again.
+commit isn't checked again. GitHub only shows that button once `main` has this workflow.
 
 ## Choose a higher number
 
@@ -66,7 +67,8 @@ if they shouldn't wait for the next version.
 
 ## Before the first version
 
-Someone who may change the repository's settings does this once. All of it is under **Settings** at GitHub.
+Someone who may change the repository's settings does this once, in this order, and before any of these workflows get to `develop` or `main`.
+All of it is under **Settings** at GitHub.
 
 1. **General > Releases:** turn on **Enable release immutability**. A published version can't be moved or changed after that. It only counts
    for later versions, so do it first.
@@ -85,7 +87,25 @@ Someone who may change the repository's settings does this once. All of it is un
    - Under **Workflow permissions**, choose **Read repository contents and packages permissions**, and leave **Allow GitHub Actions to create
      and approve pull requests** off.
 
-The first push to `develop` or `main` after that publishes, because no version is out yet.
+The first push to `develop` after that publishes `0.1.0-beta.1`.
+
+**If that run stops at "Everyone can download the images",** GitHub has made the new packages private. Its documentation doesn't agree with
+itself on whether it does. Only the owner of the account can change that, in a browser:
+
+1. On your profile at GitHub, open **Packages**, and then `oc-swarm/server`.
+2. Press **Package settings** on the right, and at the bottom, under **Danger Zone**, **Change visibility**.
+3. Select **Public**, type the name of the package, and press **I understand the consequences, change package visibility**. That can't be undone.
+4. Do the same for `oc-swarm/builder`, `oc-swarm/phones` and `oc-swarm/tools`.
+5. Open the run again, and press **Re-run jobs > Re-run failed jobs**. Nothing was published before that.
+
+### Turn on stable versions
+
+Until then, a push to `main` only gets the quick check. So guides, the website and tested code for OpenCode's plugin can already come from there.
+Once the first stable version may come out, open **Settings > Secrets and variables > Actions > Variables > New repository variable**, and
+make `STABLE_VERSIONS` with the value `on`. That alone publishes nothing. The next push to `main` does.
+
+If `main` already is where you want it, open the newest run of **Publish** for `main` and press **Re-run jobs > Re-run all jobs**. Its first job
+has to say `This will be 0.1.0`. If it still says that stable versions aren't turned on, push another commit to `main`.
 
 ## Where the number is
 

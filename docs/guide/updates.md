@@ -39,6 +39,8 @@ out, you get everything on `main` as it is.
 
 You never lose anything by this. If you have a beta and choose stable versions, you keep it until a stable version has everything that is in it.
 
+`./update` asks GitHub which versions are out. If GitHub doesn't answer, it changes nothing, and you can run it again later.
+
 **If `./update` says that a version was changed, stop there.** A real version never changes, so someone may have taken over the project.
 Ask the maintainers before you get a new copy, because a new copy can't notice it.
 

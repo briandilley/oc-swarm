@@ -2,8 +2,8 @@
 # Publishes a version of OpenCode Swarm at GitHub. Nobody has to run this: .github/workflows/publish.yml does, for
 # each push to develop and main. See docs/releasing.md.
 #   ./release plan develop           which version the commit that is here will be, a beta
-#   ./release plan main              the same for a stable version
-#   ./release publish 0.1.0 folder   publishes it, with all files of that folder
+#   ./release plan main              the same for a stable version, if STABLE_VERSIONS is on
+#   ./release publish 0.1.0 folder   publishes it, with the files that build.yml left in that folder
 # `plan` only reads. `publish` can end anywhere, and goes on when it runs again.
 set -eu
 
@@ -63,6 +63,16 @@ is_out() {
   printf '%s\n' "$out" | grep -Fqx "v$1"
 }
 
+# The newest of this kind that is out, as far as that commit. A tag alone doesn't count, because its run may have ended
+# before the release was public.
+newest_out() {
+  until=$1
+  while one=$(./version --tagged "$kind" "$until"); do
+    if is_out "$one"; then echo "$one" && return; fi
+    until="refs/tags/v$one^"
+  done
+}
+
 # What each branch publishes.
 use_branch() {
   branch=$1
@@ -74,7 +84,8 @@ use_branch() {
   commit=$(commit_of HEAD) || exit 1
   fetch
   is_in "$commit" "refs/remotes/origin/$branch" || fail "This commit isn't on $branch any more. Nothing was published."
-  before=$(./version --newest "$kind") || before=
+  # The newest one with a tag, wherever it is.
+  newest=$(./version --tagged "$kind") || newest=
 }
 
 # The next number for this commit. After 0.1.0 comes 0.1.1, unless a commit that is in no stable version yet has a line
@@ -122,25 +133,29 @@ has_passed() {
 plan() {
   version=
   use_branch "$1"
+  before=$(newest_out "$commit")
   if commit_of refs/remotes/origin/develop >/dev/null && ! is_in refs/remotes/origin/main refs/remotes/origin/develop; then
     # GitHub shows lines like this one at the top of the run.
     echo "::warning::main has something that develop doesn't. Merge main into develop, as docs/releasing.md says." >&2
   fi
 
   # A newer version can be out by now, and this one is finished all the same.
-  if mine=$(./version --newest "$kind" "$commit") && [ "$(commit_of "refs/tags/v$mine")" = "$commit" ]; then
+  if mine=$(./version --tagged "$kind" "$commit") && [ "$(commit_of "refs/tags/v$mine")" = "$commit" ]; then
     if is_out "$mine"; then
       say "This commit is $mine already, so there is nothing to publish."
     else
       say "Something ended the run before $mine was finished. This goes on with it."
       version=$mine
     fi
-  elif [ -n "$before" ] && is_in "$commit" "refs/tags/v$before"; then
-    say "$before came out meanwhile and has this commit, so there is nothing to publish."
-  elif [ -n "$before" ] && ! is_in "refs/tags/v$before" "$commit"; then
-    fail "This commit doesn't have everything that $before has, so nobody could update to it. Nothing was published."
+  elif [ -n "$newest" ] && is_in "$commit" "refs/tags/v$newest"; then
+    say "$newest came out meanwhile and has this commit, so there is nothing to publish."
+  elif [ -n "$newest" ] && ! is_in "refs/tags/v$newest" "$commit"; then
+    fail "This commit doesn't have everything that $newest has, so nobody could update to it. Nothing was published."
   elif [ -n "$before" ] && ! has_new_code; then
     say "Only guides, the website or pictures changed since $before, so there is nothing to publish."
+  elif [ "$kind" = stable ] && [ "${STABLE_VERSIONS-}" != on ]; then
+    # Only guides, the website and tested code for the plugin come from main until then.
+    say "Stable versions aren't turned on, so there is nothing to publish. docs/releasing.md says how."
   else
     next_number
     version=$next
@@ -197,54 +212,104 @@ write_notes() {
   echo "Commit: $commit"
 }
 
-# Nobody gets anything before the tag is there, and the release follows at once. GitHub's own token may only make a tag
-# if some branch still has the same workflows, and may name no commit for a release at all.
-publish() {
-  version=$1 files=$2
-  is_version "$version" || fail "This isn't a version."
-  [ -d "$files" ] || fail "There is no folder $files."
-  case $version in *-beta.*) use_branch develop ;; *) use_branch main ;; esac
-  is_there=
-  if tagged=$(commit_of "refs/tags/v$version"); then
-    [ "$tagged" = "$commit" ] ||
-      fail "$version is another commit already, so nothing was published. Run all jobs again for a new number."
-    is_there=yes
-    if is_out "$version"; then
-      echo "$version is published already."
-      return
-    fi
-    before=$(./version --newest "$kind" "$commit^") || before=
-  elif [ -n "$before" ] && ! is_in "refs/tags/v$before" "$commit"; then
-    fail "$before came out meanwhile and has this commit already. Nothing was published."
-  fi
+# What a version consists of, besides its source.
+PARTS="server builder phones tools worker"
+KINDS="amd64 arm64"
+LIST=oc-swarm-downloads.txt
 
-  work=$(mktemp -d)
-  trap 'rm -rf "$work"' EXIT
-  write_notes > "$work/notes"
+# A line for each download, with its checksum. Servers and hosts trust these lines in a tag, so nothing else may look like one.
+lines_of() {
+  LC_ALL=C grep -aEx 'download [a-z]+ [a-z0-9]+ sha256:[0-9a-f]{64} [1-9][0-9]{0,11}' || :
+}
+
+# Whether this folder has exactly the files of these lines. The images are elsewhere, by the same checksums.
+fits() {
+  files=$1 lines=$2
+  printf '%s\n' "$lines" | cmp -s - "$files/$LIST" || return 1
+  # shellcheck disable=SC2086 # One word for each.
+  set -- $PARTS
+  [ "$(printf '%s\n' "$lines" | lines_of | wc -l)" -eq "$(($# * $(echo "$KINDS" | wc -w)))" ] || return 1
+  for processor in $KINDS; do
+    for part; do [ "$(printf '%s\n' "$lines" | grep -c "^download $part $processor ")" = 1 ] || return 1; done
+    file=$files/oc-swarm-worker-linux-$processor.tar.gz
+    [ -f "$file" ] || return 1
+    line="download worker $processor sha256:$(sha256sum < "$file" | cut -d ' ' -f 1) $(wc -c < "$file" | tr -d ' ')"
+    printf '%s\n' "$lines" | grep -Fqx "$line" || return 1
+  done
+  # Nobody would have a checksum for anything more.
+  [ "$(find "$files" -mindepth 1 | wc -l)" -eq "$(($(echo "$KINDS" | wc -w) + 1))" ]
+}
+
+# GitHub's own token may only make a tag if some branch still has the same workflows, and may name no commit for a
+# release at all if they differ from those on main. So the draft names none.
+make_draft() {
   # What an earlier run left. Nobody could see it, and it may lack a file.
   drafts=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' \
     --jq ".[] | select(.draft and .tag_name == \"v$version\") | .id") || fail "GitHub doesn't answer. Nothing was published."
   for draft in $drafts; do gh api -X DELETE "repos/{owner}/{repo}/releases/$draft" >/dev/null; done
-  set --
-  for file in "$files"/*; do [ ! -f "$file" ] || set -- "$@" "$file"; done
+  before=$(newest_out "$commit")
+  write_notes > "$work/notes"
+  set -- "$1"/*
   [ "$kind" = stable ] || set -- --prerelease "$@"
   gh release create "v$version" --draft --title "OpenCode Swarm $version" --notes-file "$work/notes" "$@" ||
     fail "The release can't be made, so nothing was published. Run this again."
+}
 
-  if [ -z "$is_there" ]; then
-    # Without git tag, because the tag shouldn't be here before it is there.
-    tag=$({
-      echo "object $commit"
-      echo "type commit"
-      echo "tag v$version"
-      echo "tagger github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> $(date +%s) +0000"
-      echo
-      echo "OpenCode Swarm $version"
-    } | git mktag) || fail "Git doesn't make the tag. Nothing was published."
-    # The token isn't kept in any file. Git only asks for it if the address needs one.
-    git -c credential.helper= -c credential.helper='!gh auth git-credential' push -q origin "$tag:refs/tags/v$version" ||
-      fail "The tag can't be pushed, so nothing was published. If this says something about workflows, a later commit has
+make_tag() {
+  # Without git tag, because the tag shouldn't be here before it is there. Nothing in it comes from a commit or a ticket.
+  tag=$({
+    echo "object $commit"
+    echo "type commit"
+    echo "tag v$version"
+    echo "tagger github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> $(date +%s) +0000"
+    echo
+    echo "OpenCode Swarm $version"
+    echo
+    printf '%s\n' "$1"
+  } | git mktag) || fail "Git doesn't make the tag. Nothing was published."
+  # The token isn't kept in any file. Git only asks for it if the address needs one.
+  git -c credential.helper= -c credential.helper='!gh auth git-credential' push -q origin "$tag:refs/tags/v$version" ||
+    fail "The tag can't be pushed, so nothing was published. If this says something about workflows, a later commit has
 changed them. The next push to $branch then gets this number, or run this again if it had another reason."
+}
+
+# First all files in a draft, then the names of the images, then the tag, and then everybody can see the release. Once
+# the tag is there, its checksums count, and nothing that was built after that.
+publish() {
+  version=$1 built=$2
+  is_version "$version" || fail "This isn't a version."
+  case $version in *-beta.*) use_branch develop ;; *) use_branch main ;; esac
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  if tagged=$(commit_of "refs/tags/v$version"); then
+    [ "$tagged" = "$commit" ] ||
+      fail "$version is another commit already, so nothing was published. Run all jobs again for a new number."
+    if is_out "$version"; then
+      echo "$version is published already."
+      return
+    fi
+    is_there=yes
+    lines=$(git cat-file tag "v$version" | sed '1,/^$/d' | lines_of)
+  else
+    [ -z "$newest" ] || is_in "refs/tags/v$newest" "$commit" ||
+      fail "$newest came out meanwhile and has this commit already. Nothing was published."
+    is_there=
+    [ -f "$built/$LIST" ] || fail "There is no $LIST with the checksums of the downloads. Nothing was published."
+    lines=$(lines_of < "$built/$LIST")
+    fits "$built" "$lines" ||
+      fail "$LIST doesn't have exactly one right line for each download, or the files beside it are others. Nothing was published."
+    make_draft "$built"
+  fi
+
+  # What people will get, and not what was here before it went there. Nobody can change it later.
+  mkdir "$work/draft"
+  gh release download "v$version" --dir "$work/draft" ||
+    fail "The files of the draft for $version can't be fetched. Run this again. If the draft is gone, the next push gets another number."
+  fits "$work/draft" "$lines" ||
+    fail "The files of the draft for $version aren't those that its checksums are for, so it wasn't published."
+  if [ -z "$is_there" ]; then
+    ./deploy/ready-made/name "$version" "$work/draft/$LIST" || fail "The images can't get their names. Nothing was published."
+    make_tag "$lines"
   fi
   fetch
   [ "$(commit_of "refs/tags/v$version")" = "$commit" ] || fail "The tag v$version isn't this commit. Find out who made it."
@@ -254,7 +319,7 @@ changed them. The next push to $branch then gets this number, or run this again 
     # Something older may have waited to be finished.
     if [ "$(stable_versions | tail -n 1)" = "$version" ]; then set -- --latest; else set -- --latest=false; fi
   fi
-  gh release edit "v$version" --verify-tag --draft=false "$@" ||
+  gh release edit "v$version" --tag "v$version" --verify-tag --draft=false "$@" ||
     fail "$version has its tag, but its release can't be seen yet. Run this again to finish it."
   say "OpenCode Swarm $version is published. Everyone who follows $([ "$kind" = beta ] && echo betas || echo "stable versions") gets it with their next update."
 }

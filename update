@@ -34,6 +34,16 @@ is_published() {
   is_in "$1" refs/remotes/origin/main || { commit_of refs/remotes/origin/develop >/dev/null && is_in "$1" refs/remotes/origin/develop; }
 }
 
+must_be_out() {
+  code=0
+  ./version --is-out "$1" || code=$?
+  case $code in
+    0) ;;
+    1) fail "Version $1 isn't out yet. Nothing was changed. Try again in some minutes." ;;
+    *) fail "Nothing was changed. Try again later." ;;
+  esac
+}
+
 update() {
   cd "$(dirname "$0")"
   older= wanted=
@@ -100,11 +110,15 @@ Use Git to bring both together."
     [ -n "$target" ] || fail "There is no version $wanted. Nothing was changed."
     is_published "$target" ||
       fail "This version isn't part of main or develop, so nobody checked it there. Nothing was changed. Tell the maintainers."
-  elif newest=$(./version --newest "$follows"); then
-    target=$(commit_of "refs/tags/v$newest")
+    case $wanted in *+*) ;; *) must_be_out "$wanted" ;; esac
   else
-    target=$(commit_of "refs/remotes/origin/$(branch_of "$follows")") ||
-      fail "There is no beta yet, so nothing was changed."
+    code=0
+    newest=$(./version --newest "$follows") || code=$?
+    case $code in
+      0) target=$(commit_of "refs/tags/v$newest") ;;
+      1) target=$(commit_of "refs/remotes/origin/$(branch_of "$follows")") || fail "There is no beta yet, so nothing was changed." ;;
+      *) fail "So nobody knows what the newest version is. Nothing was changed. Try again later." ;;
+    esac
   fi
 
   behind=
