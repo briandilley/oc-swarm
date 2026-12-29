@@ -7,7 +7,7 @@ use anyhow::{Context, bail};
 use crate::{Computer, system};
 
 /// All that `docs/guide/server.md` explains, with what each one does.
-const KNOWN: [(&str, &str); 21] = [
+pub const KNOWN: [(&str, &str); 21] = [
     (
         "SWARM_OPEN_TO",
         "Who can open the server: network, or only this computer",
@@ -73,7 +73,7 @@ const KNOWN: [(&str, &str); 21] = [
     ),
 ];
 /// These name a file or a folder, and the scripts work in another folder than people.
-const PATHS: [&str; 3] = ["SWARM_TLS_CERT", "SWARM_TLS_KEY", "SWARM_BACKUP_FOLDER"];
+pub const PATHS: [&str; 3] = ["SWARM_TLS_CERT", "SWARM_TLS_KEY", "SWARM_BACKUP_FOLDER"];
 
 pub struct Settings<'a> {
     computer: &'a Computer,
@@ -88,7 +88,7 @@ impl<'a> Settings<'a> {
         self.computer.folder.join(".env")
     }
 
-    fn read(&self) -> anyhow::Result<String> {
+    pub fn read(&self) -> anyhow::Result<String> {
         match fs::read_to_string(self.file()) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
             other => other.with_context(|| format!("{} can't be read", self.file().display())),
@@ -169,7 +169,7 @@ impl<'a> Settings<'a> {
     }
 
     /// All at once, because the power may go.
-    fn write(&self, text: &str) -> anyhow::Result<()> {
+    pub fn write(&self, text: &str) -> anyhow::Result<()> {
         system::write_all_at_once(&self.file(), text.as_bytes()).with_context(|| {
             format!(
                 "The settings can't be written to {}. Is the disk full?",
@@ -187,14 +187,14 @@ fn known(name: &str) -> anyhow::Result<()> {
 }
 
 /// The last one counts, as for the scripts.
-fn saved(text: &str, name: &str) -> Option<String> {
+pub fn saved(text: &str, name: &str) -> Option<String> {
     let mut lines = text.lines().rev();
     let value = lines.find_map(|line| line.strip_prefix(name)?.strip_prefix('='))?;
     let value = value.replace(['"', '\'', '\r'], "");
     (!value.is_empty()).then_some(value)
 }
 
-fn with(text: &str, name: &str, value: &str) -> String {
+pub fn with(text: &str, name: &str, value: &str) -> String {
     let is_it = |line: &&str| {
         line.strip_prefix(name)
             .is_some_and(|rest| rest.starts_with('='))

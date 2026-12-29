@@ -98,6 +98,27 @@ pub fn write_all_at_once(path: &Path, contents: &[u8]) -> io::Result<()> {
     write_out(folder)
 }
 
+/// The same with the rights that the file had.
+pub fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let rights = fs::metadata(path)?.permissions();
+    let new = path.with_extension("new");
+    let _ = fs::remove_file(&new);
+    write_new(&new, contents, false)?;
+    fs::set_permissions(&new, rights)?;
+    fs::rename(&new, path)?;
+    write_out(path.parent().unwrap_or(path))
+}
+
+pub fn let_all_read(path: &Path) -> io::Result<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644))
+}
+
+/// Whether it belongs to this user, and also the link to it if it is one.
+pub fn is_mine(path: &Path) -> io::Result<bool> {
+    let me = rustix::process::getuid().as_raw();
+    Ok(fs::symlink_metadata(path)?.uid() == me && fs::metadata(path)?.uid() == me)
+}
+
 /// So that new names in this folder are still there after the power went.
 pub fn write_out(folder: &Path) -> io::Result<()> {
     fs::File::open(folder)?.sync_all()

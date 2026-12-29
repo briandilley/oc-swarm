@@ -1,6 +1,7 @@
 //! `oc-swarm` installs, updates and looks after a server and a host on this computer. How that works is in the scripts of
 //! `deploy/`, which it carries. ADR 0069 says why.
 
+mod adopt;
 mod github;
 mod host;
 mod release;
@@ -98,6 +99,11 @@ enum Task {
     },
     /// Make a sign-in link for someone who can't sign in any more
     SignInLink { username: String },
+    /// Take over a server that was started from a copy of the source, with all its data
+    Adopt {
+        /// Where that copy is, if there are several
+        folder: Option<PathBuf>,
+    },
     /// Remove the server from this computer. It asks before it deletes any data
     Remove,
 }
@@ -367,6 +373,15 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
     }
     let mut computer = Computer::this()?;
     let computer = &mut computer;
+    let is_apart = matches!(
+        arguments.command,
+        Some(Task::Adopt { .. } | Task::Status | Task::Host { .. }) | None
+    );
+    if !is_apart && adopt::unfinished(computer).is_some() {
+        bail!(
+            "Taking over a server from a copy of the source isn't finished. To go on with that: oc-swarm adopt"
+        );
+    }
     let flag = |is_set: bool, name: &str| is_set.then(|| OsString::from(name));
     match arguments.command {
         None => Ok(()),
@@ -419,6 +434,7 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
             needs_server(computer)?;
             become_script(computer, &release, "sign-in-link", &[username.into()])
         }
+        Some(Task::Adopt { folder }) => adopt::adopt(computer, &release, folder),
         Some(Task::Remove) => {
             needs_server(computer)?;
             become_script(computer, &release, "remove", &[])

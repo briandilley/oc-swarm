@@ -47,6 +47,8 @@ cant_use_keys() {
 }
 # For each script that needs them, before it does anything.
 needs_keys() {
+  # oc-swarm adopt left this in their place.
+  [ ! -f secrets ] || fail "$(cat secrets)"
   ! cant_use_keys || fail "The keys of this server belong to $(ls -ldL secrets | awk '{ print $3 }'), in $shown/secrets. Nothing was changed.
 $(either "Run the same command with sudo." "Give them to yourself with this, and run it again:
   sudo chown -R $(id -un) '$shown/secrets'")"
