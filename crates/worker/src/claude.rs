@@ -6,7 +6,7 @@
 use std::{
     collections::HashMap,
     fs,
-    io::Read,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -246,13 +246,8 @@ impl Claude {
     }
 
     async fn prepare(&self, systems: &[System]) -> anyhow::Result<Here> {
-        // Older versions go, because each is large.
         let folder = self.folder.join(VERSION);
-        for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
-            if entry.path() != folder {
-                fs::remove_dir_all(entry.path())?;
-            }
-        }
+        remove_others(&folder)?;
         fs::create_dir_all(&folder)?;
         let archive = Checked {
             path: folder.join("package.tgz"),
@@ -305,6 +300,18 @@ pub fn unpack(archive: &Path, part: &str, to: &Path) -> anyhow::Result<Checked> 
         }
     }
     bail!("{part} is missing");
+}
+
+/// Removes the folders of older versions next to this one, because each is large. Files stay: the Finder leaves
+/// one in each folder that somebody opens.
+pub fn remove_others(folder: &Path) -> io::Result<()> {
+    let around = folder.parent().map(fs::read_dir);
+    for entry in around.into_iter().flatten().flatten().flatten() {
+        if entry.path() != folder && entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// Downloads a file, unless it is already here.
@@ -382,6 +389,24 @@ mod tests {
         assert!(linux.0.contains("/linux-") && linux.0.ends_with("-musl/claude"));
         assert!(macos.0.contains("/darwin-"));
         assert_ne!(linux.1, macos.1);
+    }
+
+    #[test]
+    fn only_folders_of_older_versions_go() {
+        let around = tempfile::tempdir().unwrap();
+        let folder = around.path().join("2");
+        // On a new host, nothing is there yet.
+        remove_others(&around.path().join("none/2")).unwrap();
+        for name in ["1/bin", "2/bin"] {
+            fs::create_dir_all(around.path().join(name)).unwrap();
+        }
+        for name in [".DS_Store", "1/.DS_Store"] {
+            fs::write(around.path().join(name), "").unwrap();
+        }
+        remove_others(&folder).unwrap();
+        assert!(folder.join("bin").exists());
+        assert!(around.path().join(".DS_Store").exists());
+        assert!(!around.path().join("1").exists());
     }
 
     #[test]

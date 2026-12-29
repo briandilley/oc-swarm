@@ -50,7 +50,9 @@ impl Notes {
         }
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
-            if entry.file_name().as_encoded_bytes().starts_with(b".") {
+            // The Finder leaves a file with such a name.
+            if entry.file_type()?.is_dir() && entry.file_name().as_encoded_bytes().starts_with(b".")
+            {
                 fs::remove_dir_all(entry.path())?;
             }
         }

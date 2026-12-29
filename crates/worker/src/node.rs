@@ -6,7 +6,7 @@ use std::{fs, path::PathBuf};
 use anyhow::Context;
 use tokio::{sync::Mutex, task::spawn_blocking};
 
-use crate::claude::{Checked, get, unpack};
+use crate::claude::{Checked, get, remove_others, unpack};
 
 /// Of the same major version as `agents::IMAGE`. Change the checksums with it. They are from
 /// <https://nodejs.org/dist/v24.24.0/SHASUMS256.txt>.
@@ -59,11 +59,7 @@ impl Node {
 
     async fn fetch(&self) -> anyhow::Result<Checked> {
         let folder = self.folder.join(VERSION);
-        for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
-            if entry.path() != folder {
-                fs::remove_dir_all(entry.path())?;
-            }
-        }
+        remove_others(&folder)?;
         fs::create_dir_all(&folder)?;
         let (system, sum) = ARCHIVE;
         let name = format!("node-v{VERSION}-{system}");
