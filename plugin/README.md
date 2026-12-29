@@ -11,7 +11,7 @@ Without a swarm, the plugin does nothing.
 
 ## Install
 
-You need OpenCode on macOS or Linux, tested with version 2.6.7:
+You need OpenCode on macOS or Linux, tested with version 2.6.7, and on Linux also with 2.7.0:
 
 ```sh
 opencode plugin add oc-swarm@latest

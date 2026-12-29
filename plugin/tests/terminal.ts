@@ -8,8 +8,9 @@ import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 
+import { opencode } from "./opencode.ts"
+
 const plugin = new URL("..", import.meta.url).pathname
-const opencode = join(plugin, "node_modules/.bin/opencode")
 const captures = join(plugin, "../web/test-results")
 const [COLUMNS, ROWS] = [110, 34]
 const PATIENCE = 30_000

@@ -59,7 +59,7 @@ type Emit = (part: Part) => void
 /** Never the name of a package, because OpenCode would get that from npm without our hook. */
 const PACKAGE = new URL("./no-hook.ts", import.meta.url).href
 const NOT_HERE =
-  "This version of OpenCode can't show remote sessions. Your agents aren't affected. An update of the swarm's plugin may help, or OpenCode 2.6.7. Until then, use the web page."
+  "This version of OpenCode can't show remote sessions. Your agents aren't affected. The swarm's plugin was tested with OpenCode 2.6.7 and 2.7.0, so an update of either may help. Until then, use the web page."
 const NOT_LOCAL = "This session works on another machine, so nothing in it runs on this computer."
 const NO_COMMANDS = "Not in a remote session"
 /** The only command that does something there. Every app of OpenCode offers it, also on a phone. */

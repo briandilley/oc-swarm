@@ -16,6 +16,7 @@ import { lookAt } from "../src/certificate.ts"
 import { Forwards } from "../src/forward.ts"
 import { Link } from "../src/link.ts"
 import { VERSION } from "../src/server.ts"
+import { opencode } from "./opencode.ts"
 
 type Program = (socket: Duplex) => void
 
@@ -270,7 +271,6 @@ test("in OpenCode, only the right server ever gets something", async (context) =
   context.after(() => rm(folder, { recursive: true, force: true }))
   const [ours, other] = [await start("ours"), await start("other")]
   const { fingerprint } = await lookAt(ours.address)
-  const opencode = join(import.meta.dirname, "../node_modules/.bin/opencode")
   const script = join(import.meta.dirname, "forwarding.ts")
   for (const checks of ["1", "0"]) {
     // The runtime inside the real OpenCode runs this instead of OpenCode.

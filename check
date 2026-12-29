@@ -13,8 +13,8 @@ cd "$(dirname "$0")"
 # In this order. `quick` and `build` need nothing before them, and the others need `build`. Those with
 # "machine" in their name need virtual machines.
 PARTS="quick build rust sessions-1 sessions-2 sessions-3 machines machine-server machine-sessions-1
-machine-sessions-2 machine-sessions-3 pages plugin plugin-remote machine-pages machine-plugin
-machine-plugin-remote images update"
+machine-sessions-2 machine-sessions-3 pages plugin plugin-remote plugin-newer plugin-newer-remote
+machine-pages machine-plugin machine-plugin-remote images update"
 
 complete='' only=''
 while [ $# != 0 ]; do
@@ -202,7 +202,7 @@ pages() {
 # Runs a stock OpenCode of its own, apart from the one you use. Its sessions are in the one file `remote`,
 # which takes longer than all others together.
 plugin() {
-  database "plugin_$1_${SWARM_TEST_BACKEND:-docker}"
+  database "plugin_$1_${TEST_OPENCODE:-stock}_${SWARM_TEST_BACKEND:-docker}"
   # The tests open the web page too.
   browser
   if [ "$1" = remote ]; then
@@ -239,6 +239,16 @@ run() {
     pages) pages ;;
     plugin) plugin others ;;
     plugin-remote) plugin remote ;;
+    plugin-newer*)
+      # The same tests with a newer OpenCode, whose packages only this uses.
+      (
+        packages plugin/newer
+        export TEST_OPENCODE=newer
+        case $1 in
+          *-remote) plugin remote ;;
+          *) plugin others ;;
+        esac
+      ) ;;
     # What people install, which nothing else builds.
     images) ./check-images ;;
     # An update of OpenCode between two real versions, without the internet.

@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import type { Web } from "../src/configured.ts"
 import { encoded, mirroredIn, WebCopy } from "../src/web.ts"
 import { Elsewhere, event, json, stream } from "./elsewhere.ts"
+import { opencode } from "./opencode.ts"
 
 const LEFT = new AbortController().signal
 
@@ -243,7 +244,6 @@ test("tools that want headers in a way that they may not are left out", async (c
 })
 
 test("in OpenCode's own runtime, certificates count, proxies get nothing and no call is sent twice", () => {
-  const opencode = join(import.meta.dirname, "../node_modules/.bin/opencode")
   const env = { ...process.env, BUN_BE_BUN: "1", NODE_TLS_REJECT_UNAUTHORIZED: "0" }
   const output = execFileSync(opencode, [join(import.meta.dirname, "elsewhere-in-opencode.ts")], { env, encoding: "utf8", timeout: 60_000 })
   assert.deepEqual(JSON.parse(output), {

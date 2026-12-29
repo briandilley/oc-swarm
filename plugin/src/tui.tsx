@@ -19,8 +19,6 @@ import { AGENTS, ANSWER, ID, SESSIONS, Swarm } from "./swarm.ts"
 import { Turn } from "./turn.tsx"
 
 const FORMS_EVERY = 1_000
-/** Whoever just typed may press Enter for their prompt, and not for a question that they haven't seen. */
-const QUIET = 1_000
 
 export default Plugin.define({
   id: ID,
@@ -243,13 +241,12 @@ export default Plugin.define({
     }))
     swarm.begins()
     // OpenCode 2.6.7 doesn't tell an open terminal about a form that a plugin made or closed. Later versions do
-    // (anomalyco/opencode#68535). Then something else has to keep a new one away while the person types.
+    // (anomalyco/opencode#68535).
     const forms = setInterval(() => {
       const route = router.current()
       if (route.type !== "session") return
       const { session } = context.data
-      const isOpen = Boolean(session.form.list(route.sessionID)?.length)
-      if (!isOpen && (session.status(route.sessionID) !== "running" || swarm.typedWithin(QUIET))) return
+      if (!swarm.formsOf(route.sessionID)?.length && session.status(route.sessionID) !== "running") return
       session.form.invalidate(route.sessionID)
       void session.form.sync(route.sessionID).catch(() => {})
     }, FORMS_EVERY)

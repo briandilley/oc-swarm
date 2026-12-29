@@ -14,7 +14,7 @@ export function Banner(props: { swarm: Swarm }) {
   // OpenCode's own form sends the answer to the plugin's other part, so the list here would only hear of it later.
   const forms = () => {
     const { local = "" } = swarm.native() ?? {}
-    return { local, open: [...(context.data.session.form.list(local) ?? [])] }
+    return { local, open: [...(swarm.formsOf(local) ?? [])] }
   }
   createEffect(
     on(forms, (now, before) => {

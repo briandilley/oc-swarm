@@ -19,7 +19,7 @@ stand-ins for services that need someone's own account. This page says which is 
   doesn't start, and removing it. The sandbox and its agent went on. The server ran on the same Mac, its versions were made up, and
   the AI was a stand-in
 - The service that starts the worker on that Mac, also again after a crash
-- OpenCode 2.6.7 on Linux and macOS, with the plugin
+- OpenCode 2.6.7 on Linux and macOS, with the plugin. 2.7.0 only in automatic tests on Linux
 - Installing the plugin with one command, from npm on a Mac and from GitHub on Linux
 - Building and trying a newer OpenCode version from the real npm registry
 - Sign-in with Keycloak, Authentik and Authelia

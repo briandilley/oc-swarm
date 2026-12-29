@@ -209,7 +209,7 @@ export class Swarm {
     const types = () => void (this.typed = Date.now())
     renderer.keyInput.on("keypress", hurry)
     // First, so that the listeners below still hear of what it keeps.
-    keepUnread(this.context, () => Boolean(this.native()), this.stopped.signal)
+    this.formsOf = keepUnread(this.context, () => this.native()?.local, () => this.typed, this.stopped.signal)
     // Before all others, because OpenCode keeps the keys to itself that do something there, such as Enter.
     renderer.keyInput.prependListener("keypress", types)
     renderer.keyInput.prependListener("paste", types)
@@ -252,8 +252,8 @@ export class Swarm {
 
   private hurry = () => this.link.hurry()
 
-  /** Whether the person used the keyboard a moment ago, in milliseconds. */
-  typedWithin = (moment: number) => Date.now() - this.typed < moment
+  /** The questions of a session that OpenCode knows, also those that aren't on the screen while the person types. */
+  formsOf: Context["data"]["session"]["form"]["list"] = (...of) => this.context.data.session.form.list(...of)
 
   /** Leaves nothing of ours on the screen. */
   stop = () => {

@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 
 import { onlyWebLinks } from "../src/web-links.ts"
+import { opencode } from "./opencode.ts"
 
 const same = (...all: string[]) => {
   for (const one of all) assert.equal(onlyWebLinks(one), one)
@@ -88,7 +89,7 @@ test("OpenCode draws no link that leads elsewhere, and nothing changes that it a
   // Has OpenCode run a program instead of itself.
   const env = { ...process.env, BUN_BE_BUN: "1" }
   const run = ["run", join(plugin, "tests/drawn-links.ts")]
-  const { before, wrong } = JSON.parse(execFileSync(join(plugin, "node_modules/.bin/opencode"), run, { env, encoding: "utf8" }))
+  const { before, wrong } = JSON.parse(execFileSync(opencode, run, { env, encoding: "utf8" }))
   assert.deepEqual(wrong, [])
   // Otherwise this would prove nothing.
   assert.ok(before > 200, `${before}`)

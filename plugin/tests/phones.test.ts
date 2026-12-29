@@ -9,10 +9,10 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import type { Entry } from "../src/conversation.ts"
 import { historyOf } from "../src/phones-history.ts"
+import { opencode } from "./opencode.ts"
 import { PhonesServer } from "./phones-server.ts"
 
 const plugin = new URL("..", import.meta.url).pathname
-const opencode = join(plugin, "node_modules/.bin/opencode")
 
 /** One person's OpenCode, as the keeper of the container starts it. */
 class Phones {
