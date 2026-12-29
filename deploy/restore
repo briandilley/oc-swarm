@@ -154,10 +154,11 @@ load() {
   cp secrets/encryption-key "$work/key"
   if ! check; then
     grep -q "but this backup needs" "$work/problem" || fail "$(cat "$work/problem")"
-    echo "This backup needs encryption key $number, which isn't in it. Paste the key here. It doesn't show."
+    printf %s "This backup needs encryption key $number, which isn't in it. Paste the key here. It doesn't show: "
     [ ! -t 3 ] || stty -echo <&3
     read -r key <&3 || key=${key-}
     [ ! -t 3 ] || stty echo <&3
+    echo
     printf %s "$key" | tr -d ' \r' > "$work/key"
     check || fail "$(cat "$work/problem")
 If the key is lost, --without-key restores the rest. Everyone then has to enter their AI keys
