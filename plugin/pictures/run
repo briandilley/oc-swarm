@@ -1,0 +1,25 @@
+#!/bin/sh
+# Takes the pictures of OpenCode in `docs/pictures`. Needs what `./check` needs, and ffmpeg for the film. No test needs
+# them, so run it again when what they show has changed.
+set -eu
+cd "$(dirname "$0")/../.."
+
+for part in web plugin agent; do
+  [ -d "$part/node_modules" ] || (cd "$part" && npm ci --no-audit --no-fund --loglevel=error)
+done
+(cd web && npm run build)
+(cd agent && npm run build)
+cargo build --workspace --locked
+./crates/helper/build
+
+if [ -z "${TEST_PAGES_DATABASE:-}" ]; then
+  postgres=$(docker run --rm -d -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 postgres:17-alpine)
+  trap 'docker stop "$postgres" >/dev/null' EXIT
+  trap 'exit 1' INT TERM
+  until docker exec "$postgres" pg_isready -q -h 127.0.0.1; do sleep 1; done
+  docker exec "$postgres" createdb -U postgres pages
+  export TEST_PAGES_DATABASE="postgres://postgres:test@$(docker port "$postgres" 5432/tcp | head -n 1)/pages"
+fi
+node plugin/pictures/take.ts
+# To see a change of how they are drawn, this is enough.
+[ "${1:-}" = record ] || node plugin/pictures/draw.ts
