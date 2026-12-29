@@ -2,7 +2,7 @@
 # the disk of a virtual machine of it.
 FROM debian:stable-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-  bsdutils ca-certificates curl dbus docker-cli docker-compose docker.io initramfs-tools iproute2 procps sudo systemd \
+  bsdutils ca-certificates curl dbus docker-cli docker-compose docker.io e2fsprogs hostname initramfs-tools iproute2 procps sudo systemd \
   systemd-resolved systemd-sysv "linux-image-cloud-$(dpkg --print-architecture)" && rm -rf /var/lib/apt/lists/*
 RUN systemctl mask serial-getty@ttyS0.service serial-getty@ttyAMA0.service && systemctl enable systemd-networkd
 RUN useradd --create-home --shell /bin/bash --groups docker,sudo alex && echo 'alex:correct horse' | chpasswd \
