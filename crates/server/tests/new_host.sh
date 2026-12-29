@@ -335,6 +335,8 @@ END
   works '' ./deploy/host --build
   says "from source, because you asked for that"
   goes_on
+  # Everything after this gets built again, because nobody published what this copy has now.
+  git_as_alex "tag -d v1.2.4" > /dev/null
 
   step "a service that was changed"
   echo '# mine' >> /etc/systemd/system/swarm-worker.service
