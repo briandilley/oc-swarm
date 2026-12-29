@@ -275,8 +275,9 @@ test("the token never follows a redirect", async () => {
   }
 })
 
-test("without a server, OpenCode works as usual", async () => {
+test("without a server, OpenCode works as usual, and only its first screen says what is missing", async () => {
   const terminal = await laptop.opencode()
+  await terminal.shows("This computer isn't connected to a swarm. Run /swarm to join one.")
   await worksLocally(terminal)
   assert.doesNotMatch(terminal.text(), /swarm/i)
   await assert.rejects(stat(laptop.account), { code: "ENOENT" })
@@ -296,6 +297,7 @@ test("Alex connects, sees the machines and signs out", async () => {
   await alex("POST", "/device-requests/answer", { code, approve: true })
   // By itself, without another command.
   await terminal.shows(/Remote agents .*Linux containers/)
+  await terminal.hides("isn't connected to a swarm")
 
   // Only Alex's account on the laptop can read the token.
   const folder = dirname(laptop.account)
@@ -327,6 +329,49 @@ test("Alex connects, sees the machines and signs out", async () => {
   await terminal.close()
 })
 
+test("an address that doesn't work keeps the dialog open and says why", async () => {
+  const other = createWebServer((_, response) => void response.writeHead(404, { "content-type": "text/html" }).end("<!DOCTYPE html>"))
+  const silent = createServer((socket) => void socket.on("error", () => {}))
+  for (const server of [other, silent]) await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  const at = (server: typeof other | typeof silent) => `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  try {
+    const terminal = await laptop.opencode()
+    await terminal.command("/swarm-list")
+    await terminal.says("Connect to your swarm", "To join one, ask whoever runs it for its address and an account.")
+    await terminal.enter()
+    await terminal.shows("Enter an address first.")
+    await terminal.command(at(other))
+    await terminal.says("Connect to your swarm", `${at(other)} doesn't answer like a swarm server. Check the address.`)
+    await terminal.capture("wrong-address")
+    // Another try, instead of the last one.
+    await terminal.type("\x15")
+    await terminal.command(at(silent))
+    await terminal.shows("Connecting…")
+    assert.doesNotMatch(terminal.line(), /doesn't answer like/)
+    await terminal.escape()
+    await terminal.hides("Connect to your swarm")
+
+    // Clicks do the same as the keys.
+    const click = async (text: string) => {
+      const at = terminal.find(text)
+      await terminal.mouse("press", at)
+      await terminal.mouse("release", at)
+    }
+    await terminal.command("/swarm-list")
+    await terminal.says("Connect to your swarm", "Enter the address of the server.")
+    await terminal.type(at(other))
+    await terminal.says("Connect to your swarm", at(other))
+    await click("enter connect")
+    await terminal.says("Connect to your swarm", `${at(other)} doesn't answer like a swarm server. Check the address.`)
+    await click("esc")
+    await terminal.hides("Connect to your swarm")
+    await terminal.close()
+  } finally {
+    for (const server of [other, silent]) server.close()
+    other.closeAllConnections()
+  }
+})
+
 test("a certificate from an unknown authority isn't offered for comparing", async () => {
   const at = (name: string) => join(laptop.home, name)
   const openssl = (...args: string[]) => execFileSync("openssl", args, { stdio: "ignore" })
@@ -345,7 +390,7 @@ test("a certificate from an unknown authority isn't offered for comparing", asyn
     await terminal.command("/swarm")
     await terminal.shows("Enter the address of the server.")
     await terminal.command(`https://localhost:${(server.address() as AddressInfo).port}`)
-    await terminal.shows("or from someone this computer doesn't know.")
+    await terminal.says("Connect to your swarm", "or from someone this computer doesn't know.")
     assert.deepEqual(requests, [])
     await terminal.close()
   } finally {
@@ -1345,7 +1390,7 @@ test("a plugin and a server that are too different say which one to update", asy
     await terminal.command("/swarm")
     await terminal.shows("Enter the address of the server.")
     await terminal.command(swarm.url)
-    await terminal.shows(/plugin in OpenCode is too old for this server\. Update the plugin, then restart/)
+    await terminal.says("Connect to your swarm", "plugin in OpenCode is too old for this server. Update the plugin, then restart")
     await terminal.capture("plugin-too-old")
     await terminal.close()
   } finally {

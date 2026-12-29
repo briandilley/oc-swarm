@@ -9,7 +9,9 @@ import { ChangesPage } from "./changes.tsx"
 import { Asleep } from "./asleep.tsx"
 import { Banner } from "./banner.tsx"
 import { onChoice } from "./choosing.ts"
+import { askForServer } from "./connect.tsx"
 import { NO_ASIDE } from "./native-session.ts"
+import { NotJoined } from "./not-joined.tsx"
 import { PlanPage } from "./plan.tsx"
 import { QuestionPage } from "./question-page.tsx"
 import { Sessions } from "./sessions.tsx"
@@ -23,7 +25,7 @@ const QUIET = 1_000
 export default Plugin.define({
   id: ID,
   setup(context) {
-    const swarm = new Swarm(context)
+    const swarm = new Swarm(context, askForServer)
     const { router, slot } = context.ui
     const added = [
       router.register({ name: SESSIONS, render: () => <Sessions swarm={swarm} /> }),
@@ -54,6 +56,7 @@ export default Plugin.define({
         ),
       }),
       slot({ append: "session.composer.top", render: (session) => <Turn swarm={swarm} session={session.sessionID} /> }),
+      slot({ append: "home.footer", render: () => <NotJoined swarm={swarm} /> }),
       slot({ append: "app", render: () => <Banner swarm={swarm} /> }),
       slot({ append: "session.composer.top", render: () => <Asleep swarm={swarm} /> }),
       slot({
