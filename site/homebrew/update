@@ -20,19 +20,25 @@ sum_of() {
 
 number='(0|[1-9][0-9]{0,5})'
 stable="$number\\.$number\\.$number"
-# Those that nobody can change any more, with the newest first, and for how many seconds they have been out.
+# Those that nobody can change any more, for how many seconds they have been out, and how many files with the program they have.
 tags=$(gh api --paginate "repos/$repository/releases?per_page=100" \
-  --jq '.[] | select(.draft == false and .immutable == true) | "\(.tag_name) \(now - (.published_at | fromdate) | floor)"') || fail "GitHub doesn't say which versions there are."
-versions=$(printf '%s\n' "$tags" | sed -nE "s/^v($stable(-beta\\.[1-9][0-9]*)?) [0-9]+\$/\\1/p")
+  --jq '.[] | select(.draft == false and .immutable == true) | "\(.tag_name) \(now - (.published_at | fromdate) | floor) \([.assets[].name | select(test("^oc-swarm-(macos|linux)-"))] | length)"') || fail "GitHub doesn't say which versions there are."
+# GitHub sorts their names as text, so 0.1.0-beta.10 would come after 0.1.0-beta.9. The newest is the one that came out last.
+# Those without any program are from before there was one. If only some of its files are missing, that is a mistake, and said below.
+versions=$(printf '%s\n' "$tags" | sort -s -k2,2n | sed -nE "s/^v($stable(-beta\\.[1-9][0-9]*)?) [0-9]+ [1-9][0-9]*\$/\\1/p")
 version=$(printf '%s\n' "$versions" | grep -Ex "$stable" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1) branch=main
 if [ -z "$version" ]; then version=$(printf '%s\n' "$versions" | head -n 1) branch=develop; fi
-[ -n "$version" ] || fail "No version is out."
+if [ -z "$version" ]; then
+  [ ! -e "$formula" ] || fail "No version has the program any more."
+  echo "No version has the program yet, so there is no formula."
+  exit
+fi
 now=$(sed -nE 's/^  version "(.*)"$/\1/p' "$formula" 2>/dev/null) || now=
 if [ "$version" = "$now" ]; then
   echo "The formula has $version already."
   exit
 fi
-age=$(printf '%s\n' "$tags" | sed -n "s/^v$version //p" | head -n 1)
+age=$(printf '%s\n' "$tags" | sed -nE "s/^v$version ([0-9]+) .*/\\1/p" | head -n 1)
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
