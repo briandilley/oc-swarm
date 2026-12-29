@@ -3284,19 +3284,17 @@ async fn a_restore_ends_all_work_and_takes_back_what_no_agent_read() {
     }
 }
 
-/// A daemon that hears of every stop only once this file is there, as if the server were slow.
+/// A daemon that hears of every stop only once this file is there, as if the server were slow. Until then it refuses them,
+/// because the server hears nothing from a daemon while it waits for such an answer.
 const SLOW_TO_HEAR: &str = r#"
 import { existsSync as toldAlready } from "node:fs"
 import { Server as SlowServer } from "node:http"
 {
     const emit = SlowServer.prototype.emit
     SlowServer.prototype.emit = function (name, request, ...rest) {
-        if (name !== "request" || !request.url.endsWith("/stop"))
+        if (name !== "request" || !request.url.endsWith("/stop") || toldAlready("/tmp/tell"))
             return emit.call(this, name, request, ...rest)
-        const look = () => toldAlready("/tmp/tell")
-            ? emit.call(this, name, request, ...rest)
-            : setTimeout(look, 50)
-        look()
+        rest[0].writeHead(503).end()
         return true
     }
 }
