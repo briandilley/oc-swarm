@@ -65,25 +65,10 @@
       <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/README.md">Read the guides</a>
     </p>
   </div>
-  <div class="screen" role="img"
-        aria-label="OpenCode in a terminal, with the list that /swarm opens. One session needs an answer, two machines can start a new one, and two more sessions are working and ready.">
-        <div class="bar"><i></i><i></i><i></i></div>
-        <div class="tabs"><span class="on">Warn about frost</span><span>+</span></div>
-        <div class="behind"><p class="said">Have the dashboard warn about frost below 3 °C.</p><p>I'll look at how the dashboard sums up the last hour.</p></div>
-        <div class="dialog">
-          <div class="row"><b>Remote agents</b><span>esc</span></div>
-          <p><mark>S</mark>earch machines and sessions</p>
-          <h4>Needs you</h4>
-          <div class="row chosen"><span><b>Fix the flaky test</b> Linux tower</span><span>Needs your answer</span></div>
-          <h4>New session on</h4>
-          <div class="row"><span><b>Linux tower</b> Linux, Through the proxy</span></div>
-          <div class="row"><span><b>Test VMs</b> Linux, Through the proxy</span></div>
-          <h4>Remote sessions</h4>
-          <div class="row"><span><b>Update the chart library</b> Test VMs</span><span>Working</span></div>
-          <div class="row"><span><b>Write a guide for new sensors</b> Linux tower</span><span>Ready</span></div>
-        </div>
-        <div class="banner"><b>A remote agent needs your answer: Fix the flaky test on Linux tower</b> ctrl+y to see it</div>
-      </div>
+  <a class="shot" href="pictures/opencode-swarm.png">
+    <img src="pictures/opencode-swarm.png" width="1926" height="1248" fetchpriority="high"
+      alt="OpenCode in a terminal, with the list that /swarm opens. One session needs an answer, two machines can start a new one, and two more sessions are working and ready.">
+  </a>
   <p class="notice"><strong>This is early.</strong> Expect changes, and keep backups.
     <a href="#status">What works today</a></p>
 </section>
@@ -94,25 +79,29 @@
 <div class="sheet">
 <section id="how">
   <h2>A swarm is made of your own computers</h2>
+  <!-- Where it fits, the picture of the guides. Everywhere else, the same as HTML. -->
+  <img class="whole-map" src="pictures/swarm.svg" width="1280" height="960" loading="lazy"
+    alt="Riley works in OpenCode on a desktop, and Alex answers an agent on a phone. Both connect to the swarm's server. Its three hosts, a Linux tower, a garage server and an old laptop, offer machines with separate sandboxes for each person. The server also reaches two model servers, and the hosts can use AI services.">
   <div class="map" role="img"
       aria-label="Riley works in OpenCode on a desktop, and Alex answers an agent on a phone. Both connect to the swarm's server. Its three hosts, a Linux tower, a garage server and an old laptop, offer machines with separate sandboxes for each person. The server also reaches two model servers, and the hosts can use AI services.">
       <div class="people">
         <div class="person">
-          <div class="mini"><p class="said">Why does this test fail?</p><p>It depends on the clock.</p><p class="green">Fixed. All tests pass.</p><p class="said">/swarm<mark>&nbsp;</mark></p></div>
+          <div class="mini"><p class="open"><b>Fix the test</b> Add humidity</p><p class="said">Why does this test fail?</p><p>It depends on the clock.</p><p class="green">Fixed. All tests pass.</p><p class="said">/swarm<mark>&nbsp;</mark></p></div>
+          <svg class="stand" viewBox="0 0 120 34"><path d="M35 0h50l8 26H27z"/><rect x="1" y="25" width="118" height="8" rx="4"/></svg>
           <p><b>Riley</b> <small>writes code in OpenCode</small></p>
         </div>
         <div class="person">
-          <div class="mini phone"><p>Run this?</p><p>npm test</p><p class="yes">Allow once</p><p class="no">Refuse</p></div>
+          <div class="mini phone"><i class="notch"></i><p class="where">Linux tower</p><i></i><i></i><div class="ask"><p>Run this?</p><p>npm test</p><p class="yes">Allow once</p><p class="no">Refuse</p></div></div>
           <p><b>Alex</b> <small>answers an agent from the sofa</small></p>
         </div>
       </div>
       <div class="ours">
         <h3>Your swarm</h3>
-        <div class="box server"><p><b>Server</b> <small>people, access and sessions</small></p></div>
+        <div class="box server"><p><b>Server</b> <small>people, access and sessions</small></p><svg class="vents" viewBox="0 0 36 20"><path d="M1 2h34M1 10h34M1 18h34"/></svg></div>
         <div class="hosts">
-          <div class="box"><p><b>Linux tower</b> <small>host</small></p><div class="machine"><p><b>Containers</b> <small>machine</small></p><span class="riley">Riley's sandbox</span><span class="alex">Alex's sandbox</span></div><div class="machine"><p><b>Test VMs</b> <small>machine</small></p><span class="riley">Riley's sandbox</span></div></div>
-          <div class="box"><p><b>Garage server</b> <small>host</small></p><div class="machine"><p><b>Big builds</b> <small>machine</small></p><span class="riley">Riley's sandbox</span><span class="alex">Alex's sandbox</span><span class="alex">Alex's second one</span></div><small>Room for more people</small></div>
-          <div class="box"><p><b>Old laptop</b> <small>host</small></p><div class="machine"><p><b>Containers</b> <small>machine</small></p><span class="alex">Alex's sandbox</span></div></div>
+          <div class="box tower"><i class="wire"></i><p><b>Linux tower</b> <small>host</small></p><div class="machine"><p><b>Containers</b> <small>machine</small></p><span class="riley">Riley's sandbox</span><span class="alex">Alex's sandbox</span></div><div class="machine"><p><b>Test VMs</b> <small>machine</small></p><span class="riley">Riley's sandbox</span></div><svg class="vents" viewBox="0 0 230 26"><path d="M2 5h34M2 13h34M2 21h34M48 5h34M48 13h34M48 21h34M94 5h34M94 13h34M94 21h34"/><circle cx="215" cy="13" r="10"/></svg></div>
+          <div class="box rack"><i class="wire"></i><p><b>Garage server</b> <small>host</small></p><div class="machine"><p><b>Big builds</b> <small>machine</small></p><span class="riley">Riley's sandbox</span><span class="alex">Alex's sandbox</span><span class="alex">Alex's second one</span></div><small>Room for more people</small><i class="unit"></i><i class="unit"></i></div>
+          <div class="box laptop"><i class="wire"></i><p><b>Old laptop</b> <small>host</small></p><div class="machine"><p><b>Containers</b> <small>machine</small></p><span class="alex">Alex's sandbox</span></div><i class="keyboard"></i></div>
         </div>
       </div>
       <div class="outside">
@@ -121,7 +110,7 @@
           <div class="box"><p><b>GPU server</b> <small>Ollama</small></p><span class="model">Qwen3 Coder 30B</span><span class="model">Devstral Small 24B</span></div>
           <div class="box"><p><b>Workstation</b> <small>vLLM</small></p><span class="model">gpt-oss 120B</span></div>
         </div>
-        <div class="services"><p><b>Anthropic, OpenAI, OpenRouter…</b></p><small>if you like, with your own plan or API key</small></div>
+        <div class="services"><div class="cloudy"><svg viewBox="-2 -2 242 142"><path d="M48 138q-46 0-46-42 0-38 38-42 4-52 58-52 40 0 56 32 14-12 34-12 40 0 44 40 6 2 6 38 0 38-46 38z"/></svg><p><b>Anthropic, OpenAI, OpenRouter…</b></p></div><small>if you like, with your own plan or API key</small></div>
       </div>
     </div>
   <dl class="rows">
@@ -179,25 +168,10 @@
     your habits, your theme and your keys.</p>
   <div class="split picture-first">
     <figure>
-      <div class="screen" role="img"
-        aria-label="A remote session in a tab of OpenCode. The agent found out why a test fails, and asks before it runs npm test. The answers are: allow once, allow for this session, refuse.">
-        <div class="bar"><i></i><i></i><i></i></div>
-        <div class="tabs"><span>Warn about frost</span><span class="on"><span class="blue">?</span> Fix the flaky test</span><span>+</span></div>
-        <div class="chat">
-          <p class="said">The readings test fails about once in twenty runs. Find out why and fix it.</p>
-          <p>I'll look at the test and at the code that it checks.</p>
-          <p class="dim">+ 2 reads, 1 tool</p>
-          <p>The test and <span class="green">lastHour</span> each ask for the time. If a millisecond passes in between, the oldest reading is just over an hour old and gets left out. I'll let the test pass its own time.</p>
-          <p class="dim">+ 2 edits</p>
-          <div class="said asks">
-            <p class="dim">The remote agent asks (esc refuses)</p>
-            <p>The agent wants to run this.</p>
-            <p>$ npm test -- readings</p>
-            <ol><li class="blue">Allow once</li><li>Allow for this session<br><span class="dim">For this session also allows anything like npm test *</span></li><li>Refuse</li></ol>
-            <p class="dim"><b>↑↓</b> select &nbsp;<b>enter</b> submit &nbsp;<b>esc</b> dismiss</p>
-          </div>
-        </div>
-      </div>
+      <a class="shot" href="pictures/opencode-session.png">
+        <img src="pictures/opencode-session.png" width="1926" height="1248" loading="lazy"
+          alt="A remote session in a tab of OpenCode. The agent found out why a test fails, and asks before it runs npm test. The answers are: allow once, allow for this session, refuse.">
+      </a>
       <figcaption>A remote session. It has OpenCode's own look, tabs, history and questions.</figcaption>
     </figure>
     <dl class="stack">
@@ -234,31 +208,14 @@
   <h2>From /swarm to a finished task</h2>
   <div class="split picture-first">
     <figure class="film">
-      <a class="moving" href="pictures/opencode-flow.gif">
+      <a class="shot moving" href="pictures/opencode-flow.gif">
         <img src="pictures/opencode-flow.gif" width="963" height="624" loading="lazy"
           alt="A recording of OpenCode. Someone types /swarm, chooses a machine and a local model, and asks for a fix of a flaky test. The agent finds the cause, asks before it runs the tests, and says that they pass.">
       </a>
-      <div class="screen still" role="img"
-        aria-label="A local chat in OpenCode, and beside it three remote sessions. One needs an answer, one is working, and one is ready.">
-        <div class="bar"><i></i><i></i><i></i></div>
-        <div class="tabs"><span class="on">Warn about frost</span><span>+</span></div>
-        <div class="panes">
-          <div class="chat">
-            <p class="said">Have the dashboard warn about frost below 3 °C.</p>
-            <p>I'll look at how the dashboard sums up the last hour.</p>
-            <p class="dim">+ 1 edit, 1 read</p>
-            <p>Done. Below 3 °C, the dashboard now says “Frost warning” and how cold it was. Everything else looks as before.</p>
-          </div>
-          <div class="panel">
-            <p><b>Remote sessions</b></p>
-            <div class="item chosen"><b>Fix the flaky test</b><br><span class="orange">● Needs your answer</span> · Linux tower</div>
-            <div class="item"><b>Update the chart library</b><br><span class="blue">● Working</span> · Test VMs</div>
-            <div class="item"><b>Write a guide for new sensors</b><br><span class="green">● Ready</span> · Linux tower</div>
-            <p class="keys"><b>enter</b> open &nbsp;<b>n</b> new &nbsp;<b>esc</b> close</p>
-          </div>
-        </div>
-        <div class="banner"><b>A remote agent needs your answer: Fix the flaky test on Linux tower</b> ctrl+y to see it</div>
-      </div>
+      <a class="shot still" href="pictures/opencode-list.png">
+        <img src="pictures/opencode-list.png" width="1926" height="1248" loading="lazy"
+          alt="A local chat in OpenCode, and beside it three remote sessions. One needs an answer, one is working, and one is ready.">
+      </a>
       <figcaption>
         <span class="still"><code>/swarm-list</code> keeps your remote sessions beside your chat.
           <a class="watch" href="pictures/opencode-flow.gif">Watch a recording of the steps (3 MB)</a></span>
@@ -277,21 +234,10 @@
     </ol>
   </div>
   <figure class="inset">
-    <div class="screen web" role="img"
-        aria-label="The web page of the same session, with the lines that the agent changed in two files">
-        <div class="page">
-          <h4>Changes in the sandbox</h4>
-          <p class="dim">Compared with the files when this session started.</p>
-          <div class="file">
-            <div class="title"><b>src/readings.ts</b><span><span class="green">+2</span> <span class="red">−2</span> <em>Changed</em></span></div>
-            <pre><span class="dim">@@ -3,7 +3,7 @@</span><span> const HOUR = 60 * 60 * 1000</span><span> </span><span> /** The readings of the last hour, oldest first. */</span><span class="old">-export function lastHour(readings: Reading[]) {</span><span class="old">-  const since = Date.now() - HOUR</span><span class="new">+export function lastHour(readings: Reading[], now = Date.now()) {</span><span class="new">+  const since = now - HOUR</span><span>   return readings.filter(({ at }) =&gt; at &gt;= since)</span><span> }</span></pre>
-          </div>
-          <div class="file">
-            <div class="title"><b>tests/readings.test.ts</b><span><span class="green">+1</span> <span class="red">−1</span> <em>Changed</em></span></div>
-            <pre><span class="dim">@@ -8,5 +8,5 @@</span><span> test("keeps the readings of the last hour", () =&gt; {</span><span>   const now = Date.now()</span><span>   const readings = [now - HOUR - 1, now - HOUR, now].map((at) =&gt; ({ at, celsius: 21 }))</span><span class="old">-  expect(lastHour(readings)).toHaveLength(2)</span><span class="new">+  expect(lastHour(readings, now)).toHaveLength(2)</span><span> })</span></pre>
-          </div>
-        </div>
-      </div>
+    <a class="shot" href="pictures/changes.png">
+      <img src="pictures/changes.png" width="2400" height="1280" loading="lazy"
+        alt="The web page of the same session, with the lines that the agent changed in two files">
+    </a>
     <figcaption>The same changes on the session's web page, for a look from elsewhere.</figcaption>
   </figure>
 </section>
@@ -316,27 +262,10 @@
       <p><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/opencode.md#plans-for-several-agents">How plans work</a></p>
     </div>
     <figure>
-      <div class="screen" role="img"
-        aria-label="A local chat in OpenCode, and beside it a plan for 2 agents. One is working on the Linux tower, and one in the Test VMs needs an answer.">
-        <div class="bar"><i></i><i></i><i></i></div>
-        <div class="tabs"><span>Warn about frost</span><span>Fix the flaky test</span><span class="on">Add humidity</span><span>+</span></div>
-        <div class="panes">
-          <div class="chat">
-            <p class="said">Add humidity to the greenhouse. Split it between two agents on my machines.</p>
-            <p>This splits well: one agent stores the humidity, and another one shows it.</p>
-            <p class="dim">+ 1 tool</p>
-            <p>The plan is ready. Read it with /swarm-plan. Both agents start once you approve it, and I'll sum up what they did.</p>
-            <p><span class="orange">2 agents: 1 working, 1 needs your answer</span> <span class="dim">/swarm-plan</span></p>
-          </div>
-          <div class="panel">
-            <p><b>Plan for 2 agents</b> <span class="blue">● Running</span></p>
-            <div class="item chosen"><b>Store the humidity</b><br><span class="blue">● Working</span> · Linux tower<br>Running all tests next.</div>
-            <div class="item"><b>Show it on the dashboard</b><br><span class="orange">● Needs your answer</span> · Test VMs<br>Run npm test -- dashboard</div>
-            <p class="keys"><b>enter</b> open &nbsp;<b>v</b> whole plan &nbsp;<b>e</b> end the plan &nbsp;<b>esc</b> close</p>
-          </div>
-        </div>
-        <div class="banner"><b>A remote agent needs your answer: Show it on the dashboard on Test VMs</b> ctrl+y to see it</div>
-      </div>
+      <a class="shot" href="pictures/opencode-plan.png">
+        <img src="pictures/opencode-plan.png" width="1926" height="1248" loading="lazy"
+          alt="A local chat in OpenCode, and beside it a plan for 2 agents. One is working on the Linux tower, and one in the Test VMs needs an answer.">
+      </a>
       <figcaption>A plan at work, beside the chat that proposed it.</figcaption>
     </figure>
   </div>
@@ -348,25 +277,10 @@
     can use them.</p>
   <div class="split picture-first">
     <figure>
-      <div class="screen" role="img"
-        aria-label="The list of /models in a remote session: a Mistral model with a work key, two Claude models from a plan, two GPT models from a ChatGPT plan, and three shared local models.">
-        <div class="bar"><i></i><i></i><i></i></div>
-        <div class="tabs"><span>Warn about frost</span><span class="on">Fix the flaky test</span><span>+</span></div>
-        <div class="behind"><p class="said">The readings test fails about once in twenty runs. Find out why and fix it.</p></div>
-        <div class="dialog small">
-          <div class="row"><span><mark>S</mark>earch models</span><span>esc</span></div>
-          <h4>Swarm</h4>
-          <div class="row"><b>mistral-large-latest (Work key)</b></div>
-          <div class="row"><b>Opus (Claude Max)</b></div>
-          <div class="row"><b>Sonnet (Claude Max)</b></div>
-          <div class="row"><b>GPT-6.2 Sol (ChatGPT)</b></div>
-          <div class="row"><b>GPT-6.3 Astra (ChatGPT)</b></div>
-          <div class="row"><b>Devstral Small 24B (Shared local models)</b></div>
-          <div class="row"><b>gpt-oss 120B (Shared local models)</b></div>
-          <div class="row chosen"><b>Qwen3 Coder 30B (Shared local models)</b></div>
-          <div class="row foot"><span><b>connect integration</b> ctrl+a</span><span><b>favorite</b> ctrl+f</span></div>
-        </div>
-      </div>
+      <a class="shot" href="pictures/opencode-models.png">
+        <img src="pictures/opencode-models.png" width="1926" height="1248" loading="lazy"
+          alt="The list of /models in a remote session: a Mistral model with a work key, two Claude models from a plan, two GPT models from a ChatGPT plan, and three shared local models.">
+      </a>
       <figcaption><code>/models</code> in a remote session, with models of different services.</figcaption>
     </figure>
     <dl class="stack">
@@ -412,18 +326,10 @@
     <li><strong>Keys stay with their owner.</strong> Nobody else can use your AI accounts, or your GitHub connection.</li>
   </ul>
   <figure>
-    <div class="screen web" role="img"
-        aria-label="The web page Hosts, where Alex sees four computers. Three are online, with how busy their processor, memory and disk are, and one is offline.">
-        <div class="page">
-          <div class="title"><h4>Hosts</h4><span class="act">Add host</span></div>
-          <p class="dim">A host is a computer that runs our worker. It offers machines for people to use.</p>
-          <div class="host head"><b>Host</b><b>Status</b><b>CPU</b><b>Memory</b><b>Disk</b><b>Machines</b></div>
-          <div class="host"><b class="blue">Attic</b><span><em class="off">Offline</em></span><span class="offers">Old laptop</span></div>
-          <div class="host"><b class="blue">Garage</b><span><em class="on">Online</em></span><div class="meter" style="--used:6%"><small>CPU</small>6%</div><div class="meter" style="--used:28%"><small>Memory</small>28%</div><div class="meter high" style="--used:80%"><small>Disk</small>80%</div><span class="offers">Garage server</span></div>
-          <div class="host"><b class="blue">GPU box</b><span><em class="on">Online</em></span><div class="meter" style="--used:38%"><small>CPU</small>38%</div><div class="meter" style="--used:55%"><small>Memory</small>55%</div><div class="meter" style="--used:45%"><small>Disk</small>45%</div><span class="offers">None yet</span></div>
-          <div class="host"><b class="blue">Tower</b><span><em class="on">Online</em></span><div class="meter" style="--used:57%"><small>CPU</small>57%</div><div class="meter" style="--used:64%"><small>Memory</small>64%</div><div class="meter" style="--used:34%"><small>Disk</small>34%</div><span class="offers">Linux tower, Test VMs</span></div>
-        </div>
-      </div>
+    <a class="shot" href="pictures/hosts.png">
+      <img src="pictures/hosts.png" width="2400" height="922" loading="lazy"
+        alt="The web page Hosts, where Alex sees four computers. Three are online, with how busy their processor, memory and disk are, and one is offline.">
+    </a>
     <figcaption>Alex looks after the hosts in the browser. To write code, everyone stays in OpenCode.</figcaption>
   </figure>
   <p><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/people.md">People and access</a></p>
