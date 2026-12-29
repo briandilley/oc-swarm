@@ -95,6 +95,10 @@ impl Home {
         assert!(!self.installation.kept("settings-before-adopting").exists());
         assert!(self.installation.path("deploy/secrets").is_file());
         assert_eq!(alex.json("/people").await[0]["username"], "alex");
+        // Otherwise it couldn't start again, such as after a restart of the computer.
+        let from = self.installation.read("stand-in/keys-from");
+        let ours = self.installation.kept("").canonicalize().unwrap();
+        assert_eq!(from.trim(), ours.to_str().unwrap());
         for script in [
             "start",
             "backup",
@@ -305,6 +309,51 @@ async fn keys_that_someone_keeps_there_arent_lost() {
     home.is_adopted(&alex, &keys).await;
 }
 
+/// It would lose its keys in the middle.
+#[tokio::test]
+async fn it_waits_for_an_upgrade_in_the_copy() {
+    let (home, alex) = Home::new().await;
+    let place = &home.installation;
+    let keys = home.keys();
+    let waits = format!(
+        "#!/bin/sh\ncase $1 in migrate) while [ ! -e '{}' ]; do sleep 0.1; done ;; esac\nexec {} \"$@\"\n",
+        place.path("go").display(),
+        env!("CARGO_BIN_EXE_swarm-server")
+    );
+    place.write("next", &waits);
+    let executable = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(place.path("next"), executable).unwrap();
+    place.write("stand-in/next", place.path("next").to_str().unwrap());
+    let adopts = async {
+        let copy = "SELECT count(*) FROM pg_database WHERE datname = 'swarm_new'";
+        while place.sql("postgres", copy).await != "1" {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        let ended = place.run_program(&home.program, &["adopt"]).await;
+        place.write("go", "");
+        ended
+    };
+    let (upgraded, refused) = tokio::join!(place.run("upgrade", &["backups"]), adopts);
+    assert!(
+        !refused.worked
+            && refused
+                .text
+                .contains("Something there still works on the server."),
+        "adopt says: {}\n\nThe upgrade says: {}",
+        refused.text,
+        upgraded.text
+    );
+    assert!(refused.text.contains("/deploy/upgrade"), "{}", refused.text);
+    assert!(upgraded.worked, "{}", upgraded.text);
+
+    // The power went in the middle of another one.
+    place.sql("postgres", "CREATE DATABASE swarm_new").await;
+    home.fails(&["adopt"], "dropdb -U swarm swarm_new").await;
+    place.sql("postgres", "DROP DATABASE swarm_new").await;
+    home.works(&["adopt"]).await;
+    home.is_adopted(&alex, &keys).await;
+}
+
 /// This program made keys, and then couldn't start its server.
 #[tokio::test]
 async fn keys_without_a_server_arent_a_server() {
@@ -352,6 +401,9 @@ async fn nothing_is_lost_if_it_ends_in_the_middle() {
         if place.kept("adopting").exists() {
             home.fails(&["backup"], "To go on with that: oc-swarm adopt")
                 .await;
+        } else if by_program {
+            // It was done, and Docker starts the server again once the power is back.
+            home.works(&["server"]).await;
         }
         home.works(&["adopt"]).await;
         home.is_adopted(&alex, &keys).await;

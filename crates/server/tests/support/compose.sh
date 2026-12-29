@@ -91,6 +91,7 @@ case $1 in
   ps)
     # What the program asks for, about the server and about another one that Docker has.
     case $* in
+      *service=database*'{{.ID}}'*) echo "$container"; exit ;;
       *'compose.project"}} {{.ID}}'*) [ ! -f "$STAND_IN/started-as" ] || cat "$STAND_IN/started-as"; exit ;;
       *'{{.State}}'*)
         [ -f "$STAND_IN/process" ] || exit 0
@@ -101,7 +102,7 @@ case $1 in
     [ -f "$STAND_IN/leftovers" ] || exit 0
     "$docker" "$@" | sed "s/ .*/ $(cat "$STAND_IN/leftovers")/"
     exit ;;
-  rm) exec "$docker" "$@" ;;
+  rm | exec) exec "$docker" "$@" ;;
   # What `start` does to find out which ports are free.
   run)
     for one; do case $one in 127.0.0.1:*) all=${all-},${one##*:} ;; esac; done
@@ -174,6 +175,7 @@ case $command in
       exec cp "$images/$SWARM_PHONES_IMAGE" "$STAND_IN/phones"
     fi
     now=$(cat "$images/${SWARM_IMAGE:-oc-swarm-server:local}")
+    case $* in *--force-recreate*) stop ;; esac
     # It may have ended without anyone asking for that. Compose also starts it again if its
     # settings changed.
     if [ ! -f "$STAND_IN/without-socket" ] && [ "$(cat "$STAND_IN/runs" 2>/dev/null)" = "$now" ] &&
@@ -181,6 +183,8 @@ case $command in
       kill -0 "$(cat "$STAND_IN/process")" 2>/dev/null; then exit 0; fi
     stop
     rm -f "$STAND_IN/without-socket"
+    # Docker reads the keys from there again at each start of the container, and never from another place.
+    pwd > "$STAND_IN/keys-from"
     : > "$STAND_IN/ports"
     if [ -n "$previews" ]; then
       if taken "$SWARM_PREVIEW_PORTS"; then exit 1; fi

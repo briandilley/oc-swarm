@@ -154,6 +154,31 @@ pub fn worker_runs() -> bool {
     crate::answer(Command::new("systemctl").args(["is-active", "swarm-worker"])).is_some()
 }
 
+/// What runs one of these scripts in that folder now, whoever started it. They all work in the folder where they are.
+pub fn script_in(folder: &Path, scripts: &[&str]) -> Option<String> {
+    let all = crate::answer(Command::new("ps").args(["-axww", "-o", "pid=,args="]))?;
+    all.lines().find_map(|line| {
+        let (process, words) = line.trim().split_once(' ')?;
+        let (shell, rest) = words.trim().split_once(' ')?;
+        let script = Path::new(rest.split(' ').next()?);
+        let name = script.file_name()?.to_str()?;
+        // Someone else's program doesn't say where it works. Better wait for one too many.
+        let is_there = shell.ends_with("sh")
+            && scripts.contains(&name)
+            && works_in(process).is_none_or(|place| place == folder);
+        is_there.then(|| words.trim().to_owned())
+    })
+}
+
+fn works_in(process: &str) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        return fs::read_link(format!("/proc/{process}/cwd")).ok();
+    }
+    let said = crate::answer(Command::new("lsof").args(["-a", "-p", process, "-d", "cwd", "-Fn"]))?;
+    let place = said.lines().find_map(|line| line.strip_prefix('n'))?;
+    Some(place.into())
+}
+
 /// On a Mac, Docker belongs to one user, and the worker runs as that one. Root couldn't use it.
 pub const ROOT_HAS_DOCKER: bool = cfg!(target_os = "linux");
 

@@ -52,8 +52,7 @@ END
 }
 # This one reaches the registry here.
 docker buildx rm "$name" >/dev/null 2>&1 || :
-docker buildx create --name "$name" --driver docker-container --driver-opt network=host \
-  --driver-opt image=moby/buildkit:buildx-stable-1 >/dev/null
+new_builder --driver-opt network=host
 
 # has <program> <server> <worker>: which version each of them is.
 has() {
@@ -102,7 +101,7 @@ is_as_before() {
 
 machine shed
 server=https://$(address_of shed):8080
-works shed "curl -fsSL https://ocswarm.com/install | sh -s -- $A"
+works shed "curl -fsSL https://ocswarm.com/install.sh | sh -s -- $A"
 works shed "oc-swarm settings SWARM_ADDRESS=$(address_of shed) && oc-swarm settings SWARM_BACKUPS_TO_KEEP=9"
 works shed 'oc-swarm server'
 create_alex shed
@@ -140,11 +139,16 @@ no_trouble
 has "$C" "$A" "$A"
 is_as_before
 
-# Now everything comes as it was built, and the server never starts.
+# Now everything comes as it was built, and the server never starts. Meanwhile, something asks for the server all the time.
+as_root shed "systemd-run -q --unit away sh -c 'while :; do curl -ks -m 1 -o /dev/null $server/ready || date +%s; sleep 0.2; done > /root/away'"
 fails shed "The upgrade failed. Going back to the version from before." 'oc-swarm update'
-says "The server isn't ready."
+says "The server doesn't start. It ends each time that Docker starts it. It says:"
 says "The upgrade failed, as it says above. The version from before runs again, with all its data."
 says "The server stays at version $A, as it says above, and so does the host."
+as_root shed "systemctl stop away; sort -u /root/away | wc -l"
+away=$(cat "$said")
+echo "  The server was away for $away seconds."
+[ "$away" -gt 0 ] && [ "$away" -lt 60 ] || wrong "that isn't what hosts can wait for"
 has "$C" "$A" "$A"
 is_as_before
 

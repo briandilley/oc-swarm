@@ -127,7 +127,11 @@ pub fn adopt(
     println!(
         "The keys and settings are here. Starting the server with them, which takes a moment."
     );
-    if !system::run_and_wait(&mut scripts.command(computer, "start"))?.success() {
+    // Docker would keep the containers from before, because only the place of the keys is new. They could never start again,
+    // such as after a restart of this computer.
+    let mut start = scripts.command(computer, "start");
+    start.args(["--force-recreate", "server", "database"]);
+    if !system::run_and_wait(&mut start)?.success() {
         bail!(
             "\nThis program looks after the server now, but it doesn't start, as it says above. Its data is unchanged. To go on: \
              oc-swarm adopt"
@@ -226,8 +230,43 @@ fn check(copy: &Path, old: &Computer, release: &Release) -> anyhow::Result<()> {
             copy.display()
         );
     }
+    // It would lose its keys in the middle, and then couldn't go back.
+    let scripts = ["start", "backup", "restore", "upgrade", "remove"];
+    if let Some(running) = system::script_in(&old.folder.canonicalize()?, &scripts) {
+        bail!(
+            "Something there still works on the server. Nothing was changed. Wait until this has ended, and then run the same \
+             command again:\n  {running}"
+        );
+    }
     let docker =
         |arguments: &[&str]| answer(Command::new("docker").args(arguments)).unwrap_or_default();
+    let database = docker(&[
+        "ps",
+        "--filter",
+        &format!("label=com.docker.compose.project={}", old.project()),
+        "--filter",
+        "label=com.docker.compose.service=database",
+        "--format",
+        "{{.ID}}",
+    ]);
+    if let Some(database) = database.lines().next() {
+        let others = "SELECT datname FROM pg_database WHERE datname IN ('swarm_new', 'swarm_old')";
+        let others = docker(&[
+            "exec", database, "psql", "-qAtX", "-U", "swarm", "-d", "postgres", "-c", others,
+        ]);
+        if !others.trim().is_empty() {
+            let drop: String = others
+                .lines()
+                .map(|name| format!("\n  docker exec {database} dropdb -U swarm {name}"))
+                .collect();
+            bail!(
+                "A restore or an upgrade is under way there, or ended in the middle. Nothing was changed. If nothing of that runs \
+                 any more, start the server, and see that it works. Then delete what is left of it, and run the same command \
+                 again:\n  '{}/deploy/start'{drop}",
+                copy.display()
+            );
+        }
+    }
     // Whoever started it may have given some settings only for that moment, and then nobody would know them any more.
     let started_as = docker(&[
         "ps",

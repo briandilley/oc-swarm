@@ -53,7 +53,11 @@ for one in start 'backup /tmp' host; do
 done
 works old '[ -f oc-swarm/deploy/secrets ] && oc-swarm status'
 says "Server: runs, version $old"
-# Alex is still signed in, and the host still belongs to it.
+# Alex is still signed in, and the host still belongs to it. Also after the computer was off, when Docker looks for the keys again.
+wait_for "Garage is online" 'is_online old "$garage"'
+turn_off old
+machine old
+wait_for "the server is back" 'try_to_ask old GET /people'
 wait_for "Garage is online" 'is_online old "$garage"'
 
 works old 'oc-swarm update'
