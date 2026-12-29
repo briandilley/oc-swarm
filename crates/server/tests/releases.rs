@@ -187,17 +187,26 @@ impl Project {
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir(&folder).unwrap();
         let mut lines = String::new();
-        for arch in ["amd64", "arm64"] {
-            for part in ["server", "builder", "phones", "tools", "worker"] {
-                let contents = format!("{part} {arch} {what}");
-                let sum = Sha256::digest(&contents);
-                let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
-                lines += &format!("download {part} {arch} sha256:{sum} {}\n", contents.len());
-                if part == "worker" {
-                    let name = format!("oc-swarm-worker-linux-{arch}.tar.gz");
-                    fs::write(folder.join(name), contents).unwrap();
-                }
+        let mut add = |part: &str, arch: &str, file: Option<&str>| {
+            let contents = format!("{part} {arch} {what}");
+            let sum = Sha256::digest(&contents);
+            let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+            lines += &format!("download {part} {arch} sha256:{sum} {}\n", contents.len());
+            if let Some(system) = file {
+                fs::write(folder.join(format!("{system}-{arch}.tar.gz")), contents).unwrap();
             }
+        };
+        for arch in ["amd64", "arm64"] {
+            for part in ["server", "builder", "phones", "tools"] {
+                add(part, arch, None);
+            }
+            add("worker", arch, Some("oc-swarm-worker-linux"));
+        }
+        add("macworker", "arm64", Some("oc-swarm-worker-macos"));
+        // Built after everything else.
+        for arch in ["amd64", "arm64"] {
+            add("program", arch, Some("oc-swarm-linux"));
+            add("macprogram", arch, Some("oc-swarm-macos"));
         }
         fs::write(folder.join("oc-swarm-downloads.txt"), &lines).unwrap();
         lines
@@ -810,7 +819,7 @@ fn publishing_that_was_ended_finishes_the_same_version() {
             let files = project.path("github").join(format!("files-v{version}"));
             let list = fs::read_to_string(files.join("oc-swarm-downloads.txt")).unwrap();
             assert_eq!(&list, right, "{branch} {call}");
-            assert_eq!(fs::read_dir(files).unwrap().count(), 3);
+            assert_eq!(fs::read_dir(files).unwrap().count(), 8);
         }
     }
     assert!(cuts > 24, "{cuts}");
@@ -905,6 +914,23 @@ fn a_tag_has_exactly_the_checksums_of_what_was_built() {
     project.publish(&plan).refused("Nothing was published");
     assert!(!project.path("github/named").exists());
     assert!(!project.path("github/v0.1.0-beta.1").exists());
+
+    // Such as if no Mac came.
+    for part in ["macprogram amd64", "macworker arm64"] {
+        let lines = project.build("first");
+        let without = lines.lines().filter(|line| !line.contains(part));
+        let without: String = without.map(|line| format!("{line}\n")).collect();
+        fs::write(&list, without).unwrap();
+        project.publish(&plan).refused("Nothing was published");
+        project.build("first");
+        let file = match part {
+            "macworker arm64" => "oc-swarm-worker-macos-arm64.tar.gz",
+            _ => "oc-swarm-macos-amd64.tar.gz",
+        };
+        fs::remove_file(project.path("files").join(file)).unwrap();
+        project.publish(&plan).refused("Nothing was published");
+    }
+    assert_eq!(project.published(), before);
 
     let lines = project.build("first");
     project.publish(&plan).says("is published");

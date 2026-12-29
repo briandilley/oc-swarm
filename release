@@ -224,9 +224,17 @@ write_notes() {
   echo "Commit: $commit"
 }
 
-# What a version consists of, besides its source.
-PARTS="server builder phones tools worker"
-KINDS="amd64 arm64"
+# What a version consists of, besides its source: each part, a kind of processor, and its file if it belongs to the release.
+# The others are images. A part has the same name in the lines of the tag, so one for Windows needs a line here.
+all_parts() {
+  for processor in amd64 arm64; do
+    for image in server builder phones tools; do echo "$image $processor"; done
+    echo "worker $processor oc-swarm-worker-linux-$processor.tar.gz"
+    echo "program $processor oc-swarm-linux-$processor.tar.gz"
+    echo "macprogram $processor oc-swarm-macos-$processor.tar.gz"
+  done
+  echo "macworker arm64 oc-swarm-worker-macos-arm64.tar.gz"
+}
 LIST=oc-swarm-downloads.txt
 
 # A line for each download, with its checksum. Servers and hosts trust these lines in a tag, so nothing else may look like one.
@@ -236,20 +244,22 @@ lines_of() {
 
 # Whether this folder has exactly the files of these lines. The images are elsewhere, by the same checksums.
 fits() {
-  files=$1 lines=$2
+  files=$1 lines=$2 count=0 beside=1
   printf '%s\n' "$lines" | cmp -s - "$files/$LIST" || return 1
-  # shellcheck disable=SC2086 # One word for each.
-  set -- $PARTS
-  [ "$(printf '%s\n' "$lines" | lines_of | wc -l)" -eq "$(($# * $(echo "$KINDS" | wc -w)))" ] || return 1
-  for processor in $KINDS; do
-    for part; do [ "$(printf '%s\n' "$lines" | grep -c "^download $part $processor ")" = 1 ] || return 1; done
-    file=$files/oc-swarm-worker-linux-$processor.tar.gz
+  while read -r part processor name; do
+    count=$((count + 1))
+    [ "$(printf '%s\n' "$lines" | grep -c "^download $part $processor ")" = 1 ] || return 1
+    [ -n "$name" ] || continue
+    beside=$((beside + 1)) file=$files/$name
     [ -f "$file" ] || return 1
-    line="download worker $processor sha256:$(sha256sum < "$file" | cut -d ' ' -f 1) $(wc -c < "$file" | tr -d ' ')"
+    line="download $part $processor sha256:$(sha256sum < "$file" | cut -d ' ' -f 1) $(wc -c < "$file" | tr -d ' ')"
     printf '%s\n' "$lines" | grep -Fqx "$line" || return 1
-  done
+  done <<END
+$(all_parts)
+END
   # Nobody would have a checksum for anything more.
-  [ "$(find "$files" -mindepth 1 | wc -l)" -eq "$(($(echo "$KINDS" | wc -w) + 1))" ]
+  [ "$(printf '%s\n' "$lines" | lines_of | wc -l)" -eq "$count" ] &&
+    [ "$(find "$files" -mindepth 1 | wc -l)" -eq "$beside" ]
 }
 
 # GitHub's own token may only make a tag if some branch still has the same workflows, and may name no commit for a

@@ -1,0 +1,47 @@
+#!/bin/sh
+# Builds the program oc-swarm of a version, for the system and the kind of processor that this computer has. A Mac builds
+# it for both kinds:
+#   ./deploy/ready-made/program 0.1.0-beta.6 <commit> <file with the lines of all other downloads> <folder>
+# The program has those lines in it, so everything else has to be built first. This prints its own lines, as ./push does.
+# .github/workflows/build.yml runs it, and so does ./check-install. It publishes nothing.
+set -eu
+version=$1 commit=$2
+lines=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
+mkdir -p "$4"
+folder=$(cd "$4" && pwd)
+cd "$(dirname "$0")/../.."
+
+kind=$(uname -m | sed 's/arm64/aarch64/')
+case $(uname -s) in
+  Linux) system=linux part=program from=unknown-linux-musl kinds=$kind ;;
+  Darwin) system=macos part=macprogram from=apple-darwin kinds="aarch64 x86_64" ;;
+  *) echo "This builds for Linux and macOS, each on its own system." >&2; exit 1 ;;
+esac
+# Rust includes everything needed to link this, so no C compiler for musl is.
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+# Cargo knows how to sign it again on a Mac after that. Without a signature, Apple silicon doesn't start it.
+export CARGO_PROFILE_RELEASE_STRIP=symbols
+sum_of() {
+  if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi < "$1" | cut -d ' ' -f 1
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for kind in $kinds; do
+  target=$kind-$from
+  case $kind in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) echo "Nobody builds it for $kind." >&2; exit 1 ;; esac
+  rustup target add "$target" >/dev/null 2>&1
+  SWARM_VERSION=$version SWARM_COMMIT=$commit SWARM_DOWNLOADS=$lines \
+    cargo build --release --locked -p swarm-program --target "$target" >&2
+  mkdir "$work/$arch"
+  cp "target/$target/release/oc-swarm" LICENSE "$work/$arch/"
+  { cat LICENSE; deploy/licenses/crates --target "$target" swarm-program; } > "$work/$arch/licenses.txt"
+  if [ "$system" = macos ]; then codesign -v "$work/$arch/oc-swarm" || [ "$arch" = amd64 ] || exit 1; fi >&2
+  # Macs with Apple silicon can start both.
+  says=$("$work/$arch/oc-swarm" --version)
+  [ "$says" = "oc-swarm $version" ] || { echo "The program says that it is $says instead of $version." >&2; exit 1; }
+  file=$folder/oc-swarm-$system-$arch.tar.gz
+  # Nothing about this computer's user, and none of the extra files that macOS adds.
+  COPYFILE_DISABLE=1 tar -C "$work/$arch" --numeric-owner -cf - oc-swarm LICENSE licenses.txt | gzip -9n > "$file"
+  echo "download $part $arch sha256:$(sum_of "$file") $(wc -c < "$file" | tr -d ' ')"
+done

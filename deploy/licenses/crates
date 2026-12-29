@@ -1,6 +1,7 @@
 #!/bin/sh
 # Prints the licenses of everything that Cargo built into programs of ours, with their texts, as packages.mjs does for npm:
 #   ./deploy/licenses/crates swarm-server
+#   ./deploy/licenses/crates --target x86_64-apple-darwin swarm-program
 # It has to run where they were built, because it reads the source that Cargo got.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -8,14 +9,23 @@ known='0BSD|Apache-2.0|BSD-2-Clause|BSD-3-Clause|BSL-1.0|CC0-1.0|CDLA-Permissive
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
 
+target=$(rustc -vV | sed -n 's/^host: //p')
+if [ "$1" = --target ]; then
+  target=$2
+  shift 2
+fi
+sum_of() {
+  if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi < "$1" | cut -d ' ' -f 1
+}
+
 for package; do
-  cargo tree --locked --offline -p "$package" -e normal --prefix none -f '{p}|{l}|{r}'
+  cargo tree --locked --offline -p "$package" --target "$target" -e normal --prefix none -f '{p}|{l}|{r}'
 done > "$temp/all"
 # Ours have a folder instead of a source.
 sed 's/ (\*)$//' "$temp/all" | grep -v '^[^|]* (/' | sed 's/ (proc-macro)//' | sort -u > "$temp/crates"
 [ -s "$temp/crates" ] || { echo "Cargo doesn't say what is in $*." >&2; exit 1; }
 while IFS='|' read -r crate license repository; do
-  if [ -z "$license" ] || echo "$license" | tr -d '()' | sed -E 's# (AND|OR|WITH) |/#\n#g' | tr -d ' ' | grep -vxE "$known" >&2; then
+  if [ -z "$license" ] || echo "$license" | tr -d '()' | sed -E 's# (AND|OR|WITH) |/#|#g' | tr '|' '\n' | tr -d ' ' | grep -vxE "$known" >&2; then
     echo "Nobody has checked whether the license of $crate lets us pass it on. Read it, and then change deploy/licenses/crates." >&2
     exit 1
   fi
@@ -26,7 +36,7 @@ while IFS='|' read -r crate license repository; do
       license* | licence* | unlicense* | copying* | notice* | copyright*) [ -f "$file" ] || continue ;;
       *) continue ;;
     esac
-    sum=$(sha256sum < "$file" | cut -d ' ' -f 1)
+    sum=$(sum_of "$file")
     cp "$file" "$temp/$sum.text"
     printf '%s, ' "$name $version" >> "$temp/$sum.names"
   done
@@ -43,6 +53,8 @@ for text in "$temp"/*.text; do
 done
 printf '\n%s\n%s\n\n' -------------------------------------------------------------------------------- "Rust's own library"
 sed -e 's/<[^>]*>//g' -e '/^[[:space:]]*$/d' "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
+# Only programs for Linux have it inside.
+case $target in *-musl) ;; *) exit ;; esac
 cat <<'END'
 
 --------------------------------------------------------------------------------

@@ -1,0 +1,42 @@
+#!/bin/sh
+# Builds the worker for a Mac with Apple silicon, with everything that has to be next to it:
+#   ./deploy/ready-made/macworker 0.1.0-beta.6 <folder>
+# Only such a Mac can do it. This prints a line for the download, as ./push does for the others.
+# .github/workflows/build.yml runs it. It publishes nothing. Needs Node and Rust.
+set -eu
+version=$1
+mkdir -p "$2"
+folder=$(cd "$2" && pwd)
+cd "$(dirname "$0")/../.."
+[ "$(uname -sm)" = "Darwin arm64" ] || { echo "Only a Mac with Apple silicon can build this." >&2; exit 1; }
+
+(cd agent && npm ci --no-audit --no-fund --loglevel=error && npm run build) >&2
+# Containers on a Mac have Linux, and sandboxes directly on it have macOS.
+./crates/helper/build aarch64 >&2
+./crates/helper/build aarch64 macos >&2
+# This one makes accounts for sandboxes directly on the Mac. Nothing installs it by itself.
+cargo build --locked -p swarm-accounts --profile helper >&2
+# Rust signs programs, also after it took out what only debuggers need. Without that, Apple silicon doesn't start them.
+SWARM_VERSION=$version CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p swarm-worker >&2
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for name in agent-daemon.mjs rg-aarch64 rg-macos-aarch64 swarm-helper-aarch64 swarm-helper-macos-aarch64; do
+  cp "target/sandbox/$name" "$work/"
+done
+cp target/release/swarm-worker target/helper/swarm-accounts crates/worker/launchd/swarm-worker.plist \
+  crates/accounts/launchd/swarm-accounts.plist "$work/"
+node deploy/licenses/packages.mjs agent > "$folder/agent.txt"
+# Containers have other crates in their helper than macOS.
+{ cat LICENSE target/sandbox/rg-license.txt; deploy/licenses/crates swarm-worker swarm-helper swarm-accounts
+  deploy/licenses/crates --target aarch64-unknown-linux-musl swarm-helper; cat "$folder/agent.txt"; } > "$work/licenses.txt"
+rm "$folder/agent.txt"
+
+for name in swarm-worker swarm-accounts swarm-helper-macos-aarch64 rg-macos-aarch64; do
+  codesign -v "$work/$name" >&2 || { echo "macOS wouldn't start $name, because its signature is missing or wrong." >&2; exit 1; }
+done
+"$work/rg-macos-aarch64" --version >&2
+[ "$("$work/swarm-worker" --version)" = "swarm-worker $version" ] || { echo "The worker has another version." >&2; exit 1; }
+file=$folder/oc-swarm-worker-macos-arm64.tar.gz
+(cd "$work" && COPYFILE_DISABLE=1 tar --numeric-owner -cf - *) | gzip -9n > "$file"
+echo "download macworker arm64 sha256:$(shasum -a 256 < "$file" | cut -d ' ' -f 1) $(wc -c < "$file" | tr -d ' ')"

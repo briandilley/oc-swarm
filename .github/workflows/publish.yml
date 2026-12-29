@@ -123,3 +123,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: ./release publish "$VERSION" "$RUNNER_TEMP/release"
+
+  # If no Mac is free for a day, for example, GitHub only cancels its job, and nobody hears of that. This fails instead.
+  missing:
+    name: Say if it wasn't published
+    needs: [plan, publish]
+    if: always() && needs.plan.outputs.publish == 'true' && needs.publish.result != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          echo "::error::$VERSION wasn't published. Look above for the job that failed or was cancelled. Re-run jobs > Re-run failed jobs goes on with the same version, and so does the next push."
+          exit 1
