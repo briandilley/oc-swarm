@@ -183,6 +183,7 @@ first_half() {
 " "$command"
   cat "$said"
   says "This host is online."
+  ! grep -q "stays as it is" "$said" || wrong "there was no image before"
   is_online "$host" || wrong "it isn't online"
   # Docker builds with the version of this copy, and the page shows what the program says. `./check-images`
   # tests that it is the same one.
@@ -339,6 +340,7 @@ END
   before=$(process)
   works '' ./deploy/host
   says "up to date"
+  says "The image swarm-tools stays as it is, from 20"
   [ "$(process)" = "$before" ] || wrong "it started again"
 
   # One that was built right, and doesn't work.

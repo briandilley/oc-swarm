@@ -83,8 +83,8 @@ END
 
 Then choose `team-tools` in the machine's settings. Sandboxes keep the image they started with until someone resets them.
 
-To get newer tools into `swarm-tools`, run this in the copy of the
-repository:
+`./deploy/host` never replaces a `swarm-tools` that is there already, because it could be your own. It says from which day it is. To get newer
+tools into it, run this in the copy of the repository:
 
 ```sh
 docker build --pull -t swarm-tools - < deploy/tools.Dockerfile

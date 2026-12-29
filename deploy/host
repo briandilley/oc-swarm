@@ -33,7 +33,7 @@ usage() {
 END
 }
 
-server='' fingerprint='' ca_file='' tools=yes again='' remove='' from_source=''
+server='' fingerprint='' ca_file='' tools=yes kept='' again='' remove='' from_source=''
 while [ $# != 0 ]; do
   case $1 in
     --fingerprint=* | --ca-file=*) option=${1%%=*} value=${1#*=} && shift && set -- "$option" "$value" "$@" ;;
@@ -134,7 +134,8 @@ sign in again. Whoever has it can become root on this computer:
 
 # Whether to download or to build, and what that needs.
 choose_way() {
-  [ -z "$tools" ] || ! has_image swarm-tools || tools=
+  # It may be someone's own.
+  [ -z "$tools" ] || ! has_image swarm-tools || tools='' kept=yes
   choose_source worker ${tools:+tools}
   if [ -z "$why$carried" ] && ! command -v curl >/dev/null && ! command -v wget >/dev/null; then
     why="there is neither curl nor wget here to download it"
@@ -381,6 +382,13 @@ See: sudo journalctl -u swarm-worker"
 }
 
 get_tools() {
+  if [ -n "$kept" ]; then
+    made=$(docker image inspect -f '{{.Created}}' swarm-tools 2>/dev/null) || made=
+    # Some images don't know it, and say a year long ago.
+    case $made in 20[2-9][0-9]-*) made=${made%%T*} ;; *) made= ;; esac
+    echo
+    echo "The image swarm-tools stays as it is${made:+, from $made}. For newer tools: docker build --pull -t swarm-tools - < deploy/tools.Dockerfile"
+  fi
   [ -n "$tools" ] || return 0
   echo
   say_source "the image swarm-tools for sandboxes" tools
