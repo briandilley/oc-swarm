@@ -41,6 +41,8 @@ export type Versions = {
   here?: string
   /** What gives the plugin the version of its server, if it has another one. */
   update?: string
+  /** The plugin is from npm, which doesn't have the server's version. */
+  isMissing?: true
 }
 
 /** Runs a program, and says nothing if that doesn't work. */
@@ -108,14 +110,16 @@ async function published({ version, registry }: FromNpm, server: string | undefi
   const all = await fetch(`${registry}/${NAME}`, { signal: AbortSignal.timeout(PATIENCE_FOR_COMMITS) })
     .then((answer) => (answer.ok ? (answer.json() as Promise<Published>) : undefined))
     .catch(() => undefined)
+  if (!all) return same
   // Only versions that the maintainers published are there. The server doesn't get to choose what people run.
-  const wanted = all?.versions?.[server]
+  const wanted = all.versions?.[server]
+  if (!wanted) return { ...same, isMissing: true }
   // A stable version and the beta that it was are the same commit with two names.
-  if (!wanted || (wanted.gitHead && wanted.gitHead === all?.versions?.[version]?.gitHead)) return same
+  if (wanted.gitHead && wanted.gitHead === all.versions?.[version]?.gitHead) return same
   const from = await target?.().catch(() => undefined)
   const [, follows] = from === NAME ? [, "latest"] : (from?.split(`${NAME}@`) ?? [])
   // Whoever follows a tag goes on doing so if that is enough. See below for the folder.
-  if (from && follows && all?.["dist-tags"]?.[follows] === server)
+  if (from && follows && all["dist-tags"]?.[follows] === server)
     return { ...same, update: `cd ${quoted(open)} && opencode plugin update ${quoted(from)}` }
   // This takes the place of the plugin's line in the settings.
   return { ...same, update: `opencode plugin add ${NAME}@${server}` }

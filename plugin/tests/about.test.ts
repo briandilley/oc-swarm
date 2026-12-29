@@ -186,8 +186,10 @@ test("a plugin from npm knows its version too, and how to get the server's", asy
     assert.equal((await install("0.1.0-beta.1", "oc-swarm@0.1.0-beta.1")("0.1.0")).update, add("0.1.0"))
     assert.equal((await install("0.1.0-beta.1")("0.1.0")).update, add("0.1.0"))
     // A stable version and the beta that it was, and servers with something that npm never got.
-    for (const server of ["0.1.0", "0.9.0", "0.1.0+3.af79cc89"])
-      assert.deepEqual(await install("0.1.0-beta.2", "oc-swarm@latest")(server), { server, here: "0.1.0-beta.2" })
+    const second = install("0.1.0-beta.2", "oc-swarm@latest")
+    assert.deepEqual(await second("0.1.0"), { server: "0.1.0", here: "0.1.0-beta.2" })
+    for (const server of ["0.9.0", "0.1.0+3.af79cc89"])
+      assert.deepEqual(await second(server), { server, here: "0.1.0-beta.2", isMissing: true })
   } finally {
     npm.close()
   }
