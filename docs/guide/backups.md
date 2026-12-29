@@ -53,7 +53,7 @@ first.
 3. If the server has another address now, run this on each host. It only accepts your own server:
 
    ```sh
-   sudo ./target/release/swarm-worker move https://the-new-address:8080
+   sudo /usr/local/lib/swarm-worker/swarm-worker move https://the-new-address:8080
    ```
 
 4. Sign in as an administrator. What was removed after the backup is back, such as people,

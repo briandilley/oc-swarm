@@ -7,10 +7,15 @@ A **host** is a computer that runs agents. It can be the one running the server.
 
 ## Add a host
 
-It needs Linux with systemd, [Docker](https://docs.docker.com/engine/install/) and Git. For a Mac, see [Use a Mac as a host](mac.md).
+It needs Linux with systemd, on a 64-bit processor from Intel, AMD or ARM. For a Mac, see [Use a Mac as a host](mac.md). It also needs:
 
-1. In the web page, open **Hosts** and press **Add host**. Then create a code.
-2. On the new host, get a copy of this repository, and run the command from the page:
+- [Docker](https://docs.docker.com/engine/install/) with its part for building. Docker's own packages have that. With those of Debian or
+  Ubuntu, also install `docker-buildx`. Docker Desktop, Docker without root and Podman don't work for this.
+- Git, to get this repository. Rust and Node aren't needed, because Docker builds everything.
+
+1. In the web page, open **Hosts** and press **Add host**. Give it a name, and press **Create a code** on its page. The code works once,
+   for one hour.
+2. On the new computer, run what the page shows:
 
    ```sh
    git clone https://github.com/briandilley/oc-swarm.git
@@ -18,11 +23,25 @@ It needs Linux with systemd, [Docker](https://docs.docker.com/engine/install/) a
    ./deploy/host https://192.168.1.20:8080 --fingerprint 3f9a…
    ```
 
-3. Enter the code when it asks.
+3. It builds the host's program first, which takes some minutes, and then asks for the code. Once you enter it, the host's page says
+   **Online**.
 
-<!-- 84 -->
+Run it as your own user, if that one may use Docker, or as root. It asks for your password when it needs `sudo`. If something is
+missing, it says what, and what to type, before it changes anything. If anything ends it in the middle, run it again.
 
 The fingerprint says how to recognize the server, and the host never connects to another one. A host opens no ports.
+
+**What it does:** it puts the host's program, the **worker**, into `/usr/local/lib/swarm-worker`. systemd starts it with the computer, as the
+service `swarm-worker`. It also makes the image `swarm-tools`, which sandboxes can start from. If something goes wrong later, look at
+`sudo journalctl -u swarm-worker`.
+
+**A name that ends in `.local`** often doesn't work here. Use the server's address in numbers.
+
+| Option | What it does |
+| --- | --- |
+| `--ca-file /path/to/authority.pem` | Instead of `--fingerprint`, for a server with a certificate from your own authority |
+| `--no-tools` | Doesn't make the image `swarm-tools` |
+| `--join-again` | Joins with a new code, although the computer is a host already |
 
 ## Add a machine
 
@@ -54,6 +73,13 @@ END
 ```
 
 Then choose `team-tools` in the machine's settings. Sandboxes keep the image they started with until someone resets them.
+
+To get newer tools into `swarm-tools`, run this in the copy of the
+repository:
+
+```sh
+docker build --pull -t swarm-tools - < deploy/tools.Dockerfile
+```
 
 Everything in a sandbox runs as the user with the number 1000. If the image has no name for it, it
 is called `agent`. Otherwise its name stays, but its home folder becomes `/home/agent`, which is
@@ -117,6 +143,31 @@ opening a terminal. Sleeping ends programs in it, such as a development server. 
 for longer chooses "Keep running" on the page of the sandbox, for up to 8 hours. An open preview or
 port keeps it awake for that long too. You can change both times on the page of the host.
 
+## Remove a host
+
+1. On the host's page, press **Remove** while its worker runs. The worker then deletes its sandboxes with their files.
+2. On the host, in the copy of the repository, run `./deploy/host --remove`.
+
+That stops the worker, and deletes its programs and its service. The key of this host, images, and what is left of sandboxes stay. The script
+shows how to delete them too.
+
+## Settings for the worker
+
+This opens a file for them, which updates keep:
+
+```sh
+sudo systemctl edit swarm-worker
+```
+
+For example, to [take no programs from the server](updates.md#hosts-that-take-no-programs-from-the-server):
+
+```ini
+[Service]
+Environment=SWARM_ONLY_OWN_AGENT=1
+```
+
+Then run `sudo systemctl restart swarm-worker`.
+
 ## Run the worker by hand
 
 The program on a host is called the **worker**. `./deploy/host` does all of this for you. By hand, for example without systemd, you need
@@ -129,6 +180,9 @@ cargo build --release -p swarm-worker
 sudo ./target/release/swarm-worker join https://192.168.1.20:8080 --fingerprint 3f9a…
 sudo ./target/release/swarm-worker run
 ```
+
+If you set up a worker like this, `./deploy/host` says that it found one, and changes nothing. To have it look after that worker, stop
+the worker, turn off what starts it, and run `./deploy/host`. It stays the same host.
 
 If you use a certificate from your own authority, add `--ca-file` to `join` instead of the fingerprint. `run` keeps the host connected.
 

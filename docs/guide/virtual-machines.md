@@ -7,7 +7,7 @@ firmware settings. On Debian and Ubuntu, install QEMU and make an image:
 
 ```sh
 sudo apt install qemu-system-x86 qemu-utils e2fsprogs
-sudo ./target/release/swarm-worker prepare-image
+sudo /usr/local/lib/swarm-worker/swarm-worker prepare-image
 ```
 
 On an ARM computer, install `qemu-system-arm` instead of `qemu-system-x86`. The second
@@ -35,7 +35,7 @@ your own, make an image from a container. This one has the tools from
 docker create --name tools swarm-tools
 docker export tools | gzip > tools.tar.gz
 docker rm tools
-sudo ./target/release/swarm-worker prepare-image --name tools --files tools.tar.gz
+sudo /usr/local/lib/swarm-worker/swarm-worker prepare-image --name tools --files tools.tar.gz
 ```
 
 Agents still need Docker on the host, because they run in a container of their own. Without
