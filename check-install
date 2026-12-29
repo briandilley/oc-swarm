@@ -8,7 +8,8 @@
 # It needs Linux with Docker, QEMU, KVM, Node and OpenSSL. rehearsal/stand-ins.mjs says what the machines find.
 #
 # Each step is a file in rehearsal/steps, which this reads. It uses what comes below, under "For the steps". To look
-# around in a machine after something went wrong, set KEEP=yes. This then waits, and says how.
+# around in a machine after something went wrong, set KEEP=yes. This then waits, and says how. On a computer that has other
+# things to do, CHECK_CPUS=8 lets the builds use only so many processors.
 set -eu
 cd "$(dirname "$0")"
 source=$PWD
@@ -82,13 +83,20 @@ commit_of() {
   printf %s "$1" | openssl dgst -sha1 | sed 's/.* //'
 }
 
+# new_builder [<option>…]: Docker's own container for builds, with the name $name. Docker limits nothing of it by itself.
+case ${CHECK_CPUS-} in *[!0-9]* | 0*) echo "Set CHECK_CPUS to a number of processors, such as 8." >&2; exit 1 ;; esac
+new_builder() {
+  [ -z "${CHECK_CPUS-}" ] ||
+    set -- "$@" --driver-opt cpu-period=100000 --driver-opt "cpu-quota=$((CHECK_CPUS * 100000))"
+  docker buildx create --name "$name" --driver docker-container --driver-opt image=moby/buildkit:buildx-stable-1 "$@" >/dev/null
+}
+
 # The same as build.yml does, for the kind of processor that this computer has.
 build() {
   [ ! -f "$built/$1/done" ] || return 0
   echo "Building $1. This takes a while."
   rm -rf "${built:?}/$1"
-  docker buildx inspect "$name" >/dev/null 2>&1 ||
-    docker buildx create --name "$name" --driver docker-container --driver-opt image=moby/buildkit:buildx-stable-1 >/dev/null
+  docker buildx inspect "$name" >/dev/null 2>&1 || new_builder
   BUILDX_BUILDER=$name deploy/ready-made/build "$1" "$(commit_of "$1")" "$built/$1" > "$said" 2>&1 || wrong "$1 can't be built"
   touch "$built/$1/done"
 }
