@@ -1,9 +1,9 @@
 # Publishes a version with each push that changes code: a beta from develop, and a stable version from main.
 # docs/releasing.md explains all of it. The scripts that this runs also work elsewhere, against stand-ins.
 #
-# Only the last job may change anything that people get, and it runs nothing but ./release. Building puts images into the
-# registry that nobody can find yet, and all others only read. Nothing from a commit,
-# such as its message, gets into a command here: scripts read that from Git themselves.
+# Only the jobs `publish` and `npm` may change anything that people get. One runs nothing but ./release, and the other only
+# plugin/npm/publish.mjs. Building puts images into the registry that nobody can find yet, and all others only read.
+# Nothing from a commit, such as its message, gets into a command here: scripts read that from Git themselves.
 name: Publish
 
 on:
@@ -138,3 +138,36 @@ jobs:
         run: |
           echo "::error::$VERSION wasn't published. Look above for the job that failed or was cancelled. Re-run jobs > Re-run failed jobs goes on with the same version, and so does the next push."
           exit 1
+
+  # For `opencode plugin add oc-swarm@latest`. It comes last, so that everything else is out if npm has a problem. npm knows this
+  # workflow by the name of this file and by its environment, so there is no token that anyone could steal.
+  npm:
+    name: Publish the plugin at npm
+    needs: [plan, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: ${{ needs.plan.outputs.channel }}
+    permissions:
+      contents: read
+      # Says to npm which workflow this is, and signs where the package was built.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Its tags say which version is the newest.
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plugin
+          path: ${{ runner.temp }}/plugin
+      - env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          # Without that proof, npm shouldn't get it at all.
+          NPM_CONFIG_PROVENANCE: "true"
+        run: node plugin/npm/publish.mjs "$VERSION" "$RUNNER_TEMP/plugin"

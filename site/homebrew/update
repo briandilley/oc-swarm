@@ -20,10 +20,10 @@ sum_of() {
 
 number='(0|[1-9][0-9]{0,5})'
 stable="$number\\.$number\\.$number"
-# Those that nobody can change any more, with the newest first.
+# Those that nobody can change any more, with the newest first, and for how many seconds they have been out.
 tags=$(gh api --paginate "repos/$repository/releases?per_page=100" \
-  --jq '.[] | select(.draft == false and .immutable == true) | .tag_name') || fail "GitHub doesn't say which versions there are."
-versions=$(printf '%s\n' "$tags" | sed -nE "s/^v($stable(-beta\\.[1-9][0-9]*)?)\$/\\1/p")
+  --jq '.[] | select(.draft == false and .immutable == true) | "\(.tag_name) \(now - (.published_at | fromdate) | floor)"') || fail "GitHub doesn't say which versions there are."
+versions=$(printf '%s\n' "$tags" | sed -nE "s/^v($stable(-beta\\.[1-9][0-9]*)?) [0-9]+\$/\\1/p")
 version=$(printf '%s\n' "$versions" | grep -Ex "$stable" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1) branch=main
 if [ -z "$version" ]; then version=$(printf '%s\n' "$versions" | head -n 1) branch=develop; fi
 [ -n "$version" ] || fail "No version is out."
@@ -32,6 +32,7 @@ if [ "$version" = "$now" ]; then
   echo "The formula has $version already."
   exit
 fi
+age=$(printf '%s\n' "$tags" | sed -n "s/^v$version //p" | head -n 1)
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -45,8 +46,15 @@ check() {
   sum=$(sum_of "$file")
   grep -Eqx "download $3 $2 sha256:$sum [0-9]+" "$work/oc-swarm-downloads.txt" ||
     fail "The program for $1 on $2 isn't the one that belongs to $version."
+  # That is there before the version comes out. If GitHub needs longer to show it, this looks again in an hour, and nobody
+  # has to hear of it. After some hours, something is wrong.
   gh attestation verify "$file" --repo "$repository" --signer-workflow "$repository/.github/workflows/build.yml" \
-    --source-ref "refs/heads/$branch" >/dev/null || fail "Nothing proves that GitHub built the program for $1 on $2."
+    --source-ref "refs/heads/$branch" >/dev/null && return
+  if [ "$age" -lt 21600 ]; then
+    echo "GitHub doesn't prove yet that it built the program for $1 on $2. The formula stays as it is until the next look."
+    exit
+  fi
+  fail "Nothing proves that GitHub built the program for $1 on $2."
 }
 check macos arm64 macprogram && mac_arm=$sum
 check macos amd64 macprogram && mac_intel=$sum

@@ -44,7 +44,7 @@ const formula = () => readFileSync(join(tap, "Formula/oc-swarm.rb"), "utf8")
 const add = (name, text, first = false) => writeFileSync(github(name), first ? text + readFileSync(github(name), "utf8") : readFileSync(github(name), "utf8") + text)
 
 /** Out for everybody, unless it is a draft or could still be changed. */
-function release(version, state = "out") {
+function release(version, state = "out", age = 86400) {
   mkdirSync(github(`v${version}`))
   let lines = ""
   for (const [name, part] of Object.entries(FILES)) {
@@ -55,7 +55,7 @@ function release(version, state = "out") {
     add("proven", `${contents} briandilley/oc-swarm briandilley/oc-swarm/.github/workflows/build.yml refs/heads/${branch}\n`)
   }
   writeFileSync(github(`v${version}/oc-swarm-downloads.txt`), lines)
-  add("releases", `${state} v${version}\n`, true)
+  add("releases", `${state} v${version} ${age}\n`, true)
 }
 function update() {
   const path = `${join(folder, "bin")}:${process.env.PATH}`
@@ -123,8 +123,27 @@ test("stays as it is if anything about a version isn't right", () => {
   works("The formula has 0.1.0-beta.2 now, instead of 0.1.0-beta.1.")
 })
 
+test("waits without a fuss if the proof comes a little later than the version", () => {
+  release("0.1.0-beta.1")
+  works("The formula has 0.1.0-beta.1 now.")
+  const proven = readFileSync(github("proven"), "utf8")
+  release("0.1.0-beta.2", "out", 600)
+  const all = readFileSync(github("proven"), "utf8")
+  writeFileSync(github("proven"), proven)
+  works("The formula stays as it is until the next look.")
+  assert.match(formula(), /"0\.1\.0-beta\.1"/)
+  writeFileSync(github("proven"), all)
+  // A file that isn't the right one never gets better.
+  const file = github("v0.1.0-beta.2/oc-swarm-macos-arm64.tar.gz")
+  const right = readFileSync(file)
+  writeFileSync(file, "bad")
+  refuses("isn't the one that belongs to 0.1.0-beta.2.")
+  writeFileSync(file, right)
+  works("The formula has 0.1.0-beta.2 now, instead of 0.1.0-beta.1.")
+})
+
 test("takes no name that could be something else", () => {
   release("0.1.0-beta.1")
-  add("releases", 'out v0.1.0"; system("id")\nout v1.0\nout 2.0.0\n', true)
+  add("releases", 'out v0.1.0"; system("id") 5\nout v1.0 5\nout 2.0.0 5\nout v3.0.0\n', true)
   works("The formula has 0.1.0-beta.1 now.")
 })

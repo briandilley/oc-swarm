@@ -109,15 +109,18 @@ until curl -fsS -o /dev/null "http://127.0.0.1:$(cat "$state/registry")/v2/" 2>/
   [ "$tries" -lt 60 ] || wrong "the registry doesn't start"
   sleep 1
 done
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj "/CN=Stand-ins of ./check-install" \
-  -keyout "$folder/ca.key" -out "$folder/ca.crt" 2>/dev/null
 # Every name that the machines know, besides each other.
 NAMES="github.com release-assets.githubusercontent.com api.github.com ocswarm.com ghcr.io registry-1.docker.io registry.npmjs.org"
-openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=github.com \
-  -keyout "$state/key.pem" -out "$folder/request" 2>/dev/null
-echo "subjectAltName=$(for one in $NAMES; do printf 'DNS:%s,' "$one"; done | sed 's/,$//')" > "$folder/names"
-openssl x509 -req -in "$folder/request" -CA "$folder/ca.crt" -CAkey "$folder/ca.key" -CAcreateserial -days 30 \
-  -extfile "$folder/names" -out "$state/cert.pem" 2>/dev/null
+make_certificate() {
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj "/CN=Stand-ins of check-install" \
+    -keyout "$folder/ca.key" -out "$folder/ca.crt" &&
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=github.com \
+      -keyout "$state/key.pem" -out "$folder/request" &&
+    echo "subjectAltName=$(for one in $NAMES; do printf 'DNS:%s,' "$one"; done | sed 's/,$//')" > "$folder/names" &&
+    openssl x509 -req -in "$folder/request" -CA "$folder/ca.crt" -CAkey "$folder/ca.key" -CAcreateserial -days 30 \
+      -extfile "$folder/names" -out "$state/cert.pem"
+}
+make_certificate > "$said" 2>&1 || wrong "there is no certificate"
 node rehearsal/stand-ins.mjs "$state" > "$folder/stand-ins" 2>&1 &
 processes=$!
 tries=0
@@ -158,7 +161,7 @@ machine() {
   # shellcheck disable=SC2086 # Two words, or none.
   "qemu-system-$(uname -m)" $kind -enable-kvm -cpu host -m "${MEMORY:-4096}" -smp 4 -nodefaults -no-reboot -display none \
     -kernel "$folder/disks/kernel" -initrd "$folder/disks/initrd" \
-    -append "root=/dev/vda rw quiet console=$console systemd.hostname=$1" -serial "file:$folder/console-$1" \
+    -append "root=/dev/vda rw quiet console=$console machine=$1" -serial "file:$folder/console-$1" \
     -drive "file=$folder/disks/$1,format=qcow2,if=virtio,cache=unsafe" \
     -netdev "user,id=internet,restrict=on,guestfwd=tcp:10.0.2.100:443-$pipe/internet,guestfwd=tcp:10.0.2.100:81-$pipe/control" \
     -device "virtio-net-pci,netdev=internet,mac=52:54:00:00:00:0$number" \
@@ -226,7 +229,8 @@ says() {
 }
 
 # publish <version> [<folder>]: from now on, this is the newest one that is out. Without a folder, it is the one that was
-# built with that number. Another one has the same files as target/install/0.9.0-beta.1.
+# built with that number. Another one has the same files as target/install/0.9.0-beta.1. Its images say which commit they are
+# from, and that has to be in COMMIT then.
 publish() {
   from=${2:-$built/$1} to=$state/releases/$1
   if [ ! -d "$to" ]; then
@@ -239,8 +243,15 @@ publish() {
     deploy/ready-made/program "$1" "${COMMIT:-$(commit_of "$1")}" "$to/oc-swarm-downloads.txt" "$to" \
       > "$folder/lines" 2> "$said" || wrong "the program of $1 can't be built"
     cat "$folder/lines" >> "$to/oc-swarm-downloads.txt"
+    echo "$1 ${COMMIT:-$(commit_of "$1")}" >> "$state/commits"
   fi
   { echo "$1"; grep -vFx "$1" "$state/newest" 2>/dev/null || :; } > "$state/newest.new"
+  mv "$state/newest.new" "$state/newest"
+}
+
+# withdraw <version>: as if it had never come out.
+withdraw() {
+  grep -vFx "$1" "$state/newest" > "$state/newest.new" || :
   mv "$state/newest.new" "$state/newest"
 }
 

@@ -9,6 +9,7 @@ export function detailsOf(now: OpenSession, server: string, swarm: Versions = {}
   const why = now.endedBecause ?? now.problem ?? now.stoppedBecause ?? now.stoppedNote ?? now.sandboxNote
   const { label } = stateOf(now)
   const isUsed = now.used && tokensOf(now.used) > 0
+  const versions = [swarm.server && `${swarm.server} on the server`, swarm.here && `${swarm.here} in this plugin`].filter(Boolean).join(", ")
   const lines: [name: string, value: string | false | null | undefined][] = [
     ["State", why ? `${label}. ${why}` : label],
     ["Machine", now.machineName],
@@ -17,7 +18,7 @@ export function detailsOf(now: OpenSession, server: string, swarm: Versions = {}
     ["Model", modelNameOf(now)],
     ["Next prompt", now.next && `${modelNameOf(now.next)} (${now.next.connection})`],
     ["Used so far", isUsed && inWords(now.used!)],
-    ["OpenCode Swarm", [swarm.server && `${swarm.server} on the server`, swarm.here && `${swarm.here} in this plugin`].filter(Boolean).join(", ")],
+    ["OpenCode Swarm", swarm.isMissing ? `${versions}. npm doesn't have the server's version` : versions],
   ]
   const links = [
     ["This session on the web", `${server}/sessions/${now.id}`],

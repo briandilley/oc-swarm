@@ -32,11 +32,16 @@ node deploy/licenses/packages.mjs agent > "$folder/agent.txt"
   deploy/licenses/crates --target aarch64-unknown-linux-musl swarm-helper; cat "$folder/agent.txt"; } > "$work/licenses.txt"
 rm "$folder/agent.txt"
 
+# ripgrep comes out of its archive without that right.
+(cd "$work" && chmod 755 swarm-* rg-* && chmod 644 ./*.plist)
 for name in swarm-worker swarm-accounts swarm-helper-macos-aarch64 rg-macos-aarch64; do
   codesign -v "$work/$name" >&2 || { echo "macOS wouldn't start $name, because its signature is missing or wrong." >&2; exit 1; }
+  # Some want to be asked in another way and say so. If macOS itself ends one, that is a signal.
+  code=0
+  "$work/$name" --version >/dev/null 2>&1 </dev/null || code=$?
+  [ "$code" -lt 126 ] || { echo "$name doesn't start here." >&2; exit 1; }
 done
-"$work/rg-macos-aarch64" --version >&2
 [ "$("$work/swarm-worker" --version)" = "swarm-worker $version" ] || { echo "The worker has another version." >&2; exit 1; }
 file=$folder/oc-swarm-worker-macos-arm64.tar.gz
-(cd "$work" && COPYFILE_DISABLE=1 tar --numeric-owner -cf - *) | gzip -9n > "$file"
+(cd "$work" && COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --numeric-owner -cf - *) | gzip -9n > "$file"
 echo "download macworker arm64 sha256:$(shasum -a 256 < "$file" | cut -d ' ' -f 1) $(wc -c < "$file" | tr -d ' ')"

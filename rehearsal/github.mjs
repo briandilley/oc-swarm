@@ -35,6 +35,39 @@ export function page(path, repository, { tags, versions, file }) {
   return name && more === undefined ? file(version, name) : undefined
 }
 
+/** What api.github.com says about the same repository, for `oc-swarm update`. `versions` are those that are out, with the
+ * newest first, and each has the commits of all older ones. */
+export function api(path, repository, versions) {
+  const start = `/repos${repository}/`
+  if (!path.startsWith(start)) return undefined
+  const [what, ...rest] = path.slice(start.length).split("?")[0].split("/")
+  const tagOf = ({ name }) => Buffer.from(name.padEnd(20).slice(0, 20)).toString("hex")
+  const answer = (value) => value && JSON.stringify(value)
+  if (what === "releases" && rest.length === 0)
+    return answer(
+      versions.map(({ name }, older) => ({
+        tag_name: `v${name}`,
+        draft: false,
+        immutable: true,
+        prerelease: name.includes("-"),
+        published_at: new Date(Date.UTC(2026, 11, 29) - older * 3600_000).toISOString().replace(".000", ""),
+      })),
+    )
+  if (what === "git" && rest[0] === "ref") {
+    const found = versions.find(({ name }) => rest.join("/") === `ref/tags/v${name}`)
+    return answer(found && { ref: `refs/tags/v${found.name}`, object: { sha: tagOf(found), type: "tag" } })
+  }
+  if (what === "git" && rest[0] === "tags") {
+    const found = versions.find((version) => tagOf(version) === rest[1])
+    return answer(found && { tag: `v${found.name}`, message: found.message, object: { sha: found.commit, type: "commit" } })
+  }
+  if (what === "compare") {
+    const [from, to] = rest[0].split("...").map((commit) => versions.findIndex((version) => version.commit === commit))
+    if (from === undefined || to === undefined || from < 0 || to < 0) return undefined
+    return answer({ status: from === to ? "identical" : to < from ? "ahead" : "behind" })
+  }
+}
+
 /** Changes what someone gets, in one of the ways in which it goes wrong. Says whether it has answered. */
 export function spoil(how, bytes, answer) {
   if (how === "busy") {

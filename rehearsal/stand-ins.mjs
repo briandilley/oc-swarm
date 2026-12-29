@@ -7,6 +7,7 @@
 //   registry              the port of a real registry on this computer
 //   newest                the versions that are out, one in each line, with the newest first
 //   releases/<version>/   the files of that version
+//   commits               lines like "0.9.0-beta.1 3f9a…", for the commit of each
 //   hosts/<name>/         the files of any other server, such as hosts/ocswarm.com/install
 //   trouble               lines like "oc-swarm-linux changed": answers for addresses with that in them go wrong
 //   asked                 it writes each address that a machine asked for there
@@ -17,7 +18,7 @@ import http from "node:http"
 import https from "node:https"
 import net from "node:net"
 import { join, normalize } from "node:path"
-import { page, spoil } from "./github.mjs"
+import { api, page, spoil } from "./github.mjs"
 
 const folder = process.argv[2]
 const at = (...names) => join(folder, ...names)
@@ -32,6 +33,12 @@ function find(host, url) {
     const file = (version, name) => (versions.includes(version) && read("releases", version, name) ? { moved: `https://${FILES}/${version}/${name}` } : undefined)
     const found = page(url, "/briandilley/oc-swarm", { tags: versions, versions, file })
     if (found !== undefined) return found
+  }
+  if (host === "api.github.com") {
+    const commits = new Map(lines("commits").map((line) => line.split(" ")))
+    const message = (name) => `OpenCode Swarm ${name}\n\n${read("releases", name, "oc-swarm-downloads.txt")}`
+    const versions = lines("newest").map((name) => ({ name, commit: commits.get(name), message: message(name) }))
+    return api(url, "/briandilley/oc-swarm", versions)
   }
   const path = normalize(decodeURIComponent(url.split("?")[0]))
   return host === FILES ? read("releases", path) : read("hosts", host, path)

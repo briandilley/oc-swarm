@@ -109,6 +109,8 @@ itself on whether it does. Only the owner of the account can change that, in a b
 
 ### Turn on stable versions
 
+First let npm take [stable versions of the plugin](#the-plugin-at-npm).
+
 Until then, a push to `main` only gets the quick check. So guides, the website and tested code for OpenCode's plugin can already come from there.
 Once the first stable version may come out, open **Settings > Secrets and variables > Actions > Variables > New repository variable**, and
 make `STABLE_VERSIONS` with the value `on`. That alone publishes nothing. The next push to `main` does.
@@ -166,7 +168,7 @@ It keeps what it built in `target/install`. Delete that folder after a change of
 
 ## Where the number is
 
-Only in Git's tags. No file has it, so please don't add one. `./version` says what a copy is:
+Only in Git's tags, and in the plugin's package at npm. No file here has it, so please don't add one. `./version` says what a copy is:
 
 | It says | That is |
 | --- | --- |
@@ -186,12 +188,48 @@ The server, the worker, the web pages and OpenCode's plugin show the same. Progr
   repository. With immutable releases, GitHub itself refuses to move a published version, also for maintainers.
 - **Someone who takes over a maintainer's account can publish a new version** with anything in it, only by a push. Nothing here prevents that,
   so use a passkey or a second factor at GitHub.
-- **Pull requests of others can publish nothing.** They run without secrets and can only read. Only the last job of a push to `develop` or
-  `main` may write, and it runs nothing but `./release`.
+- **Pull requests of others can publish nothing.** They run without secrets and can only read.
+- **Only three jobs change what people get,** and only after a push to `develop` or `main`. **Publish** runs nothing but `./release`.
+  **Publish the plugin at npm** runs only `plugin/npm/publish.mjs`. The website's job runs `site/build`, only on `main`, and that brings the
+  install command too. Two more jobs may write, before **Publish**, and start nothing that was built: one puts images into the registry, where
+  nobody can find them by a name yet, and one signs where the files were built.
 - **To compare by hand:** the notes of each version name its full commit. `git rev-parse HEAD` says yours. Git works that number
   out from all files and their history, so two copies with the same number have the same source.
 
 ## OpenCode's plugin
+
+### The plugin at npm
+
+Each version also goes to npm as [`oc-swarm`](https://www.npmjs.com/package/oc-swarm), in the last job of the same run. If npm has a
+problem, everything else is out already, and that job says what to do.
+
+| Version | Its tag at npm |
+| --- | --- |
+| Stable | `latest` |
+| Beta, as long as npm has no stable version | `latest`, because people would otherwise get the first beta for ever |
+| Beta after that | `beta` |
+
+- **There is no token or password for it.** npm trusts the workflow `publish.yml` of this repository in the environment `beta`. So don't
+  rename either of them. Each package has a proof of the commit and the run that it was built by.
+- **"npm doesn't show it yet":** npm took the version and still works on it, which can take an hour. Don't publish it again.
+- **"npm didn't let this workflow publish":** this can be a short problem at npm, so run that one job again: in the run, move over **Publish the
+  plugin at npm** and press the button with the two arrows. If it says the same again, npm doesn't know the workflow any more. It forgets a
+  new one that publishes nothing within two days. Then set it up again. Someone with the account at npm runs this, and opens the links that it prints:
+
+  ```sh
+  npm login
+  npm trust list oc-swarm
+  npm trust revoke oc-swarm --id <id from the list>
+  npm trust github oc-swarm --file publish.yml --repo briandilley/oc-swarm --env beta --allow-publish
+  npm logout
+  ```
+
+  Then run that job again within two days.
+- **Right before the first stable version,** do the same with `--env stable`, and without `revoke`. Otherwise it only comes out at GitHub.
+  The job then says so, but doesn't fail. Set it up and run that one job again. If npm says that there is a workflow already, add the second one on the package's page at npm, under
+  **Settings > Trusted publishing**.
+
+### The plugin from Git
 
 **A merge into `main` installs itself on people's computers.** OpenCode follows the newest commit of the branch, not the newest version. It
 looks whenever its service starts and once a day, and asks nobody. That is also so before the commit has a number, and if its check fails
