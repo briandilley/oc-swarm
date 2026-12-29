@@ -6,6 +6,7 @@ stand-ins for services that need someone's own account. This page says which is 
 ## Tried for real
 
 - The server and hosts on Linux with an x86 processor, with sandboxes in Docker and in QEMU
+- `./deploy/host` on Debian 13, with everything downloaded and built: a new host, updates, and removing it
 - OpenCode 2.6.7 on Linux and macOS, with the plugin
 - Building and trying a newer OpenCode version from the real npm registry
 - Sign-in with Keycloak, Authentik and Authelia
@@ -24,6 +25,7 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 ## Not tried yet
 
 - Hosts with an ARM processor
+- `./deploy/host` on Fedora and other systems with SELinux, and with Docker as a snap
 - A Mac with Apple silicon as a host, or the service for Macs. Sandboxes on a Mac are Linux containers
 - OpenCode Mobile on Android
 - OpenCode Desktop. It doesn't load the plugin

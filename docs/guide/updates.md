@@ -45,18 +45,34 @@ Ask the maintainers before you get a new copy, because a new copy can't notice i
 
 - **In OpenCode:** `/swarm-details` in a remote session shows the version of the server and of your plugin.
 - **On the web page:** open the menu under your name. A host's page shows its **Worker version**.
-- **In a terminal:** `swarm-worker --version` on a host, or `./version` in a copy of the repository.
+- **In a terminal:** `/usr/local/lib/swarm-worker/swarm-worker --version` on a host, or `./version` in a copy of the repository.
 
 `0.1.0-beta.2+3.af79cc89` means three commits after `0.1.0-beta.2`, and `0.0.0+af79cc89` is a commit from before the first version.
 
 ## The hosts
 
-Update the server first. Then, on each host, get the version that the server shows, such as with
-`./update 0.1.0-beta.2`, build the worker with the first three commands of
-[Run the worker by hand](hosts.md#run-the-worker-by-hand), stop the old one and start the new one. It stays the same host, with all
-sandboxes and their files. Containers go on, and agents at work stop and wait for their owner's next prompt.
+Update the server first, because a worker that is newer can't connect to it. Then, on each host, get
+the version that the server shows, and run `./deploy/host` without anything:
+
+```sh
+./update 0.1.0-beta.2
+./deploy/host
+```
+
+If the server follows `main`, `./update` alone gets the newest commit.
+
+It builds the new worker while the old one runs, which took 4 minutes on a computer with 4 processors, and then changes to it. If
+there is nothing new, the worker goes on without a restart. If the new one doesn't reach the server within 30 seconds, it goes
+back to the one from before. It stays the same host, with all sandboxes and their files:
+
+- Containers go on.
+- Agents at work stop, and wait for their owner's next prompt.
+- Virtual machines, and sandboxes [directly on the host](directly-on-a-host.md), start again. What ran in them ends.
 
 To let work finish first, press **Start draining** on the host's page, and **Stop draining** after the update.
+
+The program for sandboxes directly on the host and images for virtual machines have their own updates, on
+[their](directly-on-a-host.md) [pages](virtual-machines.md).
 
 ## The plugin
 

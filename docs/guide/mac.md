@@ -34,7 +34,7 @@ anything else. Do all of this as that user, in the folder of this project. `sudo
    sudo chown -R "$(whoami)" /var/lib/swarm-worker
    ```
 
-2. Join with the command from the host's page, but **without `sudo`** and with the installed worker. Do the
+2. Join with the command from the host's page, under **On a Mac, or by hand**, but **without `sudo`** and with the installed worker. Do the
    same for `move`. Otherwise, the service can't read what they save:
 
    ```sh
