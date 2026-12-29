@@ -40,6 +40,10 @@ GitHub runs the quick part of `./check` for every pull request and every push to
 guides, and the tests that need no sandboxes. It has no secrets and can only read. It leaves out the tests of sandboxes, sessions, virtual
 machines and the web pages, so say in the pull request which of those you ran. All of them run before a stable version comes out.
 
+If you use a coding agent, ask it to review your branch with the skill `oc-swarm-review` before you open the pull request, and again after
+larger changes. It knows this project's rules, and names the tests that GitHub leaves out. It works for pull requests of others too, and
+only posts something if you ask for that. It misses things, so it doesn't replace tests or a person's review.
+
 ## The website
 
 It is one page without a framework, and takes its pictures from `docs/pictures`. To see it, put it into a folder, and open

@@ -1,6 +1,6 @@
 ---
 name: oc-swarm-review
-description: Review a pull request, branch or commit of OpenCode Swarm (oc-swarm) against this project's own rules - trust between server, hosts, daemons and sandboxes, older workers and plugins, lock order, secrets, restores, guides and the website - and name the tests that CI left out. Use when someone asks to review, check or look over a change in this repository.
+description: Review a pull request, branch or commit of OpenCode Swarm (oc-swarm) against this project's own rules - trust between server, hosts, daemons and sandboxes, older workers and plugins, lock order, secrets, restores, guides and the website - and name the tests that CI left out. Use before opening a pull request in this repository, after larger changes to an open one, and when someone asks to review, check or look over a change, also someone else's.
 argument-hint: "[PR number, branch or commit]"
 ---
 

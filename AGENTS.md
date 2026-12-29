@@ -44,6 +44,17 @@ Guides say how things are now, not how they were. Reasons go into `docs/adr/`, p
 
 ## Agent skills
 
+### Reviews
+
+`.agents/skills/oc-swarm-review` checks a change against this project's own rules. Use it:
+
+- **Before you open a pull request,** on your branch. Fix what it finds, or say in the description why not.
+- **After larger changes to an open pull request,** such as after a review. Not for a typo.
+- **For someone else's pull request,** when a person asks for a review. Show them the result. Only post it if they ask for that.
+
+Someone who didn't write the change sees more, so give it to an agent with a fresh context if you can. It doesn't replace tests or a
+person's review. After a change to the skill, see `docs/agents/review-evals.md`.
+
 ### Issue tracker
 
 Specs and tickets live in GitHub Issues, managed with `gh`. See `docs/agents/issue-tracker.md`.
