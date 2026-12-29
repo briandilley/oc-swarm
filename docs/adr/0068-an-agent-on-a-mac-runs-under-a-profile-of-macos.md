@@ -79,6 +79,10 @@ daemon in one of them:
 - It couldn't read the daemon's home folder or open its socket.
 - A sandbox of the same person didn't get the daemon's account.
 
+**From the web page to the answer,** on the first Mac, with the real server and worker and without Docker. Only the accounts, which were folders of one
+ordinary user, and the AI service were stand-ins. An administrator turned it on, set up a machine and started a session. The agent
+ran a command in its sandbox and answered. Another session then used a newer connection. `web/tests/mac.spec.ts` does that on each Mac.
+
 **Not tried:** the profile's rules for mail and `sshd` against the real services. We only tried that a daemon can't write their files.
 
 ## What isn't as good as in a container

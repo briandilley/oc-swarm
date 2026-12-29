@@ -449,10 +449,13 @@ fn backends(host: &str, folder: &Path, outside: &Arc<Outside>) -> anyhow::Result
         folders(),
         outside.clone(),
     ));
+    let socket = PathBuf::from(accounts::SOCKET);
+    #[cfg(debug_assertions)]
+    let socket = std::env::var_os("SWARM_TEST_ACCOUNTS").map_or(socket, PathBuf::from);
     let accounts = Arc::new(Accounts::new(
         folder.join(ACCOUNTS),
         host,
-        Path::new(accounts::SOCKET),
+        &socket,
         folders(),
     ));
     Ok(HashMap::from([

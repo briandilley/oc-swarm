@@ -68,6 +68,12 @@ export function DirectSandboxes({ host }: { host: Host }) {
   )
 }
 
+/** Whether new agents run directly on the host. Only a Mac can do that, and only does where containers don't work. */
+export const putsAgentsOnHost = ({ direct, backends }: Host) =>
+  direct &&
+  !backends.some(({ containers, problem }) => containers && !problem) &&
+  backends.some(({ name, systems, problem }) => name === DIRECT && systems.includes("macos") && !problem)
+
 /** Root on the host decides that, so nobody can change it here. */
 function aboutMost({ sandboxes, cpuMillis, memoryMb }: NonNullable<Backend["most"]>, isMac: boolean) {
   const together = [cpuMillis && `${cpuMillis / 1000} CPU`, memoryMb && `${memoryMb / 1024} GB of memory`].filter(Boolean)

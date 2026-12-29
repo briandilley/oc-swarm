@@ -66,12 +66,16 @@ const room = (memory: number) => {
   return `As a rough guide, that is enough for ${count} ${count === 1 ? "session" : "sessions"} at work at once with a Claude plan, or many more with an API key. Long conversations need more memory, so it may be fewer.`
 }
 
-/** How much the agents of each person may use on a host. */
-export function AgentDaemons({ size, path }: { size: AgentSize; path: string }) {
+/** How much the agents of each person may use on a host. On a Mac without containers, they are directly on it. */
+export function AgentDaemons({ size, path, isDirect }: { size: AgentSize; path: string; isDirect: boolean }) {
   return (
     <Section
       title="Agents"
-      about="Each person's agents run together in one container, outside of sandboxes. It counts toward the limits above while it runs."
+      about={
+        isDirect
+          ? "Each person's agents run together in one account directly on this Mac, outside of sandboxes. They count toward the limits above with this size while they run, but macOS doesn't keep them to it."
+          : "Each person's agents run together in one container, outside of sandboxes. It counts toward the limits above while it runs."
+      }
       action={
         <Button size="xs" variant="default" onClick={() => openForm("Agents of each person", <SizeForm size={size} path={path} />)}>
           Change size

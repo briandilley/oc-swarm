@@ -62,7 +62,7 @@ import {
   withoutSlash,
 } from "../parts"
 import { WhoCanUse } from "./access"
-import { DirectIsOff, DirectSandboxes } from "./direct"
+import { DirectIsOff, DirectSandboxes, putsAgentsOnHost } from "./direct"
 import { AgentDaemons, Capacity, People } from "./limits"
 
 function HostStatus({ host }: { host: Host }) {
@@ -479,7 +479,7 @@ function HostDetails({ host }: { host: HostWithDetails }) {
         about="How much all machines here may take together. The rest stays free for this computer's other work."
       />
 
-      <AgentDaemons size={host} path={path} />
+      <AgentDaemons size={host} path={path} isDirect={putsAgentsOnHost(host)} />
 
       <Section
         title="Machines"

@@ -24,6 +24,7 @@ export class Swarm {
   private readonly running: ChildProcess[] = []
   private folder = ""
   private host = ""
+  private hasDocker = true
   private service?: Server
   private gitHost?: Server
   private gitHub?: Server
@@ -158,9 +159,11 @@ export class Swarm {
     return child
   }
 
-  /** Joins a host with a code and keeps its worker running. */
-  async joinHost(id: string, code: string, command = `swarm-worker join ${this.url}`) {
+  /** Joins a host with a code and keeps its worker running. With the socket of a program that makes accounts,
+   * it is one without Docker. */
+  async joinHost(id: string, code: string, command = `swarm-worker join ${this.url}`, accounts?: string) {
     this.host = id
+    this.hasDocker = !accounts
     const env: Record<string, string> = { SWARM_STATE_DIR: join(this.folder, "worker") }
     const [model, git] = [await this.startService(), await this.startGitHost()]
     const { service, certificate } = await this.startOpenAi()
@@ -171,6 +174,7 @@ export class Swarm {
     env.SWARM_TEST_CLAUDE = `http://127.0.0.1:${model}/claude ${createHash("sha256").update(claude).digest("hex")}`
     // Where to find Docker.
     for (const name of ["HOME", "DOCKER_HOST"]) if (process.env[name]) env[name] = process.env[name]
+    if (accounts) Object.assign(env, { SWARM_TEST_ACCOUNTS: accounts, DOCKER_HOST: `unix://${this.folder}/no-docker` })
     // Now, so that the host has them from the start.
     if (onQemu) for (const image of ["alpine:3.20", "swarm-test-git-hosts"]) machineImage(image)
     await shareImages(env.SWARM_STATE_DIR!)
@@ -535,7 +539,7 @@ export class Swarm {
    * removing the same containers. */
   private async removeAll() {
     // Without a name, the filter could fit more than what this test made.
-    if (!this.host) return
+    if (!this.host || !this.hasDocker) return
     const network = `swarm-${this.host}`
     const end = Date.now() + 60_000
     for (;;) {
