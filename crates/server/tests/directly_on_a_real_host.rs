@@ -22,6 +22,7 @@ cp /tests/swarm-accounts \"target/sandbox/swarm-accounts-$(uname -m)\"
 const SIZE: Size = Size {
     memory_mb: 4096,
     processors: 4,
+    disk_gb: 3,
     longest: 300,
 };
 

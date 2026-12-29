@@ -80,6 +80,8 @@ else
   cargo test -p swarm-accounts --test machine --locked -- --ignored --nocapture
   cargo test -p swarm-worker --test directly_on_the_host --locked -- --ignored --nocapture
   cargo test -p swarm-server --test directly_on_a_real_host --locked -- --ignored --nocapture
+  # A new host with one command, its updates and its removal.
+  cargo test -p swarm-server --test new_host --locked -- --ignored --nocapture
   cargo test -p swarm-worker --test backends --test browse --test qemu --test terminals --locked -- --ignored --skip accounts
   # One after the other, because their services always have the same ports.
   cargo test -p swarm-worker --test virtual_network --test programs --locked -- --ignored --test-threads=1

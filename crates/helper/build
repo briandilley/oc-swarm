@@ -17,9 +17,13 @@ if [ "$name" != "$arch" ] && [ "$(uname -s)" != Darwin ]; then
   exit 1
 fi
 rustup target add "$target" 2>/dev/null
-# Rust includes everything needed to link this, so no C compiler for Linux is.
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
-export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+# Rust includes everything needed to link this, so no C compiler for Linux is. Where programs are like
+# this anyway, such as on Alpine, Cargo would use the same for parts that only run while it builds, and
+# those need the usual one.
+if [ "$(rustc -vV | sed -n 's/^host: //p')" != "$target" ]; then
+  export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+  export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+fi
 cargo build --locked --quiet -p swarm-helper --profile helper --target "$target" --target-dir target
 mkdir -p target/sandbox
 # As a new file each time. macOS ends programs whose file was written again in place, because

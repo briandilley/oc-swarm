@@ -16,6 +16,7 @@ const INSTALL: &str = include_str!("directly_on_the_host.sh");
 const SIZE: Size = Size {
     memory_mb: 6144,
     processors: 4,
+    disk_gb: 3,
     longest: 420,
 };
 

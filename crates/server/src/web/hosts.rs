@@ -280,9 +280,13 @@ async fn delete_unowned(
 
 /// What to run on the host. The code can't be shown again.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct JoinCode {
     code: String,
+    /// In a copy of this project, on Linux.
     command: String,
+    /// Where someone has built the worker themselves.
+    by_hand: String,
 }
 
 async fn create_code(
@@ -293,13 +297,14 @@ async fn create_code(
 ) -> Result<Json<JoinCode>, Problem> {
     let code = hosts.create_code(&by, id).await?;
     let server = address.url.as_str().trim_end_matches('/');
-    let mut command = format!("swarm-worker join {server}");
-    if let Some(fingerprint) = address.fingerprint {
-        command.push_str(&format!(" --fingerprint {fingerprint}"));
-    }
+    let fingerprint = address
+        .fingerprint
+        .map(|one| format!(" --fingerprint {one}"));
+    let server = format!("{server}{}", fingerprint.unwrap_or_default());
     Ok(Json(JoinCode {
         code: code.ok_or(Problem::NOT_FOUND)?.reveal().to_owned(),
-        command,
+        command: format!("./deploy/host {server}"),
+        by_hand: format!("swarm-worker join {server}"),
     }))
 }
 

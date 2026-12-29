@@ -15,6 +15,7 @@ const TESTS: &str = include_str!("machine.pl");
 const SIZE: Size = Size {
     memory_mb: 2048,
     processors: 2,
+    disk_gb: 3,
     longest: 150,
 };
 

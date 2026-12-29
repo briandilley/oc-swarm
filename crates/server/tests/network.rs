@@ -187,10 +187,10 @@ async fn hosts_join_with_the_shown_command_and_accept_no_other_server() {
     let alex = set_up(&server).await;
     let page = add_host(&alex, "Studio").await;
     let shown = done(alex.post(&format!("{page}/code"), Value::Null).await).await;
-    let words = shown["command"].as_str().unwrap();
     let known = fingerprint_of(&server).await;
-    let whole = format!("swarm-worker join https://192.168.1.20:8080 --fingerprint {known}");
-    assert_eq!(words, whole);
+    let whole = format!("https://192.168.1.20:8080 --fingerprint {known}");
+    assert_eq!(shown["command"], format!("./deploy/host {whole}"));
+    assert_eq!(shown["byHand"], format!("swarm-worker join {whole}"));
     let code = shown["code"].as_str().unwrap();
 
     let host = TestHost::new();

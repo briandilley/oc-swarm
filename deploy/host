@@ -1,0 +1,480 @@
+#!/bin/sh
+# Makes this Linux computer a host of the swarm. It needs Docker and systemd, and nothing else has to be
+# installed, because Docker builds the worker. The host's page shows the whole command:
+#   ./deploy/host https://192.168.1.20:8080 --fingerprint 3f9a…
+# To update the worker, get the new source, such as with git pull, and run it without anything:
+#   ./deploy/host
+# More about its options:
+#   ./deploy/host --help
+set -eu
+from=$PWD
+cd "$(dirname "$0")"
+. ./common.sh
+
+place=/usr/local/lib/swarm-worker
+state=/var/lib/swarm-worker
+unit=/etc/systemd/system/swarm-worker.service
+socket=/var/run/docker.sock
+
+usage() {
+  cat <<'END'
+./deploy/host <server> [--fingerprint <fingerprint>]
+  Makes this computer a host. The host's page in the swarm shows the whole command. It asks for the code.
+./deploy/host
+  Updates the worker of this host. It stays the same host, with its sandboxes and their files.
+./deploy/host --remove
+  Removes the worker and its service from this computer.
+
+  --ca-file <file>  Instead of a fingerprint, for a certificate from your own authority
+  --no-tools        Doesn't make the image swarm-tools
+  --join-again      Joins with a new code, although this computer is a host already
+END
+}
+
+server='' fingerprint='' ca_file='' tools=yes again='' remove=''
+while [ $# != 0 ]; do
+  case $1 in
+    --fingerprint=* | --ca-file=*) option=${1%%=*} value=${1#*=} && shift && set -- "$option" "$value" "$@" ;;
+  esac
+  case $1 in
+    --fingerprint | --ca-file)
+      [ $# -ge 2 ] || fail "Something has to come after $1. Copy the whole command from the host's page."
+      if [ "$1" = --fingerprint ]; then fingerprint=$2; else ca_file=$2; fi
+      shift ;;
+    --no-tools) tools= ;;
+    --join-again) again=yes ;;
+    --remove) remove=yes ;;
+    -h | --help) usage && exit ;;
+    http://?* | https://?*)
+      [ -z "$server" ] || fail "There are two addresses. Copy the whole command from the host's page."
+      server=${1%/} ;;
+    # Never shown again, because it may be the code.
+    *) fail "One of the arguments isn't known. Copy the whole command from the host's page. The code isn't part of
+it, because other programs could see it there. This asks for the code. For all options: ./deploy/host --help" ;;
+  esac
+  shift
+done
+[ -z "$fingerprint" ] || [ -z "$ca_file" ] || fail "Use either --fingerprint or --ca-file."
+[ -n "$server" ] || [ -z "$fingerprint$ca_file$again" ] ||
+  fail "The server's address is missing. Copy the whole command from the host's page."
+[ -z "$remove" ] || [ -z "$server" ] || fail "--remove needs no address."
+case $ca_file in "" | /*) ;; *) ca_file=$from/$ca_file ;; esac
+[ -z "$ca_file" ] || [ -r "$ca_file" ] || fail "Can't read $ca_file."
+
+as_root() {
+  if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
+}
+
+# As the worker's user, for whatever writes into its folder.
+as_worker() {
+  if [ "$user" = root ]; then as_root "$@"; else as_root runuser -u "$user" -- "$@"; fi
+}
+
+# What systemd says about a service.
+about() {
+  systemctl show -p "$2" --value "$1" 2>/dev/null
+}
+
+is_ours() {
+  [ -f "$unit" ] && grep -q '^# ./deploy/host makes this file' "$unit"
+}
+
+# Whether systemd starts it, or would at the next start of the computer.
+is_used() {
+  case $(systemctl is-enabled "$1" 2>/dev/null) in enabled*) return 0 ;; esac
+  case $(about "$1" ActiveState) in inactive | failed | "") return 1 ;; esac
+}
+
+# Processes that are a worker with this command, such as `run`.
+workers() {
+  for one in $(grep -lx swarm-worker /proc/[0-9]*/comm 2>/dev/null); do
+    one=${one%/comm}
+    case " $(tr '\0' ' ' < "$one/cmdline" 2>/dev/null)" in *" $1 "*) echo "${one#/proc/}" ;; esac
+  done
+}
+
+check_computer() {
+  [ "$(uname -s)" = Linux ] ||
+    fail "This only works on Linux. For a Mac, the host's page shows another command under \"On a Mac, or by hand\"."
+  case $(uname -m) in
+    x86_64 | aarch64) ;;
+    *) fail "The worker needs a 64-bit processor from Intel, AMD or ARM, and this Linux is for $(uname -m)." ;;
+  esac
+  [ -d /run/systemd/system ] || fail "This computer doesn't use systemd, which has to start the worker and keep it running.
+You can still build and run the worker by hand. The project's guide says how."
+  [ "$(id -u)" = 0 ] || command -v sudo >/dev/null ||
+    fail "Installing the worker needs root's rights, and there is no sudo here. Run this as root."
+}
+
+check_docker() {
+  command -v docker >/dev/null ||
+    fail "Docker is missing. Install it as https://docs.docker.com/engine/install/ says, and run this again."
+  case $(docker --version 2>/dev/null) in
+    *odman*) fail "This computer has Podman under the name of Docker. The worker needs Docker itself." ;;
+  esac
+  uses=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || :)}
+  case $uses in
+    "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+    *) fail "Your docker command uses $uses. The worker needs the Docker
+that belongs to this whole computer, at $socket. Docker Desktop, Docker without root and
+Docker on another computer don't work for this. If you also have the usual one, choose it first:
+  unset DOCKER_HOST; docker context use default" ;;
+  esac
+  problem=$(docker version --format '{{.Server.Version}}' 2>&1) || case $problem in
+    *"permission denied"*) fail "You may not use Docker here. Either run this with sudo, or give yourself that right, sign out, and
+sign in again. Whoever has it can become root on this computer:
+  sudo usermod -aG docker $(id -un)" ;;
+    *) fail "Docker doesn't answer. Start it, and run this again:
+  sudo systemctl enable --now docker" ;;
+  esac
+  docker buildx version >/dev/null 2>&1 ||
+    fail "Docker's part for building is missing. Install the package docker-buildx-plugin if you have Docker's own
+packages, or docker-buildx from Debian or Ubuntu. Then run this again."
+}
+
+# Never two workers for one folder, and never something else in place of what somebody made.
+check_others() {
+  if [ -f "$unit" ] && ! is_ours; then
+    fail "Somebody has set up a worker here by hand, as the service swarm-worker. Nothing was changed.
+You can go on with it as before. To have this script look after it instead, put that service away and run
+this again. It stays the same host, with all sandboxes:
+  sudo systemctl disable --now swarm-worker
+  sudo mv $unit $unit.before"
+  fi
+  for file in $(grep -ls '^Exec.*swarm-worker' /etc/systemd/system/*.service /run/systemd/system/*.service \
+    /usr/local/lib/systemd/system/*.service /usr/lib/systemd/system/*.service /lib/systemd/system/*.service); do
+    name=${file##*/}
+    [ "$file" != "$unit" ] && is_used "$name" || continue
+    fail "Somebody has set up a worker here by hand, as the service ${name%.service}. Nothing was changed.
+You can go on with it as before. To have this script look after it instead, turn that service off and run
+this again. It stays the same host, with all sandboxes:
+  sudo systemctl disable --now ${name%.service}"
+  done
+  for process in $(workers run); do
+    ! grep -q '/swarm-worker\.service$' "/proc/$process/cgroup" 2>/dev/null || continue
+    fail "A worker runs here that this script didn't start: process $process of the user $(stat -c %U "/proc/$process"). Nothing was changed.
+You can go on with it as before. To have this script look after it instead, end it, also whatever starts it
+again, and run this again. If it used $state, it stays the same host."
+  done
+  # What this script writes is in one of its versions too.
+  set -- "$place"/*/swarm-worker.service
+  if is_ours && [ -f "$1" ]; then
+    for file; do ! cmp -s "$file" "$unit" || return 0; done
+    fail "Somebody has changed $unit, and an update would lose that.
+Put your own lines into the file that this opens, which updates keep:
+  sudo systemctl edit swarm-worker
+Then put the changed one away, and run this again:
+  sudo mv $unit $unit.before"
+  fi
+}
+
+# Who the worker is, and whether it has joined.
+look_at_state() {
+  user=root joined='' connected=''
+  [ -d "$state" ] || return 0
+  user=$(stat -c %U "$state")
+  [ "$user" != UNKNOWN ] || fail "$state belongs to a user that doesn't exist any more. Give it to the one
+that should run the worker, such as with: sudo chown -R root: $state"
+  if [ "$user" != root ]; then
+    group=$(stat -c %G "$socket")
+    id -nG "$user" | tr ' ' '\n' | grep -qx "$group" ||
+      fail "The worker here belongs to the user $user, who may not use Docker. This changes that:
+  sudo usermod -aG $group $user"
+    echo "The worker runs as the user $user, because $state belongs to them."
+  fi
+  if [ "$(id -u)" != 0 ]; then echo "Only root can see whether this computer is a host already."; fi
+  if as_root test -f "$state/key"; then
+    joined=yes
+    connected=$(as_root sed -n 's/.*"server":"\([^"]*\)".*/\1/p' "$state/settings.json") || connected=
+  fi
+  if [ "$(about swarm-worker MainPID)" = 0 ] && as_root test -f "$state/lock" && command -v flock >/dev/null; then
+    as_root flock -n "$state/lock" true ||
+      fail "Another worker uses $state, perhaps in a container. End it first. Nothing was changed."
+  fi
+}
+
+# Without what may be written in two ways.
+plain() {
+  echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's|/*$||; s|^\(https://.*\):443$|\1|; s|^\(http://.*\):80$|\1|'
+}
+
+check_server() {
+  if [ -n "$joined" ] && [ -z "$again" ]; then
+    [ -z "$server" ] || [ "$(plain "$server")" = "$(plain "$connected")" ] ||
+      fail "This computer is a host already, of the swarm at ${connected%/}. Nothing was changed.
+To update its worker: ./deploy/host
+If the same server has another address now: sudo $place/swarm-worker move $server
+To leave that swarm for this one, run the same command again with --join-again."
+    return 0
+  fi
+  [ -n "$server" ] || fail "This computer isn't a host yet. Open \"Hosts\" in the swarm's pages, add this computer, press
+\"Create a code\", and run the command that you see there."
+  # The worker looks closely at who answers. This is only so that nobody waits for a build in vain.
+  ! command -v curl >/dev/null || curl -ks --noproxy '*' -m 15 -o /dev/null "$server/api/status" ||
+    fail "The server doesn't answer at $server. Check the address, and whether both computers are in
+the same network. Nothing was changed."
+}
+
+check_room() {
+  folder=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null) || folder=
+  needs=2
+  [ -n "$now" ] || needs=6
+  free=$(df -Pk "$folder" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }') || free=
+  [ -z "$free" ] || [ "$free" -ge "$needs" ] || fail "Building needs $needs GB where Docker keeps its files, and there are $free GB in $folder.
+Nothing was changed."
+  free=$(df -Pk /usr/local | awk 'NR == 2 { print int($4 / 1024) }')
+  [ "$free" -ge 200 ] || fail "Installing needs 200 MB in /usr/local, and there are $free MB. Nothing was changed."
+}
+
+# The version that systemd starts, if this script installed one.
+installed() {
+  found=$(readlink "$place/swarm-worker" 2>/dev/null) && [ -f "$place/$found" ] || return 0
+  echo "${found%/swarm-worker}"
+}
+
+say_what_restarts() {
+  [ "$(about swarm-worker ActiveState)" = active ] || return 0
+  containers=$(docker ps -q --filter label=swarm.sandbox | wc -l)
+  others=$(($(workers run-vm | wc -l) + $(systemctl list-units --no-legend 'swarm-accounts@*' | wc -l)))
+  [ $((containers + others)) != 0 ] || return 0
+  echo
+  echo "Sandboxes run here now. If there is something new, the worker restarts once it is built:"
+  if [ "$containers" != 0 ]; then
+    echo "- Containers go on. Agents that are at work stop, and wait for their owner's next prompt."
+  fi
+  if [ "$others" != 0 ]; then
+    echo "- Virtual machines and sandboxes directly on this host start again. Their files stay, but what runs"
+    echo "  in them ends. Saving the files can take some minutes."
+  fi
+  echo "To let work finish first, end this with Ctrl+C, and press \"Start draining\" on the host's page."
+}
+
+build_worker() {
+  echo
+  if [ -n "$now" ]; then
+    echo "Building the worker. The one that runs goes on meanwhile."
+  else
+    echo "Building the worker. The first time, this takes some minutes."
+    if [ -z "$joined" ]; then echo "After that, this asks for the code."; fi
+  fi
+  DOCKER_BUILDKIT=1 docker build --target host --output type=tar,dest=- -f Dockerfile .. > "$out/all.tar" &&
+    mkdir "$out/new" && tar -xf "$out/all.tar" -C "$out/new" --no-same-owner && rm "$out/all.tar" &&
+    sed "s/^User=.*/User=$user/" ../crates/worker/systemd/swarm-worker.service > "$out/new/swarm-worker.service" ||
+    fail "The worker can't be built, as it says above. Nothing was changed. If it says \"signal: 9\" or \"Killed\", this
+computer has too little free memory."
+}
+
+# Whether the worker that runs is the one that was just built.
+is_current() {
+  [ -n "$now" ] && is_ours && cmp -s "$out/new/swarm-worker.service" "$unit" || return 1
+  for file in "$out"/new/*; do cmp -s "$file" "$place/$now/${file##*/}" || return 1; done
+  process=$(about swarm-worker MainPID)
+  [ "${process:-0}" != 0 ] && [ "$(as_root readlink "/proc/$process/exe")" = "$place/$now/swarm-worker" ]
+}
+
+# In a folder of its own, so that a worker that runs keeps all of its files.
+install_version() {
+  new=$(date -u +%Y%m%d-%H%M%S)-$$
+  as_root mkdir -p "$place" && as_root mkdir "$place/$new" && as_root chmod 755 "$place" "$place/$new" &&
+    as_root install -m 755 "$out"/new/* "$place/$new/" && as_root chmod 644 "$place/$new/swarm-worker.service" &&
+    write_out "$place/$new"/* "$place/$new" "$place" && "$place/$new/swarm-worker" --version >/dev/null ||
+    fail "The new worker can't be installed, as it says above. Nothing else was changed."
+}
+
+join() {
+  set -- join "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"}
+  as_worker "$place/$new/swarm-worker" --state-dir "$state" "$@" && return
+  case $server in
+    *.local | *.local:*) echo "Names that end in .local often don't work for the worker. Use the server's address in numbers, such as
+https://192.168.1.20:8080." >&2 ;;
+  esac
+  if [ -n "$joined" ]; then
+    fail "This computer didn't join again, so it stays the host that it was. Nothing was changed."
+  fi
+  fail "This computer didn't join, and nothing runs here yet. Run the same command again. It doesn't have to build
+everything again."
+}
+
+# Has systemd start this version from now on. Each step replaces one file at once, and the old and the new
+# ones fit together, because the power may go in between.
+switch_to() {
+  as_root cp "$place/$1/swarm-worker.service" "$unit.new" && write_out "$unit.new" &&
+    as_root mv "$unit.new" "$unit" &&
+    as_root ln -sfn "$1/swarm-worker" "$place/new" && as_root mv -f "$place/new" "$place/swarm-worker" &&
+    write_out "$place" "${unit%/*}" &&
+    as_root systemctl daemon-reload && as_root systemctl enable -q swarm-worker
+}
+
+restart() {
+  as_root systemctl restart swarm-worker || return 1
+  : > "$out/started"
+}
+
+# The worker writes this file with each answer of the server.
+is_online() {
+  as_root find "$state/last-answer" -newer "$out/started" 2>/dev/null | grep -q .
+}
+
+# Also returns once it has ended twice by itself.
+wait_until_online() {
+  tries=0
+  until is_online; do
+    tries=$((tries + 1))
+    [ "$tries" -lt "$1" ] && [ "$(about swarm-worker NRestarts)" -lt 2 ] || return 1
+    sleep 1
+  done
+}
+
+last_words() {
+  as_root journalctl -q -u swarm-worker -n "${1:-5}" -o cat --no-pager 2>/dev/null || :
+}
+
+go_back() {
+  old=$now now='' switched=''
+  echo >&2
+  if [ -z "$old" ]; then
+    echo "The worker is installed, but the server doesn't answer it. systemd keeps starting it. It says:" >&2
+    last_words >&2
+    return
+  fi
+  echo "The new worker doesn't get an answer from the server. It says:" >&2
+  last_words >&2
+  echo >&2
+  echo "Going back to the worker from before." >&2
+  switch_to "$old" && restart || fail "The worker from before doesn't start either. See: sudo journalctl -u swarm-worker"
+  if wait_until_online 60; then
+    fail "The update failed, as it says above. The worker from before runs again, and this host is online."
+  fi
+  fail "The update failed, as it says above. The worker from before runs again, but isn't online yet.
+See: sudo journalctl -u swarm-worker"
+}
+
+make_tools() {
+  [ -n "$tools" ] || return 0
+  ! docker image inspect swarm-tools >/dev/null 2>&1 || return 0
+  echo
+  echo "Making the image swarm-tools, which sandboxes can start from."
+  DOCKER_BUILDKIT=1 docker build --pull --load -t swarm-tools - < tools.Dockerfile ||
+    fail "The image swarm-tools can't be made, as it says above. The worker runs. To try only this again, run ./deploy/host"
+}
+
+clean_up() {
+  code=$?
+  trap '' HUP INT TERM
+  trap - EXIT
+  # Something ended this while the new worker was starting.
+  if [ -n "$switched" ] && [ -n "$now" ]; then (go_back) || :; fi
+  if [ -n "$new" ] && [ "$(installed)" != "$new" ]; then as_root rm -rf "${place:?}/$new"; fi
+  rm -rf "$out"
+  exit "$code"
+}
+
+confirm_removal() {
+  left=0
+  id=$(as_root sed -n 's/.*"host_id":"\([^"]*\)".*/\1/p' "$state/settings.json" 2>/dev/null) || id=
+  [ -z "$id" ] || left=$(as_root docker ps -aq --filter "label=swarm.host=$id" --filter label=swarm.sandbox 2>/dev/null | wc -l)
+  last=$(last_words 1000 | grep -E ' online |removed this host' | tail -n 1)
+  case $last in *"removed this host"*) removed=yes ;; *) removed= ;; esac
+  if [ -z "$id" ] || { [ -n "$removed" ] && [ "$left" = 0 ]; }; then return 0; fi
+  if [ -n "$removed" ]; then
+    echo "The host was removed in the swarm, and its worker still deletes sandboxes: $left are left. Better wait a
+minute, and run this again."
+  else
+    echo "This host still belongs to the swarm. First press \"Remove\" on its page, while the worker runs, because the
+worker then deletes its sandboxes. Without that, they stay on this computer with people's files, and
+nobody can use them any more: $left in containers, and those in virtual machines or directly on it."
+  fi
+  printf 'To remove the worker anyway, type remove: '
+  read -r answer || answer=
+  [ "$answer" = remove ] || fail "Nothing was changed."
+}
+
+remove() {
+  [ ! -f "$unit" ] || is_ours || fail "Somebody has set up the service swarm-worker by hand, so this script doesn't remove it. Nothing was changed."
+  set -- "$place"/*/swarm-worker.service
+  # Without the service, something may have ended this in the middle.
+  is_ours || [ -f "$1" ] || fail "There is no worker here that ./deploy/host installed. Nothing was changed."
+  if is_ours; then
+    confirm_removal
+    echo "Stopping the worker. With virtual machines, this can take some minutes."
+    as_root systemctl disable -q --now swarm-worker || fail "The worker doesn't stop, as it says above."
+    as_root rm "$unit" && as_root systemctl daemon-reload
+  fi
+  as_root rm -rf "$place"
+  echo
+  echo "The worker and its service are gone from this computer. This stays:"
+  if [ -d "$state" ]; then
+    echo "- What this host knows, and the disks of virtual machines: $state
+    sudo rm -r $state"
+  fi
+  if [ -d "$unit.d" ]; then
+    echo "- Your own settings for the service: $unit.d
+    sudo rm -r $unit.d"
+  fi
+  echo "- Containers of sandboxes and agents, if there are any. This shows them, and deletes them with their files:
+    docker ps --all --filter label=swarm.host
+    docker ps --all --quiet --filter label=swarm.host | xargs -r docker rm --force
+- Images, such as swarm-tools, and what Docker keeps from building:
+    docker image rm swarm-tools
+    docker builder prune"
+}
+
+check_computer
+if [ -n "$remove" ]; then
+  remove
+  exit
+fi
+check_docker
+# One at a time. Whoever has this file open has it.
+exec 9< ./host
+! command -v flock >/dev/null || flock -n 9 || fail "This runs already, in another terminal."
+check_others
+look_at_state
+now=$(installed)
+check_server
+check_room
+say_what_restarts
+
+new='' switched=''
+out=$(mktemp -d)
+trap clean_up EXIT
+trap 'exit 1' HUP INT TERM
+build_worker
+if [ -z "$again" ] && [ -n "$joined" ] && is_current; then
+  echo
+  echo "The worker is up to date, so it wasn't restarted."
+else
+  # From here on, it needs root's rights.
+  if [ "$(id -u)" != 0 ]; then echo "Installing the worker, which needs root's rights."; fi
+  was_online=
+  if [ "$(about swarm-worker ActiveState)" = active ] &&
+    as_root find "$state/last-answer" -mmin -1 2>/dev/null | grep -q .; then was_online=yes; fi
+  install_version
+  if [ -z "$joined" ] || [ -n "$again" ]; then join; fi
+  switched=yes
+  switch_to "$new" && restart || { go_back; exit 1; }
+  # Going back has to be done before the outage limit, which is a minute unless someone changed it. After
+  # that, containers with the normal network stop.
+  if ! wait_until_online 30; then
+    # Perhaps the server is away, as it was before.
+    if [ -z "$was_online$again" ] && [ -n "$joined" ] && [ "$(about swarm-worker NRestarts)" = 0 ]; then
+      echo "The worker runs, but it isn't connected, as before. It keeps trying. It says:"
+      last_words
+      echo "If it says that this host has to join again, press \"Create a new code\" on the host's page. If the page
+is gone, add the host again. Then run the command that you see there, with --join-again."
+    else
+      go_back
+      exit 1
+    fi
+  fi
+  switched='' now=$new new=
+  # The older versions, and what somebody put there by hand before.
+  for file in "$place"/*; do
+    case ${file##*/} in "$now" | swarm-worker) ;; *) as_root rm -rf "$file" ;; esac
+  done
+  echo
+  if wait_until_online 1; then echo "This host is online. The worker starts with the computer."; fi
+fi
+make_tools
+echo
+echo "Done. To update it later: git pull, and then ./deploy/host"

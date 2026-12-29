@@ -26,6 +26,8 @@ pub struct Machine {
 pub struct Size {
     pub memory_mb: u32,
     pub processors: u32,
+    /// What is empty takes no space.
+    pub disk_gb: u32,
     pub longest: u32,
 }
 
@@ -69,12 +71,12 @@ systemctl --no-block poweroff
 "
         );
         fs::write(self.files().join("run"), run).unwrap();
-        self.make_disk(name, dockerfile);
+        self.make_disk(name, dockerfile, size.disk_gb);
         self.start(size)
     }
 
     /// Docker makes it, because only root can give files to other users.
-    fn make_disk(&self, name: &str, dockerfile: &str) {
+    fn make_disk(&self, name: &str, dockerfile: &str, size_gb: u32) {
         let out = self.folder.path();
         let from = out.join("Dockerfile");
         fs::write(&from, dockerfile).unwrap();
@@ -90,7 +92,7 @@ systemctl --no-block poweroff
              | tar -C /disk -xpf -
              cd /disk; mkdir -p proc sys dev run tmp; chmod 1777 tmp; cp -r /out/files/tests tests
              cp /boot/vmlinuz-* /out/kernel; cp /boot/initrd.img-* /out/initrd
-             truncate -s 8M /out/said; mkfs.ext4 -q -d /disk /out/disk 3G
+             truncate -s 8M /out/said; mkfs.ext4 -q -d /disk /out/disk {size_gb}G
              chown {user}:{group} /out/kernel /out/initrd /out/said /out/disk"
         );
         let volume = format!("{}:/out", text(out));
@@ -98,8 +100,14 @@ systemctl --no-block poweroff
         run("docker", &[&how[..], &["sh", "-c", &script]].concat());
     }
 
-    fn start(&self, size: &Size) -> String {
+    /// Starts the computer that `run` made, also once more after that. It then runs the same script again.
+    pub fn start(&self, size: &Size) -> String {
         let out = self.folder.path();
+        // What it said the last time.
+        File::create(out.join("said"))
+            .unwrap()
+            .set_len(8 << 20)
+            .unwrap();
         let console = if ARCH == "aarch64" {
             "ttyAMA0"
         } else {

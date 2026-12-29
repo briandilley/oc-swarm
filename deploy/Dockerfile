@@ -36,6 +36,26 @@ ARG SWARM_VERSION=
 ENV SWARM_VERSION=$SWARM_VERSION
 RUN cargo build --release --locked -p swarm-server
 
+# The worker with everything that has to be next to it, for ./deploy/host. The server's images don't
+# have this, so building those skips it.
+FROM rust:1.95-alpine AS worker
+RUN apk add --no-cache musl-dev curl
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+COPY --from=agent /src/target/sandbox/agent-daemon.mjs /host/
+# What Cargo has built stays on this computer, so that an update takes less time. It goes by the times of
+# files, and another copy of this source can have older ones with something else in them.
+RUN --mount=type=cache,id=swarm-worker-target,target=/src/target,sharing=locked \
+  --mount=type=cache,id=swarm-worker-crates,target=/usr/local/cargo/registry,sharing=locked \
+  find crates -type f -exec touch {} + && \
+  cargo build --release --locked -p swarm-worker && ./crates/helper/build && \
+  arch=$(uname -m) && cp target/release/swarm-worker "target/sandbox/swarm-helper-$arch" \
+    "target/sandbox/rg-$arch" /host/ && strip /host/swarm-worker
+
+FROM scratch AS host
+COPY --from=worker /host /
+
 # What the container `builder` needs: the source and the tests of the agent daemon, and the program
 # from above. The daemon's packages come later, for whichever version someone tries.
 FROM agent AS builder-source

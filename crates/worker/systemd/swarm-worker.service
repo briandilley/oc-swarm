@@ -1,0 +1,24 @@
+# ./deploy/host makes this file, and writes it again with an update. For settings of your own, run:
+#   sudo systemctl edit swarm-worker
+
+[Unit]
+Description=Worker of OpenCode Swarm
+# It ends before Docker does, because it first has agents save people's logins.
+After=docker.service snap.docker.dockerd.service network-online.target
+Wants=docker.service network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=root
+ExecStart=/usr/local/lib/swarm-worker/swarm-worker run
+# Again whenever it ends, for whatever reason.
+Restart=always
+RestartSec=5
+# Virtual machines save their files first, and with a slow disk that takes up to ten minutes.
+TimeoutStopSec=11min
+# While the worker is stopped, a small process of it stops containers with the normal network after the
+# host's outage limit. Everything else ends along with the worker.
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

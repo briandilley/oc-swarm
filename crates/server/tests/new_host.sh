@@ -1,0 +1,304 @@
+# Runs as root in the virtual machine that `new_host.rs` starts. Alex adds this computer to the swarm as
+# the page says, restarts it, updates it and removes it. The first start of the computer does the first
+# half, and the second one the rest.
+set -eu
+place=/usr/local/lib/swarm-worker
+state=/var/lib/swarm-worker
+server=https://127.0.0.1:8080
+said=/tmp/said
+
+step() { echo "# $1 after $(cut -d ' ' -f 1 /proc/uptime) seconds"; }
+wrong() {
+  echo "WRONG: $1"
+  tail -n 40 "$said" || :
+  journalctl -q -n 30 -o cat -u swarm-worker
+  docker ps -a
+  [ -z "${sandbox-}" ] || ask GET "/sandboxes/$sandbox"
+  exit 1
+}
+# What someone's browser asks the server.
+ask() {
+  method=$1 path=$2 && shift 2
+  curl -ksS --fail-with-body -b /root/cookies -c /root/cookies -X "$method" -H 'sec-fetch-site: same-origin' \
+    -H 'content-type: application/json' "$server/api$path" "$@"
+}
+wait_for() {
+  tries=0
+  until eval "$1"; do
+    tries=$((tries + 1))
+    [ "$tries" -lt "${2:-60}" ] || wrong "never: $1"
+    sleep 1
+  done
+}
+is_online() { [ "$(ask GET "/hosts/$1" | jq .online)" = true ]; }
+process() { systemctl show -p MainPID --value swarm-worker; }
+version() { readlink $place/swarm-worker; }
+
+# As Alex in a copy of the project. What they type comes first.
+alex() {
+  typed=$1 && shift
+  printf '%s' "$typed" | runuser -l alex -c "cd oc-swarm && $*" > "$said" 2>&1
+}
+works() { alex "$@" || wrong "failed: $2"; }
+fails() {
+  words=$1 && shift
+  ! alex "$@" || wrong "worked: $2"
+  says "$words"
+}
+says() { tr '\n' ' ' < "$said" | grep -qF -- "$1" || wrong "doesn't say: $1"; }
+
+# Where Docker would get packages from the internet, this stands in for it. It takes the next program from
+# /tests/next, and does what is in /tests/meanwhile before.
+stand_in() {
+  cat > /usr/local/bin/docker <<'END'
+#!/bin/sh
+case " $* " in
+  *" --target host "*)
+    [ ! -f /tests/meanwhile ] || . /tests/meanwhile
+    exec tar -C /tests/next -cf - . ;;
+  *" -t swarm-tools "*) cat > /dev/null; exec /usr/bin/docker tag node:24-alpine swarm-tools ;;
+esac
+exec /usr/bin/docker "$@"
+END
+  chmod +x /usr/local/bin/docker
+}
+# The same program with something at its end, which changes nothing about what it does.
+new_worker() { echo "$1" >> /tests/next/swarm-worker; }
+
+start_server() {
+  hostnamectl hostname tower
+  printf '%s\n' '127.0.0.1 localhost' '127.0.1.1 tower' > /etc/hosts
+  su postgres -c "psql -q" <<'END'
+ALTER USER postgres PASSWORD 'test';
+ALTER SYSTEM SET fsync = off;
+SELECT pg_reload_conf() \g /dev/null
+END
+  mkdir -p /etc/swarm
+  for key in encryption certificate; do od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > /etc/swarm/$key; done
+  cat > /etc/systemd/system/server.service <<'END'
+[Unit]
+After=postgresql.service
+[Service]
+Environment=DATABASE_URL=postgres://postgres:test@127.0.0.1:5432/postgres
+Environment=SWARM_LISTEN=0.0.0.0:8080 SWARM_URL=https://127.0.0.1:8080 SWARM_CERTIFICATE_NAMES=localhost,127.0.0.1
+Environment=SWARM_ENCRYPTION_KEY_FILE=/etc/swarm/encryption SWARM_CERTIFICATE_KEY_FILE=/etc/swarm/certificate
+ExecStart=/tests/swarm-server
+Restart=always
+[Install]
+WantedBy=multi-user.target
+END
+  systemctl daemon-reload
+  systemctl enable -q --now server
+  wait_for 'journalctl -q -o cat -u server | grep -q /setup/'
+  link=$(journalctl -q -o cat -u server | grep -o '/setup/[^ ]*' | head -n 1)
+  ask POST "$link" -d '{"username":"alex","password":"correct horse battery"}'
+  person=$(ask GET /people | jq -r '.[0].id')
+}
+
+first_half() {
+  mv /tests/project /home/alex/oc-swarm
+  chown -R alex: /home/alex/oc-swarm
+
+  step "what is missing"
+  fails "isn't a host yet" '' ./deploy/host
+  gpasswd -d alex docker > /dev/null
+  fails "sudo usermod -aG docker alex" '' ./deploy/host $server
+  usermod -aG docker alex
+  systemctl stop -q docker.socket docker
+  fails "sudo systemctl enable --now docker" '' ./deploy/host $server
+  systemctl start docker
+  fails "server doesn't answer" '' ./deploy/host https://127.0.0.1:1
+  fallocate -l 8G /much
+  fails "Building needs 6 GB" '' ./deploy/host $server
+  rm /much
+  fails "The code isn't part of it" '' ./deploy/host $server a-code
+  [ ! -e $place ] && [ ! -e $state ] || wrong "something is there already"
+
+  step "a new host"
+  host=$(ask POST /hosts -d '{"name":"Tower"}' | jq -r .id)
+  shown=$(ask POST "/hosts/$host/code")
+  code=$(echo "$shown" | jq -r .code)
+  command=$(echo "$shown" | jq -r .command)
+  fails "didn't join" 'a-wrong-code
+' "$command"
+  [ -z "$(ls $place)" ] && [ ! -e /etc/systemd/system/swarm-worker.service ] || wrong "something is there already"
+  works "$code
+" "$command"
+  cat "$said"
+  says "This host is online."
+  is_online "$host" || wrong "it isn't online"
+  docker image inspect swarm-tools > /dev/null
+  ! journalctl -q | grep -qF -- "$code" || wrong "the code is in the logs"
+  ! grep -rqF -- "$code" /etc/systemd "$place" "$said" || wrong "the code is in a file"
+
+  step "the same again"
+  before=$(process)
+  works '' "$command"
+  says "up to date"
+  works '' ./deploy/host
+  [ "$(process)" = "$before" ] || wrong "it started again"
+  fails "a host already, of the swarm at $server" '' ./deploy/host https://127.0.0.1:1
+
+  step "a sandbox"
+  ask POST "/hosts/$host/machines" -d '{"name":"Linux containers","system":"linux"}'
+  machine=$(ask GET "/hosts/$host" | jq -r '.machines[0].id')
+  ask PUT "/hosts/$host/machines/$machine/access/person-$person"
+  # The worker first finds out whether it can offer that.
+  wait_for 'ask PATCH "/hosts/$host/machines/$machine" -d "{\"network\":{\"network\":\"normal\"},\"sandboxes\":
+    {\"backend\":\"docker\",\"image\":\"swarm-tools\",\"cpuMillis\":500,\"memoryMb\":256}}" 2> /dev/null'
+  sandbox=$(ask POST "/machines/$machine/sandboxes" -d '{"name":"Shop"}' | jq -r .id)
+  wait_for '[ "$(ask GET "/sandboxes/$sandbox" | jq -r .state)" = running ]' 90
+  container=$(docker ps -q --filter "label=swarm.sandbox=$sandbox")
+  docker exec "$container" sh -c 'echo kept > /workspace/note'
+  goes_on() {
+    is_online "$host" || wrong "it isn't online"
+    [ "$(docker ps -q --filter "label=swarm.sandbox=$sandbox")" = "$container" ] || wrong "the sandbox is gone"
+    [ "$(docker exec "$container" cat /workspace/note)" = kept ] || wrong "its file is gone"
+    [ "$(docker inspect -f '{{.State.StartedAt}}' "$container")" = "$started" ] || wrong "the sandbox started again"
+  }
+  started=$(docker inspect -f '{{.State.StartedAt}}' "$container")
+
+  step "an update"
+  new_worker one
+  works '' ./deploy/host
+  cat "$said"
+  says "Containers go on. Agents that are at work stop"
+  [ "$(process)" != "$before" ] || wrong "the old one still runs"
+  [ "$(find $place -mindepth 1 -maxdepth 1 | wc -l)" = 2 ] || wrong "older versions are left"
+  goes_on
+
+  step "an update that can't be built"
+  before=$(process) installed=$(version)
+  new_worker two
+  echo 'echo "ERROR: no such package" >&2; exit 1' > /tests/meanwhile
+  fails "can't be built" '' ./deploy/host
+  rm /tests/meanwhile
+  [ "$(process) $(version)" = "$before $installed" ] || wrong "something was changed"
+
+  step "an update that doesn't work"
+  cp /tests/next/swarm-worker /tests/kept
+  printf '#!/bin/sh\n[ "$1" != --version ] || exit 0\necho "it is broken"\nexit 1\n' > /tests/next/swarm-worker
+  fails "The worker from before runs again, and this host is online." '' ./deploy/host
+  says "it is broken"
+  mv /tests/kept /tests/next/swarm-worker
+  [ "$(version)" = "$installed" ] || wrong "it didn't go back"
+  [ "$(find $place -mindepth 1 -maxdepth 1 | wc -l)" = 2 ] || wrong "the broken version is left"
+  goes_on
+
+  step "updates that end in the middle"
+  # A power cut before each step that needs root's rights.
+  cat > /usr/local/bin/sudo <<'END'
+#!/bin/sh
+if [ -f /tests/cut/at ]; then
+  echo x >> /tests/cut/calls
+  [ "$(wc -l < /tests/cut/calls)" != "$(cat /tests/cut/at)" ] || kill -9 0
+fi
+exec /usr/bin/sudo "$@"
+END
+  chmod +x /usr/local/bin/sudo
+  mkdir -m 777 /tests/cut
+  at=0
+  while :; do
+    at=$((at + 1))
+    echo $at > /tests/cut/at
+    # Restarting would empty /tmp.
+    rm -rf /tests/cut/calls /tmp/tmp.*
+    new_worker "cut $at"
+    ! alex '' setsid -w ./deploy/host || break
+    # Nothing else may end it.
+    [ "$(wc -l < /tests/cut/calls)" = $at ] || wrong "it ended by itself after the cut at $((at - 1))"
+    wait_for 'is_online "$host"'
+    [ -x "$place/$(version)" ] || wrong "there is no worker after the cut at $at"
+    systemctl is-enabled -q swarm-worker || wrong "it wouldn't start with the computer after the cut at $at"
+  done
+  echo "ended before each of $((at - 1)) steps"
+  [ "$at" -gt 10 ] || wrong "that wasn't all of them"
+  rm -r /tests/cut /usr/local/bin/sudo
+  goes_on
+  [ "$(find $place -mindepth 1 -maxdepth 1 | wc -l)" = 2 ] || wrong "older versions are left"
+
+  step "a service that was changed"
+  echo '# mine' >> /etc/systemd/system/swarm-worker.service
+  new_worker three
+  fails "sudo systemctl edit swarm-worker" '' ./deploy/host
+  sed -i '$d' /etc/systemd/system/swarm-worker.service
+  works '' ./deploy/host
+  goes_on
+
+  echo "host=$host person=$person sandbox=$sandbox machine=$machine" > /root/known
+}
+
+second_half() {
+  . /root/known
+  step "the computer started again"
+  wait_for 'systemctl is-active -q server && is_online "$host"' 120
+  # Whoever it belongs to starts it again.
+  wait_for '[ "$(ask GET "/sandboxes/$sandbox" | jq -r .state)" = stopped ]' 90
+  ask PATCH "/sandboxes/$sandbox" -d '{"running":true}'
+  wait_for '[ "$(ask GET "/sandboxes/$sandbox" | jq -r .state)" = running ]' 90
+  container=$(docker ps -q --filter "label=swarm.sandbox=$sandbox")
+  [ "$(docker exec "$container" cat /workspace/note)" = kept ] || wrong "its file is gone"
+
+  step "a worker that is stopped"
+  ask PATCH "/hosts/$host" -d '{"outageLimitSeconds":15}'
+  sleep 6
+  systemctl stop swarm-worker
+  docker ps -q | grep -q "$container" || wrong "the container ended with the worker"
+  wait_for '! docker ps -q | grep -q "$container"' 40
+  systemctl start swarm-worker
+  wait_for 'is_online "$host"'
+
+  step "removing it"
+  fails "First press \"Remove\" on its page" 'no
+' ./deploy/host --remove
+  is_online "$host" || wrong "it was removed without an answer"
+  ask DELETE "/hosts/$host"
+  wait_for '[ -z "$(docker ps -aq --filter label=swarm.sandbox)" ]' 120
+  works '' ./deploy/host --remove
+  cat "$said"
+  [ ! -e $place ] && [ ! -e /etc/systemd/system/swarm-worker.service ] || wrong "something is left"
+  [ -z "$(process | grep -v '^0$')" ] || wrong "it still runs"
+  [ -d $state ] || wrong "the state is gone"
+  fails "There is no worker here" '' ./deploy/host --remove
+  rm -r $state
+
+  step "a worker that somebody set up by hand"
+  useradd --create-home --user-group --groups docker swarm
+  install -d -o swarm -g swarm $state
+  install -D -t $place /tests/next/*
+  host=$(ask POST /hosts -d '{"name":"Studio"}' | jq -r .id)
+  shown=$(ask POST "/hosts/$host/code")
+  by_hand=$(echo "$shown" | jq -r .byHand)
+  echo "$shown" | jq -r .code | runuser -u swarm -- $place/$by_hand
+  printf '%s\n' '[Service]' User=swarm "ExecStart=$place/swarm-worker run" Restart=always '[Install]' \
+    WantedBy=multi-user.target > /etc/systemd/system/my-swarm.service
+  systemctl daemon-reload
+  systemctl enable -q --now my-swarm
+  wait_for 'is_online "$host"'
+  before=$(systemctl show -p MainPID --value my-swarm)
+  fails "as the service my-swarm" '' ./deploy/host
+  fails "as the service my-swarm" '' "$(echo "$shown" | jq -r .command)"
+  [ "$(systemctl show -p MainPID --value my-swarm)" = "$before" ] && is_online "$host" || wrong "it was changed"
+  systemctl disable -q --now my-swarm
+  # In a terminal, and with nothing that would start it again.
+  runuser -u swarm -- $place/swarm-worker run 2> /dev/null &
+  wait_for 'is_online "$host"'
+  fails "A worker runs here that this script didn't start" '' ./deploy/host
+  pkill -f "^$place/swarm-worker run"
+  wait
+  works '' ./deploy/host
+  cat "$said"
+  is_online "$host" || wrong "it isn't online"
+  [ "$(stat -c %U "/proc/$(process)")" = swarm ] || wrong "it runs as another user"
+  [ "$(find $place -mindepth 1 -maxdepth 1 | wc -l)" = 2 ] || wrong "the files from before are left"
+  step "done"
+}
+
+if [ -f /root/known ]; then
+  second_half
+else
+  stand_in
+  docker load -qi /tests/images.tar
+  start_server
+  first_half
+fi
