@@ -1040,6 +1040,8 @@ done
         }
     };
 
+    // There can only be one backup for each second.
+    sleep(Duration::from_millis(1100)).await;
     writes("backup", &["backups"], &["/backup", "/backups"]).await;
     fs::remove_file(home.path("deploy/.env")).unwrap();
     writes("start", &[], &["secrets/settings"]).await;
