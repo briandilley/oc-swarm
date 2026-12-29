@@ -60,7 +60,8 @@ export function NewerVersions({ programs }: { programs: HostPrograms }) {
               <Text fw={500}>{`OpenCode ${newest.version} is out`}</Text>
               <Text size="sm" c="dimmed">
                 Published <When at={newest.publishedAt} />.{" "}
-                {newest.fitsClaude ? "Nobody has tested it with the swarm." : "It needs another Claude Code than the swarm has, so it can only come with an update of the swarm."}
+                {/* What the last check found is below. */}
+                {newest.fitsClaude ? tries.last?.version !== newest.version && "Nobody has tested it with the swarm." : "It needs another Claude Code than the swarm has, so it can only come with an update of the swarm."}
               </Text>
             </div>
             {newest.fitsClaude && !again.includes(newest.version) && (
@@ -146,7 +147,7 @@ function Parts({ parts, tested, over = false }: { parts: PartOfCheck[]; tested: 
       {parts.map(({ part, state }) => (
         <List.Item key={part}>
           {partName(part, tested)}:{" "}
-          <Text span size="sm" fw={500} c={state === "failed" ? "red" : state === "waiting" ? "dimmed" : undefined}>
+          <Text span size="sm" fw={500} c={state === "failed" ? "red" : undefined}>
             {state === "waiting" && !over ? "Waits" : SAID[state]}
           </Text>
           {state === "running" && <Loader size={12} ml={6} aria-hidden />}
@@ -170,7 +171,7 @@ function Result({ last, programs }: { last: TriedVersion; programs: HostPrograms
         {/* An earlier check says nothing about the version that this server came with. */}
         {last.parts.length > 0 && !last.outdated && <Parts parts={last.parts} tested={tested} over />}
         {last.endedAt && (
-          <Text size="xs" c="dimmed">
+          <Text size="xs">
             <When at={last.endedAt} />
           </Text>
         )}
@@ -252,7 +253,7 @@ function UseIt({ last, program, programs: { hosts, mark, newer } }: { last: Trie
         </Button>
       </Group>
       {able.length > 1 && target && (
-        <Text size="sm" c="dimmed">
+        <Text size="sm">
           Start with one host, and see for some days whether agents there work as usual.
         </Text>
       )}

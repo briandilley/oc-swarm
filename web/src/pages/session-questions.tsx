@@ -8,6 +8,8 @@ import type { Question } from "../conversation"
 import { Output, Inputs } from "./session-items"
 
 const LONGEST_REASON = 2_000
+/** On a phone, all answers fit next to each other. */
+const PADDING = { base: 6, sm: 14 }
 
 /** Something the agent only does once its owner allows it. Shows exactly what that is. */
 export function QuestionCard(props: { question: Question; session: Session; answered?: Answer }) {
@@ -87,13 +89,14 @@ export function QuestionCard(props: { question: Question; session: Session; answ
           </form>
         ) : (
           <>
-            <Group gap="xs">
-              <Button size="xs" loading={answer.isPending} onClick={() => answer.mutate({ answer: "once" })}>
+            <Group gap={6}>
+              <Button size="xs" px={PADDING} loading={answer.isPending} onClick={() => answer.mutate({ answer: "once" })}>
                 Allow once
               </Button>
               {everything && (
                 <Button
                   size="xs"
+                  px={PADDING}
                   variant="light"
                   disabled={answer.isPending}
                   onClick={() => answer.mutate({ answer: "session" })}
@@ -103,6 +106,7 @@ export function QuestionCard(props: { question: Question; session: Session; answ
               )}
               <Button
                 size="xs"
+                px={PADDING}
                 variant="light"
                 color="red"
                 disabled={answer.isPending}

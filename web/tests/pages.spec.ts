@@ -1581,6 +1581,15 @@ test("Riley works with an agent", async () => {
   await riley.screenshot({ path: "test-results/session-approval.png", fullPage: true })
   await choose(asked, "Allow once")
   await expect(asked).toContainText("cat missing.txt", { timeout: 15_000 })
+  // On a small phone, all answers are next to each other.
+  await riley.setViewportSize({ width: 360, height: 700 })
+  const answers = asked.getByRole("button", { name: /^(Allow|Refuse)/ })
+  await expect(answers).toHaveCount(3)
+  // All at once, because the page may still scroll.
+  const rows = () => answers.evaluateAll((all) => new Set(all.map((one) => Math.round(one.getBoundingClientRect().y))).size)
+  await expect.poll(rows).toBe(1)
+  await riley.screenshot({ path: "test-results/session-approval-phone.png" })
+  await riley.setViewportSize({ width: 1280, height: 720 })
   await choose(asked, "Allow for this session")
   await expect(replies).toHaveText("This is Linux, and I wrote", { timeout: 60_000 })
   await expect(talk.getByText("Working", { exact: true })).toBeVisible()
@@ -1593,6 +1602,8 @@ test("Riley works with an agent", async () => {
   await heading(riley, "Checking the kernel")
   await expect(riley.getByText("Ready", { exact: true })).toBeVisible()
   await expect(riley.getByText(/^Used so far: 4,400 tokens\. No cost is known\.$/)).toBeVisible({ timeout: 15_000 })
+  // Browsers would take these apart in a page that comes as HTML, and React warns about it.
+  await expect(riley.locator("p div")).toHaveCount(0)
   await talk.getByRole("button", { name: /uname/ }).click()
   await expect(talk.getByText("Linux", { exact: false }).first()).toBeVisible()
 
@@ -1613,6 +1624,12 @@ test("Riley works with an agent", async () => {
   await expect(riley.getByRole("textbox", { name: "Prompt" })).toBeInViewport()
   await riley.screenshot({ path: "test-results/session-phone.png" })
   expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  // The list has more to the side, and says so.
+  await riley.goto("/sessions")
+  const thumb = riley.locator(".mantine-ScrollArea-scrollbar[data-orientation=horizontal] .mantine-ScrollArea-thumb")
+  await expect.poll(async () => (await thumb.boundingBox())?.width ?? 0).toBeGreaterThan(100)
+  await riley.screenshot({ path: "test-results/sessions-phone.png" })
+  await riley.getByRole("link", { name: "Checking the kernel" }).click()
   await riley.setViewportSize({ width: 1280, height: 720 })
 
   // Refusing with a reason lets it go on.

@@ -105,7 +105,7 @@ export function Programs() {
                     <Table.Th w={150} visibleFrom="sm">
                       Agents run
                     </Table.Th>
-                    <Table.Th>Version of this server</Table.Th>
+                    <Table.Th>Status</Table.Th>
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>

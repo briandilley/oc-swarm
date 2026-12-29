@@ -986,7 +986,7 @@ function Composer({ session, busy, canStop }: { session: Session; busy: boolean;
         <AddFiles files={files} />
         <Textarea
           aria-label="Prompt"
-          placeholder={busy ? "Correct the agent while it works" : "Ask for something else"}
+          placeholder={busy ? "Correct it" : "Ask for something else"}
           variant="unstyled"
           value={text}
           onChange={(event) => setText(event.currentTarget.value)}

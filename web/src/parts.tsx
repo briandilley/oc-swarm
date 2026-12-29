@@ -59,7 +59,7 @@ export function Page(props: {
             {props.action}
           </Group>
           {props.about && (
-            <Text c="dimmed" mt={4}>
+            <Text component="div" c="dimmed" mt={4}>
               {props.about}
             </Text>
           )}
@@ -163,10 +163,10 @@ export const Empty = ({ children }: { children: ReactNode }) => (
   </Text>
 )
 
-/** A table. On narrow screens it scrolls sideways below `minWidth`. */
+/** A table. On narrow screens it scrolls sideways below `minWidth`, and shows a scrollbar then. */
 export function List({ head, minWidth = 280, children }: { head: string[]; minWidth?: number; children: ReactNode }) {
   return (
-    <Table.ScrollContainer minWidth={minWidth}>
+    <Table.ScrollContainer minWidth={minWidth} scrollAreaProps={{ type: "auto", offsetScrollbars: "present" }}>
       <Table verticalSpacing="sm">
         <Table.Thead>
           <Table.Tr>

@@ -70,7 +70,7 @@ export function Machines({ administrator }: { administrator: boolean }) {
                     <OwnShareText share={machine.share} />
                   </Table.Td>
                   <Table.Td>
-                    {machine.personal.length > 0 ? "Set up" : machine.unavailable ? "Can't be set up now" : <SetUp machine={machine} />}
+                    {machine.personal.length > 0 ? "Already set up" : machine.unavailable ? "Can't be set up now" : <SetUp machine={machine} />}
                   </Table.Td>
                 </Table.Tr>
               ))}
