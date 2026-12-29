@@ -20,14 +20,14 @@ use async_trait::async_trait;
 use program::{Account, LONGEST_LOOK, Program, Size, Stage, too_slow};
 use relay::Relay;
 use swarm_protocol::{
-    GIT_SETTINGS, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
+    SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
     streams::{self, End},
     v1::{
         AskFolders, HelperReply, HelperRequest, Limits, NetworkKind, helper_reply, helper_request,
     },
 };
 pub use system::SOCKET;
-use system::{Uses, why_it_ended};
+use system::{GIT_SETTINGS, Uses, why_it_ended};
 use tokio::{
     sync,
     task::JoinSet,

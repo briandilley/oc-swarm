@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::Context;
+pub use swarm_protocol::GIT_SETTINGS;
 
 use crate::backend::Activity;
 

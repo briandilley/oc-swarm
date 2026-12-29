@@ -19,6 +19,10 @@ pub const SOCKET: &str = "/var/run/swarm-accounts.sock";
 /// What launchd knows about the program.
 const SERVICE: &str = "/Library/LaunchDaemons/swarm-accounts.plist";
 const PS: &str = "/bin/ps";
+/// The same as elsewhere, but first it forgets that Xcode's Git keeps logins in a keychain. Git reads
+/// Xcode's settings before these, and those of the sandbox's person after them.
+pub const GIT_SETTINGS: &str =
+    "[credential]\n\thelper =\n[include]\n\tpath = /etc/gitconfig\n\tpath = ~/.swarm-git\n";
 const LONGEST_LOOK: Duration = Duration::from_secs(3);
 
 const NOT_INSTALLED: &str = "The program that makes accounts for sandboxes isn't installed on this \
@@ -175,6 +179,32 @@ mod tests {
         for bad in ["", "1 0 1 S\n", "1 0 x 0:00.00 S\n", "1 0 1 1-00:00 S\n"] {
             assert!(seen.add_up(bad).is_err(), "{bad}");
         }
+    }
+
+    /// With the Git of this Mac, which may be the one of Xcode.
+    #[test]
+    fn logins_never_get_into_a_keychain() {
+        assert!(GIT_SETTINGS.ends_with(swarm_protocol::GIT_SETTINGS));
+        let folder = tempfile::tempdir().unwrap();
+        let helpers = |settings: &str| {
+            let file = folder.path().join("gitconfig");
+            std::fs::write(&file, settings).unwrap();
+            let mut git = std::process::Command::new("/usr/bin/git");
+            git.args(["config", "--get-all", "credential.helper"]);
+            git.current_dir(&folder).env_clear();
+            git.env("HOME", folder.path())
+                .env("GIT_CONFIG_SYSTEM", file);
+            String::from_utf8(git.output().unwrap().stdout).unwrap()
+        };
+        // What comes after an empty one is all that counts.
+        let last = helpers(GIT_SETTINGS);
+        assert_eq!(last.lines().last(), Some(""), "{last:?}");
+        std::fs::write(
+            folder.path().join(".gitconfig"),
+            "[credential]\n\thelper = own\n",
+        )
+        .unwrap();
+        assert!(helpers(GIT_SETTINGS).ends_with("\nown\n"));
     }
 
     #[tokio::test]
