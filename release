@@ -66,10 +66,11 @@ is_out() {
 # The newest of this kind that is out, as far as that commit. A tag alone doesn't count, because its run may have ended
 # before the release was public.
 newest_out() {
-  until=$1
-  while one=$(./version --tagged "$kind" "$until"); do
+  waiting=
+  # shellcheck disable=SC2086 # One word for each version.
+  while one=$(./version --tagged "$kind" "$1" $waiting); do
     if is_out "$one"; then echo "$one" && return; fi
-    until="refs/tags/v$one^"
+    waiting="$waiting $one"
   done
 }
 
@@ -88,6 +89,18 @@ use_branch() {
   newest=$(./version --tagged "$kind") || newest=
 }
 
+# The messages of the commits that none of these versions has, with the newest first. If dates of commits are wrong, a
+# range in Git can have too many. Complete lists can't.
+new_messages() {
+  new=$({
+    [ $# = 0 ] || printf 'refs/tags/v%s\n' "$@" | git rev-list --stdin
+    echo commits
+    git rev-list --topo-order "$commit"
+  } | awk '$1 == "commits" { listed = 1; next } !listed { had[$1] = 1; next } !($1 in had)')
+  # Without any, Git would take the newest.
+  [ -z "$new" ] || printf '%s\n' "$new" | git log --no-walk=unsorted --stdin --format=%B
+}
+
 # The next number for this commit. After 0.1.0 comes 0.1.1, unless a commit that is in no stable version yet has a line
 # like this in its message. The newest one counts:
 #   Next version: 0.2.0
@@ -97,7 +110,7 @@ next_number() {
   next=0.1.0
   [ -z "$last" ] || next=${last%.*}.$((${last##*.} + 1))
   # shellcheck disable=SC2046 # One word for each version.
-  wanted=$(git log --format=%B "$commit" --not $(stable_versions | sed 's|^|refs/tags/v|') | tr -d '\r' |
+  wanted=$(new_messages $(stable_versions) | tr -d '\r' |
     sed -nE "s/^Next version: ($STABLE)\$/\\1/p" | head -n 1)
   if [ -z "$wanted" ]; then
     :
@@ -183,7 +196,8 @@ tickets() {
   # Anyone can choose a title. This way it stays text, and calls nobody.
   all=$(printf '%s\n' "$all" | tr -d '\000-\011\013-\037\177' |
     sed -e 's/[][\\`*_<>|~]/\\&/g' -e 's/@/@<!-- -->/g')
-  git log --format=%B "$range" | grep -Ei '^(refs|closes|fixes|resolves) #[0-9]' | grep -Eo '#[0-9]+' |
+  # shellcheck disable=SC2086 # Nothing for the first version.
+  new_messages $before | grep -Ei '^(refs|closes|fixes|resolves) #[0-9]' | grep -Eo '#[0-9]+' |
     tr -d '#' | sort -nu | while read -r number; do
       found=$(printf '%s\n' "$all" | grep "^$number ") || continue
       rest=${found#* }
@@ -192,7 +206,6 @@ tickets() {
 }
 
 write_notes() {
-  range=${before:+refs/tags/v$before..}$commit
   listed=$(tickets) || exit 1
   if [ -z "$listed" ]; then echo "Small changes that belong to no ticket."; fi
   if printf '%s\n' "$listed" | grep -q '^CLOSED '; then

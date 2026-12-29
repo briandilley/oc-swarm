@@ -41,7 +41,9 @@ const run = (program: string, args: string[], timeout = PATIENCE) =>
   new Promise<string | undefined>((done) => {
     // Nobody could answer Git's questions here.
     const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -oBatchMode=yes", LC_ALL: "C" }
-    execFile(program, args, { timeout, windowsHide: true, env }, (error, text) => done(error ? undefined : text.trim()))
+    // A list of all commits can be long.
+    const options = { timeout, windowsHide: true, env, maxBuffer: Number.POSITIVE_INFINITY }
+    execFile(program, args, options, (error, text) => done(error ? undefined : text.trim()))
   })
 
 /** Something that people can copy into a terminal. */
@@ -90,7 +92,7 @@ async function versionsOf({ from, commit }: Installed, server: string | undefine
     // Only the commits and their names, without any files.
     const clone = ["clone", "-q", "--bare", "--filter=tree:0", "--", address.slice(4), folder]
     if ((await run("git", clone, PATIENCE_FOR_COMMITS)) === undefined) return unnamed
-    const here = await nameOf(commit, git, commitOf, (one) => sameCode(folder, one, commit))
+    const here = await nameOf(commit, git, (one) => sameCode(folder, one, commit))
     if (!here) return unnamed
     if (!canBeFetched) return { server, here }
     const target = await commitOf(hash ?? `refs/tags/v${server}`)
@@ -118,15 +120,45 @@ const sameCode = async (folder: string, one: string, other: string) =>
 type Ask = (...args: string[]) => Promise<string | undefined>
 
 /** What the script `version` would say in a copy with this commit. */
-async function nameOf(commit: string, git: Ask, commitOf: Ask, runsTheSame: (one: string) => Promise<boolean>) {
+async function nameOf(commit: string, git: Ask, runsTheSame: (one: string) => Promise<boolean>) {
   const short = await git("rev-parse", "--verify", "-q", "--short=8", `${commit}^{commit}`)
   if (!short) return
-  const found = await git("describe", "--long", "--abbrev=8", "--match", "v[0-9]*", commit)
-  const [, tag, since] = /^v(.+)-(\d+)-g[0-9a-f]+$/.exec(found ?? "") ?? []
-  if (!tag) return `0.0.0+${short}`
-  // One commit can be a beta and the stable version that came of it.
-  const stable = await git("describe", "--abbrev=0", "--match", "v[0-9]*", "--exclude", "*-*", `refs/tags/v${tag}`)
-  const isStable = stable && (await commitOf(`refs/tags/${stable}`)) === (await commitOf(`refs/tags/v${tag}`))
-  const name = isStable ? stable.slice(1) : tag
-  return since === "0" || (await runsTheSame(`refs/tags/v${tag}`)) ? name : `${name}+${since}.${short}`
+  const found = await nearest(commit, git)
+  if (!found) return `0.0.0+${short}`
+  const { version, since } = found
+  return since === 0 || (await runsTheSame(`refs/tags/v${version}`)) ? version : `${version}+${since}.${short}`
+}
+
+/** The same as `nearest` in the script `version`, which says why this doesn't ask `git describe`. */
+async function nearest(commit: string, git: Ask) {
+  const format = "--format=%(objecttype) %(*objectname) %(refname:strip=2)"
+  const [commits, tags] = await Promise.all([
+    git("rev-list", "--parents", commit),
+    git("-c", "versionsort.suffix=-", "for-each-ref", "--sort=-version:refname", format, "refs/tags/v[0-9]*"),
+  ])
+  if (!commits || !tags) return
+  const parents = new Map<string, string[]>()
+  for (const line of commits.split("\n")) {
+    const [one = "", ...more] = line.split(" ")
+    parents.set(one, more)
+  }
+  const names = new Map<string, string>()
+  for (const line of tags.split("\n")) {
+    const [type, at = "", tag = ""] = line.split(" ")
+    if (type !== "tag" || !parents.has(at)) continue
+    // One commit can be a beta and the stable version that came of it.
+    if (!names.has(at) || (names.get(at)?.includes("-") && !tag.includes("-"))) names.set(at, tag.slice(1))
+  }
+  const older = new Set<string>()
+  let found: { version: string; since: number } | undefined
+  for (const [at, version] of names) {
+    if (older.has(at)) continue
+    const all = new Set([at])
+    // This also gets to what is added meanwhile.
+    for (const one of all) for (const parent of parents.get(one) ?? []) all.add(parent)
+    for (const one of all) older.add(one)
+    const since = parents.size - all.size
+    if (!found || since < found.since) found = { version, since }
+  }
+  return found
 }

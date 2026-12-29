@@ -21,6 +21,9 @@ struct Project {
     /// Where the files of releases are, for whoever has no login.
     downloads: String,
     runs: Cell<usize>,
+    commits: Cell<u64>,
+    /// The second of each commit. The real clock would make tests pass or fail by chance.
+    dates: Box<dyn Fn(u64) -> u64>,
 }
 
 struct Ended {
@@ -68,10 +71,16 @@ esac"#;
 
 impl Project {
     fn new() -> Self {
+        Self::with_dates(|commit| commit)
+    }
+
+    fn with_dates(dates: impl Fn(u64) -> u64 + 'static) -> Self {
         let project = Self {
             folder: tempfile::tempdir().unwrap(),
             downloads: String::new(),
             runs: Cell::new(0),
+            commits: Cell::new(0),
+            dates: Box::new(dates),
         };
         for name in [
             "bin",
@@ -132,8 +141,10 @@ impl Project {
             .env("STABLE_VERSIONS", "on")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null");
+        let date = 1_700_000_000 + (self.dates)(self.commits.get());
         for role in ["AUTHOR", "COMMITTER"] {
             command
+                .env(format!("GIT_{role}_DATE"), format!("{date} +0000"))
                 .env(format!("GIT_{role}_NAME"), "Alex")
                 .env(format!("GIT_{role}_EMAIL"), "alex@example.test");
         }
@@ -159,6 +170,7 @@ impl Project {
         let path = self.path("work").join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, message).unwrap();
+        self.commits.set(self.commits.get() + 1);
         self.at("work", &["add", "-A"]);
         self.at("work", &["commit", "-q", "-m", message]);
         self.at("work", &["push", "-q", "origin", "HEAD"]);
@@ -214,6 +226,7 @@ impl Project {
     /// As GitHub's button does, with a commit of its own.
     fn merge(&self, from: &str, to: &str) -> String {
         self.on(to);
+        self.commits.set(self.commits.get() + 1);
         self.at("work", &["merge", "-q", "--no-ff", "-m", "Merge", from]);
         self.at("work", &["push", "-q", "origin", to]);
         self.head("work")
@@ -579,6 +592,80 @@ fn a_fix_for_a_stable_version_goes_to_main_and_back() {
     project.on("develop");
     project.commit("Newest");
     assert_eq!(project.push("develop"), "0.1.3-beta.1");
+}
+
+#[test]
+fn wrong_dates_of_commits_change_no_version() {
+    // All in the same second, all backward, and a clock that gets to the next second at each of the commits.
+    let mut clocks: Vec<Box<dyn Fn(u64) -> u64>> =
+        vec![Box::new(|_| 0), Box::new(|commit| 100 - commit)];
+    for next in 2..=8 {
+        clocks.push(Box::new(move |commit| u64::from(commit >= next)));
+    }
+    for (clock, dates) in clocks.into_iter().enumerate() {
+        let project = Project::with_dates(dates);
+        let tag = |version: &str| {
+            let tag = format!("v{version}");
+            project.at("work", &["tag", "-a", "-m", version, &tag]);
+            project.at("work", &["push", "-q", "origin", &tag]);
+            assert_eq!(project.version("work"), version, "clock {clock}");
+        };
+        // The same as in the test before this.
+        tag("0.1.0-beta.1");
+        project.forward();
+        tag("0.1.0");
+        project.commit("New");
+        tag("0.1.1-beta.1");
+        project.on("main");
+        project.change("fix", "Fix it");
+        tag("0.1.1");
+        project.on("develop");
+        project.commit("Newer");
+        tag("0.1.2-beta.1");
+        project.merge("main", "develop");
+        tag("0.1.2-beta.2");
+        project.merge("develop", "main");
+        let last = project.change("fix", "Fix it better");
+        let expected = format!("0.1.2-beta.2+2.{}", &last[..8]);
+        assert_eq!(project.version("work"), expected, "clock {clock}");
+        assert_eq!(project.plan("main", &last).version, "0.1.2");
+    }
+}
+
+#[test]
+fn a_corrected_number_can_be_lower() {
+    let project = Project::new();
+    project.commit("Two\n\nNext version: 0.3.0");
+    assert_eq!(project.push("develop"), "0.3.0-beta.1");
+    project.commit("Three\n\nNext version: 0.2.0");
+    assert_eq!(project.push("develop"), "0.2.0-beta.1");
+    assert_eq!(project.version_of("develop"), "0.2.0-beta.1");
+    project.clone("riley", &["--branch", "develop"]);
+    project.commit("Four");
+    assert_eq!(project.push("develop"), "0.2.0-beta.2");
+    project
+        .update("riley", &[])
+        .says("0.2.0-beta.2 now. Before, it was 0.2.0-beta.1.");
+}
+
+#[test]
+fn notes_have_nothing_twice_if_a_clock_was_far_behind() {
+    let project = Project::with_dates(|commit| match commit {
+        2..=9 => commit,
+        _ => 1000 + commit,
+    });
+    project.at("work", &["branch", "side"]);
+    for _ in 2..=9 {
+        project.commit(&format!("Next {}", project.commits.get()));
+    }
+    assert_eq!(project.push("develop"), "0.1.0-beta.1");
+    assert!(project.page("0.1.0-beta.1").contains("(#7)"));
+    project.on("side");
+    project.change("side", "Beside it\n\nRefs #8");
+    project.merge("side", "develop");
+    assert_eq!(project.push("develop"), "0.1.0-beta.2");
+    let page = project.page("0.1.0-beta.2");
+    assert!(page.contains("(#8)") && !page.contains("(#7)"), "{page}");
 }
 
 #[test]

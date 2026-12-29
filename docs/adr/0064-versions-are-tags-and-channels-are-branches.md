@@ -22,6 +22,11 @@ get the first stable version that comes after it. An older server can't use a ne
 label which commit it is from, and a failed upgrade returns to that one. The label also works after a power cut, when nobody
 remembers what was there before.
 
+**What a commit contains says which version it is.** Not the number of a version, because a commit can correct it: `0.2.0-beta.1` may come
+after `0.3.0-beta.1`. Not dates either. `git describe` goes by them, and finds another version or counts wrong after some rebases, or if a
+clock was wrong. Even ranges such as `v0.1.0..HEAD` can have too many commits then. So `./version`, `./release` and the plugin compare
+complete lists of commits. With 900 commits and 300 versions, that takes about as long as before.
+
 ## Consequences
 
 - (Replaced) Nothing may be merged into `stable` or `beta`, and only `./release` moves them.

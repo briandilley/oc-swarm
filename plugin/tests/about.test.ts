@@ -10,8 +10,9 @@ import { NO_CODE, versionsWith } from "../src/about.ts"
 
 const folder = mkdtempSync(join(tmpdir(), "riley's copy "))
 after(() => rmSync(folder, { recursive: true, force: true }))
+let dates = {}
 const git = (...args: string[]) => {
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", ...dates }
   const as = ["-c", "user.name=Alex", "-c", "user.email=alex@example.test"]
   return execFileSync("git", ["-C", folder, ...as, ...args], { env, encoding: "utf8" }).trim()
 }
@@ -115,6 +116,30 @@ test("a plugin that OpenCode installed knows its version too, and how to get the
   commit("fourth")
   const four = git("rev-parse", "HEAD")
   assert.equal((await install(four, "path:plugin")()).here, `0.2.0+3.${four.slice(0, 8)}`)
+
+  // A fix goes to one branch and comes back to the other, and all of it has the same date. A clock can be wrong.
+  dates = { GIT_AUTHOR_DATE: "1700000000 +0000", GIT_COMMITTER_DATE: "1700000000 +0000" }
+  const tag = (version: string) => git("tag", "-a", `v${version}`, "-m", version)
+  commit("fifth")
+  tag("0.3.0")
+  git("branch", "fixes")
+  commit("sixth")
+  tag("0.3.1-beta.1")
+  git("switch", "-q", "fixes")
+  commit("fix", "fix")
+  tag("0.3.1")
+  git("switch", "-q", "main")
+  commit("seventh")
+  tag("0.3.2-beta.1")
+  git("merge", "-q", "--no-ff", "-m", "back", "fixes")
+  tag("0.3.2-beta.2")
+  git("switch", "-q", "fixes")
+  git("merge", "-q", "--no-ff", "-m", "both", "main")
+  commit("better", "fix")
+  const five = git("rev-parse", "HEAD")
+  const both = `0.3.2-beta.2+2.${five.slice(0, 8)}`
+  assert.equal((await install(five, "path:plugin")()).here, both)
+  assert.equal((await versionsWith(undefined, folder)).here, both)
 
   // Without the repository, it only says what it knows.
   const alone = async (server: string) => {
