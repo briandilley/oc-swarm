@@ -1,6 +1,6 @@
 # Guides
 
-New here? Start with [Install](../../README.md#install) and [Your first agent](../../README.md#your-first-agent).
+New here? **[Set up a swarm, step by step](setup.md)** goes from an empty computer to OpenCode on your laptop and phone, with pictures.
 
 ## For everyone
 

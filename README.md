@@ -18,7 +18,7 @@ sessions and AI accounts. You host all of it yourself, and it's [open source](LI
 > **This is early.** Expect changes, and keep backups. Only share it with people you trust. [What works today](docs/guide/status.md)
 > says what was tried for real, what only our tests have done, and what is planned.
 
-[Website](https://ocswarm.com/) · [Install](#install) · [Your first agent](#your-first-agent) ·
+[Website](https://ocswarm.com/) · [Install](#install) · [Step by step](docs/guide/setup.md) · [Your first agent](#your-first-agent) ·
 [What it does](#what-it-does) · [How it works](#how-it-works) · [Guides](docs/guide/README.md)
 
 ## Why
@@ -104,6 +104,9 @@ OpenCode is where you write code. The browser and your phone are for everything 
 <br clear="right">
 
 ## Install
+
+**New to this?** [Set up a swarm, step by step](docs/guide/setup.md) shows each step with a picture, from the server to your phone.
+This is the short version.
 
 You need a Linux computer or a Mac with [Docker](https://docs.docker.com/engine/install/), its Compose plugin, and Git.
 
