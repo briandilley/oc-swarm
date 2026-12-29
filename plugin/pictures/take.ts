@@ -395,6 +395,8 @@ try {
     return tasks[0].session?.state === "working" && tasks[1].session?.state === "asking"
   })
   await plan.terminal.escape()
+  // Until the chat knows of the approval too, the command opens the page again.
+  await plan.terminal.shows(/\/swarm-plan(?! to read it)/)
   await plan.terminal.command("/swarm-plan")
   // The panel looks at the plan every few seconds, and the page before it can be a moment ahead.
   await plan.terminal.shows(/● Working · Linux tower .*● Needs your answer · Test VMs .*enter open/)
