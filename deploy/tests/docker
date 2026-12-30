@@ -15,7 +15,10 @@ case "$*" in
   version*) echo 29.1.3 ;;
   "ps "*"label=swarm.host=host-1"*) ls "$here/containers" ;;
   "ps "*) ;;
-  "pull "*) for last; do :; done; touch "$(image "$last")" ;;
+  # As a registry does with a login that isn't valid any more.
+  "pull "*) if [ -e "$here/old-login" ] && [ -z "${DOCKER_CONFIG-}" ]; then echo "Error response from daemon: denied: denied" >&2; exit 1; fi
+    [ ! -e "$here/private" ] || { echo "Error response from daemon: unauthorized" >&2; exit 1; }
+    for last; do :; done; touch "$(image "$last")" ;;
   "tag "*) cp "$(image "$2")" "$(image "$3")" ;;
   "image rm "*)
     [ ! -e "$(image "$3").used" ] || { echo "conflict: unable to delete $3 (cannot be forced)" >&2; exit 1; }

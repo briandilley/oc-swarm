@@ -149,9 +149,26 @@ downloaded() {
   fi
 }
 
+# Everyone may have our images. But Docker sends the login that someone has saved for the same registry, and if that one is
+# refused, such as an old token, there is no image either. So this asks again without it, and nobody's settings change.
+# $1 is the image, and $2 an option for docker pull. If it fails, $problem says why.
+get_image() {
+  { problem=$(docker pull ${2:+"$2"} "$1" 2>&1 >&3); } 3>&1 && return
+  case $problem in *denied* | *nauthorized*) ;; *) return 1 ;; esac
+  # Settings without logins don't say either which Docker to use.
+  uses=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || :)}
+  no_logins=$(mktemp -d) && got=yes || return 1
+  { DOCKER_CONFIG=$no_logins DOCKER_HOST=$uses docker pull ${2:+"$2"} "$1" 2>/dev/null >&3; } 3>&1 || got=
+  rm -rf "$no_logins"
+  [ -n "$got" ] || return 1
+  [ -n "${said_login-}" ] || echo "${1%%/*} refused the login that Docker has saved for it, so this went without one.
+If you don't need that login any more: docker logout ${1%%/*}"
+  said_login=yes
+}
+
 # Docker itself compares each part of an image with its checksum. $2 is an option for it.
 pull() {
-  { problem=$(docker pull ${2:+"$2"} "$(downloaded "$1")" 2>&1 >&3); } 3>&1 && return
+  ! get_image "$(downloaded "$1")" "${2-}" || return 0
   echo "$problem" >&2
   case $problem in
     *"verification failed"* | *"unexpected commit"* | *"size validation"*) changed_download "$(name_of "$1")" ;;
@@ -193,7 +210,7 @@ look_whose_tools() {
   # A build of someone's own, or no answer from GitHub.
   [ ${#sum} = 64 ] || { whose=unknown; return 0; }
   there=$images_from/tools@sha256:$sum
-  docker pull -q "$there" >/dev/null 2>&1 || { whose=unknown; return 0; }
+  (get_image "$there" -q) >/dev/null 2>&1 || { whose=unknown; return 0; }
   [ "$(image_id "$there")" != "$(image_id swarm-tools)" ] || whose=ours
   docker image rm "$there" >/dev/null 2>&1 || :
 }
