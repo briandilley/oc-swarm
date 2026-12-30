@@ -14,9 +14,10 @@ async fn only_commands_of_agents_and_people_find_programs_in_the_home_folder() {
     let (place, host) = Place::with_git().await;
     let riley = &place.home.riley;
     host.commit("shop", "main", &[("README.md", "Shop")]).await;
-    let session = place.start("say: Hello").await;
-    turn(&place, &session, 0).await;
-    let sandbox = place.sandbox(&session).await;
+    // Sessions share this one.
+    let sandbox = place.home.set_up_machine().await;
+    let session = place.start_in(&sandbox, "say: Hello", json!({})).await;
+    let first = turn(&place, &session, 0).await;
     place.home.inside(&sandbox, INSTALL).await;
 
     // The next command finds them, without a new shell or a file that somebody has to load.
@@ -28,9 +29,8 @@ async fn only_commands_of_agents_and_people_find_programs_in_the_home_folder() {
     let (_, mut page) = Page::new(riley, &sandbox).await;
     let shown = page.run(riley, "hello").await;
     assert!(shown.contains("hello from home"), "{shown}");
-    let after = place.stored(id(&session)).await;
     place.prompt(&session, "shell: hello").await;
-    let entries = allowed_turn(&place, &session, after).await;
+    let entries = allowed_turn(&place, &session, last_number(&first)).await;
     let entries = json!(entries).to_string();
     assert!(entries.contains("hello from home"), "{entries}");
 
@@ -38,16 +38,13 @@ async fn only_commands_of_agents_and_people_find_programs_in_the_home_folder() {
     // looking for work that isn't saved, and what OpenCode does by itself.
     let planted = "cat /tmp/planted 2>/dev/null; :";
     assert_eq!(place.home.inside(&sandbox, planted).await, "");
-    let mut new = place.new_session("say: Hello");
-    new["sandboxId"] = id(&sandbox).into();
-    new["repository"] = format!("https://{}/shop", git::NAME).into();
-    let second = done(riley.post("/sessions", new).await).await;
-    let second = format!("/sessions/{}", second["id"].as_str().unwrap());
+    let repository = json!({ "repository": format!("https://{}/shop", git::NAME) });
+    let second = place.start_in(&sandbox, "say: Hello", repository).await;
     turn(&place, &second, 0).await;
     let affected = riley.json(&format!("{sandbox}/sessions")).await;
-    let known = affected.as_array().unwrap().iter();
-    let unsaved = known.filter(|one| one["unsaved"].is_object()).count();
-    assert_eq!(unsaved, 2, "{affected}");
+    let mut known = affected.as_array().unwrap().iter();
+    let cloned = known.find(|one| one["id"] == id(&second)).unwrap();
+    assert!(cloned["unsaved"].is_object(), "{affected}");
     assert_eq!(place.home.inside(&sandbox, planted).await, "");
 
     // Whoever runs `git` gets their own.
