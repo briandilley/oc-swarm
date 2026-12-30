@@ -5,7 +5,7 @@ import { Link } from "../../plugin/src/link"
 import { open } from "./api"
 import { batches } from "./lines"
 
-export type { Item, Question, Settled, Tool } from "../../plugin/src/conversation"
+export type { Item, Question, Settled, Tool, Unasked } from "../../plugin/src/conversation"
 
 /** Follows a session, and continues where it was after losing the connection. */
 export function useConversation(session: string) {

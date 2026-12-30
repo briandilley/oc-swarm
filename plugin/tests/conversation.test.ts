@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { add, EMPTY, type Entry, inLineAt, isEarly } from "../src/conversation.ts"
+import { add, EMPTY, type Entry, inLineAt, isEarly, notRun, whatRan } from "../src/conversation.ts"
 
 test("a prompt that an agent had read before a restore shows once, where it was read", () => {
   const entries: Entry[] = [
@@ -108,4 +108,39 @@ test("a session shows its place in line until it has its turn", () => {
   assert.deepEqual(shown, [why, "Waiting for a free place (1st)", why, ""])
   const said = [1, 2, 3, 4, 11, 12, 13, 21, 111].map((place) => inLineAt(place, false).match(/\((.*)\)/)![1])
   assert.deepEqual(said, ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "111th"])
+})
+
+test("a tool that ran without asking is marked, also if the mark came first", () => {
+  const tool: Entry = { type: "tool", id: "a", name: "shell" }
+  const mark: Entry = { type: "unasked", id: "per_1", name: "shell", subagent: false, tool: "a" }
+  for (const entries of [[tool, mark], [mark, tool]]) {
+    const all = add(EMPTY, entries)
+    assert.deepEqual(all.items, [{ kind: "tool", id: "a", name: "shell", asked: undefined, unasked: "per_1" }])
+    // Not if it didn't run after all, such as because its owner stopped the agent.
+    const [stopped] = add(all, [{ type: "settled", id: "per_1", answer: "none" }]).items
+    assert.equal(stopped?.kind === "tool" && stopped.unasked, undefined)
+  }
+  assert.deepEqual(add(EMPTY, [mark, { type: "settled", id: "per_1", answer: "none" }]).items, [])
+})
+
+test("what a subagent ran without asking shows with all that was kept of it", () => {
+  const ran = (more: object) => {
+    const entry = { type: "unasked", id: "per_1", name: "shell", subagent: true, ...more } as Entry
+    const [item] = add(EMPTY, [entry]).items
+    assert.ok(item?.kind === "unasked" && !item.tool)
+    return item
+  }
+  assert.deepEqual(whatRan(ran({ input: { command: "ls", timeout: 1 } })), [
+    ["command", "ls"],
+    ["timeout", "1"],
+  ])
+  // The server counts characters, and some take two places here.
+  assert.deepEqual(whatRan(ran({ start: "😀😀", length: 5 })), [["command", "😀😀\n[3 more characters weren't kept]"]])
+  assert.deepEqual(whatRan(ran({ start: "ls", length: 2 })), [["command", "ls"]])
+  assert.deepEqual(whatRan(ran({ name: "read", start: "{}", length: 2 })), [["input", "{}"]])
+  assert.deepEqual(whatRan(ran({})), [])
+  const reason = "This is too long."
+  const [refused] = add({ ...EMPTY, items: [ran({ input: {} })] }, [{ type: "settled", id: "per_1", answer: "refuse", reason }]).items
+  assert.ok(refused?.kind === "unasked" && refused.settled)
+  assert.equal(notRun(refused.settled), "Didn't run: This is too long.")
 })

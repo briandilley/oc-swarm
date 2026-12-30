@@ -1119,7 +1119,11 @@ impl Inner {
                 Vec::new()
             }
             (None, "asks" | "settled" | "asking") => {
-                history::question(&self.pool, session, entry).await?
+                let heard = history::question(&self.pool, session, entry).await?;
+                if heard.answered {
+                    followed.more.notify_one();
+                }
+                heard.added
             }
             (None, "synced") => {
                 sqlx::query("UPDATE sessions SET behind = false WHERE id = $1 AND behind")

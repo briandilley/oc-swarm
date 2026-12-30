@@ -36,6 +36,9 @@ export type Entry = { number?: number } & (
   | ({ type: "asks"; tool: string; kind?: string } & Asked & Partial<Record<keyof Shared, unknown>>)
   /** Answered, or the agent doesn't wait for it any more. */
   | { type: "settled"; id: string; answer: Answer | "none"; reason?: string }
+  /** The session works without asking, so the server allowed this instead of its owner. Only a mark for one of the
+   * agent's own tools, and all that there is about a subagent's. */
+  | ({ type: "unasked"; id: string; name: string } & ({ subagent: false; tool: string } | ({ subagent: true } & Partial<Did>)))
   /** All texts that are still being written, as far as they are. */
   | { type: "writing"; texts: { id: string; text: string }[]; place?: number; limited?: boolean }
   /** The agent waits until a shared model has a free place, or 0 for no longer. 1 comes next. It
@@ -99,6 +102,20 @@ export type Question = Asked & {
   settled?: Settled
 }
 export type Settled = { answer: Answer | "none"; reason?: string }
+/** All of what a subagent did, or its start and the length of all of it if the session has too much already. */
+type Did = { input: Record<string, unknown>; start?: never; length?: never } | { input?: never; start: string; length: number }
+
+export const UNASKED = "Ran without asking"
+/** What became of something that didn't run after all, although nobody had to allow it. */
+export const notRun = ({ reason }: Settled) => `Didn't run: ${reason || "the agent stopped before that"}`
+
+/** What a subagent did without asking, each part with its name. */
+export function whatRan({ did, name }: Unasked): [name: string, text: string][] {
+  if (!did) return []
+  if (did.input) return inputs(did.input)
+  const more = did.length - [...did.start].length
+  return [[name === "shell" ? "command" : "input", more > 0 ? `${did.start}\n[${more} more characters weren't kept]` : did.start]]
+}
 
 /** What became of something the agent asked, in words. */
 export const ANSWERS: Record<Settled["answer"], string> = {
@@ -204,13 +221,18 @@ export type Tool = {
   waits?: boolean
   /** Whether it waits for its owner to allow it, or what they answered. */
   asked?: "waiting" | Settled | undefined
+  /** The ID of the mark that says that it ran without asking. */
+  unasked?: string | undefined
 }
+/** What a subagent did without asking. With `tool`, it is a mark for a tool that didn't arrive yet, and shows nothing. */
+export type Unasked = { kind: "unasked"; id: string; name: string; did?: Did; tool?: string; settled?: Settled }
 export type Item =
   /** `dropped` says why the agent never read it, and `from` which other agent of its plan wrote it. */
   | { kind: "prompt"; id: string; text: string; from?: string; files: PromptFile[]; dropped?: string }
   | { kind: "text" | "thinking"; id: string; text: string; writing: boolean }
   | Tool
   | Question
+  | Unasked
   | { kind: "retry"; id: string; problem: string; pictures: boolean }
   | { kind: "ended"; id: string; problem?: string }
   | { kind: "model"; id: string; model: string; connection: string }
@@ -252,6 +274,7 @@ const NEEDS: Record<Entry["type"], string[]> = {
   dropped: ["id"],
   asks: ["id", "name"],
   settled: ["id", "answer"],
+  unasked: ["id", "name"],
   writing: [],
   line: [],
   more: ["id", "text"],
@@ -480,7 +503,16 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         const { id, name, follows } = entry
         const known = Array.isArray(follows) && follows.every(isText)
         goOn(replyOf(id))
-        items.push({ kind: "tool", id, name, asked: askedFor(id), ...(known && { follows, waits: true }) })
+        const mark = items.findIndex((item) => item.kind === "unasked" && item.tool === id)
+        const [early] = mark < 0 ? [] : items.splice(mark, 1)
+        items.push({
+          kind: "tool",
+          id,
+          name,
+          asked: askedFor(id),
+          ...(early && { unasked: early.id }),
+          ...(known && { follows, waits: true }),
+        })
         break
       }
       case "dropped": {
@@ -507,13 +539,32 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         break
       }
       case "settled": {
-        const index = find(entry.id)
-        const question = items[index]
-        if (question?.kind !== "question") break
         const { answer, reason } = entry
         const settled = reason ? { answer, reason } : { answer }
+        // The conversation shows with the tool itself what became of it.
+        const marked = items.findIndex((item) => item.kind === "tool" && item.unasked === entry.id)
+        const tool = items[marked]
+        if (tool?.kind === "tool") items[marked] = { ...tool, unasked: undefined }
+        const index = find(entry.id)
+        const question = items[index]
+        if (question?.kind === "unasked" && question.tool) items.splice(index, 1)
+        else if (question?.kind === "unasked") items[index] = { ...question, settled }
+        if (question?.kind !== "question") break
         items[index] = { ...question, settled }
         changeTool(question.tool, { asked: settled })
+        break
+      }
+      case "unasked": {
+        const { id, name } = entry
+        if (!entry.subagent) {
+          if (!isText(entry.tool)) break
+          if (find(entry.tool) >= 0) changeTool(entry.tool, { unasked: id })
+          else items.push({ kind: "unasked", id, name, tool: entry.tool })
+          break
+        }
+        const { input, start, length } = entry
+        const did = isRecord(input) ? { input } : isText(start) && typeof length === "number" ? { start, length } : undefined
+        items.push({ kind: "unasked", id, name, ...(did && { did }) })
         break
       }
       case "input":

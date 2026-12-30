@@ -28,9 +28,9 @@ import { memo, type ReactNode } from "react"
 import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 
-import { answerOf, inputs, NO_PICTURES, PICTURES, type PromptFile } from "../../../plugin/src/conversation"
+import { answerOf, inputs, NO_PICTURES, notRun, PICTURES, type PromptFile, UNASKED, whatRan } from "../../../plugin/src/conversation"
 import { inLine, visible } from "../../../plugin/src/text"
-import type { Item, Settled, Tool } from "../conversation"
+import type { Item, Settled, Tool, Unasked } from "../conversation"
 import { size } from "../parts"
 import { FileIcon } from "./prompt-files"
 
@@ -53,6 +53,8 @@ export const ItemView = memo(function ItemView({ item }: { item: Item }) {
       // The agent's own are part of its tools.
       if (!item.subagent || !item.settled) return null
       return <Answered settled={item.settled} about={item.input.command ?? item.name} />
+    case "unasked":
+      return item.tool ? null : <Ran it={item} />
     case "retry":
       return (
         <Alert
@@ -103,6 +105,45 @@ function Answered({ settled, about }: { settled: Settled; about?: unknown }) {
     </Text>
   )
 }
+
+/** What a subagent did without asking. */
+function Ran({ it }: { it: Unasked }) {
+  const all = whatRan(it)
+  const { label } = TOOLS[it.name] ?? { label: it.name }
+  const refused = it.settled?.answer === "refuse"
+  return (
+    <div>
+      <Expandable
+        icon={<IconRobot size={16} />}
+        label={
+          <>
+            Subagent: {inLine(label)}{" "}
+            <Text span inherit ff="monospace" fz="xs">
+              {visible((all.find(([name]) => name === "command") ?? all[0])?.[1] ?? "")}
+            </Text>
+          </>
+        }
+        busy={false}
+        badge={
+          it.settled && (
+            <Badge variant="light" color="gray">
+              {refused ? "Refused" : "Interrupted"}
+            </Badge>
+          )
+        }
+      >
+        <Inputs all={all} />
+      </Expandable>
+      <Note>{it.settled ? notRun(it.settled) : UNASKED}</Note>
+    </div>
+  )
+}
+
+const Note = ({ children }: { children: string }) => (
+  <Text size="sm" c="dimmed" px="sm" py={4} style={{ overflowWrap: "anywhere" }}>
+    {children}
+  </Text>
+)
 
 export function Prompt(prompt: { text: string; from?: string | undefined; files: PromptFile[]; note: string | undefined }) {
   const { text, from, files, note } = prompt
@@ -284,11 +325,11 @@ function ToolView({ tool }: { tool: Tool }) {
       )}
     </Expandable>
   )
-  if (!settled) return row
+  if (!settled && !tool.unasked) return row
   return (
     <div>
       {row}
-      <Answered settled={settled} />
+      {settled ? <Answered settled={settled} /> : <Note>{UNASKED}</Note>}
     </div>
   )
 }

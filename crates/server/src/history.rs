@@ -11,28 +11,44 @@ use crate::{
     redact::Keys,
     shared_calls,
     sleep::FALLS_ASLEEP,
-    team, usage,
+    team, unasked, usage,
 };
 
 pub const LONGEST_ID: usize = 200;
 const LONGEST_TITLE: usize = 200;
 
+/// What became of something that a daemon said about questions.
+#[derive(Default)]
+pub struct Heard {
+    pub added: Vec<Update>,
+    /// The server answered it at once, so the daemon has to hear that.
+    pub answered: bool,
+}
+
 /// Keeps what an agent asks, and what became of it. A daemon that restarted doesn't
-/// know its questions any more, so nobody can answer them.
+/// know its questions any more, so nobody can answer them. If the session works without asking, this
+/// answers at once.
 ///
 /// The server asks about shared tools itself. A daemon can't pretend to, or answer that.
-pub async fn question(pool: &PgPool, session: Uuid, mut entry: Value) -> sqlx::Result<Vec<Update>> {
+pub async fn question(pool: &PgPool, session: Uuid, mut entry: Value) -> sqlx::Result<Heard> {
     if entry["kind"] == shared_calls::KIND {
         entry["kind"] = "unknown".into();
     }
     let mut change = pool.begin().await?;
     if !lock_session(&mut change, session).await? {
-        return Ok(Vec::new());
+        return Ok(Heard::default());
     }
     let id = entry["id"].as_str().unwrap_or_default().to_owned();
     let mut added = Vec::new();
+    let mut answered = false;
+    let alone = entry["type"] == "asks" && unasked::answers(&mut change, session, &entry).await?;
     match entry["type"].as_str() {
-        Some("asks") if !id.is_empty() && id.len() <= LONGEST_ID => {
+        Some("asks") if id.is_empty() || id.len() > LONGEST_ID => {}
+        Some("asks") if alone => {
+            added.extend(unasked::answer(&mut change, session, &id, entry).await?);
+            answered = !added.is_empty();
+        }
+        Some("asks") => {
             let new = sqlx::query(
                 "INSERT INTO session_questions (session_id, id) VALUES ($1, $2)
                  ON CONFLICT DO NOTHING",
@@ -46,13 +62,15 @@ pub async fn question(pool: &PgPool, session: Uuid, mut entry: Value) -> sqlx::R
             }
         }
         Some("settled") => {
-            let open =
-                sqlx::query("DELETE FROM session_questions WHERE session_id = $1 AND id = $2 AND device IS NULL")
-                    .bind(session)
-                    .bind(&id)
-                    .execute(&mut *change)
-                    .await?;
-            if open.rows_affected() == 1 {
+            let shown: Option<bool> = sqlx::query_scalar(
+                "DELETE FROM session_questions WHERE session_id = $1 AND id = $2 AND device IS NULL
+                 RETURNING shown",
+            )
+            .bind(session)
+            .bind(&id)
+            .fetch_optional(&mut *change)
+            .await?;
+            if shown.is_some_and(|shown| unasked::matters(shown, &entry)) {
                 added.extend(add_entry(&mut change, session, None, entry).await?);
             }
         }
@@ -77,7 +95,7 @@ pub async fn question(pool: &PgPool, session: Uuid, mut entry: Value) -> sqlx::R
     }
     usage::wait(&mut change, session).await?;
     change.commit().await?;
-    Ok(added)
+    Ok(Heard { added, answered })
 }
 
 /// Returns it if it was new.

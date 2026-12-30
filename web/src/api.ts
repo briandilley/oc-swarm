@@ -687,6 +687,8 @@ export type Session = {
   delegation: string | null
   /** Which commands still run in the background, in words. An agent that waits for them is "working". */
   background: string | null
+  /** Whether its agents run everything by themselves, instead of asking first. */
+  withoutAsking: boolean
 }
 /** What one agent of a plan does. Names stay after what they belong to is gone. */
 export type PlanTask = {

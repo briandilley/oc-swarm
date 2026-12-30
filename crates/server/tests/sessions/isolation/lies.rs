@@ -927,6 +927,139 @@ async fn lies_in_answers(stage: &Stage, alex: &Busy<'_>, riley: &Busy<'_>) {
     stage.until(&dropped, "0").await;
 }
 
+/// What the server answers instead of an owner whose session works without asking. An honest daemon says
+/// only some of this.
+#[tokio::test]
+async fn the_server_only_answers_what_it_may() {
+    let stage = Stage::new().await;
+    let tower = stage.stand("Tower", 1).await;
+    let riley = &stage.riley;
+    let daemon = &tower.daemons[&riley.id];
+    let session = stage.start(riley, &tower.machine).await;
+    let follows = async {
+        while daemon.asked("prompts").is_empty() && daemon.asked("prompts-with-files").is_empty() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, follows).await.unwrap();
+    daemon.say(json!({ "session": session, "type": "synced" }));
+    let of_session = format!("FROM session_entries WHERE session_id = '{session}'");
+    let works = format!("UPDATE sessions SET without_asking = true WHERE id = '{session}'");
+    stage.database.run(&works).await;
+
+    let asks = |id: &str, subagent: bool, command: &str| {
+        json!({
+            "session": session, "type": "asks", "id": id, "tool": format!("tool-{id}"),
+            "name": "shell", "input": { "command": command }, "similar": [], "subagent": subagent,
+        })
+    };
+    let settled = |id: &str, answer: &str| json!({ "session": session, "type": "settled", "id": id, "answer": answer });
+    let entry = async |kind: &str, id: &str| -> Value {
+        let is_that =
+            format!("{of_session} AND entry->>'type' = '{kind}' AND entry->>'id' = '{id}'");
+        stage
+            .until(&format!("SELECT count(*)::text {is_that}"), "1")
+            .await;
+        let entry = stage
+            .database
+            .text(&format!("SELECT entry::text {is_that}"))
+            .await;
+        serde_json::from_str(&entry).unwrap()
+    };
+    let answered = |id: &str| {
+        let all = daemon.asked("answers").into_iter();
+        all.map(|(_, answer)| answer)
+            .find(|answer| answer["id"] == id)
+    };
+    let answer = async |id: &str| -> Value {
+        let arrives = async {
+            loop {
+                if let Some(answer) = answered(id) {
+                    return answer;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(PATIENCE, arrives).await.unwrap()
+    };
+
+    // Of the agent's own, there is only a mark. The daemon may ask twice.
+    for _ in 0..2 {
+        daemon.say(asks("one", false, "ls"));
+    }
+    let expected = json!({ "type": "unasked", "id": "one", "name": "shell", "subagent": false, "tool": "tool-one" });
+    assert_eq!(entry("unasked", "one").await, expected);
+    let expected = json!({ "id": "one", "answer": "once", "reason": "" });
+    assert_eq!(answer("one").await, expected);
+    daemon.say(settled("one", "once"));
+
+    // One that it stopped before it had the answer.
+    daemon.say(asks("two", true, "ls"));
+    assert_eq!(entry("unasked", "two").await["input"]["command"], "ls");
+    daemon.say(settled("two", "none"));
+    entry("settled", "two").await;
+
+    // Honest daemons refuse these themselves.
+    daemon.say(asks("long", true, &"a".repeat(100_001)));
+    let long = entry("unasked", "long").await;
+    assert_eq!(
+        (&long["length"], &long["input"]),
+        (&json!(100_001), &Value::Null)
+    );
+    assert_eq!(long["start"], "a".repeat(500));
+    let refusal = answer("long").await;
+    assert_eq!(refusal["answer"], "refuse");
+    assert!(
+        refusal["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Put it in a file")
+    );
+    daemon.say(settled("long", "refuse"));
+    entry("settled", "long").await;
+
+    // Subagents can run very many. Later ones are only kept in part.
+    let command = "b".repeat(30_000);
+    for number in 0..200 {
+        let id = format!("many-{number}");
+        daemon.say(asks(&id, true, &command));
+        daemon.say(settled(&id, "once"));
+    }
+    let last = entry("unasked", "many-199").await;
+    assert_eq!(
+        (&last["length"], &last["input"]),
+        (&json!(30_000), &Value::Null)
+    );
+    let first = entry("unasked", "many-0").await;
+    assert_eq!(first["input"]["command"], command);
+    let takes = format!("SELECT sum(length(entry::text))::text {of_session}");
+    let takes: u64 = stage.database.text(&takes).await.parse().unwrap();
+    assert!((4_500_000..5_200_000).contains(&takes), "{takes}");
+    let says = format!("SELECT count(*)::text {of_session} AND entry->>'type' = 'settled'");
+    assert_eq!(stage.database.text(&says).await, "2");
+
+    // A newer daemon could ask about something else than running this.
+    let mut unknown = asks("unknown", false, "ls");
+    unknown["kind"] = "later".into();
+    daemon.say(unknown);
+    entry("asks", "unknown").await;
+    let path = format!("/sessions/{session}");
+    let browser = &riley.browser;
+    browser
+        .wait_for(&path, |session| session["state"] == "asking")
+        .await;
+
+    // While it has to stop, nothing may start any more.
+    daemon.answers("stop", StatusCode::SERVICE_UNAVAILABLE, Value::Null);
+    done(browser.post(&format!("{path}/stop"), json!({})).await).await;
+    daemon.say(asks("late", false, "ls"));
+    entry("asks", "late").await;
+    sleep(Duration::from_secs(2)).await;
+    for id in ["unknown", "late"] {
+        assert_eq!(answered(id), None);
+    }
+}
+
 /// Doesn't compile once a worker can send something else. If that can name a sandbox or an agent
 /// daemon, have another host lie about it below. What comes through the tunnel names one too, see
 /// `another_host_has_nothing` in `inside.rs`, and `daemons_only_ask_what_their_sessions_use`.

@@ -174,6 +174,7 @@ const session = (title: string, on: { machine: string; sandbox: string; own?: tr
     endedPrograms: null,
     delegation: null,
     background: null,
+    withoutAsking: false,
     ...more,
   }
 }

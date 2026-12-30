@@ -50,6 +50,8 @@ mod team;
 mod together;
 #[path = "sessions/told.rs"]
 mod told;
+#[path = "sessions/unasked.rs"]
+mod unasked;
 #[path = "sessions/updates.rs"]
 mod updates;
 #[path = "sessions/usage.rs"]

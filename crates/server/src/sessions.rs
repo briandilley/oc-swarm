@@ -211,7 +211,7 @@ impl Sessions {
             }
         });
         let answered = sqlx::query_as(
-            "SELECT id, answer FROM session_questions WHERE answer IS NOT NULL AND session_id =
+            "SELECT id, answer FROM session_questions WHERE answer IS NOT NULL AND shown AND session_id =
                  (SELECT id FROM sessions WHERE id = $1 AND owner_id = $2)",
         )
         .bind(id)

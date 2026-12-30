@@ -81,6 +81,8 @@ pub struct Session {
     /// Which commands still run in the background, in words. If the agent waits for them, it counts
     /// as working. Its owner can stop them like an agent.
     background: Option<String>,
+    /// Whether its agents run everything by themselves, instead of asking their owner first.
+    without_asking: bool,
 }
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -187,6 +189,7 @@ pub struct Row {
     /// Commands in the background that the agent waits for, and those that it left there on purpose.
     awaited: Option<Vec<String>>,
     left_running: Option<Vec<String>>,
+    without_asking: bool,
     plan_id: Option<Uuid>,
     #[sqlx(flatten)]
     plan: Usable,
@@ -711,6 +714,7 @@ impl Row {
             },
             delegation: row.delegation,
             background,
+            without_asking: row.without_asking,
         }
     }
 }
