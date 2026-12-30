@@ -184,6 +184,8 @@ const mcp = async (method, params) => {
 
 let hooks = {}
 let hasTools = false
+/** What OpenCode adds to the instructions of Claude Code itself. */
+let instructions = ""
 let connected = false
 let model = option("--model") ?? "opus"
 let turn = 0
@@ -367,6 +369,8 @@ async function answer(text) {
       return say(`${person()} heard: ${heard.join(" | ")}`)
     case "EFFORT":
       return say(String(option("--effort")))
+    case "TOLD":
+      return say(instructions)
     case "UNTIL":
       await exists(rest)
       return say("It is there")
@@ -399,6 +403,7 @@ createInterface({ input: process.stdin })
         case "initialize":
           hooks = request.hooks ?? {}
           hasTools = (request.sdkMcpServers ?? []).includes("opencode")
+          instructions = request.appendSystemPrompt ?? ""
           if (existsSync(slow)) return
           if (existsSync(renewFirst)) {
             renewal = renew(Number(readFileSync(renewFirst, "utf8")))

@@ -6,7 +6,7 @@ import assert from "node:assert/strict"
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import net from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { after, afterEach, before, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
@@ -14,11 +14,13 @@ import { build } from "esbuild"
 
 import { alias, settings, threads } from "../threads.mjs"
 import { getPackage } from "./anthropic.mjs"
+import { Whole } from "./whole.mjs"
 
 const HOME_PLAN = "11111111-1111-4111-8111-111111111111"
 const WORK_PLAN = "22222222-2222-4222-8222-222222222222"
 /** Nobody is signed in to these, except in the tests about that. */
 const [THIRD_PLAN, FOURTH_PLAN] = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"]
+const DAEMON = fileURLToPath(new URL("../../target/sandbox/agent-daemon.mjs", import.meta.url))
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
 const built = here("../node_modules/.swarm-claude-tests/")
 const home = realpathSync(mkdtempSync(join(tmpdir(), "claude-plans-")))
@@ -204,6 +206,32 @@ function copies(plan) {
   const files = readdirSync(folder, { recursive: true }).filter((path) => path.endsWith(".jsonl"))
   return files.map((path) => readFileSync(join(folder, path), "utf8"))
 }
+
+test("agents hear what the workspace tells them", async () => {
+  // The whole daemon, because it depends on the order of its plugins.
+  const riley = await new Whole().open()
+  try {
+    const copied = (from, ...to) => {
+      const path = join(riley.home, ...to)
+      mkdirSync(dirname(path), { recursive: true })
+      copyFileSync(from, path)
+      return path
+    }
+    copied(await getPackage(), ".swarm-claude", "sdk.mjs")
+    chmodSync(copied(here("claude.mjs"), ".swarm-claude", "claude"), 0o755)
+    copied(join(folderOf(HOME_PLAN), "config", ".credentials.json"), ".swarm-daemon", "claude", "config", ".credentials.json")
+    await riley.start(DAEMON)
+    await riley.connect({ plan: true })
+    const session = crypto.randomUUID()
+    const folder = join(riley.folders.workspace, session)
+    mkdirSync(folder)
+    writeFileSync(join(folder, "AGENTS.md"), "Always count the penguins.")
+    const entries = await riley.turn(session, "claude: TOLD", [], { model: "opus", plan: true })
+    assert.match(JSON.stringify(entries), /Always count the penguins\./)
+  } finally {
+    await riley.close()
+  }
+})
 
 test("each session works with the login of its plan, also at the same time", async () => {
   const people = [[undefined, "alex"], [HOME_PLAN, "home"], [WORK_PLAN, "work"]]
