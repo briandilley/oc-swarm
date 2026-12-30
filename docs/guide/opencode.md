@@ -113,6 +113,8 @@ If it breaks while you send a prompt or an answer, OpenCode finds out whether th
 for you to send. Files on their way go on by themselves, followed by their prompt. After more than two minutes, nothing goes by
 itself any more.
 
+If the server is gone for good, run `/swarm-sign-out`. Then `/swarm` connects to another one.
+
 ### System notifications
 
 OpenCode can show one while you use another window. Turn that on for OpenCode and the swarm together, in `~/.config/opencode/cli.json`:
