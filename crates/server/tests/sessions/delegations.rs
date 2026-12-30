@@ -1141,7 +1141,7 @@ fn commands_of_two(place: &Place) -> Value {
 async fn an_approval_says_which_agents_work_without_asking() {
     let place = Place::new().await;
     let riley = &place.home.riley;
-    let laptop = Laptop::new(&place).await;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
     let plan = place.propose(&laptop, commands_of_two(&place)).await;
     let shown = riley.json(&plan).await;
     let task = &shown["tasks"][0];

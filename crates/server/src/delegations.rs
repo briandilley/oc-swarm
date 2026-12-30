@@ -849,6 +849,9 @@ impl Delegations {
                 "Nothing was sent to agent {number}. The reason: {}",
                 full.reason
             )),
+            Err(Denied::Unread(_)) => Err(format!(
+                "Nothing was sent to agent {number}. The reason: {UNREAD}"
+            )),
         })
     }
 
