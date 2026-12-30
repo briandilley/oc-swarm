@@ -95,8 +95,12 @@ curl -fsS -o /dev/null -H 'accept: application/vnd.oci.image.index.v1+json' "htt
   curl -fsS "http://127.0.0.1:$port/v2/alex/oc-swarm/server/tags/list" | grep -q '"9.9.9"' || wrong "the server has no name"
 # What GitHub proves is for exactly the images of the version.
 deploy/ready-made/named 9.9.9 "$lines" "$registry" > "$folder/said" 2>&1 || wrong "a name has other images"
-[ "$(sort "$folder/said")" = "$(sed -nE 's/^download (server|builder|phones|tools) [a-z0-9]+ sha256:([0-9a-f]+) .*/\2  \1-9.9.9/p' "$lines" | sort)" ] ||
-  wrong "the names have other checksums"
+# The registry says itself which checksum each name has.
+for one in server builder phones tools; do
+  curl -fsSI -H 'accept: application/vnd.oci.image.index.v1+json' -H 'accept: application/vnd.oci.image.manifest.v1+json' \
+    "http://127.0.0.1:$port/v2/alex/oc-swarm/$one/manifests/9.9.9" | tr -d '\r' |
+    awk -v name="$one-9.9.9" 'tolower($1) == "docker-content-digest:" { print substr($2, 8) "  " name }'
+done | cmp -s - "$folder/said" || wrong "the names have other checksums"
 sed 's/^\(download server [a-z0-9]* sha256:\)..../\10000/' "$lines" > "$folder/other"
 ! deploy/ready-made/named 9.9.9 "$folder/other" "$registry" > "$folder/said" 2>&1 || wrong "a name with another image counts"
 grep -qF "The name server:9.9.9 has other images than the version." "$folder/said" || wrong "it doesn't say which name is wrong"

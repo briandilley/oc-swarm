@@ -5,18 +5,16 @@
 # this looks whether it has exactly the images of those lines. .github/workflows/publish.yml runs it once a version is out.
 set -eu
 version=$1 lines=$2 registry=${3:-ghcr.io/briandilley/oc-swarm}
+list=$(mktemp)
+trap 'rm -f "$list"' EXIT
 for name in server builder phones tools; do
   wanted=$(sed -nE "s/^download $name [a-z0-9]+ (sha256:[0-9a-f]{64}) [0-9]+\$/\1/p" "$lines" | sort)
   [ -n "$wanted" ] || { echo "There is no $name in $lines." >&2; exit 1; }
-  sum=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$registry/$name:$version")
-  # With one kind of processor, the name is for that image itself.
-  if [ "$sum" = "$wanted" ]; then
-    has=$sum
-  else
-    # By its checksum, so that nobody can give the name to another one in between.
-    has=$(docker buildx imagetools inspect --raw "$registry/$name@$sum" | grep -oE '"digest": *"sha256:[0-9a-f]{64}"' |
-      cut -d '"' -f 4 | sort)
-  fi
-  [ "$has" = "$wanted" ] || { echo "The name $name:$version has other images than the version." >&2; exit 1; }
-  echo "${sum#sha256:}  $name-$version"
+  # Asked for only once, so the checksum and the images are of the same thing, also if the name changes meanwhile.
+  docker buildx imagetools inspect --raw "$registry/$name:$version" > "$list"
+  sum=$(sha256sum < "$list" | cut -d ' ' -f 1)
+  # With one kind of processor, the name can be for that image itself.
+  [ "sha256:$sum" = "$wanted" ] || [ "$(grep -oE '"digest": *"sha256:[0-9a-f]{64}"' "$list" | cut -d '"' -f 4 | sort)" = "$wanted" ] ||
+    { echo "The name $name:$version has other images than the version." >&2; exit 1; }
+  echo "$sum  $name-$version"
 done
