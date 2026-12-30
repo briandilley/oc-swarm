@@ -309,6 +309,7 @@ pub const THEIRS: &[(&str, &str)] = &[
     ("PATCH /api/passkeys/{passkey}", TITLE),
     ("DELETE /api/passkeys/{passkey}", ""),
     ("DELETE /api/previews/{preview}", ""),
+    ("DELETE /api/previews/{preview}/inside", ""),
     ("GET /api/sandboxes/{sandbox}", ""),
     ("PATCH /api/sandboxes/{sandbox}", r#"{"running":false}"#),
     (

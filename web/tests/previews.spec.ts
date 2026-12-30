@@ -58,7 +58,7 @@ test("Riley opens and closes a preview on the sandbox's page", async () => {
   await ports.getByRole("button", { name: "Close port 3000" }).click()
   await expect(ports.getByRole("button", { name: "Open port 3000" })).toBeVisible()
   await tab.reload()
-  await expect(tab.getByText("This preview is closed.")).toBeVisible()
+  await expect(tab.getByText("This preview is closed")).toBeVisible()
 
   // Another sandbox says which previews it closes. This is as wide as a phone.
   const blog = await riley.sandbox("Blog")
@@ -70,7 +70,7 @@ test("Riley opens and closes a preview on the sandbox's page", async () => {
   await page.screenshot({ path: "test-results/preview-other-phone.png" })
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
   await (await open("Open preview")).close()
-  await expect(early.getByText("This preview is closed.")).toBeVisible({ timeout: 15_000 })
+  await expect(early.getByText("This preview is closed")).toBeVisible({ timeout: 15_000 })
   await page.screenshot({ path: "test-results/previews-phone.png", fullPage: true })
 
   // A browser that opens no tab and refuses WebSockets, as older phones may.
@@ -90,6 +90,334 @@ test("Riley opens and closes a preview on the sandbox's page", async () => {
   const linked = context.waitForEvent("page")
   await ports.getByRole("link", { name: "Open the preview" }).click()
   await expect((await linked).getByText("Nothing answers on port 8001.")).toBeVisible({ timeout: 15_000 })
+  for (const one of context.pages()) if (one !== riley.page) await one.close()
+})
+
+test("Riley sees their site next to a session", async () => {
+  const { session, sandbox: garden } = await riley.session("Garden")
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${swarm.url}${session}`)
+  const chat = page.getByRole("log", { name: "Conversation" })
+  const panel = page.getByRole("region", { name: "Preview" })
+  const site = page.frameLocator("iframe")
+  const works = site.getByRole("heading", { name: "It works" })
+  const dialog = page.getByRole("dialog")
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).click()
+  const width = async (part: typeof panel) => (await part.boundingBox())!.width
+  // The program listens already. Nothing opens by itself.
+  await page.waitForTimeout(6000)
+  await expect(panel).toHaveCount(0)
+  await press("Show preview")
+  await expect(dialog.getByText("A preview can reach devices in your home network more easily than a website can.")).toBeVisible()
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await expect(panel).toHaveCount(0)
+  await press("Show preview")
+  await dialog.getByRole("button", { name: "Open preview" }).click()
+  await expect(works).toBeVisible({ timeout: 15_000 })
+  expect(await width(panel)).toBeGreaterThan(await width(chat))
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: "test-results/session-preview.png" })
+
+  // The site can't lead the page elsewhere, not even after a click, or through a window that it opened.
+  await works.evaluate((heading) => {
+    const away = "about:blank#away"
+    heading.addEventListener("click", () => {
+      const tried: string[] = []
+      const attempt = (what: string, run: () => unknown) => {
+        try {
+          run()
+          tried.push(what)
+        } catch {
+          tried.push(`${what} refused`)
+        }
+      }
+      attempt("page", () => (top!.location.href = away))
+      attempt("window", () => Object.assign(window, { opened: open("about:blank") }))
+      const { opened } = window as unknown as { opened: Window & typeof globalThis }
+      attempt("from the window", () => opened.eval(`opener.parent.location.href = "${away}"`))
+      const own = document.body.appendChild(document.createElement("a"))
+      Object.assign(own, { href: away, target: "_top" })
+      own.click()
+      own.remove()
+      document.title = tried.join(", ")
+    }, { once: true })
+  })
+  const pops = context.waitForEvent("page")
+  await works.click()
+  const popped = await pops
+  await expect.poll(() => works.evaluate(() => document.title)).toBe("page refused, window, from the window refused")
+  // Later too, after a click in that window.
+  await popped.evaluate(() => {
+    document.body.textContent = "Press"
+    document.body.addEventListener("click", () => {
+      try {
+        opener.parent.location.href = "about:blank#away"
+        document.title = "went"
+      } catch {
+        document.title = "refused"
+      }
+    })
+  })
+  await popped.getByText("Press").click()
+  expect(await popped.title()).toBe("refused")
+  await popped.close()
+  await page.waitForTimeout(500)
+  expect(page.url()).toBe(`${swarm.url}${session}`)
+  await expect(works).toBeVisible()
+
+  // Each side can go. The site goes on as it was meanwhile.
+  const mark = () => site.locator("body").evaluate(() => void Object.assign(window, { mark: "here" }))
+  const marked = () => site.locator("body").evaluate(() => (window as { mark?: string }).mark)
+  await mark()
+  const narrow = await width(panel)
+  await press("Hide chat")
+  await expect(chat).toBeHidden()
+  expect(await width(panel)).toBeGreaterThan(narrow + 300)
+  await page.screenshot({ path: "test-results/session-preview-only.png" })
+  await press("Show chat")
+  await expect(page.getByRole("textbox", { name: "Prompt" })).toBeInViewport()
+  await press("Hide preview")
+  await expect(panel).toBeHidden()
+  await press("Show preview")
+  await expect(works).toBeVisible()
+  expect(await marked()).toBe("here")
+  // On a phone, one at a time.
+  await page.setViewportSize({ width: 375, height: 700 })
+  const shows = (what: string) => page.getByRole("radiogroup", { name: "What to show" }).getByText(what, { exact: true }).click()
+  await expect(works).toBeVisible()
+  await expect(chat).toBeHidden()
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: "test-results/session-preview-phone.png" })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await shows("Chat")
+  await expect(chat).toBeVisible()
+  await expect(panel).toBeHidden()
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: "test-results/session-preview-phone-chat.png" })
+  await shows("Preview")
+  expect(await marked()).toBe("here")
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(chat).toBeVisible()
+
+  // Without the warning now, and once more after the page came again.
+  await press("Reload preview")
+  await expect.poll(() => marked().catch(() => "gone")).toBe(undefined)
+  await expect(dialog).toHaveCount(0)
+  await page.reload()
+  await expect(panel).toHaveCount(0)
+  await press("Show preview")
+  await expect(works).toBeVisible({ timeout: 15_000 })
+  await expect(dialog).toHaveCount(0)
+
+  // A tab has cookies of its own. Neither ends the other.
+  const opened = context.waitForEvent("page")
+  await press("Open in tab")
+  const tab = await opened
+  await expect(tab.getByRole("heading", { name: "It works" })).toBeVisible({ timeout: 15_000 })
+  const seen = () => fetch("/seen").then(({ status }) => status)
+  expect([await tab.evaluate(seen), await site.locator("body").evaluate(seen)]).toEqual([200, 200])
+  await press("Close preview")
+  await expect(panel).toHaveCount(0)
+  await page.waitForTimeout(1000)
+  const left = async () => (await riley.send("GET", "/previews")).open.length
+  expect(await left()).toBe(1)
+  expect(await tab.evaluate(seen)).toBe(200)
+  await tab.close()
+
+  // The program ends. Only a press sends the agent something.
+  const prompts: string[] = []
+  page.on("request", (request) => request.url().endsWith("/prompts") && prompts.push(request.postDataJSON().text))
+  await press("Show preview")
+  await expect(works).toBeVisible({ timeout: 15_000 })
+  await riley.runs(garden, "pkill nc")
+  await expect(panel.getByText("Nothing answers on port 3000 now")).toBeVisible({ timeout: 15_000 })
+  await page.screenshot({ path: "test-results/session-preview-quiet.png" })
+  await press("Close preview")
+  await press("Show preview")
+  await expect(panel.getByText("Nothing is running yet.")).toBeVisible()
+  await page.screenshot({ path: "test-results/session-preview-nothing.png" })
+  expect(prompts).toEqual([])
+  await press("Ask the agent to start the site")
+  await expect(panel.getByText("The agent has your prompt.")).toBeVisible()
+  expect(prompts).toEqual([expect.stringContaining("Start this project's development server")])
+  await expect(chat.getByRole("article", { name: "Your prompt" })).toHaveCount(2)
+  // It runs again, and still nothing opens by itself.
+  await riley.serves(garden)
+  await expect(panel.getByRole("button", { name: "Show port 3000" })).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator("iframe")).toHaveCount(0)
+  await press("Show port 3000")
+  await expect(works).toBeVisible({ timeout: 15_000 })
+
+  await page.close()
+})
+
+test("a hostile page can't show or use a preview", async () => {
+  const sandbox = await riley.sandbox("Wanted")
+  const page = await context.newPage()
+  await page.goto(swarm.url)
+  const inside = await riley.inside(sandbox, page)
+  const { origin } = new URL(inside.url())
+  const cookies = await context.cookies(origin)
+  const own = cookies.find(({ name }) => name === "__Host-preview-inside")!
+  expect(own).toMatchObject({ httpOnly: true, secure: true, sameSite: "None", partitionKey: expect.any(String) })
+
+  // As in a browser that doesn't know `Partitioned`, and sends it from every site.
+  const { partitionKey: _, ...everywhere } = own as typeof own & { partitionKey: string }
+  await context.addCookies([everywhere])
+  const asked: { url: string; status: number }[] = []
+  context.on("response", (response) => {
+    if (response.url().startsWith(origin)) asked.push({ url: response.url().slice(origin.length), status: response.status() })
+  })
+  const { url: link } = await riley.send("POST", `${sandbox}/previews`, { port: 3000, embedded: true })
+  // Chromium asks before such a page reaches a private address. Riley allowed it, so only the server is left to refuse.
+  await context.grantPermissions(["local-network-access"], { origin: "https://evil.test" })
+  const evil = await context.newPage()
+  await evil.route("https://evil.test/", (route) =>
+    route.fulfill({ contentType: "text/html", body: `<h1>Win a prize</h1><iframe name=site src="${origin}/"></iframe><iframe name=link src="${link}"></iframe><img src="${origin}/seen">` }),
+  )
+  await evil.goto("https://evil.test/")
+  await evil.waitForTimeout(1500)
+  for (const frame of evil.frames().slice(1)) expect(await frame.evaluate(() => document.body.innerText).catch(() => "")).not.toMatch(/It works|Opening/)
+  const tried = await evil.evaluate(async (origin) => {
+    const result = (test: Promise<unknown>) => test.then(String, (error: Error) => error.name)
+    const socket = new WebSocket(`${origin.replace("https", "wss")}/live`)
+    const live = new Promise((done) => {
+      socket.onmessage = () => done("hello")
+      socket.onerror = () => done("refused")
+    })
+    return {
+      read: await result(fetch(`${origin}/seen`, { credentials: "include" })),
+      sent: await result(fetch(`${origin}/upload`, { method: "POST", mode: "no-cors", credentials: "include", body: "x" }).then(({ type }) => type)),
+      live: await live,
+    }
+  }, origin)
+  expect(tried).toEqual({ read: "TypeError", sent: "opaque", live: "refused" })
+  // Nor may it lead Riley there.
+  const opened = context.waitForEvent("page")
+  await evil.evaluate((origin) => void window.open(`${origin}/`), origin)
+  const led = await opened
+  await expect(led.getByText("This request came from another site.")).toBeVisible()
+  await led.close()
+  expect(asked.length).toBeGreaterThanOrEqual(5)
+  // All of it got there, and only the link itself was good. That stays unused.
+  expect(asked.filter(({ status }) => status !== 403)).toEqual([{ url: new URL(link).pathname, status: 200 }])
+  await evil.close()
+
+  await context.clearCookies({ name: "__Host-preview-inside", domain: own.domain })
+  await page.close()
+})
+
+test("what a sandbox leaves inside the swarm's page is gone for the next one", async () => {
+  const [first, second] = [await riley.sandbox("Before"), await riley.sandbox("After")]
+  const page = await context.newPage()
+  await page.goto(swarm.url)
+  const leave = () => {
+    localStorage.setItem("left", "behind")
+    document.cookie = "left=1; Secure; Path=/; SameSite=None; Partitioned"
+    document.cookie = "wide=1; Secure; Path=/; SameSite=None"
+  }
+  const found = async () => [localStorage.length, document.cookie, (await (await fetch("/seen")).text()).includes("=")]
+  const before = await riley.inside(first, page)
+  const { origin } = new URL(before.url())
+  await before.evaluate(leave)
+  expect(await before.evaluate(found)).toEqual([1, expect.stringContaining("left=1"), true])
+  // Then only in tabs, which can't clear what is inside the page.
+  await (await riley.preview(first)).evaluate(leave)
+  for (let n = 0; n < 9; n++) {
+    const next = await riley.inside(n % 2 ? first : second, page)
+    expect(await next.evaluate(found), `${n}`).toEqual([0, "", false])
+    if (n && new URL(next.url()).origin === origin) break
+    await next.evaluate(leave)
+  }
+  for (const one of context.pages()) if (one !== riley.page) await one.close()
+})
+
+test("the page next to a session says so if the browser doesn't show a preview there", async () => {
+  const { session, sandbox } = await riley.session("Hidden")
+  let page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${swarm.url}${session}`)
+  // As if the browser hadn't accepted the certificate of previews yet.
+  const inside = (url: URL) => url.port !== new URL(swarm.url).port
+  await page.route(inside, (route) => route.abort("connectionrefused"))
+  await page.getByRole("button", { name: "Show preview" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByText("It can only do that in a tab")).toBeVisible()
+  await dialog.getByRole("button", { name: "Open preview" }).click()
+  const panel = page.getByRole("region", { name: "Preview" })
+  await expect(panel.getByText("Your browser doesn't show the preview here")).toBeVisible({ timeout: 20_000 })
+  await page.screenshot({ path: "test-results/session-preview-refused.png" })
+  // Riley accepts it in a tab. Then it works here too.
+  await page.unroute(inside)
+  const opened = context.waitForEvent("page")
+  await panel.getByRole("button", { name: "Open in tab" }).click()
+  await expect((await opened).getByRole("heading", { name: "It works" })).toBeVisible({ timeout: 15_000 })
+  await expect(page.frameLocator("iframe").getByRole("heading", { name: "It works" })).toBeVisible({ timeout: 15_000 })
+  await expect(panel.getByText("Your browser doesn't show the preview here")).toHaveCount(0)
+
+  // It can't lead the swarm's own page elsewhere, not even after a click.
+  const site = page.frameLocator("iframe").locator("body")
+  await site.click()
+  await site.evaluate(() => {
+    try {
+      window.top!.location.href = "https://evil.test/"
+    } catch {}
+  })
+  await page.waitForTimeout(500)
+  expect(new URL(page.url()).origin).toBe(swarm.url)
+
+  // Another sandbox closes it, and says so first.
+  const next = await riley.session("Next")
+  const before = page
+  page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${swarm.url}${next.session}`)
+  await page.getByRole("button", { name: "Show preview" }).click()
+  const asks = page.getByRole("dialog")
+  await expect(asks.getByText("This closes your previews of Session sandbox")).toBeVisible()
+  await asks.getByRole("button", { name: "Open preview" }).click()
+  // The other page doesn't wait until someone looks at it.
+  await expect(before.locator("iframe")).toHaveCount(0, { timeout: 2_000 })
+  await expect(panel.getByText("This preview was closed.")).toBeVisible()
+  await expect(panel.getByRole("button", { name: "Open in tab" })).toHaveCount(0)
+  // It knows at once that opening one again would close the other in turn.
+  await panel.getByRole("button", { name: "Show port 3000" }).click()
+  await expect(before.getByRole("dialog").getByText(/^This closes your previews of/)).toBeVisible()
+  await before.getByRole("button", { name: "Cancel" }).click()
+  const works = page.frameLocator("iframe").getByRole("heading", { name: "It works" })
+  await expect(works).toBeVisible({ timeout: 15_000 })
+  const now = page.getByRole("region", { name: "Preview" })
+  // Closed by something that no page here did, while nobody looks and the server can't be reached for a moment.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true })
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+  let failed = 0
+  await page.route("**/api/previews", (route) => {
+    failed += 1
+    return route.abort()
+  })
+  // One may be from the frame's own check, and the next from a page that then waits for someone to look.
+  await expect.poll(() => failed, { timeout: 25_000 }).toBeGreaterThan(2)
+  await page.unroute("**/api/previews")
+  await riley.send("POST", `${sandbox}/previews`, { port: 3000 })
+  await expect(now.getByText("This preview was closed.")).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator("iframe")).toHaveCount(0)
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "visibilityState")
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+  await now.getByRole("button", { name: "Show port 3000" }).click()
+  await asks.getByRole("button", { name: "Open preview" }).click()
+  await expect(works).toBeVisible({ timeout: 15_000 })
+  // The session ends with its sandbox, and the page in there with it.
+  await riley.send("DELETE", next.sandbox)
+  await expect(page.locator("iframe")).toHaveCount(0, { timeout: 15_000 })
+  await expect(now.getByText("This preview was closed.")).toBeVisible()
+  await expect(now.getByRole("button")).toHaveCount(2)
+  await now.getByRole("button", { name: "Close preview" }).click()
+  await expect(now).toHaveCount(0)
   for (const one of context.pages()) if (one !== riley.page) await one.close()
 })
 

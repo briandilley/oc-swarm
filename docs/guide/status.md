@@ -37,6 +37,8 @@ stand-ins for services that need someone's own account. This page says which is 
 - Building and trying a newer OpenCode version from the real npm registry
 - Sign-in with Keycloak, Authentik and Authelia
 - Previews and phones behind Caddy and nginx
+- A preview next to a session's conversation in Chromium on Linux: a plain HTML page, a new React project with Vite, and a new Expo
+  project's web version. Changes of the code appeared by themselves in the last two
 - Requests to a small model in a real Ollama through the server, with tools, but not yet a whole agent's work
 
 ## Tested, but only with a stand-in
@@ -69,6 +71,7 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - A database's client through the proxy, with a Mac as the host
 - OpenCode Mobile on Android
 - Files from OpenCode Mobile on a real phone. Our tests play the app, whose requests are known from its source
+- A preview next to a session's conversation in Safari or Firefox, on a real phone, or after a real question about its certificate
 - OpenCode Desktop. It doesn't load the plugin
 
 ## Planned

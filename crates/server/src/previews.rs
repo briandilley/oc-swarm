@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep_until};
 use url::{Host, Url};
 use uuid::Uuid;
 
@@ -98,6 +98,38 @@ impl Addresses {
         url.set_host(Some(&swarm)).ok()?;
         Some(url)
     }
+
+    /// What the swarm's own page may show inside it, for its content security policy. Nothing if there
+    /// are no previews.
+    ///
+    /// Those policies have no way to write an IPv6 address, which previews without a name have. So
+    /// they only say the port then.
+    pub fn frame_sources(&self) -> Option<String> {
+        let scheme = if self.secure { "https" } else { "http" };
+        let host = self.second.as_ref().map_or("*", |second| &second.name);
+        let all = self.ports.iter();
+        let all: Vec<_> = all
+            .map(|port| format!("{scheme}://{host}:{port}"))
+            .collect();
+        (!all.is_empty()).then(|| all.join(" "))
+    }
+}
+
+/// Where a browser shows a preview. It keeps other cookies for each, and most keep other data too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Within {
+    Tab,
+    /// Inside the swarm's page, next to a session.
+    Swarm,
+}
+
+/// Who asks for a preview, and how.
+pub struct Asked<'a> {
+    /// What their browser calls the swarm, with the port.
+    pub host: &'a str,
+    /// Where the page is that asks. Only that one may show the preview inside it.
+    pub origin: Option<Arc<str>>,
+    pub within: Within,
 }
 
 /// The IPv4 address behind a host that only previews have.
@@ -120,7 +152,9 @@ pub struct Previews {
 /// What one browser shows.
 struct Shown {
     sandbox: Uuid,
-    /// What the browser keeps in a cookie, for all of its previews.
+    /// The swarm's page that may show them inside it.
+    swarm: Option<Arc<str>>,
+    /// What the browser keeps in a cookie for all of its previews, or in one for each of [`Within`].
     token: Token,
     /// One for each of the server's ports.
     places: Vec<Option<Place>>,
@@ -131,11 +165,31 @@ struct Shown {
 struct Place {
     opened: Uuid,
     port: u16,
+    tab: Seen,
+    embedded: Seen,
+}
+
+/// How far a browser is with a preview, in a tab or inside the swarm's page.
+#[derive(Default)]
+struct Seen {
+    /// The hash of the last link, if nobody followed it, and until when that works.
     link: Option<(Vec<u8>, Instant)>,
     /// Whether the browser forgot what an earlier sandbox had there.
     clean: bool,
-    /// Whether the browser came here with the last link.
+    /// Whether it got there with the last link. In a tab, the server doesn't know more than that it
+    /// came. Inside the page, it has also kept the cookie.
     arrived: bool,
+    /// Whether it ever got there. A tab from an earlier link may still be open.
+    was_there: bool,
+}
+
+impl Place {
+    fn seen(&mut self, within: Within) -> &mut Seen {
+        match within {
+            Within::Tab => &mut self.tab,
+            Within::Swarm => &mut self.embedded,
+        }
+    }
 }
 
 /// What a page needs to know about previews.
@@ -162,6 +216,7 @@ struct Open {
     sandbox_id: Uuid,
     port: u16,
     arrived: bool,
+    embedded: bool,
 }
 
 /// A new preview.
@@ -171,11 +226,13 @@ pub struct Preview {
 }
 
 /// What a request to a preview leads to.
-#[derive(Clone, Copy)]
 pub struct Target {
     opened: Uuid,
     /// Of the program in the sandbox.
     pub port: u16,
+    pub within: Within,
+    /// The swarm's page that may show it inside.
+    pub swarm: Option<Arc<str>>,
 }
 
 impl Previews {
@@ -200,7 +257,8 @@ impl Previews {
                 id: place.opened,
                 sandbox_id: shown.sandbox,
                 port: place.port,
-                arrived: place.arrived,
+                arrived: place.tab.arrived,
+                embedded: place.embedded.arrived,
             };
             let places = shown.places.iter().flatten();
             places
@@ -217,14 +275,17 @@ impl Previews {
         }
     }
 
-    /// Shows a port to the browser that asks, which knows the swarm as `host`. Ends its previews of
-    /// other sandboxes.
+    /// Shows a port to the browser that asks. Ends its previews of other sandboxes.
     pub async fn open(
         &self,
         by: &SignedIn,
         sandbox: Uuid,
         port: u16,
-        host: &str,
+        Asked {
+            host,
+            origin,
+            within,
+        }: Asked<'_>,
     ) -> sqlx::Result<Result<Preview, Denied>> {
         if self.addresses.ports.is_empty() {
             return Ok(Denied::unavailable("This server can't show previews."));
@@ -242,11 +303,12 @@ impl Previews {
         let place = Place {
             opened,
             port,
-            link: Some((link.hash(), Instant::now() + LINK_LASTS)),
-            clean: false,
-            arrived: false,
+            tab: Seen::default(),
+            embedded: Seen::default(),
         };
-        let Some((id, n)) = self.place(by.id, sandbox, place) else {
+        let until = Instant::now() + LINK_LASTS;
+        let new = (within, (link.hash(), until));
+        let Some((id, n)) = self.place(by.id, sandbox, origin, place, new) else {
             self.opened.close(opened);
             let most = self.addresses.ports.len();
             return Ok(Err(Denied::Unavailable(format!(
@@ -262,7 +324,14 @@ impl Previews {
     }
 
     /// Finds a place for a port. Returns what is open there, and which place it is.
-    fn place(&self, browser: Uuid, sandbox: Uuid, mut new: Place) -> Option<(Uuid, usize)> {
+    fn place(
+        &self,
+        browser: Uuid,
+        sandbox: Uuid,
+        swarm: Option<Arc<str>>,
+        mut new: Place,
+        (within, link): (Within, (Vec<u8>, Instant)),
+    ) -> Option<(Uuid, usize)> {
         let is_open = |place: &Option<Place>| {
             let place = place.as_ref();
             place.is_some_and(|place| self.opened.is_open(place.opened))
@@ -272,10 +341,12 @@ impl Previews {
         let most = self.addresses.ports.len();
         let shown = all.entry(browser).or_insert_with(|| Shown {
             sandbox,
+            swarm: None,
             token: Token::new(),
             places: (0..most).map(|_| None).collect(),
             next: usize::from(Uuid::new_v4().as_bytes()[0]) % most,
         });
+        shown.swarm = swarm;
         if shown.sandbox != sandbox {
             for place in shown.places.iter_mut().filter_map(Option::take) {
                 self.opened.close(place.opened);
@@ -291,8 +362,9 @@ impl Previews {
         });
         if let Some((n, place)) = same {
             self.opened.close(new.opened);
-            place.link = new.link;
-            place.arrived = false;
+            let seen = place.seen(within);
+            seen.link = Some(link);
+            seen.arrived = false;
             return Some((place.opened, n));
         }
         let n = (0..most)
@@ -300,7 +372,11 @@ impl Previews {
             .find(|n| !is_open(&shown.places[*n]))?;
         shown.next = (n + 1) % most;
         // This sandbox may have had it before.
-        new.clean = shown.places[n].as_ref().is_some_and(|place| place.clean);
+        if let Some(before) = &shown.places[n] {
+            new.tab.clean = before.tab.clean;
+            new.embedded.clean = before.embedded.clean;
+        }
+        new.seen(within).link = Some(link);
         let id = new.opened;
         shown.places[n] = Some(new);
         Some((id, n))
@@ -317,49 +393,110 @@ impl Previews {
         found
     }
 
-    /// Whether the browser has to forget something before it follows a link, or nothing if the
-    /// link doesn't work. The cookie says whether it shows this sandbox already.
-    pub fn look_at_link(&self, n: usize, link: &str, cookie: Option<&str>) -> Option<Forget> {
+    /// Closes one that the swarm's page showed inside it, unless this browser also had it in a tab. If a tab
+    /// may still be on its way, that decides. Returns false if this browser has no such preview.
+    pub fn close_inside(&self, by: &SignedIn, id: Uuid) -> bool {
         let mut all = self.all();
-        let shown = with_link(&mut all, n, link)?;
-        let place = shown.places[n].as_ref()?;
-        Some(Forget {
-            cookies: cookie.is_none_or(|cookie| !fits(shown, cookie)),
-            data: !place.clean,
-        })
+        let shown = all.get_mut(&by.id).into_iter();
+        let mut places = shown.flat_map(|shown| shown.places.iter_mut().flatten());
+        let Some(place) = places.find(|place| place.opened == id) else {
+            return false;
+        };
+        place.embedded.link = None;
+        place.embedded.arrived = false;
+        if place.tab.was_there {
+            return true;
+        }
+        let link = place.tab.link.as_ref().map(|(_, until)| *until);
+        let Some(until) = link.filter(|until| Instant::now() < *until) else {
+            self.opened.close(id);
+            return true;
+        };
+        let (previews, browser) = (self.clone(), by.id);
+        tokio::spawn(async move {
+            sleep_until(until).await;
+            previews.close_unseen(browser, id);
+        });
+        true
     }
 
-    /// Notes that a browser came here with a link, whatever happens to it after that.
-    pub fn arrived(&self, n: usize, link: &str) {
-        let mut all = self.all();
-        if let Some(place) = with_link(&mut all, n, link).and_then(|shown| shown.places[n].as_mut())
-        {
-            place.arrived = true;
+    /// Closes one that nobody has ever seen in a tab, nor sees inside the swarm's page now.
+    fn close_unseen(&self, browser: Uuid, id: Uuid) {
+        let all = self.all();
+        let shown = all.get(&browser).into_iter();
+        let mut places = shown.flat_map(|shown| shown.places.iter().flatten());
+        let Some(place) = places.find(|place| place.opened == id) else {
+            return;
+        };
+        // A later link keeps it open, like any that somebody asks for.
+        let waits = |seen: &Seen| {
+            let link = seen.link.as_ref();
+            link.is_some_and(|(_, until)| Instant::now() < *until)
+        };
+        let is_seen = place.tab.was_there || place.embedded.arrived;
+        if !is_seen && !waits(&place.tab) && !waits(&place.embedded) {
+            self.opened.close(id);
         }
     }
 
-    /// Uses up a link. Returns what the browser has to keep.
-    pub fn follow_link(&self, n: usize, link: &str) -> Option<String> {
+    /// Notes that a browser came here with a link, whatever happens to it after that. Returns nothing
+    /// if the link doesn't work. The cookie says whether the browser shows this sandbox already.
+    pub fn look_at_link<'a>(
+        &self,
+        n: usize,
+        link: &str,
+        cookie: impl FnOnce(Within) -> Option<&'a str>,
+    ) -> Option<Looked> {
         let mut all = self.all();
-        let shown = with_link(&mut all, n, link)?;
-        let place = shown.places[n].as_mut()?;
-        place.link = None;
-        place.clean = true;
+        let (shown, within) = with_link(&mut all, n, link)?;
+        let forget_cookies = cookie(within).is_none_or(|cookie| !fits(shown, cookie));
+        let swarm = shown.swarm.clone();
+        let seen = shown.places[n].as_mut()?.seen(within);
+        seen.arrived |= within == Within::Tab;
+        seen.was_there |= within == Within::Tab;
+        Some(Looked {
+            within,
+            swarm,
+            forget_cookies,
+            forget_data: !seen.clean,
+        })
+    }
+
+    /// Uses up a link for this. Returns what the browser has to keep.
+    pub fn follow_link(&self, n: usize, link: &str, within: Within) -> Option<String> {
+        let mut all = self.all();
+        let (shown, _) = with_link(&mut all, n, link).filter(|(_, is_for)| *is_for == within)?;
+        let seen = shown.places[n].as_mut()?.seen(within);
+        seen.link = None;
+        seen.clean = true;
         Some(shown.token.reveal().to_owned())
     }
 
     /// What a browser with this cookie sees at one of the server's ports.
-    pub fn find(&self, n: usize, cookie: &str) -> Option<Target> {
+    pub fn find(&self, n: usize, cookie: &str, within: Within) -> Option<Target> {
         let all = self.all();
         let shown = all.values().find(|shown| fits(shown, cookie))?;
         let place = shown.places[n].as_ref()?;
         Some(Target {
             opened: place.opened,
             port: place.port,
+            within,
+            swarm: shown.swarm.clone(),
         })
     }
 
-    pub async fn connect(&self, target: Target) -> Result<Connection, NoConnection> {
+    /// Notes that the swarm's page shows this inside it. Only a browser that keeps the cookie there gets
+    /// this far.
+    pub fn is_embedded(&self, target: &Target) {
+        let mut all = self.all();
+        let places = all.values_mut().flat_map(|shown| &mut shown.places);
+        let place = places.flatten().find(|place| place.opened == target.opened);
+        if let Some(place) = place {
+            place.embedded.arrived = true;
+        }
+    }
+
+    pub async fn connect(&self, target: &Target) -> Result<Connection, NoConnection> {
         self.opened.connect(target.opened).await
     }
 }
@@ -367,22 +504,41 @@ impl Previews {
 /// Where a link leads.
 pub const OPEN: &str = "/.swarm-preview/open/";
 
-pub struct Forget {
-    pub cookies: bool,
-    pub data: bool,
+/// What a link is for.
+pub struct Looked {
+    pub within: Within,
+    /// The swarm's page that may show it inside.
+    pub swarm: Option<Arc<str>>,
+    /// What the browser has to forget before it follows the link.
+    pub forget_cookies: bool,
+    pub forget_data: bool,
 }
 
 fn fits(shown: &Shown, cookie: &str) -> bool {
     shown.token.hash() == Token::received(cookie).hash()
 }
 
-fn with_link<'a>(all: &'a mut HashMap<Uuid, Shown>, n: usize, link: &str) -> Option<&'a mut Shown> {
+fn with_link<'a>(
+    all: &'a mut HashMap<Uuid, Shown>,
+    n: usize,
+    link: &str,
+) -> Option<(&'a mut Shown, Within)> {
     let hash = Token::received(link).hash();
     let now = Instant::now();
-    all.values_mut().find(|shown| {
-        let place = shown.places[n].as_ref();
-        let link = place.and_then(|place| place.link.as_ref());
+    let fits = |seen: &Seen| {
+        let link = seen.link.as_ref();
         link.is_some_and(|(known, until)| *known == hash && now < *until)
+    };
+    all.values_mut().find_map(|shown| {
+        let place = shown.places[n].as_ref()?;
+        let within = if fits(&place.tab) {
+            Within::Tab
+        } else if fits(&place.embedded) {
+            Within::Swarm
+        } else {
+            return None;
+        };
+        Some((shown, within))
     })
 }
 
@@ -449,6 +605,26 @@ mod tests {
             let swarm = all.swarm_instead_of(host).unwrap();
             assert_eq!(swarm.as_str(), "https://swarm.example.com/", "{host}");
         }
+    }
+
+    #[test]
+    fn the_swarms_page_only_shows_previews_inside_it() {
+        let mut all = addresses(true);
+        all.ports = vec![28080, 28081];
+        // No policy can say `[::ffff:c0a8:114]`.
+        let sources = all.frame_sources().unwrap();
+        assert_eq!(sources, "https://*:28080 https://*:28081");
+        all.second = Some(Second {
+            name: "previews.example.net".into(),
+            swarm: "https://swarm.example.com/".parse().unwrap(),
+            behind_proxy: true,
+        });
+        let sources = all.frame_sources().unwrap();
+        assert_eq!(
+            sources,
+            "https://previews.example.net:28080 https://previews.example.net:28081"
+        );
+        assert!(Addresses::default().frame_sources().is_none());
     }
 
     #[test]

@@ -28,6 +28,7 @@ import type {
   SharedModel,
   Status,
 } from "../src/api.ts"
+import type { Listening, Opened, Previews } from "../src/pages/ports.tsx"
 import { agentText, preview } from "./agent-text.ts"
 
 /** When all pictures are taken. */
@@ -54,6 +55,11 @@ const GPT_OSS = id(41)
 const GPT_OSS_SMALL = id(42)
 const DEVSTRAL = id(43)
 export const SESSION = id(50)
+/** The one with a site to look at. */
+export const CHART = id(51)
+const PREVIEW = id(70)
+/** Where the site is that Riley's agent works on. */
+export const SITE = "/example-site"
 export const PLAN = id(60)
 
 const REPOSITORY = "https://github.com/alex/greenhouse"
@@ -181,9 +187,15 @@ const flaky = session(
   { from: WORK_KEY, model: "mistralai/devstral-medium" },
   { id: SESSION, state: "asking", createdAt: ago(4), activeAt: ago(1) },
 )
+const chart = session(
+  "Add a chart of the last 24 hours",
+  { machine: TEST_VMS, sandbox: SANDBOX.vms, own: true },
+  { from: CLAUDE, model: "opus" },
+  { id: CHART, state: "working", activeAt: ago(3) },
+)
 const sessions: Session[] = [
   flaky,
-  session("Add a chart of the last 24 hours", { machine: TEST_VMS, sandbox: SANDBOX.vms, own: true }, { from: CLAUDE, model: "opus" }, { id: id(51), state: "working", activeAt: ago(3) }),
+  chart,
   session("Warn when a greenhouse gets too cold", { machine: TOWER, sandbox: SANDBOX.tower }, { from: SHARED, model: QWEN, name: "Qwen3 Coder 30B" }, { id: id(52), activeAt: ago(33) }),
   session("Import old readings from CSV files", { machine: TOWER, sandbox: SANDBOX.import, own: true }, { from: SHARED, model: GPT_OSS, name: "gpt-oss 120B" }, { id: id(53), activeAt: ago(3 * HOUR + 8) }),
   session("Explain how to connect a new sensor", { machine: GARAGE, sandbox: SANDBOX.garage }, { from: CHATGPT, model: "gpt-6.2-sol" }, { id: id(54), activeAt: ago(20 * HOUR + 41), ...asleep }),
@@ -197,6 +209,7 @@ const open: OpenSession = {
   answered: [],
   phoneFile: null,
 }
+const openChart: OpenSession = { ...open, ...chart, used: { ...open.used, input: 41_300, output: 3_900, cost: 0, plan: true } }
 
 const ANSWER = `The code is fine, but the test depends on the clock. The test and \`lastHour\` each read the time. If a millisecond passes in between, the oldest reading is just over an hour old and gets left out.
 
@@ -224,8 +237,21 @@ const steps: Entry[] = [
   { type: "input", id: "msg_2-shell", input: TEST },
   { type: "asks", id: "per_1", tool: "msg_2-shell", name: "shell", input: TEST, similar: ["npm test *"], subagent: false },
 ]
-/** Everything that happened in the open session, as the server sends it. */
-export const entries: Entry[] = [...steps.map((step, index) => ({ number: index + 1, ...step })), { type: "ready" }]
+const chartSteps: Entry[] = [
+  { type: "prompt", id: "prompt", text: "Show the temperature of the last 24 hours as a chart on the dashboard." },
+  { type: "started" },
+  ...tool("read", "src/dashboard.tsx"),
+  ...tool("write", "src/chart.tsx", "Wrote src/chart.tsx"),
+  ...tool("edit", "src/dashboard.tsx", "Edited src/dashboard.tsx (1 replacement)"),
+  { type: "text", id: "text-msg_1-0", text: "The chart is on the dashboard, below the current readings. The development server runs on port 5173." },
+  { type: "ended" },
+  { type: "prompt", id: "prompt-2", text: "Nice! Fill the area below the line, and make the line a bit thicker." },
+  { type: "started" },
+  ...tool("edit", "src/chart.tsx", "Edited src/chart.tsx (1 replacement)"),
+]
+const all = (steps: Entry[]): Entry[] => [...steps.map((step, index) => ({ number: index + 1, ...step })), { type: "ready" }]
+/** Everything that happened in the open sessions, as the server sends it. */
+export const entries: Record<string, Entry[]> = { [SESSION]: all(steps), [CHART]: all(chartSteps) }
 
 const changes: Changes = {
   files: [
@@ -533,6 +559,11 @@ const both = {
   "GET /sessions/missing": [],
   [`GET /sessions/${SESSION}`]: open,
   [`POST /sessions/${SESSION}/changes`]: changes,
+  [`GET /sessions/${CHART}`]: openChart,
+  "GET /previews": { available: true, open: [{ id: PREVIEW, sandboxId: SANDBOX.vms, port: 5173, arrived: false, embedded: true }] } satisfies Previews,
+  [`GET /sandboxes/${SANDBOX.tower}/ports`]: { ports: [], more: false } satisfies Listening,
+  [`GET /sandboxes/${SANDBOX.vms}/ports`]: { ports: [{ number: 5173, command: "node" }], more: false } satisfies Listening,
+  [`POST /sandboxes/${SANDBOX.vms}/previews`]: { id: PREVIEW, url: SITE } satisfies Opened,
   "GET /delegations": [],
   [`GET /delegations/${PLAN}`]: plan,
   "GET /model-servers": modelServers,

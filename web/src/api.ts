@@ -815,8 +815,16 @@ export const client = new QueryClient({
 })
 
 /** Loads something and keeps it current while the page is open. Without a path, it waits. */
-export const useApi = <T>(path: string | undefined, refreshSeconds = 5) =>
-  useQuery<T, Error>({ queryKey: [path], refetchInterval: refreshSeconds * 1000, enabled: path !== undefined })
+export const useApi = <T>(path: string | undefined, refreshSeconds = 5, { hidden = false } = {}) =>
+  useQuery<T, Error>({
+    queryKey: [path],
+    refetchInterval: refreshSeconds * 1000,
+    /** Also while the person looks at another tab. */
+    refetchIntervalInBackground: hidden,
+    // There, it would wait with another try until the person comes back, and so would all later ones.
+    ...(hidden && { retry: false, networkMode: "always" as const }),
+    enabled: path !== undefined,
+  })
 
 /** Makes a change, then refreshes everything on the page. */
 export function useChange<Input = void, Output = void>(

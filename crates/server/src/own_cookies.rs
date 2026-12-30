@@ -9,7 +9,7 @@
 use rustls::server::Acceptor;
 
 /// The longest name of ours, and one more to tell longer ones apart.
-const LONGEST: usize = "__host-sign-in".len() + 1;
+const LONGEST: usize = "__host-preview-inside".len() + 1;
 const HEADER: &[u8] = b"cookie";
 
 pub struct OwnCookies {
@@ -77,7 +77,13 @@ impl OwnCookies {
                 (At::Name, b'=') => match &self.name[..self.length] {
                     b"sign-in" | b"__host-sign-in" => return Err(SignIn),
                     name => {
-                        let ours = matches!(name, b"preview" | b"__host-preview");
+                        let ours = matches!(
+                            name,
+                            b"preview"
+                                | b"__host-preview"
+                                | b"preview-inside"
+                                | b"__host-preview-inside"
+                        );
                         self.at = At::Value { ours };
                     }
                 },
@@ -198,6 +204,12 @@ mod tests {
             let (got, ended) = pass_on(sent, pieces);
             assert_eq!(got, sent.replace("SECRET", "xxxxxx"));
             assert!(!ended);
+        }
+        let sent = "Cookie: preview-inside=SECRET; __Host-Preview-Inside=SECRET; \
+                    __Host-preview-insides=1\r\n";
+        let expected = sent.replace("SECRET", "xxxxxx");
+        for size in [1, 7, sent.len()] {
+            assert_eq!(pass_on(sent, size).0, expected);
         }
         let (got, _) = pass_on("Cookie: preview=SECRET\r\n\tSECRET; a=1\r\nb: 2\r\n", 5);
         assert_eq!(got, "Cookie: preview=xxxxxx\r\nxxxxxxx; a=1\r\nb: 2\r\n");
