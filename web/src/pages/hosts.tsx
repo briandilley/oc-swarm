@@ -270,8 +270,10 @@ function MachineForm(props: {
   button: string
   save: (machine: { name: string; system: System }) => Promise<unknown>
 }) {
-  const { backends } = props.host
-  const runs = backends.length > 0 ? backends.flatMap(({ systems }) => systems) : ["linux"]
+  const { backends, direct } = props.host
+  // Every Mac names the way directly on it, also if nobody has set that up there.
+  const isThere = ({ name, problem }: Backend) => name !== DIRECT || direct || !problem
+  const runs = backends.length > 0 ? backends.filter(isThere).flatMap(({ systems }) => systems) : ["linux"]
   // What a machine has already can stay.
   const offered = SYSTEMS.filter(({ value }) => runs.includes(value) || value === props.initial?.system)
   const [system, setSystem] = useState<System>(props.initial?.system ?? offered[0]?.value ?? "linux")

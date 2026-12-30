@@ -14,6 +14,8 @@ export function DirectSandboxes({ host }: { host: Host }) {
   if (!offered && !host.direct) return null
   const noSandboxes = offered ? offered.problem : "The worker on this host doesn't offer them any more."
   const noAgents = offered?.agentsProblem
+  // Where Docker works, agents run in containers, and nobody misses this.
+  const missesAgents = noAgents && !hasContainers(host)
   // One of them is enough to turn this on.
   const problem = noAgents === "" ? "" : noSandboxes
   return (
@@ -26,7 +28,7 @@ export function DirectSandboxes({ host }: { host: Host }) {
           {problem}
         </Alert>
       )}
-      {!problem && (noSandboxes || noAgents) && (
+      {!problem && (noSandboxes || missesAgents) && (
         <Alert color="yellow" mb="sm" title={`This host can't run ${noSandboxes ? "sandboxes" : "agents"} like that now`}>
           {noSandboxes || noAgents}
         </Alert>
@@ -76,11 +78,13 @@ export function DirectSandboxes({ host }: { host: Host }) {
   )
 }
 
+const hasContainers = ({ backends }: Host) => backends.some(({ containers, problem }) => containers && !problem)
+
 /** Whether new agents run directly on the host. Only a Mac can do that, and only does where containers don't work. */
-export const putsAgentsOnHost = ({ direct, backends }: Host) =>
-  direct &&
-  !backends.some(({ containers, problem }) => containers && !problem) &&
-  backends.some(({ name, agentsProblem }) => name === DIRECT && agentsProblem === "")
+export const putsAgentsOnHost = (host: Host) =>
+  host.direct &&
+  !hasContainers(host) &&
+  host.backends.some(({ name, agentsProblem }) => name === DIRECT && agentsProblem === "")
 
 /** Root on the host decides that, so nobody can change it here. */
 function aboutMost({ sandboxes, cpuMillis, memoryMb }: NonNullable<Backend["most"]>, isMac: boolean) {
@@ -176,7 +180,12 @@ function TurnOn({ path, host, offered }: { path: string; host: Host; offered?: B
               </Points.Item>
               <Points.Item>
                 <b>macOS can't limit how much memory or processor time a sandbox uses.</b> The size of its machine only counts when
-                the swarm decides whether another one may start. A single sandbox can slow down everything else here.
+                the swarm decides whether another one may start. A single sandbox can slow down everything else here, and builds in
+                several at once slow down the whole Mac.
+              </Points.Item>
+              <Points.Item>
+                <b>They reach every folder here that is open to everybody,</b> such as <b>/Users/Shared</b>, folders on other disks,
+                and home folders that somebody has opened. What everybody may change there, they can change too.
               </Points.Item>
             </>
           )}

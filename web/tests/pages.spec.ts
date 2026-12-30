@@ -435,9 +435,10 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   // Stands in for the program on the host that makes the accounts. The server has its own tests.
   const accounts = { name: "accounts", label: "Directly on the host", systems: ["linux"], problem: "This computer has no systemd.", agentsProblem: null as string | null, warning: "", deviceProblem: "", images: [], containers: false, leastMemoryMb: 64, networks: ["normal"], normalNetworkProblem: "", normalNetworkWarning: "", proxyOnlyImages: [], most: { sandboxes: 20, cpuMillis: 2000, memoryMb: 4096 } }
   const host = { direct: false, besideServer: false }
+  let dockerWorks = true
   const said: unknown[] = []
   const change = ({ backends, ...rest }: { backends: { name: string }[] }) =>
-    ({ ...rest, ...host, backends: [...backends.filter(({ name }) => name !== "accounts"), accounts] })
+    ({ ...rest, ...host, backends: [...backends.filter(({ name }) => name !== "accounts").map((one) => (dockerWorks ? one : { ...one, problem: "Docker doesn't answer." })), accounts] })
   const machinePage = new URL(alex.url()).pathname
   const hostPage = machinePage.replace(/\/machines\/.*/, "")
   const isHost = (url: URL) => url.pathname.startsWith(`/api${hostPage}`)
@@ -483,11 +484,26 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   const left = dialog(alex).getByText("So something could still get from one project of a person into another one of theirs.")
   const containers = dialog(alex).getByText("every container here that has a network, also ports that it doesn't publish.")
   accounts.systems = ["macos"]
+  // Only once it is set up there, somebody can add a machine with macOS.
+  const system = dialog(alex).getByRole("combobox", { name: "System" })
+  accounts.problem = "This Mac doesn't have the program yet that makes accounts for sandboxes."
+  await alex.reload()
+  await press(alex, "Add machine")
+  await system.click()
+  await expect(alex.getByRole("option", { name: "Linux" })).toBeVisible()
+  await expect(alex.getByRole("option", { name: "macOS" })).toHaveCount(0)
+  accounts.problem = ""
+  await alex.reload()
+  await press(alex, "Add machine")
+  await system.click()
+  await expect(alex.getByRole("option", { name: "macOS" })).toBeVisible()
   await alex.reload()
   await turnOn.click()
   await expect(dialog(alex).getByText("All sandboxes share this computer's macOS.")).toBeVisible()
   await expect(left).toBeVisible()
   await expect(dialog(alex).getByText("macOS can't limit how much memory or processor time a sandbox uses.")).toBeVisible()
+  await expect(dialog(alex).getByText("They reach every folder here that is open to everybody, such as /Users/Shared")).toBeVisible()
+  await expect(dialog(alex).getByText("builds in several at once slow down the whole Mac.")).toBeVisible()
   await expect(containers).toHaveCount(0)
   await picture("mac")
   await choose(dialog(alex), "Cancel")
@@ -519,8 +535,13 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await picture("used-up")
   accounts.warning = ""
 
-  // A Mac may only be able to run one of both.
+  // A Mac may only be able to run one of both. Nobody misses agents there while Docker runs them.
   accounts.agentsProblem = "Agents can't run directly on a Mac yet."
+  await alex.reload()
+  await expect(section.getByText("Its machines can be set up to use them.")).toBeVisible()
+  await expect(section.getByText(accounts.agentsProblem)).toHaveCount(0)
+  await picture("agents-in-docker")
+  dockerWorks = false
   await alex.reload()
   await expect(section.getByText("This host can't run agents like that now")).toBeVisible()
   await expect(section.getByText(accounts.agentsProblem)).toBeVisible()
@@ -539,6 +560,7 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await expect(section.getByText("This host can't run them now")).toBeVisible()
   await expect(turnOn).toBeDisabled()
   accounts.agentsProblem = null
+  dockerWorks = true
   accounts.problem = ""
   host.direct = true
   accounts.systems = ["linux"]
