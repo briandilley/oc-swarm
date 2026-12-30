@@ -91,6 +91,11 @@ with 28.1.1 and 29.10.2, also with a client that goes away in the middle: Docker
 request that Docker hasn't begun when the worker gives up on it. So without an answer, the programs stay still. The worker tries again every few seconds, and
 the sandbox's page says so until it worked.
 
+A request that got no answer usually waits for the container's lock already. Go lets those that wait longest go first, so it is over before a
+later try lets the programs go on. What remains is one that hasn't even come that far by then. It would also do harm without its client,
+because Docker mounts the container's files before it reads what we send. That only concerns Docker before 29.5.1, so only machines where an
+administrator chose On. We read this in the source of 20.10.9, 28.1.1 and 29.10.1, and didn't try it.
+
 An image that names a user (`USER`) makes Docker look it up for each program, whatever we do. Older versions have no limit for that. So before the
 version below, a sandbox with such an image has no root, and its page says why. Failing instead would be worse, because the reset before it has deleted the old one already.
 
