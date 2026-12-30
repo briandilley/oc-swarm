@@ -34,7 +34,7 @@ async fn riley_creates_stops_and_deletes_a_private_sandbox() {
     let list = format!("{}/sandboxes", home.machine);
     let body = json!({ "name": "Tests" });
     let reason = refused(riley.post(&list, body.clone()).await, StatusCode::CONFLICT).await;
-    assert!(reason.contains("hasn't chosen"), "{reason}");
+    assert!(reason.contains("isn't chosen yet"), "{reason}");
     assert_eq!(riley.json(&home.machine).await["unavailable"], reason);
 
     home.use_image(IMAGE).await;
@@ -283,7 +283,7 @@ async fn nothing_runs_until_alex_chooses_a_network() {
     let reason = refused(response, StatusCode::CONFLICT).await;
     assert_eq!(
         reason,
-        "An administrator hasn't chosen this machine's network yet."
+        "An administrator has to set up this machine first. Its network isn't chosen yet."
     );
     let machine = home.riley.json(&home.machine).await;
     assert_eq!(machine["unavailable"], reason);

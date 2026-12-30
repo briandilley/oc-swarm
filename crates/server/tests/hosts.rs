@@ -685,7 +685,10 @@ async fn nobody_signs_in_to_a_plan_on_a_machine_that_is_not_set_up() {
         });
         let refusal = riley.post("/sessions", session).await;
         let reason = refused(refusal, StatusCode::CONFLICT).await;
-        assert!(reason.contains("hasn't chosen how"), "{reason}");
+        assert!(
+            reason.contains("How it runs sandboxes isn't chosen"),
+            "{reason}"
+        );
     }
 }
 

@@ -665,13 +665,16 @@ impl Sandboxes {
         let backend = backend.or(machine.sandboxes.backend.as_deref());
         let network = machine.network.network;
         if machine.sandboxes.backend.is_none() {
-            Some("An administrator hasn't chosen how this machine runs sandboxes yet.")
+            Some(
+                "An administrator has to set up this machine first. How it runs sandboxes isn't \
+                 chosen yet.",
+            )
         } else if let Some(reason) =
             backend.and_then(|one| direct::why_not(one, machine.host_direct, network))
         {
             Some(reason)
         } else if machine.network.network.is_none() {
-            Some("An administrator hasn't chosen this machine's network yet.")
+            Some("An administrator has to set up this machine first. Its network isn't chosen yet.")
         } else if machine.needs_update() {
             Some(WORKER_TOO_OLD)
         } else if !machine.takes_new_work() {

@@ -585,6 +585,12 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
 })
 
 test("Riley uses a sandbox", async () => {
+  // Riley can't do anything about it, and hears who can.
+  await riley.goto("/")
+  const unfinished = riley.getByRole("row", { name: /Linux containers/ })
+  await expect(unfinished).toContainText("Can't be set up now")
+  await expect(unfinished).toContainText("An administrator has to set up this machine first. How it runs sandboxes isn't chosen yet.")
+  await riley.screenshot({ path: "test-results/machines-not-set-up.png" })
   // Nobody can sign in to a plan before that, and the page says why.
   await riley.goto("/ai/claude")
   await expect(riley.getByText("An administrator has to set up this machine first.")).toBeVisible()

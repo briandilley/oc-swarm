@@ -506,7 +506,7 @@ test("Alex works with a remote agent next to local work", async () => {
   await terminal.capture("machines")
   await terminal.command("Not set")
   await terminal.shows("Not set up can't be used")
-  await terminal.shows("An administrator hasn't chosen")
+  await terminal.shows("An administrator has to set up this machine first")
   await terminal.capture("machine-unavailable")
   await terminal.enter()
   await terminal.hides("can't be used")
