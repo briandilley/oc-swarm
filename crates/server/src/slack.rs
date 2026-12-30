@@ -62,6 +62,8 @@ pub struct Parts {
     happened: Notify,
     /// Says that someone joined a channel.
     joined: Notify,
+    /// Held while a click becomes an answer, until it is noted whose it was.
+    clicks: Turn<()>,
     /// Says that nobody may work in a channel any more.
     closed: Notify,
     /// How many threads get their messages handled at once.
@@ -198,6 +200,7 @@ impl SlackBot {
             arrived: Notify::new(),
             happened: Notify::new(),
             joined: Notify::new(),
+            clicks: Turn::default(),
             closed: Notify::new(),
             room: Arc::new(Semaphore::new(MOST_AT_ONCE)),
             said: Mutex::default(),
@@ -444,7 +447,7 @@ impl SlackBot {
         let sandboxes = deleted_sandboxes(&mut change, user).await?;
         let working: Vec<(String, String)> = sqlx::query_as(
             "SELECT channel, status FROM slack_threads WHERE status IS NOT NULL
-             UNION ALL SELECT channel, message FROM slack_questions",
+             UNION ALL SELECT channel, message FROM slack_questions WHERE message IS NOT NULL",
         )
         .fetch_all(&mut *change)
         .await?;

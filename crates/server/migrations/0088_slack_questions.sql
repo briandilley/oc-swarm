@@ -15,11 +15,12 @@ CREATE TABLE slack_questions (
     id uuid PRIMARY KEY,
     channel text NOT NULL,
     thread text NOT NULL,
-    message text NOT NULL,
+    -- Missing until Slack has it.
+    message text,
     session_id uuid REFERENCES sessions ON DELETE SET NULL,
     -- The daemon's ID for it.
     question text NOT NULL,
-    -- Saved by the first click, before the agent gets it.
+    -- What someone clicked, if that is what the agent got.
     answer text CHECK (answer IN ('once', 'session', 'refuse')),
     answered_by text,
     UNIQUE (session_id, question)

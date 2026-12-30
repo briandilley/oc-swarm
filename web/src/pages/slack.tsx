@@ -481,7 +481,8 @@ function WhoField(props: { label: string; who: Who; change: (who: Who) => void; 
 function Commands({ bot }: { bot: SlackBot }) {
   const [commands, setCommands] = useState(bot.commands)
   const [list, setList] = useState(bot.allowedCommands.join("\n"))
-  const allowedCommands = list.split("\n")
+  // Nobody sees the list otherwise, so it can't be wrong then.
+  const allowedCommands = commands === "listed" ? list.split("\n") : bot.allowedCommands
   const save = useChange(() => request("PUT", "/slack-bot/commands", { commands, allowedCommands }), { quiet: true })
   const isSame = commands === bot.commands && list === bot.allowedCommands.join("\n")
   return (

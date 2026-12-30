@@ -430,9 +430,11 @@ impl SlackBot {
         // Bots that only have an ID as such aren't among people.
         ids.retain(|id| id.starts_with(['U', 'W']));
         let people = self.slack.people(&bot.token, &ids).await?;
+        let rules = self.rules().await?;
+        let only = rules.as_ref().and_then(|rules| rules.work_for.as_deref());
         let words = said
             .iter()
-            .map(|one| text::message(one, &people, &bot.slack_id));
+            .map(|one| text::message(one, &people, &bot.slack_id, may(only, &one.author)));
         Ok(text::together(&words.collect::<Vec<_>>()))
     }
 
@@ -454,6 +456,7 @@ impl SlackBot {
             return;
         };
         let (channel, by) = (text(&what["channel"]["id"]), text(&what["user"]["id"]));
+        let thread = text(&what["message"]["thread_ts"]);
         // It ends up in a message of ours.
         if by.is_empty() || !by.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return;
@@ -462,7 +465,7 @@ impl SlackBot {
         tokio::spawn(async move {
             let done = match answer {
                 None => this.stop_for(id, &channel, &by).await,
-                Some(answer) => this.clicked(id, answer, &channel, &by).await,
+                Some(answer) => this.clicked(id, answer, &(channel, thread), &by).await,
             };
             if let Err(error) = done {
                 let error = format!("{error:#}");

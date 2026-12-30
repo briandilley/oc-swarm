@@ -244,29 +244,15 @@ impl SlackBot {
         Ok(self.choose(by, query, &detail).await?)
     }
 
-    /// Answers what needs nobody, and passes on what people clicked. Asks nothing of Slack.
+    /// Answers what needs nobody, for example since an administrator changed the rules. Asks nothing
+    /// of Slack.
     pub(super) async fn answer_all(&self) -> anyhow::Result<()> {
         let (Some(user), Some(rules)) = (self.user().await?, self.rules().await?) else {
             return Ok(());
         };
         for one in self.sessions.unanswered(&user, None).await? {
-            let (answer, reason) = match rules.decide(&one) {
-                Decision::Now(answer, reason) => (answer, reason),
-                Decision::Ask(_) => {
-                    let clicked: Option<Option<Answer>> = sqlx::query_scalar(
-                        "SELECT answer FROM slack_questions WHERE session_id = $1 AND question = $2",
-                    )
-                    .bind(one.session)
-                    .bind(&one.id)
-                    .fetch_optional(&self.pool)
-                    .await?;
-                    match clicked.flatten() {
-                        // Without a reason, the agent would stop.
-                        Some(Answer::Refuse) => (Answer::Refuse, REFUSED),
-                        Some(answer) => (answer, ""),
-                        None => continue,
-                    }
-                }
+            let Decision::Now(answer, reason) = rules.decide(&one) else {
+                continue;
             };
             let sessions = &self.sessions;
             let answered = sessions.answer(&user, one.session, &one.id, answer, reason);
@@ -304,18 +290,23 @@ impl SlackBot {
                 continue;
             };
             waits = true;
-            let is_asked: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM slack_questions
-                     WHERE session_id = $1 AND question = $2)",
+            // Before Slack has it. If its answer gets lost, both copies have the same buttons.
+            let row: Option<(Uuid, bool)> = sqlx::query_as(
+                "INSERT INTO slack_questions (id, channel, thread, session_id, question)
+                 SELECT gen_random_uuid(), $1, $2, s.id, $4 FROM slack_bot, sessions s
+                 WHERE s.id = $3
+                 ON CONFLICT (session_id, question) DO UPDATE SET question = excluded.question
+                 RETURNING id, message IS NOT NULL",
             )
+            .bind(channel)
+            .bind(thread)
             .bind(session)
             .bind(&one.id)
-            .fetch_one(&self.pool)
+            .fetch_optional(&self.pool)
             .await?;
-            if is_asked {
+            let Some((id, false)) = row else {
                 continue;
-            }
-            let id = Uuid::new_v4();
+            };
             let (words, blocks) = asked.question(id, rules.allow_for.as_deref());
             let posted = self
                 .slack
@@ -338,19 +329,11 @@ impl SlackBot {
                 }
                 Err(unclear) => return Err(unclear.into()),
             };
-            sqlx::query(
-                "INSERT INTO slack_questions (id, channel, thread, message, session_id, question)
-                 SELECT $1, $2, $3, $4, s.id, $6 FROM slack_bot, sessions s WHERE s.id = $5
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(id)
-            .bind(channel)
-            .bind(thread)
-            .bind(message)
-            .bind(session)
-            .bind(&one.id)
-            .execute(&self.pool)
-            .await?;
+            sqlx::query("UPDATE slack_questions SET message = $2 WHERE id = $1")
+                .bind(id)
+                .bind(message)
+                .execute(&self.pool)
+                .await?;
         }
         Ok(waits)
     }
@@ -360,15 +343,25 @@ impl SlackBot {
         #[derive(sqlx::FromRow)]
         struct Over {
             id: Uuid,
-            message: String,
+            message: Option<String>,
             answer: Option<Answer>,
             answered_by: Option<String>,
+            /// Whether something else than a click allowed it.
+            allowed: bool,
             entry: Option<sqlx::types::Json<Value>>,
         }
+        // Whoever just answered one is still being noted.
+        let noted = self.clicks.lock().await;
         let over: Vec<Over> = sqlx::query_as(
             "SELECT id, message, answer, answered_by, (SELECT entry FROM session_entries e
                  WHERE e.session_id = a.session_id AND entry->>'type' = 'asks'
-                     AND entry->>'id' = question LIMIT 1) AS entry
+                     AND entry->>'id' = question LIMIT 1) AS entry,
+                 EXISTS (SELECT 1 FROM session_questions q WHERE q.session_id = a.session_id
+                         AND q.id = question AND q.answer IN ('once', 'session'))
+                     OR EXISTS (SELECT 1 FROM session_entries e
+                         WHERE e.session_id = a.session_id AND entry->>'type' = 'settled'
+                             AND entry->>'id' = question
+                             AND entry->>'answer' IN ('once', 'session')) AS allowed
              FROM slack_questions a WHERE channel = $1 AND thread = $2
                  AND NOT EXISTS (SELECT 1 FROM session_questions q JOIN sessions s
                          ON s.id = q.session_id
@@ -379,18 +372,21 @@ impl SlackBot {
         .bind(thread)
         .fetch_all(&self.pool)
         .await?;
+        drop(noted);
         for one in over {
-            let by = one.answered_by.as_deref();
-            let words = text::how_it_ended(one.answer.zip(by));
-            let asked = one.entry.as_ref().and_then(|entry| Asked::of(&entry.0));
-            let blocks = text::ended(&words, asked.as_ref());
-            let changed = self
-                .slack
-                .change(&bot.token, channel, &one.message, &words, &blocks);
-            match changed.await {
-                Ok(()) => {}
-                Err(failure @ Failure::Refused(_)) => note(&failure, "change a question"),
-                Err(unclear) => return Err(unclear.into()),
+            if let Some(message) = &one.message {
+                let by = one.answered_by.as_deref();
+                let words = text::how_it_ended(one.answer.zip(by), one.allowed);
+                let asked = one.entry.as_ref().and_then(|entry| Asked::of(&entry.0));
+                let blocks = text::ended(&words, asked.as_ref());
+                let changed = self
+                    .slack
+                    .change(&bot.token, channel, message, &words, &blocks);
+                match changed.await {
+                    Ok(()) => {}
+                    Err(failure @ Failure::Refused(_)) => note(&failure, "change a question"),
+                    Err(unclear) => return Err(unclear.into()),
+                }
             }
             sqlx::query("DELETE FROM slack_questions WHERE id = $1")
                 .bind(one.id)
@@ -400,40 +396,68 @@ impl SlackBot {
         Ok(())
     }
 
-    /// Someone clicked an answer.
+    /// Someone clicked an answer. `thread` is where Slack says that was.
     pub(super) async fn clicked(
         &self,
         id: Uuid,
         answer: Answer,
-        channel: &str,
+        (channel, thread): &Place,
         by: &str,
     ) -> anyhow::Result<()> {
-        let thread: Option<String> =
-            sqlx::query_scalar("SELECT thread FROM slack_questions WHERE id = $1 AND channel = $2")
-                .bind(id)
-                .bind(channel)
-                .fetch_optional(&self.pool)
-                .await?;
-        let (Some(thread), Some(rules)) = (thread, self.rules().await?) else {
+        let found: Option<(Option<Uuid>, String)> = sqlx::query_as(
+            "SELECT session_id, question FROM slack_questions a WHERE id = $1 AND channel = $2
+                 -- Not where an administrator just turned it off.
+                 AND NOT EXISTS (SELECT 1 FROM closed_slack_threads c
+                     WHERE c.channel = a.channel AND c.thread = a.thread)",
+        )
+        .bind(id)
+        .bind(channel)
+        .fetch_optional(&self.pool)
+        .await?;
+        let (Some(bot), Some(rules)) = (self.bot().await?, self.rules().await?) else {
             return Ok(());
+        };
+        let Some((Some(session), question)) = found else {
+            return self.whisper(channel, thread, by, text::OVER).await;
         };
         if !may(rules.allow_for.as_deref(), by) {
             let why = "Only people whom an administrator of the swarm chose can answer this.";
-            return self.whisper(channel, &thread, by, why).await;
+            return self.whisper(channel, thread, by, why).await;
         }
-        // Not where a guest joined, or an administrator just turned it off.
-        sqlx::query(
-            "UPDATE slack_questions a SET answer = $2, answered_by = $3
-             WHERE id = $1 AND answer IS NULL AND NOT EXISTS (
-                 SELECT 1 FROM closed_slack_threads c
-                 WHERE c.channel = a.channel AND c.thread = a.thread)",
-        )
-        .bind(id)
-        .bind(answer)
-        .bind(by)
-        .execute(&self.pool)
-        .await?;
-        self.closed.notify_one();
+        // Whoever only looks at a public channel may see the buttons too, and a guest may just have
+        // joined.
+        let why_not = match self.slack.why_not_by(&bot.token, channel, by).await {
+            Ok(why_not) => why_not,
+            Err(failure) => {
+                note(&failure, "look who clicked");
+                Some("Slack doesn't say who is in this channel right now. Try again shortly.")
+            }
+        };
+        if let Some(why) = why_not {
+            return self.whisper(channel, thread, by, why).await;
+        }
+        let reason = match answer {
+            // Without a reason, the agent would stop.
+            Answer::Refuse => REFUSED,
+            _ => "",
+        };
+        let noting = self.clicks.lock().await;
+        // Only the first answer counts, whoever or whatever gives it.
+        let given = self
+            .sessions
+            .answer(&bot.user, session, &question, answer, reason);
+        if given.await?.is_err() {
+            drop(noting);
+            return self.whisper(channel, thread, by, text::OVER).await;
+        }
+        sqlx::query("UPDATE slack_questions SET answer = $2, answered_by = $3 WHERE id = $1")
+            .bind(id)
+            .bind(answer)
+            .bind(by)
+            .execute(&self.pool)
+            .await?;
+        drop(noting);
+        self.happened.notify_one();
         Ok(())
     }
 

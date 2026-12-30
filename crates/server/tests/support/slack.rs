@@ -157,7 +157,7 @@ impl Slack {
             .flatten();
         let button = elements.find(|one| one["type"] == "button" && one["text"]["text"] == label);
         let button = button.unwrap_or_else(|| panic!("no {label}: {message}"));
-        self.press_as(by, channel, button);
+        self.press_in(by, channel, &message["thread_ts"], button);
     }
 
     /// Waits until only this person read something with these words.
@@ -171,10 +171,16 @@ impl Slack {
         .await;
     }
 
+    /// In some other message.
     pub fn press_as(&self, by: &str, channel: &str, button: &Value) {
+        self.press_in(by, channel, &json!("1600000000.000001"), button);
+    }
+
+    fn press_in(&self, by: &str, channel: &str, thread: &Value, button: &Value) {
         let payload = json!({
             "type": "block_actions", "team": { "id": TEAM }, "user": { "id": by },
             "channel": { "id": channel }, "actions": [button],
+            "message": { "thread_ts": thread },
         });
         self.send("interactive", payload);
     }

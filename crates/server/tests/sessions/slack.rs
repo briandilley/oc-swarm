@@ -708,10 +708,16 @@ async fn commands_on_the_list_need_nobody_and_longer_ones_nobody_can_allow() {
     bot.is_done(&thread).await;
     let text = "shell: echo free; ls\nsay: Three";
     bot.slack.write(RILEY, GENERAL, Some(&thread), text);
-    bot.question(&thread, "echo free; ls").await;
     // What waits goes on once nobody has to allow it.
+    let question = bot.question(&thread, "echo free; ls").await;
     bot.ask_before("never", &[]).await;
     bot.answers(&thread, 3).await;
+    let says = "Allowed, by the settings of the bot or an earlier answer.";
+    bot.becomes(&question, says).await;
+    // Too late, so it isn't Riley who decided.
+    bot.slack.choose(RILEY, GENERAL, &question, "Refuse");
+    let over = "This doesn't wait for an answer any more.";
+    bot.slack.wait_for_whisper(RILEY, over).await;
 }
 
 #[tokio::test]
@@ -749,6 +755,29 @@ async fn an_administrator_chooses_who_gives_it_work_and_who_allows_commands() {
     let state = slack.posts(GENERAL, &thread).remove(0);
     slack.press(ALEX, GENERAL, &state);
     slack.wait_for_whisper(ALEX, "can stop this").await;
+    // Nor can someone who only looks at the channel, and a click elsewhere finds nothing.
+    let outsider = "UOUTSIDE";
+    let rules = json!({ "workFor": [RILEY], "allowFor": null });
+    done(bot.put("people", rules).await).await;
+    slack.choose(outsider, GENERAL, &question, "Allow once");
+    slack.wait_for_whisper(outsider, "Join it first").await;
+    // Whoever is told that it doesn't work for them changes nothing about the work.
+    slack.write(ALEX, GENERAL, Some(&thread), "<@UBOT> say: Me too");
+    let told = |slack: &Slack| {
+        let posts = slack.posts(GENERAL, &thread);
+        let mut told = posts
+            .iter()
+            .filter(|one| one["text"].as_str().unwrap().contains(says));
+        told.next().map(|_| posts[0].clone())
+    };
+    let state = slack.wait_for("a refusal", told).await;
+    assert!(
+        state["text"]
+            .as_str()
+            .unwrap()
+            .contains("until someone answers")
+    );
+    assert!(state["blocks"].to_string().contains("Stop"));
     // Others can talk in the thread, and the agent hears nothing of it.
     slack.write(ALEX, GENERAL, Some(&thread), "say: Not for the bot");
     slack.choose(ALEX, GENERAL, &question, "Allow once");

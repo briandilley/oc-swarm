@@ -132,20 +132,22 @@ pub fn introduction(channel: &str, starts_again: bool) -> String {
         ""
     };
     format!(
-        "You answer in a thread in the Slack channel #{channel}. Everyone there can write to you \
-         and reads the last thing that you write, so keep that short. Markdown works. You start \
+        "You answer in a thread in the Slack channel #{channel}. Everyone there \
+         reads the last thing that you write, so keep that short. Markdown works. You start \
          in an empty folder without a repository.{again} Each message below begins with who wrote \
          it. Do what the last one asks.\n\n"
     )
 }
 
 /// One message, as an agent reads it.
-pub fn message(said: &Said, people: &HashMap<String, Person>, bot: &str) -> String {
+/// `may` is whether its author can give the bot work.
+pub fn message(said: &Said, people: &HashMap<String, Person>, bot: &str, may: bool) -> String {
     let who = if said.author == bot {
         "You answered".into()
     } else {
         let name = people.get(&said.author).map(|person| person.name.as_str());
-        format!("{} wrote", name.unwrap_or("Someone"))
+        let only_talks = if may { "" } else { ", who can't give you work" };
+        format!("{} wrote{only_talks}", name.unwrap_or("Someone"))
     };
     let mut message = format!("[{who}]\n{}", in_words(&said.text, people, bot));
     match said.files {
@@ -314,13 +316,17 @@ impl Asked {
     }
 }
 
-/// How a question ended, in Slack's own form.
-pub fn how_it_ended(answered: Option<(Answer, &str)>) -> String {
+pub const OVER: &str = "This doesn't wait for an answer any more.";
+
+/// How a question ended, in Slack's own form. `allowed` is whether the agent got a yes, also without
+/// a click.
+pub fn how_it_ended(answered: Option<(Answer, &str)>, allowed: bool) -> String {
     match answered {
         Some((Answer::Once, by)) => format!("Allowed once by <@{by}>."),
         Some((Answer::Session, by)) => format!("Allowed for this thread by <@{by}>."),
         Some((Answer::Refuse, by)) => format!("Refused by <@{by}>."),
-        None => "This doesn't wait for an answer any more.".into(),
+        None if allowed => "Allowed, by the settings of the bot or an earlier answer.".into(),
+        None => OVER.into(),
     }
 }
 

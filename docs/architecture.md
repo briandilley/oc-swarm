@@ -702,8 +702,8 @@ the tables:
 - `socket.rs` keeps the connection, and saves what arrives.
 - `messages.rs` takes what waits. Messages in a thread go one after the other, and threads don't wait for each other.
 - `threads.rs` follows the history and posts answers.
-- `questions.rs` decides which commands someone has to allow, asks the thread, and keeps the first click in `slack_questions`.
-- `watch.rs` ends work in channels that are off or have a guest, and passes answers on to agents. That asks nothing of Slack, so it goes on while Slack is slow.
+- `questions.rs` decides which commands someone has to allow, asks the thread, and answers with the first click. `slack_questions` has the messages of what waits.
+- `watch.rs` ends work in channels that are off or have a guest, and allows what needs nobody. That asks nothing of Slack, so it goes on while Slack is slow.
   Another loop there looks who is in a channel after someone joined, and deletes sandboxes that nobody used for 7 days.
 
 All of them read the tables again every few seconds. So a restart loses nothing, and what the loops tell each other in memory only makes them faster.

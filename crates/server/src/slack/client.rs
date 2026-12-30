@@ -427,9 +427,32 @@ impl Slack {
         bot: &Secret,
         channel: &str,
     ) -> Answer<(Channel, Option<&'static str>)> {
+        let (found, problem, _) = self.look_into(bot, channel).await?;
+        Ok((found, problem))
+    }
+
+    /// Why someone may not decide anything in a channel right now, if so.
+    pub async fn why_not_by(
+        &self,
+        bot: &Secret,
+        channel: &str,
+        who: &str,
+    ) -> Answer<Option<&'static str>> {
+        let (_, problem, members) = self.look_into(bot, channel).await?;
+        let is_there = members.iter().any(|one| one == who);
+        let not_there = "Only people in this channel can answer this. Join it first.";
+        Ok(problem.or((!is_there).then_some(not_there)))
+    }
+
+    /// A channel, why the bot may not be there, and who is.
+    async fn look_into(
+        &self,
+        bot: &Secret,
+        channel: &str,
+    ) -> Answer<(Channel, Option<&'static str>, Vec<String>)> {
         let found = self.channel(bot, channel).await?;
         if let Some(problem) = found.problem() {
-            return Ok((found, Some(problem)));
+            return Ok((found, Some(problem), Vec::new()));
         }
         let fields = [("channel", channel)];
         let (members, is_all): (Vec<String>, _) = self
@@ -439,6 +462,7 @@ impl Slack {
             return Ok((
                 found,
                 Some("This channel has too many people to look for guests."),
+                members,
             ));
         }
         let people = self.people(bot, &members).await?;
@@ -446,7 +470,7 @@ impl Slack {
         let is_guest = |id| people.get(id).is_none_or(|person| person.is_guest);
         let guests = members.iter().any(is_guest);
         let problem = "This channel has guests, who could then use the bot.";
-        Ok((found, guests.then_some(problem)))
+        Ok((found, guests.then_some(problem), members))
     }
 
     fn known(&self) -> MutexGuard<'_, HashMap<String, Known>> {

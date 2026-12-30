@@ -311,6 +311,8 @@ impl SlackBot {
             }
             Err(unclear) => return Err(unclear.into()),
         };
+        // That was about another message.
+        self.said().remove(&(channel.clone(), thread.clone()));
         // Not if an administrator just removed the bot.
         sqlx::query(
             "INSERT INTO slack_threads (channel, thread, status) SELECT $1, $2, $3 FROM slack_bot
@@ -360,7 +362,10 @@ impl SlackBot {
         let why = escape(why);
         let shown: Option<(Option<String>, bool)> = sqlx::query_as(
             "SELECT status, EXISTS (SELECT 1 FROM busy_sessions b WHERE b.id = session_id)
-             FROM slack_threads WHERE channel = $1 AND thread = $2",
+                 OR EXISTS (SELECT 1 FROM sessions s WHERE s.id = session_id AND waits_since IS NOT NULL)
+                 OR EXISTS (SELECT 1 FROM session_questions q
+                     WHERE q.session_id = t.session_id AND answer IS NULL)
+             FROM slack_threads t WHERE channel = $1 AND thread = $2",
         )
         .bind(channel)
         .bind(thread)

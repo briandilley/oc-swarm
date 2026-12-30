@@ -65,7 +65,8 @@ flowchart TD
 ## Who can do what
 
 - **Everyone in the channel** can give the bot work, write to its agents and press **Stop**. The message then says who stopped it. To
-  have it work only for some of them, choose **Certain people** under **People**. The others can still read along.
+  have it work only for some of them, choose **Certain people** under **People**. The others can still read along. A new agent also reads what
+  they wrote in its thread before, and hears that they can't give it work.
 - **Channels with guests, or shared with another workspace,** can't be turned on. If a guest joins later, the bot stops its work there and
   says why. Direct messages to the bot don't do anything.
 - **Agents run commands without asking,** unless you [choose something else](#have-it-ask-before-commands). What holds them back is their sandbox,
@@ -97,7 +98,8 @@ flowchart TD
 ```
 
 The first click counts, and the message then says whose it was. Everyone in the channel can answer, unless you choose **Certain people** for
-**Allow commands, if it asks** under **People**. The question then mentions them.
+**Allow commands, if it asks** under **People**. The question then mentions the first five of them.
+Whoever answers has to be in the channel.
 
 - **On the list,** enter how commands begin, one on each line. `npm test` also covers `npm test -- --watch`, but not `npm test; ls`, because that is
   more than one command. The list saves clicks, but doesn't protect: `npm test` runs whatever the files say.
@@ -135,7 +137,9 @@ After an outage of the server, Slack may not send again what people wrote meanwh
 
 If you [lose the encryption key](backups.md#if-you-lose-the-encryption-key), press **Change tokens** and enter both again.
 
-After a [restore](backups.md), the bot stays away until you open the server. Until then, you can turn off channels that shouldn't be on any more.
+After a [restore](backups.md), the bot stays away until you open the server. Until then, you can turn off channels that shouldn't be on any more, and
+choose again under **Commands** whether it asks. Look at **People** too. If someone is back there who was taken off since, turn off the channels first,
+and change that after you open the server.
 
 To remove the bot, press **Remove**. That deletes its sandboxes, keys and tokens in the swarm. What it wrote in Slack stays, and so does
 the app, until you delete it there.
