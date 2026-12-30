@@ -4,8 +4,8 @@ Alex wants to see their sessions in OpenCode Mobile while all their own computer
 knows computers with OpenCode, so the swarm has to look like one. A stock OpenCode with our plugin runs
 for each person in a container next to the server, and the server stands between it and the phones.
 
-All of this is off unless the installation has that container (`SWARM_PHONES`). Without it, there are no
-such routes, and no page mentions phones.
+All of this is only there if the installation has that container, which `SWARM_PHONES=off` leaves out. Without
+it, there are no such routes, and no page mentions phones.
 
 ## The server pairs phones itself
 
@@ -82,10 +82,28 @@ If more people use their phones than there is room for, the app hears that it sh
 only show that something went wrong, so the web page tells that person why their phone waits. Nobody
 else sees that, and the server only remembers it in memory for a minute and a half.
 
-## One setting turns it on
+## It is on, and one setting turns it off
 
-An administrator sets `SWARM_PHONES=on`, and `deploy/start` adds the container. It refuses that without an
-`https://` address of the administrator's own, because the app would refuse the certificate that the server makes.
+At first, an administrator had to set `SWARM_PHONES=on`. Most people never read about the setting, and whoever
+wanted to add a phone had to ask an administrator first. **It is on now, because it gives nobody access by
+itself:** a phone only gets in after its person added it, with a code and an answer on the web page. Until
+then, it costs a download of about 135 MB, a container without a network, and a port where nobody without a
+sign-in learns anything but the certificate. `SWARM_PHONES=off` takes all of that away, and no update brings it
+back.
+
+**`deploy/start` knows whether somebody chose.** Whoever set `on` wants phones, so a wrong setting, a taken port
+or a failed download is an error for them. If nobody chose, no problem with phones may ever keep a server from
+starting or an update from going through. Then the server runs without them, and one line says why and what to
+do. So their part is downloaded after the others and may be missing, their port is tried by itself, and if
+the server doesn't start with them, it starts without. The image is only fetched for the version that the server
+really has. An update that goes back brings no phones to a server that had none.
+
+**What passes takes nothing away.** The copies of people's sessions only go if someone chooses `off`, and not if a
+port is taken for a day.
+
+Versions before this take "not set" for `off`. We don't write `on` into the settings during an update to
+help them, because that would turn every later problem into an error. Whoever goes back by hand sets it
+themselves, or loses the copies, which come back by themselves.
 
 **Phones can't take the server down.** `deploy/start` starts the server first and the container after it. Then
 it asks the server whether the container answers. If not, it says so and still succeeds, or an upgrade

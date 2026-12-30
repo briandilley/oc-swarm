@@ -48,7 +48,8 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - Moving a server to another computer with a backup. Our tests do that with real servers and Docker, but on one computer
 - Going back by itself if a new version of the server or of a host can't start. These versions were made up for the test
 - Updates of the plugin from GitHub. They were tested with a stand-in for GitHub on the same computer
-- OpenCode Mobile on an iPhone, which was tried by hand with a stand-in for the swarm
+- OpenCode Mobile on an iPhone, which was tried by hand with a stand-in for the swarm. Only adding an iPhone, with the certificate, was also
+  done with a real one
 
 ## Not tried yet
 

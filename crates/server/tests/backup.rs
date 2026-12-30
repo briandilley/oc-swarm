@@ -255,7 +255,7 @@ async fn an_upgrade_brings_previews_to_a_name_or_changes_nothing() {
 
 /// The container and the server know each other's version, so they always change together.
 #[tokio::test]
-async fn phones_come_with_a_setting_and_go_along_with_upgrades_and_restores() {
+async fn phones_come_by_themselves_and_go_along_with_upgrades_and_restores() {
     let home = Installation::new().await;
     let set = |more: &str| {
         let settings = format!("SWARM_URL=https://swarm.example\n{more}\n");
@@ -273,20 +273,46 @@ async fn phones_come_with_a_setting_and_go_along_with_upgrades_and_restores() {
     };
     let add = "open https://swarm.example/phones/add";
     let image = "stand-in/images/oc-swarm-server-phones:local";
-    set("");
+    set("SWARM_PHONES=off");
     assert!(!start().await.contains("phone"));
-    assert!(!offers(&home).await);
+    assert!(!offers(&home).await && !home.path(image).exists());
+
+    // An upgrade from before phones that fails brings the server back without them.
+    set("");
+    home.next_version("exit 1");
+    let failed = home.run("upgrade", &["backups"]).await;
+    assert!(!failed.worked && failed.text.contains("version from before runs again"));
+    assert!(!offers(&home).await && !home.path(image).exists());
 
     // Docker can't start their container, and everyone else notices nothing.
-    set("SWARM_PHONES=on");
     home.write("stand-in/no-phones", "");
     let text = start().await;
     assert!(text.contains("Everything else works") && !text.contains(add));
     fs::remove_file(home.path("stand-in/no-phones")).unwrap();
     let keeper = Keeper::start();
     symlink(keeper.socket(), home.path("stand-in/phones.sock")).unwrap();
-    assert!(start().await.contains(add));
+    let new = "New: phones can connect now";
+    let text = start().await;
+    assert!(text.contains(add) && text.contains(new), "{text}");
     assert!(offers(&home).await);
+
+    // A problem that passes takes nothing away from them, and choosing them changes nothing.
+    fs::remove_file(home.path(image)).unwrap();
+    home.write("stand-in/no-phones-part", "");
+    let text = start().await;
+    assert!(text.contains("the part for them isn't here"), "{text}");
+    assert!(!offers(&home).await && home.path("stand-in/phones").exists());
+    fs::remove_file(home.path("stand-in/no-phones-part")).unwrap();
+    for more in ["", "SWARM_PHONES=on", ""] {
+        set(more);
+        let text = start().await;
+        assert!(text.contains(add) && !text.contains(new), "{text}");
+        assert!(offers(&home).await);
+    }
+    // The part came from the version that failed.
+    home.next_version("");
+    let upgraded = home.run("upgrade", &["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
 
     let old = home.runs();
     assert_eq!(home.read("stand-in/phones"), old);
@@ -310,7 +336,7 @@ async fn phones_come_with_a_setting_and_go_along_with_upgrades_and_restores() {
     let before = "stand-in/images/oc-swarm-server-phones:before-upgrade";
     assert_eq!(home.read(before), old);
 
-    // On an empty computer, the setting comes with the backup.
+    // On an empty computer, they come with the server.
     let other = Installation::new().await;
     symlink(keeper.socket(), other.path("stand-in/phones.sock")).unwrap();
     other.type_in(&home.read("deploy/secrets/encryption-key"));

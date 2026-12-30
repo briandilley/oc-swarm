@@ -900,6 +900,9 @@ Bringing the server to version 0.1.0-beta.2, after a backup.
 Downloading the server, version 0.1.0-beta.2. That is up to some MB.
 (backup)
 
+Phones can't connect, because only this computer can open the server. If that should stay so, this turns them off: \
+oc-swarm settings SWARM_PHONES=off && oc-swarm server
+
 The server has version 0.1.0-beta.2 now.
 The upgrade is done. This computer is also a host, which comes next. After that, run oc-swarm update on each of your
 other hosts. Until then, their page says which ones wait.

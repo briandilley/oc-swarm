@@ -157,7 +157,7 @@ to an address of a container. Hosts open no ports.
 
 `SWARM_OPEN_TO=computer` limits all this to the server's own computer, which is also how it
 starts on a computer with a public address. Eight more ports only show [previews](#how-a-preview-travels).
-With `SWARM_PHONES`, one more port is only for phones. It has a certificate of its own, from an authority that people
+Unless `SWARM_PHONES=off`, one more port is only for phones. It has a certificate of its own, from an authority that people
 install and whose key the server deleted. See
 [ADR 0061](adr/0061-phones-trust-an-authority-that-can-sign-nothing-more.md). An administrator can also allow phones
 without encryption there. Their sign-ins work nowhere else.
@@ -735,7 +735,7 @@ offline can't slow OpenCode down.
 Devices use `/api/device/` and send their token with each request. The server only
 answers what is listed there. Web pages use the rest of `/api/` with a cookie.
 
-With `SWARM_PHONES`, people can also add phones with OpenCode Mobile. The app takes the swarm for a
+People can also add phones with OpenCode Mobile, unless an administrator turned that off with `SWARM_PHONES=off`. The app takes the swarm for a
 computer with OpenCode. The server passes a list of its requests on to an OpenCode that runs for that
 person in a container, and refuses all others. `crates/server/src/phones/rules.rs` has the list. See
 [ADR 0056](adr/0056-phones-only-reach-a-list-of-an-opencodes-routes.md).

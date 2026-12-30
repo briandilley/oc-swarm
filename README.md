@@ -123,7 +123,7 @@ curl -fsSL https://ocswarm.com/install.sh | sh
 oc-swarm server
 ```
 
-The first line installs the program `oc-swarm`. The second one starts the server. The first time, it downloads about 215 MB. It then prints the server's address and a link. Open the link to create the first
+The first line installs the program `oc-swarm`. The second one starts the server. The first time, it downloads about 350 MB. It then prints the server's address and a link. Open the link to create the first
 account. Your browser warns once, because the server made its own certificate.
 
 **2. Add a host.** That's a computer that runs agents, and it can be the same one. In the web page, open **Hosts**, press

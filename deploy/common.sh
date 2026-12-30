@@ -25,6 +25,10 @@ do_backup=$(either ./deploy/backup "oc-swarm backup")
 do_restore=$(either ./deploy/restore "oc-swarm restore")
 do_host=$(either ./deploy/host "oc-swarm host")
 do_sign_in_link=$(either ./deploy/sign-in-link "oc-swarm sign-in-link")
+# How someone changes a setting such as SWARM_PORT=9000, in one line.
+to_set() {
+  either "put $1 in deploy/.env, and run $do_start" "oc-swarm settings $1 && $do_start"
+}
 
 fail() {
   echo "$1" >&2
@@ -133,15 +137,32 @@ builder_of() {
 }
 SWARM_BUILDER_IMAGE=$(builder_of "$image")
 export SWARM_BUILDER_IMAGE
-# The one for OpenCode Mobile only exists if someone turned it on.
-phones=$(setting SWARM_PHONES)
-[ "$phones" != off ] || phones=
+# The one for OpenCode Mobile is on unless someone turned it off.
 phones_of() {
   echo "${1%:*}-phones:${1##*:}"
 }
-if [ -n "$phones" ]; then
-  SWARM_PHONES_IMAGE=$(phones_of "$image")
-  export SWARM_PHONES_IMAGE
+SWARM_PHONES_IMAGE=$(phones_of "$image")
+export SWARM_PHONES_IMAGE
+# Whoever chose `on` hears of a mistake as an error. If nobody chose, $phones_optional says so, and then no problem with
+# phones may ever keep the server from starting or an upgrade from going through. $no_phones is why phones can't connect
+# for now, with what to do. What they had stays meanwhile, and only goes if someone chooses `off`.
+phones=$(setting SWARM_PHONES) phones_optional='' no_phones=''
+case $phones in
+  "") phones=on phones_optional=yes ;;
+  off) phones= ;;
+esac
+without_phones() {
+  phones='' no_phones="Phones can't connect, because $1"
+  files=${files% -f phones-port.yaml}
+}
+# What the settings alone rule out doesn't need the download either.
+if [ -n "$phones_optional" ]; then
+  if_wanted="If that should stay so, this turns them off: $(to_set SWARM_PHONES=off)"
+  case $(setting SWARM_URL) in
+    https://*) ;;
+    "") [ "$(setting SWARM_OPEN_TO)" != computer ] || without_phones "only this computer can open the server. $if_wanted" ;;
+    *) without_phones "they need HTTPS, and SWARM_URL has no https:// address. $if_wanted" ;;
+  esac
 fi
 # As in compose.yaml.
 database_image=postgres:17-alpine
@@ -206,17 +227,22 @@ with_new() {
 tag() {
   docker tag "$1" "$2" || return 1
   tag_beside "$(builder_of "$1")" "$(builder_of "$2")" || return 1
-  [ -z "$phones" ] || tag_beside "$(phones_of "$1")" "$(phones_of "$2")"
+  if has_image "$(phones_of "$1")"; then
+    docker tag "$(phones_of "$1")" "$(phones_of "$2")" || [ -n "$phones_optional" ]
+  else
+    # It can be missing, and the one of another version wouldn't fit.
+    docker image rm "$(phones_of "$2")" >/dev/null 2>&1 || true
+  fi
 }
 tag_beside() {
-  if docker image inspect "$1" >/dev/null 2>&1; then docker tag "$1" "$2"; fi
+  if has_image "$1"; then docker tag "$1" "$2"; fi
 }
 
 # Both have another name by now, or nobody needs them.
 remove_new() {
   docker image rm "$new" >/dev/null 2>&1 || true
   docker image rm "$(builder_of "$new")" >/dev/null 2>&1 || true
-  [ -z "$phones" ] || docker image rm "$(phones_of "$new")" >/dev/null 2>&1 || true
+  docker image rm "$(phones_of "$new")" >/dev/null 2>&1 || true
 }
 
 # Those that aren't there yet.

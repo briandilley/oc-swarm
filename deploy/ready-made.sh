@@ -230,16 +230,42 @@ fetch() {
   esac
 }
 
-# Gets these parts of the server, however that is.
+# Gets these parts of the server, however that is. If nobody chose phones, the others do without theirs.
 get_server() {
-  choose_source "$@"
-  say_source "the server" "$@"
-  if [ -n "$why" ]; then
-    compose ${phones:+-f phones.yaml} build "$@" || fail "The server can't be built."
-  else
-    [ -n "$carried" ] || fetch oc-swarm-downloads.txt /dev/null "The server" -sS
-    download_images "$@"
+  extra=
+  if [ -n "$phones_optional" ]; then
+    for each; do
+      shift
+      if [ "$each" = phones ]; then extra=phones; else set -- "$@" "$each"; fi
+    done
   fi
+  choose_source "$@"
+  if [ -n "$extra" ] && [ -z "$why" ] && [ "$(echo "$downloads" | grep -c '^phones ')" != 1 ]; then
+    echo "Version $SWARM_VERSION has no part for phones for this computer." >&2
+    go_without_phones
+    extra=
+  elif [ -n "$extra" ] && [ -n "$carried" ]; then
+    # What was carried here has all of them in one file.
+    set -- "$@" phones
+    extra=
+  fi
+  [ "$#$extra" != 0 ] || return 1
+  name="the server" Name="The server"
+  [ $# != 0 ] || name="the part for phones" Name="The part for phones"
+  say_source "$name" "$@" $extra
+  if [ -n "$why" ]; then
+    [ $# = 0 ] || compose ${phones:+-f phones.yaml} build "$@" || fail "The server can't be built."
+    [ -z "$extra" ] || compose -f phones.yaml build phones || go_without_phones
+  else
+    [ -n "$carried" ] || fetch oc-swarm-downloads.txt /dev/null "$Name" -sS
+    [ $# = 0 ] || download_images "$@"
+    [ -z "$extra" ] || (download_images phones) || go_without_phones
+  fi
+}
+go_without_phones() {
+  # One from an upgrade that failed would be of another version.
+  docker image rm "$SWARM_PHONES_IMAGE" >/dev/null 2>&1 || :
+  echo "Going on without the part for phones. Everything else works without it." >&2
 }
 get_whole_server() {
   get_server server builder ${phones:+phones}

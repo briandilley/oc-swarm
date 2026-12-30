@@ -36,7 +36,7 @@ oc-swarm server
 The first line installs the program `oc-swarm`, which looks after everything here. It says where it goes, and may ask for your password. With
 Homebrew, use `brew install briandilley/oc-swarm/oc-swarm` instead.
 
-The second line starts the server. The first time, it downloads about 215 MB, checks it and starts everything. At the end, it prints three things:
+The second line starts the server. The first time, it downloads about 350 MB, checks it and starts everything. At the end, it prints three things:
 
 - **the server's address,** such as `https://192.168.1.20:8080`
 - **its fingerprint.** OpenCode shows the same one when you connect it, so keep it
@@ -196,20 +196,14 @@ Each person does this on their own computer, with macOS or Linux and [OpenCode](
 
 ## 8. Connect OpenCode on your phone
 
-First, the administrator turns this on. On the server's computer, run this:
-
-```sh
-oc-swarm settings SWARM_PHONES=on
-oc-swarm server
-```
-
-Then each person adds their own phone:
+Each person adds their own phone. If you don't want phones in your swarm, [turn them off](phone.md#turn-it-off).
 
 1. Install OpenCode Mobile on the phone.
 2. On your computer, open the menu under your name, then **Where you're signed in**, and press **Add a phone**.
 3. **Have the phone trust the swarm.** Choose **iPhone** or **Android**, scan the QR code with the phone's camera, and install the certificate as the
    page says. On an iPhone, you also have to turn it on in the settings. You do this once. With [a domain](domain.md), this step isn't there.
-4. **Connect OpenCode Mobile.** Press **Show a QR code** and scan it with the app. When the page asks whether the phone is yours, press **Yes, it's mine**.
+4. **Connect OpenCode Mobile.** Press **Show a QR code**. In the app, tap **Scan Code** and scan it. When the page asks whether the phone is
+   yours, press **Yes, it's mine**. If that doesn't work, [this may help](phone.md).
 
 ![Adding a phone](../pictures/setup-phone.png)
 

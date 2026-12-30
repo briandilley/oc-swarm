@@ -44,6 +44,7 @@ case $all in
   "image inspect "*) exec test -e "$(image "$last")" ;;
   "image ls "*) [ ! -e "$(image "$last")" ] || echo "$last"; exit ;;
   "image rm "*) exec rm "$(image "$last")" ;;
+  "pull "*/phones@*) [ ! -e "$here/no-phones" ] || { echo "manifest unknown" >&2; exit 1; }; cat "$here/next" > "$(image "$last")"; exit ;;
   "pull "*) cat "$here/next" > "$(image "$last")"; exit ;;
   "tag "*) exec cp "$(image "$2")" "$(image "$3")" ;;
   *RestartCount*) echo 0; exit ;;
@@ -52,7 +53,7 @@ case $all in
   "inspect "*image.revision*) if [ "$last" = one ]; then cat "$here/runs"; else cat "$(image "$last")"; fi | cut -d ' ' -f 2; exit ;;
   "ps "*working_dir*) [ ! -e "$here/runs" ] || cat "$here/place"; exit ;;
   "ps "* | "run "* | "port "* | "network "*) exit ;;
-  "volume ls "*volume=phones-people*) exit ;;
+  "volume ls "*volume=phones-people*) ls "$here/volumes" | grep phones; exit ;;
   "volume ls "*) ls "$here/volumes"; exit ;;
   "volume rm "*) echo "$last"; exec rm "$here/volumes/$last" ;;
   "compose "*) ;;
@@ -66,6 +67,7 @@ what=$1; shift
 case "$what $*" in
   "up -d database") echo "$place" > "$here/place"; echo data > "$here/volumes/oc-swarm_database" ;;
   "up -d "*server*) cat "$(image oc-swarm-server:local)" > "$here/runs"; echo "$place" > "$here/place"; echo data > "$here/volumes/oc-swarm_database" ;;
+  "up -d phones") echo data > "$here/volumes/oc-swarm_phones-people" ;;
   "up "* | "rm "* | "pull "*) ;;
   "ps "*) [ ! -e "$here/runs" ] || echo one ;;
   "stop server" | "down "*) rm -f "$here/runs" ;;
@@ -134,6 +136,7 @@ works '' start
 says "Downloading the server, version 1.2.3."
 says "/setup/abc"
 says "OpenCode Swarm is ready at https://192.168.1.20:8080"
+says "To use it from OpenCode Mobile, open https://192.168.1.20:8080/phones/add"
 : > "$here/set-up"; echo 1 > "$here/people"
 works '' start
 works '' start --check
@@ -148,10 +151,18 @@ works '' backup --show-key
 says "$(cat "$folder/secrets/encryption-key")"
 backup=$(ls "$here"/backups/*.backup)
 
-step "an upgrade, and one that fails"
+step "an upgrade without the part for phones, with it, and one that fails"
 publish 1.2.4
+: > "$here/no-phones"
 works '' upgrade --without-update
+says "Phones can't connect, because the part for them isn't here."
 says "The server has version 1.2.4 now."
+rm "$here/no-phones" "$here/volumes/oc-swarm_phones-people"
+works '' start
+says "Downloading the part for phones, version 1.2.4."
+says "New: phones can connect now at port 28088."
+works '' start
+says_not "New:"
 publish 1.2.5
 sed -i '' 's|^  "run "\*) ;;|  "run "*migrate) echo "it is broken" >\&2; exit 1 ;;\n&|' "$here/bin/docker"
 fails "The version from before runs again, with all its data." '' upgrade --without-update

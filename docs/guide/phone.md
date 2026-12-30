@@ -1,16 +1,8 @@
 # OpenCode Mobile
 
 People can see their remote sessions on their phone, go on with them, answer agents and start new ones, while
-their own computers are off. It is off until you turn it on.
-
-1. On the server's computer, run this:
-
-   ```sh
-   oc-swarm settings SWARM_PHONES=on
-   oc-swarm server
-   ```
-
-2. Everyone adds their own phone under "Where you're signed in" in the menu with their name, with **Add a phone**.
+their own computers are off. Everyone adds their own phone: on the web page, open "Where you're signed in" in the menu with your
+name, and press **Add a phone**. Nobody has a phone in the swarm before that. If you don't want this at all, [turn it off](#turn-it-off).
 
 **Without a domain, each phone needs a certificate first**, because the app only connects to servers that the phone
 trusts. The page shows each step, and you do them once:
@@ -27,10 +19,10 @@ the server a fixed address, which avoids this. To remove the certificate from an
 Device Management.
 
 Phones use port 28088 for this, next to the usual one. A firewall on the server has to let it through.
-If something else has it, choose another, such as with `oc-swarm settings SWARM_PHONES_PORT=29088`, run `oc-swarm server`, and add the
-phones again.
+If something else has it, `oc-swarm server` says so, and the swarm runs without phones. Choose another, such as with
+`oc-swarm settings SWARM_PHONES_PORT=29088`, run `oc-swarm server`, and add the phones again.
 
-We tried these steps on one iPhone. We haven't tried them on Android yet, where they should work too.
+We tried these steps on an iPhone. We haven't tried them on Android yet, where they should work too.
 
 **Phones can also connect without any encryption**, if an administrator turns on "Allow phones without encryption" under
 "People". Nobody installs a certificate then, but anyone in the same network can read everything that these phones send
@@ -48,8 +40,12 @@ anything. Set it up as in [Settings](server.md#settings), with certificate files
 over your network, a VPN or the internet.
 
 This starts one more container, `phones`. It has a stock OpenCode for each person who uses their phone right now, and
-no network. The first time, it is downloaded, about 135 MB. If it doesn't start, everything else works as before, and
-`oc-swarm server` says so. It keeps nothing that the server doesn't have, so backups leave it out.
+no network. It is about 135 MB of what the server downloads. It keeps nothing that the server doesn't have, so backups leave it out.
+
+**No problem with phones stops the server or an update.** If their port is taken, their part can't be downloaded or their container doesn't
+start, everything else works as before. `oc-swarm server` then says why, and what to do. The same goes if only the server's own computer
+can open it, or at an `http://` address, because the app needs HTTPS. If you chose `SWARM_PHONES=on` yourself, you
+want phones for sure. Then a wrong setting, a taken port or a failed download is an error, and nothing changes.
 
 **A proxy** needs nothing more than for the swarm itself. The settings under
 [Previews with a domain](domain.md#previews-with-a-domain) work for phones too, and our tests run that. Without previews, leave
@@ -76,5 +72,15 @@ because it would only start an agent that can't help. An Android phone says that
 If more people use their phones at the same moment than there is room for, the others wait, and their page says why.
 Give it more memory with `SWARM_PHONES_MEMORY`.
 
-`oc-swarm settings SWARM_PHONES=off` and then `oc-swarm server` remove the container with all it has. Phones that people added stay listed
-until they sign them out, and work again if you turn it back on within 30 days.
+## Turn it off
+
+```sh
+oc-swarm settings SWARM_PHONES=off
+oc-swarm server
+```
+
+This removes the container with all it has, and closes its port. The pages for phones are gone, and no phone gets in. It stays off, also
+after updates, which then don't download that part. Phones that people added stay listed until they sign them out, and work
+again if you turn it back on within 30 days. For that, use `oc-swarm settings SWARM_PHONES=` and `oc-swarm server`.
+
+Versions up to `0.1.0-beta.13` had phones only with `SWARM_PHONES=on`. If you go back to one with a copy of the source, set that to keep them.

@@ -168,6 +168,16 @@ here exec "$name" sh -c "printf x | dd of=$layer bs=1 seek=20 conv=notrunc" 2>/d
 ! try 'with_new get_whole_server' || wrong "it took a changed image"
 says "Stop: The part for phones isn't what was built for version 9.9.9"
 none_is_new
+# If nobody chose phones, the rest comes without that part.
+goes_on() {
+  SWARM_PHONES='' try 'with_new get_whole_server' || wrong "a problem with phones stops the server"
+  says "$1"
+  says "Going on without the part for phones."
+  has "$name:new" && has "$name-builder:new" || wrong "a part of the server is missing"
+  ! has "$name-phones:new" || wrong "it took the part for phones"
+  docker image rm "$name:new" "$name-builder:new" >/dev/null
+}
+goes_on "Stop: The part for phones isn't what was built for version 9.9.9"
 # The registry still says how long it was, so for Docker the connection ends in the middle. It tries again for a minute.
 here exec "$name" sh -c "head -c 1000 /tmp/layer > $layer"
 ! try 'with_new get_whole_server' || wrong "it took part of an image"
@@ -179,6 +189,11 @@ sed "s/^\(download phones [a-z0-9]* \).*/\1$(awk '$2 == "builder" { print $4, $5
 version_with "$folder/other"
 ! try 'with_new get_whole_server' || wrong "it took an image that isn't there"
 none_is_new
+goes_on "The part for phones can't be downloaded."
+# Such as a version from before phones.
+sed '/^download phones /d' "$lines" > "$folder/other"
+version_with "$folder/other"
+goes_on "Version 9.9.9 has no part for phones"
 version_with "$lines"
 worker='choose_source worker; download_file worker "$PWD/../../worker"'
 archive=$(echo "$folder"/files/v9.9.9/oc-swarm-worker-*.tar.gz)
@@ -230,6 +245,8 @@ came() {
 }
 try 'with_new get_whole_server' || wrong "the server can't be downloaded"
 says "Downloading the server, version 9.9.9."
+came
+SWARM_PHONES='' try 'with_new get_whole_server' || wrong "the server can't be downloaded if nobody chose phones"
 came
 try 'choose_source tools; download_images tools' || wrong "swarm-tools can't be downloaded"
 in_licenses swarm-tools '^git .*snapshot'

@@ -95,7 +95,7 @@ const all = guides.map(read).join("\n")
 const commands = new Set([...read("plugin/src/tui.tsx").matchAll(/"(swarm(?:-[a-z]+)*)"/g)].map(([, name]) => name))
 const settings = new Set([...read("deploy/start").matchAll(/\$\{(SWARM_[A-Z_]+)(?=[:}-])/g)].map(([, name]) => name))
 /** What `deploy/start` only sets for itself. */
-const own = ["SWARM_PREVIEW_RANGE"]
+const own = ["SWARM_PHONES_TRIED", "SWARM_PREVIEW_RANGE"]
 for (const name of commands) if (!all.includes(`/${name}\``)) problems.push(`No guide names the command /${name}`)
 for (const name of settings) if (!all.includes(name) && !own.includes(name)) problems.push(`No guide names the setting ${name}`)
 

@@ -385,7 +385,8 @@ fn with_the_program_the_keys_are_elsewhere_and_messages_name_its_commands() {
     // Compose finds its files beside the scripts, and the keys and settings in the other folder.
     let scripts = fs::canonicalize(home.path("deploy")).unwrap();
     let up = format!(
-        "{}: compose -p oc-swarm --project-directory {} -f compose.yaml -f previews.yaml up -d server database",
+        "{}: compose -p oc-swarm --project-directory {} -f compose.yaml -f previews.yaml \
+         -f phones-port.yaml -f phones.yaml up -d server database",
         scripts.display(),
         folder.display()
     );
@@ -471,7 +472,7 @@ fn previews_can_have_a_name_of_their_own() {
     let check = asked.iter().position(|one| *one == check).unwrap();
     let up = asked
         .iter()
-        .position(|one| *one == format!("{files} up -d server database"));
+        .position(|one| *one == format!("{files} -f phones.yaml up -d server database"));
     assert!(check < up.unwrap());
     let moved = home.start(&[URL, NAME, ("SWARM_PREVIEW_PORT", "30000")]);
     assert!(moved.settings.contains("SWARM_PREVIEW_PORTS=30000,30001,"));
@@ -484,7 +485,7 @@ fn previews_can_have_a_name_of_their_own() {
     let own = home.start(&[URL, NAME, ("SWARM_TLS_CERT", mine), ("SWARM_TLS_KEY", mine)]);
     own.has("SWARM_PREVIEW_RANGE", "28080-28087");
     own.has("SWARM_PREVIEW_PORTS", ports);
-    let files = "-f compose.yaml -f own-certificate.yaml -f previews.yaml -f preview-name.yaml";
+    let files = "-f compose.yaml -f own-certificate.yaml -f previews.yaml -f preview-name.yaml -f phones.yaml";
     let up = format!("compose -p oc-swarm {files} up -d server database");
     assert!(home.asked().contains(&up));
 
@@ -522,7 +523,7 @@ fn a_wrong_name_stops_nothing() {
         old.text
     );
     assert!(!old.settings.contains("PREVIEW"), "{}", old.settings);
-    let up = "compose -p oc-swarm -f compose.yaml up -d server database";
+    let up = "compose -p oc-swarm -f compose.yaml -f phones.yaml up -d server database";
     assert!(home.asked().iter().any(|one| one == up));
 }
 
@@ -628,20 +629,17 @@ fn the_builder_comes_after_the_server() {
 }
 
 #[test]
-fn phones_only_come_if_someone_wants_them() {
+fn phones_come_unless_someone_turned_them_off() {
     let home = Computer::with(&[("eth0", "192.168.1.20")]);
-    for settings in [&[][..], &[URL], &[URL, ("SWARM_PHONES", "off")]] {
-        let without = home.start(settings);
-        assert!(without.worked && !without.text.contains("phone"));
-        assert!(!without.settings.contains("SWARM_PHONES_IMAGE"));
-        let asked = home.asked();
-        // Only whether there is something from before.
-        let about: Vec<_> = asked.iter().filter(|one| one.contains("phones")).collect();
-        assert!(
-            about.len() == 1 && about[0].starts_with("volume ls"),
-            "{about:#?}"
-        );
-    }
+    let without = home.start(&[URL, ("SWARM_PHONES", "off")]);
+    assert!(without.worked && !without.text.contains("hone"));
+    let asked = home.asked();
+    // Only whether there is something from before.
+    let about: Vec<_> = asked.iter().filter(|one| one.contains("phones")).collect();
+    assert!(
+        about.len() == 1 && about[0].starts_with("volume ls"),
+        "{about:#?}"
+    );
 
     for (settings, why) in [
         (
@@ -655,19 +653,278 @@ fn phones_only_come_if_someone_wants_them() {
         assert!(!home.path("compose").exists(), "{:#?}", home.asked());
     }
 
-    let with = home.start(&[URL, PHONES, ("SWARM_IMAGE", "second:local")]);
-    with.has("SWARM_PHONES_IMAGE", "second-phones:local");
-    assert!(with.text.contains("open https://swarm.example/phones/add"));
-    // A problem with phones can't keep the server from starting, because it comes first.
-    let files = "compose -p oc-swarm -f compose.yaml -f phones.yaml";
-    let asked = home.asked();
-    let at = |what: &str| {
-        let what = format!("{files} {what}");
-        asked.iter().position(|one| *one == what).expect(&what)
+    // An empty setting is none.
+    for chosen in [PHONES, ("SWARM_PHONES", "")] {
+        let with = home.start(&[URL, chosen, ("SWARM_IMAGE", "second:local")]);
+        with.has("SWARM_PHONES_IMAGE", "second-phones:local");
+        assert!(with.text.contains("open https://swarm.example/phones/add"));
+        // A problem with phones can't keep the server from starting, because it comes first.
+        let files = "compose -p oc-swarm -f compose.yaml -f phones.yaml";
+        let asked = home.asked();
+        let at = |what: &str| {
+            let what = format!("{files} {what}");
+            asked.iter().position(|one| *one == what).expect(&what)
+        };
+        let server = at("up -d server database");
+        let phones = at("up -d phones");
+        assert!(server < phones && phones < at("exec -T server /swarm-server check-phones"));
+    }
+}
+
+impl Started {
+    /// The server runs without phones, and one line says why and what to do. What phones had stays.
+    #[track_caller]
+    fn runs_without_phones(&self, home: &Computer, why: &str, next: &str) {
+        assert!(self.worked, "{}", self.text);
+        assert!(self.text.contains("is ready at"), "{}", self.text);
+        let why = format!("Phones can't connect, because {why}");
+        let line = self.text.lines().find(|line| line.starts_with(&why));
+        let line = line.unwrap_or_else(|| panic!("no {why} in\n{}", self.text));
+        assert!(line.contains(next), "{line}");
+        assert!(!self.text.contains("/phones/add"), "{}", self.text);
+        let asked = home.asked();
+        let last = asked.iter().rfind(|one| one.contains(" up -d server"));
+        assert!(!last.unwrap().contains("phones"), "{asked:#?}");
+        for never in [" up -d phones", "volume rm", " rm --stop"] {
+            assert!(!asked.iter().any(|one| one.contains(never)), "{asked:#?}");
+        }
+    }
+}
+
+const OFF: &str = "SWARM_PHONES=off";
+
+#[test]
+fn settings_that_leave_phones_no_way_stop_nothing_if_nobody_chose_them() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    let plain = home.start(&[("SWARM_URL", "http://swarm.example")]);
+    plain.runs_without_phones(&home, "they need HTTPS", OFF);
+    let closed = home.start(&[("SWARM_OPEN_TO", "computer")]);
+    closed.runs_without_phones(&home, "only this computer", OFF);
+    for other in [
+        Computer::with(&[]),
+        Computer::with(&[("eth0", "203.0.113.9")]),
+    ] {
+        let closed = other.start(&[]);
+        closed.runs_without_phones(&other, "only this computer can open the server.", "");
+    }
+
+    let another = "SWARM_PHONES_PORT=29088";
+    for (settings, why) in [
+        (
+            &[("SWARM_PORT", "28088")][..],
+            "the server needs their port 28088",
+        ),
+        (
+            &[("SWARM_PREVIEW_PORT", "28081")],
+            "the server needs their port 28088",
+        ),
+        (
+            &[("SWARM_PORT", "9000"), ("SWARM_PHONES_PORT", "8080")],
+            "the server needs their port 8080",
+        ),
+        (&[("SWARM_PHONES_PORT", "80")], "SWARM_PHONES_PORT isn't"),
+        (&[("SWARM_PHONES_PORT", "no")], "SWARM_PHONES_PORT isn't"),
+    ] {
+        home.start(settings)
+            .runs_without_phones(&home, why, another);
+        // An upgrade asks this first.
+        let check = home.run("start", &["--check"], settings);
+        assert!(check.worked && check.text.is_empty(), "{}", check.text);
+        home.asked();
+        let chosen = home.start(&[settings, &[PHONES]].concat());
+        assert!(!chosen.worked && chosen.text.contains("SWARM_PHONES_PORT"));
+    }
+}
+
+/// `docker` as usual, and with these cases of a shell script before.
+fn docker_with(home: &Computer, cases: &str) {
+    let script = format!(
+        r#"echo "$*" >> ../compose; env | grep ^SWARM_ | sort > ../settings
+        case $* in
+          {cases}
+        esac"#
+    );
+    home.program("docker", &script);
+}
+
+#[test]
+fn a_taken_port_for_phones_stops_nothing_if_nobody_chose_them() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    let taken = |port: u16| {
+        let case = format!(
+            r#"run*:{port}:{port}*) echo "Bind for 0.0.0.0:{port} failed: port is already allocated" >&2; exit 125 ;;"#
+        );
+        docker_with(&home, &case);
     };
-    let server = at("up -d server database");
-    let phones = at("up -d phones");
-    assert!(server < phones && phones < at("exec -T server /swarm-server check-phones"));
+    taken(28088);
+    let why = "port 28088 is taken by another program";
+    let started = home.start(&[]);
+    started.runs_without_phones(&home, why, "SWARM_PHONES_PORT=29088");
+    assert!(home.run("start", &["--check"], &[]).worked);
+    home.asked();
+    // The server itself still needs all of its own.
+    taken(28083);
+    let previews = home.start(&[]);
+    assert!(!previews.worked && previews.text.contains("Port 28083 is taken"));
+    // For whatever other reason.
+    docker_with(&home, "run*:28088:28088*) echo no >&2; exit 125 ;;");
+    let started = home.start(&[]);
+    started.runs_without_phones(&home, "Docker can't open port 28088", "29088");
+}
+
+#[test]
+fn a_part_for_phones_that_isnt_there_stops_nothing_if_nobody_chose_them() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    let missing = "'image inspect oc-swarm-server-phones:'*) exit 1 ;;";
+    docker_with(&home, &format!("{missing} *' build phones') exit 1 ;;"));
+    let builds = |asked: &[String]| asked.iter().filter(|one| one.contains(" build ")).count();
+    let started = home.start(&[]);
+    assert!(started.text.contains("Building the part for phones"));
+    let asked = home.asked();
+    assert_eq!(builds(&asked), 1, "{asked:#?}");
+    let started = home.start(&[]);
+    let why = "the part for them isn't here";
+    started.runs_without_phones(&home, why, "again: ./deploy/start");
+    // An upgrade has tried that before it stopped the server.
+    let started = home.start(&[("SWARM_PHONES_TRIED", "yes")]);
+    assert_eq!(builds(&home.asked()), 0);
+    assert!(started.worked && started.text.contains(why));
+
+    // The server is still an older one, which had none.
+    docker_with(
+        &home,
+        &format!("{missing} inspect*image.revision*server:local) echo older ;;"),
+    );
+    let older = home.start(&[]);
+    assert_eq!(builds(&home.asked()), 0, "{}", older.text);
+    let older = home.start(&[]);
+    let why = "the server doesn't have version unknown yet";
+    older.runs_without_phones(&home, why, "./deploy/upgrade");
+}
+
+/// What the program downloads, with places that don't have everything.
+#[test]
+fn a_download_for_phones_that_fails_stops_nothing_if_nobody_chose_them() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    let folder = home.path("keys");
+    fs::create_dir(&folder).unwrap();
+    let ours = ("SWARM_FOLDER", folder.to_str().unwrap());
+    let release = |parts: &[&str]| {
+        let sum = "0".repeat(64);
+        let line = |part: &&str| format!("download {part} amd64 sha256:{sum} 1000000\n");
+        let lines: String = parts.iter().map(line).collect();
+        let text = format!("version 1.2.3\ncommit 0123abcd\n{lines}");
+        fs::write(home.path("deploy/release.txt"), text).unwrap();
+    };
+    // Images are files here. Of the two that phones can get, one isn't there and the other isn't from this version.
+    let docker = |phones: &str| {
+        let folder = home.folder.path().display();
+        home.program(
+            "docker",
+            &format!(
+                r#"cd {folder}; mkdir -p images; echo "$*" >> compose; for last; do :; done
+                image=images/$(echo "$last" | tr '/:@' ___)
+                case $* in
+                  version*) echo amd64 ;;
+                  'image inspect'*) [ "$last" = postgres:17-alpine ] || [ -e "$image" ] ;;
+                  'image rm'*) rm "$image" ;;
+                  pull*/phones@*) {phones} ;;
+                  pull*) echo 0123abcd > "$image" ;;
+                  tag*) cp "images/$(echo "$2" | tr '/:@' ___)" "$image" ;;
+                  inspect*image.revision*) cat "$image" ;;
+                esac"#
+            ),
+        );
+    };
+    let new = || {
+        let _ = fs::remove_dir_all(home.path("images"));
+    };
+    let next = "again: oc-swarm server";
+    let missing = "the part for them isn't here";
+    let all = ["server", "builder", "phones"];
+
+    release(&all);
+    docker("echo 'manifest unknown' >&2; exit 1");
+    let started = home.start(&[ours]);
+    assert!(started.text.contains("That is up to 3 MB."));
+    assert!(
+        started
+            .text
+            .contains("The part for phones can't be downloaded.")
+    );
+    started.runs_without_phones(&home, missing, next);
+    // The next start only gets what is missing.
+    docker(r#"echo 0123abcd > "$image""#);
+    let started = home.start(&[ours]);
+    let says = "Downloading the part for phones, version 1.2.3. That is up to 1 MB.";
+    assert!(started.text.contains(says), "{}", started.text);
+    assert!(started.text.contains("/phones/add"), "{}", started.text);
+    assert!(!home.asked().iter().any(|one| one.contains("/server@")));
+
+    new();
+    docker(r#"echo another > "$image""#);
+    let started = home.start(&[ours]);
+    assert!(started.text.contains("was built from another commit"));
+    started.runs_without_phones(&home, missing, next);
+    // Such as for a kind of computer that has no part for phones.
+    new();
+    release(&all[..2]);
+    let started = home.start(&[ours]);
+    assert!(started.text.contains("has no part for phones"));
+    started.runs_without_phones(&home, missing, next);
+
+    // Whoever chose them gets all or nothing, as with any part of the server.
+    new();
+    let chosen = home.start(&[ours, PHONES]);
+    assert!(!chosen.worked && chosen.text.contains("Nothing was started."));
+}
+
+#[test]
+fn a_server_that_doesnt_start_with_phones_starts_without_them_if_nobody_chose_them() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    docker_with(
+        &home,
+        "*phones.yaml' up -d server database') echo no >&2; exit 1 ;;",
+    );
+    let started = home.start(&[]);
+    let why = "the server doesn't start with them";
+    started.runs_without_phones(&home, why, "again: ./deploy/start");
+    assert!(!home.start(&[PHONES]).worked);
+
+    // Only their own container has a problem.
+    docker_with(&home, "*' up -d phones') echo no >&2; exit 1 ;;");
+    for (settings, says_off) in [(&[][..], true), (&[PHONES], false)] {
+        let started = home.start(settings);
+        assert!(started.worked, "{}", started.text);
+        let says = started
+            .text
+            .contains("the container for them doesn't start");
+        assert!(says, "{}", started.text);
+        assert_eq!(started.text.contains(OFF), says_off, "{}", started.text);
+    }
+}
+
+#[test]
+fn whoever_updates_hears_once_that_phones_can_connect() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    let new = "New: phones can connect now";
+    assert!(!home.start(&[]).text.contains(new));
+    let server = "*' ps -aq server') echo one ;;";
+    docker_with(&home, server);
+    let first = home.start(&[]).text;
+    let line = first.lines().find(|line| line.starts_with(new)).unwrap();
+    assert!(line.contains("port 28088") && line.contains(OFF), "{line}");
+    assert!(first.contains("open https://192.168.1.20:8080/phones/add"));
+    let first = home.start(&[URL]).text;
+    let line = first.lines().find(|line| line.starts_with(new)).unwrap();
+    assert!(!line.contains("port") && line.contains(OFF), "{line}");
+    assert!(!home.start(&[PHONES]).text.contains(new));
+    docker_with(
+        &home,
+        &format!("{server} 'volume ls'*phones-people) echo oc-swarm_phones-people ;;"),
+    );
+    let later = home.start(&[]).text;
+    assert!(!later.contains(new) && later.contains("/phones/add"));
 }
 
 #[test]
@@ -748,36 +1005,85 @@ fn an_older_version_says_that_it_has_nothing_for_phones() {
     assert!(!old.text.contains("/phones/add"));
 }
 
-/// Whoever doesn't set a name gets exactly what they had, however the server is reached.
-#[test]
-fn an_upgrade_without_a_name_changes_nothing_about_previews() {
-    let home = Computer::with(&[("eth0", "192.168.1.20")]);
-    // A database of 1 MB, on a disk with room.
-    home.program(
-        "docker",
+/// With a database of 1 MB, on a disk with room, and these cases of a shell script before.
+fn let_upgrade(home: &Computer, cases: &str) {
+    let script = format!(
         r#"echo "$*" >> ../compose
         case $* in
+          {cases}
           *' up -d server database') env | grep ^SWARM_ | sort > ../settings ;;
           *pg_database_size*) echo 1024 ;;
           *'df -Pk'*) printf 'Filesystem\n/dev/x 9 9 9999999 9%% /\n' ;;
           *'SELECT count'*) echo 0 ;;
+          *image.revision*) ;;
           inspect*) echo /run/database ;;
-        esac"#,
+        esac"#
     );
+    home.program("docker", &script);
     fs::write(home.path("deploy/backup"), "#!/bin/sh\n").unwrap();
     let executable = fs::Permissions::from_mode(0o755);
     for script in ["backup", "start"] {
         fs::set_permissions(home.path("deploy").join(script), executable.clone()).unwrap();
     }
+}
+
+#[test]
+fn no_problem_with_phones_keeps_an_upgrade_from_going_through_if_nobody_chose_them() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    home.start(&[]);
+    home.asked();
+    let port = "run*28088*) echo 'port is already allocated' >&2; exit 125 ;;";
+    let part = "'image inspect oc-swarm-server-phones:'*) exit 1 ;; *' build phones') exit 1 ;;";
+    for (cases, settings, why) in [
+        (port, &[][..], "port 28088 is taken by another program"),
+        (part, &[], "the part for them isn't here"),
+        ("", &[("SWARM_PORT", "28088")], "the server needs"),
+        ("", &[("SWARM_URL", "http://a.test")], "they need HTTPS"),
+        ("", &[("SWARM_OPEN_TO", "computer")], "only this computer"),
+    ] {
+        let_upgrade(&home, cases);
+        let upgraded = home.run("upgrade", &["/backups"], settings);
+        assert!(upgraded.text.contains("The upgrade is done."));
+        upgraded.runs_without_phones(&home, why, "");
+    }
+
+    // It is tried once, before the server stops. The part of the version from before wouldn't fit the new one.
+    let_upgrade(&home, part);
+    home.run("upgrade", &["/backups"], &[]);
+    let asked = home.asked();
+    let at = |what: &str| -> Vec<_> {
+        let all = asked.iter().enumerate();
+        all.filter(|(_, one)| one.ends_with(what))
+            .map(|(n, _)| n)
+            .collect()
+    };
+    let (build, stop) = (at(" build phones"), at(" stop server"));
+    assert!(build.len() == 1 && build[0] < stop[0], "{asked:#?}");
+    let old = at("image rm oc-swarm-server-phones:local");
+    assert!(!old.is_empty() && old[0] > stop[0], "{asked:#?}");
+
+    let_upgrade(&home, port);
+    let chosen = home.run("upgrade", &["/backups"], &[PHONES]);
+    assert!(!chosen.worked && chosen.text.contains("the server still runs"));
+}
+
+/// Whoever doesn't set a name gets exactly what they had, however the server is reached.
+#[test]
+fn an_upgrade_without_a_name_changes_nothing_about_previews() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    let_upgrade(&home, "");
     fs::write(home.path("mine.pem"), "mine").unwrap();
     let mine = home.path("mine.pem");
     let mine = mine.to_str().unwrap();
     for (settings, files) in [
-        (&[][..], "-f compose.yaml -f previews.yaml"),
-        (&[URL], "-f compose.yaml"),
+        (
+            &[][..],
+            "-f compose.yaml -f previews.yaml -f phones-port.yaml -f phones.yaml",
+        ),
+        (&[URL], "-f compose.yaml -f phones.yaml"),
         (
             &[URL, ("SWARM_TLS_CERT", mine), ("SWARM_TLS_KEY", mine)],
-            "-f compose.yaml -f own-certificate.yaml",
+            "-f compose.yaml -f own-certificate.yaml -f phones.yaml",
         ),
     ] {
         let before = home.start(settings);
@@ -786,7 +1092,9 @@ fn an_upgrade_without_a_name_changes_nothing_about_previews() {
         assert!(home.asked().contains(&up));
         let upgraded = home.run("upgrade", &["/backups"], settings);
         assert!(upgraded.worked, "{}", upgraded.text);
-        assert_eq!(upgraded.settings, before.settings);
+        // Only `start` itself reads this one.
+        let settings = upgraded.settings.replace("SWARM_PHONES_TRIED=yes\n", "");
+        assert_eq!(settings, before.settings);
         assert!(!upgraded.settings.contains("SWARM_PREVIEW_NAME"));
         let asked = home.asked();
         assert!(asked.contains(&up));
