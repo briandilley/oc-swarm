@@ -152,6 +152,7 @@ pub struct Apps {
     /// Needs someone to look after them.
     pub delegations: Delegations,
     pub asked_by_agents: mpsc::Receiver<team::Request>,
+    pub asked_in_slack: mpsc::Receiver<team::Request>,
     /// Needs to listen, answer and show what happens.
     pub slack: SlackBot,
     pub previews: Vec<Router>,
@@ -183,12 +184,14 @@ pub fn router(
     let access = Access::new(database.pool.clone(), hosts.clone());
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
     let (team, asked_by_agents) = team::requests();
+    let (code, asked_in_slack) = team::requests();
     let agents = Agents::new(
         database.pool.clone(),
         hosts.clone(),
         ai.clone(),
         prompt_files.clone(),
         team,
+        code,
     );
     let clones = Clones::new(
         database.pool.clone(),
@@ -227,6 +230,7 @@ pub fn router(
         vault.clone(),
         access.clone(),
         sessions.clone(),
+        git.clone(),
     )?;
     let app = App {
         slack: slack.clone(),
@@ -325,6 +329,7 @@ pub fn router(
     let swarm = Router::new()
         .nest("/api", api)
         .merge(git::returning())
+        .merge(slack::returning())
         .merge(sign_in_provider::returning())
         .route(WORKER_PATH, get(worker::connect))
         .fallback(app::serve)
@@ -346,6 +351,7 @@ pub fn router(
             swarm: previews::by_host(swarm, &previews, second),
             delegations,
             asked_by_agents,
+            asked_in_slack,
             slack,
             previews: Vec::new(),
             phones: open_codes,
@@ -358,6 +364,7 @@ pub fn router(
         swarm,
         delegations,
         asked_by_agents,
+        asked_in_slack,
         slack,
         previews: places
             .map(|n| previews::place(previews.clone(), n))
@@ -423,6 +430,8 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
             | ["model-servers", _, "found"]
             // Asks Slack.
             | ["slack-bot", "channels" | "people"]
+            // Asks GitHub.
+            | ["slack-bot", "github", "repositories"]
         );
     }
     match parts[..] {
@@ -445,8 +454,8 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         // One that was unlinked since the backup is linked again.
         // A channel where it was turned off since is on again. Slack hears nothing of this.
         ["linked-account"] | ["slack-bot", "channels", _] => method == Method::DELETE,
-        // Agents may ask before fewer commands again than since the backup.
-        ["slack-bot", "commands"] => true,
+        // Agents may ask less often again than since the backup, or do more in repositories.
+        ["slack-bot", "commands" | "code"] => true,
         _ => false,
     }
 }

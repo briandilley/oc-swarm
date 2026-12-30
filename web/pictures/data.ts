@@ -515,7 +515,20 @@ const slackBot: SlackBotPage = {
     workFor: null,
     allowFor: ["U0RILEY"],
     state: { connected: true, problem: null },
-    channels: [GENERAL],
+    channels: [
+      {
+        ...GENERAL,
+        repositories: ["shop", "sensors", "website"].map((name, at) => ({ id: at + 1, name: `greenhouse-team/${name}`, private: true })),
+      },
+    ],
+    code: "pull_requests",
+    github: {
+      name: "swarm-bot-4f21c8",
+      owner: "greenhouse-team",
+      hasKey: true,
+      chooseAt: "https://github.com/apps/swarm-bot-4f21c8/installations/new",
+      deleteAt: "https://github.com/organizations/greenhouse-team/settings/apps/swarm-bot-4f21c8/advanced",
+    },
   },
 }
 const slackChannels: SlackChannel[] = [

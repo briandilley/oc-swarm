@@ -1,14 +1,15 @@
-//! Where programs in sandboxes use shared models, with the plain protocol of each. They need no
+//! Where programs in sandboxes use shared models, with the plain protocol of each. For the bot in Slack,
+//! `git` uses the same address. They need no
 //! key: the worker says which sandbox asks, and its owner's models are the ones that count.
 
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Request, State},
+    extract::{Path, Request, State},
     http::{HeaderMap, StatusCode, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{MethodRouter, get, post},
+    routing::{MethodRouter, any, get, post},
 };
 use futures_util::StreamExt;
 use hyper::server::conn::http1;
@@ -33,6 +34,7 @@ use crate::{
     model_use::{self, By, NOT_RUNNING, Part, Through},
     models::{Models, UsableModel},
     sandboxes::Sandboxes,
+    slack::SlackBot,
 };
 
 /// How long a program may take to say what it wants.
@@ -50,6 +52,7 @@ const OTHER_NAME: &str =
 struct From {
     models: Models,
     sandboxes: Sandboxes,
+    slack: SlackBot,
     sandbox: Uuid,
     host: Uuid,
 }
@@ -58,6 +61,7 @@ struct From {
 pub async fn serve(
     models: Models,
     sandboxes: Sandboxes,
+    slack: SlackBot,
     host: Uuid,
     sandbox: Uuid,
     stream: Stream,
@@ -65,12 +69,14 @@ pub async fn serve(
     let from = From {
         models,
         sandboxes,
+        slack,
         sandbox,
         host,
     };
     let lists = Router::new()
         .route("/v1/models", get(list))
-        .route("/api/tags", get(list_for_ollama));
+        .route("/api/tags", get(list_for_ollama))
+        .route("/git/{owner}/{name}/{*action}", any(git));
     let router = Protocol::ALL.into_iter().fold(lists, |router, protocol| {
         router.route(protocol.path(), asks(protocol))
     });
@@ -124,6 +130,19 @@ fn from_elsewhere(headers: &HeaderMap) -> Option<&'static str> {
     // A site can also give its own name this address. For the browser, its page then asks its own
     // site, and only this header still has the name.
     (!all(header::HOST, &to_here)).then_some(OTHER_NAME)
+}
+
+/// For repositories that a thread in Slack has opened.
+async fn git(
+    State(from): State<From>,
+    Path((owner, name, action)): Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    let repository = format!("{owner}/{name}");
+    let answer = from
+        .slack
+        .answer_git(from.host, from.sandbox, &repository, &action, request);
+    answer.await
 }
 
 fn asks(protocol: Protocol) -> MethodRouter<From> {

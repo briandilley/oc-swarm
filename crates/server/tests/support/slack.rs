@@ -408,6 +408,10 @@ async fn answer(
             let all: Vec<_> = all.map(|(_, one)| one).collect();
             json!({ "messages": all })
         }
+        "chat.getPermalink" => {
+            let (channel, message) = (field("channel"), field("message_ts").replace('.', ""));
+            json!({ "permalink": format!("https://swarm-test.slack.com/archives/{channel}/p{message}") })
+        }
         "chat.postEphemeral" => {
             let text = |name: &str| body[name].as_str().unwrap().to_owned();
             let whisper = (text("user"), text("text"));

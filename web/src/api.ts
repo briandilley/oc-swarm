@@ -433,8 +433,15 @@ export type SlackBot = {
   workFor: string[] | null
   allowFor: string[] | null
   state: { connected: boolean; problem: string | null }
-  channels: { id: string; name: string }[]
+  channels: { id: string; name: string; repositories: SlackRepository[] }[]
+  /** What it may do in repositories. */
+  code: "read" | "pull_requests"
+  /** Its app there. Without a key after the encryption key was replaced. */
+  github: { name: string; owner: string; hasKey: boolean; chooseAt: string; deleteAt: string } | null
 }
+export type SlackRepository = { id: number; name: string; private: boolean }
+/** What the app reaches, and how many more there are than anyone can choose from. */
+export type SlackReach = { repositories: SlackRepository[]; more: number }
 export type SlackPerson = { id: string; name: string }
 export type SlackBotPage = {
   /** What Slack makes the app from. */

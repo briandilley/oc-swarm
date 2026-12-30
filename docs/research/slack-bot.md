@@ -236,7 +236,8 @@ Each needs an ADR before the code.
 1. The bot as a user, its settings page, and answers in Slack without a repository. **Built,** with the sleeping and deleting of sandboxes from
    step 4, because a few quiet threads would otherwise hold every place that the bot has. Files in a thread aren't passed on yet
 2. Questions about commands, who may answer them, and who may give the bot work. **Built.** After a day without an answer, the server refuses
-3. The GitHub App, clones, pushes through the server, and pull requests
+3. The GitHub App, clones, pushes through the server, and pull requests. **Built.** `git` in the sandbox clones through the server too, and the tool itself tells the
+   agent what `AGENTS.md` says
 4. Limits for tokens, and settings for each channel
 5. Merging
 
@@ -248,4 +249,4 @@ stand-in" until someone tries it for real.
 The rest comes from Slack's and GitHub's documentation, read on 30 December 2026. Nothing was tried.
 
 - Whether Slack's later tries also count for a server that wasn't connected at all. Its page describes them for ordinary web addresses
-- Whether clones and pushes can be passed on while they arrive, without keeping them on the server, and how much large repositories slow it down
+- How much large repositories slow it down

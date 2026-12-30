@@ -1,6 +1,8 @@
 //! Speaks to GitHub about people's own connections. Each has a GitHub App of its own, which
 //! belongs to that person, so nobody else ever holds anything that reaches their repositories.
 
+pub mod bot;
+
 use std::{fmt::Write, time::Duration};
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};

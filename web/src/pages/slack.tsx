@@ -11,12 +11,14 @@ import {
   type SlackBotPage as Shown,
   type SlackChannel,
   type SlackPerson,
+  type SlackRepository,
   useApi,
   useChange,
 } from "../api"
 import { confirm, Empty, List, Loaded, openForm, Page, Section, Setting, ToCopy } from "../parts"
 import { AddForm, find } from "./ai"
 import { ModelField } from "./sessions"
+import { Code as GitHub, Repositories } from "./slack-code"
 
 const NEW_APP = "https://api.slack.com/apps?new_app=1"
 const CONNECTIONS = "/slack-bot/ai-connections"
@@ -44,8 +46,8 @@ export function SlackBotPage() {
                   something else under Commands.
                 </MantineList.Item>
                 <MantineList.Item>
-                  It uses only what you give it here, and never anyone's own AI or Git connections. It can't open
-                  repositories yet.
+                  It uses only what you give it here, and never anyone's own AI or Git connections. The login for GitHub
+                  stays on the server, and never gets into a sandbox.
                 </MantineList.Item>
                 <MantineList.Item>
                   Whatever people write to it, and everything in its thread, goes to the AI service that you choose.
@@ -185,6 +187,7 @@ function Connected({ bot, machines }: { bot: SlackBot; machines: Shown["machines
       </Section>
       <Machine bot={bot} machines={machines} />
       <Model bot={bot} />
+      <GitHub bot={bot} />
       <Channels bot={bot} />
       <People key={JSON.stringify([bot.workFor, bot.allowFor])} bot={bot} />
       <Commands key={JSON.stringify([bot.commands, bot.allowedCommands])} bot={bot} />
@@ -376,7 +379,11 @@ function Channels({ bot }: { bot: SlackBot }) {
       <Stack gap="md">
         {/* Without an answer from Slack, those that are on can still be turned off. */}
         {all.map((channel) => (
-          <Channel key={channel.id} channel={channel} />
+          <Channel
+            key={channel.id}
+            channel={channel}
+            repositories={bot.github ? bot.channels.find(({ id }) => id === channel.id)?.repositories : undefined}
+          />
         ))}
         {!bot.hasTokens ? <Empty>Enter the tokens first.</Empty> : <Loaded query={found}>{() => all.length === 0 && <Empty>The bot isn't in any channel yet.</Empty>}</Loaded>}
       </Stack>
@@ -384,7 +391,7 @@ function Channels({ bot }: { bot: SlackBot }) {
   )
 }
 
-function Channel({ channel }: { channel: SlackChannel }) {
+function Channel({ channel, repositories }: { channel: SlackChannel; repositories?: SlackRepository[] }) {
   const { id, name, on, problem } = channel
   const change = useChange((on: boolean) => request(on ? "PUT" : "DELETE", `/slack-bot/channels/${id}`))
   const turn = (on: boolean) =>
@@ -397,14 +404,17 @@ function Channel({ channel }: { channel: SlackChannel }) {
           run: () => change.mutate(false),
         })
   return (
-    <Switch
-      label={`#${name}`}
-      description={problem}
-      checked={on}
-      disabled={change.isPending || (problem !== null && !on)}
-      onChange={(event) => turn(event.currentTarget.checked)}
-      styles={{ label: { overflowWrap: "anywhere" } }}
-    />
+    <Stack gap={6}>
+      <Switch
+        label={`#${name}`}
+        description={problem}
+        checked={on}
+        disabled={change.isPending || (problem !== null && !on)}
+        onChange={(event) => turn(event.currentTarget.checked)}
+        styles={{ label: { overflowWrap: "anywhere" } }}
+      />
+      {on && repositories && <Repositories channel={channel} chosen={repositories} />}
+    </Stack>
   )
 }
 

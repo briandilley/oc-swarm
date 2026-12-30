@@ -194,6 +194,10 @@ impl GitConnections {
         })))
     }
 
+    pub fn github(&self) -> &GitHub {
+        &self.0.github
+    }
+
     /// Whether nothing may change at Git hosts, because this server was restored.
     pub async fn is_closed(&self) -> sqlx::Result<bool> {
         self.0.hosts.are_closed().await
@@ -240,7 +244,7 @@ impl GitConnections {
 
     /// The address where someone has this server open. They are only signed in there, so GitHub
     /// has to send them back to it. Never one that isn't the server's own.
-    fn opened_at(&self, origin: Option<&str>) -> Result<&Url, Denied> {
+    pub fn opened_at(&self, origin: Option<&str>) -> Result<&Url, Denied> {
         let main = &self.0.addresses[0];
         // Browsers always say it.
         let Some(origin) = origin else {

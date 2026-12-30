@@ -330,7 +330,8 @@ impl SlackBot {
                 }
                 let again = said.iter().any(|one| one.author == bot.slack_id);
                 let words = self.words(bot, &said).await?;
-                let text = text::introduction(&name, again) + &words;
+                let code = self.about_code(place).await?;
+                let text = text::introduction(&name, again, &code) + &words;
                 let new = NewSession {
                     machine,
                     sandbox: None,

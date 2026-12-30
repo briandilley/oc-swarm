@@ -582,6 +582,20 @@ impl Slack {
         understand("chat.postMessage", answer["ts"].clone())
     }
 
+    /// Where people in the workspace find a message.
+    pub async fn link(&self, bot: &Secret, channel: &str, message: &str) -> Answer<String> {
+        let fields = [("channel", channel), ("message_ts", message)];
+        let answer = self.ask(bot, "chat.getPermalink", &fields, None).await?;
+        let link: String = understand("chat.getPermalink", answer["permalink"].clone())?;
+        // It becomes a part of something in Markdown.
+        let is_link = Url::parse(&link).is_ok_and(|link| link.scheme() == "https");
+        if is_link && !link.contains([')', ' ', '<']) {
+            Ok(link)
+        } else {
+            Err(Failure::Refused("Slack gave no link.".into()))
+        }
+    }
+
     /// Says something that only one person sees, and that Slack doesn't keep.
     pub async fn whisper(
         &self,

@@ -256,7 +256,11 @@ impl SlackBot {
                 let problem = problem.replace("Send a prompt to continue", "Write here to go on");
                 format!("Stopped. {}", escape(&problem))
             }
-            (None, None) => DONE.into(),
+            (None, None) => match &*self.pull_requests(place).await? {
+                [] => DONE.into(),
+                [one] => format!("{DONE} Pull request: {one}"),
+                all => format!("{DONE} Pull requests: {}", all.join(", ")),
+            },
         };
         self.end(bot, place, row.status.as_deref(), &text).await
     }

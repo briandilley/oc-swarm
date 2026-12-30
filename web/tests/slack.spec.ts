@@ -1,20 +1,24 @@
 import { expect, type Page, test } from "@playwright/test"
 
 import { APP_TOKEN, BOT_TOKEN, Slack } from "./slack"
+import { SlackGitHub } from "./slack-github"
 import { Swarm } from "./swarm"
 
 const PASSWORD = "correct horse battery"
 
 let swarm: Swarm
 let slack: Slack
+let github: SlackGitHub
 
 test.beforeAll(async () => {
   slack = await Slack.start()
+  github = await SlackGitHub.start()
   swarm = await Swarm.start(false, "slack")
 })
 test.afterAll(async () => {
   await swarm?.stop()
   await slack?.stop()
+  await github?.stop()
 })
 
 const press = (page: Page, name: string) => page.getByRole("button", { name, exact: true }).click()
@@ -63,7 +67,7 @@ test("Alex connects the bot, chooses what it uses and turns on a channel", async
   swarm.database("UPDATE machines SET backend = 'docker', network = CASE name WHEN 'Linux' THEN 'proxy' ELSE 'normal' END")
 
   // Now, because each start prints another setup link until there is an account.
-  await swarm.restart({ SWARM_TEST_SLACK: slack.address })
+  await swarm.restart({ SWARM_TEST_SLACK: slack.address, SWARM_TEST_GITHUB: github.address })
   await page.goto("/")
   await page.getByRole("link", { name: "Slack bot" }).click()
   await expect(page.getByText('"socket_mode_enabled": true')).toBeVisible()
@@ -98,8 +102,27 @@ test("Alex connects the bot, chooses what it uses and turns on a channel", async
   const channels = part(page, "Channels")
   await expect(channels.getByLabel("#with-customers")).toBeDisabled()
   await expect(channels.getByText("shared with others outside")).toBeVisible()
-  await channels.getByLabel("#greenhouse").click()
-  await expect(channels.getByLabel("#greenhouse")).toBeChecked()
+  await channels.getByLabel("#greenhouse", { exact: true }).click()
+  await expect(channels.getByLabel("#greenhouse", { exact: true })).toBeChecked()
+
+  // Through GitHub's own pages and back.
+  const code = part(page, "GitHub")
+  await code.getByLabel("Organization", { exact: true }).fill("greenhouse-team")
+  await press(page, "Connect GitHub")
+  await expect(code.getByText("Its app at GitHub is called swarm-bot-abc.")).toBeVisible()
+  await expect(code.getByLabel("Open pull requests")).toBeChecked()
+  await code.getByLabel("Only read").click()
+  await expect(code.getByLabel("Only read")).toBeChecked()
+  await press(page, "Choose repositories for #greenhouse")
+  const chooser = page.getByRole("dialog")
+  await chooser.getByLabel("Select all 3").click()
+  await expect(chooser.getByText("Private and public together")).toBeVisible()
+  await pictures(page, "repositories")
+  await chooser.getByLabel("Search").fill("web")
+  await chooser.getByLabel("Select all 1 found").click()
+  await expect(chooser.getByText("Private and public together")).toHaveCount(0)
+  await press(page, "Save repositories")
+  await expect(channels.getByText("2 repositories")).toBeVisible()
 
   const people = part(page, "People")
   const work = people.getByRole("radiogroup", { name: "Give it work and stop it" })
@@ -121,12 +144,17 @@ test("Alex connects the bot, chooses what it uses and turns on a channel", async
   await page.reload()
   await expect(people.getByText("riley")).toBeVisible()
   await expect(commands.getByLabel("Commands that need nobody")).toHaveValue("npm test\nls")
-  await expect(channels.getByLabel("#greenhouse")).toBeChecked()
+  await expect(channels.getByLabel("#greenhouse", { exact: true })).toBeChecked()
   await expect(model.getByRole("combobox", { name: "Model" })).toHaveValue("some-model")
   await pictures(page, "connected")
-  await channels.getByLabel("#greenhouse").click()
+  await press(page, "Disconnect GitHub")
+  await press(page, "Disconnect")
+  await expect(page.getByRole("link", { name: "delete the app at GitHub" })).toHaveAttribute("href", /swarm-bot-abc/)
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("button", { name: "Connect GitHub" })).toBeVisible()
+  await channels.getByLabel("#greenhouse", { exact: true }).click()
   await press(page, "Turn off")
-  await expect(channels.getByLabel("#greenhouse")).not.toBeChecked()
+  await expect(channels.getByLabel("#greenhouse", { exact: true })).not.toBeChecked()
 
   // Its tokens count like a person's, but it has no page like one.
   await page.goto("/people/usage")

@@ -41,6 +41,7 @@ use crate::{
     sandboxes::Sandboxes,
     sessions::Sessions,
     settings::VERSION,
+    slack::SlackBot,
     web::{agent_requests, sandbox_models},
 };
 
@@ -56,6 +57,7 @@ pub async fn connect(
     State(plans): State<Plans>,
     State(git): State<GitConnections>,
     State(models): State<Models>,
+    State(slack): State<SlackBot>,
     State(sessions): State<Sessions>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -63,7 +65,7 @@ pub async fn connect(
         .max_message_size(LARGEST_MESSAGE)
         .max_frame_size(LARGEST_MESSAGE)
         .on_upgrade(async move |socket| {
-            if let Err(error) = serve(socket, hosts, plans, git, models, sessions).await {
+            if let Err(error) = serve(socket, hosts, plans, git, models, slack, sessions).await {
                 tracing::warn!(error = format!("{error:#}"), "worker connection failed");
             }
         })
@@ -75,6 +77,7 @@ async fn serve(
     plans: Plans,
     git: GitConnections,
     models: Models,
+    slack: SlackBot,
     sessions: Sessions,
 ) -> anyhow::Result<()> {
     let Sessions {
@@ -120,7 +123,16 @@ async fn serve(
         ),
         {
             let sandboxes = sandboxes.clone();
-            move |stream| answer(id, stream, git.clone(), models.clone(), sandboxes.clone())
+            move |stream| {
+                answer(
+                    id,
+                    stream,
+                    git.clone(),
+                    models.clone(),
+                    slack.clone(),
+                    sandboxes.clone(),
+                )
+            }
         },
     );
     let (presence, mut changed) = hosts.connect(id, hello.protocol_version, opener);
@@ -294,6 +306,7 @@ async fn answer(
     mut stream: streams::Stream,
     git: GitConnections,
     models: Models,
+    slack: SlackBot,
     sandboxes: Sandboxes,
 ) {
     let from = streams::read::<FromSandbox>(&mut stream);
@@ -310,7 +323,7 @@ async fn answer(
     if from.agent {
         agent_requests::serve(models, host, sandbox, stream).await;
     } else if from.models {
-        sandbox_models::serve(models, sandboxes, host, sandbox, stream).await;
+        sandbox_models::serve(models, sandboxes, slack, host, sandbox, stream).await;
     } else {
         git.answer(host, sandbox, stream).await;
     }

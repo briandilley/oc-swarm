@@ -138,7 +138,7 @@ function Connect() {
 }
 
 /** GitHub only takes a new app from a form that the browser sends. */
-function send(address: string, manifest: string) {
+export function send(address: string, manifest: string) {
   const form = document.createElement("form")
   form.method = "post"
   form.action = address

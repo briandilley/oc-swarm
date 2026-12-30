@@ -43,6 +43,7 @@ use crate::{
     repeated::Repeated,
     shared_calls::{self, SharedCalls, Wanted as WantedCall},
     sharing::{Returned, Sharing, is_for_team},
+    slack::code::{self, Code},
     sleep::FALLS_ASLEEP,
     stops,
     team::{self, Place},
@@ -114,12 +115,14 @@ struct Inner {
     shared_calls: SharedCalls,
     /// For what agents ask about others of their plan.
     team: mpsc::Sender<team::Request>,
+    /// The same for the bot in Slack.
+    code: mpsc::Sender<team::Request>,
     /// Changes when one is done or waits for its owner, so that another can go to work.
     done: watch::Sender<()>,
 }
 
 /// The version of the tools that a daemon has, and which of its sessions can write to others.
-type Offered = ((usize, u64), Vec<Place>);
+type Offered = ((usize, u64), Vec<Place>, Option<Code>);
 
 #[derive(Default)]
 struct Followed {
@@ -296,6 +299,7 @@ impl Agents {
         ai: AiConnections,
         files: PromptFiles,
         team: mpsc::Sender<team::Request>,
+        code: mpsc::Sender<team::Request>,
     ) -> Self {
         let live = Arc::<Live>::default();
         let sharing = Sharing::default();
@@ -306,6 +310,7 @@ impl Agents {
             sharing,
             shared_calls,
             team,
+            code,
             folders: Folders::new(pool.clone(), hosts.clone()),
             pool,
             hosts,
@@ -868,12 +873,21 @@ impl Inner {
             true => team::places(&self.pool, agent.id).await?,
             false => Vec::new(),
         };
-        let now = Some((version, places));
+        // Only what the bot in Slack may do now.
+        let code: Option<Code> = sqlx::query_scalar(
+            "SELECT code FROM slack_bot JOIN slack_github g ON private_key IS NOT NULL
+             WHERE user_id = $1",
+        )
+        .bind(owner)
+        .fetch_optional(&self.pool)
+        .await?;
+        let now = Some((version, places, code));
         if *offered == now {
             return Ok(());
         }
         let mut tools = self.sharing.offers(owner);
-        tools.extend(now.iter().flat_map(|(_, places)| team::offers(places)));
+        tools.extend(now.iter().flat_map(|(_, places, _)| team::offers(places)));
+        tools.extend(code.into_iter().flat_map(code::offers));
         let body = json!({ "tools": tools });
         let answer = self.ask(agent, "tools", &body).await?;
         if !answer.status().is_success() {
@@ -932,7 +946,12 @@ impl Inner {
             input,
             answer,
         };
-        let sent = self.team.send(request).await.is_ok();
+        let answers = if code::is_tool(&request.tool) {
+            &self.code
+        } else {
+            &self.team
+        };
+        let sent = answers.send(request).await.is_ok();
         let returned = if sent { answered.await.ok() } else { None };
         returned.unwrap_or_else(|| Returned::problem(SERVER_PROBLEM))
     }

@@ -41,6 +41,8 @@ mod shared;
 mod shared_models;
 #[path = "sessions/slack.rs"]
 mod slack;
+#[path = "sessions/slack_code.rs"]
+mod slack_code;
 #[path = "sessions/sleeping.rs"]
 mod sleeping;
 mod support;
@@ -244,6 +246,7 @@ async fn answer(
             let (path, content) = rest.split_once(' ').unwrap();
             json!({ "path": path, "content": content })
         }
+        "open_repository" | "pull_request" => serde_json::from_str(rest).unwrap(),
         other if other.starts_with("shared_") || other.starts_with("team_") => {
             serde_json::from_str(rest).unwrap()
         }
