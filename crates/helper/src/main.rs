@@ -23,6 +23,7 @@ mod memory;
 mod models;
 #[cfg(target_os = "linux")]
 mod network;
+mod own_programs;
 mod ports;
 mod processes;
 mod programs;
@@ -217,12 +218,18 @@ async fn main() -> ExitCode {
     }
 }
 
-/// What commands get besides what is there already.
-fn environment() -> Vec<(OsString, OsString)> {
+/// What commands get besides what is there already. Only those of agents and people are `for_people`.
+fn environment(for_people: bool) -> Vec<(OsString, OsString)> {
     let models = (around() != Around::Others).then(models::address);
     let daemon = DAEMON_SOCKET.get();
     let daemon = daemon.map(|socket| (AGENT_SOCKET.into(), socket.into()));
-    let all = logins::environment().into_iter();
+    let own = if for_people {
+        own_programs::folders()
+    } else {
+        Vec::new()
+    };
+    let all = logins::environment(own).into_iter();
+    let all = all.chain(own_programs::language().filter(|_| for_people));
     #[cfg(target_os = "macos")]
     let all = all.chain(confined::environment());
     all.chain(models).chain(daemon).collect()

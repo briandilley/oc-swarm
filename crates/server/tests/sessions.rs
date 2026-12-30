@@ -21,6 +21,8 @@ mod models;
 mod notifications;
 #[path = "sessions/oldest.rs"]
 mod oldest;
+#[path = "sessions/own_programs.rs"]
+mod own_programs;
 #[path = "sessions/personal.rs"]
 mod personal;
 #[path = "sessions/phones.rs"]

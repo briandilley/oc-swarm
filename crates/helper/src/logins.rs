@@ -26,7 +26,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::{Around, around, programs};
+use crate::{Around, around, own_programs, programs};
 
 pub const GIT: &str = "git-login";
 pub const GH: &str = "gh";
@@ -59,8 +59,8 @@ const NO_API: &str = "gh can't reach GitHub, because sandboxes on this machine m
     api.github.com. Ask an administrator to add api.github.com to the approved destinations, \
     under \"Internet access\" in the machine's settings.";
 
-/// What every command gets, so that `git` and `gh` find us.
-pub fn environment() -> Vec<(OsString, OsString)> {
+/// What every command gets, so that `git` and `gh` find us. It finds programs in the `own` folders too.
+pub fn environment(own: Vec<PathBuf>) -> Vec<(OsString, OsString)> {
     // After those that are there already.
     let count = var("GIT_CONFIG_COUNT").ok();
     let count: usize = count.and_then(|count| count.parse().ok()).unwrap_or(0);
@@ -83,7 +83,8 @@ pub fn environment() -> Vec<(OsString, OsString)> {
     // Also if there is no other `gh`, because ours says how to get it.
     let path = var_os("PATH").unwrap_or_default();
     if !path.is_empty() {
-        let folders = [instead()].into_iter().chain(split_paths(&path));
+        let folders = [instead()].into_iter().chain(own);
+        let folders = folders.chain(split_paths(&path));
         if let Ok(path) = join_paths(folders) {
             all.push(("PATH".into(), path));
         }
@@ -103,10 +104,11 @@ fn instead() -> PathBuf {
     programs().join("bin")
 }
 
-/// The `gh` that isn't ours.
+/// The `gh` that isn't ours. It gets a login, so never one that something put in the home folder.
 fn find_gh(path: &OsStr) -> Option<PathBuf> {
+    let own = own_programs::folders();
     split_paths(path)
-        .filter(|folder| *folder != instead())
+        .filter(|folder| *folder != instead() && !own.contains(folder))
         .map(|folder| folder.join(GH))
         .find(|file| file.is_file())
 }

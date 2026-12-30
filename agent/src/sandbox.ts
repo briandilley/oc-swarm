@@ -56,6 +56,9 @@ const spawnIn = (sandbox: string) => (command: ChildProcess.Command) =>
           ),
           input: input !== undefined,
           group: String(options.env?.[SESSION] ?? ""),
+          // OpenCode runs commands of agents in a shell. Everything else is its own, such as Git, and must
+          // not find what something in there put in the home folder.
+          findsOwnPrograms: Boolean(options.shell),
         }),
       ),
       (running) => Effect.sync(running.close),
