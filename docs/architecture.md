@@ -121,6 +121,39 @@ runs out of memory, the worker tells the next daemon, which tells the server, an
 that lost their work say why.
 See [ADR 0036](adr/0036-give-each-person-a-share-of-a-machine.md).
 
+## How a host sets up images
+
+```mermaid
+sequenceDiagram
+  participant S as Server
+  participant W as Host worker
+  participant C as Container of its own
+  S->>W: Image, script, network and asked, under one checksum
+  W->>C: Starts the image, and runs the script as root through the helper
+  W->>S: Waiting, downloading, running, saving
+  W->>W: Saves the container as an image with that checksum as its tag
+  W->>S: Ready, with time, size and what is missing
+  Note over S,W: Sandboxes name the checksum and wait until it is there
+```
+
+- **The server sends `WantedSetups` with each list of sandboxes,** and the worker answers with `HostSetups`. The server keeps the last answer in `host_setups`, and the
+  machine's page shows it. The output of a script that failed only goes to that page.
+- **The checksum is over the backend, the image and the script.** Each new sandbox names it in `Sandbox.setup`. One without a script has none, and its container is made
+  from the image as it is. The worker still looks whether that image has Git and `ca-certificates`.
+- **`asked` is a time that rises when somebody presses Run again.** A result has the `asked` that it answers in its label. If that is older, the worker makes another one, and
+  uses the one it has until then.
+- **`Machine.earlier_setup` names the last one that worked.** The server keeps it until the new one is ready. If that fails, the worker makes new
+  sandboxes from the earlier one and says so in `SandboxReport.earlier_setup`.
+- **Results are named `swarm-setup-<host>:<checksum>`,** because several hosts can share one Docker. The worker deletes those that neither the server's list nor a container
+  needs, and only those with its own label.
+- **Workers before protocol 47 don't know scripts.** They would make a sandbox from the image alone, so the server gives them no new one on a machine with a script, and says that
+  the host needs an update.
+
+`crates/worker/src/setups.rs` decides what comes next, and `crates/worker/src/docker/setup.rs` does it.
+
+**Commands find programs in the home folder only if somebody asked for the command.** `Run.finds_own_programs` says so. It is set for commands of agents and people, and
+terminals have the same. Everything that the server and the worker run themselves, such as cloning, leaves it out.
+
 ## How the program looks after a computer
 
 `oc-swarm` installs, updates, backs up and removes the server and the host of one computer. It carries the scripts of `deploy/` in
@@ -961,6 +994,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Versions are tags, and channels are branches](adr/0064-versions-are-tags-and-channels-are-branches.md)
 - [develop publishes betas, and main stable versions](adr/0065-develop-publishes-betas-and-main-stable-versions.md)
 - [A version's tag says what its downloads are](adr/0066-a-versions-tag-says-what-its-downloads-are.md)
+- [Each host sets up the image for its sandboxes](adr/0072-each-host-sets-up-the-image-for-its-sandboxes.md)
 - [One program carries the scripts of its version](adr/0069-one-program-carries-the-scripts-of-its-version.md)
 - [Each person has a share of a machine](adr/0036-give-each-person-a-share-of-a-machine.md)
 - [Only Claude's sign-in runs next to a daemon](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md)

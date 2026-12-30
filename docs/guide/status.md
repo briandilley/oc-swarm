@@ -45,6 +45,8 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 - **An agent in the swarm with a real AI.** That goes for API keys, for Claude and ChatGPT plans, and for shared local models
 - Connecting a real GitHub account
+- [The image and its script](hosts.md#the-image-and-its-script). The standard script was run with Docker in `debian:13` and `ubuntu:26.04` with the real downloads, on Intel, and its
+  tools were tried as root and as the ordinary user. Setting it up through the swarm was tested with small scripts
 - Installing system packages in a sandbox. Our tests install a package of their own. Real ones of Debian, Alpine and Fedora were tried in
   containers with the same rights on Linux, but not in the swarm, and not on a Mac
 - Moving a server to another computer with a backup. Our tests do that with real servers and Docker, but on one computer

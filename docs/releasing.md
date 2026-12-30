@@ -15,6 +15,32 @@ the [install command](#the-install-command) and [Homebrew](#homebrew) follow by 
 A version has the server's images, the worker for Linux and for Macs with Apple silicon, and the program `oc-swarm` for Linux and macOS. The
 program is built last, because it has the checksums of everything else in it.
 
+## The standard script for sandboxes
+
+`crates/server/src/setups/standard.sh` sets up the image for new machines. Debian's packages are always the newest ones, but Node, `pnpm`, `uv`, `mise` and `gh` have a
+fixed version with a checksum. Nothing raises them by itself, so the maintainers do. Look about once a month whether there are newer ones, and
+at once if one of them had a security problem:
+
+1. The script says at which address each maker publishes the checksums. Change the version and both sums. Take the newest Node with long-term support.
+2. Try it with Docker on Intel and on ARM. It ends with "Everything is there.":
+
+   ```sh
+   docker run --rm -i debian:13 sh < crates/server/src/setups/standard.sh
+   docker run --rm -i ubuntu:26.04 sh < crates/server/src/setups/standard.sh
+   ```
+
+3. On Linux with Docker, this test sets up a machine with it as people do, and uses the tools in sandboxes with and without root. It needs a
+   PostgreSQL in `TEST_POSTGRES`, as `./check` starts one:
+
+   ```sh
+   cargo build --workspace && ./crates/helper/build
+   cargo test -p swarm-server --test standard_setup -- --ignored --nocapture
+   ```
+
+4. If a tool now comes from another site, change the list of new machines in a migration too, and name the site in [Update the swarm](guide/updates.md).
+
+Machines keep their script. Their page says that the standard one has changed, and shows the difference.
+
 ## Publish a stable version
 
 `main` publishes nothing until someone has [turned on stable versions](#turn-on-stable-versions) once. After that, move `main` to a beta that

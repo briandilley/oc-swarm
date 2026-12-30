@@ -52,7 +52,7 @@ says why and lets you try again.
 
 - The clone has the last 50 commits. An agent that needs more can run `git fetch --unshallow`.
 - Submodules and files in Git LFS aren't downloaded.
-- The machine's image needs Git and `ca-certificates`. `swarm-tools` has both, and `debian:stable` has neither.
+- The machine's image needs Git and `ca-certificates`. [The standard setup](hosts.md#the-image-and-its-script) has both.
 - If the machine uses the proxy, the Git host has to be among its approved sites.
 
 **Agents follow the repository's `AGENTS.md`,** and can use the skills in its `.agents/skills`
@@ -119,7 +119,7 @@ instead, run [`/swarm-ports` in OpenCode](opencode.md#use-ports-of-a-sandbox).
 ## Private repositories at GitHub
 
 Open **Git connections** in the menu under your name and connect GitHub once. `git` and `gh` then
-work in all your personal sandboxes, also in later ones, if the machine's image has them, as `swarm-tools` does.
+work in all your personal sandboxes, also in later ones, if the machine's image has them, as [the standard setup](hosts.md#the-image-and-its-script) does.
 **Set up your machines** has a switch for each machine. GitHub leads you through three pages, where you create
 an app that belongs only to you, allow it to act for you, and choose the repositories that it
 may use. This also works if GitHub can't reach your server.

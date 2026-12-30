@@ -34,15 +34,13 @@ missing, it says what, and what to type, before it changes anything. If anything
 The fingerprint says how to recognize the server, and the host never connects to another one. A host opens no ports.
 
 **What it does:** it puts the host's program, the **worker**, into `/usr/local/lib/swarm-worker`. systemd starts it with the computer, as the
-service `swarm-worker`. It also gets the image `swarm-tools`, which sandboxes can start from. If something goes wrong later, look at
-`sudo journalctl -u swarm-worker`.
+service `swarm-worker`. If something goes wrong later, look at `sudo journalctl -u swarm-worker`.
 
 **A name that ends in `.local`** often doesn't work here. Use the server's address in numbers.
 
 | Option | What it does |
 | --- | --- |
 | `--ca-file /path/to/authority.pem` | Instead of `--fingerprint`, for a server with a certificate from your own authority |
-| `--no-tools` | Doesn't get the image `swarm-tools` |
 | `--join-again` | Joins with a new code, although the computer is a host already. The page adds this after **Create a new code** |
 | `--macos-sandboxes` | Only on a Mac: also gets what [sandboxes directly on it](mac.md#sandboxes-directly-on-the-mac) need, such as for Xcode |
 
@@ -56,10 +54,10 @@ For a worker that you [run by hand](#run-the-worker-by-hand), the page has anoth
 On the host's page, press **Add machine** and give it a name that people understand. Nothing runs on it until you made these choices
 on its page:
 
-1. **Sandboxes:** what they are made with, their image, and how many CPU cores and how much memory each one gets. Start with Docker and the
-   image `swarm-tools`, which are filled in. If you set up the host with `--no-tools`, enter another image. The other
+1. **Sandboxes:** what they are made with, [their image and its script](#the-image-and-its-script), and how many CPU cores and how much memory
+   each one gets. Start with Docker and the standard setup, which are filled in. The other
    ways are [virtual machines](virtual-machines.md) and [directly on the host](directly-on-a-host.md).
-2. **Network:** [how sandboxes connect](#choose-how-sandboxes-connect).
+2. **Network:** [how sandboxes connect](#choose-how-sandboxes-connect). After that, the host sets up the image, which takes some minutes.
 3. **Who can use it:** people and groups. Administrators aren't on the list by themselves.
 
 People can then set up a sandbox of their own on it. Each one has none of the host's files.
@@ -70,32 +68,58 @@ nobody can make a new one, and the form says which.
 
 **Before maintenance,** press **Start draining**. The host or machine then takes no new work, and running work can finish.
 
-## The image with tools
+## The image and its script
 
-Sandboxes start from an image. `swarm-tools` has Git and GitHub's `gh`. Any other image works too, such as `debian:stable`, but
-sessions can only start from a repository if it has Git and `ca-certificates`. Agents can [install more by themselves](#let-agents-install-system-packages),
-but a reset deletes that. To have what your projects need in every sandbox from the start, make an image on the host that starts from it:
+Containers start from an **image**, and a **script** adds what agents need. The host runs the script once, as root, and keeps the result. Each new
+sandbox is made from that, so it has all tools at once. Both are in the machine's settings, next to **Sandboxes**.
+
+New machines have the standard setup: the image `debian:13`, and a script with the tools of an average session:
+
+- **Code and files:** `git`, `git-lfs`, GitHub's `gh`, `curl`, `wget`, `ssh`, `rsync`, `rg`, `fd`, `jq`, `zip`, `unzip`, `nano`, `vim`, `tmux`
+- **Languages:** Node 26 with `npm` and `pnpm`, Python 3 with `pip` and `uv`, `gcc`, `g++`, `make` and `cmake`, and `mise` for other languages
+  and versions
+- **Databases:** the clients of PostgreSQL, MySQL, Redis and SQLite
+- **Pictures and video:** ImageMagick and `ffmpeg`
+
+This downloads about 500 MB and takes about 2 GB of the host's disk. On our computer, it was ready after 3 to 4 minutes. The machine's page shows how far it is under **Image**, and
+later how long it took and how large it is. New sandboxes wait for it, and say so.
+
+**To change it,** edit the script, such as by adding packages to its lists. It works with Debian and Ubuntu, on Intel and ARM. You can also write your own, for any
+image. An empty script means the image as it is, and the host then downloads nothing else.
+
+Some things to know about the script:
+
+- **Everyone who uses the machine can read what the script leaves behind.** So leave out passwords and keys. Only administrators see the script
+  itself and what it says.
+- **With the proxy,** the script can reach the whole internet, also sites that aren't on the machine's list, but never your home network.
+- It has 30 minutes, 2 processors, 2 GB of memory and 10 GB of disk space, or less if the host's limits are lower. It has no more rights than root in a sandbox.
+- Only containers have one. For virtual machines, [make an image from the result](virtual-machines.md#with-the-tools-of-a-machine).
+
+**After a change,** new sandboxes wait until the host is done. Those that exist stay as they are until someone resets them. If the script fails, the
+page shows why, with the end of what the script said. New sandboxes then get the last image that worked, and their page says that they have earlier tools.
+
+**For newer packages,** press **Run again** next to **Image**. The host gets the newest image and runs the script again. Until that is done, new sandboxes get the
+result from before. Nothing does this by itself. If a newer version of the swarm has another standard script, the page says so and shows the difference. Yours stays until
+you choose the new one.
+
+**An image of your own** works too. To make one, use the script in a Dockerfile, or do without it:
 
 ```sh
 docker build -t team-tools - <<'END'
-FROM swarm-tools
-RUN apt-get update && apt-get install -y python3 python3-venv nodejs npm
+FROM debian:13
+RUN apt-get update && apt-get install -y ca-certificates git nodejs npm
 END
 ```
 
-Then choose `team-tools` in the machine's settings. Sandboxes keep the image they started with until someone resets them.
+Then choose `team-tools` as the image, with an empty script. Sessions can only start from a repository if the image has Git and `ca-certificates`,
+and the page says if one is missing. Images with a `VOLUME` don't work.
 
-`oc-swarm update` gives a host newer tools by itself, but only if its `swarm-tools` is exactly the one that came with an earlier version. It compares
-the whole image, and not only what that says about itself. The first update after no sandbox uses the older image any more deletes that one.
+**Agents can add tools to their own sandbox,** also without root. What `npm install -g`, `pip install`, `uv tool install` and `mise use -g` install works in the next
+command and in terminals. It stays while the sandbox sleeps, and a reset deletes it. Agents can also
+[install system packages](#let-agents-install-system-packages) if they are root.
 
-An image that you made or changed yourself stays, and the update says from which day it is. To replace that one too, run this. It keeps yours under
-another name:
-
-```sh
-docker tag swarm-tools swarm-tools:before && docker image rm swarm-tools && oc-swarm host
-```
-
-Yours then stays until you delete it. Once no sandbox uses it any more, you can do that with `docker image rm swarm-tools:before`.
+**The image `swarm-tools`** is from versions before `0.1.0-beta.13`. Machines that use it go on with it, but nothing updates it any more, and new hosts
+don't have it. Press **Use the standard setup** on the machine's page to change to the new one.
 
 Everything in a container runs as root, or as the user with the number 1000 if **System packages** is off. In virtual machines, it is
 always 1000. If the image has no name for that one, it is called `agent`. The home folder is `/home/agent` for both, which is also what `HOME`
@@ -145,8 +169,6 @@ Docker restarts. The swarm avoids what it can, and you rely on that. Choose it i
 
 - **Through the proxy,** packages can only come from sites on its list. New machines have the servers of Debian, Ubuntu and Alpine there. Fedora's
   aren't, because it sends people on to many others. Add one of those and use only that, or allow the public internet.
-- `swarm-tools` also gets `gh` from `cli.github.com`. If that isn't on the list, `apt-get update` warns about it, and everything else
-  still works.
 - **An image of your own that has `USER` in its Dockerfile** needs Docker 29.10.1 or newer on the host for root, also with **On**. With an older one, agents
   have an ordinary user in it, and the sandbox's page says why.
 - **Some programs refuse to run as root.** Start the server of PostgreSQL as its own user, such as with `runuser -u postgres`. Chromium needs `--no-sandbox`.
@@ -254,7 +276,7 @@ To let work finish before you restart the computer, press **Start draining** on 
 1. On the host's page, press **Remove** while its worker runs. The worker then deletes its sandboxes with their files.
 2. On the host, run `oc-swarm host --remove`.
 
-That stops the worker, and deletes its programs, its service, and older images with tools that nothing uses. The key of this host, other
+The worker also deletes the images that it set up. The second step stops it, and deletes its programs and its service. The key of this host, other
 images, and what is left of sandboxes stay. It shows how to delete them too. If the host still belongs to the swarm, it says so first, and only goes on if you type `remove`.
 
 ## Settings for the worker

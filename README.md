@@ -136,8 +136,8 @@ oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
 
 It needs Docker, and nothing else has to be installed. For a Mac, see [Use a Mac as a host](docs/guide/mac.md).
 
-**3. Offer a machine on it.** On the host's page, press **Add machine**. Then choose how its sandboxes are made (Docker, with the image
-`swarm-tools`), what they can connect to, and who may use it. Don't forget yourself.
+**3. Offer a machine on it.** On the host's page, press **Add machine**. Then choose how its sandboxes are made (Docker, with the
+standard setup), what they can connect to, and who may use it. Don't forget yourself.
 
 **4. Invite people** under **People**. Each gets a private link and chooses how they sign in.
 

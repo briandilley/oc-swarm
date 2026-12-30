@@ -32,15 +32,14 @@ iPhone apps, it can also have [sandboxes directly on the Mac](#sandboxes-directl
    oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
    ```
 
-3. It downloads the worker, about 17 MB, asks for your password, and then for the code. After that, it downloads the image for sandboxes,
-   about 175 MB. The host's page says **Online**.
+3. It downloads the worker, about 17 MB, asks for your password, and then for the code. The host's page then says **Online**.
 4. macOS may say that a background item was added. Leave that on, or the worker won't start any more.
 
 **If it says "macOS finds no way to the server",** check the address first. If you didn't type the command in Terminal, but in another app such as
 iTerm, macOS may keep that app out of your network. Open System Settings, **Privacy & Security**, **Local Network**, and turn it on. Then run the
 same command again. The code wasn't used, so it still works until its hour is over.
 
-Then [add a machine](hosts.md#add-a-machine), with the image `swarm-tools`.
+Then [add a machine](hosts.md#add-a-machine). The host sets up [its image](hosts.md#the-image-and-its-script), which needs about 2 GB in Docker.
 
 If something is missing, it says what before it changes anything. If anything ends it in the middle, run it again.
 [All its options](hosts.md#add-a-host) are in the guide for hosts.
@@ -84,7 +83,7 @@ commands that put the old service away. Run them, and then `oc-swarm host`. It s
 oc-swarm host --remove
 ```
 
-It shows what stays, such as the image `swarm-tools`, and how to delete that too. Accounts of sandboxes directly on the Mac
+It shows what stays, such as the key of this host, and how to delete that too. Accounts of sandboxes directly on the Mac
 stay as well, because macOS lets no program delete them. If it says that the worker still deletes sandboxes, wait some minutes and run it again.
 Otherwise, their files stay too.
 

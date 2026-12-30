@@ -88,7 +88,7 @@ first version. A copy with only newer guides is still `0.1.0-beta.2`.
 `./deploy/start --build` builds the server from the source in your copy, instead of downloading it. `./deploy/upgrade`, `./deploy/restore` and
 `./deploy/host` know `--build` too. For the server, it takes some minutes, and needs about 8 GB where Docker keeps its files.
 
-On a host, Docker builds the worker, and `swarm-tools` if there is none. That needs 6 GB of free space, and Docker's part for building, which
+On a host, Docker builds the worker. That needs 6 GB of free space, and Docker's part for building, which
 Docker's own packages have. With those of Debian or Ubuntu, also install `docker-buildx`. It took 7 minutes on a computer with 4 processors
 and 4 GB of memory, and can take much longer on a small one.
 

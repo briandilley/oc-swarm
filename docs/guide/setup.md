@@ -112,10 +112,10 @@ People don't choose a host, but one of its **machines**, such as "Linux containe
 
    ![A new machine, with nothing chosen yet](../pictures/setup-machine.png)
 
-2. Next to **Sandboxes**, press **Set up**. Docker and the image `swarm-tools`, which the host has already, are filled in. Choose how many
+2. Next to **Sandboxes**, press **Set up**. Docker, an image and [a script that adds tools](hosts.md#the-image-and-its-script) are filled in. Choose how many
    CPU cores and how much memory each sandbox gets, and press **Save**.
 
-   ![Docker, with the image swarm-tools](../pictures/setup-machine-sandboxes.png)
+   ![Docker, with the image debian:13 and the standard script](../pictures/setup-machine-sandboxes.png)
 
    Agents can then install system packages in their sandboxes, if the host has Docker 29.10.1 or newer. If people who don't trust each other share this machine,
    [turn that off or use virtual machines](hosts.md#let-agents-install-system-packages).

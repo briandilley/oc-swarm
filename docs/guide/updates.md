@@ -83,8 +83,13 @@ back to the one from before. It stays the same host, with all sandboxes and thei
 - Agents at work stop, and wait for their owner's next prompt.
 - Virtual machines, and sandboxes [directly on the host](directly-on-a-host.md), start again. What ran in them ends.
 
-**The image `swarm-tools`** gets newer too, if it is exactly the one that came with an earlier version. New sandboxes start from the new one, and
-those that are here keep theirs. An image of your own [stays as it is](hosts.md#the-image-with-tools).
+Machines keep [their image and script](hosts.md#the-image-and-its-script), and so do their sandboxes. If the new version has another standard script,
+the machine's page says so.
+
+**From `0.1.0-beta.12` or before:** machines with the image `swarm-tools` go on with it, but nothing updates it any more. For the new setup, with Node, Python and
+much more, press **Use the standard setup** on the machine's page. If the machine uses the proxy, also add these three sites to its list. New machines have them:
+
+- `nodejs.org`, `mise-versions.jdx.dev` and `tuf-repo-cdn.sigstore.dev`, with which `mise` gets other versions of Node
 
 To let work finish first, press **Start draining** on the host's page, and **Stop draining** after the update.
 
