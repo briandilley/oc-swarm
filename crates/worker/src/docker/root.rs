@@ -145,6 +145,16 @@ pub fn problem_with_user(docker: &SystemVersion) -> Option<String> {
     ))
 }
 
+/// Why a container that has root already must not start here, or run anything new.
+pub fn refusal(docker: &SystemVersion, names_user: bool) -> Option<String> {
+    let with_user = || problem_with_user(docker).filter(|_| names_user);
+    let problem = problem(docker).or_else(with_user)?;
+    Some(format!(
+        "{problem} This sandbox was made with root, so it only works again after that. A reset also \
+         helps, but deletes everything in it."
+    ))
+}
+
 fn written([major, minor, patch]: [u32; 3]) -> String {
     format!("{major}.{minor}.{patch}")
 }

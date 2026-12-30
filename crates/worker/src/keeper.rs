@@ -975,6 +975,7 @@ impl Work {
                         network,
                         daemon: sandbox.agent.is_some(),
                         root: sandbox.root,
+                        root_anyway: sandbox.root_anyway,
                         made_from: from.1,
                     };
                     backend.create(&spec).await

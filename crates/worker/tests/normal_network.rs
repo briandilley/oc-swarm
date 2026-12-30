@@ -86,6 +86,7 @@ async fn root_in_containers_with_the_normal_network_stays_apart() {
 fn with_root(sandbox: Spec) -> Spec {
     Spec {
         root: true,
+        root_anyway: true,
         ..sandbox
     }
 }

@@ -394,6 +394,8 @@ pub struct Spec {
     /// Whether programs run as root, if its backend can do that. Otherwise, and always for agent
     /// daemons, they run as an ordinary user.
     pub root: bool,
+    /// Whether that also counts for a Docker with known holes, because an administrator chose it.
+    pub root_anyway: bool,
     pub made_from: MadeFrom,
 }
 

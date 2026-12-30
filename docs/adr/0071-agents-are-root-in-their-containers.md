@@ -103,6 +103,9 @@ version below, a sandbox with such an image has no root, and its page says why. 
   such as Debian, fix them without a new number, which the worker can't see.
 - **Never with runc before 1.1.12 or Docker before 20.10.9.** We can't avoid what root could do there.
 
+The worker asks Docker again right before it makes a container with root, starts one or runs something new in it, because someone may have put
+an older one there since. A sandbox that has root already then doesn't start on a version of the last kind, and says why.
+
 The worker has the numbers in one place, at the top of `crates/worker/src/docker/root.rs`. On 2026-12-29, we read:
 
 - all advisories of [runc](https://github.com/opencontainers/runc/security/advisories), [Docker](https://github.com/moby/moby/security/advisories),

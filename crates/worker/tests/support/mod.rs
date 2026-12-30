@@ -69,6 +69,7 @@ pub fn spec(image: &str) -> Spec {
         network: PROXY,
         daemon: false,
         root: false,
+        root_anyway: false,
         made_from: MadeFrom::Image,
     }
 }

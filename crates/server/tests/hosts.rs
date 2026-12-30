@@ -425,12 +425,12 @@ async fn agents_are_only_root_where_the_host_and_the_machine_allow_it() {
             loop {
                 let list = worker.list().await;
                 if let Some(one) = list.sandboxes.iter().find(|one| one.id == id) {
-                    return one.root;
+                    return (one.root, one.root_anyway);
                 }
             }
         };
         let asked = timeout(PATIENCE, asked).await.unwrap();
-        assert_eq!(asked, gives, "{case}");
+        assert_eq!(asked, (gives, root == "on"), "{case}");
         let shown = alex.json(&settings).await;
         assert_eq!(shown["root"], root);
         let backend = &shown["host"]["backends"][0];

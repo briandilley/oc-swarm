@@ -175,6 +175,7 @@ struct Row {
     has_root: Option<bool>,
     root_problem: String,
     machine_gives_root: bool,
+    root_anyway: bool,
     image_prevents_root: bool,
     setup: Option<Vec<u8>>,
     earlier_setup: bool,
@@ -214,7 +215,7 @@ const SANDBOX: &str = concat!(
         h.direct AS host_direct, idle_minutes, most_awake_hours,
         coalesce(tells_root, false) AND ",
     gives_root!(),
-    " AS machine_gives_root, ",
+    " AS machine_gives_root, m.root = 'on' AS root_anyway, ",
     image_prevents_root!(),
     " AS image_prevents_root
     FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id"
@@ -967,6 +968,7 @@ impl Sandboxes {
             wanted_number: Some(row.wanted_number),
             // Someone may have turned it off while there was no room to make this one.
             root: row.root && row.machine_gives_root,
+            root_anyway: row.root_anyway,
             setup: row.setup,
         };
         let query = format!("{MACHINE} WHERE host_id = $1");

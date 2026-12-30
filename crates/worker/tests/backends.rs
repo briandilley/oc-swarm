@@ -5,6 +5,7 @@ mod support;
 
 use std::{fs, sync::Arc, time::Duration};
 
+use serde_json::json;
 use support::{
     Helper, IMAGE, PROXY, Put, TestAccounts, TestDocker, TestQemu, What, account_spec, helpers,
     reply, spec, user_in,
@@ -190,6 +191,7 @@ async fn docker_behaves_with_root() {
 fn with_root(sandbox: Spec) -> Spec {
     Spec {
         root: true,
+        root_anyway: true,
         ..sandbox
     }
 }
@@ -848,6 +850,8 @@ struct Seen {
     cut: bool,
     /// The next request for this fails.
     refuse: Option<&'static str>,
+    /// What it says about itself, as if someone had replaced it: its own version and that of runc.
+    versions: Option<(&'static str, &'static str)>,
     /// How many other requests Docker still has to answer.
     unanswered: usize,
 }
@@ -893,6 +897,16 @@ impl SlowDocker {
                         seen.send_modify(|seen| seen.refuse = None);
                         let refused = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
                         if worker.write_all(refused.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let versions = seen.borrow().versions;
+                    if let Some(versions) = versions
+                        && is_for(request, "/version")
+                    {
+                        let answer = says_versions(versions);
+                        if worker.write_all(answer.as_bytes()).await.is_err() {
                             break;
                         }
                         continue;
@@ -987,6 +1001,83 @@ async fn is_paused(id: &str) -> bool {
         .await
         .unwrap();
     String::from_utf8_lossy(&state.stdout).trim() == "true"
+}
+
+/// Without any, it doesn't say them, as while it starts.
+fn says_versions((docker, runc): (&str, &str)) -> String {
+    let processor = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        _ => "arm64",
+    };
+    let (status, body) = if docker.is_empty() {
+        ("503 Service Unavailable", json!({ "message": "starting" }))
+    } else {
+        let runc = json!({ "Name": "runc", "Version": runc });
+        let body = json!({ "Version": docker, "Arch": processor, "Components": [runc] });
+        ("200 OK", body)
+    };
+    let body = body.to_string();
+    let length = body.len();
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{body}"
+    )
+}
+
+/// The server may have decided with what the worker said about another Docker.
+#[tokio::test]
+async fn root_depends_on_the_docker_that_is_there_right_now() {
+    let (test, other) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(other.api(120).await);
+    let is = |docker, runc| {
+        let versions = Some((docker, runc));
+        other.seen.send_modify(|seen| seen.versions = versions);
+    };
+    let is_root = async |id: &str| {
+        let all = patiently(async || test.backend.list().await).await;
+        all.iter().find(|found| found.id == id).unwrap().root
+    };
+    let by_itself = || Spec {
+        root_anyway: false,
+        ..with_root(spec(IMAGE))
+    };
+    for (docker, runc, sandbox, expected) in [
+        ("29.10.1", "1.5.3", by_itself(), true),
+        ("29.10.0", "1.5.3", by_itself(), false),
+        ("29.10.0", "1.5.3", with_root(spec(IMAGE)), true),
+        ("29.10.1", "1.1.11", with_root(spec(IMAGE)), false),
+    ] {
+        is(docker, runc);
+        worker.create(&sandbox).await.unwrap();
+        let case = format!("{docker} {runc}");
+        assert_eq!(is_root(&sandbox.id).await, expected, "{case}");
+        worker.delete(&sandbox.id).await.unwrap();
+    }
+
+    let sandbox = by_itself();
+    let id = &sandbox.id;
+    is("29.10.1", "1.5.3");
+    worker.create(&sandbox).await.unwrap();
+    // It keeps root on one with known holes, as after someone turned it off.
+    is("29.10.0", "1.5.3");
+    drop(worker.connect(id).await.unwrap());
+    let refused = |done: Result<(), Failure>| {
+        let Err(Failure::Explained(problem)) = done else {
+            panic!("{done:?}");
+        };
+        assert!(problem.contains("runc 1.1.11"), "{problem}");
+        assert!(problem.contains("reset"), "{problem}");
+    };
+    is("29.10.1", "1.1.11");
+    refused(worker.connect(id).await.map(drop));
+    worker.stop(id).await.unwrap();
+    refused(worker.start(id, PROXY).await);
+    is("29.10.1", "1.5.3");
+    worker.start(id, PROXY).await.unwrap();
+    worker.stop(id).await.unwrap();
+    // What it said before doesn't count for this.
+    is("", "");
+    assert!(worker.start(id, PROXY).await.is_err());
+    assert_eq!(condition(&test.backend, id).await, Some(Condition::Stopped));
 }
 
 /// Docker could still begin to copy when nobody waits for that any more. Root could then lead it to

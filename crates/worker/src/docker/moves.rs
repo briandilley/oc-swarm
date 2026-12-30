@@ -55,6 +55,7 @@ impl Docker {
             network: NetworkKind::Proxy,
             daemon: true,
             root: false,
+            root_anyway: false,
             made_from: MadeFrom::Image,
         };
         let options = CreateContainerOptions {

@@ -42,6 +42,8 @@ const NONE: &str = "0000000000000000";
 fn root(image: &str) -> Spec {
     Spec {
         root: true,
+        // Whichever Docker is here.
+        root_anyway: true,
         memory_mb: 512,
         cpu_millis: 1000,
         ..spec(image)
@@ -348,6 +350,7 @@ impl Home {
             cpu_millis: self.sandbox.cpu_millis,
             memory_mb: self.sandbox.memory_mb,
             root,
+            root_anyway: root,
             ..Default::default()
         };
         let policy = Policy {

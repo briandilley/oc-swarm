@@ -338,6 +338,7 @@ impl Docker {
         let config = found.config.unwrap_or_default();
         let mut _alone = None;
         if root::is_marked(config.labels.as_ref()) {
+            self.check_root(config.user.as_deref()).await?;
             // Docker may still copy something into it from before it stopped, see `fill_running`. Until
             // it has started, nothing else begins to.
             let alone = timeout(ANSWER_TIMEOUT, self.naming_lock(container).lock_owned());
@@ -450,14 +451,30 @@ impl Docker {
         }
     }
 
-    /// What it said last also counts while it doesn't answer.
+    /// For people. What it said last also counts while it doesn't answer.
     async fn version(&self) -> Result<SystemVersion, Failure> {
-        let said = self.api().await?.version().await;
-        let mut last = self.version.lock().unwrap_or_else(PoisonError::into_inner);
-        match said {
-            Ok(version) => Ok(SystemVersion::clone(last.insert(Box::new(version)))),
-            Err(error) => last.as_deref().cloned().ok_or_else(|| explain(error)),
-        }
+        let said = self.version_now().await;
+        said.or_else(|failure| self.last_version().as_deref().cloned().ok_or(failure))
+    }
+
+    /// For whatever would be dangerous with an older one, which someone may have put there since.
+    async fn version_now(&self) -> Result<SystemVersion, Failure> {
+        let version = self.api().await?.version().await.map_err(explain)?;
+        *self.last_version() = Some(Box::new(version.clone()));
+        Ok(version)
+    }
+
+    fn last_version(&self) -> sync::MutexGuard<'_, Option<Box<SystemVersion>>> {
+        self.version.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Fails if this Docker is too old for a container that has root already. `user` is the one that
+    /// it names.
+    async fn check_root(&self, user: Option<&str>) -> Result<(), Failure> {
+        let docker = self.version_now().await?;
+        let names_user = user.is_some_and(|user| !user.is_empty());
+        let refusal = root::refusal(&docker, names_user);
+        refusal.map_or(Ok(()), |problem| Err(Failure::Explained(problem)))
     }
 
     /// Docker doesn't count volumes as part of a container, so they would get around
@@ -702,9 +719,11 @@ impl Backend for Docker {
         // A sandbox without root is better than none.
         let mut held_back = false;
         if sandbox.root {
-            let docker = self.version().await?;
+            let docker = self.version_now().await?;
             held_back = names_user && root::problem_with_user(&docker).is_some();
-            sandbox.root = !held_back && root::problem(&docker).is_none();
+            // The server knows it a moment later, and then says why there is no root.
+            let has_holes = !sandbox.root_anyway && root::warning(&docker).is_some();
+            sandbox.root = !held_back && !has_holes && root::problem(&docker).is_none();
         }
         let mut body = body(&self.host, &sandbox);
         if held_back {
@@ -819,6 +838,13 @@ impl Backend for Docker {
         let container = found.id.unwrap_or_default();
         if normal {
             (self.guard)();
+        }
+        if as_root {
+            // Docker can also be replaced while containers go on.
+            let api = self.api().await?;
+            let found = api.inspect_container(&container, None::<InspectContainerOptions>);
+            let config = found.await.map_err(explain)?.config.unwrap_or_default();
+            self.check_root(config.user.as_deref()).await?;
         }
         self.fill_running(&container, as_root).await?;
         let variables = proxy_variables().into_iter().map(|(name, value)| {

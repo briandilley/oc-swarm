@@ -319,6 +319,9 @@ message Sandbox {
   // Programs in it run as root, with only the rights that package managers need. Only counts when it
   // is made, and only for containers with project code. Older workers make it without root.
   bool root = 14;
+  // An administrator chose that, also for a Docker with known holes. Otherwise, the worker looks once
+  // more whether it has any, because someone may have replaced Docker since the server decided.
+  bool root_anyway = 15;
   // The setup that it is made from. It waits until that is ready, and only counts when it is made.
   // Missing if it uses `image` as it is, and for agent daemons. Older workers skip this and use
   // `image`, so the server never lets them make such a sandbox.
