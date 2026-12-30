@@ -112,8 +112,11 @@ diff "$folder/before" "$folder/after" > "$said" || wrong "a second update change
 works home 'one=$(docker create node:24-alpine) && docker commit "$one" team-tools && docker rm "$one" &&
   docker save -o team-tools.tar team-tools && docker image rm team-tools'
 as_root home "docker image rm node:24-alpine >/dev/null 2>&1; docker image inspect node:24-alpine team-tools" && wrong "the images are still there"
-as_root home 'card=$(ip -o link | sed -n "s/^[0-9]*: \([^:@]*\).*52:54:00:00:00:0.*/\1/p") && ip link set "$card" down' || wrong "the internet can't be cut"
-fails home "" 'curl -fsS -m 10 https://ghcr.io/v2/'
+works home 'curl -sS -m 10 -o /dev/null https://ghcr.io/v2/'
+# All but port 81, where ./check-install itself tells this computer what to do.
+as_root home 'iptables -I OUTPUT -d 10.0.2.100 -p tcp ! --dport 81 -j REJECT && iptables -I FORWARD -d 10.0.2.100 -j REJECT' ||
+  wrong "the internet can't be cut"
+fails home "Failed to connect" 'curl -sS -m 10 https://ghcr.io/v2/ 2>&1'
 forget_asked
 works home 'docker load -i team-tools.tar'
 says "Loaded image: team-tools"
@@ -125,7 +128,7 @@ runs "$alone"
 as_root home "id=\$(docker ps -q --filter label=swarm.sandbox=$alone) && docker inspect -f '{{.Config.Image}}' \$id && docker exec \$id node --version" ||
   wrong "the sandbox doesn't run without the internet"
 says "team-tools"
-# The host itself starts again without it too.
+# The worker also starts again without it.
 as_root home "systemctl restart swarm-worker" || wrong "the worker doesn't restart"
 wait_for "the host is online without the internet" 'is_online home "$home" && [ "$(version_of_worker home)" = "$B" ]'
 runs "$alone"
