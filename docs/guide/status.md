@@ -47,9 +47,9 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - Connecting a real GitHub account
 - [The image and its script](hosts.md#the-image-and-its-script). Our tests set it up in `debian:13` and `ubuntu:26.04` through a real server and Docker, with the real
   downloads. Its tools worked as root and as the ordinary user, and [in a virtual machine](virtual-machines.md#with-the-tools-of-a-machine).
-  That was on Intel, and nobody ran the script on ARM yet
+  That was on Intel. On ARM, only the script itself was run by hand, in a container with the same rights on a Mac with Docker 20.10.21
 - Installing system packages in a sandbox. Our tests install a package of their own. Real ones of Debian, Alpine and Fedora were tried in
-  containers with the same rights on Linux, but not in the swarm, and not on a Mac
+  containers with the same rights on Linux, and one of Debian on a Mac, but not in the swarm
 - Moving a server to another computer with a backup. Our tests do that with real servers and Docker, but on one computer
 - Going back by itself if a new version of the server or of a host can't start. These versions were made up for the test
 - Updates of the plugin from GitHub. They were tested with a stand-in for GitHub on the same computer
