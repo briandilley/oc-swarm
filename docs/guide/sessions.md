@@ -60,6 +60,9 @@ and `.opencode/skills` folders. They ignore its `opencode.json`, and the agents,
 plugins and MCP servers in `.opencode`, because those could run programs or change what an
 agent is allowed to do.
 
+**Agents also know where they work,** such as how to install software in their sandbox and what they can reach. Your administrators
+[can change that text](hosts.md#what-agents-are-told). To read what one got, press **What this agent was told** on the session's page.
+
 ## Answer an agent
 
 ![The agent asks before it runs a command](../pictures/session.png)

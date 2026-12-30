@@ -421,6 +421,21 @@ them. Only the host's administrator could read that.
 5. The daemon copies the files before the first prompt. From that copy it gives OpenCode
    the `AGENTS.md` and the skills, only as text.
 
+## What agents are told about where they work
+
+Administrators have one text for the swarm, and may have another one for a machine. The server fills it in for each session, right before
+the first prompt:
+
+1. It runs a small script in the sandbox, for at most 5 seconds, to find out the system, whether programs are root, and which tools
+   there are. The answer counts as untrusted, so only a short name and yes or no get into the text. What is missing isn't mentioned.
+2. It saves the text with the session, for its owner to read, and sends it with the first prompt.
+3. The daemon keeps it beside the copy of `AGENTS.md`, and has OpenCode put both before every request, the text first.
+   Only the request for a summary of a long conversation goes without them.
+
+After that, nothing changes the text for this session, see
+[ADR 0073](adr/0073-a-session-keeps-what-its-agent-was-told.md). If the network of the sandbox changes, the next prompt brings one line about it.
+Daemons before protocol 47 don't know the text, so they get none, and the session's page says so.
+
 ## How an agent uses a Claude plan
 
 ```mermaid
@@ -918,6 +933,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [An agent on a Mac runs under a profile of macOS](adr/0068-an-agent-on-a-mac-runs-under-a-profile-of-macos.md), which no Mac offers yet
 - [The plugin comes from npm too](adr/0070-the-plugin-comes-from-npm-too.md), published by the same workflow as everything else
 - [Repositories only give agents text](adr/0020-repositories-only-give-agents-text.md)
+- [A session keeps what its agent was told](adr/0073-a-session-keeps-what-its-agent-was-told.md), so that AI services don't read everything anew
 - [Interrupted work waits for its owner](adr/0021-interrupted-work-waits-for-its-owner.md)
 - [The server makes its own certificate](adr/0022-the-server-makes-its-own-certificate.md)
 - [Claude plans stay in the agent daemon](adr/0023-claude-plans-stay-in-the-agent-daemon.md)

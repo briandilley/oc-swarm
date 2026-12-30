@@ -88,7 +88,8 @@ it allows nothing.
   ![Remote sessions beside a local chat](../pictures/opencode-list.png)
 
 - **`/swarm-details`** shows the state of the session, its repository, its model and what it used, with links to its web pages.
-  It also says which version of the swarm the server and your plugin have.
+  It also says which version of the swarm the server and your plugin have. The session's page has what its agent
+  [was told about where it works](hosts.md#what-agents-are-told).
 
   ![The details of a remote session, with its tokens and their estimated cost](../pictures/opencode-usage.png)
 
@@ -184,7 +185,7 @@ For work that several agents can do side by side, ask for that:
 > Have one agent fix the parser on the Linux tower, and another one test it in the VMs.
 
 1. **Your local agent proposes a plan,** and nothing starts yet.
-2. **You read it** with `/swarm-plan`, or open its link on your phone. You see what each agent is told, word for word, where it
+2. **You read it** with `/swarm-plan`, or open its link on your phone. You see the prompt of each agent, word for word, where it
    works, and what it may use. Press `a` to approve it or `r` to refuse it. If the plan changes, you read it again.
 3. **The server starts the agents by itself,** also if you close the laptop right after. They can write to each other, up to the number
    of messages in the plan, and still ask you before they run commands.

@@ -155,6 +155,31 @@ Docker restarts. The swarm avoids what it can, and you rely on that. Choose it i
   host, raise it: `echo fs.inotify.max_user_instances=1024 > /etc/sysctl.d/90-swarm.conf && sysctl --system`.
 - `ping` and other programs that send packets of their own don't work, because root here has no right for that.
 
+## What agents are told
+
+Each new agent gets a short text before its first prompt, so that it knows where it works: which machine and sandbox it has, where its
+folder is, how to install software, what it can reach, and when to ask. If the repository has an `AGENTS.md`, that comes after it and counts more.
+
+![The text, what the swarm fills in, and an example of what an agent gets](../pictures/agent-text.png)
+
+**To change it for everyone,** open **Hosts** and press **What agents are told**. The page shows an example of what an agent gets, and about
+how many tokens that is. The text goes along with nearly every request to the AI service, so keep it short. It can have up to 8,000 characters.
+
+- **Words in braces** such as `{folder}` or `{network}` become what is true for the sandbox. The page lists them all, and names one that it
+  doesn't know before you can save. To write braces yourself, double them: `{{folder}}`.
+- **Everybody whose agents work here can read it.** Leave out passwords and keys.
+- **It only informs agents.** What they may do, and what they ask before, doesn't depend on it.
+- **Sessions that have started keep the text they got.** If their sandbox can reach something else later, their agent hears that with the next prompt.
+
+**One machine can have its own text,** for example one with special hardware. On the machine's page, under **Settings**, press **Show** beside
+**What agents are told**, and then **Write its own**. It starts as a copy, and later changes to the text of the swarm don't reach it.
+**Use the text of the swarm** goes back.
+
+**A new version of the swarm may bring a better standard text.** You get it by itself if you changed nothing. Otherwise yours stays, and the
+page says that the standard one has changed since. Look at it there, and press **Keep mine** or **Go back to the standard one**.
+
+Agents get the text once their host has this version of OpenCode Swarm. See [Update the swarm](updates.md).
+
 ## Choose how sandboxes connect
 
 Nothing can run on a new machine until you choose this on its settings page:

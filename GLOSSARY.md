@@ -163,6 +163,8 @@ _Avoid_: Paused, suspended, hibernated
 
 **Repository guidance**: The `AGENTS.md` and skills in a **Session**'s **Starting point**. They tell its **Agent** how to work, but can't run anything or change its permissions.
 
+**Agent text**: What each new **Agent** is told about where it works, before the **Repository guidance**. The swarm has one, and a **Machine** can have its own instead. It only informs, and can't change what an **Agent** may do. Pages call it "What agents are told".
+
 **Starting point**: How the files in a **Session**'s workspace were before its **Agent** did anything, such as a fresh clone of a **Repository** or an empty folder. The changes that a person reviews are the differences from it.
 
 **Session folder**: The folder in a **Personal sandbox** where one **Session** works, with its own copy of the code. It keeps work apart, but doesn't protect it from other **Sessions** there.
