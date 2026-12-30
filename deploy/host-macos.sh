@@ -345,7 +345,8 @@ The settings for sandboxes directly on this Mac stay as they are: $accounts_sett
   fi
   if [ -z "$same" ]; then
     helpers=${accounts_program%/*}
-    { [ -d "$helpers" ] || as_root install -d -m 755 -o root -g wheel "$helpers"; } &&
+    # As macOS makes it, because programs of others use it too.
+    { [ -d "$helpers" ] || as_root install -d -m 1755 -o root -g wheel "$helpers"; } &&
       as_root install -m 755 -o root -g wheel "$place/$now/swarm-accounts" "$accounts_program.new" &&
       as_root mv -f "$accounts_program.new" "$accounts_program" && write_out "$accounts_program" "$helpers" &&
       as_root install -m 644 -o root -g wheel "$out/accounts.plist" "$accounts_unit.new" && write_out "$accounts_unit.new" &&

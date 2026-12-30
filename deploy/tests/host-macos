@@ -249,7 +249,7 @@ no_accounts() {
 # The program for accounts of this version, with the service that has it.
 accounts_are() {
   is "program for accounts" "$(cat "$accounts")" "accounts $1"
-  is "its rights" "$(stat -f %Lp "$accounts" "$accounts_unit" "$accounts_settings" "$here/helpers" | tr '\n' ' ')" "755 644 644 755 "
+  is "its rights" "$(stat -f %Mp%Lp "$accounts" "$accounts_unit" "$accounts_settings" "$here/helpers" | tr '\n' ' ')" "0755 0644 0644 1755 "
   is "where the service has it" "$(plutil -extract ProgramArguments.0 raw "$accounts_unit")" "$accounts"
   is "who may ask it" "$(plutil -extract Sockets.Listeners.SockPathOwner raw "$accounts_unit")" "$(id -u)"
 }
