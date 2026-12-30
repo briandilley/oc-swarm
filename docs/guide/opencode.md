@@ -11,6 +11,7 @@ native to [OpenCode](https://opencode.ai/), and has no fork of it:
 
 - [Connect it](#connect-it)
 - [Work with a remote agent](#work-with-a-remote-agent), [send files](#send-files), [change the model](#change-the-model)
+- [Let an agent work without asking](#let-an-agent-work-without-asking)
 - [Let your local agent do it](#let-your-local-agent-do-it), and [plans for several agents](#plans-for-several-agents)
 - [Share your tools](#share-your-tools) and [use ports of a sandbox](#use-ports-of-a-sandbox)
 - [Shared models in local sessions](#shared-models-in-local-sessions)
@@ -152,6 +153,36 @@ answer, nothing is sent. If the agent is still working, it finishes with the mod
 To add an account, see [AI connections](ai.md). `/swarm-add-account` copies an API key that you saved in OpenCode to the server, which keeps it encrypted until
 you disconnect it there. Your account in OpenCode stays as it is. Sign-ins to plans can't be copied, and `/swarm-chatgpt` signs in to your ChatGPT plan.
 
+## Let an agent work without asking
+
+Agents ask before each command. If you don't want that for one of them, press `ctrl+x h` in its session, or run `/swarm-without-asking`:
+
+- **Ask first:** the agent asks before each command.
+- **Work without asking:** it runs every command by itself, also those of its subagents. A command that waits for your answer runs too.
+- **For new sessions:** how all your new sessions start. Those you have stay as they are.
+
+You can also choose **Allow this and everything after it** when the agent asks. To take it back, press `ctrl+x h` again. The agent then asks
+from its next command on, and what runs already goes on.
+
+**The first time, OpenCode says what this means.** The agent can use everything that its sandbox reaches. That is also your home or office
+network, unless the machine is limited to what the proxy allows. It can change or delete all files in the sandbox, also those of your other
+sessions there, and push with your GitHub account if you connected that. You read this once, and again only if something is new, such as on
+a machine that runs agents directly on the computer.
+
+**It still asks** before it uses [tools that you share](#share-your-tools). And [the sandbox](how-it-works.md#what-is-kept-apart) keeps it from
+your computer and from other people's work, as before.
+
+**You always see which agents don't ask.** The line above the prompt says **Works without asking**, and so do `/swarm-list` and
+`/swarm-details`. The session's page in your browser has every command that ran that way, also those of subagents.
+
+**An agent that asks can work next to one that doesn't.** All your sessions share one sandbox on a machine, unless you start one with a
+new sandbox. So the one that doesn't ask can change a file that the other one runs.
+
+An administrator can turn this off for a machine. All agents there ask then, also those at work. If your computer was connected before the
+swarm had this, OpenCode has you approve it once more before it changes how your new sessions start.
+
+You can't turn it on in OpenCode Mobile, but you see it there, with a link to the page that changes it.
+
 ## Let your local agent do it
 
 The agent in a local chat can work with your remote sessions too. Write, for example:
@@ -159,7 +190,8 @@ The agent in a local chat can work with your remote sessions too. Write, for exa
 > Ask an agent on the Linux tower to run the tests, and tell me what fails.
 
 - **It asks you** before it starts something on a machine with one of your AI connections, and before it reads a session that you started.
-  Your answer counts for that chat until OpenCode restarts.
+  Your answer counts for that chat until OpenCode restarts. It says whether the remote agents
+  [work without asking](#let-an-agent-work-without-asking), which follows your setting for new sessions. A local agent can't change that.
 - **Questions of remote agents still come to you alone.** Your local agent has no tool that answers them, and OpenCode's own tools for
   sessions don't work with remote ones. It only sees their titles.
 - **An agent that may run commands on your computer can do there whatever you can,** also with your remote sessions. OpenCode allows
@@ -186,9 +218,10 @@ For work that several agents can do side by side, ask for that:
 
 1. **Your local agent proposes a plan,** and nothing starts yet.
 2. **You read it** with `/swarm-plan`, or open its link on your phone. You see the prompt of each agent, word for word, where it
-   works, and what it may use. Press `a` to approve it or `r` to refuse it. If the plan changes, you read it again.
+   works, what it may use, and whether it asks before it runs commands. Press `w` to change that for one of them. Then press `a` to approve
+   the plan or `r` to refuse it. If the plan changes, you read it again.
 3. **The server starts the agents by itself,** also if you close the laptop right after. They can write to each other, up to the number
-   of messages in the plan, and still ask you before they run commands.
+   of messages in the plan. Those that don't [work without asking](#let-an-agent-work-without-asking) still ask you before they run commands.
 4. **Your chat hears by itself** when an agent is done, can't go on, or has waited for you for half a minute. Once all are done, your
    local agent sums up what came of it. If you closed OpenCode, the chat catches up when you open it again.
 
@@ -257,6 +290,7 @@ choose another model.
 | `/swarm` | Choose a machine or a remote session. `/swarm-new` is another name for it |
 | `/swarm-list` | Keep your remote sessions open beside your chat |
 | `/swarm-answer` | Answer a remote agent |
+| `/swarm-without-asking` | Choose whether this agent asks first, or how your new sessions start. `ctrl+x h` does the same |
 | `/swarm-details` | State, repository, model and use of this session, and the version of the swarm |
 | `/swarm-model` | Change the model of this session, also to one that isn't in `/models` |
 | `/swarm-stop` | Stop this session's agent and everything it started |

@@ -54,6 +54,9 @@ const NOTHING_OWN: &[&str] = &[
     "GET /api/phones",
     // Only the version of the swarm.
     "GET /api/device/version",
+    // Only whether they want their new sessions to work without asking, and the text about that.
+    "GET /api/new-sessions",
+    "GET /api/device/new-sessions",
 ];
 
 /// Where one answer differs from an earlier one.

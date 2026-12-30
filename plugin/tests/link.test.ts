@@ -149,7 +149,11 @@ const silent = (signal: AbortSignal) =>
   new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))
 
 test("someone who waits for an answer gets it, also when it has to be asked for again", async ({ mock }) => {
-  const swarm = new Swarm({} as ConstructorParameters<typeof Swarm>[0], async () => undefined)
+  const swarm = new Swarm({} as ConstructorParameters<typeof Swarm>[0], {
+    askForServer: async () => undefined,
+    askHow: async () => undefined,
+    askToRead: async () => false,
+  })
   let asked = 0
   mock.method(globalThis, "fetch", (_: string, { signal }: { signal: AbortSignal }) => {
     asked += 1

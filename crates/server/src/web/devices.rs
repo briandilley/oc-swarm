@@ -53,7 +53,8 @@ const ASK_EVERY_SECONDS: u32 = 3;
 /// devices add AI connections. 5 added files of prompts, which a device doesn't send to an
 /// older server. 6 lets devices sign in to ChatGPT accounts. 7 lets them open ports of sandboxes.
 /// 8 added addresses of shared MCP servers. An older server would ask people without naming it.
-const VERSION: u16 = 8;
+/// 9 lets them have agents work without asking.
+const VERSION: u16 = 9;
 /// Older devices are refused. Raise it only when they can't work any more. The plugin says
 /// in the same way which servers are too old for it.
 const OLDEST_DEVICE: u16 = 1;

@@ -679,6 +679,42 @@ test("a plan of a local agent starts once Alex has read and approved it in the t
   await terminal.close()
 })
 
+test("Alex chooses which agents of a plan work without asking, and reads what that means first", async () => {
+  const local = await chat()
+  const task = (title: string) => ({ ...START, title, prompt: `$ echo ${title}\nDone` })
+  const id = idIn((await allowed(local, "remote_plan", { tasks: [task("First"), task("Second")] })).returned)
+  const terminal = await laptop.opencode()
+  await terminal.shows("ctrl+p commands")
+  await terminal.command("/swarm-plan")
+  await terminal.shows(/First Machine: .*Commands: Asks first .*Second Machine: .*Commands: Asks first/)
+  await terminal.end()
+  await terminal.shows("They still ask you before they run commands.")
+  await sleep(600)
+  await terminal.type("w")
+  await terminal.shows("Change which agent?")
+  await terminal.type("\x1b[B")
+  await terminal.enter()
+  // What is new has to be on the screen before a yes counts.
+  await terminal.shows("Without asking: “Second”")
+  await terminal.end()
+  await terminal.shows(/It then runs any command in its sandbox by itself.*All others ask you before they run commands\./)
+  await terminal.capture("plan-without-asking")
+  await sleep(600)
+  await terminal.type("a")
+  await terminal.shows("This plan runs until")
+  const tasks = (await alex("GET", `/delegations/${id}`)).tasks as { withoutAsking: boolean; session: { id: string } }[]
+  assert.deepEqual(tasks.map(({ withoutAsking }) => withoutAsking), [false, true])
+  const [first, second] = await until("both", async () => {
+    const all = (await alex("GET", `/delegations/${id}`)).tasks as { session: { id: string } | null }[]
+    return all.every(({ session }) => session) && all.map(({ session }) => session!.id)
+  })
+  await becomes(first!, "asking")
+  await becomes(second!, "idle")
+  assert.equal((await alex("GET", `/sessions/${second}`)).withoutAsking, true)
+  await alex("POST", `/delegations/${id}/end`)
+  await terminal.close()
+})
+
 test("a plan with a shared model names it, and Alex never has to approve an ID", async () => {
   const models = new Models()
   swarm.askModel = models.ask
@@ -3501,6 +3537,94 @@ test("esc refuses what a remote agent asks, and the question says so", async () 
   )
   await becomes(remote, "idle")
   assert.doesNotMatch((await session.story()).join("\n"), /\[shell ran/)
+  await terminal.close()
+})
+
+test("Alex lets an agent work without asking, from its question or with a key, and takes it back", async () => {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  const how = async () => {
+    await terminal.control("x")
+    await terminal.type("h")
+    await terminal.shows("How should this agent work?")
+  }
+  await session.send("$ echo one\n$ echo two\nBoth ran")
+  const form = await session.form()
+  // The refusal keeps its number, because OpenCode takes a number at once.
+  const values = form.fields[0].options.map(({ value }: { value: string }) => value)
+  assert.deepEqual(values.slice(-2), ["refuse", "all"])
+  const last = String(values.length)
+  const remote = await session.remote()
+  const works = async () => (await alex("GET", `/sessions/${remote}`)).withoutAsking as boolean
+  // Enter alone changes nothing, and the question comes back.
+  await terminal.shows("Allow this and everything after it")
+  await terminal.answer(last)
+  await terminal.shows(/Let this agent work without asking\? It then runs any command in its sandbox by itself/)
+  await terminal.capture("native-without-asking")
+  await terminal.answer("\r")
+  await terminal.shows("Allow this and everything after it")
+  assert.equal(await works(), false)
+  await terminal.answer(last)
+  await terminal.shows("Let this agent work without asking?")
+  await terminal.answer("2")
+  await session.ends(/Both ran$/)
+  assert.equal(await works(), true)
+  await terminal.shows("Works without asking · ctrl+x h to change")
+
+  await terminal.type("Half a prompt")
+  await how()
+  await terminal.enter()
+  await terminal.hides("How should this agent work?")
+  assert.equal(await works(), true)
+  await how()
+  await terminal.capture("how-an-agent-works")
+  await terminal.type("\x1b[A")
+  await terminal.enter()
+  await terminal.hides("Works without asking")
+  assert.equal(await works(), false)
+  await terminal.shows("Half a prompt")
+
+  // The key also works while the agent asks, and what it asks then runs. The long text was enough once.
+  await session.send("$ echo three\nIt ran too")
+  await session.form()
+  await terminal.shows("echo three")
+  await how()
+  await terminal.type("\x1b[B")
+  await terminal.enter()
+  await session.ends(/It ran too$/)
+  assert.equal(await works(), true)
+  await terminal.close()
+})
+
+test("a device from before changes the default once Alex approved it again, and keeps its sign-in", async () => {
+  const { token } = JSON.parse(await readFile(laptop.account, "utf8"))
+  const terminal = await laptop.opencode()
+  const wants = async () => {
+    await terminal.shows("How should your new sessions work?")
+    await terminal.type("\x1b[B")
+    await terminal.enter()
+  }
+  await terminal.command("/swarm-without-asking")
+  await wants()
+  await terminal.shows("Approve this device again")
+  await terminal.capture("approve-for-more")
+  await terminal.enter()
+  const [, code] = await terminal.shows(/Your code is ([A-Z]{4}-[A-Z]{4})/)
+  await alex("POST", "/device-requests/answer", { code, approve: true, page: 9 })
+  // It goes on where it was.
+  await wants()
+  await terminal.shows(/Your new sessions work without asking|Let your new agents work without asking\?/)
+  if (terminal.line().includes("Let your new agents")) {
+    await terminal.type("\x1b[C")
+    await terminal.enter()
+    await terminal.shows("Your new sessions work without asking")
+  }
+  assert.equal(JSON.parse(await readFile(laptop.account, "utf8")).token, token)
+  assert.equal((await alex("GET", "/new-sessions")).withoutAsking, true)
+  const session = await onMachine()
+  await session.send("$ echo alone\nNobody asked")
+  await session.ends(/Nobody asked$/)
+  await alex("POST", "/new-sessions", { withoutAsking: false })
   await terminal.close()
 })
 

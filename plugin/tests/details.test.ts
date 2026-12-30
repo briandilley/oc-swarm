@@ -66,6 +66,15 @@ test("the details say which versions of the swarm work together, and how to get 
   assert.match(detailsOf(SESSION, "https://swarm.test", { here: "0.1.0" }), /\nOpenCode Swarm: 0\.1\.0 in this plugin\n/)
 })
 
+test("the details say whether an agent asks first, and why if nobody chose that", () => {
+  const commands = (more: Partial<OpenSession>) =>
+    detailsOf({ ...SESSION, ...more }, "https://swarm.test").match(/^Commands: .*$/m)?.[0]
+  assert.equal(commands({}), undefined)
+  assert.equal(commands({ withoutAsking: true, asksBecause: null }), "Commands: Runs them without asking")
+  assert.equal(commands({ withoutAsking: false, asksBecause: null }), "Commands: Asks first")
+  assert.equal(commands({ withoutAsking: false, asksBecause: "It is turned off." }), "Commands: Asks first. It is turned off.")
+})
+
 test("the details leave out what isn't there, and say why a session can't go on", () => {
   const endedBecause = "Its sandbox was deleted, so this session can't continue."
   const gone = { ...SESSION, repository: null, branch: null, sandboxId: null, machineId: null, endedBecause }

@@ -10,12 +10,13 @@ import { Asleep } from "./asleep.tsx"
 import { Banner } from "./banner.tsx"
 import { onChoice } from "./choosing.ts"
 import { askForServer } from "./connect.tsx"
+import { askHow, askToRead } from "./how.tsx"
 import { NO_ASIDE } from "./native-session.ts"
 import { NotJoined } from "./not-joined.tsx"
 import { PlanPage } from "./plan.tsx"
 import { QuestionPage } from "./question-page.tsx"
 import { Sessions } from "./sessions.tsx"
-import { AGENTS, ANSWER, ID, SESSIONS, Swarm } from "./swarm.ts"
+import { AGENTS, ANSWER, HOW, ID, SESSIONS, Swarm } from "./swarm.ts"
 import { Turn } from "./turn.tsx"
 
 const FORMS_EVERY = 1_000
@@ -23,7 +24,7 @@ const FORMS_EVERY = 1_000
 export default Plugin.define({
   id: ID,
   setup(context) {
-    const swarm = new Swarm(context, askForServer)
+    const swarm = new Swarm(context, { askForServer, askHow, askToRead })
     const { router, slot } = context.ui
     const added = [
       router.register({ name: SESSIONS, render: () => <Sessions swarm={swarm} /> }),
@@ -136,6 +137,17 @@ export default Plugin.define({
           slash: { name: "swarm-answer" },
           // The key belongs to others while nothing waits.
           run: (_input, event) => (event && !swarm.asking().length ? false : void swarm.answerNext()),
+        },
+        {
+          id: HOW.id,
+          title: "Choose whether this agent asks first",
+          description: "Or how all your new sessions work",
+          group: "Swarm",
+          bind: "<leader>h",
+          palette: true,
+          slash: { name: "swarm-without-asking" },
+          // The key does nothing for someone without a swarm.
+          run: (_input, event) => (event && swarm.isOutside() ? false : void swarm.how()),
         },
         {
           id: "oc-swarm.plans",

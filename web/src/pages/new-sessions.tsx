@@ -1,9 +1,10 @@
 import { Alert, Anchor, Radio, Stack, Text } from "@mantine/core"
 import { Link } from "react-router"
 
-import { type Machine, request, useApi, useChange, type Warning } from "../api"
+import { type Machine, request, useApi, useChange } from "../api"
 import { Loaded, Page, Section } from "../parts"
-import { onceRead } from "../without-asking"
+import { askOnce } from "../without-asking"
+import type { Warning } from "../../../plugin/src/without-asking"
 
 /** What someone wants for all sessions that they start from now on. */
 export function NewSessions() {
@@ -11,7 +12,7 @@ export function NewSessions() {
   const machines = useApi<Machine[]>("/machines", 30)
   const change = useChange(
     (withoutAsking: boolean) =>
-      onceRead("Let your new agents work without asking?", (read) =>
+      askOnce("Let your new agents work without asking?", (read) =>
         request<{ unread: Warning[] }>("POST", "/new-sessions", { withoutAsking, read }),
       ),
     { quiet: true },

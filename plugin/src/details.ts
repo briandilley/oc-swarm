@@ -3,6 +3,7 @@ import { modelNameOf, type OpenSession } from "./server.ts"
 import { stateOf } from "./state.ts"
 import { inLine } from "./text.ts"
 import { inWords, tokensOf } from "./used.ts"
+import { commandsOf } from "./without-asking.ts"
 
 /** What OpenCode itself doesn't show of a remote session, and where the rest is. */
 export function detailsOf(now: OpenSession, server: string, swarm: Versions = {}) {
@@ -15,6 +16,10 @@ export function detailsOf(now: OpenSession, server: string, swarm: Versions = {}
     ["Machine", now.machineName],
     ["Repository", now.repository ?? "None, it began with an empty folder"],
     ["Branch", now.repository && (now.branch ?? "The usual one of the repository")],
+    [
+      "Commands",
+      now.withoutAsking !== undefined && [commandsOf(now.withoutAsking), !now.withoutAsking && now.asksBecause].filter(Boolean).join(". "),
+    ],
     ["Model", modelNameOf(now)],
     ["Next prompt", now.next && `${modelNameOf(now.next)} (${now.next.connection})`],
     ["Used so far", isUsed && inWords(now.used!)],

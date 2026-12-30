@@ -3,6 +3,7 @@ import { QueryClient, useMutation, useQuery } from "@tanstack/react-query"
 
 import type { Answer, Message, PromptFile } from "../../plugin/src/conversation"
 import type { SessionUsed, Used } from "../../plugin/src/used"
+import type { Warning } from "../../plugin/src/without-asking"
 
 export type { Answer }
 export type { ChangedFile, Changes } from "../../plugin/src/changes"
@@ -17,8 +18,6 @@ export const SYSTEMS: { value: System; label: string }[] = [
 
 export const systemLabel = (system: System) => SYSTEMS.find((one) => one.value === system)?.label ?? system
 
-/** One part of what working without asking means. The server has the texts, and knows who has read which. */
-export type Warning = { part: string; version: number; text: string }
 
 export type Status = {
   setUp: boolean

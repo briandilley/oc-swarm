@@ -36,7 +36,6 @@ import {
   type Session,
   useApi,
   useChange,
-  type Warning,
 } from "../api"
 import { inLineAt, isTold, missed, type PromptFile, wordsOf } from "../../../plugin/src/conversation"
 import { inLine } from "../../../plugin/src/text"
@@ -46,7 +45,8 @@ import { filesPage } from "../files"
 import { describeNetwork, DIRECTLY } from "../network"
 import { confirm, Empty, List, Loaded, Page, When } from "../parts"
 import { usePromptFiles } from "../prompt-files"
-import { ASKS, HowToWork, onceRead } from "../without-asking"
+import { ASKS, LET_IT, type Warning } from "../../../plugin/src/without-asking"
+import { askOnce, HowToWork } from "../without-asking"
 import { WasTold } from "./agent-text"
 import { AddFiles, FileList, pasteFiles } from "./prompt-files"
 import { ChangesButton } from "./session-changes"
@@ -333,7 +333,7 @@ function StartForm(props: {
 
   const start = useChange(
     (files: string[]) =>
-      onceRead("Let this agent work without asking?", (read) => request<{ id: string } | { unread: Warning[] }>("POST", "/sessions", {
+      askOnce(LET_IT, (read) => request<{ id: string } | { unread: Warning[] }>("POST", "/sessions", {
         machineId: machine,
         sandboxId: place === NEW ? null : place,
         gitConnectionId: place === NEW && withGit && git ? git.id : null,

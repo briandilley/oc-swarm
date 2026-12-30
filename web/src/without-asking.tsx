@@ -4,27 +4,30 @@ import { IconCheck, IconChevronDown } from "@tabler/icons-react"
 import { useState } from "react"
 import { Link } from "react-router"
 
-import { type OpenSession, request, useChange, type Warning } from "./api"
-
-/** What a part is about. A newer server may have one that this page doesn't know, and its text says enough. */
-const ABOUT: Record<string, string> = { network: "Normal network", direct: "Directly on a host" }
-
-export const ASKS = "It asks before each command"
+import {
+  aboutPart,
+  ASKS,
+  KEEP_ASKING,
+  LET_IT,
+  onceRead,
+  type Read,
+  type Warning,
+  WITHOUT_ASKING,
+} from "../../plugin/src/without-asking"
+import { type OpenSession, request, useChange } from "./api"
 
 export function Warnings({ all }: { all: Warning[] }) {
   return (
     <Stack gap="xs">
-      {all.map(({ part, text }) => (
-        <Text key={part} size="sm">
-          {ABOUT[part] && <b>{ABOUT[part]}: </b>}
-          {text}
+      {all.map((one) => (
+        <Text key={one.part} size="sm">
+          {aboutPart(one) && <b>{aboutPart(one)}: </b>}
+          {one.text}
         </Text>
       ))}
     </Stack>
   )
 }
-
-export const asRead = (all: Warning[]) => all.map(({ part, version }) => ({ part, version }))
 
 /** Whether they want it after they have read this. Enter alone changes nothing. */
 const confirmed = (unread: Warning[], title: string) =>
@@ -33,7 +36,7 @@ const confirmed = (unread: Warning[], title: string) =>
       title,
       size: "lg",
       children: <Warnings all={unread} />,
-      labels: { confirm: "Work without asking", cancel: "Keep asking me" },
+      labels: { confirm: WITHOUT_ASKING, cancel: KEEP_ASKING },
       cancelProps: { "data-autofocus": true },
       onConfirm: () => resolve(true),
       // Also after the one above, which counts first.
@@ -41,28 +44,14 @@ const confirmed = (unread: Warning[], title: string) =>
     }),
   )
 
-/**
- * Sends a choice. If the server says that the person still has to read something, they do that first, and only then
- * is it sent again. Returns nothing if they changed their mind.
- */
-export async function onceRead<T extends object>(
-  title: string,
-  send: (read: ReturnType<typeof asRead>) => Promise<T | { unread: Warning[] }>,
-): Promise<T | undefined> {
-  let read: ReturnType<typeof asRead> = []
-  for (;;) {
-    const answer = await send(read)
-    const unread = "unread" in answer ? (answer.unread as Warning[]) : []
-    if (unread.length === 0) return answer as T
-    if (!(await confirmed(unread, title))) return
-    read = asRead(unread)
-  }
-}
+/** Sends a choice, once the person has read what they still have to. */
+export const askOnce = <T extends object>(title: string, send: (read: Read[]) => Promise<T | { unread: Warning[] }>) =>
+  onceRead(send, (unread) => confirmed(unread, title))
 
 /** Changes how an agent works, from the next command on. */
 export const useHowToWork = (session: { id: string }) =>
   useChange((withoutAsking: boolean) =>
-    onceRead("Let this agent work without asking?", (read) =>
+    askOnce(LET_IT, (read) =>
       request<{ unread: Warning[] }>("POST", `/sessions/${session.id}/without-asking`, { withoutAsking, read }),
     ),
   )
@@ -74,7 +63,7 @@ export function HowToWork({ session }: { session: OpenSession }) {
   const [open, setOpen] = useState(false)
   const choices = [
     { on: false, label: "Ask first", about: ASKS },
-    { on: true, label: "Work without asking", about: mayWorkWithoutAsking ? session.withoutAskingMeans : asksBecause },
+    { on: true, label: WITHOUT_ASKING, about: mayWorkWithoutAsking ? session.withoutAskingMeans : asksBecause },
   ]
   return (
     <div>

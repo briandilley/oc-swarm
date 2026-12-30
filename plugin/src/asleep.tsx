@@ -5,7 +5,7 @@ import { YOU_STOPPED } from "./native-session.ts"
 import { canClone, isDisconnected, noteOf } from "./note.ts"
 import { reasonOf, useCurrent } from "./parts.tsx"
 import { clone, session } from "./server.ts"
-import type { Swarm } from "./swarm.ts"
+import { HOW, type Swarm } from "./swarm.ts"
 import { inLine } from "./text.ts"
 
 /** Every prompt gets ready for a moment. Only what takes longer says so, in milliseconds. */
@@ -27,7 +27,7 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
   const context = usePlugin()
   const { current, refresh } = useCurrent(swarm.link, () => swarm.ask((access) => session(access, id)), 5)
   const works = createMemo(() => context.data.session.status(local) === "running")
-  createEffect(on(works, () => void refresh(), { defer: true }))
+  createEffect(on([works, swarm.howChanged], () => void refresh(), { defer: true }))
 
   // Once more of the answer is there, the agent may be past what this says it waits for.
   const said = createMemo(
@@ -105,15 +105,33 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
       lists: lists(),
       server: swarm.server,
     })
+  /** Whoever comes back to a session has to see this, because its agent never asks. */
+  const how = () => {
+    const now = current.value
+    if (!now || now.endedBecause) return
+    const says = now.withoutAsking ? "Works without asking" : now.asksBecause && `Asks first. ${inLine(now.asksBecause)}`
+    if (!says || !now.mayWorkWithoutAsking) return says
+    // People can choose other keys.
+    return `${says} · ${context.keymap.shortcuts(HOW.id)[0] ?? `/${HOW.slash}`} to change`
+  }
   return (
-    <Show when={note()}>
-      {(note) => (
-        <box paddingLeft={3} paddingRight={2} paddingBottom={1} flexShrink={0}>
-          <text fg={note().needed ? context.theme.text.base : context.theme.text.muted} wrapMode="word">
-            {note().text.split("\n").map(inLine).join("\n")}
-          </text>
-        </box>
-      )}
+    <Show when={note() || how()}>
+      <box flexDirection="column" paddingLeft={3} paddingRight={2} paddingBottom={1} flexShrink={0}>
+        <Show when={note()}>
+          {(note) => (
+            <text fg={note().needed ? context.theme.text.base : context.theme.text.muted} wrapMode="word">
+              {note().text.split("\n").map(inLine).join("\n")}
+            </text>
+          )}
+        </Show>
+        <Show when={how()}>
+          {(how) => (
+            <text fg={current.value?.withoutAsking ? context.theme.text.feedback.warning.base : context.theme.text.muted} wrapMode="word">
+              {how()}
+            </text>
+          )}
+        </Show>
+      </box>
     </Show>
   )
 }

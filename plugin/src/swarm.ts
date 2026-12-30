@@ -15,6 +15,7 @@ import { partsOf, whyFixed } from "./change-model.ts"
 import { PRIVACY } from "./chatgpt.ts"
 import { configured } from "./configured.ts"
 import type { askForServer } from "./connect.tsx"
+import type { askHow, askToRead } from "./how.tsx"
 import type { Answer, Question } from "./conversation.ts"
 import { detailsOf } from "./details.ts"
 import { type Dropped, keepWhole, onDrop } from "./drop.ts"
@@ -34,8 +35,11 @@ import {
   answer,
   approvePlan,
   type Asking,
+  changeHow,
+  changeNewSessions,
   chatgptPlans,
   type Choice,
+  type Chosen,
   connectionChoices,
   connectionsToExtend,
   endPlan,
@@ -44,6 +48,7 @@ import {
   modelOf,
   models,
   needsApproval,
+  newSessions,
   NO_PLANS,
   type NewConnection,
   parseAddress,
@@ -72,6 +77,7 @@ import { accountOf, type Kept, Sharing } from "./sharing.ts"
 import { isSharedId } from "./speaks.ts"
 import { inFours, plain, shortened, titleOf } from "./text.ts"
 import { keepUnread } from "./unread.ts"
+import { ASKS, LET_IT, onceRead, WITHOUT_ASKING } from "./without-asking.ts"
 
 export const ID = "oc-swarm"
 /** The list of remote sessions, both as a page and as a panel. */
@@ -80,6 +86,8 @@ export const SESSIONS = "oc-swarm.sessions"
 export const AGENTS = "oc-swarm.agents"
 /** The command that shows what an agent asks. */
 export const ANSWER = "oc-swarm.answer"
+/** The command that changes how an agent works, also without OpenCode's key for it. */
+export const HOW = { id: "oc-swarm.without-asking", slash: "swarm-without-asking" }
 
 const SYSTEMS = { linux: "Linux", windows: "Windows", macos: "macOS" }
 const NETWORKS = { normal: "Normal network", proxy: "Through the proxy" }
@@ -127,7 +135,11 @@ type Place = { machine: Machine; id?: string; name?: string; direct?: boolean; u
 type Waiting = Started & Server & {
   /** Whether the dialog with the code is open. */
   shown: boolean
+  /** What to go on with, if this device is signed in and only has to be approved again. */
+  again?: () => Promise<void>
 }
+/** What our own dialogs ask. They come from outside, because Node runs the tests of this file and can't load a .tsx. */
+export type Dialogs = { askForServer: typeof askForServer; askHow: typeof askHow; askToRead: typeof askToRead }
 
 export class Swarm {
   private readonly context: Context
@@ -176,12 +188,15 @@ export class Swarm {
   /** Ports of the person's sandboxes that are open on this computer. */
   readonly ports: Ports
 
-  /** Asks for the address of a server. It comes from outside, because Node runs the tests of this file and can't load a .tsx. */
-  private readonly askForServer: typeof askForServer
+  private readonly dialogs: Dialogs
+  /** Grows when the person changed here how an agent works. */
+  readonly howChanged: () => number
+  private readonly setHowChanged: (times: number) => void
 
-  constructor(context: Context, ask: typeof askForServer) {
+  constructor(context: Context, dialogs: Dialogs) {
     this.context = context
-    this.askForServer = ask
+    this.dialogs = dialogs
+    ;[this.howChanged, this.setHowChanged] = createSignal(0)
     const [lost, setLost] = createSignal(false)
     this.lost = lost
     this.link = new Link(setLost)
@@ -481,6 +496,82 @@ export class Swarm {
       await read
     })
 
+  /** The remote session on the screen, also on one of our pages about it. */
+  remoteHere = () => {
+    const page = this.context.ui.router.current()
+    return page.type === "plugin" && page.id === ID ? page.data?.id : this.native()?.remote
+  }
+
+  /** Lets the person choose whether the agent on the screen asks first, or how their new sessions work. */
+  how = () =>
+    this.signedInFirst(async () => {
+      const id = this.remoteHere()
+      const [now, usual] = await this.patiently(
+        Promise.all([id ? this.ask((access) => session(access, id)) : undefined, this.ask(newSessions)]),
+      )
+      if (!now || now.endedBecause) return this.changeUsual()
+      const { mayWorkWithoutAsking: may, withoutAskingMeans, asksBecause } = now
+      const chosen = await this.dialogs.askHow<"ask" | "without" | "usual">(
+        this.context,
+        "How should this agent work?",
+        now.withoutAsking ? "without" : "ask",
+        [
+          { value: "ask", title: "Ask first", about: ASKS },
+          { value: "without", title: WITHOUT_ASKING, about: (may ? withoutAskingMeans : asksBecause) ?? "", isOff: !may },
+          { value: "usual", title: `For new sessions: ${usual.withoutAsking ? WITHOUT_ASKING : "Ask first"}`, about: "Change your default" },
+        ],
+      )
+      if (chosen === "usual") return this.changeUsual()
+      if (chosen && (chosen === "without") !== now.withoutAsking) await this.workWithoutAsking(now.id, chosen === "without")
+    })
+
+  /** Changes it from the agent's next command on. Turning it on also allows what it asks right now. */
+  workWithoutAsking = async (id: string, withoutAsking: boolean) => {
+    const done = await onceRead(
+      (read) => this.patiently(this.ask((access) => changeHow(access, id, { withoutAsking, read }))),
+      (unread) => this.dialogs.askToRead(this.context, LET_IT, unread),
+    )
+    this.setHowChanged(this.howChanged() + 1)
+    return done !== undefined
+  }
+
+  /** Changes how all sessions work that the person starts from now on. */
+  private changeUsual = async (): Promise<void> => {
+    const { withoutAsking: now, mayTurnOn } = await this.patiently(this.ask(newSessions))
+    const wanted = await this.dialogs.askHow<"ask" | "without">(this.context, "How should your new sessions work?", now ? "without" : "ask", [
+      { value: "ask", title: "Ask first", about: "Each agent asks before each command" },
+      { value: "without", title: WITHOUT_ASKING, about: "Each agent runs every command by itself" },
+    ])
+    const withoutAsking = wanted === "without"
+    if (!wanted || withoutAsking === now) return
+    if (withoutAsking && !mayTurnOn) return this.approveAgain(this.changeUsual)
+    const done = await onceRead(
+      (read) => this.patiently(this.ask((access) => changeNewSessions(access, { withoutAsking, read }))),
+      (unread) => this.dialogs.askToRead(this.context, "Let your new agents work without asking?", unread),
+    )
+    if (done) this.context.ui.toast.show({ message: `Your new sessions ${withoutAsking ? "work without asking" : "ask first"}. Those that you have stay as they are.` })
+  }
+
+  /** Has the person allow what devices couldn't do yet when they approved this one. Its sign-in stays. */
+  private async approveAgain(then: () => Promise<void>) {
+    if (this.waiting) return this.showCode(this.waiting)
+    const account = await load()
+    if (!account) return
+    const { server } = account
+    const wants = await this.context.ui.dialog.confirm({
+      title: "Approve this device again",
+      message:
+        "Devices can do more now, such as changing how all your new sessions work. Nobody allowed that for this device yet. " +
+        `Approve it once more in your browser, or change this at\n\n${server}/new-sessions\n\nYou stay signed in meanwhile.`,
+      label: { confirm: "Get a code", cancel: "Not now" },
+    })
+    if (!wants) return
+    const started = await this.patiently(start(account, deviceName()))
+    this.waiting = { ...started, ...whereIs(account), shown: false, again: then }
+    void this.explain(() => this.wait(this.waiting!))
+    await this.showCode(this.waiting)
+  }
+
   /** Asks the plugin's other part, which OpenCode starts for each folder when it is first needed. */
   private async inServer<T>(ask: (state: ReturnType<typeof this.stateRpc>) => Promise<T>): Promise<T> {
     const end = Date.now() + STARTS_WITHIN
@@ -587,10 +678,10 @@ export class Swarm {
   }
 
   /** Has the server start exactly this version. Only once the person has read it. */
-  approve = ({ id, version, hours, messages }: Plan) =>
+  approve = ({ id, version, hours, messages }: Plan, chosen: Chosen) =>
     this.once(
       id,
-      async (access) => (await approvePlan(access, id, { version, hours, messages }), true),
+      async (access) => (await approvePlan(access, id, { version, hours, messages, ...chosen }), true),
       async (access) => {
         const now = await plan(access, id)
         return (now.approvedAt !== null && now.version === version) || undefined
@@ -633,8 +724,7 @@ export class Swarm {
 
   /** The sandbox of the remote session that is on the screen, if any. */
   private async sandboxHere() {
-    const page = this.context.ui.router.current()
-    const id = page.type === "plugin" && page.id === ID ? page.data?.id : this.native()?.remote
+    const id = this.remoteHere()
     if (!id) return
     const now = await this.ask((access) => session(access, id))
     return now.sandboxId ? { id: now.sandboxId, name: `${titleOf(now)} on ${now.machineName}` } : undefined
@@ -1311,7 +1401,8 @@ export class Swarm {
 
   private signedInFirst(run: () => Promise<void>) {
     return this.explain(async () => {
-      if (this.waiting) return this.showCode(this.waiting)
+      // One that is only approved again works as before meanwhile.
+      if (this.waiting && !this.waiting.again) return this.showCode(this.waiting)
       await ((await load()) ? run() : this.signIn())
     })
   }
@@ -1320,7 +1411,7 @@ export class Swarm {
     let { server: address } = before
     let problem: string | undefined
     for (;;) {
-      const found = await this.askForServer(this.context, this.stopped.signal, {
+      const found = await this.dialogs.askForServer(this.context, this.stopped.signal, {
         address,
         isNew: !before.server,
         problem,
@@ -1349,7 +1440,7 @@ export class Swarm {
   /** Asks a server for a code. Returns its fingerprint instead if only that says whose it is. */
   private async askForCode(to: Server): Promise<(Started & Server) | Unknown> {
     try {
-      const started = await start(to, hostname().replace(/\.local$/, ""))
+      const started = await start(to, deviceName())
       return { ...started, ...whereIs(to) }
     } catch (error) {
       if (error instanceof Unknown) return error
@@ -1379,7 +1470,7 @@ export class Swarm {
     await this.tell(
       `Your code is ${waiting.code}`,
       `Open ${waiting.server}/device in your browser and enter the code there.\n\n` +
-        "It works once, for ten minutes. You can close this and keep working. /swarm shows the code again.",
+        `It works once, for ten minutes. You can close this and keep working. ${commandFor(waiting)} shows the code again.`,
     )
     waiting.shown = false
   }
@@ -1403,13 +1494,22 @@ export class Swarm {
         if (answer.state === "waiting") continue
         this.waiting = undefined
         if (answer.state === "approved") return await this.signedIn(waiting, answer)
-        if (answer.state === "refused") return await this.announce(waiting, "Refused", "You refused this device in the browser.")
+        if (answer.state === "renewed") return await this.renewed(waiting)
+        const stays = waiting.again ? " It stays signed in, and does what it did before." : ""
+        if (answer.state === "refused") return await this.announce(waiting, "Refused", `You refused this device in the browser.${stays}`)
         break
       }
-      await this.announce(waiting, "That code is too old", "Run /swarm to get a new one.")
+      await this.announce(waiting, "That code is too old", `Run ${commandFor(waiting)} to get a new one.`)
     } finally {
       if (this.waiting === waiting) this.waiting = undefined
     }
+  }
+
+  /** Goes on with what needed it, unless the person does something else by now. */
+  private async renewed({ shown, again }: Waiting) {
+    if (!shown) return this.context.ui.toast.show({ message: `This device can do more now. Run /${HOW.slash} to go on.`, variant: "success" })
+    this.context.ui.dialog.clear()
+    await again?.()
   }
 
   private async signedIn({ server, fingerprint, shown }: Waiting, { token, username }: { token: string; username: string }) {
@@ -1488,6 +1588,9 @@ export const placeOf = ({ address, branch }: Repository) => (branch ? `${address
 
 /** Nothing else would lead to another server, because this computer keeps the address of the old one. */
 const GONE = "If this server is gone for good, run /swarm-sign-out. Then /swarm connects to another one."
+
+const deviceName = () => hostname().replace(/\.local$/, "")
+const commandFor = ({ again }: Waiting) => (again ? `/${HOW.slash}` : "/swarm")
 
 const isSignedOut = (error: unknown) => error instanceof Problem && error.status === 401
 

@@ -83,6 +83,7 @@ export function Sessions(props: { swarm: Swarm; panel?: PanelInput }) {
                 </text>
                 <text fg={context.theme.text.muted} wrapMode="none" truncate height={1}>
                   <span style={{ fg: tone(stateOf(session).tone) }}>● {stateOf(session).label}</span> · {session.machineName}
+                  {session.withoutAsking && !session.endedBecause ? " · without asking" : ""}
                 </text>
               </box>
             )}

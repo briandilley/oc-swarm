@@ -27,9 +27,9 @@ import type {
   Session,
   SharedModel,
   Status,
-  Warning,
 } from "../src/api.ts"
 import type { Listening, Opened, Previews } from "../src/pages/ports.tsx"
+import type { Warning } from "../../plugin/src/without-asking.ts"
 import { agentText, preview } from "./agent-text.ts"
 import type { Shared } from "../src/pages/shared-previews.tsx"
 

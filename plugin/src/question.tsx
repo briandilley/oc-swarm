@@ -12,6 +12,8 @@ export function QuestionView(props: {
   question: Question
   session: OpenSession | undefined
   send: (answer: Answer, reason: string) => Promise<void>
+  /** Allows this by letting the agent work without asking, if the person still wants that after they read about it. */
+  allowAll: () => Promise<void>
   /** Whether the connection was lost while answering, so nobody knows yet if that arrived. */
   unsure: boolean
   /** Back to the conversation. */
@@ -23,7 +25,7 @@ export function QuestionView(props: {
   const [sending, setSending] = createSignal(false)
   const [problem, setProblem] = createSignal<string>()
   // What they write as a reason goes there.
-  const { ready, wait: waitForQuiet } = useQuiet(/^[asr]$/, refusing)
+  const { ready, wait: waitForQuiet } = useQuiet(/^[aser]$/, refusing)
   let left = false
   onCleanup(() => (left = true))
   // Nobody can allow something before all of it was on the screen.
@@ -40,24 +42,33 @@ export function QuestionView(props: {
   const over = () => props.session?.endedBecause || props.session?.stoppedBecause || props.session?.stopping
   const open = () => ready() && !props.question.settled && !props.question.unknown && !answered() && !over() && !props.unsure
 
-  const send = async (answer: Answer, reason: string) => {
+  // Shared tools ask either way.
+  const mayAllowAll = () => !props.question.shared && props.session?.mayWorkWithoutAsking === true
+
+  const send = (answer: Answer, reason: string) =>
+    during(async () => {
+      await props.send(answer, reason)
+      // The person may look at another question by now.
+      if (!left) props.back()
+    })
+  const during = async (run: () => Promise<void>) => {
     if (!open() || sending()) return
     setSending(true)
     setProblem()
     try {
-      await props.send(answer, reason)
-      // The person may look at another question by now.
-      if (!left) props.back()
+      await run()
     } catch (error) {
       setProblem(reasonOf(error))
     } finally {
       setSending(false)
     }
   }
-  const allow = (answer: "once" | "session") => {
+  const allow = (answer: "once" | "session" | "all") => {
     if (answer === "session" && !about().session) return
+    if (answer === "all" && !mayAllowAll()) return
     if (!open() || sending()) return
-    if (read()) return void send(answer, "")
+    // The page closes by itself, because that answers this question too.
+    if (read()) return void (answer === "all" ? during(props.allowAll) : send(answer, ""))
     setProblem("Read it to the end first, then you can allow it.")
   }
   const refuse = () => {
@@ -72,6 +83,7 @@ export function QuestionView(props: {
     commands: [
       { bind: "a", title: "Allow once", run: () => allow("once") },
       { bind: "s", title: "Allow for this session", run: () => allow("session") },
+      { bind: "e", title: "Allow this and everything after it", run: () => allow("all") },
       { bind: "r", title: "Refuse", run: refuse },
     ],
   }))
@@ -196,6 +208,11 @@ export function QuestionView(props: {
             <Show when={about().session}>
               <Choice bind="s" run={() => allow("session")}>
                 Allow for this session
+              </Choice>
+            </Show>
+            <Show when={mayAllowAll()}>
+              <Choice bind="e" run={() => allow("all")}>
+                Allow this and everything after it
               </Choice>
             </Show>
             <Choice bind="r" run={refuse}>

@@ -7,6 +7,7 @@ import { type Machine, machines, type Plan, plan, type PlanTask, type Session } 
 import { stateOf } from "./state.ts"
 import { aboutMachine, type Swarm } from "./swarm.ts"
 import { inLine } from "./text.ts"
+import { aboutPart, asRead, commandsOf } from "./without-asking.ts"
 
 /** How long a changed plan has to be on the screen before someone can approve it, in milliseconds. */
 const TIME_TO_NOTICE = 3_000
@@ -80,7 +81,14 @@ function Back(props: { swarm: Swarm }) {
   return <Keys keys={[["esc", "back"]]} />
 }
 
-type Shown = { swarm: Swarm; plan: Plan; machines: Machine[]; refresh: () => Promise<boolean> }
+type Shown = {
+  swarm: Swarm
+  plan: Plan
+  machines: Machine[]
+  refresh: () => Promise<boolean>
+  /** Which agents work without asking, while the person can still choose that. */
+  alone?: () => PlanTask[]
+}
 
 /** Sends what the person decided, and shows what came of it. */
 function useDecision(props: Shown) {
@@ -108,16 +116,42 @@ function Decide(props: Shown & { changed: boolean }) {
   const { sending, problem, setProblem, send } = useDecision(props)
   // Nobody can approve something before all of it was on the screen.
   const [read, setRead] = createSignal(false)
-  const quiet = useQuiet(/^[ar]$/)
+  const quiet = useQuiet(/^[arw]$/)
   const [noticed, setNoticed] = createSignal(!props.changed)
   const timer = setTimeout(() => setNoticed(true), TIME_TO_NOTICE)
   onCleanup(() => clearTimeout(timer))
   const lost = () => props.plan.tasks.some(({ problem }) => problem)
+  // Only once, so that nothing changes by itself while someone reads it. Older servers offer nothing.
+  const [chosen, setChosen] = createSignal(new Map(props.plan.tasks.map(({ id, offer }) => [id, Boolean(offer?.usual)])))
+  const mayChoose = () => props.plan.tasks.filter(({ offer }) => offer && !offer.impossible)
+  const alone = () => mayChoose().filter(({ id }) => chosen().get(id))
+  /** Each part once, for all of their machines together. */
+  const warnings = () => [...new Map(alone().flatMap(({ offer }) => offer!.warnings).map((one) => [one.part, one])).values()]
+  const change = async () => {
+    if (sending()) return
+    const all = mayChoose()
+    if (!all.length) {
+      const why = props.plan.tasks.find(({ offer }) => offer)?.offer?.impossible
+      return void setProblem(why ?? "The swarm's server is too old for that. Its agents ask first.")
+    }
+    const choice = all.length === 1 ? all[0] : context.ui.dialog.select<PlanTask>({
+      title: "Change which agent?",
+      placeholder: "Search agents",
+      options: all.map((one) => ({ title: inLine(one.title), value: one, footer: commandsOf(alone().includes(one)) })),
+    })
+    const task = await choice
+    if (!task) return
+    const before = warnings()
+    setChosen((now) => new Map(now).set(task.id, !now.get(task.id)))
+    setProblem()
+    // What is new there has to be on the screen too.
+    if (warnings().some(({ part }) => !before.some((one) => one.part === part))) setRead(false)
+  }
   const open = () => quiet.ready() && noticed() && !sending()
   const approve = () => {
     if (!open() || lost()) return
     if (!read()) return void setProblem("Read it to the end first, then you can approve it.")
-    void send(() => swarm.approve(props.plan))
+    void send(() => swarm.approve(props.plan, mayChoose().length ? { withoutAsking: alone().map(({ id }) => id), read: asRead(warnings()) } : {}))
   }
   const refuse = () => void (open() && send(() => swarm.endPlan(props.plan.id)))
   // Enter does nothing here, so that nobody starts something by pressing it once more.
@@ -125,6 +159,7 @@ function Decide(props: Shown & { changed: boolean }) {
     commands: [
       { bind: "a", title: "Approve and start", run: approve },
       { bind: "r", title: "Refuse", run: refuse },
+      { bind: "w", title: "Change whether an agent asks first", run: () => void change() },
       { bind: "escape", title: "Decide later", run: swarm.leave },
     ],
   }))
@@ -149,12 +184,37 @@ function Decide(props: Shown & { changed: boolean }) {
           setProblem()
         }}
       >
-        <Tasks {...props} />
+        <Tasks {...props} alone={alone} />
         <box flexDirection="column" flexShrink={0}>
           <text fg={context.theme.text.base}>
-            If you approve this, the server starts these agents by itself, with exactly what you see here. They still ask you before
-            they run commands.
+            If you approve this, the server starts these agents by itself, with exactly what you see here.
+            {alone().length ? "" : " They still ask you before they run commands."}
           </text>
+          <Show when={alone().length}>
+            <box border={["left"]} borderColor={tone("warning")} paddingLeft={1} marginTop={1} flexDirection="column" flexShrink={0}>
+              <text fg={context.theme.text.base}>
+                <b>
+                  {alone().length === props.plan.tasks.length
+                    ? "They work without asking"
+                    : `Without asking: ${alone().map(({ title }) => `“${inLine(title)}”`).join(", ")}`}
+                </b>
+              </text>
+              <For each={warnings()}>
+                {(one) => (
+                  <text fg={context.theme.text.base} marginTop={1}>
+                    {aboutPart(one) && <b>{aboutPart(one)}: </b>}
+                    {one.text}
+                  </text>
+                )}
+              </For>
+              <Show when={alone().length < props.plan.tasks.length}>
+                <text fg={context.theme.text.base} marginTop={1}>
+                  All others ask you before they run commands. Even so, they can send messages to agents that don't ask, and may share a
+                  sandbox with them.
+                </text>
+              </Show>
+            </box>
+          </Show>
           <text fg={context.theme.text.base} marginTop={1}>
             After {count(props.plan.hours, "hour")}, all of them stop. That time counts from your approval, also for an agent that has to
             wait for its machine. Together with your agent in OpenCode, they can send each other up to{" "}
@@ -190,7 +250,13 @@ function Decide(props: Shown & { changed: boolean }) {
           </Choice>
         </box>
       </Show>
-      <Keys keys={[["↑ ↓ pgup pgdn", "read all of it"], ["esc", "decide later"]]} />
+      <Keys
+        keys={[
+          ["↑ ↓ pgup pgdn", "read all of it"],
+          ...(mayChoose().length ? [["w", "change whether they ask"] as [string, string]] : []),
+          ["esc", "decide later"],
+        ]}
+      />
     </>
   )
 }
@@ -274,18 +340,25 @@ function Progress(props: Shown) {
 function Tasks(props: Shown) {
   return (
     <For each={props.plan.tasks}>
-      {(task) => <Task task={task} plan={props.plan} machine={props.machines.find(({ id }) => id === task.machineId)} />}
+      {(task) => <Task task={task} plan={props.plan} alone={props.alone} machine={props.machines.find(({ id }) => id === task.machineId)} />}
     </For>
   )
 }
 
 /** Everything that one agent gets, exactly as the server has it. */
-function Task(props: { task: PlanTask; plan: Plan; machine: Machine | undefined }) {
+function Task(props: { task: PlanTask; machine: Machine | undefined } & Pick<Shown, "plan" | "alone">) {
   const context = usePlugin()
   const tone = useTone()
   const { task } = props
   const state = () => stateOfTask(task, props.plan)
   const problem = () => task.problem || (!task.session?.endedBecause && !task.session?.offline && task.session?.problem) || ""
+  /** Older servers don't say, and their agents always ask. */
+  const commands = () => {
+    const now = props.alone && task.offer ? props.alone().includes(task) : (task.session?.withoutAsking ?? task.withoutAsking)
+    if (now === undefined) return
+    const why = props.alone && (now ? task.offer?.means : task.offer?.impossible)
+    return [commandsOf(now), why].filter(Boolean).join(". ")
+  }
   const model = task.modelName ?? task.model
   // Another shared model has the same connection.
   const gone = task.replacedBy === task.connectionName ? model : task.connectionName
@@ -305,6 +378,7 @@ function Task(props: { task: PlanTask; plan: Plan; machine: Machine | undefined 
     ],
     ["Repository", task.repository ? inLine(task.repository) : "None, it starts with an empty folder"],
     ...(task.repository ? [["Branch", task.branch ? inLine(task.branch) : "The repository's usual one"] as [string, string]] : []),
+    ...(commands() ? [["Commands", commands()!] as [string, string]] : []),
     ["GitHub", task.git ? "It can use your GitHub connection" : "It can't use your GitHub connection"],
     [
       "Shared tools",

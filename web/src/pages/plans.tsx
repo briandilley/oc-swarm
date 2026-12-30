@@ -6,7 +6,8 @@ import { inLine, visible } from "../../../plugin/src/text"
 import { type AgentPlan, type Machine, type OpenAgentPlan, type PlanTask, request, useApi, useChange } from "../api"
 import { describeNetwork, DIRECTLY } from "../network"
 import { confirm, Empty, Facts, List, Loaded, Page, Section, When } from "../parts"
-import { asRead, Warnings } from "../without-asking"
+import { asRead, commandsOf } from "../../../plugin/src/without-asking"
+import { Warnings } from "../without-asking"
 import { SessionNote, SessionState } from "./sessions"
 
 /** How long a changed plan has to be on the screen before someone can approve it. */
@@ -164,11 +165,9 @@ const Tasks = ({ plan, machines, how }: { plan: AgentPlan; machines: Machine[]; 
     <Task key={task.id} plan={plan} task={task} machine={machines.find(({ id }) => id === task.machineId)} how={how} />
   ))
 
-const commands = (withoutAsking: boolean) => (withoutAsking ? "Runs them without asking" : "Asks first")
-
 /** What an agent does about commands. The person chooses it, until they have approved the plan. */
 function Commands({ task, how }: { task: PlanTask; how: HowTo | undefined }) {
-  if (!how || !task.offer) return commands(task.session?.withoutAsking ?? task.withoutAsking)
+  if (!how || !task.offer) return commandsOf(task.session?.withoutAsking ?? task.withoutAsking)
   const { impossible, means } = task.offer
   const on = how.of(task)
   return (
@@ -177,7 +176,7 @@ function Commands({ task, how }: { task: PlanTask; how: HowTo | undefined }) {
         size="xs"
         maw={220}
         aria-label={`Commands of ${inLine(task.title)}`}
-        data={[false, true].map((on) => ({ value: String(on), label: commands(on), disabled: on && Boolean(impossible) }))}
+        data={[false, true].map((on) => ({ value: String(on), label: commandsOf(on), disabled: on && Boolean(impossible) }))}
         value={String(on)}
         onChange={(value) => how.change(task, value === "true")}
         allowDeselect={false}

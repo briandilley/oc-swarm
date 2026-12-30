@@ -12,10 +12,11 @@ import type { Tool } from "./mcp.ts"
 import type { SharedModel } from "./speaks.ts"
 import { safe } from "./text.ts"
 import type { SessionUsed } from "./used.ts"
+import type { Read, Warning } from "./without-asking.ts"
 
 /** What this plugin and its server say to each other, as a number that both send. `VERSION`
  * in `crates/server/src/web/devices.rs` is always the same, and says when to raise it. */
-export const VERSION = 8
+export const VERSION = 9
 /** Older servers don't have what this needs: they don't know which machines are set up, and
  * would start every session in a new sandbox. */
 const OLDEST_SERVER = 3
@@ -29,6 +30,8 @@ const HAS_CHATGPT = 6
 export const HAS_PORTS = 7
 /** The first one that names the address of a shared MCP server when it asks. */
 export const HAS_ADDRESSES = 8
+/** The first one with agents that work without asking. */
+const HAS_WITHOUT_ASKING = 9
 /** Since then, a server only knows devices that were approved for what they can do now. */
 const APPROVED_SINCE = 7
 export const VERSION_HEADER = "swarm-device-version"
@@ -79,6 +82,8 @@ export type Machine = {
   personal: { id: string; name?: string; direct?: boolean; unavailable: string | null; full?: Full | null }[]
   /** Whether the server has a page for setting up all machines. Older ones don't. */
   setUpPage?: boolean
+  /** Whether the person's new sessions there work without asking. Older servers don't have that. */
+  startsWithoutAsking?: boolean
 }
 /** Why its agent would wait for a place. Older servers don't say. */
 type Full = { for: string }
@@ -159,6 +164,12 @@ export type Session = {
   endedPrograms?: string | null
   /** Which commands still run in the background, in words. Older servers don't say. */
   background?: string | null
+  /** Whether its agents run everything by themselves, instead of asking first. Older servers never do. */
+  withoutAsking?: boolean
+  /** Why they ask, if the person didn't choose that. */
+  asksBecause?: string | null
+  /** Whether the person can choose the other. */
+  mayWorkWithoutAsking?: boolean
   activeAt?: string
 }
 /**
@@ -173,9 +184,18 @@ export type OpenSession = Session & {
   /** Older servers say nothing about files. */
   waiting: { id: string; text: string; message?: Message | null; files?: PromptFile[] }[]
   answered: { id: string; answer: Answer }[]
+  /** What it means for this one to work without asking, in short. */
+  withoutAskingMeans?: string
+}
+/** How the person wants their new sessions to work. */
+export type NewSessions = {
+  withoutAsking: boolean
+  /** Whether this device may turn it on. The person has to approve one from before again. */
+  mayTurnOn: boolean
 }
 /** What one agent of a plan does. Names stay after what they belong to is gone. */
 export type PlanTask = {
+  id: string
   title: string
   /** The first prompt of its session. */
   brief: string
@@ -199,6 +219,10 @@ export type PlanTask = {
   state: "waiting" | "started" | "failed"
   /** Why it waits, failed or can't be approved. */
   problem: string
+  /** Whether the person approved that it works without asking. Its session says how it works now. */
+  withoutAsking?: boolean
+  /** What they can choose about that while the plan waits for them. Older servers have nothing of this. */
+  offer?: { usual: boolean; means: string; warnings: Warning[]; impossible: string | null }
   /** Missing until it started, and after the person deleted it. */
   session: Session | null
 }
@@ -279,7 +303,7 @@ export type NewConnection = {
 export type NewFile = { id: string; name: string; contents: Uint8Array<ArrayBuffer> }
 export type Started = { code: string; secret: string; expiresInSeconds: number; askEverySeconds: number }
 export type Progress =
-  | { state: "waiting" | "refused" | "gone" }
+  | { state: "waiting" | "refused" | "gone" | "renewed" }
   | { state: "approved"; token: string; username: string }
 
 /** Something to tell the person, in words they can act on. */
@@ -339,7 +363,8 @@ export function isThisComputer(address: string) {
   return hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(hostname)
 }
 
-export const start = (to: Server, name: string) => ask<Started>(to, "POST", "/start", { body: { name } })
+/** With the token of a device that is signed in, the person approves that one again, and it keeps the token. */
+export const start = (to: Server & { token?: string }, name: string) => ask<Started>(to, "POST", "/start", { body: { name } })
 export const progress = (to: Server, secret: string) => ask<Progress>(to, "POST", "/token", { body: { secret } })
 export const signOut = (access: Access) => ask<void>(access, "POST", "/sign-out", { anyVersion: true })
 
@@ -444,6 +469,13 @@ export const stop = (access: Access, id: string, how?: Who & { lastPrompt?: stri
 /** Stops the session that a prompt begins, whether that arrived or is still on its way. Older servers can't. */
 export const stopFirst = (access: Access, prompt: string) =>
   ask<void>(access, "POST", `/prompts/${encodeURIComponent(prompt)}/stop`)
+/** Has an agent work without asking, or ask first again. Only for the person: no tool of an agent may use this. What
+ * comes back is what they have to read first, and then nothing has changed. */
+export const changeHow = (access: Access, id: string, body: { withoutAsking: boolean; read: Read[] }) =>
+  ask<{ unread: Warning[] }>(access, "POST", `${at(id)}/without-asking`, { body, oldest: HAS_WITHOUT_ASKING })
+export const newSessions = (access: Access) => ask<NewSessions>(access, "GET", "/new-sessions", { oldest: HAS_WITHOUT_ASKING })
+export const changeNewSessions = (access: Access, body: { withoutAsking: boolean; read: Read[] }) =>
+  ask<{ unread: Warning[] }>(access, "POST", "/new-sessions", { body, oldest: HAS_WITHOUT_ASKING })
 /** Tries to clone its repository again. */
 export const clone = (access: Access, id: string) => ask<void>(access, "POST", `${at(id)}/clone`)
 export const changes = (access: Access, id: string) =>
@@ -491,8 +523,10 @@ export const proposePlan = (access: Access, body: NewPlan) =>
   ask<{ id: string; version: number }>(access, "POST", "/delegations", { body })
 export const plan = (access: Access, id: string) => ask<Plan>(access, "GET", planAt(id))
 export const plans = (access: Access) => ask<Plan[]>(access, "GET", "/delegations")
+/** Which agents of a plan work without asking, and what the person read there about that. Without it, all ask. */
+export type Chosen = { withoutAsking?: string[]; read?: Read[] }
 /** Only for the person, who has read exactly this version. The server takes no other. */
-export const approvePlan = (access: Access, id: string, body: Pick<Plan, "version" | "hours" | "messages">) =>
+export const approvePlan = (access: Access, id: string, body: Pick<Plan, "version" | "hours" | "messages"> & Chosen) =>
   ask<void>(access, "POST", `${planAt(id)}/approve`, { body })
 /** Stops all of its agents, or takes it back if nobody approved it yet. */
 export const endPlan = (access: Access, id: string, who?: Who) => ask<void>(access, "POST", `${planAt(id)}/end`, { body: who })

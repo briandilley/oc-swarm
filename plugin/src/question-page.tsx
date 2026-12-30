@@ -71,6 +71,9 @@ export function QuestionPage(props: { swarm: Swarm; id: string; question: string
               await swarm.answer(id, asked(), answer, reason)
               await refresh()
             }}
+            allowAll={async () => {
+              if (await swarm.workWithoutAsking(id, true)) await refresh()
+            }}
             unsure={swarm.unsure().has(`${id}/${question}`)}
             back={back}
           />

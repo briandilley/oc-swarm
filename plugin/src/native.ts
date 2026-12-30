@@ -49,10 +49,11 @@ import {
 import { fromPhone } from "./phone-files.ts"
 import { beginningOf, whileRead } from "./reading.ts"
 import { all, ask, begin, connectionsFor, look, places, reach, refuseLate, send, SIGN_IN, untilHeard, upload } from "./remote.ts"
-import { answer, arrived, chatgptPlans, entries, entryOf, machines, modelOf, models, Problem, questions, type Session, session as sessionOf, stop, stopFirst } from "./server.ts"
+import { answer, arrived, changeHow, chatgptPlans, entries, entryOf, machines, modelOf, models, Problem, questions, type Session, session as sessionOf, stop, stopFirst } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine, titleOf, visible } from "./text.ts"
 import { onlyWebLinks } from "./web-links.ts"
+import { KEEP_ASKING, LET_IT, onceRead, wholeText, WITHOUT_ASKING } from "./without-asking.ts"
 
 type Context = Plugin.Context
 type Part = LanguageModelV3StreamPart
@@ -85,6 +86,10 @@ const LONGEST_STOP = 30_000
 const A_WHILE = 20_000
 /** How long the server may take to say why a turn was stopped, in milliseconds. */
 const A_MOMENT = 6_000
+/** How long a question waits to know whether its agent may work without asking, in milliseconds. */
+const LONGEST_LOOK = 2_000
+/** How long the session may take to say that a question was allowed that way, in milliseconds. */
+const SETTLES_WITHIN = 15_000
 /** Above a question that comes back. */
 const LOST_ANSWER = "Your answer didn't arrive, so the agent still waits."
 /** How often to look whether there are other models to choose from. */
@@ -1726,6 +1731,8 @@ async function answerIn(context: Context, local: string, remote: string, questio
     .join("\n\n")
   const all = visible(details)
   const refuse = { value: "refuse", label: "Refuse" }
+  // Shared tools ask either way. An app on a phone has no button to turn it off again, so its form doesn't turn it on.
+  const now = question.shared || question.unknown || forPhones ? undefined : await lookSoon(remote)
   // One with a line break in it would look like two.
   const similar = question.similar.map(inLine)
   const allowed = [
@@ -1734,6 +1741,10 @@ async function answerIn(context: Context, local: string, remote: string, questio
       ? [{ value: "session", label: "Allow for this session", description: [session, ...similar].join("\n") }]
       : []),
   ]
+  // After the refusal, whose number people know. OpenCode takes a number at once.
+  const everything = now?.mayWorkWithoutAsking
+    ? [{ value: "all", label: "Allow this and everything after it", description: now.withoutAskingMeans }]
+    : []
   const read = { value: "read", label: "Read all of it", description: "You can allow it after that" }
   // Everything has to be on the screen before anyone can allow it, and OpenCode's terminal doesn't scroll here.
   const tooLong = (all: string) => {
@@ -1747,7 +1758,7 @@ async function answerIn(context: Context, local: string, remote: string, questio
       title: question.unknown ? "Your answer" : "Do you allow this?",
       description: isLong ? `${beginningOf(all)}\n\n… This is only the beginning.` : all,
       required: true,
-      options: [...(question.unknown ? [] : isLong ? [read] : allowed), refuse],
+      options: [...(question.unknown ? [] : isLong ? [read] : allowed), refuse, ...(isLong ? [] : everything)],
     },
     {
       key: "reason",
@@ -1757,12 +1768,13 @@ async function answerIn(context: Context, local: string, remote: string, questio
       when: [{ key: "answer", op: "eq", value: "refuse" }],
     },
   ]
-  let isLost = false
+  /** Why it comes back, if so. */
+  let why = ""
   const asks = { question: question.id, remote }
   try {
     for (;;) {
       const title = "The remote agent asks"
-      const text = isLost ? `${LOST_ANSWER}\n\n${all}` : all
+      const text = why ? `${why}\n\n${all}` : all
       let given = await filledIn(context, local, `${title} (esc refuses)`, fields(text, tooLong(text)), over, { asks })
       if (given?.answer === "read") {
         const about = { asks, whole: asks }
@@ -1773,16 +1785,58 @@ async function answerIn(context: Context, local: string, remote: string, questio
         if (!given && !over.aborted) continue
       }
       if (!given) return
+      if (given.answer === "all") {
+        const confirm = async (text: string) => {
+          const how = await filledIn(context, local, LET_IT, [toConfirm(text)], over, { asks })
+          return how?.how === "without"
+        }
+        const done = await allowAll(remote, confirm)
+        why = done === true ? "" : done
+        // The session itself ends this question then. Otherwise, it comes back.
+        await sleep(done === true ? SETTLES_WITHIN : BETWEEN, undefined, { signal: over })
+        continue
+      }
       const { answer: chosen = "refuse", reason = "" } = given as { answer?: Answer; reason?: string }
       // First, because the call may arrive before this hears that the answer did.
       if (question.shared && chosen !== "refuse") await allow(question.id)
       if (await answered(remote, question.id, chosen, reason, over)) return
       if (question.shared && chosen !== "refuse") await takeBack(question.id)
-      isLost = true
+      why = LOST_ANSWER
       await sleep(BETWEEN)
     }
   } catch (error) {
     if (!over.aborted) console.error("swarm: question", error)
+  }
+}
+
+/** Without waiting for long, because the agent waits for an answer. */
+const lookSoon = (remote: string) =>
+  Promise.race([ask((access) => sessionOf(access, remote)).catch(() => undefined), sleep(LONGEST_LOOK, undefined)])
+
+const toConfirm = (text: string) => ({
+  key: "how",
+  type: "string",
+  title: LET_IT,
+  description: text,
+  required: true,
+  options: [
+    { value: "ask", label: KEEP_ASKING },
+    { value: "without", label: WITHOUT_ASKING },
+  ],
+})
+
+/** Has the agent work without asking, once the person has read what that means. Otherwise, says why it doesn't, or
+ * nothing if they changed their mind. */
+async function allowAll(remote: string, confirm: (text: string) => Promise<boolean>): Promise<true | string> {
+  try {
+    const done = await onceRead(
+      (read) => ask((access) => changeHow(access, remote, { withoutAsking: true, read })),
+      (unread) => confirm(wholeText(unread)),
+    )
+    return done ? true : ""
+  } catch (error) {
+    if (!(error instanceof Problem)) throw error
+    return error.passes ? LOST_ANSWER : error.message
   }
 }
 
