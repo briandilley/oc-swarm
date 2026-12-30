@@ -1,10 +1,10 @@
 import { ActionIcon, Alert, Box, Button, Group, Loader, Modal, Paper, SegmentedControl, Select, Stack, Text } from "@mantine/core"
 import { useMediaQuery } from "@mantine/hooks"
 import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconReload, IconX } from "@tabler/icons-react"
-import { type ReactNode, useEffect, useState } from "react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 
-import { type OpenSession, request, useApi, useChange } from "../api"
-import { type Listening, type Opened, PATIENCE, type Previews, TabTrouble, tellShown, useShownElsewhere, useTabs, Warning } from "./ports"
+import { type OpenSession, Problem, request, useApi, useChange } from "../api"
+import { type Listening, type Opened, otherShown, PATIENCE, type Previews, TabTrouble, tellShown, useShownElsewhere, useTabs, Warning } from "./ports"
 
 type Side = "chat" | "preview"
 /** A port that the person chose, and whether for a tab. */
@@ -62,21 +62,31 @@ export function usePreview(session: OpenSession) {
     setSide(view === "chat" ? "chat" : "preview")
   }
   const [asks, setAsks] = useState<Choice>()
-  const [isReplaced, setReplaced] = useState(false)
-  useShownElsewhere((other) => {
-    if (frame && other !== frame.sandbox) setReplaced(true)
-  })
+  const elsewhere = useShownElsewhere()
   const tabs = useTabs(sandbox ?? "", () => setAsks(undefined))
 
   const open = previews.data?.open ?? []
   const listed = (!ports.error && ports.data?.ports) || []
-  const others = open.find(({ sandboxId }) => sandboxId !== sandbox)?.sandboxId
-  const show = useChange((port: number) => request<Opened>("POST", `/sandboxes/${sandbox}/previews`, { port, embedded: true }), {
-    done: (opened, port) => {
+  const others = otherShown(sandbox, previews, elsewhere)
+  // It may be closed already.
+  const end = useChange((id: string) =>
+    request("DELETE", `/previews/${id}/inside`).catch((error) => {
+      if (!(error instanceof Problem && error.status === 404)) throw error
+    }),
+  )
+  const closed = useRef(0)
+  const ask = async (port: number) => {
+    const before = closed.current
+    const opened = await request<Opened>("POST", `/sandboxes/${sandbox}/previews`, { port, embedded: true })
+    return { ...opened, isUnwanted: closed.current !== before }
+  }
+  const show = useChange(ask, {
+    done: ({ isUnwanted, ...opened }, port) => {
+      // The person closed it meanwhile.
+      if (isUnwanted) return end.mutate(opened.id)
       const hadTab = open.some(({ id, arrived }) => id === opened.id && arrived)
       if (!sandbox) return
       tellShown(sandbox)
-      setReplaced(false)
       setFrame({ ...opened, sandbox, port, at: Date.now(), hadTab })
       accepted.add(sandbox)
       setAsks(undefined)
@@ -89,8 +99,7 @@ export function usePreview(session: OpenSession) {
     if (sandbox && accepted.has(sandbox) && !others) go({ port, tab })
     else setAsks({ port, tab })
   }
-  // The server knows whether there is a tab too, which goes on. It may be closed already.
-  const end = useChange((id: string) => request("DELETE", `/previews/${id}/inside`), { quiet: true })
+  const isReplaced = frame && elsewhere && elsewhere.sandbox !== frame.sandbox && elsewhere.at >= frame.at
   const known = open.find(({ id }) => id === frame?.id)
   const isKnown = frame !== undefined && previews.dataUpdatedAt > frame.at
   return {
@@ -111,7 +120,7 @@ export function usePreview(session: OpenSession) {
     /** What the server knows about it. */
     known,
     /** Then the page in there has to go. */
-    isClosed: frame !== undefined && (!available || isReplaced || (isKnown && !known)),
+    isClosed: frame !== undefined && (!available || Boolean(isReplaced) || (isKnown && !known)),
     open,
     view,
     setView,
@@ -129,6 +138,7 @@ export function usePreview(session: OpenSession) {
       else choose(first.number)
     },
     close: () => {
+      closed.current += 1
       if (frame) end.mutate(frame.id)
       setFrame(undefined)
       setViewWide(undefined)

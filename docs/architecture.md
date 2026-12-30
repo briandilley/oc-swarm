@@ -690,7 +690,7 @@ flowchart LR
 3. The preview has another host than the swarm, so browsers keep the two apart. The server changes
    what each side says about its address, and keeps its own cookie to itself.
 4. The page of a session can show it next to the conversation, in a frame. No other website can. That preview has a cookie of
-   its own, which only works there. See [ADR 0072](adr/0072-only-the-swarms-page-shows-a-preview-inside-it.md).
+   its own, which only works there. See [ADR 0073](adr/0073-only-the-swarms-page-shows-a-preview-inside-it.md).
 5. As soon as Riley closes it, signs out or loses the sandbox, every connection breaks.
 
 If the swarm has a domain, previews are at a name under another one, `SWARM_PREVIEW_NAME`. The server refuses names
@@ -917,7 +917,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Terminals stay in the sandbox helper](adr/0027-terminals-stay-in-the-sandbox-helper.md)
 - [Previews have an address of their own](adr/0038-previews-have-an-address-of-their-own.md)
 - [Previews with a domain need a second one](adr/0047-previews-with-a-domain-need-a-second-one.md)
-- [Only the swarm's page shows a preview inside it](adr/0072-only-the-swarms-page-shows-a-preview-inside-it.md)
+- [Only the swarm's page shows a preview inside it](adr/0073-only-the-swarms-page-shows-a-preview-inside-it.md)
 - [Each Claude plan has a folder of its own](adr/0049-each-claude-plan-has-a-folder-of-its-own.md)
 - [Devices forward ports as raw bytes](adr/0046-devices-forward-ports-as-raw-bytes.md)
 - [Phones only reach a list of an OpenCode's routes](adr/0056-phones-only-reach-a-list-of-an-opencodes-routes.md)

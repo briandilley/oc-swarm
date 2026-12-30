@@ -334,13 +334,29 @@ test("the page next to a session says so if the browser doesn't show a preview t
   await expect(before.locator("iframe")).toHaveCount(0, { timeout: 2_000 })
   await expect(panel.getByText("This preview was closed.")).toBeVisible()
   await expect(panel.getByRole("button", { name: "Open in tab" })).toHaveCount(0)
+  // It knows at once that opening one again would close the other in turn.
+  await panel.getByRole("button", { name: "Show port 3000" }).click()
+  await expect(before.getByRole("dialog").getByText(/^This closes your previews of/)).toBeVisible()
+  await before.getByRole("button", { name: "Cancel" }).click()
   const works = page.frameLocator("iframe").getByRole("heading", { name: "It works" })
   await expect(works).toBeVisible({ timeout: 15_000 })
   const now = page.getByRole("region", { name: "Preview" })
-  // Closed by something that no page here did.
+  // Closed by something that no page here did, while nobody looks and the server can't be reached for a moment.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true })
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+  let failed = 0
+  await page.route("**/api/previews", (route) => (failed++ ? route.fallback() : route.abort()))
+  await expect.poll(() => failed, { timeout: 10_000 }).toBeGreaterThan(0)
   await riley.send("POST", `${sandbox}/previews`, { port: 3000 })
   await expect(now.getByText("This preview was closed.")).toBeVisible({ timeout: 15_000 })
   await expect(page.locator("iframe")).toHaveCount(0)
+  await page.unroute("**/api/previews")
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "visibilityState")
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
   await now.getByRole("button", { name: "Show port 3000" }).click()
   await asks.getByRole("button", { name: "Open preview" }).click()
   await expect(works).toBeVisible({ timeout: 15_000 })

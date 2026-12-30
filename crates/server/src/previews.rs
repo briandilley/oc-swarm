@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep_until};
 use url::{Host, Url};
 use uuid::Uuid;
 
@@ -179,6 +179,8 @@ struct Seen {
     /// Whether it got there with the last link. In a tab, the server doesn't know more than that it
     /// came. Inside the page, it has also kept the cookie.
     arrived: bool,
+    /// Whether it ever got there. A tab from an earlier link may still be open.
+    was_there: bool,
 }
 
 impl Place {
@@ -391,8 +393,8 @@ impl Previews {
         found
     }
 
-    /// Closes one that the swarm's page showed inside it, unless this browser also has it in a tab or a
-    /// link for one. Returns false if this browser has no such preview.
+    /// Closes one that the swarm's page showed inside it, unless this browser also had it in a tab. If a tab
+    /// may still be on its way, that decides. Returns false if this browser has no such preview.
     pub fn close_inside(&self, by: &SignedIn, id: Uuid) -> bool {
         let mut all = self.all();
         let shown = all.get_mut(&by.id).into_iter();
@@ -402,12 +404,39 @@ impl Previews {
         };
         place.embedded.link = None;
         place.embedded.arrived = false;
-        let link = place.tab.link.as_ref();
-        let has_link = link.is_some_and(|(_, until)| Instant::now() < *until);
-        if !place.tab.arrived && !has_link {
+        if place.tab.was_there {
+            return true;
+        }
+        let link = place.tab.link.as_ref().map(|(_, until)| *until);
+        let Some(until) = link.filter(|until| Instant::now() < *until) else {
+            self.opened.close(id);
+            return true;
+        };
+        let (previews, browser) = (self.clone(), by.id);
+        tokio::spawn(async move {
+            sleep_until(until).await;
+            previews.close_unseen(browser, id);
+        });
+        true
+    }
+
+    /// Closes one that nobody has ever seen in a tab, nor sees inside the swarm's page now.
+    fn close_unseen(&self, browser: Uuid, id: Uuid) {
+        let all = self.all();
+        let shown = all.get(&browser).into_iter();
+        let mut places = shown.flat_map(|shown| shown.places.iter().flatten());
+        let Some(place) = places.find(|place| place.opened == id) else {
+            return;
+        };
+        // A later link keeps it open, like any that somebody asks for.
+        let waits = |seen: &Seen| {
+            let link = seen.link.as_ref();
+            link.is_some_and(|(_, until)| Instant::now() < *until)
+        };
+        let is_seen = place.tab.was_there || place.embedded.arrived;
+        if !is_seen && !waits(&place.tab) && !waits(&place.embedded) {
             self.opened.close(id);
         }
-        true
     }
 
     /// Notes that a browser came here with a link, whatever happens to it after that. Returns nothing
@@ -424,6 +453,7 @@ impl Previews {
         let swarm = shown.swarm.clone();
         let seen = shown.places[n].as_mut()?.seen(within);
         seen.arrived |= within == Within::Tab;
+        seen.was_there |= within == Within::Tab;
         Some(Looked {
             within,
             swarm,

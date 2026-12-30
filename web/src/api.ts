@@ -755,6 +755,8 @@ export const useApi = <T>(path: string | undefined, refreshSeconds = 5, { hidden
     refetchInterval: refreshSeconds * 1000,
     /** Also while the person looks at another tab. */
     refetchIntervalInBackground: hidden,
+    // There, it would wait with another try until the person comes back, and so would all later ones.
+    ...(hidden && { retry: false, networkMode: "always" as const }),
     enabled: path !== undefined,
   })
 

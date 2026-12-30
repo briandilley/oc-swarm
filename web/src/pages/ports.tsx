@@ -1,7 +1,7 @@
 import { Alert, Anchor, Badge, Button, Code, Group, List as Points, Loader, Modal, NumberInput, Stack, Table, Text } from "@mantine/core"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 
-import { request, type Sandbox, useApi, useChange } from "../api"
+import { client, request, type Sandbox, useApi, useChange } from "../api"
 import { Empty, List, Section } from "../parts"
 
 export type Listening = { ports: { number: number; command: string }[]; more: boolean }
@@ -22,7 +22,9 @@ export const PATIENCE = 10_000
 export function Ports({ sandbox }: { sandbox: Sandbox }) {
   const path = `/sandboxes/${sandbox.id}`
   const { data, error } = useApi<Listening>(`${path}/ports`)
-  const previews = useApi<Previews>("/previews").data
+  const all = useApi<Previews>("/previews")
+  const previews = all.data
+  const elsewhere = useShownElsewhere()
   const [asks, setAsks] = useState<number>()
   const tabs = useTabs(sandbox.id, () => setAsks(undefined))
   const { show } = tabs
@@ -98,7 +100,7 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
         {asks !== undefined && (
           <Warning
             named={previews?.named !== undefined}
-            others={previews?.open.find(({ sandboxId }) => sandboxId !== sandbox.id)?.sandboxId}
+            others={otherShown(sandbox.id, all, elsewhere)}
             busy={show.isPending}
             open={() => show.mutate(asks)}
             cancel={() => setAsks(undefined)}
@@ -118,15 +120,26 @@ export function tellShown(sandbox: string) {
   channel.close()
 }
 
-/** Hears of that from other pages. */
-export function useShownElsewhere(hears: (sandbox: string) => void) {
-  const latest = useRef(hears)
-  latest.current = hears
+/** Which sandbox another page showed last, and when. What this page knows about previews is from before that, so it
+ * asks again. */
+export function useShownElsewhere() {
+  const [shown, setShown] = useState<{ sandbox: string; at: number }>()
   useEffect(() => {
     const channel = new BroadcastChannel(CHANNEL)
-    channel.onmessage = ({ data }) => latest.current(String(data))
+    channel.onmessage = ({ data }) => {
+      setShown({ sandbox: String(data), at: Date.now() })
+      client.invalidateQueries({ queryKey: ["/previews"] })
+    }
     return () => channel.close()
   }, [])
+  return shown
+}
+
+/** The other sandbox whose previews close if this one shows any. */
+export function otherShown(sandbox: string | undefined, previews: { data: Previews | undefined; dataUpdatedAt: number }, elsewhere: ReturnType<typeof useShownElsewhere>) {
+  const known = previews.data?.open.find(({ sandboxId }) => sandboxId !== sandbox)?.sandboxId
+  const isNews = elsewhere && elsewhere.sandbox !== sandbox && previews.dataUpdatedAt <= elsewhere.at
+  return known ?? (isNews ? elsewhere.sandbox : undefined)
 }
 
 /** Opens previews of a sandbox in tabs. */
