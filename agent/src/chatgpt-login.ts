@@ -346,10 +346,9 @@ class Login {
       const code = answer.get("code")
       const client = answer.get("client_id") ?? attempt.client
       // OpenAI issues one with the first sign-in, so its end is missing. All of it still works.
-      if (!client) return { problem: MISTAKES.noEnd }
+      if (!client || (attempt.client && client !== attempt.client)) return { problem: MISTAKES.noEnd }
       this.attempts.delete(state)
-      if (!code || client === NEW_CLIENT || (attempt.client && client !== attempt.client))
-        return { problem: SAYS.refused }
+      if (!code || client === NEW_CLIENT) return { problem: SAYS.refused }
       this.hide(code)
       try {
         return await this.exchange(code, client, attempt, host, others)

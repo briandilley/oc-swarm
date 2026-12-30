@@ -32,15 +32,15 @@ export type Pasted = { address: string; problem?: undefined } | { problem: strin
  * Whether the daemon waits for this answer, only the daemon knows.
  */
 export function readPasted(text: string, ourPage?: string): Pasted {
-  // Notes and messages break long lines, and some add characters that nobody sees.
-  const all = text.replace(/[\s\u200b-\u200f\u2060]/g, "")
+  // Some programs add characters that nobody sees.
+  const all = text.replace(/[\u200b-\u200f\u2060\ufeff]/g, "").trim()
   if (!all) return { problem: MISTAKES.nothing }
-  const elsewhere = /^["'<(“„«]*(https?:\/\/(?!127\.0\.0\.1(?![\d.])).*)/i.exec(all)?.[1]
-  if (elsewhere) return { problem: whatElse(URL.parse(elsewhere), ourPage) }
+  const elsewhere = /^["'<(“„«]*(https?:\/\/(?!127\.0\.0\.1(?![\d.]))\S*)/i.exec(all)?.[1]
+  if (elsewhere) return { problem: whatElse(parse(elsewhere), ourPage) }
   // Some browsers leave out the start when they copy it, and some make it https.
   const starts = [...all.matchAll(/(?:https?:\/\/)?127\.0\.0\.1(?![\d.])/gi)]
   const found = starts.map(({ index, 0: start }, at) =>
-    readOne(`http://${HERE}${all.slice(index + start.length, starts[at + 1]?.index)}`),
+    readOne(`http://${HERE}${inOnePiece(all.slice(index + start.length, starts[at + 1]?.index))}`),
   )
   const whole = found.find(({ problem }) => !problem) ?? found[0]
   if (whole) return whole
@@ -48,14 +48,28 @@ export function readPasted(text: string, ourPage?: string): Pasted {
   return { problem: isPart ? MISTAKES.onlyPart : MISTAKES.another }
 }
 
-function whatElse(url: URL | null, ourPage: string | undefined) {
+/** Notes and messages break long lines, and some have other text below. Only what still looks like an
+ * address after a space belongs to it, and no line with words in it. */
+function inOnePiece(text: string) {
+  let whole = ""
+  for (const [at, line] of text.split(/\r\n|\r|\n/).entries()) {
+    const [first = "", ...others] = line.trim().split(/\s+/)
+    const end = others.findIndex((one) => !/[=&]/.test(one))
+    if (at > 0 && (!first || end === 0)) break
+    whole += [first, ...(end < 0 ? others : others.slice(0, end))].join("")
+    if (end >= 0) break
+  }
+  return whole
+}
+
+function whatElse(url: URL | undefined, ourPage: string | undefined) {
   if (url && url.host === ourPage) return MISTAKES.ourPage
   if (/(^|\.)(openai|chatgpt)\.com$/.test(url?.hostname ?? "")) return MISTAKES.openAI
   return url?.search.includes(HERE) ? MISTAKES.search : MISTAKES.another
 }
 
 function readOne(text: string): Pasted {
-  const url = URL.parse(text.replace(/["'<>“”„«»`].*$/, "").replace(/[).,;\]]+$/, ""))
+  const url = parse(text.replace(/["'<>“”„«»`].*$/, "").replace(/[).,;\]]+$/, ""))
   if (!url) return { problem: MISTAKES.another }
   const has = (name: string) => !!url.searchParams.get(name)
   if (!url.search && CALLBACK.startsWith(url.pathname)) return { problem: MISTAKES.onlyStart }
@@ -63,3 +77,6 @@ function readOne(text: string): Pasted {
   if (!STATE.test(url.searchParams.get("state") ?? "") || !(has("code") || has("error"))) return { problem: MISTAKES.noEnd }
   return { address: url.href }
 }
+
+/** `URL.parse` is missing in the browsers of older phones. */
+const parse = (text: string) => (URL.canParse(text) ? new URL(text) : undefined)
