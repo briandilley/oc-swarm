@@ -173,6 +173,8 @@ test("Riley sees their site next to a session", async () => {
   await press("Close preview")
   await expect(panel).toHaveCount(0)
   await page.waitForTimeout(1000)
+  const left = async () => (await riley.send("GET", "/previews")).open.length
+  expect(await left()).toBe(1)
   expect(await tab.evaluate(seen)).toBe(200)
   await tab.close()
 
@@ -286,7 +288,7 @@ test("what a sandbox leaves inside the swarm's page is gone for the next one", a
 
 test("the page next to a session says so if the browser doesn't show a preview there", async () => {
   const { session, sandbox } = await riley.session("Hidden")
-  const page = await context.newPage()
+  let page = await context.newPage()
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${swarm.url}${session}`)
   // As if the browser hadn't accepted the certificate of previews yet.
@@ -320,13 +322,35 @@ test("the page next to a session says so if the browser doesn't show a preview t
 
   // Another sandbox closes it, and says so first.
   const next = await riley.session("Next")
+  const before = page
+  page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${swarm.url}${next.session}`)
   await page.getByRole("button", { name: "Show preview" }).click()
-  await expect(dialog.getByText("This closes your previews of Session sandbox")).toBeVisible()
-  await dialog.getByRole("button", { name: "Open preview" }).click()
-  await expect(page.frameLocator("iframe").getByRole("heading", { name: "It works" })).toBeVisible({ timeout: 15_000 })
+  const asks = page.getByRole("dialog")
+  await expect(asks.getByText("This closes your previews of Session sandbox")).toBeVisible()
+  await asks.getByRole("button", { name: "Open preview" }).click()
+  // The other page doesn't wait until someone looks at it.
+  await expect(before.locator("iframe")).toHaveCount(0, { timeout: 2_000 })
+  await expect(panel.getByText("This preview was closed.")).toBeVisible()
+  await expect(panel.getByRole("button", { name: "Open in tab" })).toHaveCount(0)
+  const works = page.frameLocator("iframe").getByRole("heading", { name: "It works" })
+  await expect(works).toBeVisible({ timeout: 15_000 })
+  const now = page.getByRole("region", { name: "Preview" })
+  // Closed by something that no page here did.
   await riley.send("POST", `${sandbox}/previews`, { port: 3000 })
-  await expect(panel.getByText("This preview was closed.")).toBeVisible({ timeout: 15_000 })
+  await expect(now.getByText("This preview was closed.")).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator("iframe")).toHaveCount(0)
+  await now.getByRole("button", { name: "Show port 3000" }).click()
+  await asks.getByRole("button", { name: "Open preview" }).click()
+  await expect(works).toBeVisible({ timeout: 15_000 })
+  // The session ends with its sandbox, and the page in there with it.
+  await riley.send("DELETE", next.sandbox)
+  await expect(page.locator("iframe")).toHaveCount(0, { timeout: 15_000 })
+  await expect(now.getByText("This preview was closed.")).toBeVisible()
+  await expect(now.getByRole("button")).toHaveCount(2)
+  await now.getByRole("button", { name: "Close preview" }).click()
+  await expect(now).toHaveCount(0)
   for (const one of context.pages()) if (one !== riley.page) await one.close()
 })
 

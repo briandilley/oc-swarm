@@ -543,7 +543,7 @@ async fn only_the_swarms_page_shows_a_preview_inside() {
         ("sec-fetch-mode", "navigate"),
         ("sec-fetch-dest", "document"),
     ];
-    for site in ["cross-site", "same-site"] {
+    for site in ["cross-site", "same-site", "none"] {
         for how in [fetch, picture, INSIDE, click] {
             let from = [("sec-fetch-site", site), how[0], how[1]];
             let answer = inside.get("/", &from).await;
@@ -606,6 +606,32 @@ async fn only_the_swarms_page_shows_a_preview_inside() {
     let refused = request.send().await.unwrap();
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert_eq!(ancestors(&refused), "'self'");
+
+    // Closing it there leaves a tab alone, also one that hasn't got there yet. Without one, it ends.
+    let close = format!("/previews/{}/inside", inside.id);
+    let still_open = async || {
+        let now = riley.json("/previews").await;
+        let mut open = now["open"].as_array().unwrap().iter();
+        open.any(|one| one["id"] == *inside.id)
+    };
+    done(riley.delete(&close).await).await;
+    assert!(still_open().await);
+    assert_eq!(tab.get("/", &[]).await.status(), StatusCode::OK);
+    let answer = home.alex.delete(&close).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let alone = Preview::open_inside(riley, &sandbox, 9000).await;
+    let (id, _) = ask(riley, &sandbox, 9000).await;
+    assert_eq!(id, alone.id);
+    let close = format!("/previews/{}/inside", alone.id);
+    done(riley.delete(&close).await).await;
+    let before = riley.json("/previews").await.to_string();
+    assert!(before.contains(&alone.id), "{before}");
+    done(riley.delete(&format!("/previews/{}", alone.id)).await).await;
+    let alone = Preview::open_inside(riley, &sandbox, 9000).await;
+    let close = format!("/previews/{}/inside", alone.id);
+    done(riley.delete(&close).await).await;
+    let after = riley.json("/previews").await.to_string();
+    assert!(!after.contains(&alone.id), "{after}");
 
     // A browser that showed another sandbox only in a tab still has to forget what is inside the page.
     let other = ready(&home, "Other").await;

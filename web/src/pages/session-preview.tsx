@@ -4,9 +4,11 @@ import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconReload,
 import { type ReactNode, useEffect, useState } from "react"
 
 import { type OpenSession, request, useApi, useChange } from "../api"
-import { type Listening, type Opened, PATIENCE, type Previews, TabTrouble, useTabs, Warning } from "./ports"
+import { type Listening, type Opened, PATIENCE, type Previews, TabTrouble, tellShown, useShownElsewhere, useTabs, Warning } from "./ports"
 
 type Side = "chat" | "preview"
+/** A port that the person chose, and whether for a tab. */
+type Choice = { port: number; tab: boolean }
 /** What the person sees in a window with room for both. */
 type View = "both" | Side
 
@@ -45,7 +47,9 @@ export type Preview = ReturnType<typeof usePreview>
 export function usePreview(session: OpenSession) {
   const works = !session.endedBecause && !["cloning", "notCloned"].includes(session.state)
   const sandbox = (works && session.sandboxId) || undefined
-  const previews = useApi<Previews>(sandbox && "/previews")
+  const [frame, setFrame] = useState<Opened & { sandbox: string; port: number; at: number; hadTab: boolean }>()
+  // As long as there is a frame, it has to go once the preview is closed, whether anyone looks or not.
+  const previews = useApi<Previews>(sandbox || frame ? "/previews" : undefined, 5, { hidden: frame !== undefined })
   const available = Boolean(sandbox && previews.data?.available)
   const ports = useApi<Listening>(available ? `/sandboxes/${sandbox}/ports` : undefined)
   const wide = useMediaQuery(WIDE, undefined, { getInitialValueInEffect: false })
@@ -57,8 +61,12 @@ export function usePreview(session: OpenSession) {
     setViewWide(view)
     setSide(view === "chat" ? "chat" : "preview")
   }
-  const [asks, setAsks] = useState<number>()
-  const [frame, setFrame] = useState<Opened & { port: number; at: number; hadTab: boolean }>()
+  const [asks, setAsks] = useState<Choice>()
+  const [isReplaced, setReplaced] = useState(false)
+  useShownElsewhere((other) => {
+    if (frame && other !== frame.sandbox) setReplaced(true)
+  })
+  const tabs = useTabs(sandbox ?? "", () => setAsks(undefined))
 
   const open = previews.data?.open ?? []
   const listed = (!ports.error && ports.data?.ports) || []
@@ -66,18 +74,25 @@ export function usePreview(session: OpenSession) {
   const show = useChange((port: number) => request<Opened>("POST", `/sandboxes/${sandbox}/previews`, { port, embedded: true }), {
     done: (opened, port) => {
       const hadTab = open.some(({ id, arrived }) => id === opened.id && arrived)
-      setFrame({ ...opened, port, at: Date.now(), hadTab })
-      if (sandbox) accepted.add(sandbox)
+      if (!sandbox) return
+      tellShown(sandbox)
+      setReplaced(false)
+      setFrame({ ...opened, sandbox, port, at: Date.now(), hadTab })
+      accepted.add(sandbox)
       setAsks(undefined)
       if (!view) setView("both")
     },
   })
-  const choose = (port: number) => {
+  const go = ({ port, tab }: Choice) => (tab ? tabs.show : show).mutate(port)
+  const choose = (port: number, tab = false) => {
     // Opening this one closes those, so it says that each time.
-    if (sandbox && accepted.has(sandbox) && !others) show.mutate(port)
-    else setAsks(port)
+    if (sandbox && accepted.has(sandbox) && !others) go({ port, tab })
+    else setAsks({ port, tab })
   }
-  const end = useChange((id: string) => request("DELETE", `/previews/${id}`))
+  // The server knows whether there is a tab too, which goes on. It may be closed already.
+  const end = useChange((id: string) => request("DELETE", `/previews/${id}/inside`), { quiet: true })
+  const known = open.find(({ id }) => id === frame?.id)
+  const isKnown = frame !== undefined && previews.dataUpdatedAt > frame.at
   return {
     available,
     sandbox,
@@ -87,13 +102,16 @@ export function usePreview(session: OpenSession) {
     others,
     asks,
     setAsks,
+    tabs,
+    isOpening: show.isPending || tabs.show.isPending,
     show,
+    go,
     choose,
     frame,
     /** What the server knows about it. */
-    known: open.find(({ id }) => id === frame?.id),
-    /** Whether that is from after it was opened. */
-    isKnown: frame !== undefined && previews.dataUpdatedAt > frame.at,
+    known,
+    /** Then the page in there has to go. */
+    isClosed: frame !== undefined && (!available || isReplaced || (isKnown && !known)),
     open,
     view,
     setView,
@@ -111,9 +129,7 @@ export function usePreview(session: OpenSession) {
       else choose(first.number)
     },
     close: () => {
-      const own = open.find(({ id }) => id === frame?.id)
-      // Its tab goes on.
-      if (own && !own.arrived) end.mutate(own.id)
+      if (frame) end.mutate(frame.id)
       setFrame(undefined)
       setViewWide(undefined)
     },
@@ -137,7 +153,7 @@ export function PreviewButton({ preview }: { preview: Preview }) {
 
 /** The conversation, with the preview on its right once that is open. */
 export function BesidePreview({ preview, session, children }: { preview: Preview; session: OpenSession; children: ReactNode }) {
-  const { view, turnTo, wide, showsChat, showsPreview, asks, setAsks, show } = preview
+  const { view, turnTo, wide, showsChat, showsPreview, asks, setAsks } = preview
   // Hidden instead of taken away, because a page in there would start again.
   const visible = (shown: boolean) => (shown ? {} : { display: "none" })
   return (
@@ -179,14 +195,14 @@ export function BesidePreview({ preview, session, children }: { preview: Preview
           </Paper>
         )}
       </Box>
-      <Modal opened={asks !== undefined} onClose={() => setAsks(undefined)} title={`Open a preview of port ${asks ?? ""}?`}>
+      <Modal opened={asks !== undefined} onClose={() => setAsks(undefined)} title={`Open a preview of port ${asks?.port ?? ""}?`}>
         {asks !== undefined && (
           <Warning
-            embedded
+            embedded={!asks.tab}
             named={preview.named !== undefined}
             others={preview.others}
-            busy={show.isPending}
-            open={() => show.mutate(asks)}
+            busy={preview.isOpening}
+            open={() => preview.go(asks)}
             cancel={() => setAsks(undefined)}
           />
         )}
@@ -196,9 +212,8 @@ export function BesidePreview({ preview, session, children }: { preview: Preview
 }
 
 function Panel({ preview, session }: { preview: Preview; session: OpenSession }) {
-  const { sandbox = "", frame, known, isKnown, listed, ports, show, choose, wide, view, setView } = preview
-  const tabs = useTabs(sandbox)
-  const isClosed = isKnown && !known
+  const { available, isClosed, listed, ports, show, choose, tabs, wide, view, setView } = preview
+  const frame = isClosed ? undefined : preview.frame
   const isListed = listed.some(({ number }) => number === frame?.port)
   const all = [
     ...listed.map(({ number, command }) => ({ value: `${number}`, label: command ? `${number} · ${command}` : `${number}` })),
@@ -237,7 +252,8 @@ function Panel({ preview, session }: { preview: Preview; session: OpenSession })
               variant="default"
               style={{ flexShrink: 0 }}
               title="Signing in to your site may only work in a tab"
-              onClick={() => tabs.show.mutate(frame.port)}
+              loading={tabs.show.isPending}
+              onClick={() => choose(frame.port, true)}
             >
               Open in tab
             </Button>
@@ -248,10 +264,10 @@ function Panel({ preview, session }: { preview: Preview; session: OpenSession })
         </Icon>
       </Group>
       <TabTrouble tabs={tabs} previews={preview} m="xs" />
-      {frame && !isClosed ? (
+      {frame ? (
         <>
           <Late key={frame.url} preview={preview} frame={frame} />
-          {ports.data && !isListed && (
+          {ports.data && !ports.error && !ports.data.more && !isListed && (
             <Alert color="yellow" m="xs" title={`Nothing answers on port ${frame.port} now`}>
               <Stack gap="xs" align="flex-start">
                 <Text size="sm">The preview keeps trying.</Text>
@@ -262,15 +278,16 @@ function Panel({ preview, session }: { preview: Preview; session: OpenSession })
         </>
       ) : (
         <Stack p="lg" gap="sm" align="flex-start" style={{ overflowY: "auto" }}>
-          {frame && (
+          {isClosed && (
             <>
               <Text>This preview was closed.</Text>
               <Text size="sm" c="dimmed">
-                That happens when you close it on the sandbox's page, show another sandbox, or the sandbox stops.
+                That happens when you close it on the sandbox's page or show another sandbox, when the sandbox stops, the session ends or the server restarts,
+                or after a day without use.
               </Text>
             </>
           )}
-          {listed.length > 0 ? (
+          {!available ? null : listed.length > 0 ? (
             listed.map(({ number, command }) => (
               <Group key={number} gap="xs">
                 <Button size="xs" onClick={() => choose(number)}>
@@ -291,7 +308,7 @@ function Panel({ preview, session }: { preview: Preview; session: OpenSession })
                   Once a program in the sandbox waits for connections, such as a development server, you can show it here.
                 </Text>
               )}
-              <Ask session={session} />
+              {!ports.error && <Ask session={session} />}
             </>
           )}
         </Stack>

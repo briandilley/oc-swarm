@@ -29,7 +29,7 @@ One cookie for both would have made tabs weaker too, for people who never use th
 
 ## Who may show it
 
-Every answer at a preview's address names who may have it in a frame (`frame-ancestors`): the program's answers, our own small
+Every page at a preview's address names who may have it in a frame (`frame-ancestors`): the program's answers, our own small
 pages, and refusals.
 
 - In a tab, only the preview itself.
@@ -52,7 +52,8 @@ in the frame, the page says so and offers a tab.
 
 - **Signing in to one's own site may only work in a tab.** Browsers don't send a site's cookies in the frame if they have
   `SameSite=Lax`, which is usual. We can't change that for the program without making its cookies weaker.
-- Links to other websites, and sign-ins there, don't open in the frame.
+- Links to other websites, and sign-ins there, don't open in the frame. A link of the site that opens a new tab leads to a page that
+  says to open the preview again, because the frame's cookie doesn't work there.
 - Without a certificate that the browser knows, someone has to accept the previews' certificate in a tab once. A frame can't ask.
 - The frame and a tab each forget what an earlier sandbox left. If the frame opens first after a tab did, the tab's cookies go too. The tab
   then says that it was closed, and opens again from the swarm.
@@ -61,6 +62,11 @@ in the frame, the page says so and offers a tab.
 
 - What a hostile preview can do is the same as in a tab, see ADR 0038. In the frame, it can look like a part of the swarm and ask for a
   password, without an address that gives it away. The warning before the first preview of a sandbox says not to enter passwords.
+- **It can take over the keyboard.** We tried this with Chromium 159. For about five seconds after Riley clicked or typed in the
+  frame, its page can pull the keyboard back from the conversation, and then gets what Riley types there. That goes
+  on until Riley notices that nothing appears in the conversation. The page around it can neither prevent nor
+  notice that. After five seconds without a click or a key in there, Chromium refuses. The warning says so.
 - A browser that doesn't say where requests come from only shows previews in a tab.
-- One sandbox at a time, only for its owner, and the ways a preview ends are as before. The page takes the frame away when
-  the preview closes.
+- One sandbox at a time, only for its owner, and the ways a preview ends are as before. A page takes its frame away when the preview
+  closes or the session ends, also if nobody looks at that page. It hears at once if another page of the same browser shows another
+  sandbox, and otherwise asks the server every few seconds. Browsers slow that down for pages that nobody looks at.

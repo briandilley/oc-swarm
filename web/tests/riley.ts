@@ -166,7 +166,8 @@ export class Riley {
     this.swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1' WHERE address IS NOT NULL")
     const { id } = await this.send("POST", "/sessions", { machineId: this.machine, aiConnectionId: this.connection, model: "test-model", text: "The shop is ready." })
     const now = () => this.send("GET", `/sessions/${id}`)
-    await expect.poll(async () => (await now()).state, { timeout: 60_000 }).toBe("idle")
+    // As for a first sandbox, the browser may drop its connections meanwhile.
+    await expect.poll(async () => (await now().catch(() => undefined))?.state, { timeout: 60_000 }).toBe("idle")
     return { session: `/sessions/${id}`, sandbox: await this.program((await now()).sandboxId, name) }
   }
 

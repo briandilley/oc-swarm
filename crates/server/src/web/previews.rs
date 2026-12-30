@@ -62,6 +62,7 @@ pub fn router() -> Router<App> {
         .route("/previews", get(now))
         .route("/previews/web-socket", get(web_socket))
         .route("/previews/{id}", delete(close))
+        .route("/previews/{id}/inside", delete(close_inside))
 }
 
 async fn now(State(previews): State<Previews>, by: SignedIn) -> Json<Now> {
@@ -123,6 +124,18 @@ fn page_that_asks(headers: &HeaderMap, host: &str, secure: bool) -> Option<Arc<s
     let url = Url::parse(&origin).ok()?;
     let is_whole = url.origin().ascii_serialization() == origin;
     (is_whole && host.bytes().all(is_plain)).then(|| origin.into())
+}
+
+async fn close_inside(
+    State(previews): State<Previews>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    if previews.close_inside(&by, id) {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Problem::NOT_FOUND)
+    }
 }
 
 async fn close(
@@ -624,8 +637,9 @@ fn from_the_preview(request: &Request, origin: &str, web_socket: bool, within: W
         return text(headers, "origin") == origin;
     }
     match text(headers, "sec-fetch-site") {
-        "same-origin" | "none" => true,
+        "same-origin" => true,
         _ if within == Within::Swarm => false,
+        "none" => true,
         // Older browsers.
         "" => match headers.get(header::ORIGIN) {
             Some(from) => from == origin,
@@ -641,8 +655,8 @@ fn from_the_preview(request: &Request, origin: &str, web_socket: bool, within: W
 
 const LINK_USED: &str = "This link doesn't work any more. Open the preview again on the page of the \
     session or its sandbox.";
-const CLOSED: &str =
-    "This preview is closed. Open it again on the page of the session or its sandbox.";
+const CLOSED: &str = "This preview is closed, or it isn't open in this tab. Open it again on the page of the session \
+    or its sandbox.";
 const ONLY_IN_A_TAB: &str = "Your browser can't show the preview here. Choose \"Open in tab\" on the page of \
     the session.";
 /// What our own small pages may do.

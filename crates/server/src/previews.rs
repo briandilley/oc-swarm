@@ -391,6 +391,25 @@ impl Previews {
         found
     }
 
+    /// Closes one that the swarm's page showed inside it, unless this browser also has it in a tab or a
+    /// link for one. Returns false if this browser has no such preview.
+    pub fn close_inside(&self, by: &SignedIn, id: Uuid) -> bool {
+        let mut all = self.all();
+        let shown = all.get_mut(&by.id).into_iter();
+        let mut places = shown.flat_map(|shown| shown.places.iter_mut().flatten());
+        let Some(place) = places.find(|place| place.opened == id) else {
+            return false;
+        };
+        place.embedded.link = None;
+        place.embedded.arrived = false;
+        let link = place.tab.link.as_ref();
+        let has_link = link.is_some_and(|(_, until)| Instant::now() < *until);
+        if !place.tab.arrived && !has_link {
+            self.opened.close(id);
+        }
+        true
+    }
+
     /// Notes that a browser came here with a link, whatever happens to it after that. Returns nothing
     /// if the link doesn't work. The cookie says whether the browser shows this sandbox already.
     pub fn look_at_link<'a>(

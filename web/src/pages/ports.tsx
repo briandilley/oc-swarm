@@ -1,5 +1,5 @@
 import { Alert, Anchor, Badge, Button, Code, Group, List as Points, Loader, Modal, NumberInput, Stack, Table, Text } from "@mantine/core"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { request, type Sandbox, useApi, useChange } from "../api"
 import { Empty, List, Section } from "../parts"
@@ -109,6 +109,26 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
   )
 }
 
+const CHANNEL = "previews"
+
+/** Tells the swarm's other pages in this browser which sandbox it shows now. Those of others are closed. */
+export function tellShown(sandbox: string) {
+  const channel = new BroadcastChannel(CHANNEL)
+  channel.postMessage(sandbox)
+  channel.close()
+}
+
+/** Hears of that from other pages. */
+export function useShownElsewhere(hears: (sandbox: string) => void) {
+  const latest = useRef(hears)
+  latest.current = hears
+  useEffect(() => {
+    const channel = new BroadcastChannel(CHANNEL)
+    channel.onmessage = ({ data }) => latest.current(String(data))
+    return () => channel.close()
+  }, [])
+}
+
 /** Opens previews of a sandbox in tabs. */
 export function useTabs(sandbox: string, done?: () => void) {
   /** Only if the browser didn't let us open a tab. */
@@ -120,6 +140,7 @@ export function useTabs(sandbox: string, done?: () => void) {
       const tab = window.open("", "_blank")
       try {
         const preview = await request<Opened>("POST", `/sandboxes/${sandbox}/previews`, { port })
+        tellShown(sandbox)
         if (!tab) return setLink(preview)
         tab.opener = null
         tab.location.replace(preview.url)
@@ -232,6 +253,11 @@ export function Warning(props: { embedded?: boolean; named: boolean; others: str
         <Points.Item>It shows whatever answers on this port, now or later.</Points.Item>
         <Points.Item>The server passes it on, so whoever runs it could read along. Nothing is recorded.</Points.Item>
         <Points.Item>Don't enter a password there that you use anywhere else, also not the one for this server.</Points.Item>
+        {props.embedded && (
+          <Points.Item>
+            Shortly after you click in it, it can take over your keyboard. So look where your text appears before you write something private to the agent.
+          </Points.Item>
+        )}
         {location.protocol === "https:" && !props.named && (
           <Points.Item>
             Your browser may warn you about its certificate once more, because it has an address of its own.
