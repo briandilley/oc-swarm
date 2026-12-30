@@ -81,10 +81,15 @@ known mistakes of Docker. **So the worker doesn't let Docker look at anything th
 | --- | --- | --- |
 | Looks up a program's user in `/etc/passwd` and `/etc/group` | Give it a huge file, which fills the host's memory (CVE-2026-61801), or a pipe, on which it waits for good | Name no user. Docker then starts programs as root without looking |
 | The same at each start of a container | The same | Nothing runs in it then. The worker looks first, and replaces what isn't a small ordinary file |
-| Puts our files into a container that runs, after an update of the worker | Swap folders for links, and have Docker write on the host (CVE-2026-41568, CVE-2026-42306) | All programs in it stand still for that, usually for a tenth of a second |
+| Puts our files into a container that runs, after an update of the worker | Swap folders for links, and have Docker write on the host (CVE-2026-41568, CVE-2026-42306) | All programs in it stand still for that, usually for a tenth of a second. |
 | `runc` before 1.3 also reads `/etc/passwd` for each program, but inside the container | The same, but only for itself: what it takes counts for the container's own memory, and stopping the container ends the wait | Nothing. No new program starts in that sandbox then, and its next start repairs the file. We tried it with a folder and with pipes in place of the files, with Docker 28.1.1 and 29.10.2 |
 | Goes to a program's folder | Make it a link to a folder of the host (CVE-2024-21626) | Start everything in `/`. The helper then goes to the right folder by itself |
 | Opens the program | Make that a link to a program of the host, and then replace it (the same CVE) | **Root needs runc 1.1.12 or newer,** which came with Docker in February 2024 |
+
+**Docker keeps programs still until it has copied.** It does one thing at a time with a container, so an early request to let them go on waits. We tried that
+with 28.1.1 and 29.10.2, also with a client that goes away in the middle: Docker then stops writing. The source of 20.10.9 has the same lock. What is left is a
+request that Docker hasn't begun when the worker gives up on it. So without an answer, the programs stay still. The worker tries again every few seconds, and
+the sandbox's page says so until it worked.
 
 An image that names a user (`USER`) makes Docker look it up for each program, whatever we do. Older versions have no limit for that. So before the
 version below, a sandbox with such an image has no root, and its page says why. Failing instead would be worse, because the reset before it has deleted the old one already.

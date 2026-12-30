@@ -183,11 +183,15 @@ async fn docker_behaves() {
 #[tokio::test]
 async fn docker_behaves_with_root() {
     let (docker, other) = (TestDocker::new(), TestDocker::new());
-    let new = || Spec {
-        root: true,
-        ..spec(IMAGE)
-    };
+    let new = || with_root(spec(IMAGE));
     behaves(&docker.backend, &other.backend, new).await;
+}
+
+fn with_root(sandbox: Spec) -> Spec {
+    Spec {
+        root: true,
+        ..sandbox
+    }
 }
 
 #[tokio::test]
@@ -840,6 +844,10 @@ struct Seen {
     let_go: bool,
     /// Docker has answered that it saved what was held back.
     saved: bool,
+    /// What the worker hadn't sent before it gave up is missing.
+    cut: bool,
+    /// The next request for this fails.
+    refuse: Option<&'static str>,
     /// How many other requests Docker still has to answer.
     unanswered: usize,
 }
@@ -877,9 +885,18 @@ impl SlowDocker {
                     let Ok(length @ 1..) = read else {
                         worker_left = true;
                         // Docker still saves what it was sent.
-                        if held { continue } else { break }
+                        if held && !seen.borrow().cut { continue } else { break }
                     };
                     let request = &request[..length];
+                    let refuse = seen.borrow().refuse;
+                    if refuse.is_some_and(|path| is_for(request, path)) {
+                        seen.send_modify(|seen| seen.refuse = None);
+                        let refused = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
+                        if worker.write_all(refused.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                     if request.starts_with(b"PUT ") && seen.borrow().hold {
                         held = true;
                         seen.send_modify(|seen| (seen.hold, seen.held) = (false, true));
@@ -949,6 +966,111 @@ impl SlowDocker {
             }
         }
     }
+}
+
+/// Whether a request is for something with this at the end of its address.
+fn is_for(request: &[u8], path: &str) -> bool {
+    let line = request.split(|&byte| byte == b'\r').next();
+    let line = String::from_utf8_lossy(line.unwrap_or_default());
+    let address = line.split(' ').nth(1).unwrap_or_default();
+    address
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .ends_with(path)
+}
+
+async fn is_paused(id: &str) -> bool {
+    let state = Command::new("docker")
+        .args(["inspect", "-f", "{{.State.Paused}}", &format!("swarm-{id}")])
+        .output()
+        .await
+        .unwrap();
+    String::from_utf8_lossy(&state.stdout).trim() == "true"
+}
+
+/// Docker could still begin to copy when nobody waits for that any more. Root could then lead it to
+/// files of the host, if anything went on in there.
+#[tokio::test]
+async fn nothing_goes_on_with_root_while_docker_may_still_copy() {
+    let (test, slow) = (TestDocker::new(), SlowDocker::new());
+    // The next worker puts its own helper into a sandbox that runs. It gives up on that early.
+    let worker = Docker::new(&test.host, helpers()).at(slow.api(10).await);
+    let sandbox = with_root(spec(IMAGE));
+    let id = &sandbox.id;
+    patiently(async || {
+        test.backend.delete(id).await?;
+        test.backend.create(&sandbox).await
+    })
+    .await;
+    let problem = async || {
+        let all = patiently(async || worker.list().await).await;
+        all.iter().find(|found| found.id == *id).unwrap().problem
+    };
+    assert_eq!(problem().await, None);
+
+    slow.seen.send_modify(|seen| seen.cut = true);
+    slow.hold_the_next();
+    let connected = loop {
+        let connected = worker.connect(id).await;
+        if slow.seen.borrow().held {
+            break connected;
+        }
+    };
+    let Err(Failure::Explained(why)) = connected else {
+        panic!("it connected while Docker still copies something");
+    };
+    assert_eq!(why, NO_ANSWER);
+    assert!(is_paused(id).await);
+    assert!(problem().await.unwrap().contains("stand still"));
+    // Docker only begins now. The next try has to wait for that.
+    slow.let_go();
+    drop(patiently(async || worker.connect(id).await).await);
+    assert!(!is_paused(id).await);
+    assert_eq!(problem().await, None);
+
+    // Docker can also fail to let them go on.
+    let next = Docker::new(&test.host, helpers()).at(slow.api(120).await);
+    slow.seen.send_modify(|seen| seen.refuse = Some("/unpause"));
+    assert!(next.connect(id).await.is_err());
+    assert_eq!(slow.seen.borrow().refuse, None);
+    assert!(is_paused(id).await);
+    drop(patiently(async || next.connect(id).await).await);
+    assert!(!is_paused(id).await);
+    let helper = Helper::connect(&next, id).await;
+    assert_eq!(helper.shell("id -u").await.0, "0\n");
+}
+
+/// Someone could stop and start it right then.
+#[tokio::test]
+async fn a_sandbox_with_root_only_starts_once_docker_has_copied_everything() {
+    let (test, slow) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(slow.api(120).await);
+    let sandbox = with_root(spec(IMAGE));
+    let id = &sandbox.id;
+    patiently(async || {
+        test.backend.delete(id).await?;
+        test.backend.create(&sandbox).await
+    })
+    .await;
+    slow.hold_the_next();
+    let connect = async { drop(worker.connect(id).await) };
+    let restart = async {
+        slow.holds_one().await;
+        patiently(async || test.backend.stop(id).await).await;
+        tokio::select! {
+            () = patiently(async || worker.start(id, PROXY).await) => {
+                panic!("it started while Docker still copies something");
+            }
+            () = slow.is_all_that_is_left() => {}
+        }
+        slow.let_go();
+        patiently(async || worker.start(id, PROXY).await).await;
+        assert!(slow.seen.borrow().saved);
+    };
+    tokio::join!(connect, restart);
+    let helper = Helper::connect(&worker, id).await;
+    assert_eq!(helper.shell("id -u").await.0, "0\n");
 }
 
 const NO_ANSWER: &str = "Docker isn't answering.";

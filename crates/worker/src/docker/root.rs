@@ -71,6 +71,9 @@ const OLDEST_DOCKER: [u32; 3] = [20, 10, 9];
 /// It also counts for images that name a user. Docker then reads the files above for each program
 /// that starts, and older versions take them into memory whatever their size.
 const FIRST_DOCKER: [u32; 3] = [29, 10, 1];
+/// For the owner of a sandbox, if [`copy_while_paused`] couldn't let its programs go on.
+pub const STANDS_STILL: &str = "Its programs stand still, because Docker didn't finish something. The \
+     worker keeps trying to let them go on. If this stays, stop the sandbox and start it again.";
 /// What only root could use, and Docker doesn't hide.
 const ALSO_HIDDEN: [&str; 2] = [
     // Turns on messages of the host's Linux.
@@ -170,24 +173,42 @@ pub fn hidden_paths(usual: Option<Vec<String>>) -> Option<Vec<String>> {
     (paths.len() > before).then_some(paths)
 }
 
-/// Does `work` while all programs in a container stand still. Otherwise, root in there could swap
-/// folders for links while Docker puts files in it, and some versions then follow those on the host.
-/// See CVE-2026-42306. Has to run to its end, or they stand still until the next worker comes.
-pub async fn while_paused(
+/// Copies something into a container while all programs in it stand still. Otherwise, root in there
+/// could swap folders for links meanwhile, and some versions of Docker then follow those on the host.
+/// See CVE-2026-42306.
+///
+/// Docker does one thing at a time with a container, so once it has begun to copy, they only go on
+/// after that. But without an answer, nobody knows whether it has begun, and it could still do so.
+/// Then they don't go on, and the next try does everything again. It comes a few seconds later, and
+/// until then, the sandbox has no connection. Ending the container instead isn't better: Docker 28 can
+/// lose track of one that is killed while it stands still.
+///
+/// Has to run to its end.
+pub async fn copy_while_paused(
     api: &Api,
     container: &str,
-    work: impl Future<Output = Result<(), Failure>>,
+    copy: impl Future<Output = Result<(), Error>>,
 ) -> Result<(), Failure> {
-    let done = match api.pause_container(container).await {
-        Ok(()) => work.await,
-        // An earlier worker ended before it could undo this.
-        Err(error) if is_conflict(&error) && is_paused(api, container).await? => work.await,
-        Err(error) if is_conflict(&error) => return Err(explain(error)),
-        // Docker may still have done it, and only its answer is missing.
-        Err(error) => Err(explain(error)),
-    };
+    match api.pause_container(container).await {
+        Ok(()) => {}
+        // An earlier try, or an earlier worker, couldn't undo this.
+        Err(error) if is_conflict(&error) && is_paused(api, container).await? => {}
+        Err(error) => return Err(explain(error)),
+    }
+    let copied = copy.await;
+    if let Err(error) = &copied
+        && !is_answer(error)
+    {
+        tracing::warn!(container, %error, "programs stand still until Docker says that it has copied our files");
+        return copied.map_err(explain);
+    }
     let goes_on = api.unpause_container(container).await;
-    done.and(goes_on.map_err(explain))
+    copied.and(goes_on).map_err(explain)
+}
+
+/// Whether Docker said that something went wrong. Otherwise, it may still be doing it.
+fn is_answer(error: &Error) -> bool {
+    matches!(error, Error::DockerResponseServerError { .. })
 }
 
 async fn is_paused(api: &Api, container: &str) -> Result<bool, Failure> {

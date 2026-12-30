@@ -289,6 +289,9 @@ impl Docker {
         self.all_filled().remove(container);
         self.hidden.forget(container);
         device::remove(api, container).await;
+        // Its programs may stand still for a moment, and Docker 28 can lose track of one that is killed
+        // then.
+        let _alone = timeout(ANSWER_TIMEOUT, self.naming_lock(container).lock_owned()).await;
         let give_up = Instant::now() + LEFTOVER_TIMEOUT;
         loop {
             let removed = api.remove_container(container, Some(options.clone()));
@@ -333,7 +336,13 @@ impl Docker {
             return Ok(false);
         }
         let config = found.config.unwrap_or_default();
+        let mut _alone = None;
         if root::is_marked(config.labels.as_ref()) {
+            // Docker may still copy something into it from before it stopped, see `fill_running`. Until
+            // it has started, nothing else begins to.
+            let alone = timeout(ANSWER_TIMEOUT, self.naming_lock(container).lock_owned());
+            let stuck = |_| Failure::Explained("Docker isn't answering.".into());
+            _alone = Some(alone.await.map_err(stuck)?);
             // Root has a name already, and may have changed it since.
             root::repair(api, container).await?;
         } else {
@@ -475,14 +484,15 @@ impl Docker {
             if !as_root {
                 return self.fill(container, None).await;
             }
-            let (api, programs) = (self.api().await?.clone(), self.programs.clone());
+            let api = self.api().await?.clone();
+            let archive = archive(&self.programs, processor(&api).await?, None)?;
             let (alone, container) = (self.naming_lock(container), container.to_owned());
             // Goes on by itself if nobody waits any more, and the next one waits for the lock.
             let work = tokio::spawn(async move {
                 let _alone = alone.lock().await;
                 // Usually for a tenth of a second.
-                let work = fill(&api, &programs, &container, None);
-                root::while_paused(&api, &container, work).await
+                let copy = upload(&api, &container, archive);
+                root::copy_while_paused(&api, &container, copy).await
             });
             work.await.context("filling a container")?
         };
@@ -524,7 +534,9 @@ impl Docker {
     }
 
     async fn fill(&self, container: &str, new_for: Option<u64>) -> Result<(), Failure> {
-        fill(self.api().await?, &self.programs, container, new_for).await
+        let api = self.api().await?;
+        let archive = archive(&self.programs, processor(api).await?, new_for)?;
+        upload(api, container, archive).await.map_err(explain)
     }
 
     /// Sets the network of a container that doesn't run.
@@ -573,6 +585,13 @@ impl Docker {
             self.network.remove(api).await;
             self.devices.clean_up(api).await;
         }
+    }
+
+    /// Whether something of this worker holds that lock.
+    fn is_busy(&self, container: &str) -> bool {
+        let locks = self.naming.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = locks.get(container);
+        lock.is_some_and(|lock| lock.try_lock().is_err())
     }
 
     fn naming_lock(&self, container: &str) -> Arc<Mutex<()>> {
@@ -642,6 +661,9 @@ impl Backend for Docker {
         let describe = |container: ContainerSummary| {
             let no_root = no_root.clone().filter(|_| names_user(&container));
             let (network, root) = (network_of(&container), root::is_root(&container));
+            let own = container.id.as_deref().unwrap_or_default();
+            // They also do for a moment while something is copied.
+            let stands_still = root && container.state == Some(State::PAUSED) && !self.is_busy(own);
             let mut labels = container.labels?;
             let earlier_setup = labels.get(EARLIER_SETUP).is_some_and(|value| value == "1");
             let id = labels.remove(SANDBOX)?;
@@ -662,7 +684,7 @@ impl Backend for Docker {
                 no_root,
                 earlier_setup,
                 // Its files are the host's, so they don't have to be saved.
-                problem: None,
+                problem: stands_still.then_some(root::STANDS_STILL),
             })
         };
         Ok(containers.into_iter().filter_map(describe).collect())
@@ -970,15 +992,13 @@ fn body(host: &str, sandbox: &Spec) -> ContainerCreateBody {
     }
 }
 
-/// Puts the helper in a container, and in a new one also the folders of its user. Only
-/// `fill_running` may do that while the container runs.
-async fn fill(
-    api: &Api,
+/// The helper for a container, and for a new one also the folders of its user.
+fn archive(
     programs: &Programs,
-    container: &str,
+    processor: &'static str,
     new_for: Option<u64>,
-) -> Result<(), Failure> {
-    let [helper, search] = programs.read(System::Linux, processor(api).await?)?;
+) -> Result<Vec<u8>, Failure> {
+    let [helper, search] = programs.read(System::Linux, processor)?;
 
     let mut archive = tar::Builder::new(Vec::new());
     add(&mut archive, ".swarm/", 0, None)?;
@@ -998,13 +1018,18 @@ async fn fill(
     link.set_entry_type(tar::EntryType::Symlink);
     link.set_size(0);
     archive.append_link(&mut link, ".swarm/bin/gh", HELPER)?;
-    let archive = body_full(archive.into_inner()?.into());
+    Ok(archive.into_inner()?)
+}
+
+/// Only `fill_running` may do this while the container runs.
+async fn upload(api: &Api, container: &str, archive: Vec<u8>) -> Result<(), Error> {
     let into = UploadToContainerOptions {
         path: "/".into(),
         ..Default::default()
     };
-    let uploaded = api.upload_to_container(container, Some(into), archive);
-    uploaded.await.map_err(explain)
+    let archive = body_full(archive.into());
+    api.upload_to_container(container, Some(into), archive)
+        .await
 }
 
 /// Usually there is only one container of each sandbox. Only a move makes another, which counts once
