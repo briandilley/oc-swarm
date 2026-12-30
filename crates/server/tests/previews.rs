@@ -9,7 +9,7 @@ use reqwest::{Client, Response, StatusCode, redirect::Policy};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{
-    browser::{Browser, PASSWORD, done, person, refused, set_access},
+    browser::{Browser, PASSWORD, done, person, refused, set_access, sign_in_device},
     home::Home,
     terminals::Page,
 };
@@ -790,6 +790,13 @@ async fn only_people_with_the_link_open_a_shared_port() {
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
     let own = riley.post(&shares, json!({ "port": 3129 })).await;
     refused(own, StatusCode::CONFLICT).await;
+
+    // OpenCode asks that before it leads to a page with previews.
+    let laptop = sign_in_device(riley, "Laptop").await;
+    let version = format!("{}/api/device/version", riley.url);
+    let version = riley.client.get(version).bearer_auth(laptop);
+    let version: Value = version.send().await.unwrap().json().await.unwrap();
+    assert_eq!(version["previews"], true);
 
     let secret = share(riley, &sandbox, 3000).await;
     let link = format!("/preview-links/{secret}");

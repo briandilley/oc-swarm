@@ -230,11 +230,12 @@ test("Riley signs in there, with cookies that come back from another site", asyn
 
 test("people come back to the page that they had wanted", async ({ browser }) => {
   const phone = await open(browser)
-  await phone.goto("/device")
+  // With what comes after it, which `/swarm-preview` in OpenCode needs.
+  await phone.goto("/device?preview")
   await press(phone, "Sign in with Authentik")
   await choose(phone, "riley.home")
   await heading(phone, "Connect a device")
-  await isAt(phone, "/device")
+  await isAt(phone, "/device?preview")
   // Only once.
   await phone.goto("/")
   await heading(phone, "Your machines")

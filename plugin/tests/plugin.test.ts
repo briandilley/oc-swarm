@@ -2913,7 +2913,7 @@ test("Alex gets from a remote session to its site, and sees the address too", as
   await terminal.shows(page)
   await terminal.enter()
   await terminal.shows("The browser didn't open")
-  await terminal.shows("choose Open preview there")
+  await terminal.shows("look at the site there")
   await rm(noBrowser)
   await terminal.escape()
   const { state } = await alex("GET", `/sessions/${session}`)

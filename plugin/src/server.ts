@@ -393,7 +393,13 @@ export const swarmVersion = async (access: Access) =>
   (await ask<{ version?: string }>(access, "GET", "/version", { anyVersion: true }).catch(() => undefined))?.version
 
 /** Whether the page of a session can show a preview. Older servers don't say, because theirs can't. */
-export const showsPreviews = async (access: Access) => (await ask<{ previews?: boolean }>(access, "GET", "/version")).previews
+export const showsPreviews = async (access: Access) => {
+  const missing = (error: unknown) => {
+    if (error instanceof Problem && error.status === 404) return undefined
+    throw error
+  }
+  return (await ask<{ previews?: boolean }>(access, "GET", "/version").catch(missing))?.previews
+}
 
 export const session = (access: Access, id: string) => ask<OpenSession>(access, "GET", at(id))
 export const create = (access: Access, body: NewSession) => ask<{ id: string }>(access, "POST", "/sessions", { body })

@@ -95,10 +95,15 @@ export function usePreview(session: OpenSession) {
       if (!view) setView("both")
     },
   })
-  const go = ({ port, tab }: Choice) => (tab ? tabs.show : show).mutate(port)
+  /** Whether a link led the person here, and they haven't agreed to anything since. */
+  const isLedHere = useRef(false)
+  const go = ({ port, tab }: Choice) => {
+    isLedHere.current = false
+    ;(tab ? tabs.show : show).mutate(port)
+  }
   const choose = (port: number, tab = false) => {
     // Opening this one closes those, so it says that each time.
-    if (sandbox && accepted.has(sandbox) && !others) go({ port, tab })
+    if (sandbox && accepted.has(sandbox) && !others && !isLedHere.current) go({ port, tab })
     else setAsks({ port, tab })
   }
   // `/swarm-preview` in OpenCode leads here. Anyone can make such a link, so it always asks.
@@ -117,6 +122,7 @@ export function usePreview(session: OpenSession) {
     )
     const [first] = listed
     if (!available || view) return
+    isLedHere.current = true
     if (first) setAsks({ port: first.number, tab: false })
     else setView("both")
   }, [isLed, isReady])

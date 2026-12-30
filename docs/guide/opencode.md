@@ -228,7 +228,8 @@ stays on the laptop, and ends when you stop sharing or sign out of the swarm.
 ## See the site that an agent builds
 
 In a remote session, run `/swarm-preview`. OpenCode shows the address of the session's page, and **Open in browser** opens it. The page asks
-first, and after **Open preview** you see the site next to the conversation, with the agent's changes. If your browser is on another
+first, each time that you come this way, and after **Open preview** you see the site next to the conversation, with the agent's changes.
+If nothing runs yet, the page offers to ask the agent to start the site. If your browser is on another
 computer, such as over SSH, copy the address to it. See
 [See a development server](sessions.md#see-a-development-server) for the rest, also how to share one.
 

@@ -54,12 +54,12 @@ const Elsewhere = ({ what, at, path = "" }: { what: string; at: string; path?: s
 
 export function SignInPage({ status: { closed, passkeysAt, signInProvider } }: { status: Status }) {
   const navigate = useNavigate()
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const form = useForm({ initialValues: { username: "", password: "" } })
   const done = () => pathname === "/sign-in" && navigate("/", { replace: true })
   const signIn = useChange((values: typeof form.values) => request("POST", "/sign-in", values), { quiet: true, done })
   const withPasskey = useChange(() => prove("/sign-in/passkey"), { quiet: true, done })
-  const withProvider = useChange(() => leaveToSignIn(pathname), { quiet: true })
+  const withProvider = useChange(() => leaveToSignIn(pathname, search), { quiet: true })
   const returned = useReturned()
   const provider = signInProvider?.name ?? "the sign-in provider"
   const elsewhere = (at: string | undefined | null) => at && at !== location.origin

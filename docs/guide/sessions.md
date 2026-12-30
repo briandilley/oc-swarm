@@ -108,7 +108,7 @@ agent changes. It shows whatever answers with web pages there, with any framewor
 first. On a phone or in a narrow window, switch between **Chat** and **Preview**. From OpenCode,
 [`/swarm-preview`](opencode.md#see-the-site-that-an-agent-builds) leads there.
 
-Before the first preview of a sandbox, the page says what a preview can do. Only open one if you trust the code in there that far, and
+Before the first preview of a sandbox, and each time that you come from `/swarm-preview`, the page says what a preview can do. Only open one if you trust the code in there that far, and
 don't enter passwords there that you use anywhere else.
 
 Above the preview, you choose the port and find these:

@@ -5,7 +5,7 @@ import { request } from "./api"
 
 const AFTER_SIGN_IN = "after-sign-in"
 
-/** The path of a page here, or the first page. Anyone can write an address such as `https://swarm.example//evil.test/`,
+/** The path of a page here, also with a query, or the first page. Anyone can write an address such as `https://swarm.example//evil.test/`,
  * and by itself, its path `//evil.test/` is the address of another site. */
 const ownPath = (path: string) => (/^\/(?!\/)[^\\]*$/.test(path) ? path : "/")
 
@@ -18,9 +18,9 @@ export async function leave(path: string) {
 }
 
 /** The same to sign in. The server always sends them to the first page then, so this one remembers where they were. */
-export async function leaveToSignIn(pathname: string) {
+export async function leaveToSignIn(pathname: string, search: string) {
   if (pathname === "/sign-in") sessionStorage.removeItem(AFTER_SIGN_IN)
-  else sessionStorage.setItem(AFTER_SIGN_IN, ownPath(pathname))
+  else sessionStorage.setItem(AFTER_SIGN_IN, ownPath(pathname + search))
   await leave("/sign-in/provider/start")
 }
 

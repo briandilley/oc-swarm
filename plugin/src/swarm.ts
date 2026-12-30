@@ -25,6 +25,7 @@ import { aboutStart } from "./new-session.ts"
 import { checkPlace } from "./place.ts"
 import { choosePlan, waits } from "./planned.ts"
 import { Ports } from "./ports.ts"
+import { whyNoPreview } from "./preview.ts"
 import { type Whole, wholeIn } from "./reading.ts"
 import { type Local, localRepository, type Repository, webAddress } from "./repository.ts"
 import {
@@ -487,19 +488,12 @@ export class Swarm {
       const id = this.native()?.remote
       if (!id) return this.context.ui.toast.show({ message: "This shows the site of a remote session, once its agent has a prompt." })
       const [now, shows] = await this.patiently(Promise.all([this.ask((access) => session(access, id)), this.ask(showsPreviews)]))
-      if (!shows) {
-        const why =
-          shows === undefined
-            ? "This server is too old for that. Its administrator has to update it."
-            : "This server has a domain, and previews need another one. An administrator has to set that up."
-        return this.tell("No previews yet", `${why} To use a port on this computer instead, run /swarm-ports.`)
-      }
-      if (now.endedBecause) return this.tell("No preview", now.endedBecause)
-      if (["cloning", "notCloned"].includes(now.state)) return this.tell("No preview yet", "The agent has no repository yet, so there is nothing to see.")
+      const why = whyNoPreview(now, shows)
+      if (why) return this.tell(...why)
       await this.openPage(`/sessions/${encodeURIComponent(id)}?preview`, {
         title: "See this session's site",
         why: "Your browser can show what runs in its sandbox, next to the conversation. The page asks before it opens anything:",
-        what: "choose Open preview there",
+        what: "look at the site there",
         then: "",
       })
     })

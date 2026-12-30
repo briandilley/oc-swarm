@@ -996,10 +996,13 @@ async fn the_server_and_devices_say_which_version_they_speak() {
         let answer = ask(method, &path, Some("0")).await;
         assert_eq!(answer.status(), StatusCode::UPGRADE_REQUIRED, "{path}");
     }
-    // Which version of the swarm it is only matters to people, and nobody else hears it.
+    // This server has no ports for previews. Which version of the swarm it is only matters to people, and nobody else hears it.
     let answer = ask(Method::GET, "/version", Some("8")).await;
     let swarm: Value = answer.json().await.unwrap();
-    assert_eq!(swarm, json!({ "version": "development", "previews": true }));
+    assert_eq!(
+        swarm,
+        json!({ "version": "development", "previews": false })
+    );
     let stranger = laptop.client.get(format!("{}/version", laptop.url));
     let status = stranger.send().await.unwrap().status();
     assert_eq!(status, StatusCode::UNAUTHORIZED);
