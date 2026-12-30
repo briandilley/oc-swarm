@@ -2946,7 +2946,7 @@ test("Riley uses their own Claude plan", async () => {
   test.setTimeout(240_000)
   await go(alex, "Hosts")
   await alex.getByRole("link", { name: "Home server" }).click()
-  await expect(alex.getByText("Online")).toBeVisible({ timeout: 60_000 })
+  await expect(alex.getByText("Online", { exact: true })).toBeVisible({ timeout: 60_000 })
   // Administrators don't decide about it. They only read how much memory it needs.
   await expect(alex.getByRole("region", { name: "Settings" })).toBeVisible()
   await expect(alex.getByText("Claude")).toHaveCount(1)
@@ -3442,6 +3442,75 @@ test("Riley sees exactly what administrators see about their usage", async () =>
   await alex.goto("/hosts")
   await alex.getByRole("link", { name: "Home server" }).click()
   await alex.getByRole("link", { name: "Linux containers" }).click()
+})
+
+test("Alex sees all hosts on a map, or in a table", async () => {
+  await alex.goto("/hosts")
+  const map = alex.getByRole("list", { name: "Hosts", exact: true })
+  await expect(map.getByRole("link", { name: "Home server" })).toBeVisible()
+  await expect(map.getByText("Online", { exact: true })).toBeVisible()
+  await expect(alex.getByText("1 of 1 host online")).toBeVisible()
+  await expect(map.getByRole("list", { name: "Machines on Home server" }).getByRole("link", { name: "Linux containers" })).toBeVisible()
+
+  // The page only asks who is there once Alex wants to know, and then shows the same numbers as the machine's page.
+  const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\//.test(url.pathname)
+  let asked = 0
+  await alex.route(isMachine, (route) => {
+    asked++
+    return route.fallback()
+  })
+  const people = alex.getByRole("list", { name: "People on Linux containers" })
+  await expect(people).toBeHidden()
+  expect(asked).toBe(0)
+  await press(alex, "People on Linux containers")
+  await expect(people.getByRole("link", { name: "riley", exact: true })).toBeVisible()
+  expect(asked).toBeGreaterThan(0)
+  const riley = await alex.evaluate(async () => {
+    const [host] = await (await fetch("/api/hosts")).json()
+    const machine = host.machines.find(({ name }: { name: string }) => name === "Linux containers")
+    const { people } = await (await fetch(`/api/hosts/${host.id}/machines/${machine.id}`)).json()
+    return people.find(({ username }: { username: string }) => username === "riley")
+  })
+  const all = riley.takenSandboxes
+  const words = all === 0 ? "No sandboxes" : `${riley.takenRunning} of ${all} ${all === 1 ? "sandbox" : "sandboxes"} running`
+  await expect(people.getByRole("listitem").filter({ hasText: "riley" })).toContainText(words)
+  await alex.screenshot({ path: "test-results/hosts-map.png", fullPage: true })
+
+  // Many people don't fill the page, and those with the most running sandboxes come first.
+  await alex.route(isMachine, async (route) => {
+    const response = await route.fetch()
+    const machine = await response.json()
+    const many = Array.from({ length: 12 }, (_, n) => ({ ...riley, id: `${n}`, username: `person-${n}`, takenSandboxes: n, takenRunning: n, access: n > 0 }))
+    await route.fulfill({ response, json: { ...machine, people: many } })
+  })
+  await expect(people.getByRole("link").first()).toHaveText("person-11", { timeout: 15_000 })
+  await expect(people.getByRole("link")).toHaveCount(8)
+  await people.getByRole("button", { name: "Show 4 more" }).click()
+  await expect(people.getByRole("link")).toHaveCount(12)
+  await expect(people.getByRole("listitem").last()).toContainText("No sandboxes, no access")
+  await alex.unroute(isMachine)
+
+  // Nobody knows what runs on a host without a connection.
+  const isHosts = (url: URL) => url.pathname === "/api/hosts"
+  await alex.route(isHosts, async (route) => {
+    const response = await route.fetch()
+    const [host] = await response.json()
+    const machines = host.machines.map((machine: object) => ({ ...machine, taken: { sandboxes: 3, running: 2, cpuMillis: 0, memoryMb: 0, storageBytes: null } }))
+    await route.fulfill({ response, json: [{ ...host, online: false, usage: null, machines }] })
+  })
+  await expect(map.getByText("Offline", { exact: true })).toBeVisible({ timeout: 15_000 })
+  await expect(map.getByText("3 sandboxes", { exact: true }).first()).toBeVisible()
+  await expect(map.getByText("2 of 3 sandboxes running")).toHaveCount(0)
+  await alex.unroute(isHosts)
+
+  // The browser remembers the choice.
+  await alex.getByText("Table", { exact: true }).click()
+  await expect(alex.getByRole("columnheader", { name: "Disk" })).toBeVisible()
+  await expect(map).toBeHidden()
+  await alex.reload()
+  await expect(alex.getByRole("columnheader", { name: "Disk" })).toBeVisible()
+  await alex.getByText("Map", { exact: true }).click()
+  await expect(map).toBeVisible()
 })
 
 test("Alex opens the server after a restore", async () => {

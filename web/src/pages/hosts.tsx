@@ -1,13 +1,13 @@
 import {
   Alert,
   Anchor,
-  Badge,
   Button,
   Collapse,
   Divider,
   Group,
   NumberInput,
   Radio,
+  SegmentedControl,
   Select,
   Stack,
   Table,
@@ -15,7 +15,7 @@ import {
   Textarea,
   TextInput,
 } from "@mantine/core"
-import { useDisclosure } from "@mantine/hooks"
+import { useDisclosure, useLocalStorage } from "@mantine/hooks"
 import { modals } from "@mantine/modals"
 import { type ReactNode, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
@@ -51,7 +51,6 @@ import {
   List,
   Loaded,
   NameForm,
-  Online,
   openForm,
   Page,
   reveal,
@@ -63,50 +62,9 @@ import {
 } from "../parts"
 import { WhoCanUse } from "./access"
 import { DirectIsOff, DirectSandboxes, putsAgentsOnHost } from "./direct"
+import { Draining, fullestDisk, HostStatus } from "./host-status"
+import { HostsMap } from "./hosts-map"
 import { AgentDaemons, Capacity, People } from "./limits"
-
-function HostStatus({ host }: { host: Host }) {
-  if (!host.online && host.revoked)
-    return (
-      <Badge variant="light" color="red">
-        Revoked
-      </Badge>
-    )
-  if (!host.online && host.needsUpdate)
-    return (
-      <Badge variant="light" color="yellow">
-        {host.needsUpdate === "worker" ? "Worker needs an update" : "Server needs an update"}
-      </Badge>
-    )
-  if (!host.joined)
-    return (
-      <Badge variant="light" color="gray">
-        Not joined yet
-      </Badge>
-    )
-  return (
-    <Group gap={6}>
-      <Online online={host.online} />
-      {host.draining && <Draining />}
-      {host.needsUpdate === "worker" && (
-        <Badge variant="light" color="gray">
-          Update the worker
-        </Badge>
-      )}
-      {host.untestedOpenCode && (
-        <Badge variant="light" color="yellow" tt="none">
-          {`OpenCode ${host.untestedOpenCode}: Not tested`}
-        </Badge>
-      )}
-    </Group>
-  )
-}
-
-const Draining = () => (
-  <Badge variant="light" color="yellow">
-    Draining
-  </Badge>
-)
 
 /** Saves from a dialog, then closes it and refreshes the page behind. */
 async function saveDialog(save: Promise<unknown>) {
@@ -117,6 +75,8 @@ async function saveDialog(save: Promise<unknown>) {
 
 export function Hosts() {
   const hosts = useApi<HostWithMachines[]>("/hosts")
+  // Only this browser knows it, and shows it from the start.
+  const [view, setView] = useLocalStorage<string>({ key: "hosts-view", defaultValue: "Map", getInitialValueInEffect: false })
   const navigate = useNavigate()
   const add = () =>
     openForm(
@@ -149,22 +109,16 @@ export function Hosts() {
           all.length === 0 ? (
             <Empty>No hosts yet. Add the first one to give people somewhere to run work.</Empty>
           ) : (
-            <List head={["Host", "Status", "CPU", "Memory", "Disk", "Machines"]} minWidth={680}>
-              {all.map((host) => (
-                <Table.Tr key={host.id}>
-                  <Table.Td>
-                    <Anchor component={Link} to={`/hosts/${host.id}`}>
-                      {host.name}
-                    </Anchor>
-                  </Table.Td>
-                  <Table.Td>
-                    <HostStatus host={host} />
-                  </Table.Td>
-                  <UsageCells usage={host.usage} />
-                  <Table.Td>{host.machines.map((machine) => machine.name).join(", ") || "None yet"}</Table.Td>
-                </Table.Tr>
-              ))}
-            </List>
+            <Stack>
+              <SegmentedControl
+                aria-label="View"
+                data={["Map", "Table"]}
+                value={view === "Table" ? "Table" : "Map"}
+                onChange={setView}
+                style={{ alignSelf: "flex-start" }}
+              />
+              {view === "Table" ? <HostsTable hosts={all} /> : <HostsMap hosts={all} />}
+            </Stack>
           )
         }
       </Loaded>
@@ -172,9 +126,28 @@ export function Hosts() {
   )
 }
 
+const HostsTable = ({ hosts }: { hosts: HostWithMachines[] }) => (
+  <List head={["Host", "Status", "CPU", "Memory", "Disk", "Machines"]} minWidth={680}>
+    {hosts.map((host) => (
+      <Table.Tr key={host.id}>
+        <Table.Td>
+          <Anchor component={Link} to={`/hosts/${host.id}`}>
+            {host.name}
+          </Anchor>
+        </Table.Td>
+        <Table.Td>
+          <HostStatus host={host} />
+        </Table.Td>
+        <UsageCells usage={host.usage} />
+        <Table.Td>{host.machines.map((machine) => machine.name).join(", ") || "None yet"}</Table.Td>
+      </Table.Tr>
+    ))}
+  </List>
+)
+
 /** The disk cell shows the fullest one. */
 function UsageCells({ usage }: { usage: Usage | null }) {
-  const [fullest] = [...(usage?.disks ?? [])].sort((a, b) => b.usedBytes / b.bytes - a.usedBytes / a.bytes)
+  const fullest = fullestDisk(usage)
   return (
     <>
       <Table.Td>{usage && <Gauge compact label="CPU" used={usage.cpuPercent} total={100} />}</Table.Td>
