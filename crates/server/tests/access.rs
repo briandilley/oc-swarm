@@ -18,6 +18,7 @@ struct Home {
     alex: Browser,
     riley: Browser,
     riley_path: String,
+    host: String,
     linux: String,
     windows: String,
 }
@@ -35,6 +36,7 @@ impl Home {
             alex,
             riley,
             riley_path,
+            host,
             linux,
             windows,
         }
@@ -344,4 +346,40 @@ async fn ordinary_users_cannot_manage_anyone() {
     assert_eq!(sign_ins.as_array().unwrap().len(), 1);
     assert!(!sign_ins.to_string().contains("Alex's laptop"));
     let _: Value = home.riley.json("/status").await;
+}
+
+/// People sign in to an AI plan once for each host, so they hear which of their machines share one,
+/// but nothing about the host or about machines of others.
+#[tokio::test]
+async fn people_hear_which_of_their_machines_share_a_computer() {
+    let home = Home::new().await;
+    let (alex, riley) = (&home.alex, &home.riley);
+    let other = add_host(alex, "Rack in the cellar").await;
+    let garage = add_machine(alex, &other, "Garage server", "linux").await;
+    // Riley has these, and Alex also the one that comes first by its name.
+    let me = person(alex, "alex").await;
+    for machine in [&home.windows, &garage] {
+        set_access(alex, machine, &home.riley_path, true).await;
+        set_access(alex, machine, &me, true).await;
+    }
+    set_access(alex, &home.linux, &me, true).await;
+
+    let computers = async |of: &Browser| {
+        let machines = of.json("/machines").await;
+        let text = machines.to_string();
+        for host in [&home.host, &other] {
+            assert!(!text.contains(id(host)), "{text}");
+        }
+        assert!(!text.contains("cellar"), "{text}");
+        let all: Vec<_> = machines.as_array().unwrap().clone();
+        for one in &all {
+            let path = format!("/machines/{}", one["id"].as_str().unwrap());
+            assert_eq!(of.json(&path).await["computer"], one["computer"]);
+        }
+        let computer = |one: &Value| one["computer"].as_str().unwrap().to_owned();
+        all.iter().map(computer).collect::<Vec<_>>()
+    };
+    let [garage, linux, windows] = [&garage, &home.linux, &home.windows].map(|path| id(path));
+    assert_eq!(computers(alex).await, [garage, linux, linux]);
+    assert_eq!(computers(riley).await, [garage, windows]);
 }

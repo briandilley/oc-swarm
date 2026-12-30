@@ -628,7 +628,8 @@ with the session's ID, also for its subagents. The worker adds which daemon asks
 `web/agent_requests.rs` answers only while that session works there with exactly that model. What agents ask counts as their owner's when people take turns. If a model is gone or doesn't answer, the
 turn ends with the reason. The next prompt goes on from there, and only the person changes the model.
 A daemon that just started takes such a prompt once it knows that connection. On a host that is too old,
-nobody can choose it. The server then names the machine, because people don't hear which host it is on.
+nobody can choose it. The server then names the machine, because people don't hear which host it is on. They only hear which of their machines share one, as
+`computer` in `/machines`, because they sign in to AI plans once for all of those.
 
 While a session waits for a model, `live.rs` keeps its place in line and tells everyone who follows the
 session, also whether only the person's own limit is why. It isn't in the database, because the line isn't either. In OpenCode, the plugin's server part

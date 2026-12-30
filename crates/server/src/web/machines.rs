@@ -28,12 +28,16 @@ pub fn router() -> Router<App> {
         .route("/machines/{id}/set-up", post(set_up))
 }
 
-/// A machine as its users see it. Leaves out which host it is on.
+/// A machine as its users see it. Leaves out which host it is on, and only says which of the
+/// person's own machines share one.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineView {
     id: Uuid,
     name: String,
+    /// The same for all of the person's machines on one host, because they sign in to AI plans
+    /// once for all of those. It is the ID of one of them, so it says nothing about the host.
+    computer: Uuid,
     system: System,
     /// Whether new sandboxes run directly on the host, without a container or virtual machine.
     direct: bool,
@@ -75,6 +79,7 @@ enum MachineState {
 }
 
 impl MachineView {
+    /// As if it was their only machine on its host.
     fn new(
         by: &SignedIn,
         machine: Machine,
@@ -98,6 +103,7 @@ impl MachineView {
             no_agents: machine.place_for_agent(by, has).err(),
             id: machine.id,
             name: machine.name,
+            computer: machine.id,
             system: machine.system,
             direct: machine.sandboxes.is_direct(),
             state,
@@ -128,6 +134,15 @@ impl MachineView {
     }
 }
 
+/// Which computer each host is, for someone with these machines.
+fn computers(machines: &[Machine]) -> HashMap<Uuid, Uuid> {
+    let mut computers = HashMap::new();
+    for machine in machines {
+        computers.entry(machine.host_id).or_insert(machine.id);
+    }
+    computers
+}
+
 pub async fn list(
     State(access): State<Access>,
     State(hosts): State<Hosts>,
@@ -135,13 +150,18 @@ pub async fn list(
     by: SignedIn,
 ) -> Result<Json<Vec<MachineView>>, Problem> {
     let machines = access.machines(by.user_id).await?;
+    let computers = computers(&machines);
     let openings = sandboxes.openings(&by, &machines).await?;
     let mut personal = sandboxes.personal(&by, &machines).await?;
     let agents = hosts.agents_of(&by).await?;
     let wants = access.wants(by.user_id).await?;
     let view = |(machine, opening): (Machine, Opening)| {
         let personal = personal.remove(&machine.id).unwrap_or_default();
-        MachineView::new(&by, machine, personal, opening, &hosts, &agents, &wants)
+        let computer = computers[&machine.host_id];
+        MachineView {
+            computer,
+            ..MachineView::new(&by, machine, personal, opening, &hosts, &agents, &wants)
+        }
     };
     let all = machines.into_iter().zip(openings).map(view);
     Ok(Json(all.collect()))
@@ -163,9 +183,12 @@ async fn show(
     let personal = personal.unwrap_or_default();
     let agents = hosts.agents_of(&by).await?;
     let wants = access.wants(by.user_id).await?;
-    Ok(Json(MachineView::new(
-        &by, machine, personal, opening, &hosts, &agents, &wants,
-    )))
+    // They may have lost it a moment ago.
+    let computers = computers(&access.machines(by.user_id).await?);
+    let computer = computers.get(&machine.host_id).copied();
+    let computer = computer.unwrap_or(machine.id);
+    let view = MachineView::new(&by, machine, personal, opening, &hosts, &agents, &wants);
+    Ok(Json(MachineView { computer, ..view }))
 }
 
 #[derive(Serialize)]
