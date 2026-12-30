@@ -67,7 +67,7 @@ const WORDS: Record<How, string> = {
   restarted: "Command cancelled because the server restarted",
 }
 /** Marks what waits for the next prompt, and wakes nobody. */
-const QUIET = { waits: true }
+export const QUIET = { waits: true }
 
 /** How OpenCode ends the report of a subagent that left commands running. */
 const STILL_RUNNING = "\n\nBackground work still running:\n"
@@ -296,7 +296,7 @@ export const isOfCommand = <T extends { type: string }>(item: T): item is Extrac
   item.type === "synthetic" && metadataOf(item)?.source === "shell"
 
 /** Whether it waits for the next prompt without waking anyone, so it can stay when an agent has to stop. */
-export const isQuiet = (item: { type: string }) => isOfCommand(item) && metadataOf(item)?.waits === true
+export const isQuiet = (item: { type: string }) => item.type === "synthetic" && metadataOf(item)?.waits === true
 
 const metadataOf = (item: object) => (item as { payload?: { metadata?: Record<string, unknown> } }).payload?.metadata
 

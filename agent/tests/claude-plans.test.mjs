@@ -207,7 +207,7 @@ function copies(plan) {
   return files.map((path) => readFileSync(join(folder, path), "utf8"))
 }
 
-test("agents hear what the workspace tells them", async () => {
+test("agents hear where they work, and what the workspace tells them", async () => {
   // The whole daemon, because it depends on the order of its plugins.
   const riley = await new Whole().open()
   try {
@@ -226,8 +226,8 @@ test("agents hear what the workspace tells them", async () => {
     const folder = join(riley.folders.workspace, session)
     mkdirSync(folder)
     writeFileSync(join(folder, "AGENTS.md"), "Always count the penguins.")
-    const entries = await riley.turn(session, "claude: TOLD", [], { model: "opus", plan: true })
-    assert.match(JSON.stringify(entries), /Always count the penguins\./)
+    const entries = await riley.turn(session, "claude: TOLD", [], { model: "opus", plan: true, told: "You work on the machine Workshop." })
+    assert.match(JSON.stringify(entries), /You work on the machine Workshop\..*Always count the penguins\./)
   } finally {
     await riley.close()
   }
