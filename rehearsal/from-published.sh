@@ -15,6 +15,7 @@ typing home "$join_code\n" "$command" || wrong "the host can't be added"
 wait_for "the host is online" 'is_online home "$home"'
 
 # A machine with the image that hosts had then, or any other if that version had none.
+# Without a larger share, only one sandbox of a person runs there at a time.
 image=node:24-alpine
 ! grep -q '^download tools ' "$state/releases/$A/oc-swarm-downloads.txt" || image=swarm-tools
 ask home POST "/hosts/$home/machines" '{"name":"Linux containers","system":"linux"}'
@@ -22,7 +23,8 @@ ask home GET "/hosts/$home"
 containers=$(field '.machines[0].id')
 ask home PUT "/hosts/$home/machines/$containers/access/person-$alex"
 wait_for "the host offers Docker" 'try_to_ask home PATCH "/hosts/$home/machines/$containers" "{\"network\":{\"network\":\"normal\"},
-  \"sandboxes\":{\"backend\":\"docker\",\"image\":\"$image\",\"cpuMillis\":500,\"memoryMb\":256}}"'
+  \"sandboxes\":{\"backend\":\"docker\",\"image\":\"$image\",\"cpuMillis\":500,\"memoryMb\":256},
+  \"shares\":{\"personSandboxes\":3,\"personRunning\":3}}"'
 runs() {
   wait_for "the sandbox runs" "try_to_ask home GET /sandboxes/$1 && [ \"\$(field .state)\" = running ]"
 }
@@ -59,7 +61,7 @@ look() {
     ask home GET /status
     field .fingerprint
     ask home GET "/hosts/$home"
-    field '.machines.map((one) => [one.id, one.name, one.network, one.backend, one.image, one.cpuMillis, one.memoryMb]).join("\n")'
+    field '.machines.map((one) => [one.id, one.name, one.network, one.backend, one.image, one.cpuMillis, one.memoryMb, one.personSandboxes, one.personRunning]).join("\n")'
     ask home GET /sign-ins
     field '.filter((one) => one.phone).map((one) => [one.id, one.device]).join("\n")'
     as_root home 'cd /home/alex/.local/share/oc-swarm && cat .env && sha256sum secrets/*-key secrets/*-password' || wrong "the settings are gone"
