@@ -28,7 +28,10 @@ thread how far it is, and ends with a pull request. "Swarm Tag" is only a workin
 | Who can allow a command | If it asks: everyone in the channel (default), or only people in Slack that an administrator names |
 | What people see | One message that changes as it goes, with a **Stop** button, then a summary and the link. Each answer names its model |
 | Sandbox | One for each thread, deleted after 7 days without use, with a warning in the thread before |
-| Cost | A daily limit of tokens for each channel, with a warning there at 75% and 90%, and a limit of threads at work at once |
+| Cost | A daily limit of tokens for each channel, with a warning there at 75% and 90%, and a limit of threads at work at once. At first that is 5, and there is no limit of tokens until an administrator enters one, which the page asks for |
+| Pictures and files in a thread | The agent gets them, as with [files of a prompt](../adr/0032-files-of-a-prompt-wait-on-the-server.md) |
+| Direct messages to the bot | Not in the first version. Nobody else would see them, and no channel's settings would count |
+| Messages of other bots | Ignored, so that two bots can't answer each other for ever |
 
 The bot starts out permissive, and an administrator can tighten each of these. Merging is the exception: it starts turned off,
 because it can't be taken back as easily. The settings count for the whole bot, and a channel can have its own. The first version has one bot, one Slack
@@ -85,6 +88,16 @@ write again.
 
 Whatever goes to Slack first passes through `redact.rs`, as the history does. Slack keeps its own copy, which the
 swarm can't delete. The settings page says so.
+
+### With a server behind a VPN
+
+The server connects to Slack, and never the other way round. So it can stay in a private network, without an open port. It only has
+to reach Slack, GitHub and the AI services.
+
+People who use the bot only need Slack, on any network. An administrator still needs the VPN for the settings page.
+
+So the bot is a way to an agent on a host in the private network for people who aren't in that network. That is why its
+sandboxes only reach approved sites, and never the normal network of the host.
 
 ### When a thread goes on later
 
@@ -216,15 +229,6 @@ Each needs an ADR before the code.
   Package registries stay a smaller gap, because one can publish there too.
 - With **Never ask** and **Merge too** together, one message can change the main branch. The page warns about that.
 - Whoever is root on a host can read the bot's AI keys that are in use there, as with everyone's.
-
-## Proposed, not decided yet
-
-| Question | Proposal |
-| --- | --- |
-| Direct messages to the bot | Not in the first version. Nobody else would see them, and no channel's settings would count |
-| Pictures and files in a thread | Yes. Prompts can already have [up to 10 files](../adr/0032-files-of-a-prompt-wait-on-the-server.md) |
-| Messages of other bots | Ignored, so that two bots can't answer each other for ever |
-| Limits at first | 5 threads at work at once. No daily limit of tokens until an administrator enters one, and the page asks for it |
 
 ## In which order
 
