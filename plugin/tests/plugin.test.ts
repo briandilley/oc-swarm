@@ -2877,6 +2877,50 @@ test("Alex uses ports of a sandbox on the laptop, and only until they close", as
   await terminal.close()
 })
 
+test("Alex gets from a remote session to its site, and sees the address too", async () => {
+  swarm.title = "A site"
+  const session = await startSession(await work(), "Done")
+  await until(session, ({ title }) => title === "A site")
+  swarm.title = usualTitle
+  await until(session, ({ state }) => state === "idle")
+  const terminal = await laptop.opencode()
+  await signIn(terminal)
+  await terminal.escape()
+  await terminal.command("/swarm-preview")
+  await terminal.shows("This shows the site of a remote session, once its agent has a prompt.")
+  await openSession(terminal, "A site")
+  const page = `/sessions/${session}?preview`
+  await terminal.command("/swarm-preview")
+  await terminal.shows("See this session's site")
+  await terminal.shows(page)
+  await terminal.shows("The page asks before it opens anything")
+  await terminal.capture("preview")
+  // Nothing opens before Alex agreed, and nothing on the server either.
+  await terminal.escape()
+  await terminal.hides("See this session's site")
+  assert.deepEqual(await laptop.opened(), [])
+  await terminal.command("/swarm-preview")
+  await terminal.shows(page)
+  await terminal.enter()
+  const [opened] = await laptop.opens()
+  assert.ok(opened!.endsWith(page), opened)
+  assert.deepEqual((await alex("GET", "/previews")).open, [])
+
+  // Without a browser here, such as over SSH.
+  const noBrowser = join(laptop.home, "no-browser")
+  await writeFile(noBrowser, "")
+  await terminal.command("/swarm-preview")
+  await terminal.shows(page)
+  await terminal.enter()
+  await terminal.shows("The browser didn't open")
+  await terminal.shows("choose Open preview there")
+  await rm(noBrowser)
+  await terminal.escape()
+  const { state } = await alex("GET", `/sessions/${session}`)
+  assert.equal(state, "idle")
+  await terminal.close()
+})
+
 test("OpenCode follows a server on the same computer to HTTPS", async () => {
   let terminal = await laptop.opencode()
   await signIn(terminal)

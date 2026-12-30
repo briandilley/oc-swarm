@@ -277,13 +277,18 @@ impl Previews {
                 .map(open)
         });
         Now {
-            available: !self.addresses.ports.is_empty(),
+            available: self.are_available(),
             named: self.addresses.second.as_ref().map(|second| Named {
                 name: second.name.clone(),
                 ports: self.addresses.ports.clone(),
             }),
             open: open.collect(),
         }
+    }
+
+    /// Without another name, a server with a domain shows none.
+    pub fn are_available(&self) -> bool {
+        !self.addresses.ports.is_empty()
     }
 
     /// Shows a port to the browser that asks. Ends its previews of other sandboxes.
@@ -297,7 +302,7 @@ impl Previews {
             within,
         }: Asked<'_>,
     ) -> sqlx::Result<Result<Preview, Denied>> {
-        if self.addresses.ports.is_empty() {
+        if !self.are_available() {
             return Ok(Denied::unavailable("This server can't show previews."));
         }
         if self.addresses.beside(host, 0).is_none() {

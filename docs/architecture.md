@@ -858,6 +858,8 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - A question that isn't only about allowing or refusing what it shows needs a `kind`. A plugin
   that doesn't know the kind shows the question, but nobody can answer it there.
 
+The server also says whether it shows previews. Older ones say nothing, and `/swarm-preview` then explains that.
+
 Which version of the swarm the plugin is from matters only to people, in `/swarm-details`. In a copy of the repository, `./version`
 says it. The package at npm has its number in it. For the server's version, `plugin/src/about.ts` asks npm whether it exists. From Git,
 OpenCode installs the plugin with npm's code, which leaves nothing of Git but writes the commit into a `package-lock.json`. So

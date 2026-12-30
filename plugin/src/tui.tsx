@@ -166,6 +166,15 @@ export default Plugin.define({
         },
         swarm.ports.command,
         {
+          id: "oc-swarm.preview",
+          title: "See this remote session's site",
+          description: "In your browser, next to the conversation",
+          group: "Swarm",
+          palette: true,
+          slash: { name: "swarm-preview" },
+          run: swarm.preview,
+        },
+        {
           id: "oc-swarm.sign-out",
           title: "Sign out of the swarm",
           description: "End this device's access to the swarm",

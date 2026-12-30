@@ -27,6 +27,7 @@ use crate::{
     identity::{Identity, SignedIn},
     models::Models,
     plans::Plans,
+    previews::Previews,
     providers::{Provider, Service},
     sandboxes::Sandboxes,
     settings,
@@ -166,13 +167,17 @@ pub fn phones_router() -> Router<App> {
 #[derive(Serialize)]
 struct Version {
     version: &'static str,
+    /// Whether the page of a session can show a preview.
+    previews: bool,
 }
 
 /// Which version of the swarm runs here, which has nothing to do with the number above. The plugin
-/// says how to get the same one.
-async fn version(_: SignedIn) -> Json<Version> {
-    let version = settings::VERSION;
-    Json(Version { version })
+/// says how to get the same one, and what works here.
+async fn version(State(previews): State<Previews>, _: SignedIn) -> Json<Version> {
+    Json(Version {
+        version: settings::VERSION,
+        previews: previews.are_available(),
+    })
 }
 
 async fn list_machines(

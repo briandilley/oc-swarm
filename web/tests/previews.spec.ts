@@ -105,6 +105,13 @@ test("Riley sees their site next to a session", async () => {
   const dialog = page.getByRole("dialog")
   const press = (name: string) => page.getByRole("button", { name, exact: true }).click()
   const width = async (part: typeof panel) => (await part.boundingBox())!.width
+  // OpenCode's `/swarm-preview` leads here. It asks, and only then opens something.
+  await page.goto(`${swarm.url}${session}?preview`)
+  await expect(dialog.getByRole("button", { name: "Open preview" })).toBeVisible({ timeout: 15_000 })
+  await expect(page).toHaveURL(`${swarm.url}${session}`)
+  await expect(page.locator("iframe")).toHaveCount(0)
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await page.goto(`${swarm.url}${session}`)
   // The program listens already. Nothing opens by itself.
   await page.waitForTimeout(6000)
   await expect(panel).toHaveCount(0)
@@ -162,6 +169,10 @@ test("Riley sees their site next to a session", async () => {
   await press("Show preview")
   await expect(works).toBeVisible({ timeout: 15_000 })
   await expect(dialog).toHaveCount(0)
+  // Such a link could be from anyone, so it asks although Riley has read the warning.
+  await page.goto(`${swarm.url}${session}?preview`)
+  await dialog.getByRole("button", { name: "Open preview" }).click({ timeout: 15_000 })
+  await expect(works).toBeVisible({ timeout: 15_000 })
 
   // A tab has cookies of its own. Neither ends the other.
   const opened = context.waitForEvent("page")

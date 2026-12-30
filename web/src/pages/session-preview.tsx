@@ -2,6 +2,7 @@ import { ActionIcon, Alert, Box, Button, Group, Loader, Modal, Paper, SegmentedC
 import { useMediaQuery } from "@mantine/hooks"
 import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconReload, IconX } from "@tabler/icons-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
+import { useSearchParams } from "react-router"
 
 import { type OpenSession, Problem, request, useApi, useChange } from "../api"
 import { type Listening, type Opened, otherShown, PATIENCE, type Previews, TabTrouble, tellShown, useShownElsewhere, useTabs, Warning } from "./ports"
@@ -100,6 +101,25 @@ export function usePreview(session: OpenSession) {
     if (sandbox && accepted.has(sandbox) && !others) go({ port, tab })
     else setAsks({ port, tab })
   }
+  // `/swarm-preview` in OpenCode leads here. Anyone can make such a link, so it always asks.
+  const [query, setQuery] = useSearchParams()
+  const isLed = query.has("preview")
+  const isReady = previews.data !== undefined && (!available || ports.data !== undefined || ports.isError)
+  useEffect(() => {
+    if (!isLed || !isReady) return
+    // Not again when the page reloads.
+    setQuery(
+      (query) => {
+        query.delete("preview")
+        return query
+      },
+      { replace: true },
+    )
+    const [first] = listed
+    if (!available || view) return
+    if (first) setAsks({ port: first.number, tab: false })
+    else setView("both")
+  }, [isLed, isReady])
   const isReplaced = frame && elsewhere && elsewhere.sandbox !== frame.sandbox && elsewhere.at >= frame.at
   const known = open.find(({ id }) => id === frame?.id)
   const isKnown = frame !== undefined && previews.dataUpdatedAt > frame.at

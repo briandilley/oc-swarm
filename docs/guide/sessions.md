@@ -105,7 +105,8 @@ The server passes a terminal on, so whoever runs it could read along, and so cou
 
 **Show preview** on the page of a session opens the site that runs in its sandbox next to the conversation, so you see what the
 agent changes. It shows whatever answers with web pages there, with any framework, but no native apps. Only you see it, unless you [share it](#share-a-preview). If nothing runs yet, **Ask the agent to start the site** sends the agent a prompt that you can read
-first. On a phone or in a narrow window, switch between **Chat** and **Preview**.
+first. On a phone or in a narrow window, switch between **Chat** and **Preview**. From OpenCode,
+[`/swarm-preview`](opencode.md#see-the-site-that-an-agent-builds) leads there.
 
 Before the first preview of a sandbox, the page says what a preview can do. Only open one if you trust the code in there that far, and
 don't enter passwords there that you use anywhere else.

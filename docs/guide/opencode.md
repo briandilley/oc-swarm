@@ -12,7 +12,8 @@ native to [OpenCode](https://opencode.ai/), and has no fork of it:
 - [Connect it](#connect-it)
 - [Work with a remote agent](#work-with-a-remote-agent), [send files](#send-files), [change the model](#change-the-model)
 - [Let your local agent do it](#let-your-local-agent-do-it), and [plans for several agents](#plans-for-several-agents)
-- [Share your tools](#share-your-tools) and [use ports of a sandbox](#use-ports-of-a-sandbox)
+- [Share your tools](#share-your-tools), [see the site that an agent builds](#see-the-site-that-an-agent-builds) and
+  [use ports of a sandbox](#use-ports-of-a-sandbox)
 - [Shared models in local sessions](#shared-models-in-local-sessions)
 - [All commands](#all-commands), [keep it up to date](#keep-it-up-to-date), [remove it](#remove-the-plugin)
 
@@ -224,6 +225,13 @@ stays on the laptop, and ends when you stop sharing or sign out of the swarm.
 - **Agents see `[secret]` instead of anything that looks like a key in the address.** That can also be an ID, such as a project's.
   If a tool wants that ID as an input, write it in your prompt.
 
+## See the site that an agent builds
+
+In a remote session, run `/swarm-preview`. OpenCode shows the address of the session's page, and **Open in browser** opens it. The page asks
+first, and after **Open preview** you see the site next to the conversation, with the agent's changes. If your browser is on another
+computer, such as over SSH, copy the address to it. See
+[See a development server](sessions.md#see-a-development-server) for the rest, also how to share one.
+
 ## Use ports of a sandbox
 
 To use a development server or a database of your sandbox on your own computer, run `/swarm-ports`. In
@@ -260,6 +268,7 @@ choose another model.
 | `/swarm-clone` | Try again to clone the repository |
 | `/swarm-plan` | Read, approve or follow a plan for several agents |
 | `/swarm-share` | Share MCP servers with your remote agents |
+| `/swarm-preview` | See this session's site in your browser |
 | `/swarm-ports` | Use a port of your sandbox on this computer |
 | `/swarm-add-account` | Copy an API key to the swarm |
 | `/swarm-chatgpt` | Sign in to your ChatGPT plan for remote agents |
