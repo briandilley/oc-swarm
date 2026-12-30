@@ -133,6 +133,10 @@ pub struct Readiness {
     /// Why programs in some sandboxes can only use the proxy right now, although they should be
     /// able to connect without it.
     pub device_problem: Option<String>,
+    /// Why programs can't run as root in its containers, and what to do about that.
+    pub root_problem: Option<String>,
+    /// Why someone has to choose that for this host, and what could happen then.
+    pub root_warning: Option<String>,
     /// What all of its sandboxes on this host may use together, if somebody limits that here.
     pub most: Option<Limits>,
 }
@@ -311,6 +315,8 @@ pub struct Found {
     pub network: NetworkKind,
     /// Whether programs run as root in it, whatever they should.
     pub root: bool,
+    /// Why they don't, although they should.
+    pub no_root: Option<String>,
     /// What its owner should know, although it can be used, such as that files are missing.
     pub problem: Option<&'static str>,
 }

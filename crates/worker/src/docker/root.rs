@@ -1,23 +1,28 @@
 //! Containers where programs run as root, so that agents can install what they need. Root in there
-//! can change every file of its container, also those that Docker reads outside of it. So this
-//! looks at them first.
+//! can change every file of its container, also while Docker uses it on the host. So the worker only
+//! lets Docker look at the files of one that doesn't run, or whose programs all stand still.
+//! See `docs/adr/0071`.
 
 use std::{
     collections::HashMap,
+    os::unix::fs::MetadataExt,
+    path::Path,
     sync::{Mutex, MutexGuard, PoisonError},
-    time::Duration,
 };
 
 use anyhow::Context;
 use bollard::{
-    Docker as Api, body_full, container::PathStatResponse, errors::Error, exec::CreateExecOptions,
-    models::ContainerSummary, query_parameters::UploadToContainerOptions,
+    Docker as Api, body_full,
+    container::PathStatResponse,
+    errors::Error,
+    models::{ContainerSummary, SystemVersion},
+    query_parameters::{InspectContainerOptions, UploadToContainerOptions},
 };
 use swarm_protocol::names;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::timeout;
 
-use super::{ANSWER_TIMEOUT, MEASURE_TIMEOUT, add, attach, explain, stat};
-use crate::backend::{Failure, Io};
+use super::{ANSWER_TIMEOUT, MEASURE_TIMEOUT, add, explain, is_conflict, stat};
+use crate::backend::Failure;
 
 /// Always on a new container, or that of its image would count. Older ones have none, and run as
 /// the ordinary user until someone resets them.
@@ -44,26 +49,39 @@ pub const RIGHTS: [&str; 8] = [
     "SETFCAP",
 ];
 
-/// Docker reads both on the host, to look up the user of whatever starts in a container.
+/// Docker reads both on the host at each start, to look up the user.
 const USERS: [&str; 2] = ["/etc/passwd", "/etc/group"];
-/// Docker itself has no limit. Even with thousands of users they are smaller.
+/// Docker itself has no limit in older versions. Even with thousands of users they are smaller.
 const LARGEST_USERS: i64 = 1024 * 1024;
 /// These are files of the host in every container, so Docker doesn't count them as its own.
 const OF_HOST: [&str; 3] = ["/etc/hosts", "/etc/hostname", "/etc/resolv.conf"];
 /// What Docker sets in the mode of a file for a folder, link, pipe, device and so on.
 const NOT_A_FILE: u32 = 0x8f28_0000;
 
-/// Less than whoever waits for the helper does. Usually it takes a tenth of a second.
-const START_TIMEOUT: Duration = Duration::from_secs(15);
-const START_PAUSE: Duration = Duration::from_millis(20);
-/// After Docker took too long once. Twice as long after each further time.
-const FIRST_PAUSE: Duration = Duration::from_secs(60);
-const LONGEST_PAUSE: Duration = Duration::from_secs(16 * 60);
-const FORGET_AFTER: Duration = Duration::from_secs(60 * 60);
+/// The versions without known holes that fit us. Whoever raises one also changes the list of what we
+/// looked at in `docs/adr/0071`. When to look again is in `docs/releasing.md`.
+///
+/// With an older runc, whatever Docker starts in a container that runs can be led to a file of the
+/// host, and root in there could replace that. Nothing here can prevent it. See CVE-2024-21626.
+const FIRST_RUNC: [u32; 3] = [1, 1, 12];
+/// With an older Docker, a link that root left somewhere has it change the rights of the host's files
+/// while it copies ours into the container. Nothing here can prevent that either. See CVE-2021-41089.
+const OLDEST_DOCKER: [u32; 3] = [20, 10, 9];
+/// Before this one, we only work around what is known, so an administrator has to choose root there.
+/// It also counts for images that name a user. Docker then reads the files above for each program
+/// that starts, and older versions take them into memory whatever their size.
+const FIRST_DOCKER: [u32; 3] = [29, 10, 1];
+/// What only root could use, and Docker doesn't hide.
+const ALSO_HIDDEN: [&str; 2] = [
+    // Turns on messages of the host's Linux.
+    "/proc/dynamic_debug",
+    // How much power the processor uses, which can tell what others compute. Docker hides it since
+    // 24.0.7. See GHSA-jq35-85cj-fj4p.
+    "/sys/devices/virtual/powercap",
+];
 
-const TOO_LATE: &str = "Docker couldn't start anything in this sandbox in time. The worker tries \
-     again in a few minutes at the latest. If that doesn't help, stop the sandbox and start it \
-     again.";
+/// On a container whose image kept it from getting root, see [`problem_with_user`].
+pub const NAMES_USER: &str = "swarm.names-user";
 
 /// Whether everything in a container runs as root.
 pub fn is_root(container: &ContainerSummary) -> bool {
@@ -74,108 +92,123 @@ pub fn is_marked(labels: Option<&HashMap<String, String>>) -> bool {
     labels.is_some_and(|labels| labels.get(ROOT).is_some_and(|value| value == "1"))
 }
 
-/// Starts our helper in containers, one that blocks Docker less and less often.
-#[derive(Default)]
-pub struct Starts {
-    /// The containers where Docker took too long, by its own ID.
-    late: Mutex<HashMap<String, Late>>,
+/// Why nobody may be root in containers of this Docker, and what to do about it.
+pub fn problem(docker: &SystemVersion) -> Option<String> {
+    let parts = docker.components.iter().flatten();
+    let runc = parts.into_iter().find(|part| part.name == "runc");
+    let runc = runc.map(|part| part.version.as_str());
+    let own = docker.version.as_deref();
+    let (name, has, first) = if runc.and_then(numbers) < Some(FIRST_RUNC) {
+        ("runc", runc, FIRST_RUNC)
+    } else if own.and_then(numbers).is_some_and(|own| own < OLDEST_DOCKER) {
+        ("Docker", own, OLDEST_DOCKER)
+    } else {
+        return None;
+    };
+    Some(format!(
+        "Agents can't be root in containers on this host. It has {name} {}, and before {}, root in \
+         a container could change files of the host. Update Docker there, best to {} or newer.",
+        has.unwrap_or("in an unknown version"),
+        written(first),
+        written(FIRST_DOCKER),
+    ))
 }
 
-#[derive(Clone, Copy)]
-struct Late {
-    times: u32,
-    last: Instant,
+/// Why someone has to choose root for this Docker, and what could happen then.
+pub fn warning(docker: &SystemVersion) -> Option<String> {
+    let version = docker.version.as_deref();
+    if version.and_then(numbers) >= Some(FIRST_DOCKER) {
+        return None;
+    }
+    Some(format!(
+        "This host has Docker {}, which has known security holes. Depending on the version, root in a \
+         container could change files of the host, use up its memory, or make its own sandbox \
+         unusable until Docker restarts. The swarm avoids them where it can, \
+         but only Docker {} or newer closes them. Some Linux distributions fix them without a new \
+         number, which the swarm can't see.",
+        version.unwrap_or("in an unknown version"),
+        written(FIRST_DOCKER),
+    ))
 }
 
-impl Late {
-    fn pause(self) -> Duration {
-        let more = 2_u32.saturating_pow(self.times.saturating_sub(1));
-        FIRST_PAUSE.saturating_mul(more).min(LONGEST_PAUSE)
+/// Why agents aren't root with an image that names a user, which Docker then looks up all the time.
+pub fn problem_with_user(docker: &SystemVersion) -> Option<String> {
+    if docker.version.as_deref().and_then(numbers) >= Some(FIRST_DOCKER) {
+        return None;
     }
+    Some(format!(
+        "Its image names a user, and agents can then only be root with Docker {} or newer on the host.",
+        written(FIRST_DOCKER)
+    ))
 }
 
-impl Starts {
-    fn late(&self) -> MutexGuard<'_, HashMap<String, Late>> {
-        self.late.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+fn written([major, minor, patch]: [u32; 3]) -> String {
+    format!("{major}.{minor}.{patch}")
+}
 
-    pub fn forget(&self, container: &str) {
-        self.late().remove(container);
-    }
+/// The first three numbers of a version such as "1.2.5" or "1.1.12-0ubuntu1".
+fn numbers(version: &str) -> Option<[u32; 3]> {
+    let start = version.trim_start_matches('v');
+    let end = start.find(|one: char| !one.is_ascii_digit() && one != '.');
+    let mut numbers = start[..end.unwrap_or(start.len())]
+        .split('.')
+        .map(str::parse);
+    let mut next = || numbers.next()?.ok();
+    Some([next()?, next()?, next().unwrap_or(0)])
+}
 
-    fn is_paused(&self, container: &str) -> bool {
-        let mut late = self.late();
-        late.retain(|_, one| one.last.elapsed() < FORGET_AFTER);
-        late.get(container)
-            .is_some_and(|one| one.last.elapsed() < one.pause())
-    }
-
-    fn note_late(&self, container: &str) {
-        let last = Instant::now();
-        let mut late = self.late();
-        let one = late
-            .entry(container.into())
-            .or_insert(Late { times: 0, last });
-        *one = Late {
-            times: one.times + 1,
-            last,
-        };
-    }
-
-    /// Runs our helper in a container, and connects to its input and output.
-    ///
-    /// Someone in there can still put a pipe in place of a file between the look at it and
-    /// Docker's own, and then a part of Docker waits for good. So this never waits long, and
-    /// doesn't try again and again.
-    pub async fn helper(
-        &self,
-        api: &Api,
-        container: &str,
-        as_root: bool,
-        run: CreateExecOptions<String>,
-    ) -> Result<Box<dyn Io>, Failure> {
-        let late = || Failure::Explained(TOO_LATE.into());
-        if as_root {
-            if self.is_paused(container) {
-                return Err(late());
-            }
-            let found = timeout(ANSWER_TIMEOUT, broken(api, container)).await;
-            let found = found.map_err(|_| Failure::Explained("Docker isn't answering.".into()))?;
-            if let [path, ..] = found.map_err(explain)?.as_slice() {
-                return Err(Failure::Explained(format!(
-                    "Something in this sandbox replaced its {path} with what Docker can't use. So \
-                     nothing can start in it any more. Stop the sandbox and start it again, which \
-                     makes a new file."
-                )));
-            }
+/// What Linux hides from a container. `usual` is Docker's own list, which counts no more once there
+/// is another.
+pub fn hidden_paths(usual: Option<Vec<String>>) -> Option<Vec<String>> {
+    let mut paths = usual.filter(|paths| !paths.is_empty())?;
+    let before = paths.len();
+    for path in ALSO_HIDDEN {
+        if !paths.iter().any(|one| one == path) {
+            paths.push(path.into());
         }
-        let start = async {
-            let (id, io) = attach(api, container, run).await?;
-            if !as_root {
-                return Ok(io);
-            }
-            // Docker says yes before it reads the files.
-            loop {
-                let started = api.inspect_exec(&id).await.map_err(explain)?;
-                if started.pid.unwrap_or_default() > 0 || started.exit_code.is_some() {
-                    return Ok(io);
-                }
-                sleep(START_PAUSE).await;
-            }
-        };
-        timeout(START_TIMEOUT, start).await.unwrap_or_else(|_| {
-            if as_root {
-                tracing::warn!(container, "Docker didn't start the helper in time");
-                self.note_late(container);
-            }
-            Err(late())
-        })
     }
+    (paths.len() > before).then_some(paths)
 }
 
-/// Which of the files that Docker reads aren't small ordinary ones. It gets on without a file.
+/// Does `work` while all programs in a container stand still. Otherwise, root in there could swap
+/// folders for links while Docker puts files in it, and some versions then follow those on the host.
+/// See CVE-2026-42306. Has to run to its end, or they stand still until the next worker comes.
+pub async fn while_paused(
+    api: &Api,
+    container: &str,
+    work: impl Future<Output = Result<(), Failure>>,
+) -> Result<(), Failure> {
+    let done = match api.pause_container(container).await {
+        Ok(()) => work.await,
+        // An earlier worker ended before it could undo this.
+        Err(error) if is_conflict(&error) && is_paused(api, container).await? => work.await,
+        Err(error) if is_conflict(&error) => return Err(explain(error)),
+        // Docker may still have done it, and only its answer is missing.
+        Err(error) => Err(explain(error)),
+    };
+    let goes_on = api.unpause_container(container).await;
+    done.and(goes_on.map_err(explain))
+}
+
+async fn is_paused(api: &Api, container: &str) -> Result<bool, Failure> {
+    let found = api.inspect_container(container, None::<InspectContainerOptions>);
+    let state = found.await.map_err(explain)?.state;
+    Ok(state.and_then(|state| state.paused) == Some(true))
+}
+
+/// Which files aren't what Docker needs for a start. It gets on without one.
 async fn broken(api: &Api, container: &str) -> Result<Vec<&'static str>, Error> {
     let mut broken = Vec::new();
+    // Docker puts the host's files wherever these lead, which could hide what the others are.
+    for path in OF_HOST {
+        let found = stat(api, container, path).await?;
+        if found.is_some_and(|found| !found.link_target.is_empty()) {
+            broken.push(path);
+        }
+    }
+    if !broken.is_empty() {
+        return Ok(broken);
+    }
     for path in USERS {
         let found = stat(api, container, path).await?;
         if found.is_some_and(|found| !is_small_file(&found)) {
@@ -193,29 +226,43 @@ fn is_small_file(found: &PathStatResponse) -> bool {
 /// yet, so they stay as they are until Docker has read them.
 pub async fn repair(api: &Api, container: &str) -> Result<(), Failure> {
     let repair = async {
-        let broken = broken(api, container).await.map_err(explain)?;
-        if broken.is_empty() {
-            return Ok(());
-        }
-        tracing::warn!(container, ?broken, "replacing files that Docker can't use");
-        let mut archive = tar::Builder::new(Vec::new());
-        for (path, complete) in names::ROOT_FILES {
-            if broken.contains(&path) {
-                let contents = complete(&[]).context("no contents")?;
-                add(&mut archive, &path[1..], 0, Some(&contents))?;
+        // The others only show once the host's files are where they belong.
+        for _ in 0..3 {
+            let broken = broken(api, container).await.map_err(explain)?;
+            if broken.is_empty() {
+                return Ok(());
             }
+            tracing::warn!(container, ?broken, "replacing files that Docker can't use");
+            replace(api, container, &broken).await?;
         }
-        let into = UploadToContainerOptions {
-            path: "/".into(),
-            ..Default::default()
-        };
-        // Also replaces a folder or a link with this name.
-        let archive = body_full(archive.into_inner()?.into());
-        let saved = api.upload_to_container(container, Some(into), archive);
-        saved.await.map_err(explain)
+        Err(Failure::Explained(
+            "Something in this sandbox replaced files that Docker needs to start it, and they \
+             can't be repaired. Reset the sandbox."
+                .into(),
+        ))
     };
     let stuck = |_| Failure::Explained("Docker isn't answering.".into());
     timeout(ANSWER_TIMEOUT, repair).await.map_err(stuck)?
+}
+
+async fn replace(api: &Api, container: &str, broken: &[&str]) -> Result<(), Failure> {
+    let mut archive = tar::Builder::new(Vec::new());
+    for path in broken {
+        let known = names::ROOT_FILES.iter().find(|(one, _)| one == path);
+        let contents = match known {
+            Some((_, complete)) => complete(&[]).context("no contents")?,
+            None => Vec::new(),
+        };
+        add(&mut archive, &path[1..], 0, Some(&contents))?;
+    }
+    let into = UploadToContainerOptions {
+        path: "/".into(),
+        ..Default::default()
+    };
+    // Also replaces a folder or a link with this name.
+    let archive = body_full(archive.into_inner()?.into());
+    let saved = api.upload_to_container(container, Some(into), archive);
+    saved.await.map_err(explain)
 }
 
 /// How large the host's own files in containers are.
@@ -240,8 +287,8 @@ impl Hidden {
         self.sizes().remove(container);
     }
 
-    /// Those of one that is stopped only once. Docker has to mount its files for that, and Linux
-    /// writes everything to the disk when they go away again.
+    /// Where the worker can't see Docker's folder, such as on a Mac, it only learns them once the
+    /// container has stopped. While that runs, it must not ask Docker about files in it.
     pub async fn bytes(&self, api: &Api, container: &str, runs: bool) -> u64 {
         let last = self.sizes().get(container).copied();
         if let Some(last) = last
@@ -251,29 +298,62 @@ impl Hidden {
             return last.bytes;
         }
         let measure = async {
-            let mut bytes = 0;
+            let found = api.inspect_container(container, None::<InspectContainerOptions>);
+            let found = found.await?;
+            let paths = [
+                found.hosts_path,
+                found.hostname_path,
+                found.resolv_conf_path,
+            ];
+            if let Some(bytes) = on_disk(&paths).await {
+                return Ok(Some(bytes));
+            }
+            if runs {
+                return Ok(None);
+            }
+            // Only once, because Docker has to mount its files for that, and Linux writes everything
+            // to the disk when they go away again.
+            let mut bytes = 0_u64;
             for path in OF_HOST {
                 let found = stat(api, container, path).await?;
-                bytes += found.map_or(0, |found| found.size.unsigned_abs());
+                bytes = bytes.saturating_add(found.map_or(0, |found| found.size.unsigned_abs()));
             }
-            Ok::<_, Error>(bytes)
+            Ok::<_, Error>(Some(bytes))
         };
         match timeout(MEASURE_TIMEOUT, measure).await {
-            Ok(Ok(bytes)) => {
+            Ok(Ok(Some(bytes))) => {
                 let size = Size { bytes, ran: runs };
                 self.sizes().insert(container.into(), size);
-                bytes
+                return bytes;
             }
-            failed => {
-                tracing::debug!(container, ?failed, "can't measure the host's files in it");
-                last.map_or(0, |last| last.bytes)
+            Ok(Ok(None)) => {
+                // They may grow now.
+                if let Some(size) = self.sizes().get_mut(container) {
+                    size.ran = true;
+                }
             }
+            failed => tracing::debug!(container, ?failed, "can't measure the host's files in it"),
         }
+        last.map_or(0, |last| last.bytes)
     }
+}
+
+/// What files take on this computer, if all of them are here. Nobody in a container can replace
+/// them, but their size can be any number without taking room.
+async fn on_disk(paths: &[Option<String>]) -> Option<u64> {
+    let mut bytes = 0_u64;
+    for path in paths {
+        let path = Path::new(path.as_deref()?);
+        let found = tokio::fs::symlink_metadata(path).await.ok()?;
+        bytes = bytes.saturating_add(found.blocks().saturating_mul(512));
+    }
+    Some(bytes)
 }
 
 #[cfg(test)]
 mod tests {
+    use bollard::models::SystemVersionComponents;
+
     use super::*;
 
     #[test]
@@ -302,23 +382,82 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn waits_longer_each_time_that_docker_is_late() {
-        let starts = Starts::default();
-        let minute = Duration::from_secs(60);
-        assert!(!starts.is_paused("one"));
-        for minutes in [1, 2, 4, 8, 16, 16] {
-            starts.note_late("one");
-            tokio::time::advance(minutes * minute - Duration::from_secs(1)).await;
-            assert!(starts.is_paused("one"), "after {minutes} minutes");
-            assert!(!starts.is_paused("other"));
-            tokio::time::advance(Duration::from_secs(1)).await;
-            assert!(!starts.is_paused("one"), "after {minutes} minutes");
+    #[test]
+    fn root_needs_a_docker_without_known_ways_out() {
+        let docker = |runc: Option<&str>, version: &str| SystemVersion {
+            version: Some(version.into()),
+            components: runc.map(|version| {
+                vec![SystemVersionComponents {
+                    name: "runc".into(),
+                    version: version.into(),
+                    ..Default::default()
+                }]
+            }),
+            ..Default::default()
+        };
+        for fine in [
+            "1.1.12",
+            "1.2.5",
+            "v1.4.0",
+            "1.1.12-0ubuntu3",
+            "1.3.0-rc.1",
+            "2.0",
+        ] {
+            assert_eq!(problem(&docker(Some(fine), "28.1.1")), None, "{fine}");
         }
-        tokio::time::advance(FORGET_AFTER).await;
-        assert!(!starts.is_paused("one"));
-        starts.note_late("one");
-        tokio::time::advance(minute).await;
-        assert!(!starts.is_paused("one"));
+        for old in ["1.1.11", "1.1.5+ds1", "1.0.0-rc95", "", "N/A", "1"] {
+            let problem = problem(&docker(Some(old), "28.1.1")).unwrap();
+            assert!(problem.contains("Update Docker"), "{problem}");
+        }
+        assert!(problem(&docker(None, "28.1.1")).is_some());
+        let old = problem(&docker(Some("1.2.5"), "20.10.8")).unwrap();
+        assert!(old.contains("has Docker 20.10.8,"), "{old}");
+        assert_eq!(problem(&docker(Some("1.2.5"), "20.10.9")), None);
+        for fine in ["29.10.1", "29.10.2", "30.0.0-rc.1"] {
+            assert_eq!(warning(&docker(None, fine)), None, "{fine}");
+            assert_eq!(problem_with_user(&docker(None, fine)), None, "{fine}");
+        }
+        // The last one is Debian's.
+        for old in [
+            "29.10.0",
+            "29.9.3",
+            "28.1.1",
+            "20.10.21",
+            "dev",
+            "26.1.5+dfsg1",
+        ] {
+            let warning = warning(&docker(None, old)).unwrap();
+            assert!(warning.contains(&format!("Docker {old},")), "{warning}");
+            assert!(
+                warning.contains("only Docker 29.10.1 or newer"),
+                "{warning}"
+            );
+            assert!(problem_with_user(&docker(None, old)).is_some(), "{old}");
+        }
+    }
+
+    #[test]
+    fn hides_more_than_docker_and_never_less() {
+        let docker = || Some(vec!["/proc/kcore".to_owned(), "/sys/firmware".into()]);
+        let hidden = hidden_paths(docker()).unwrap();
+        assert_eq!(hidden[..2], ["/proc/kcore", "/sys/firmware"]);
+        assert_eq!(hidden[2..], ALSO_HIDDEN);
+        // Again changes nothing, and without Docker's list, there is nothing to add to.
+        assert_eq!(hidden_paths(Some(hidden)), None);
+        assert_eq!(hidden_paths(None), None);
+        assert_eq!(hidden_paths(Some(Vec::new())), None);
+    }
+
+    #[tokio::test]
+    async fn counts_what_files_take_and_not_what_they_claim() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| Some(folder.path().join(name).display().to_string());
+        std::fs::write(path("hosts").unwrap(), vec![1; 1_000_000]).unwrap();
+        let huge = std::fs::File::create(path("hostname").unwrap()).unwrap();
+        huge.set_len(1 << 40).unwrap();
+        let bytes = on_disk(&[path("hosts"), path("hostname")]).await.unwrap();
+        assert!((1_000_000..2_000_000).contains(&bytes), "{bytes}");
+        assert_eq!(on_disk(&[path("hosts"), path("gone")]).await, None);
+        assert_eq!(on_disk(&[path("hosts"), None]).await, None);
     }
 }

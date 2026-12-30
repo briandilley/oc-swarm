@@ -18,7 +18,7 @@ use super::{
 use crate::{
     access::{Access, Grant, Holder, PersonOn},
     direct::ServerIs,
-    hosts::{Host, Hosts, Machine, NetworkChange, SandboxSettings, System},
+    hosts::{Host, Hosts, Machine, NetworkChange, Root, SandboxSettings, System},
     limits::{AgentSizeChange, LimitsChange, NEGATIVE, OwnShare, Share, SharesChange, TakenView},
     name::Name,
     sandboxes::{MachineUsage, Networks, Roots, Sandboxes, Unowned},
@@ -405,7 +405,7 @@ struct MachineChange {
     limits: Option<LimitsChange>,
     shares: Option<SharesChange>,
     draining: Option<bool>,
-    root: Option<bool>,
+    root: Option<Root>,
 }
 
 async fn change_machine(

@@ -76,6 +76,8 @@ export type Sandbox = {
   machineNetwork: NetworkKind | null
   /** Whether programs in it run as root, as its host said last. Null until it did. */
   root: boolean | null
+  /** Why not, although agents should be root there. */
+  rootProblem: string
   /** That would be different after a reset. */
   resetChangesRoot: boolean
   /** What ran in it before it fell asleep, in words. */
@@ -160,10 +162,17 @@ export type Backend = {
   proxyOnlyImages: string[]
   /** Why programs in some sandboxes can only use the proxy right now. */
   deviceProblem: string
+  /** Why agents can't be root in its containers, and what to do about that. */
+  rootProblem: string
+  /** Why they only are if an administrator chose that, and what could happen then. */
+  rootWarning: string
   /** What all its sandboxes may take together, as root on the host decided. Only for `DIRECT`. */
   most?: { sandboxes: number | null; cpuMillis: number | null; memoryMb: number | null }
 }
 export type SandboxSettings = { backend: string | null; image: string; cpuMillis: number; memoryMb: number }
+/** With `auto`, agents are only root where the host has nothing against it. */
+export type RootChoice = "auto" | "on" | "off"
+
 export type MachineSetup = {
   id: string
   hostId: string
@@ -178,11 +187,13 @@ export type MachineSetup = {
   /** How many may have any network, because their host can't say or hasn't yet. */
   unknownNetworks: number
   /** Whether agents are root in its new containers. Virtual machines and accounts never do that. */
-  root: boolean
+  root: RootChoice
   /** How many sandboxes still have root, although new ones wouldn't. */
   stillRoot: number
   /** How many don't have it yet, although new ones do. */
   notRootYet: number
+  /** How many have none because of their image, so a reset wouldn't change that. */
+  noRootByImage: number
 } & SandboxSettings &
   NetworkSettings &
   Limits &

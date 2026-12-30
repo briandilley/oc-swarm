@@ -116,6 +116,9 @@ sudo docker ps --all --filter label=swarm.host=the-earlier-id
 sudo docker cp the-name:/workspace ./copy
 ```
 
+Update Docker on that computer to 29.10.1 or newer before you copy. With an older one, files in a sandbox could be made so that `docker cp`
+writes outside of `copy`.
+
 The disks of virtual machines are in `/var/lib/swarm-worker/qemu/sandboxes/the-earlier-id`. Nothing
 deletes any of this by itself. Once nobody needs it, use `sudo docker rm` and delete that folder.
 

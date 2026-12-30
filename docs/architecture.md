@@ -197,9 +197,9 @@ flowchart TB
   everything it asks. The daemon finds a session's commands by the session's ID, so it never
   ends those of another.
 - Folders don't protect anything. Everything in a sandbox runs as the same user.
-- In containers, that user is root, unless an administrator turned that off for the machine or the sandbox is older. It has
-  eight rights, which are enough to install packages. The server says what a new sandbox gets, the container has it as a
-  label, and the worker reports it back. See [ADR 0071](adr/0071-agents-are-root-in-their-containers.md).
+- In containers, that user is root, unless an administrator turned that off for the machine, the host's Docker is too old or
+  the sandbox is. It has eight rights, which are enough to install packages. The worker says what its Docker allows, the
+  server decides with that what a new sandbox gets, and the container has it as a label, which the worker reports back. See [ADR 0071](adr/0071-agents-are-root-in-their-containers.md).
 - The workspace is `/workspace` in containers and virtual machines. The host's worker says where it
   is, and the sandbox helper tells the daemon that and where the home folder is. Work that runs
   directly on a host can't have its folders at such places, because everybody there shares them.

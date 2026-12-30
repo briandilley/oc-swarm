@@ -845,6 +845,23 @@ test("Riley uses a sandbox", async () => {
 })
 
 test("Alex opens a machine's network and closes it again", async () => {
+  // Whether agents are root by itself depends on the Docker here, so Alex chooses it.
+  const packages = alex.getByRole("combobox", { name: "System packages" })
+  const choose = async (name: string) => {
+    await packages.click()
+    await alex.getByRole("option", { name, exact: true }).click()
+  }
+  await expect(packages).toHaveValue("Automatic")
+  const isWarned = await alex.getByText("To let agents be root anyway, choose On.").isVisible()
+  await choose("On")
+  if (isWarned) {
+    await expect(dialog(alex).getByText("which has known security holes")).toBeVisible()
+    await alex.waitForTimeout(400)
+    await alex.screenshot({ path: "test-results/packages-anyway.png" })
+    await dialog(alex).getByRole("button", { name: "Turn on anyway" }).click()
+  }
+  await expect(packages).toHaveValue("On")
+
   await riley.goto("/")
   await riley.getByRole("link", { name: "Linux containers" }).click()
   await press(riley, "Create sandbox")
@@ -884,14 +901,13 @@ test("Alex opens a machine's network and closes it again", async () => {
   // Agents can install system packages, until Alex turns that off. Riley's sandbox stays as it is.
   await expect(riley.getByText("Agents can install them. They stay until you reset it.")).toBeVisible()
   await expect(about(/^Agents are root in their containers, .* For people who don't trust each other, use virtual machines\.$/)).toBeVisible()
-  const packages = alex.getByRole("switch", { name: "Agents can install system packages" })
-  await expect(packages).toBeChecked()
-  await packages.click()
+  await choose("Off")
   await expect(about(/^Agents aren't root in their containers\. They only have the system packages that the image has\.$/)).toBeVisible()
   await expect(about(/^Agents are still root in \d+ sandbox(es)?, until/)).toBeVisible()
-  await expect(packages).not.toBeChecked()
+  await expect(packages).toHaveValue("Off")
   await alex.screenshot({ path: "test-results/packages-off.png", fullPage: true })
-  await packages.click()
+  await choose("On")
+  if (isWarned) await dialog(alex).getByRole("button", { name: "Turn on anyway" }).click()
   await expect(about(/^Agents are still root/)).toBeHidden()
 
   // While a host is offline, the page doesn't claim what it can't know.
@@ -938,6 +954,22 @@ test("Alex opens a machine's network and closes it again", async () => {
   await expect(about(/^This host needs an update first\. .* so agents aren't root in any sandbox here yet\.$/)).toBeVisible()
   await expect(about(/^Agents aren't root in 2 sandboxes from before\./)).toBeVisible()
   await alex.screenshot({ path: "test-results/packages-old-worker.png", fullPage: true })
+  // Nor if the host's Docker is too old for it, or has holes and nobody chose it anyway.
+  const docker = (rootProblem: string, rootWarning: string) => ({ backends: [{ name: "docker", label: "Docker", systems: ["linux"], problem: "", warning: "", deviceProblem: "", rootProblem, rootWarning, images: [], containers: true, leastMemoryMb: 64, networks: ["proxy", "normal"], normalNetworkProblem: "", normalNetworkWarning: "", proxyOnlyImages: [] }] })
+  const rootProblem = "Agents can't be root in containers on this host. Update Docker there."
+  change = docker(rootProblem, "This Docker has holes.")
+  await alex.reload()
+  await expect(alex.getByText(rootProblem)).toBeVisible()
+  await expect(about(/^Agents aren't root in their containers, because this host can't do that yet\./)).toBeVisible()
+  await expect(alex.getByText("This Docker has holes.")).toBeHidden()
+  await alex.screenshot({ path: "test-results/packages-old-docker.png", fullPage: true })
+  networks = { root: "auto", noRootByImage: 1 }
+  change = docker("", "This Docker has holes.")
+  await alex.reload()
+  await expect(about(/^Agents aren't root in their containers, because this host's Docker isn't safe enough for that\./)).toBeVisible()
+  await expect(alex.getByText("This Docker has holes. To let agents be root anyway, choose On.")).toBeVisible()
+  await expect(about(/^Agents aren't root in 1 sandbox, because the image has USER in/)).toBeVisible()
+  await alex.screenshot({ path: "test-results/packages-warning.png", fullPage: true })
   change = { tellsNetworks: false }
   networks = { network: "normal", unknownNetworks: 1 }
   await alex.reload()

@@ -31,7 +31,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use super::{HELPER, HOST, SANDBOX, confined, explain, is_missing, network, root::Starts};
+use super::{HELPER, HOST, SANDBOX, attach, confined, explain, is_missing, network};
 use crate::backend::{Failure, Io, Programs, System};
 
 /// On the containers that only make a device, and on their image.
@@ -56,6 +56,10 @@ const REPLACE_AFTER: Duration = Duration::from_secs(1);
 const NO_SUCH_DEVICE: &str = "(os error 19)";
 /// For what the helper says before programs can connect.
 const LONGEST_LINE: usize = 400;
+/// How long it may take for that. A few sandboxes shouldn't be able to keep all places.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Root in a sandbox can have it say anything, also what sounds like a problem of the host.
+const SAYS: &str = "something in the sandbox says";
 
 const NO_TUN: &str = "This host's Linux hasn't loaded what makes network devices (/dev/net/tun). So \
      programs in its sandboxes only have the proxy. Those that don't know it, such as Git over SSH, \
@@ -69,7 +73,6 @@ const FAILED: &str = "Programs in some sandboxes on this host only have the prox
 pub struct Devices {
     host: String,
     programs: Programs,
-    starts: Arc<Starts>,
     pub tun: String,
     /// Taken alone to remove the image or to make a new one.
     image: RwLock<()>,
@@ -79,11 +82,10 @@ pub struct Devices {
 }
 
 impl Devices {
-    pub fn new(host: &str, programs: Programs, starts: Arc<Starts>) -> Self {
+    pub fn new(host: &str, programs: Programs) -> Self {
         Self {
             host: host.into(),
             programs,
-            starts,
             tun: TUN.into(),
             image: RwLock::default(),
             places: Semaphore::new(AT_ONCE),
@@ -179,7 +181,8 @@ impl Devices {
             Failure::Explained(problem) => problem.clone(),
             Failure::Caused(_, error) | Failure::Unexpected(error) => format!("{error:#}"),
         };
-        let problem = if error.contains(&self.tun) || error.contains(NO_SUCH_DEVICE) {
+        let is_ours = !error.starts_with(SAYS);
+        let problem = if is_ours && (error.contains(&self.tun) || error.contains(NO_SUCH_DEVICE)) {
             NO_TUN
         } else {
             FAILED
@@ -198,16 +201,16 @@ impl Devices {
     ) -> Result<Box<dyn Io>, Failure> {
         // Programs in the sandbox can see this, but only once the helper has the place already. One
         // that is faster gets nothing, and only its own sandbox stays without a device. Root can
-        // become this user and get the device, which then still only leads to the worker.
+        // take the helper's place and get the device, which then still only leads to the worker.
         let place = network::secret();
         let wait = CreateExecOptions {
-            user: Some(format!("{DEVICE_USER}:{DEVICE_USER}")),
+            // With root in there, Docker must not look up any user, so the helper becomes this one.
+            user: (!as_root).then(|| format!("{DEVICE_USER}:{DEVICE_USER}")),
             cmd: Some(vec![HELPER.into(), "network".into(), place.clone()]),
             ..Default::default()
         };
-        let helper = self.starts.helper(api, container, as_root, wait);
-        let mut helper = helper.await?;
-        expect(&mut helper, WAITING).await?;
+        let mut helper = attach(api, container, wait).await?;
+        expect(&mut helper, WAITING, as_root).await?;
         let image = self.image(api).await?;
         let _stays = self.image.read().await;
         let maker = self.maker(container, image, place);
@@ -222,7 +225,7 @@ impl Devices {
         let handed_over = async {
             let started = api.start_container(&maker, None).await;
             started.map_err(explain)?;
-            expect(&mut helper, READY).await
+            expect(&mut helper, READY, as_root).await
         };
         if let Err(failure) = handed_over.await {
             remove(api, container).await;
@@ -346,21 +349,25 @@ pub fn is_maker(container: &ContainerSummary) -> bool {
 }
 
 /// Fails with whatever else the helper says.
-async fn expect(helper: &mut Box<dyn Io>, what: &str) -> Result<(), Failure> {
+async fn expect(helper: &mut Box<dyn Io>, what: &str, as_root: bool) -> Result<(), Failure> {
     let mut line = Vec::new();
-    loop {
-        let next = helper.read_u8().await;
-        match next.context("the helper for the device ended")? {
-            b'\n' => break,
-            byte => line.push(byte),
+    let read = async {
+        while line.len() <= LONGEST_LINE {
+            match helper.read_u8().await? {
+                b'\n' => break,
+                byte => line.push(byte),
+            }
         }
-        if line.len() > LONGEST_LINE {
-            break;
-        }
-    }
+        Ok::<_, std::io::Error>(())
+    };
+    let read = timeout(ANSWER_TIMEOUT, read).await;
+    let read = read.context("the helper for the device took too long")?;
+    read.context("the helper for the device ended")?;
     let line = String::from_utf8_lossy(&line);
     if line == what {
         Ok(())
+    } else if as_root {
+        Err(anyhow!("{SAYS}: {line:?}").into())
     } else {
         Err(anyhow!("{line}").into())
     }
@@ -373,7 +380,7 @@ mod tests {
     /// Sandboxes with root have other rights, and none of those belong here.
     #[test]
     fn what_makes_a_device_has_only_the_right_for_that() {
-        let devices = Devices::new("test", Programs(Vec::new()), Arc::default());
+        let devices = Devices::new("test", Programs(Vec::new()));
         let maker = devices.maker("one", "image".into(), "place".into());
         let settings = maker.host_config.unwrap();
         assert_eq!(settings.cap_add.unwrap(), ["NET_ADMIN"]);
@@ -398,7 +405,7 @@ mod tests {
     #[test]
     fn says_what_helps_if_linux_lacks_the_device() {
         let told = |error: &str| {
-            let devices = Devices::new("test", Programs(Vec::new()), Arc::default());
+            let devices = Devices::new("test", Programs(Vec::new()));
             devices.note("one", Some(&anyhow!("{error}").into()));
             devices.problem().unwrap()
         };

@@ -97,15 +97,15 @@ docker tag swarm-tools swarm-tools:before && docker image rm swarm-tools && oc-s
 
 Yours then stays until you delete it. Once no sandbox uses it any more, you can do that with `docker image rm swarm-tools:before`.
 
-Everything in a container runs as root, or as the user with the number 1000 if you turned **System packages** off. In virtual machines, it is
+Everything in a container runs as root, or as the user with the number 1000 if **System packages** is off. In virtual machines, it is
 always 1000. If the image has no name for that one, it is called `agent`. The home folder is `/home/agent` for both, which is also what `HOME`
 says. Programs that ask for the user's home, such as `ssh`, then don't find what the image keeps in another one, such as `/root/.ssh`. Put
 that in `/home/agent` in your image. If you may turn the switch off later, also give those files to user 1000.
 
 ## Let agents install system packages
 
-In containers, agents are root, so they can install what a project needs, such as with `apt-get install`, `apk add` or `dnf install`. You
-can too, in a terminal of your sandbox. `sudo` isn't needed. Packages stay while the sandbox sleeps, and after a restart of the host or an update. **Reset**
+In containers, agents are root if [the host's Docker is new enough](#if-the-hosts-docker-is-older). So they can install what a project needs, such as with
+`apt-get install`, `apk add` or `dnf install`. You can too, in a terminal of your sandbox. `sudo` isn't needed. Packages stay while the sandbox sleeps, and after a restart of the host or an update. **Reset**
 deletes them. They count as disk space of the sandbox, like all its files.
 
 **This makes containers weaker.** Root in a container has only the rights that installing needs, and can't reach files, devices or Docker of the host, or other
@@ -115,20 +115,40 @@ ordinary user. So:
 - **For people who don't trust each other, use [virtual machines](virtual-machines.md).** Agents can't install system packages there. Put
   those in [the image](virtual-machines.md).
 - **Keep Linux and Docker on the host up to date.**
+- **Use Files on a sandbox's page instead of `docker cp`.** Several versions of Docker have mistakes there that let a container change files of the
+  host. If you need `docker cp`, stop the sandbox first, and use Docker 29.10.1 or newer.
 - **If this Docker only runs the swarm,** its [user namespaces](https://docs.docker.com/engine/security/userns-remap/) help too. Root in a
   container is then an ordinary user on the host. Docker starts with no images and containers after that, so turn it on before you
   add the host.
 
-**To turn it off,** switch off **System packages** on the machine's page. Sandboxes that agents make from then on have an ordinary user. Those
+**To turn it off,** set **System packages** on the machine's page to **Off**. Sandboxes that are made from then on have an ordinary user. Those
 with root keep it until their owner resets them, and the page says how many there are. Sandboxes from before `0.1.0-beta.13` also stay as
 they were until a reset.
 
-Some things to know about it:
+### If the host's Docker is older
+
+**System packages** starts with **Automatic**. Agents are then only root if this Docker has no known hole that root in a container could use:
+
+| On the host | Automatic | On |
+| --- | --- | --- |
+| Docker 29.10.1 or newer, or Docker Desktop 4.101.0 or newer | Root | Root |
+| An older one | No root. The machine's page says why | Root, after a warning |
+| Docker before 20.10.9, or runc before 1.1.12, which was new in February 2024 | No root | No root |
+
+`docker version` on the host shows the numbers of Docker and runc, under **Server**. Docker Desktop has a number of its own, which its window shows. **The best way is to update Docker.** After that, agents are root in each new sandbox by themselves, and in others after a
+reset.
+
+With **On** and an older Docker, root in a container could change files of the host, use up its memory, or make its own sandbox unusable until
+Docker restarts. The swarm avoids what it can, and you rely on that. Choose it if you trust everyone who uses the machine, or if your Linux distribution has fixed its Docker without a new number, as Debian does.
+
+### Good to know
 
 - **Through the proxy,** packages can only come from sites on its list. New machines have the servers of Debian, Ubuntu and Alpine there. Fedora's
   aren't, because it sends people on to many others. Add one of those and use only that, or allow the public internet.
 - `swarm-tools` also gets `gh` from `cli.github.com`. If that isn't on the list, `apt-get update` warns about it, and everything else
   still works.
+- **An image of your own that has `USER` in its Dockerfile** needs Docker 29.10.1 or newer on the host for root, also with **On**. With an older one, agents
+  have an ordinary user in it, and the sandbox's page says why.
 - **Some programs refuse to run as root.** Start the server of PostgreSQL as its own user, such as with `runuser -u postgres`. Chromium needs `--no-sandbox`.
 - `tar` as root keeps the owners from the archive. To have your own instead, add `--no-same-owner`.
 - **If programs say that they can't watch files** or have "too many open files", many sandboxes share the host's limit for that. As root on the

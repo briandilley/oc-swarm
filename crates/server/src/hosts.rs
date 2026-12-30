@@ -133,6 +133,12 @@ pub struct Backend {
     /// Why programs in some sandboxes can only use the proxy right now.
     #[serde(default)]
     device_problem: String,
+    /// Why agents can't be root in its containers, in words that tell an administrator what to do.
+    #[serde(default)]
+    root_problem: String,
+    /// Why they only are if someone chose that for the machine, and what could happen then.
+    #[serde(default)]
+    root_warning: String,
     /// What all its sandboxes may take together, whatever is set here. Only for those directly on
     /// a host, where root there decides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,6 +209,8 @@ impl From<v1::Backend> for Backend {
                 normal_network_warning: explain(&told.normal_network_warning),
                 proxy_only_images: Vec::new(),
                 device_problem: String::new(),
+                root_problem: String::new(),
+                root_warning: String::new(),
                 most: told.most.map(|most| Most {
                     sandboxes: most.sandboxes,
                     cpu_millis: most.cpu_millis,
@@ -227,6 +235,8 @@ impl From<v1::Backend> for Backend {
             normal_network_warning: explain(&told.normal_network_warning),
             proxy_only_images: images(&told.proxy_only_images),
             device_problem: explain(&told.device_problem),
+            root_problem: explain(&told.root_problem),
+            root_warning: explain(&told.root_warning),
             most: None,
         }
     }
@@ -332,7 +342,7 @@ pub struct Machine {
     pub system: System,
     pub draining: bool,
     /// Whether agents are root in its new containers. Virtual machines and accounts never do that.
-    root: bool,
+    root: Root,
     pub host_draining: bool,
     #[serde(skip)]
     #[sqlx(json)]
@@ -409,6 +419,18 @@ impl Machine {
         }
         backend.refuses_normal_network(image)
     }
+}
+
+/// Whether agents are root in new containers.
+#[derive(Clone, Copy, PartialEq, sqlx::Type, serde::Deserialize, serde::Serialize)]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum Root {
+    /// Only where the host has nothing against it.
+    Auto,
+    /// Also where it warns about it, but never where it can't.
+    On,
+    Off,
 }
 
 /// How sandboxes connect.
@@ -1739,7 +1761,7 @@ impl Hosts {
     }
 
     /// Existing sandboxes stay as they are until their owner resets them.
-    pub async fn set_root(&self, by: &SignedIn, id: Uuid, root: bool) -> sqlx::Result<()> {
+    pub async fn set_root(&self, by: &SignedIn, id: Uuid, root: Root) -> sqlx::Result<()> {
         let mut change = self.pool.begin().await?;
         let machine = lock_machine(&mut change, id).await?;
         let Some(machine) = machine.filter(|machine| machine.root != root) else {
@@ -1750,10 +1772,17 @@ impl Hosts {
             .bind(root)
             .execute(&mut *change)
             .await?;
-        let detail = if root {
-            "Agents are root in new containers"
-        } else {
-            "Agents aren't root in new containers"
+        let warns = |one: &Backend| {
+            machine.sandboxes.backend.as_ref() == Some(&one.name) && !one.root_warning.is_empty()
+        };
+        let is_warned = machine.host_backends.iter().any(warns);
+        let detail = match root {
+            Root::Auto => "Agents are root in new containers where the host is safe enough",
+            Root::On if is_warned => {
+                "Agents are root in new containers, despite the host's warning"
+            }
+            Root::On => "Agents are root in new containers",
+            Root::Off => "Agents aren't root in new containers",
         };
         Entry::new(Action::MachineSandboxesChanged)
             .by(&by.username)

@@ -116,7 +116,8 @@ impl TestDocker {
     /// Runs a command in a sandbox, the way an attacker inside it could.
     pub async fn inside(&self, id: &str, script: &str) -> String {
         let output = Command::new("docker")
-            .args(["exec", &format!("swarm-{id}"), "sh", "-c", script])
+            .args(["exec", "-w", "/workspace"])
+            .args([&format!("swarm-{id}"), "sh", "-c", script])
             .output()
             .await
             .unwrap();

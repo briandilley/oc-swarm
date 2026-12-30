@@ -221,6 +221,7 @@ impl Stuck {
         Arc::new(Self {
             found: vec![Found {
                 root: false,
+                no_root: None,
                 id: sandbox.id.clone(),
                 owner: sandbox.owner.clone(),
                 machine: sandbox.machine.clone(),
@@ -536,6 +537,7 @@ impl Backend for StuckOnResize {
     async fn create(&self, spec: &Spec) -> Result<(), Failure> {
         let found = Found {
             root: false,
+            no_root: None,
             id: spec.id.clone(),
             owner: spec.owner.clone(),
             machine: spec.machine.clone(),

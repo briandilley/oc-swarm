@@ -96,6 +96,11 @@ message Backend {
   // `problem` is then only about sandboxes. Older workers give one answer for both and leave this out.
   // Then neither may run there.
   optional string agents_problem = 16;
+  // Why agents can't be root in its containers, in words that tell an administrator what to do.
+  string root_problem = 17;
+  // Why agents only are root in its containers if an administrator chose that for this machine, such
+  // as known holes in this Docker. In words for that administrator.
+  string root_warning = 18;
 }
 
 enum NetworkKind {
@@ -402,6 +407,8 @@ message SandboxReport {
   // Whether programs in it run as root, which never changes while it exists. Missing if there is no
   // such sandbox yet, and from older workers.
   optional bool root = 12;
+  // Why they don't, although the server asked for that, in words for its owner.
+  string root_problem = 13;
 }
 
 message DaemonProgram {

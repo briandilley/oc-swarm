@@ -20,7 +20,7 @@ If it can't tell, it says so, and the login may still work. For any other tool, 
 
 All your sessions on the machine can work in this sandbox, each in a folder of its own with its own
 copy of the code. Tools that you install and sign-ins such as `gh` are then there for every session. In containers, you and your agents
-can also [install system packages](hosts.md#let-agents-install-system-packages), unless an administrator turned that off.
+can also [install system packages](hosts.md#let-agents-install-system-packages), if the host's Docker is new enough and no administrator turned that off.
 
 **The folders only keep work apart. They don't protect it.** Code that one session runs can read
 and change the files of your other sessions there, and use everything you signed in to. For code

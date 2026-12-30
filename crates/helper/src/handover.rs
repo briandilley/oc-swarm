@@ -1,7 +1,8 @@
 //! How a container gets the network device that programs there use. Nothing in the container has
 //! the right to make one. So a container of ours that joins its network for a moment makes it, and
 //! hands it to this program in there. That runs as a user of its own, so that programs of the
-//! ordinary user can't take the device from it. Root in a sandbox can. The device still leads only
+//! ordinary user can't take the device from it. Where those run as root, it starts as root too, and
+//! becomes that user by itself. Root in a sandbox can take the device. The device still leads only
 //! here, and the worker decides about each connection. See `docs/adr/0052`.
 
 use std::{
@@ -9,7 +10,8 @@ use std::{
     io::{self, IoSlice, IoSliceMut, Write},
     mem::MaybeUninit,
     net::Ipv4Addr,
-    os::fd::AsFd,
+    os::{fd::AsFd, unix::process::CommandExt},
+    process::Command,
     time::Duration,
 };
 
@@ -20,6 +22,7 @@ use rustix::{
         RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
         SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
     },
+    process::getuid,
 };
 use smoltcp::{
     phy::ChecksumCapabilities,
@@ -54,6 +57,12 @@ const LONGEST_REASON: usize = 300;
 /// In the container: waits for a device and tells the worker, then lets programs connect until the
 /// worker leaves. `name` is new each time.
 pub async fn serve(name: &str) -> io::Result<()> {
+    if getuid().is_root() {
+        let mut again = Command::new("/proc/self/exe");
+        again.arg0("/.swarm/helper").args(["network", name]);
+        // Only returns if that didn't work.
+        return Err(again.uid(DEVICE_USER).gid(DEVICE_USER).exec());
+    }
     let mut worker = join(stdin(), stdout());
     let listener = UnixListener::bind(address(name))?;
     say(&mut worker, WAITING).await?;

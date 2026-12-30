@@ -20,7 +20,7 @@ use futures_util::stream::unfold;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use support::{
-    Server, TestDatabase,
+    PATIENCE, Server, TestDatabase,
     browser::{
         Browser, add, add_machine, audit, done, invite, person, refused, set_access, set_up,
         set_up_with,
@@ -32,8 +32,8 @@ use support::{
 };
 use swarm_protocol::v1::{
     Backend, Disk, Done, Heartbeat, HelperReply, HelperRequest, HostUsage, NetworkKind,
-    OpenSandbox, Opened, helper_reply, helper_request, rejected::Reason, sandbox::Wanted,
-    sandbox_report::Status, server_message, worker_message,
+    OpenSandbox, Opened, SandboxReport, SandboxReports, helper_reply, helper_request,
+    rejected::Reason, sandbox::Wanted, sandbox_report::Status, server_message, worker_message,
 };
 use swarm_protocol::{
     OLDEST_WORKER, ONLY_ASKS, PROTOCOL_VERSION,
@@ -368,6 +368,119 @@ async fn incompatible_versions_are_explained() {
     }
 }
 
+/// The host says whether it can and whether that is safe. An administrator only decides the second.
+#[tokio::test]
+async fn agents_are_only_root_where_the_host_and_the_machine_allow_it() {
+    let (_database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Linux box").await;
+    let code = create_code(&alex, &host).await;
+    let connect = async |problem: &str, warning: &str| {
+        let mut worker = FakeWorker::connect(&server).await;
+        let mut hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+        hello.backends = vec![Backend {
+            name: "docker".into(),
+            label: "Docker".into(),
+            systems: vec!["linux".into()],
+            containers: true,
+            least_memory_mb: 64,
+            networks: vec![NetworkKind::Proxy.into()],
+            root_problem: problem.into(),
+            root_warning: warning.into(),
+            ..Default::default()
+        }];
+        worker.introduce(hello).await.unwrap();
+        worker
+    };
+    let mut worker = connect("", "").await;
+    let settings = add_machine(&alex, &host, "Linux", "linux").await;
+    let limits = json!({ "backend": "docker", "image": "test", "cpuMillis": 500, "memoryMb": 128 });
+    let change = json!({ "sandboxes": limits, "network": { "network": "proxy" } });
+    done(alex.patch(&settings, change).await).await;
+    set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
+    let id = settings.rsplit('/').next().unwrap();
+    let sandboxes = format!("/machines/{id}/sandboxes");
+    let sandbox = add(&alex, &sandboxes, json!({ "name": "Tests" })).await;
+    let id = sandbox.rsplit('/').next().unwrap();
+    let path = format!("/sandboxes/{id}");
+    let choose = async |root: &str| {
+        done(alex.patch(&settings, json!({ "root": root })).await).await;
+    };
+    let nonsense = alex.patch(&settings, json!({ "root": "maybe" })).await;
+    assert!(nonsense.status().is_client_error());
+
+    for (problem, warning, root, gives) in [
+        ("", "", "auto", true),
+        ("", "", "off", false),
+        ("", "It has holes.", "auto", false),
+        ("", "It has holes.", "on", true),
+        ("", "It has holes.", "off", false),
+        ("It is too old.", "It has holes.", "on", false),
+        ("It is too old.", "", "auto", false),
+    ] {
+        choose(root).await;
+        drop(worker);
+        worker = connect(problem, warning).await;
+        let case = format!("{problem:?} {warning:?} {root}");
+        let asked = async {
+            loop {
+                let list = worker.list().await;
+                if let Some(one) = list.sandboxes.iter().find(|one| one.id == id) {
+                    return one.root;
+                }
+            }
+        };
+        let asked = timeout(PATIENCE, asked).await.unwrap();
+        assert_eq!(asked, gives, "{case}");
+        let shown = alex.json(&settings).await;
+        assert_eq!(shown["root"], root);
+        let backend = &shown["host"]["backends"][0];
+        assert_eq!(backend["rootProblem"], problem);
+        assert_eq!(backend["rootWarning"], warning);
+    }
+
+    // It has none because of its image, so a reset wouldn't change anything.
+    choose("on").await;
+    drop(worker);
+    let mut worker = connect("", "It has holes.").await;
+    let report = async |worker: &mut FakeWorker, root: Option<bool>, problem: &str| {
+        let report = SandboxReport {
+            id: id.into(),
+            status: Status::Running.into(),
+            network: NetworkKind::Proxy.into(),
+            root,
+            root_problem: problem.into(),
+            ..Default::default()
+        };
+        let reports = SandboxReports {
+            reports: vec![report],
+            ..Default::default()
+        };
+        let reports = worker_message::Body::SandboxReports(reports);
+        worker.send(reports).await;
+    };
+    let shows = async |problem: &str, changes: bool, not_yet: u32, by_image: u32| {
+        let is_shown = |one: &Value| one["root"] == false && one["rootProblem"] == problem;
+        let shown = alex.wait_for(&path, is_shown).await;
+        assert_eq!(shown["resetChangesRoot"], changes);
+        let machine = alex.json(&settings).await;
+        assert_eq!(machine["notRootYet"], not_yet);
+        assert_eq!(machine["noRootByImage"], by_image);
+        assert_eq!(machine["stillRoot"], 0);
+    };
+    report(&mut worker, Some(false), "Its image names a user.").await;
+    shows("Its image names a user.", false, 0, 1).await;
+    // While it can't say, that stays.
+    report(&mut worker, None, "").await;
+    shows("Its image names a user.", false, 0, 1).await;
+    // Another image, or a newer Docker, would change it.
+    let other = json!({ "backend": "docker", "image": "other", "cpuMillis": 500, "memoryMb": 128 });
+    done(alex.patch(&settings, json!({ "sandboxes": other })).await).await;
+    shows("Its image names a user.", true, 1, 0).await;
+    done(alex.patch(&settings, json!({ "sandboxes": limits })).await).await;
+    report(&mut worker, Some(false), "").await;
+    shows("", true, 1, 0).await;
+}
+
 /// What it says and understands is compared in `crates/protocol/tests/oldest.rs`.
 #[tokio::test]
 async fn the_oldest_worker_still_runs_sandboxes() {
@@ -409,7 +522,7 @@ async fn the_oldest_worker_still_runs_sandboxes() {
     assert!(sandbox["root"].is_null());
     let machine = alex.json(&settings).await;
     let shown = ["root", "stillRoot", "notRootYet"].map(|name| machine[name].clone());
-    assert_eq!(shown, [json!(true), json!(0), json!(0)]);
+    assert_eq!(shown, [json!("auto"), json!(0), json!(0)]);
     assert_eq!(machine["host"]["tellsRoot"], false);
     done(alex.patch(&path, json!({ "running": false })).await).await;
     worker.follow(id, Wanted::Stopped, Status::Stopped).await;

@@ -124,10 +124,10 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
   )
 }
 
-const aboutPackages = ({ root, resetChangesRoot }: Sandbox) =>
+const aboutPackages = ({ root, rootProblem, resetChangesRoot }: Sandbox) =>
   root
     ? `Agents can install them. They stay until you reset it.${resetChangesRoot ? " After that, agents can't install any." : ""}`
-    : `Only those of its image. ${resetChangesRoot ? "Agents can install more after you reset it." : "Agents can't install more."}`
+    : `Only those of its image. ${resetChangesRoot ? "Agents can install more after you reset it." : `Agents can't install more. ${rootProblem}`}`.trim()
 
 /** For how many hours people can keep a sandbox running, as far as an administrator lets them. */
 const HOURS = [1, 4, 8, 24, 72, 168]

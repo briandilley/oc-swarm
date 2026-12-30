@@ -22,9 +22,9 @@ first update from one of those also downloads their part, about 135 MB, and open
 To turn that off, see [OpenCode Mobile](phone.md#turn-it-off). If you turned it off before, it stays off.
 
 **Agents can install system packages now,** in containers. From `0.1.0-beta.12` or before, sandboxes stay as they are, and **the next time
-someone resets theirs, agents are root in it.** The same goes for each new one. That is weaker than before: if you rely on containers to keep people
-apart who don't trust each other, switch off **System packages** on each machine's page right after the update, before anyone resets a sandbox or
-sets up a new one, or use virtual machines. [Let agents install system packages](hosts.md#let-agents-install-system-packages) says more.
+someone resets theirs, agents are root in it,** if the host has Docker 29.10.1 or newer, which is in Docker Desktop since 4.101.0. The same goes for each new one. That is weaker than before: if you rely
+on containers to keep people apart who don't trust each other, set **System packages** to **Off** on each machine's page right after the update, before anyone
+resets a sandbox or sets up a new one, or use virtual machines. With an older Docker, nothing changes until you update it or choose **On**. [Let agents install system packages](hosts.md#let-agents-install-system-packages) says more.
 
 If something ends it, such as a power cut, run it again, or run `oc-swarm server`. Both bring back a server with all data.
 

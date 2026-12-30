@@ -132,6 +132,7 @@ impl Backend for Computer {
     async fn list(&self) -> Result<Vec<Found>, Failure> {
         let found = self.daemons.iter().map(|(id, (_, owner))| Found {
             root: false,
+            no_root: None,
             id: id.clone(),
             owner: (*owner).into(),
             machine: String::new(),

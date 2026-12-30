@@ -2,9 +2,14 @@
 
 mod support;
 
-use std::{collections::HashMap, net::Ipv4Addr, process::Stdio, time::Duration};
+use std::{
+    collections::HashMap,
+    net::Ipv4Addr,
+    process::Stdio,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use support::{Helper, IMAGE, OWN, PROXY, TestDocker, helpers, no_agents, reply, spec};
+use support::{Helper, IMAGE, OWN, PROXY, TestDocker, What, helpers, no_agents, reply, spec};
 use swarm_protocol::{
     streams,
     v1::{
@@ -13,7 +18,7 @@ use swarm_protocol::{
     },
 };
 use swarm_worker::{
-    backend::{Backend, Failure, Spec},
+    backend::{Backend, Spec},
     docker::Docker,
     keeper::Keeper,
     network::Network,
@@ -50,13 +55,6 @@ async fn docker(arguments: &[&str]) -> String {
         .unwrap()
         .trim()
         .to_owned()
-}
-
-fn explained(failure: Option<Failure>) -> String {
-    match failure {
-        Some(Failure::Explained(problem)) => problem,
-        other => panic!("{other:?}"),
-    }
 }
 
 #[tokio::test]
@@ -97,10 +95,22 @@ async fn root_has_exactly_these_rights_and_only_where_it_was_asked_for() {
         let settings = "{{.HostConfig.Privileged}} {{len .HostConfig.Devices}} \
             {{len .HostConfig.Binds}} {{len .Mounts}} {{.HostConfig.SecurityOpt}} \
             {{.HostConfig.CapDrop}} {{.HostConfig.PidMode}} {{.HostConfig.IpcMode}} \
-            {{.HostConfig.NetworkMode}}";
+            {{.HostConfig.NetworkMode}} [{{.Config.User}}] {{.Config.WorkingDir}}";
         let settings = docker(&["inspect", "-f", settings, &format!("swarm-{id}")]).await;
+        // Docker must not look up a user, or go to a folder, that root in there could replace.
+        let (named, folder) = match user {
+            "0" => (String::new(), "/"),
+            user => (format!("{user}:{user}"), "/workspace"),
+        };
         let usual = "false 0 0 0 [no-new-privileges] [ALL]  private none";
-        assert_eq!(settings, usual);
+        assert_eq!(settings, format!("{usual} [{named}] {folder}"));
+        let hidden = "{{join .HostConfig.MaskedPaths \" \"}}";
+        let hidden = docker(&["inspect", "-f", hidden, &format!("swarm-{id}")]).await;
+        assert!(hidden.contains("/proc/kcore"), "{hidden}");
+        assert_eq!(hidden.contains("/proc/dynamic_debug"), user == "0");
+        if user == "0" {
+            assert!(hidden.contains("/sys/devices/virtual/powercap"), "{hidden}");
+        }
         let found = test.backend.list().await.unwrap();
         let found = found.iter().find(|found| found.id == *id).unwrap();
         assert_eq!(found.root, user == "0");
@@ -133,6 +143,8 @@ async fn an_older_sandbox_keeps_its_ordinary_user() {
         "1000",
     ])
     .await;
+    // Earlier workers made it too.
+    test.put(id, &[("workspace", 0o755, What::FolderOfTheUser)]);
     docker(&["start", &name]).await;
     for network in [PROXY, NORMAL, PROXY] {
         test.backend.stop(id).await.unwrap();
@@ -410,7 +422,7 @@ async fn with_the_proxy_root_only_reaches_what_is_approved_even_with_the_device(
             [ -s /tmp/took ] && grep -q net0 /proc/net/route && break; sleep 0.1
         done
         cat /tmp/took";
-    assert_eq!(home.shell(take).await, "ended\n64998\n");
+    assert_eq!(home.shell(take).await, "ended\n0\n");
     sleep(Duration::from_secs(1)).await;
     assert_eq!(home.shell(connect).await, allowed);
     // Not even now can it change the network itself.
@@ -443,6 +455,9 @@ async fn root_ends_at_its_container() {
         mount -t tmpfs none /mnt 2>/dev/null && echo MOUNTED
         mount -o remount,rw /proc/sys 2>/dev/null && echo REMOUNTED
         umount /etc/hosts 2>/dev/null && echo UNMOUNTED
+        for one in dev proc sys
+        do mv /$one /moved 2>/dev/null && echo MOVED $one, which counts at the next start; done
+        find /proc/dynamic_debug /sys/devices/virtual/powercap -mindepth 1 2>/dev/null
         chroot / true 2>/dev/null && echo CHANGED ROOT
         unshare -r true 2>/dev/null && echo NEW USERS
         unshare -m true 2>/dev/null && echo NEW MOUNTS
@@ -494,8 +509,9 @@ async fn a_start_puts_our_helper_back() {
     assert_eq!(helper.shell("id -u").await.0, "0\n");
 }
 
-/// Docker reads these files on the host. Nothing here puts a pipe there, because that could block
-/// the Docker that everyone shares if the check didn't work.
+/// Docker reads these files on the host at each start, and never in between. Older versions of runc
+/// also read them for each program, but inside the container. Nothing here puts a pipe there,
+/// because that could block the Docker that everyone shares if this didn't work.
 #[tokio::test]
 async fn docker_only_reads_small_ordinary_files_of_root() {
     let test = TestDocker::new();
@@ -513,17 +529,16 @@ async fn docker_only_reads_small_ordinary_files_of_root() {
         let helper = Helper::connect(&test.backend, id).await;
         let done = helper.shell(&change.replace('P', path)).await;
         assert_eq!(done.2, 0, "{kind}: {done:?}");
-        let problem = explained(test.backend.connect(id).await.err());
-        assert!(
-            problem.contains(path) && problem.contains("start it again"),
-            "{problem}"
-        );
-        // The device's helper starts in there too.
+        // Whether something new starts in there now depends on runc, but nobody has to wait for it.
+        drop((helper, test.backend.connect(id).await.unwrap()));
         let opened = timeout(Duration::from_secs(5), test.backend.connections(id)).await;
-        assert!(test.backend.readiness().await.device_problem.is_some());
-        drop((opened.unwrap().unwrap(), helper));
+        drop(opened.unwrap().unwrap());
 
         stop_and_start(&test, id, PROXY).await;
+        let opened = test.backend.connections(id).await.unwrap();
+        let problem = test.backend.readiness().await.device_problem;
+        assert_eq!(problem, None, "{kind}");
+        drop(opened);
         let look = format!("stat -c '%F %u' {path}; id -un; eval echo ~root");
         let seen = test.inside(id, &look).await;
         assert_eq!(seen, "regular file 0\nroot\n/home/agent", "{kind}");
@@ -540,7 +555,87 @@ async fn docker_only_reads_small_ordinary_files_of_root() {
     assert_eq!(running, "true");
 }
 
-/// They lie outside of what Docker counts, and only root can write to them.
+/// The next worker puts its helper in while programs run, and root could swap folders for links then.
+#[tokio::test]
+async fn all_programs_stand_still_while_docker_writes_into_a_container() {
+    let test = TestDocker::new();
+    let (sandbox, other) = (root(IMAGE), spec(IMAGE));
+    let count = "rm -f /tmp/n; (while :; do date +%s%N >> /tmp/n; done) >/dev/null 2>&1 &";
+    for one in [&sandbox, &other] {
+        test.backend.create(one).await.unwrap();
+    }
+    test.inside(&sandbox.id, count).await;
+    let events = async || {
+        let host = format!("label=swarm.host={}", test.host);
+        let filters = [
+            "--filter",
+            &host,
+            "--filter",
+            "event=pause",
+            "--filter",
+            "event=unpause",
+        ];
+        // Docker cuts "0s" to whole seconds, which leaves out what happened just now.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let now = format!("--until={}.{:09}", now.as_secs(), now.subsec_nanos());
+        let until = [&["events", "--since=10m", &now], &filters[..]].concat();
+        let format = ["--format", "{{.Action}} {{.Actor.Attributes.name}}"];
+        docker(&[&until[..], &format].concat()).await
+    };
+    assert_eq!(events().await, "");
+    let name = format!("swarm-{}", sandbox.id);
+    let expected = format!("pause {name}\nunpause {name}");
+    let next = Docker::new(&test.host, helpers());
+    for one in [&sandbox, &other] {
+        drop(next.connect(&one.id).await.unwrap());
+        // Only once for each worker, and never for others.
+        drop(next.connect(&one.id).await.unwrap());
+        assert_eq!(events().await, expected);
+    }
+    let running = "a=$(wc -l < /tmp/n); sleep 1; [ $(wc -l < /tmp/n) -gt $a ] && echo goes on";
+    assert_eq!(test.inside(&sandbox.id, running).await, "goes on");
+
+    // A worker that ended in between left it like this.
+    docker(&["pause", &name]).await;
+    let last = Docker::new(&test.host, helpers());
+    drop(last.connect(&sandbox.id).await.unwrap());
+    assert_eq!(test.inside(&sandbox.id, running).await, "goes on");
+}
+
+/// An image can name a user, and then Docker looks that up for each program. Older ones do it without
+/// a limit, so the sandbox gets no root there, and says why.
+#[tokio::test]
+async fn an_image_with_a_user_only_gives_root_with_a_newer_docker() {
+    let test = TestDocker::new();
+    let image = format!("swarm-test-user:{}", test.host.to_lowercase());
+    let make = format!("printf 'FROM {IMAGE}\\nUSER nobody\\n' | docker build -q -t {image} -");
+    let made = Command::new("sh").args(["-c", &make]).status().await;
+    assert!(made.unwrap().success());
+    // The same version decides whether root is on by itself.
+    let is_new = test.backend.readiness().await.root_warning.is_none();
+    let (sandbox, ordinary) = (root(&image), spec(&image));
+    for one in [&sandbox, &ordinary] {
+        test.backend.create(one).await.unwrap();
+    }
+    for found in test.backend.list().await.unwrap() {
+        let is_root = is_new && found.id == sandbox.id;
+        let user = if is_root { "0" } else { "1000" };
+        assert_eq!(test.inside(&found.id, "id -u").await, user);
+        assert_eq!(found.root, is_root);
+        // Nobody asked for root in the other one, so there is nothing to explain.
+        let explains = found
+            .no_root
+            .is_some_and(|why| why.contains("names a user"));
+        assert_eq!(explains, !is_new && found.id == sandbox.id);
+    }
+    for one in [&sandbox, &ordinary] {
+        test.backend.delete(&one.id).await.unwrap();
+    }
+    docker(&["image", "rm", &image]).await;
+}
+
+/// They lie outside of what Docker counts, and only root can write to them. While it runs, the
+/// worker needs Docker's own folder for that, which these tests can't see.
 #[tokio::test]
 async fn the_hosts_files_in_a_container_count_too() {
     let test = TestDocker::new();
@@ -552,7 +647,6 @@ async fn the_hosts_files_in_a_container_count_too() {
     let fill = "for f in hosts hostname resolv.conf; do
         head -c 20000000 /dev/zero >> /etc/$f || echo refused; done";
     assert_eq!(test.inside(id, fill).await, "");
-    assert!((60_000_000..80_000_000).contains(&used().await));
     // Also right after it was filled and stopped, and for the next worker.
     test.inside(id, "head -c 20000000 /dev/zero >> /etc/hosts")
         .await;

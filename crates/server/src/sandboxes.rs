@@ -78,6 +78,8 @@ pub struct Sandbox {
     machine_network: Option<NetworkKind>,
     /// Whether programs in it run as root, as its host said last. Missing until it did.
     root: Option<bool>,
+    /// Why not, although agents should be root there, in its host's words.
+    root_problem: String,
     /// That would be different after a reset.
     reset_changes_root: bool,
     /// What ran in it before it fell asleep, in words. Only while it sleeps or wakes up.
@@ -168,8 +170,9 @@ struct Row {
     replaces: bool,
     root: bool,
     has_root: Option<bool>,
-    machine_root: bool,
+    root_problem: String,
     machine_gives_root: bool,
+    image_prevents_root: bool,
     stopped_because: Option<Because>,
     network: Option<NetworkKind>,
     machine_network: Option<NetworkKind>,
@@ -182,21 +185,33 @@ struct Row {
     workspace: String,
 }
 
-/// Whether programs in new sandboxes of machine `m` on host `h` run as root. Only containers can.
+/// Whether programs in new sandboxes of machine `m` on host `h` run as root. Only containers can,
+/// and only if their host can do it. If that warns about it, someone has to choose it.
 macro_rules! gives_root {
     () => {
-        "(m.root AND EXISTS (
+        "(m.root <> 'off' AND EXISTS (
             SELECT 1 FROM jsonb_array_elements(h.backends) b
-            WHERE b->>'name' = m.backend AND b->'containers' = 'true'))"
+            WHERE b->>'name' = m.backend AND b->'containers' = 'true'
+                AND coalesce(b->>'rootProblem', '') = ''
+                AND (m.root = 'on' OR coalesce(b->>'rootWarning', '') = '')))"
+    };
+}
+
+/// Whether sandbox `s` has no root because of its image, and would still have that after a reset.
+macro_rules! image_prevents_root {
+    () => {
+        "(NOT coalesce(has_root, false) AND root_problem <> '' AND s.image = m.image)"
     };
 }
 
 const SANDBOX: &str = concat!(
     "SELECT s.*, host_id, m.network AS machine_network,
         h.direct AS host_direct, idle_minutes, most_awake_hours,
-        m.root AS machine_root, coalesce(tells_root, false) AND ",
+        coalesce(tells_root, false) AND ",
     gives_root!(),
-    " AS machine_gives_root
+    " AS machine_gives_root, ",
+    image_prevents_root!(),
+    " AS image_prevents_root
     FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id"
 );
 
@@ -262,7 +277,8 @@ impl Row {
             root: row.has_root,
             reset_changes_root: row
                 .has_root
-                .is_some_and(|has| has != row.machine_gives_root),
+                .is_some_and(|has| has != (row.machine_gives_root && !row.image_prevents_root)),
+            root_problem: row.root_problem,
             ended_programs: match state {
                 State::FallingAsleep | State::Asleep | State::Waking => {
                     explain_ended(row.ended_programs.as_deref())
@@ -304,6 +320,8 @@ pub struct Roots {
     still_root: i64,
     /// They don't yet, although new ones would.
     not_root_yet: i64,
+    /// New ones wouldn't either, because of their image.
+    no_root_by_image: i64,
 }
 
 /// A personal sandbox where a session could start.
@@ -469,7 +487,10 @@ impl Sandboxes {
             concat!(
                 "SELECT machine_id,
                      count(*) FILTER (WHERE has_root AND NOT ", gives_root!(), ") AS still_root,
-                     count(*) FILTER (WHERE NOT has_root AND ", gives_root!(), ") AS not_root_yet
+                     count(*) FILTER (WHERE NOT has_root AND ", gives_root!(), "
+                         AND NOT ", image_prevents_root!(), ") AS not_root_yet,
+                     count(*) FILTER (WHERE ", gives_root!(), "
+                         AND ", image_prevents_root!(), ") AS no_root_by_image
                  FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id
                  WHERE m.id = ANY($1) AND wanted <> 'deleted'
                  GROUP BY machine_id"
@@ -694,7 +715,7 @@ impl Sandboxes {
                  memory_mb, wanted, reported, replaces, root)
              SELECT id, $2, $3, $4, backend, image, cpu_millis, memory_mb, $5,
                  -- Its host has nothing to stop.
-                 CASE WHEN $5 = 'stopped' THEN $5 END, $6, root
+                 CASE WHEN $5 = 'stopped' THEN $5 END, $6, root <> 'off'
              FROM machines
              WHERE id = $1 AND backend IS NOT NULL
              RETURNING id",
@@ -935,7 +956,7 @@ impl Sandboxes {
             replaces: row.replaces,
             wanted_number: Some(row.wanted_number),
             // Someone may have turned it off while there was no room to make this one.
-            root: row.root && row.machine_root,
+            root: row.root && row.machine_gives_root,
         };
         let query = format!("{MACHINE} WHERE host_id = $1");
         let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -1160,8 +1181,11 @@ impl Sandboxes {
                 Status::Unspecified => continue,
             };
             // The database can't store that character, and would refuse the whole report.
-            let problem = report.problem.chars().filter(|&one| one != '\0');
-            let mut problem: String = problem.take(300).collect();
+            let short = |said: &str| -> String {
+                let said = said.chars().filter(|&one| one != '\0');
+                said.take(300).collect()
+            };
+            let mut problem = short(&report.problem);
             let mut reported = reported;
             if waiting.contains(&id) {
                 match reported {
@@ -1181,16 +1205,18 @@ impl Sandboxes {
                          THEN s.ended_programs END,
                      has_run = s.has_run OR $3 = 'running',
                      workspace = coalesce($8, s.workspace),
-                     has_root = coalesce($9, s.has_root)
+                     has_root = coalesce($9, s.has_root),
+                     root_problem = CASE WHEN $9 IS NULL THEN s.root_problem ELSE $10 END
                  FROM (
                      SELECT m.id, tells_networks IS NOT FALSE AND NOT $6 AS known
                      FROM machines m JOIN hosts h ON h.id = host_id WHERE host_id = $2
                  ) m, sandboxes before
                  WHERE s.id = $1 AND before.id = s.id AND m.id = s.machine_id
                      AND ($7::bigint IS NULL OR s.wanted_number = $7)
-                     AND ((s.reported, s.problem, s.workspace, s.has_root)
+                     AND ((s.reported, s.problem, s.workspace, s.has_root, s.root_problem)
                              IS DISTINCT FROM ($3, $4, coalesce($8, s.workspace),
-                                 coalesce($9, s.has_root))
+                                 coalesce($9, s.has_root),
+                                 CASE WHEN $9 IS NULL THEN s.root_problem ELSE $10 END)
                          OR known AND (s.network IS DISTINCT FROM $5 OR s.network_unknown))
                  RETURNING before.reported",
             )
@@ -1203,6 +1229,7 @@ impl Sandboxes {
             .bind(report.wanted_number)
             .bind(is_folder(&report.workspace).then_some(&report.workspace))
             .bind(report.root)
+            .bind(short(&report.root_problem))
             .fetch_optional(&mut *change)
             .await?;
             // Otherwise it may still run, while its host is too busy to say so.

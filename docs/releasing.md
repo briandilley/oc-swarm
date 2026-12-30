@@ -31,6 +31,14 @@ It gets the number that the beta was for. A pull request from `develop` to `main
 To know before that whether it will pass, open **Actions > Complete check > Run workflow** and choose `develop`. If that passes, the same
 commit isn't checked again. GitHub only shows that button once `main` has this workflow.
 
+## Look for new holes in Docker
+
+Before each stable version, and whenever you hear of one, a maintainer reads what is new since the date in
+[ADR 0071](adr/0071-agents-are-root-in-their-containers.md#which-versions-are-safe-enough), in the lists of advisories and the release notes that are linked there. The notes name holes that the lists don't have. If one fits root in our containers,
+raise the version at the top of `crates/worker/src/docker/root.rs`, and in [the guide](guide/hosts.md#if-the-hosts-docker-is-older), [the setup](guide/setup.md) and
+[the updates](guide/updates.md). In any case, add it to the list there, and change the date. Hosts with an older Docker then stop giving root
+to new sandboxes by themselves, once they have the new version, and their page says why.
+
 ## Choose a higher number
 
 The next version is the next patch, so betas of `0.1.1` follow the stable version `0.1.0`. For `0.2.0` instead, put this line into the message

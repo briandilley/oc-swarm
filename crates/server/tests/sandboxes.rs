@@ -516,6 +516,7 @@ async fn a_reset_sandbox_gets_the_network_that_is_chosen_now() {
 }
 
 async fn set_root(home: &Home, root: bool) {
+    let root = if root { "on" } else { "off" };
     done(
         home.alex
             .patch(&home.settings, json!({ "root": root }))
@@ -568,8 +569,6 @@ async fn stop_and_start(home: &Home, sandbox: &str) {
 async fn a_switch_of_root_counts_for_new_sandboxes_and_after_a_reset() {
     let home = Home::new().await;
     home.use_image(IMAGE).await;
-    // New machines have it on.
-    assert_eq!(home.alex.json(&home.settings).await["root"], true);
     let sandbox = personal(&home).await;
     if on_qemu() {
         assert!(!has_root(&home, &sandbox).await);
@@ -598,11 +597,14 @@ async fn a_switch_of_root_counts_for_new_sandboxes_and_after_a_reset() {
     let said = audit(&home.alex).await;
     let said = said.iter().filter(|entry| entry[3].contains("root in new"));
     let said: Vec<_> = said.map(|entry| &*entry[3]).collect();
-    let expected = [
-        "Agents aren't root in new containers",
-        "Agents are root in new containers",
-    ];
-    assert_eq!(said, expected);
+    let host = home.alex.json(&home.host).await;
+    let mut backends = host["backends"].as_array().unwrap().iter();
+    let docker = backends.find(|one| one["name"] == "docker").unwrap();
+    let on = match docker["rootWarning"].as_str().unwrap() {
+        "" => "Agents are root in new containers",
+        _ => "Agents are root in new containers, despite the host's warning",
+    };
+    assert_eq!(said, ["Agents aren't root in new containers", on]);
 }
 
 /// Its container only comes once there is room.
@@ -657,14 +659,15 @@ async fn sandboxes_from_before_only_get_root_with_a_reset() {
     home.inside(&sandbox, "echo kept > file").await;
     home.server.process.kill().await.unwrap();
     let before = "ALTER TABLE machines DROP COLUMN root;
-        ALTER TABLE sandboxes DROP COLUMN root, DROP COLUMN has_root;
+        ALTER TABLE sandboxes DROP COLUMN root, DROP COLUMN has_root, DROP COLUMN root_problem;
         ALTER TABLE hosts DROP COLUMN tells_root;
         DELETE FROM _sqlx_migrations WHERE version = 88";
     home.database.run(before).await;
     home.start_server_again().await;
     home.alex.wait_until_online(&home.host, true).await;
 
-    assert_eq!(home.alex.json(&home.settings).await["root"], true);
+    assert_eq!(home.alex.json(&home.settings).await["root"], "auto");
+    set_root(&home, true).await;
     wait_for_roots(&home, 0, 1).await;
     stop_and_start(&home, &sandbox).await;
     assert!(!has_root(&home, &sandbox).await);
@@ -1960,7 +1963,10 @@ async fn problems_are_explained() {
         "containers": true, "agentsProblem": null, "warning": "", "leastMemoryMb": 64, "networks": ["proxy"],
         // Nobody has checked there.
         "normalNetworkProblem": host_with["backends"][0]["normalNetworkProblem"],
-        "normalNetworkWarning": "", "proxyOnlyImages": [], "deviceProblem": ""
+        "normalNetworkWarning": "", "proxyOnlyImages": [], "deviceProblem": "",
+        // It depends on the version of Docker here.
+        "rootProblem": host_with["backends"][0]["rootProblem"],
+        "rootWarning": host_with["backends"][0]["rootWarning"]
     });
     assert_eq!(host_with["backends"][0], docker);
     // Also where it can't work, such as on a Mac, because it says why.

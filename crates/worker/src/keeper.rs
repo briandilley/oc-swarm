@@ -285,8 +285,8 @@ struct State {
     /// What it has, or may have any moment because it is just starting. Missing if its
     /// backend hasn't said yet.
     network: Option<NetworkKind>,
-    /// Whether programs run as root in it. Missing until there is one.
-    root: Option<bool>,
+    /// Whether programs run as root in it, and why not if they should. Missing until there is one.
+    root: Option<(bool, Option<String>)>,
 }
 
 /// What a sandbox should be, and how it should connect while it runs.
@@ -577,11 +577,11 @@ impl Work {
         self.states.get(id)?.network
     }
 
-    fn root_now(&self, id: &str) -> Option<bool> {
-        self.states.get(id)?.root
+    fn root_now(&self, id: &str) -> Option<(bool, Option<String>)> {
+        self.states.get(id)?.root.clone()
     }
 
-    fn set_found(&mut self, id: &str, network: NetworkKind, root: Option<bool>) {
+    fn set_found(&mut self, id: &str, network: NetworkKind, root: Option<(bool, Option<String>)>) {
         if let Some(state) = self.states.get_mut(id) {
             state.network = Some(network);
             state.root = root;
@@ -709,7 +709,7 @@ impl Work {
             };
             // One that never ran is made again.
             let made = found.filter(|found| found.condition != Condition::Incomplete);
-            let root = made.map(|found| found.root);
+            let root = made.map(|found| (found.root, found.no_root.clone()));
             self.take(step, sandbox, network, found, backend, &mut budget);
             self.set_found(
                 &id,
@@ -941,7 +941,12 @@ impl Work {
                     .map(|one| one.backend.folders(id).workspace)
                     .unwrap_or_default(),
                 program: self.daemon.sent.told(id),
-                root: state.root,
+                root: state.root.as_ref().map(|(root, _)| *root),
+                root_problem: state
+                    .root
+                    .as_ref()
+                    .and_then(|(_, why_not)| why_not.clone())
+                    .unwrap_or_default(),
             }
         };
         SandboxReports {

@@ -52,6 +52,8 @@ const joined: HostDetails = {
       normalNetworkWarning: "",
       proxyOnlyImages: [],
       deviceProblem: "",
+      rootProblem: "",
+      rootWarning: "",
     },
   ],
   unowned: { count: 0, diskBytes: 0, mark: "" },

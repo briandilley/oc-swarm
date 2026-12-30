@@ -9,7 +9,6 @@ import {
   NumberInput,
   Radio,
   Select,
-  Switch,
   Stack,
   Table,
   Text,
@@ -34,6 +33,7 @@ import {
   type MachineSettings,
   type MachineUsage,
   type Person,
+  type RootChoice,
   request,
   type System,
   SYSTEMS,
@@ -1089,10 +1089,25 @@ function aboutNetwork({ host, backend, network, publicInternet, destinations, st
   return `${start} can only connect to ${count} approved ${count === 1 ? "destination" : "destinations"}.`
 }
 
+const PACKAGES = [
+  { value: "auto", label: "Automatic" },
+  { value: "on", label: "On" },
+  { value: "off", label: "Off" },
+]
+
+function aboutPackages(root: RootChoice, backend: Backend, isStuck: boolean) {
+  const none = "They only have the system packages that the image has."
+  if (root === "off") return `Agents aren't root in their containers. ${none}`
+  if (isStuck) return `Agents aren't root in their containers, because this host can't do that yet. ${none}`
+  if (root === "auto" && backend.rootWarning)
+    return `Agents aren't root in their containers, because this host's ${backend.label} isn't safe enough for that. ${none}`
+  return `Agents are root in their containers, so they can install system packages. A mistake in Linux or ${backend.label} can then reach further. For people who don't trust each other, use virtual machines.`
+}
+
 /** Whether agents may install system packages. Only containers have the choice. */
 function SystemPackages({ machine, path }: { machine: MachineSettings; path: string }) {
-  const { host, root, stillRoot, notRootYet } = machine
-  const change = useChange((root: boolean) => request("PATCH", path, { root }))
+  const { host, root, stillRoot, notRootYet, noRootByImage } = machine
+  const change = useChange((root: RootChoice) => request("PATCH", path, { root }))
   const backend = host.backends.find(({ name }) => name === machine.backend)
   // Containers from before a machine changed to something else keep it too.
   const still = stillRoot > 0 && (
@@ -1103,35 +1118,54 @@ function SystemPackages({ machine, path }: { machine: MachineSettings; path: str
     </Alert>
   )
   if (!backend?.containers) return still
+  const { rootProblem, rootWarning, label } = backend
+  const isStuck = host.tellsRoot === false || rootProblem !== ""
+  const choose = (root: RootChoice) => {
+    if (root !== "on" || !rootWarning) return change.mutate(root)
+    confirm({ title: "Let agents be root anyway?", text: rootWarning, action: "Turn on anyway", run: () => change.mutate(root) })
+  }
   return (
     <>
       <Divider />
-      <Setting
-        title="System packages"
-        about={
-          root
-            ? `Agents are root in their containers, so they can install system packages. A mistake in Linux or ${backend.label} can then reach further. For people who don't trust each other, use virtual machines.`
-            : "Agents aren't root in their containers. They only have the system packages that the image has."
-        }
-      >
-        <Switch
-          aria-label="Agents can install system packages"
-          checked={root}
+      <Setting title="System packages" about={aboutPackages(root, backend, isStuck)}>
+        <Select
+          aria-label="System packages"
+          w={140}
+          data={PACKAGES}
+          value={root}
           disabled={change.isPending}
-          onChange={(event) => change.mutate(event.currentTarget.checked)}
+          onChange={(value) => choose(value as RootChoice)}
+          allowDeselect={false}
         />
       </Setting>
-      {root && host.tellsRoot === false && (
+      {root !== "off" && rootProblem && (
+        <Alert color="yellow" mb="sm">
+          {rootProblem}
+        </Alert>
+      )}
+      {root !== "off" && rootWarning && !isStuck && (
+        <Alert color="yellow" mb="sm">
+          {rootWarning}
+          {root === "auto" && " To let agents be root anyway, choose On."}
+        </Alert>
+      )}
+      {root !== "off" && host.tellsRoot === false && (
         <Alert color="yellow" mb="sm">
           This host needs an update first. Its worker is too old for this, so agents aren't root in any sandbox here yet.
         </Alert>
       )}
       {still}
-      {root && notRootYet > 0 && (
+      {notRootYet > 0 && (
         <Text size="sm" c="dimmed" pb="sm">
           {notRootYet === 1
             ? "Agents aren't root in 1 sandbox from before. That changes once its owner resets it, which deletes everything in it."
             : `Agents aren't root in ${notRootYet} sandboxes from before. That changes once their owners reset them, which deletes everything in them.`}
+        </Text>
+      )}
+      {noRootByImage > 0 && (
+        <Text size="sm" c="dimmed" pb="sm">
+          Agents aren't root in {noRootByImage === 1 ? "1 sandbox" : `${noRootByImage} sandboxes`}, because the image has USER in
+          its Dockerfile. That needs a newer {label} on this host, or an image without it.
         </Text>
       )}
     </>

@@ -254,6 +254,8 @@ impl Backend for Qemu {
             normal_network: NormalNetwork::default(),
             proxy_only_images: image::without_network(&self.folder),
             device_problem: self.device_problem(),
+            root_problem: None,
+            root_warning: None,
             most: None,
         }
     }
@@ -288,6 +290,7 @@ impl Backend for Qemu {
                 network,
                 // It has one, but nothing of its owner's runs as that.
                 root: false,
+                no_root: None,
                 condition,
                 problem: lost.then_some(MAY_BE_LOST),
             });
