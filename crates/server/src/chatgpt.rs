@@ -239,6 +239,8 @@ struct Own {
     signed_in: bool,
     /// Whether it is the right account is still open, so it says nothing about others.
     unsure: bool,
+    /// The page asks them about that now.
+    asks: bool,
     /// The person's machines there.
     machines: Vec<String>,
 }
@@ -553,7 +555,7 @@ impl Plans {
     async fn own_chatgpt(&self, by: &SignedIn) -> sqlx::Result<Vec<Own>> {
         sqlx::query_as(
             "SELECT login_id, p.plan_id, plan_name, host_id, p.agent_id, p.signing_out,
-                 used, p.signed_in, l.unsure, ARRAY(
+                 used, p.signed_in, l.unsure, p.unsure AS asks, ARRAY(
                      SELECT m.name FROM machines m JOIN runners r ON r.machine_id = m.id
                      WHERE m.host_id = p.host_id AND r.user_id = p.owner_id ORDER BY lower(m.name))
                      AS machines
@@ -586,7 +588,7 @@ impl Plans {
         let (ones, others) = (of(one), of(other));
         if ones.is_empty() || others.is_empty() {
             let of_both = |own: &&Own| own.plan_id == one || own.plan_id == other;
-            let is_open = own.iter().filter(of_both).any(|own| own.unsure);
+            let is_open = own.iter().filter(of_both).any(|own| own.asks);
             return Ok(Denied::unavailable(if is_open {
                 STILL_OPEN
             } else {

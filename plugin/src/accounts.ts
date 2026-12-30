@@ -31,8 +31,8 @@ const EVERY = 1_000
 const SIGNED_IN = "Signed in to ChatGPT"
 
 type Account = { id: string; name: string }
-/** The computer where someone signs in, and whether the account has no login there yet. */
-type There = Place & { isNew: boolean }
+/** The computer where someone signs in, whether the account has no login there yet, and whether it has none anywhere. */
+type There = Place & { isNew: boolean; isFirst: boolean }
 
 /** Shows the person's accounts, and signs them in to one of those or another one. */
 export async function openAccounts(helpers: Helpers) {
@@ -66,7 +66,7 @@ export async function openAccounts(helpers: Helpers) {
   if (!machine) return tell(`You can't sign in to ${name}`, spot.why ?? "")
   if (!(await agrees(helpers))) return
   await patiently(ask((access) => startChatgpt(access, chosen.id, machine.id)))
-  const done = await signIn(helpers, chosen, { name: spot.name, machine, isNew: !login })
+  const done = await signIn(helpers, chosen, { name: spot.name, machine, isNew: !login, isFirst: false })
   if (done) await tell(SIGNED_IN, done.said)
 }
 
@@ -79,7 +79,7 @@ export async function signInThere(helpers: Helpers, { id, name }: Account, machi
   if (!where || !(await agrees(helpers))) return
   await patiently(ask((access) => startChatgpt(access, id, machine)))
   const isNew = !loginOn(plan?.logins ?? [], id, machine)
-  const done = await signIn(helpers, { id, name }, { name: where.name, machine: { id: machine }, isNew })
+  const done = await signIn(helpers, { id, name }, { name: where.name, machine: { id: machine }, isNew, isFirst: false })
   if (done) context.ui.toast.show({ title: SIGNED_IN, message: done.said, variant: "success" })
   return done?.account
 }
@@ -104,7 +104,7 @@ async function addAccount(helpers: Helpers, hasOthers: boolean) {
   const named = await nameIt(helpers, "What should this account be called?", place, hasOthers ? "" : "ChatGPT", add)
   if (!named) return
   const account = { id: named.added.id, name: named.name }
-  for (let there: There = { ...place, isNew: true }; ; ) {
+  for (let there: There = { ...place, isNew: true, isFirst: true }; ; ) {
     const done = await signIn(helpers, account, there)
     if (!done) return
     // It got the login of another account, or became one of its own.
@@ -126,7 +126,7 @@ async function nextFor(helpers: Helpers, id: string): Promise<There | undefined>
   const { all, computers } = await helpers.patiently(look(helpers))
   const plan = all.find((one) => one.id === id)
   for (const { name, login, machine } of plan ? spotsOf(plan, computers) : [])
-    if (machine && !login) return { name, machine, isNew: true }
+    if (machine && !login) return { name, machine, isNew: true, isFirst: false }
   return undefined
 }
 
@@ -145,7 +145,7 @@ async function agrees({ context, privacy }: Helpers) {
 /** Returns the account that agents can use there now, and what to say about it. */
 async function signIn(helpers: Helpers, plan: Account, there: There): Promise<{ account: Account; said: string } | undefined> {
   const { ask, patiently, tell, signal } = helpers
-  const { isNew } = there
+  const { isNew, isFirst } = there
   const machine = there.machine.id
   // Nothing of it is needed if they change their mind. Their other computers keep theirs.
   const cancel = async () => {
@@ -161,7 +161,7 @@ async function signIn(helpers: Helpers, plan: Account, there: There): Promise<{ 
     const port = listener?.port
     const { address } = await patiently(ask((access) => linkToChatgpt(access, plan.id, machine, port)))
     let wrong = ""
-    const link = checkLink(address, { isNew, port }, (part) => (wrong = part))
+    const link = checkLink(address, { isNew: isFirst, port }, (part) => (wrong = part))
     if (!link) {
       await cancel()
       await tell(

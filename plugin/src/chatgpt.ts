@@ -82,7 +82,8 @@ export function checkLink(
     if (!fits?.(value)) return refused(fits ? name : "a part that doesn't belong there"), undefined
   }
   for (const name of Object.keys(PARTS)) if (!found.has(name)) return refused(name), undefined
-  // Someone who never signed in to this account here can't have a client yet.
+  // Someone who never signed in to this account anywhere can't have a client yet. Whether another computer's
+  // is used too is up to the server, which can be newer than this.
   const registers = found.get("client_id") === NEW_CLIENT
   if (registers !== found.has("agent_name_hint") || (expected.isNew && !registers)) return refused("client_id"), undefined
   const { port } = expected

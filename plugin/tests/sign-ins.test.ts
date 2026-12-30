@@ -75,11 +75,11 @@ const server: Server = createServer(async (request, response) => {
     return say({ id: "new" })
   }
   if (what === "start") {
-    if (!row) rows.push({ id, name: rows.find((one) => one.id === id)!.name, on: there, signedIn: false, more: { isNew: true } })
+    if (!row) rows.push({ id, name: rows.find((one) => one.id === id)!.name, on: there, signedIn: false })
     return say(null)
   }
   assert.ok(row, `there is no login for ${path}`)
-  if (what === "link") return say({ address: link(given.port, id === "new" || Boolean((row.more as { isNew?: boolean })?.isNew)) })
+  if (what === "link") return say({ address: link(given.port, !rows.some((one) => one.id === id && one.signedIn)) })
   if (what === "remove") {
     rows = rows.filter((one) => one !== row)
     return say(null)
