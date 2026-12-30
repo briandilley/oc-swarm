@@ -1,0 +1,149 @@
+/* A tree from left to right, or indented where that doesn't fit. Every line belongs to the entry that it leads to, so
+   entries have no margin between them, only padding. */
+
+.map {
+  --line: 2px solid light-dark(var(--mantine-color-gray-4), var(--mantine-color-dark-3));
+  /* Where lines meet a box, from its top. */
+  --join: 22px;
+  --gap: 6px;
+  --reach: 20px;
+  container-type: inline-size;
+}
+
+.map ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.entry {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  padding-block: var(--gap);
+}
+
+.box {
+  position: relative;
+  flex: none;
+  width: 210px;
+  padding: 10px 12px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-inline-start: 4px solid var(--state, var(--mantine-color-default-border));
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-default);
+}
+
+.host {
+  width: 250px;
+}
+
+.root {
+  width: 148px;
+}
+
+.person {
+  width: 184px;
+  padding-block: 7px;
+}
+
+.next {
+  position: relative;
+  min-width: 0;
+  /* The first line starts at the middle of the box before. */
+  margin-block-start: calc(-1 * var(--gap)) !important;
+  padding-inline-start: var(--reach) !important;
+}
+
+/* From the box before to the line that goes down. */
+.next::before {
+  content: "";
+  position: absolute;
+  inset-block-start: calc(var(--gap) + var(--join));
+  inset-inline-start: 0;
+  width: var(--reach);
+  border-block-start: var(--line);
+}
+
+.next > .entry {
+  padding-inline-start: var(--reach);
+}
+
+.next > .entry::before {
+  content: "";
+  position: absolute;
+  inset-block-start: calc(var(--gap) + var(--join));
+  inset-inline-start: 0;
+  width: var(--reach);
+  border-block-start: var(--line);
+}
+
+.next > .entry::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-inline-start: var(--line);
+}
+
+.next > .entry:first-child::after {
+  inset-block-start: calc(var(--gap) + var(--join));
+}
+
+.next > .entry:last-child::after {
+  inset-block-end: auto;
+  height: calc(var(--gap) + var(--join) + 2px);
+}
+
+.next > .entry:first-child:last-child::after {
+  display: none;
+}
+
+/* All four columns need this much. */
+@container (max-width: 911px) {
+  .entry {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .box {
+    width: auto;
+    max-width: 420px;
+  }
+
+  .next {
+    margin-block-start: 0 !important;
+    margin-inline-start: 14px !important;
+    padding-inline-start: 0 !important;
+  }
+
+  .next::before {
+    display: none;
+  }
+
+  .next > .entry {
+    padding-inline-start: 16px;
+  }
+
+  .next > .entry::before {
+    width: 16px;
+  }
+
+  /* The line begins under the box before. */
+  .next > .entry:first-child::after {
+    inset-block-start: calc(-1 * var(--gap));
+  }
+
+  .next > .entry:last-child::after {
+    height: calc(var(--gap) + var(--join) + 2px);
+  }
+
+  .next > .entry:first-child:last-child::after {
+    display: block;
+    height: calc(2 * var(--gap) + var(--join) + 2px);
+  }
+
+  .entry > .next {
+    margin-block-start: var(--gap) !important;
+  }
+}

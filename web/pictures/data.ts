@@ -12,6 +12,7 @@ import type {
   HostPrograms,
   HostWithMachines,
   Machine,
+  MachineSettings,
   MachineSetup,
   Model,
   ModelServer,
@@ -19,6 +20,7 @@ import type {
   OpenSession,
   PartOfCheck,
   Personal,
+  PersonOn,
   PlanTask,
   ProgramOnHost,
   Protocol,
@@ -427,15 +429,51 @@ export const host = (number: number, name: string, used: { processors: number; c
   machines,
   taken: nothing,
 })
-const hosts = [
-  host(80, "Attic", null, [machineOn(id(80), id(13), "Old laptop", "docker")]),
-  host(81, "Garage", { processors: 8, cpu: 6, memory: [9, 32], disk: [412, 512] }, [machineOn(id(81), GARAGE, "Garage server", "docker")]),
-  host(82, "GPU box", { processors: 32, cpu: 38, memory: [71, 128], disk: [930, 2048] }, []),
-  host(83, "Tower", { processors: 24, cpu: 57, memory: [41, 64], disk: [350, 1024] }, [
-    machineOn(id(83), TOWER, "Linux tower", "docker"),
-    machineOn(id(83), TEST_VMS, "Test VMs", "qemu"),
-  ]),
+/** Who has how many sandboxes on a machine, and how many of them run. */
+const has = (person: number, username: string, takenSandboxes: number, takenRunning: number): PersonOn => ({
+  id: id(person),
+  username,
+  access: true,
+  exception: false,
+  sandboxes: 4,
+  running: 3,
+  takenSandboxes,
+  takenRunning,
+})
+const alexHas = (sandboxes: number, running: number) => has(111, "alex", sandboxes, running)
+const rileyHas = (sandboxes: number, running: number) => has(113, "riley", sandboxes, running)
+/** Each running sandbox counts with all that it may use. */
+const usedBy = (machine: MachineSetup, people: PersonOn[]) => {
+  const sum = (of: "takenSandboxes" | "takenRunning") => people.reduce((all, one) => all + one[of], 0)
+  const running = sum("takenRunning")
+  const taken = { sandboxes: sum("takenSandboxes"), running, cpuMillis: running * machine.cpuMillis, memoryMb: running * machine.memoryMb, storageBytes: null }
+  return { machine: { ...machine, taken }, people }
+}
+const inUse = [
+  usedBy(machineOn(id(80), id(13), "Old laptop", "docker"), [alexHas(1, 0)]),
+  usedBy(machineOn(id(81), GARAGE, "Garage server", "docker"), [alexHas(1, 1), rileyHas(1, 0)]),
+  usedBy(machineOn(id(83), TOWER, "Linux tower", "docker"), [alexHas(1, 1), rileyHas(2, 2)]),
+  usedBy(machineOn(id(83), TEST_VMS, "Test VMs", "qemu"), [alexHas(0, 0), rileyHas(1, 1)]),
 ]
+const machinesOf = (host: number) => inUse.map(({ machine }) => machine).filter(({ hostId }) => hostId === id(host))
+const hosts = [
+  host(80, "Attic", null, machinesOf(80)),
+  host(81, "Garage", { processors: 8, cpu: 6, memory: [9, 32], disk: [412, 512] }, machinesOf(81)),
+  host(82, "GPU box", { processors: 32, cpu: 38, memory: [71, 128], disk: [930, 2048] }, []),
+  host(83, "Tower", { processors: 24, cpu: 57, memory: [41, 64], disk: [350, 1024] }, machinesOf(83)),
+]
+/** The page of each machine, which also says who has sandboxes there. */
+const machinePages = Object.fromEntries(
+  inUse.map(({ machine, people }) => [
+    `GET /hosts/${machine.hostId}/machines/${machine.id}`,
+    {
+      ...machine,
+      host: hosts.find(({ id }) => id === machine.hostId)!,
+      access: people.map(({ id, username }) => ({ holder: `person-${id}`, name: username })),
+      people,
+    } satisfies MachineSettings,
+  ]),
+)
 
 const PARTS: PartOfCheck["part"][] = ["packages", "fits", "basics", "sandbox", "claude", "chatgpt", "back"]
 const runs = ({ id, name, online }: HostWithMachines, more: Partial<ProgramOnHost> = {}): ProgramOnHost => ({
@@ -499,6 +537,7 @@ const both = {
   "GET /model-servers": modelServers,
   "GET /model-hosts": [],
   "GET /hosts": hosts,
+  ...machinePages,
   "GET /programs": programs,
   "GET /agent-text": agentText,
   "POST /agent-text/preview": preview,

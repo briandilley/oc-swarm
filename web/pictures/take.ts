@@ -76,7 +76,16 @@ const PICTURES: Record<string, Picture> = {
   },
   plan: { as: riley, path: `/plans/${PLAN}`, shows: "Approve and start" },
   "shared-models": { as: alex, path: "/shared-models", shows: "gpt-oss 120B" },
-  hosts: { as: alex, path: "/hosts", shows: "Tower" },
+  hosts: {
+    as: alex,
+    path: "/hosts",
+    shows: "Tower",
+    height: 836,
+    first: async (page) => {
+      await press(page, "People on Linux tower")
+      await page.getByRole("link", { name: "riley" }).waitFor()
+    },
+  },
   "opencode-versions": {
     as: alex,
     path: "/hosts/opencode",
