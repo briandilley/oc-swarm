@@ -81,6 +81,8 @@ const MEASURE_TIMEOUT: Duration = Duration::from_secs(10);
 const MEASURE_AT_ONCE: usize = 4;
 /// Docker itself gives up on a kill after ten seconds, but not on every one.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long programs may stand still while something is copied before their owner hears of it.
+const STILL_LIMIT: Duration = Duration::from_secs(30);
 const CANNOT_STOP: &str = "Docker can't stop this sandbox. The worker keeps trying. If that \
      doesn't help, an administrator has to restart the host's computer.";
 /// Without any progress.
@@ -102,6 +104,9 @@ pub struct Docker {
     moves: Problems,
     devices: Arc<device::Devices>,
     hidden: Arc<root::Hidden>,
+    /// Since when this worker sees that the programs of a container stand still.
+    still: sync::Mutex<HashMap<String, Instant>>,
+    still_limit: Duration,
     /// What Docker said last about its version and those of its parts.
     version: sync::Mutex<Option<Box<SystemVersion>>>,
     /// Called whenever there is a sandbox with the normal network.
@@ -123,6 +128,8 @@ impl Docker {
             network: network::Network::new(host, programs.clone(), network::CHECK_EVERY),
             devices: Arc::new(device::Devices::new(host, programs.clone())),
             hidden: Arc::default(),
+            still: sync::Mutex::default(),
+            still_limit: STILL_LIMIT,
             version: sync::Mutex::default(),
             programs,
             naming: sync::Mutex::default(),
@@ -160,6 +167,12 @@ impl Docker {
     /// For tests of a Docker that is stuck.
     pub fn stopping_within(mut self, time: Duration) -> Self {
         self.stop_timeout = time;
+        self
+    }
+
+    /// For tests of a Docker that takes long to copy something.
+    pub fn standing_still_within(mut self, time: Duration) -> Self {
+        self.still_limit = time;
         self
     }
 
@@ -498,24 +511,32 @@ impl Docker {
     /// be older than this worker, and its helper with it.
     async fn fill_running(&self, container: &str, as_root: bool) -> Result<(), Failure> {
         let filled = self.filled(container);
-        let fill = async || {
-            self.wait_for_first_program(container).await?;
-            if !as_root {
-                return self.fill(container, None).await;
-            }
-            let api = self.api().await?.clone();
-            let archive = archive(&self.programs, processor(&api).await?, None)?;
-            let (alone, container) = (self.naming_lock(container), container.to_owned());
-            // Goes on by itself if nobody waits any more, and the next one waits for the lock.
-            let work = tokio::spawn(async move {
+        if filled.initialized() {
+            return Ok(());
+        }
+        if !as_root {
+            let fill = async || {
+                self.wait_for_first_program(container).await?;
+                self.fill(container, None).await
+            };
+            return filled.get_or_try_init(fill).await.copied();
+        }
+        self.wait_for_first_program(container).await?;
+        let api = self.api().await?.clone();
+        let archive = archive(&self.programs, processor(&api).await?, None)?;
+        let (alone, container) = (self.naming_lock(container), container.to_owned());
+        // Goes on by itself if nobody waits any more. It also notes itself that it is done, so whoever comes
+        // next doesn't have to do it again.
+        let work = tokio::spawn(async move {
+            let copy = async || {
                 let _alone = alone.lock().await;
                 // Usually for a tenth of a second.
                 let copy = upload(&api, &container, archive);
                 root::copy_while_paused(&api, &container, copy).await
-            });
-            work.await.context("filling a container")?
-        };
-        filled.get_or_try_init(fill).await.copied()
+            };
+            filled.get_or_try_init(copy).await.copied()
+        });
+        work.await.context("filling a container")?
     }
 
     /// Docker says that a container runs shortly before its first program does. That one is the
@@ -606,6 +627,22 @@ impl Docker {
         }
     }
 
+    /// The containers with root whose programs stand still for longer than they should.
+    fn stand_still(&self, containers: &[ContainerSummary]) -> HashSet<String> {
+        let paused =
+            |one: &&ContainerSummary| root::is_root(one) && one.state == Some(State::PAUSED);
+        let paused = containers.iter().filter(paused);
+        let mut paused: HashSet<_> = paused.filter_map(|one| one.id.clone()).collect();
+        let mut still = self.still.lock().unwrap_or_else(PoisonError::into_inner);
+        still.retain(|container, _| paused.contains(container));
+        paused.retain(|container| {
+            let since = still.entry(container.clone()).or_insert_with(Instant::now);
+            // They also do for a moment while something is copied.
+            !self.is_busy(container) || since.elapsed() >= self.still_limit
+        });
+        paused
+    }
+
     /// Whether something of this worker holds that lock.
     fn is_busy(&self, container: &str) -> bool {
         let locks = self.naming.lock().unwrap_or_else(PoisonError::into_inner);
@@ -676,13 +713,12 @@ impl Backend for Docker {
         };
         // Once Docker is new enough, it would be root after a reset.
         let no_root = no_root.as_ref().and_then(root::problem_with_user);
+        let still = self.stand_still(&containers);
         let mut known = HashSet::new();
         let describe = |container: ContainerSummary| {
             let no_root = no_root.clone().filter(|_| names_user(&container));
             let (network, root) = (network_of(&container), root::is_root(&container));
-            let own = container.id.as_deref().unwrap_or_default();
-            // They also do for a moment while something is copied.
-            let stands_still = root && container.state == Some(State::PAUSED) && !self.is_busy(own);
+            let stands_still = container.id.is_some_and(|own| still.contains(&own));
             let mut labels = container.labels?;
             let earlier_setup = labels.get(EARLIER_SETUP).is_some_and(|value| value == "1");
             let id = labels.remove(SANDBOX)?;

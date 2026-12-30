@@ -1132,6 +1132,48 @@ async fn nothing_goes_on_with_root_while_docker_may_still_copy() {
     assert_eq!(helper.shell("id -u").await.0, "0\n");
 }
 
+/// Docker can take long for this, and whoever connected may be gone by then.
+#[tokio::test]
+async fn a_slow_copy_shows_and_is_only_done_once() {
+    let (test, slow) = (TestDocker::new(), SlowDocker::new());
+    let limit = Duration::from_secs(2);
+    let worker = Docker::new(&test.host, helpers()).at(slow.api(120).await);
+    let worker = worker.standing_still_within(limit);
+    let sandbox = with_root(spec(IMAGE));
+    let id = &sandbox.id;
+    patiently(async || {
+        test.backend.delete(id).await?;
+        test.backend.create(&sandbox).await
+    })
+    .await;
+    let problem = async || {
+        let all = patiently(async || worker.list().await).await;
+        all.iter().find(|found| found.id == *id).unwrap().problem
+    };
+    slow.hold_the_next();
+    tokio::select! {
+        _ = worker.connect(id) => panic!("it connected while Docker still copies something"),
+        () = slow.holds_one() => {}
+    }
+    assert!(is_paused(id).await);
+    assert_eq!(problem().await, None);
+    sleep(limit).await;
+    assert!(problem().await.unwrap().contains("stand still"));
+
+    slow.let_go();
+    let goes_on = async {
+        while is_paused(id).await {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), goes_on).await.unwrap();
+    assert_eq!(problem().await, None);
+    // Nothing is copied again, so this one stays unused.
+    slow.hold_the_next();
+    drop(patiently(async || worker.connect(id).await).await);
+    assert!(slow.seen.borrow().hold);
+}
+
 /// Someone could stop and start it right then.
 #[tokio::test]
 async fn a_sandbox_with_root_only_starts_once_docker_has_copied_everything() {

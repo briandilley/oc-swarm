@@ -89,7 +89,7 @@ known mistakes of Docker. **So the worker doesn't let Docker look at anything th
 **Docker keeps programs still until it has copied.** It does one thing at a time with a container, so an early request to let them go on waits. We tried that
 with 28.1.1 and 29.10.2, also with a client that goes away in the middle: Docker then stops writing. The source of 20.10.9 has the same lock. What is left is a
 request that Docker hasn't begun when the worker gives up on it. So without an answer, the programs stay still. The worker tries again every few seconds, and
-the sandbox's page says so until it worked.
+the sandbox's page says so until it worked. It also says so if Docker takes longer than 30 seconds to copy.
 
 A request that got no answer usually waits for the container's lock already. Go lets those that wait longest go first, so it is over before a
 later try lets the programs go on. What remains is one that hasn't even come that far by then. It would also do harm without its client,
