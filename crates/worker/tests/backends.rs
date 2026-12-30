@@ -843,6 +843,8 @@ struct SlowDocker {
 struct Seen {
     /// The next file is to be held back.
     hold: bool,
+    /// The next request with this in its address too.
+    hold_with: Option<&'static str>,
     held: bool,
     let_go: bool,
     /// Docker has answered that it saved what was held back.
@@ -919,9 +921,13 @@ impl SlowDocker {
                         }
                         continue;
                     }
-                    if request.starts_with(b"PUT ") && seen.borrow().hold {
+                    let file = request.starts_with(b"PUT ") && seen.borrow().hold;
+                    let with = seen.borrow().hold_with;
+                    if file || with.is_some_and(|with| address_of(request).contains(with)) {
                         held = true;
-                        seen.send_modify(|seen| (seen.hold, seen.held) = (false, true));
+                        seen.send_modify(|seen| {
+                            (seen.hold, seen.hold_with, seen.held) = (false, None, true);
+                        });
                         let mut seen = seen.subscribe();
                         seen.wait_for(|seen| seen.let_go).await.unwrap();
                     } else if !asked && !held {
@@ -990,12 +996,15 @@ impl SlowDocker {
     }
 }
 
-/// Whether a request is for something with this at the end of its address.
-fn is_for(request: &[u8], path: &str) -> bool {
+fn address_of(request: &[u8]) -> String {
     let line = request.split(|&byte| byte == b'\r').next();
     let line = String::from_utf8_lossy(line.unwrap_or_default());
-    let address = line.split(' ').nth(1).unwrap_or_default();
-    address
+    line.split(' ').nth(1).unwrap_or_default().into()
+}
+
+/// Whether a request is for something with this at the end of its address.
+fn is_for(request: &[u8], path: &str) -> bool {
+    address_of(request)
         .split('?')
         .next()
         .unwrap_or_default()
@@ -1178,6 +1187,40 @@ async fn no_new_device_after_docker_got_too_old_for_root() {
     };
     timeout(Duration::from_secs(60), gave_up).await.unwrap();
     assert_eq!(other.seen.borrow().started_in(container), 2);
+}
+
+/// The worker can connect to a sandbox again while it still makes a device for the connection before.
+#[tokio::test]
+async fn only_one_connection_at_a_time_makes_a_device() {
+    let (test, slow) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(slow.api(120).await);
+    let sandbox = with_root(spec(IMAGE));
+    let id = &sandbox.id;
+    patiently(async || {
+        test.backend.delete(id).await?;
+        test.backend.create(&sandbox).await
+    })
+    .await;
+    let container = &look(id, "{{.Id}}").await;
+    slow.seen
+        .send_modify(|seen| seen.hold_with = Some("name=swarm-device-"));
+    tokio::select! {
+        _ = worker.connections(id) => panic!("it didn't wait for its device"),
+        () = slow.holds_one() => {}
+    }
+    // Nobody waits for the first one any more, but it isn't done yet.
+    let second = async { worker.connections(id).await.unwrap() };
+    let let_go = async {
+        slow.is_all_that_is_left().await;
+        assert_eq!(slow.seen.borrow().started_in(container), 1);
+        slow.let_go();
+    };
+    let (_connections, ()) = tokio::join!(second, let_go);
+    assert_eq!(slow.seen.borrow().started_in(container), 2);
+    // The first one took nothing away from the second.
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(test.inside(id, HAS_DEVICE).await, "yes");
+    assert_eq!(worker.readiness().await.device_problem, None);
 }
 
 const HAS_DEVICE: &str = "grep -q net0 /proc/net/route && echo yes || echo no";

@@ -67,7 +67,7 @@ any more: root can end it, or put another program in its place, and use the devi
 **That gives it no other site.** The other end of the device leads only to whoever holds it, and from there each connection still has to be asked of
 the worker, by name. A test takes the device as root and tries. What it does give is a way to send packets of any kind into the network
 code of the host's Linux. Before, that took a mistake in our helper first. If the helper is gone, the sandbox goes on with only the proxy, and the
-worker makes a new device after a pause that grows to a minute. The pause also counts if root ends the worker's whole connection, and only a start of the sandbox ends it.
+worker makes a new device after a pause that grows to a minute. The pause also counts if root ends the worker's whole connection, and only a start of the sandbox ends it. Only one connection at a time makes a device for a sandbox.
 
 A second container that holds the device would prevent this. It would double the containers on each host, and it protects only from
 mistakes in Linux, for which there are virtual machines.

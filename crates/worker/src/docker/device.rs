@@ -32,7 +32,9 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use super::{HELPER, HOST, SANDBOX, attach, confined, explain, is_missing, network};
+use super::{
+    HELPER, HOST, Locks, SANDBOX, attach, confined, explain, is_missing, lock_of, network,
+};
 use crate::backend::{Failure, Io, Programs, System};
 
 /// On the containers that only make a device, and on their image.
@@ -92,6 +94,9 @@ pub struct Devices {
     /// Taken alone to remove the image or to make a new one.
     image: RwLock<()>,
     places: Semaphore,
+    /// Held by whoever waits to make a container's device or makes it, but not while that is in use. The
+    /// worker can connect again before it has given up on the connection before.
+    turns: Locks,
     /// Why containers don't have one right now.
     problems: Mutex<HashMap<String, &'static str>>,
     /// By container and not by connection, because root in there can also end that one, and the next
@@ -107,6 +112,7 @@ impl Devices {
             tun: TUN.into(),
             image: RwLock::default(),
             places: Semaphore::new(AT_ONCE),
+            turns: Locks::default(),
             problems: Mutex::default(),
             pauses: Mutex::default(),
         }
@@ -206,6 +212,10 @@ impl Devices {
         mut tried: Option<oneshot::Sender<bool>>,
     ) {
         loop {
+            let turn = tokio::select! {
+                turn = lock_of(&self.turns, &container).lock_owned() => turn,
+                () = programs.closed() => break,
+            };
             let left = self.left(&container);
             if left >= START_TIMEOUT
                 && let Some(tried) = tried.take()
@@ -224,23 +234,37 @@ impl Devices {
                 break;
             }
             // To the end, so that nothing is left if nobody waits any more.
-            let mut is_clear = false;
-            let made = self.make(&api, &container, inside, &mut is_clear);
+            let (mut is_clear, mut maker) = (false, None);
+            let made = self.make(&api, &container, inside, &mut is_clear, &mut maker);
             let made = match timeout(MAKE_TIMEOUT, made).await {
                 Ok(made) => made,
                 Err(_) => {
-                    // Docker may have made it by now. If that only happens later, the next try removes it, or
-                    // whoever deletes the sandbox.
-                    let _ = timeout(ANSWER_TIMEOUT, remove(&api, &container)).await;
+                    // If Docker only makes it later, the next try removes it, or whoever deletes the sandbox.
+                    if let Some(maker) = maker {
+                        let _ = timeout(ANSWER_TIMEOUT, remove_maker(&api, &maker)).await;
+                    }
                     Err(anyhow!("it took too long").into())
                 }
             };
             drop(place);
             self.note(&container, made.as_ref().err());
+            let helper = match made {
+                // Nobody waits for it any more, and it has to go before the next one is made.
+                Ok(_) if programs.is_closed() => {
+                    self.pause(&container, |pauses| pauses.after(Duration::ZERO));
+                    None
+                }
+                Ok(helper) => Some(helper),
+                Err(_) => {
+                    self.pause(&container, |pauses| pauses.wait(RETRY_AFTER));
+                    None
+                }
+            };
+            drop(turn);
             if let Some(tried) = tried.take() {
                 let _ = tried.send(is_clear);
             }
-            if let Ok(helper) = made {
+            if let Some(helper) = helper {
                 let since = Instant::now();
                 let to = programs.clone();
                 let end = End::Near(0, PROGRAM_CONNECTIONS);
@@ -256,8 +280,6 @@ impl Devices {
                     () = programs.closed() => {}
                 }
                 self.pause(&container, |pauses| pauses.after(since.elapsed()));
-            } else {
-                self.pause(&container, |pauses| pauses.wait(RETRY_AFTER));
             }
             if inside == Inside::Script {
                 break;
@@ -290,13 +312,15 @@ impl Devices {
     }
 
     /// Returns a connection to the helper that holds the device. `is_clear` is only true while Docker isn't
-    /// starting anything for it, also if this fails or nobody waits for it any more.
+    /// starting anything for it, also if this fails or nobody waits for it any more. `maker` is the
+    /// container that makes the device, once there is one.
     async fn make(
         &self,
         api: &Api,
         container: &str,
         inside: Inside,
         is_clear: &mut bool,
+        maker: &mut Option<String>,
     ) -> Result<Box<dyn Io>, Failure> {
         let as_root = inside != Inside::User;
         // Programs in the sandbox can see this, but only once the helper has the place already. One
@@ -320,18 +344,18 @@ impl Devices {
         expect(&said, WAITING, as_root)?;
         let image = self.image(api).await?;
         let _stays = self.image.read().await;
-        let maker = self.maker(container, image, place);
+        let with = self.maker(container, image, place);
         // Left if an earlier worker ended before it could start it.
         remove(api, container).await;
         let options = CreateContainerOptions {
             name: Some(name(container)),
             ..Default::default()
         };
-        let made = api.create_container(Some(options), maker);
-        let maker = made.await.map_err(explain)?.id;
+        let made = api.create_container(Some(options), with);
+        let maker = maker.insert(made.await.map_err(explain)?.id);
         let handed_over = async {
             *is_clear = false;
-            let started = api.start_container(&maker, None).await;
+            let started = api.start_container(maker, None).await;
             *is_clear = matches!(
                 started,
                 Ok(_) | Err(Error::DockerResponseServerError { .. })
@@ -340,7 +364,7 @@ impl Devices {
             expect(&line(&mut helper).await?, READY, as_root)
         };
         if let Err(failure) = handed_over.await {
-            remove(api, container).await;
+            remove_maker(api, maker).await;
             return Err(failure);
         }
         Ok(helper)
@@ -459,11 +483,16 @@ fn name(container: &str) -> String {
 
 /// Removes the one that made a container's device, if it's still there.
 pub async fn remove(api: &Api, container: &str) {
+    remove_maker(api, &name(container)).await;
+}
+
+/// `maker` is its name or ID.
+async fn remove_maker(api: &Api, maker: &str) {
     let options = RemoveContainerOptions {
         force: true,
         ..Default::default()
     };
-    if let Err(error) = api.remove_container(&name(container), Some(options)).await
+    if let Err(error) = api.remove_container(maker, Some(options)).await
         && !is_missing(&error)
     {
         tracing::debug!(%error, "can't remove a container that makes a network device");

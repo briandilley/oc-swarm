@@ -89,6 +89,9 @@ const CANNOT_STOP: &str = "Docker can't stop this sandbox. The worker keeps tryi
 /// Without any progress.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// One for each container.
+type Locks = sync::Mutex<HashMap<String, Arc<Mutex<()>>>>;
+
 pub struct Docker {
     api: OnceCell<Api>,
     host: String,
@@ -98,7 +101,7 @@ pub struct Docker {
     /// Docker can get stuck on a single container, and the others go on. A known limit: these are
     /// only in memory. If the worker itself ends in the middle of a save, only Docker finishing it
     /// before the next start keeps it from replacing a later change.
-    naming: sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    naming: Locks,
     /// The containers that have this worker's helper, by Docker's own ID. Set once it is there.
     filled: sync::Mutex<HashMap<String, Arc<OnceCell<()>>>>,
     network: Arc<network::Network>,
@@ -644,11 +647,15 @@ impl Docker {
     }
 
     fn naming_lock(&self, container: &str) -> Arc<Mutex<()>> {
-        let mut locks = self.naming.lock().unwrap_or_else(PoisonError::into_inner);
-        // Whoever holds one or waits for it has it too.
-        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
-        locks.entry(container.into()).or_default().clone()
+        lock_of(&self.naming, container)
     }
+}
+
+fn lock_of(all: &Locks, container: &str) -> Arc<Mutex<()>> {
+    let mut locks = all.lock().unwrap_or_else(PoisonError::into_inner);
+    // Whoever holds one or waits for it has it too.
+    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    locks.entry(container.into()).or_default().clone()
 }
 
 #[async_trait]
