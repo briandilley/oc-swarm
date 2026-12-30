@@ -149,3 +149,18 @@ async fn listen(said: &mut Said, mut output: impl Stream<Item = Result<LogOutput
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::body;
+
+    /// The program may be hostile.
+    #[test]
+    fn a_check_has_no_rights_at_all() {
+        let settings = body("test", "label").host_config.unwrap();
+        assert_eq!(settings.cap_add, None);
+        assert_eq!(settings.cap_drop.unwrap(), ["ALL"]);
+        assert_eq!(settings.security_opt.unwrap(), ["no-new-privileges"]);
+        assert_eq!((settings.devices, settings.binds), (None, None));
+    }
+}

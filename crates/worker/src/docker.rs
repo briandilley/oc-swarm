@@ -6,6 +6,7 @@ mod check;
 mod device;
 mod moves;
 mod network;
+mod root;
 
 pub use network::any_is_dockers;
 
@@ -22,7 +23,7 @@ use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 use bollard::{
     Docker as Api, body_full,
-    container::LogOutput,
+    container::{LogOutput, PathStatResponse},
     errors::Error,
     exec::{CreateExecOptions, StartExecResults},
     models::{
@@ -36,7 +37,7 @@ use bollard::{
         StopContainerOptions, TopOptions, UploadToContainerOptions,
     },
 };
-use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
+use futures_util::{StreamExt, TryStreamExt, future::try_join_all, stream};
 use swarm_protocol::{GIT_SETTINGS, NO_PROXY, names, streams::Stream, v1::NetworkKind};
 use tokio::{
     sync::{Mutex, OnceCell, mpsc},
@@ -54,7 +55,7 @@ const SANDBOX: &str = "swarm.sandbox";
 const OWNER: &str = "swarm.owner";
 const MACHINE: &str = "swarm.machine";
 
-/// The user that everything in a sandbox runs as.
+/// The user that everything in a sandbox runs as, unless that is root.
 const USER: u64 = 1000;
 /// Agent daemons hold logins, and the host's own user 1000 could read those of a container with the
 /// same number. People and services don't get this one. Docker with user namespaces only knows
@@ -73,6 +74,7 @@ const LEFTOVER_TIMEOUT: Duration = Duration::from_secs(10);
 const LEFTOVER_PAUSE: Duration = Duration::from_millis(100);
 /// Usually a few milliseconds.
 const MEASURE_TIMEOUT: Duration = Duration::from_secs(10);
+const MEASURE_AT_ONCE: usize = 4;
 /// Docker itself gives up on a kill after ten seconds, but not on every one.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const CANNOT_STOP: &str = "Docker can't stop this sandbox. The worker keeps trying. If that \
@@ -94,6 +96,8 @@ pub struct Docker {
     network: Arc<network::Network>,
     moves: Problems,
     devices: Arc<device::Devices>,
+    starts: Arc<root::Starts>,
+    hidden: Arc<root::Hidden>,
     /// Called whenever there is a sandbox with the normal network.
     guard: Box<dyn Fn() + Send + Sync>,
     stop_timeout: Duration,
@@ -104,11 +108,14 @@ impl Docker {
     /// Only ever touches containers it made for this host.
     pub fn new(host: &str, helpers: Vec<PathBuf>) -> Self {
         let programs = Programs(helpers);
+        let starts = Arc::<root::Starts>::default();
         Self {
             api: OnceCell::new(),
             host: host.into(),
             network: network::Network::new(host, programs.clone(), network::CHECK_EVERY),
-            devices: Arc::new(device::Devices::new(host, programs.clone())),
+            devices: Arc::new(device::Devices::new(host, programs.clone(), starts.clone())),
+            starts,
+            hidden: Arc::default(),
             programs,
             naming: sync::Mutex::default(),
             filled: sync::Mutex::default(),
@@ -134,7 +141,8 @@ impl Docker {
 
     /// For tests of a host that can't make network devices from its own file for them.
     pub fn making_devices_with(mut self, tun: &str) -> Self {
-        let mut devices = device::Devices::new(&self.host, self.programs.clone());
+        let (programs, starts) = (self.programs.clone(), self.starts.clone());
+        let mut devices = device::Devices::new(&self.host, programs, starts);
         devices.tun = tun.into();
         self.devices = Arc::new(devices);
         self
@@ -262,6 +270,8 @@ impl Docker {
         };
         let api = self.api().await?;
         self.all_filled().remove(container);
+        self.starts.forget(container);
+        self.hidden.forget(container);
         device::remove(api, container).await;
         let give_up = Instant::now() + LEFTOVER_TIMEOUT;
         loop {
@@ -285,7 +295,11 @@ impl Docker {
         self.fill(container, Some(user_of(sandbox))).await?;
         let _ = self.filled(container).set(());
         // Certainly new, because it only starts after this.
-        self.name_user(container, true).await?;
+        let as_root = user_of(sandbox) == 0;
+        self.name_user(container, New::Yes(as_root)).await?;
+        if as_root {
+            root::repair(self.api().await?, container).await?;
+        }
         self.set_network(container, sandbox.network).await
     }
 
@@ -297,11 +311,17 @@ impl Docker {
     ) -> Result<bool, Failure> {
         let api = self.api().await?;
         let found = api.inspect_container(container, None::<InspectContainerOptions>);
-        let state = found.await.map_err(explain)?.state;
-        if state.and_then(|state| state.running) == Some(true) {
+        let found = found.await.map_err(explain)?;
+        if found.state.and_then(|state| state.running) == Some(true) {
             return Ok(false);
         }
-        self.name_user(container, false).await?;
+        let config = found.config.unwrap_or_default();
+        if root::is_marked(config.labels.as_ref()) {
+            // Root has a name already, and may have changed it since.
+            root::repair(api, container).await?;
+        } else {
+            self.name_user(container, New::No).await?;
+        }
         // Now, because nothing may replace its first program while that starts. Every time, so that
         // a broken file, such as after a power cut, doesn't stay.
         self.fill(container, None).await?;
@@ -476,11 +496,10 @@ impl Docker {
         Ok(())
     }
 
-    /// Gives the user in a container a name, before that starts. `new` means that nothing ever
-    /// ran in it. A sandbox works without a name too, so most problems only go to the log. It must
+    /// Gives the user in a container a name, before that starts. A sandbox works without a name too, so most problems only go to the log. It must
     /// not start while Docker may still save the file, though, because that could then replace what
     /// someone changed in the sandbox since.
-    async fn name_user(&self, container: &str, new: bool) -> Result<(), Failure> {
+    async fn name_user(&self, container: &str, new: New) -> Result<(), Failure> {
         let api = self.api().await?.clone();
         let (lock, container) = (self.naming_lock(container), container.to_owned());
         let named = async {
@@ -548,7 +567,7 @@ impl Backend for Docker {
         put_first_what_counts(&mut containers);
         let mut known = HashSet::new();
         let describe = |container: ContainerSummary| {
-            let network = network_of(&container);
+            let (network, root) = (network_of(&container), root::is_root(&container));
             let mut labels = container.labels?;
             let id = labels.remove(SANDBOX)?;
             if !known.insert(id.clone()) {
@@ -564,6 +583,7 @@ impl Backend for Docker {
                     _ => Condition::Stopped,
                 },
                 network,
+                root,
                 // Its files are the host's, so they don't have to be saved.
                 problem: None,
             })
@@ -692,6 +712,7 @@ impl Backend for Docker {
         let found = self.find_all(id).await?.into_iter().next();
         let found = found.with_context(|| format!("sandbox {id} doesn't exist"))?;
         let normal = network_of(&found) == NetworkKind::Normal;
+        let as_root = root::is_root(&found);
         let container = found.id.unwrap_or_default();
         if normal {
             (self.guard)();
@@ -712,13 +733,19 @@ impl Backend for Docker {
             env: Some(variables.collect()),
             ..Default::default()
         };
-        attach(self.api().await?, &container, serve).await
+        let api = self.api().await?;
+        self.starts.helper(api, &container, as_root, serve).await
     }
 
     async fn connections(&self, id: &str) -> Result<Option<mpsc::Receiver<Stream>>, Failure> {
-        let container = self.existing(id).await?;
-        let api = self.api().await?;
-        Ok(Some(self.devices.connections(api, container).await))
+        let found = self.find_all(id).await?.into_iter().next();
+        let found = found.with_context(|| format!("sandbox {id} doesn't exist"))?;
+        let as_root = root::is_root(&found);
+        let container = found.id.unwrap_or_default();
+        let connections = self
+            .devices
+            .connections(self.api().await?, container, as_root);
+        Ok(Some(connections.await))
     }
 
     async fn try_program(&self, program: &[u8]) -> Result<Tried, Failure> {
@@ -751,13 +778,24 @@ impl Backend for Docker {
 
     async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure> {
         let containers = self.sized_containers(None, true).await?;
-        let size = |container: ContainerSummary| {
-            let bytes = container.size_rw.unwrap_or_default();
-            Some((sandbox_id(&container)?, bytes.unsigned_abs()))
+        let api = self.api().await?;
+        let size = async |container: ContainerSummary| {
+            let mut bytes = container.size_rw.unwrap_or_default().unsigned_abs();
+            let sandbox = sandbox_id(&container)?;
+            if root::is_root(&container) {
+                let runs = container.state == Some(State::RUNNING);
+                let id = container.id.unwrap_or_default();
+                bytes += self.hidden.bytes(api, &id, runs).await;
+            }
+            Some((sandbox, bytes))
         };
+        let sizes = stream::iter(containers.into_iter().map(size));
+        let mut sizes = std::pin::pin!(sizes.buffer_unordered(MEASURE_AT_ONCE));
         let mut all = HashMap::new();
-        for (sandbox, bytes) in containers.into_iter().filter_map(size) {
-            *all.entry(sandbox).or_default() += bytes;
+        while let Some(size) = sizes.next().await {
+            if let Some((sandbox, bytes)) = size {
+                *all.entry(sandbox).or_default() += bytes;
+            }
         }
         Ok(all)
     }
@@ -765,7 +803,18 @@ impl Backend for Docker {
 
 /// The user that everything in it runs as.
 fn user_of(sandbox: &Spec) -> u64 {
-    if sandbox.daemon { DAEMON } else { USER }
+    match sandbox {
+        Spec { daemon: true, .. } => DAEMON,
+        Spec { root: true, .. } => 0,
+        _ => USER,
+    }
+}
+
+/// Whether nothing ever ran in a container, and then whether everything will run as root.
+#[derive(Clone, Copy)]
+enum New {
+    No,
+    Yes(bool),
 }
 
 /// Everything about a new container but its name.
@@ -783,7 +832,12 @@ fn body(host: &str, sandbox: &Spec) -> ContainerCreateBody {
         (SANDBOX, &sandbox.id),
         (OWNER, &sandbox.owner),
         (MACHINE, &sandbox.machine),
+        (root::ROOT, if user == 0 { "1" } else { "0" }),
     ];
+    let mut limits = confined(sandbox.cpu_millis, sandbox.memory_mb);
+    if user == 0 {
+        limits.cap_add = Some(root::RIGHTS.map(String::from).into());
+    }
     ContainerCreateBody {
         image: Some(sandbox.image.clone()),
         hostname: Some("sandbox".into()),
@@ -798,7 +852,7 @@ fn body(host: &str, sandbox: &Spec) -> ContainerCreateBody {
                 .map(|(key, value): (&str, &str)| (key.into(), value.into()))
                 .into(),
         ),
-        host_config: Some(confined(sandbox.cpu_millis, sandbox.memory_mb)),
+        host_config: Some(limits),
         ..Default::default()
     }
 }
@@ -812,12 +866,13 @@ fn put_first_what_counts(containers: &mut [ContainerSummary]) {
     });
 }
 
-/// Runs our helper in a container, and connects to its input and output.
+/// Runs our helper in a container, and connects to its input and output. Also returns Docker's own
+/// ID for that. Use [`root::Starts::helper`], which can't get stuck.
 async fn attach(
     api: &Api,
     container: &str,
     run: CreateExecOptions<String>,
-) -> Result<Box<dyn Io>, Failure> {
+) -> Result<(String, Box<dyn Io>), Failure> {
     let run = CreateExecOptions {
         attach_stdin: Some(true),
         attach_stdout: Some(true),
@@ -841,7 +896,8 @@ async fn attach(
         };
         std::future::ready(bytes)
     });
-    Ok(Box::new(tokio::io::join(StreamReader::new(output), input)))
+    let io = tokio::io::join(StreamReader::new(output), input);
+    Ok((run.id, Box::new(io)))
 }
 
 /// What a container can use now. Any network but Docker's empty one counts, whoever connected
@@ -862,7 +918,9 @@ fn network_of(container: &ContainerSummary) -> NetworkKind {
     }
 }
 
-/// No rights that others on the host or on its networks could notice, not even for root.
+/// No rights that others on the host or on its networks could notice, not even for root. Agent
+/// daemons, checks and what makes network devices use this too, so sandboxes with root get theirs
+/// in [`body`].
 fn confined(cpu_millis: u32, memory_mb: u32) -> HostConfig {
     let memory = memory_bytes(memory_mb);
     HostConfig {
@@ -913,13 +971,22 @@ fn add(
     archive.append_data(&mut header, path, contents)
 }
 
-async fn name_user(api: &Api, container: &str, new: bool) -> anyhow::Result<()> {
+async fn name_user(api: &Api, container: &str, new: New) -> anyhow::Result<()> {
+    let (new, as_root) = match new {
+        New::No => (false, false),
+        New::Yes(as_root) => (true, as_root),
+    };
+    let files = if as_root {
+        names::ROOT_FILES
+    } else {
+        names::FILES
+    };
     if !new && link_target(api, container, "/etc").await?.is_some() {
         bail!("/etc is a link");
     }
     let mut archive = tar::Builder::new(Vec::new());
     let mut changed = false;
-    for (path, complete) in names::FILES {
+    for (path, complete) in files {
         // Docker looks for all of these in the container's own files.
         let target = link_target(api, container, path).await?;
         if target.is_some() && !new {
@@ -935,7 +1002,9 @@ async fn name_user(api: &Api, container: &str, new: bool) -> anyhow::Result<()> 
             header.set_gid(0);
             (header, Vec::new())
         });
-        if let Some(contents) = complete(&contents) {
+        // Never a link with root in there, see `root`.
+        let same = || (target.is_some() && as_root).then(|| contents.clone());
+        if let Some(contents) = complete(&contents).or_else(same) {
             header.set_size(contents.len() as u64);
             archive.append_data(&mut header, &path[1..], contents.as_slice())?;
             changed = true;
@@ -958,12 +1027,17 @@ async fn name_user(api: &Api, container: &str, new: bool) -> anyhow::Result<()> 
 
 /// Where a link in a container leads, as a path in there. Nothing if it isn't a link.
 async fn link_target(api: &Api, container: &str, path: &str) -> Result<Option<String>, Error> {
+    let found = stat(api, container, path).await?;
+    let target = found.map(|found| found.link_target);
+    Ok(target.filter(|target| !target.is_empty()))
+}
+
+/// What Docker knows about a file in a container, without opening it. Nothing if it is missing.
+async fn stat(api: &Api, container: &str, path: &str) -> Result<Option<PathStatResponse>, Error> {
     let options = ContainerArchiveInfoOptions { path: path.into() };
-    match api
-        .get_container_archive_info(container, Some(options))
-        .await
-    {
-        Ok(found) => Ok(Some(found.link_target).filter(|target| !target.is_empty())),
+    let found = api.get_container_archive_info(container, Some(options));
+    match found.await {
+        Ok(found) => Ok(Some(found)),
         Err(error) if is_missing(&error) => Ok(None),
         Err(error) => Err(error),
     }

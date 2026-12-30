@@ -34,6 +34,8 @@ const NAMED: &str = "agent\n/home/agent\nagent\nagent\n\
     /etc/passwd:agent:x:1000:1000::/home/agent:/bin/sh\n/etc/group:agent:x:1000:\n\
     644 0 0\n644 0 0\n";
 
+const ROOT_NAMED: &str = "root\nroot\n/home/agent\n/home/agent\n";
+
 async fn condition(backend: &dyn Backend, id: &str) -> Option<Condition> {
     let all = backend.list().await.unwrap();
     all.iter()
@@ -54,13 +56,19 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, new: impl Fn() -> S
         machine: "linux".into(),
         condition: Condition::Running,
         network,
+        root: sandbox.root,
         problem: None,
     };
     assert_eq!(backend.list().await.unwrap(), [found]);
     backend.start(id, network).await.unwrap();
     let Folders { home, programs, .. } = backend.folders(id);
     let user = user_in(&backend.folders(id));
-    let (names, named) = if user == "1000" {
+    let (names, named) = if sandbox.root {
+        (
+            "id -un; id -gn; eval echo ~root; echo $HOME",
+            ROOT_NAMED.into(),
+        )
+    } else if user == "1000" {
         (NAMES, NAMED.to_owned())
     } else {
         // An account of the computer has its own.
@@ -99,14 +107,15 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, new: impl Fn() -> S
     assert_eq!(reply(&mut command).await, Some(Body::Exit(137)));
     assert_eq!(helper.shell("ps -o args | grep '^sleep'").await.0, "");
 
-    // What `git` and `gh` need to find a login. Nobody in there can change it.
+    // What `git` and `gh` need to find a login. Nobody but root can change it in there.
     let logins = format!(
         "cd {programs}; cat gitconfig; realpath bin/gh; echo $GIT_CONFIG_SYSTEM; \
-         (echo x >gitconfig) 2>/dev/null || echo kept; \
+         [ $(id -u) = 0 ] || (echo x >gitconfig) 2>/dev/null || echo kept; \
          printf 'protocol=https\nhost=github.com\n\n' | ./helper git-login get"
     );
     let (found, problem, code) = helper.shell(&logins).await;
-    let expected = format!("{GIT_SETTINGS}{programs}/helper\n{programs}/gitconfig\nkept\n");
+    let kept = if sandbox.root { "" } else { "kept\n" };
+    let expected = format!("{GIT_SETTINGS}{programs}/helper\n{programs}/gitconfig\n{kept}");
     assert_eq!((found, code), (expected, 1));
     // This test takes the worker's place, and answers nothing.
     assert!(problem.contains("isn't connected"), "{problem}");
@@ -167,6 +176,16 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, new: impl Fn() -> S
 async fn docker_behaves() {
     let (docker, other) = (TestDocker::new(), TestDocker::new());
     behaves(&docker.backend, &other.backend, || spec(IMAGE)).await;
+}
+
+#[tokio::test]
+async fn docker_behaves_with_root() {
+    let (docker, other) = (TestDocker::new(), TestDocker::new());
+    let new = || Spec {
+        root: true,
+        ..spec(IMAGE)
+    };
+    behaves(&docker.backend, &other.backend, new).await;
 }
 
 #[tokio::test]

@@ -65,6 +65,7 @@ pub fn spec(image: &str) -> Spec {
         memory_mb: 128,
         network: PROXY,
         daemon: false,
+        root: false,
     }
 }
 

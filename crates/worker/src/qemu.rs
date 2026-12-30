@@ -286,6 +286,8 @@ impl Backend for Qemu {
                 owner: made.owner,
                 machine: made.machine,
                 network,
+                // It has one, but nothing of its owner's runs as that.
+                root: false,
                 condition,
                 problem: lost.then_some(MAY_BE_LOST),
             });

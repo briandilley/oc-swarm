@@ -282,8 +282,8 @@ pub fn proxy_variables() -> [(&'static str, String); 6] {
     ]
 }
 
-/// A sandbox to create. Inside, programs run as an ordinary user, apart from other
-/// sandboxes, and can't use more than this.
+/// A sandbox to create. Inside, programs run apart from other sandboxes, and can't use more than
+/// this.
 #[derive(Clone, Debug)]
 pub struct Spec {
     pub id: String,
@@ -296,6 +296,9 @@ pub struct Spec {
     pub network: NetworkKind,
     /// Whether it is for an agent daemon, which holds logins.
     pub daemon: bool,
+    /// Whether programs run as root, if its backend can do that. Otherwise, and always for agent
+    /// daemons, they run as an ordinary user.
+    pub root: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -306,6 +309,8 @@ pub struct Found {
     pub condition: Condition,
     /// What it has now, whatever it should have. Unspecified once it has stopped.
     pub network: NetworkKind,
+    /// Whether programs run as root in it, whatever they should.
+    pub root: bool,
     /// What its owner should know, although it can be used, such as that files are missing.
     pub problem: Option<&'static str>,
 }

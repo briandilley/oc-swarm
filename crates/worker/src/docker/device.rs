@@ -28,10 +28,10 @@ use swarm_protocol::{
 use tokio::{
     io::AsyncReadExt,
     sync::{RwLock, Semaphore, mpsc, oneshot},
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 
-use super::{HELPER, HOST, SANDBOX, confined, explain, is_missing, network};
+use super::{HELPER, HOST, SANDBOX, confined, explain, is_missing, network, root::Starts};
 use crate::backend::{Failure, Io, Programs, System};
 
 /// On the containers that only make a device, and on their image.
@@ -48,7 +48,9 @@ const MAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// the device may still come.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
-/// After the helper that held the device has ended.
+/// After the helper that held the device has ended. Twice as long after each time that it didn't
+/// even last for `RETRY_AFTER`, because root in the sandbox can end it, and each new device takes
+/// another container on the host.
 const REPLACE_AFTER: Duration = Duration::from_secs(1);
 /// What Linux says if the file for it is there, but nothing behind it.
 const NO_SUCH_DEVICE: &str = "(os error 19)";
@@ -67,6 +69,7 @@ const FAILED: &str = "Programs in some sandboxes on this host only have the prox
 pub struct Devices {
     host: String,
     programs: Programs,
+    starts: Arc<Starts>,
     pub tun: String,
     /// Taken alone to remove the image or to make a new one.
     image: RwLock<()>,
@@ -76,10 +79,11 @@ pub struct Devices {
 }
 
 impl Devices {
-    pub fn new(host: &str, programs: Programs) -> Self {
+    pub fn new(host: &str, programs: Programs, starts: Arc<Starts>) -> Self {
         Self {
             host: host.into(),
             programs,
+            starts,
             tun: TUN.into(),
             image: RwLock::default(),
             places: Semaphore::new(AT_ONCE),
@@ -103,9 +107,11 @@ impl Devices {
         self: &Arc<Self>,
         api: &Api,
         container: String,
+        as_root: bool,
     ) -> mpsc::Receiver<Stream> {
         let (programs, connections) = mpsc::channel(PROGRAM_CONNECTIONS);
         let (tried, first) = oneshot::channel();
+        let container = (container, as_root);
         tokio::spawn(
             self.clone()
                 .keep(api.clone(), container, programs, Some(tried)),
@@ -117,17 +123,18 @@ impl Devices {
     async fn keep(
         self: Arc<Self>,
         api: Api,
-        container: String,
+        (container, as_root): (String, bool),
         programs: mpsc::Sender<Stream>,
         mut tried: Option<oneshot::Sender<()>>,
     ) {
+        let mut pauses = Pauses(REPLACE_AFTER);
         while !programs.is_closed() {
             let place = self.places.acquire().await;
             if programs.is_closed() {
                 break;
             }
             // To the end, so that nothing is left if nobody waits any more.
-            let made = timeout(MAKE_TIMEOUT, self.make(&api, &container)).await;
+            let made = timeout(MAKE_TIMEOUT, self.make(&api, &container, as_root)).await;
             let made = made.unwrap_or_else(|_| Err(anyhow!("it took too long").into()));
             drop(place);
             self.note(&container, made.as_ref().err());
@@ -135,6 +142,7 @@ impl Devices {
                 let _ = tried.send(());
             }
             let pause = if let Ok(helper) = made {
+                let since = Instant::now();
                 let to = programs.clone();
                 let end = End::Near(0, PROGRAM_CONNECTIONS);
                 let (_opener, work) = streams::connect(helper, end, move |stream| {
@@ -145,7 +153,7 @@ impl Devices {
                     }
                 });
                 tokio::select! {
-                    () = work => REPLACE_AFTER,
+                    () = work => pauses.after(since.elapsed()),
                     () = programs.closed() => break,
                 }
             } else {
@@ -182,20 +190,50 @@ impl Devices {
     }
 
     /// Returns a connection to the helper that holds the device.
-    async fn make(&self, api: &Api, container: &str) -> Result<Box<dyn Io>, Failure> {
+    async fn make(
+        &self,
+        api: &Api,
+        container: &str,
+        as_root: bool,
+    ) -> Result<Box<dyn Io>, Failure> {
         // Programs in the sandbox can see this, but only once the helper has the place already. One
-        // that is faster gets nothing, and only its own sandbox stays without a device.
+        // that is faster gets nothing, and only its own sandbox stays without a device. Root can
+        // become this user and get the device, which then still only leads to the worker.
         let place = network::secret();
         let wait = CreateExecOptions {
             user: Some(format!("{DEVICE_USER}:{DEVICE_USER}")),
             cmd: Some(vec![HELPER.into(), "network".into(), place.clone()]),
             ..Default::default()
         };
-        let mut helper = super::attach(api, container, wait).await?;
+        let helper = self.starts.helper(api, container, as_root, wait);
+        let mut helper = helper.await?;
         expect(&mut helper, WAITING).await?;
         let image = self.image(api).await?;
         let _stays = self.image.read().await;
-        let maker = ContainerCreateBody {
+        let maker = self.maker(container, image, place);
+        // Left if an earlier worker ended before it could start it.
+        remove(api, container).await;
+        let options = CreateContainerOptions {
+            name: Some(name(container)),
+            ..Default::default()
+        };
+        let made = api.create_container(Some(options), maker);
+        let maker = made.await.map_err(explain)?.id;
+        let handed_over = async {
+            let started = api.start_container(&maker, None).await;
+            started.map_err(explain)?;
+            expect(&mut helper, READY).await
+        };
+        if let Err(failure) = handed_over.await {
+            remove(api, container).await;
+            return Err(failure);
+        }
+        Ok(helper)
+    }
+
+    /// The only container with a right that reaches the network, and nothing else runs in it.
+    fn maker(&self, container: &str, image: String, place: String) -> ContainerCreateBody {
+        ContainerCreateBody {
             image: Some(image),
             user: Some("0:0".into()),
             entrypoint: Some([HELPER, "make-network"].map(String::from).into()),
@@ -217,25 +255,7 @@ impl Devices {
                 ..confined(1000, MEMORY_MB)
             }),
             ..Default::default()
-        };
-        // Left if an earlier worker ended before it could start it.
-        remove(api, container).await;
-        let options = CreateContainerOptions {
-            name: Some(name(container)),
-            ..Default::default()
-        };
-        let made = api.create_container(Some(options), maker);
-        let maker = made.await.map_err(explain)?.id;
-        let handed_over = async {
-            let started = api.start_container(&maker, None).await;
-            started.map_err(explain)?;
-            expect(&mut helper, READY).await
-        };
-        if let Err(failure) = handed_over.await {
-            remove(api, container).await;
-            return Err(failure);
         }
-        Ok(helper)
     }
 
     /// Has nothing but this worker's helper in it. Older ones go away.
@@ -284,6 +304,20 @@ impl Devices {
                 tracing::debug!(%error, "can't remove an old image for network devices");
             }
         }
+    }
+}
+
+/// How long to wait until a container gets another device, starting with this.
+struct Pauses(Duration);
+
+impl Pauses {
+    fn after(&mut self, lasted: Duration) -> Duration {
+        if lasted >= RETRY_AFTER {
+            self.0 = REPLACE_AFTER;
+        }
+        let pause = self.0;
+        self.0 = (2 * pause).min(RETRY_AFTER);
+        pause
     }
 }
 
@@ -336,10 +370,35 @@ async fn expect(helper: &mut Box<dyn Io>, what: &str) -> Result<(), Failure> {
 mod tests {
     use super::*;
 
+    /// Sandboxes with root have other rights, and none of those belong here.
+    #[test]
+    fn what_makes_a_device_has_only_the_right_for_that() {
+        let devices = Devices::new("test", Programs(Vec::new()), Arc::default());
+        let maker = devices.maker("one", "image".into(), "place".into());
+        let settings = maker.host_config.unwrap();
+        assert_eq!(settings.cap_add.unwrap(), ["NET_ADMIN"]);
+        assert_eq!(settings.cap_drop.unwrap(), ["ALL"]);
+        assert_eq!(settings.security_opt.unwrap(), ["no-new-privileges"]);
+        assert_eq!(settings.devices.unwrap().len(), 1);
+        assert_eq!((settings.binds, settings.mounts), (None, None));
+        assert!(settings.privileged.is_none() && settings.pid_mode.is_none());
+    }
+
+    #[test]
+    fn a_device_that_never_lasts_comes_back_later_each_time() {
+        let mut pauses = Pauses(REPLACE_AFTER);
+        let short = Duration::from_secs(59);
+        let seconds: Vec<_> = (0..8).map(|_| pauses.after(short).as_secs()).collect();
+        assert_eq!(seconds, [1, 2, 4, 8, 16, 32, 60, 60]);
+        // The next one worked for a while.
+        assert_eq!(pauses.after(RETRY_AFTER).as_secs(), 1);
+        assert_eq!(pauses.after(short).as_secs(), 2);
+    }
+
     #[test]
     fn says_what_helps_if_linux_lacks_the_device() {
         let told = |error: &str| {
-            let devices = Devices::new("test", Programs(Vec::new()));
+            let devices = Devices::new("test", Programs(Vec::new()), Arc::default());
             devices.note("one", Some(&anyhow!("{error}").into()));
             devices.problem().unwrap()
         };

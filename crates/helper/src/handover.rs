@@ -1,7 +1,8 @@
 //! How a container gets the network device that programs there use. Nothing in the container has
 //! the right to make one. So a container of ours that joins its network for a moment makes it, and
-//! hands it to this program in there. That runs as a user of its own, so that neither programs nor
-//! root in the container can take the device from it.
+//! hands it to this program in there. That runs as a user of its own, so that programs of the
+//! ordinary user can't take the device from it. Root in a sandbox can. The device still leads only
+//! here, and the worker decides about each connection. See `docs/adr/0052`.
 
 use std::{
     fs::{self, File},
@@ -77,7 +78,8 @@ pub async fn serve(name: &str) -> io::Result<()> {
 /// Outside of the container except for its network: makes the device and hands it over.
 pub async fn hand_over(name: &str) -> io::Result<()> {
     let stream = UnixStream::connect(address(name)).await?;
-    // Only our helper runs as this user. Anyone else gets nothing, whoever was there first.
+    // Only our helper runs as this user, unless root in there chose otherwise. Anyone else gets
+    // nothing, whoever was there first.
     if stream.peer_cred()?.uid() != DEVICE_USER {
         return Err(io::Error::other("someone else took the device's place"));
     }

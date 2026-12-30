@@ -54,6 +54,7 @@ impl Docker {
             memory_mb: u32::try_from(limits.memory.unwrap_or_default() / (1024 * 1024))?,
             network: NetworkKind::Proxy,
             daemon: true,
+            root: false,
         };
         let options = CreateContainerOptions {
             name: Some(format!("swarm-{id}-new")),

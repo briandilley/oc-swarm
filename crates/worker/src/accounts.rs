@@ -355,6 +355,7 @@ impl Backend for Accounts {
                     true => NetworkKind::Proxy,
                     false => NetworkKind::Normal,
                 },
+                root: false,
                 problem,
             });
         }

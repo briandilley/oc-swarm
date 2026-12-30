@@ -285,6 +285,8 @@ struct State {
     /// What it has, or may have any moment because it is just starting. Missing if its
     /// backend hasn't said yet.
     network: Option<NetworkKind>,
+    /// Whether programs run as root in it. Missing until there is one.
+    root: Option<bool>,
 }
 
 /// What a sandbox should be, and how it should connect while it runs.
@@ -554,6 +556,7 @@ impl Work {
             retry: Some((goal, Instant::now() + RETRY_AFTER)),
             no_place: false,
             network: self.network_now(id),
+            root: self.root_now(id),
         };
         self.states.insert(id.into(), state);
     }
@@ -565,6 +568,7 @@ impl Work {
             retry: None,
             no_place: false,
             network: self.network_now(id),
+            root: self.root_now(id),
         };
         self.states.insert(id.into(), state);
     }
@@ -573,9 +577,14 @@ impl Work {
         self.states.get(id)?.network
     }
 
-    fn set_network(&mut self, id: &str, network: NetworkKind) {
+    fn root_now(&self, id: &str) -> Option<bool> {
+        self.states.get(id)?.root
+    }
+
+    fn set_found(&mut self, id: &str, network: NetworkKind, root: Option<bool>) {
         if let Some(state) = self.states.get_mut(id) {
             state.network = Some(network);
+            state.root = root;
         }
     }
 
@@ -698,14 +707,18 @@ impl Work {
                 Step::Create { .. } | Step::Start => network,
                 _ => has,
             };
+            // One that never ran is made again.
+            let made = found.filter(|found| found.condition != Condition::Incomplete);
+            let root = made.map(|found| found.root);
             self.take(step, sandbox, network, found, backend, &mut budget);
-            self.set_network(
+            self.set_found(
                 &id,
                 if self.busy.contains_key(&id) {
                     may_get
                 } else {
                     has
                 },
+                root,
             );
         }
         self.check_program(&lists, &mut budget);
@@ -881,6 +894,7 @@ impl Work {
                         memory_mb: sandbox.memory_mb,
                         network,
                         daemon: sandbox.agent.is_some(),
+                        root: sandbox.root,
                     };
                     backend.create(&spec).await
                 }
@@ -927,7 +941,7 @@ impl Work {
                     .map(|one| one.backend.folders(id).workspace)
                     .unwrap_or_default(),
                 program: self.daemon.sent.told(id),
-                root: None,
+                root: state.root,
             }
         };
         SandboxReports {

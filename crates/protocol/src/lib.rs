@@ -92,7 +92,7 @@ pub const ONLY_PROXY: &str = "ready with only the proxy: ";
 pub const WAITING: &str = "waiting";
 
 /// Who holds the network device of a container. Nothing else there runs as this user, so nothing
-/// else can take it. Docker with user namespaces only knows numbers below 65536.
+/// else can take it, apart from root in sandboxes where agents are that. Docker with user namespaces only knows numbers below 65536.
 pub const DEVICE_USER: u32 = 64998;
 
 /// Where virtual machines ask for names. With the normal network, the worker passes that on
