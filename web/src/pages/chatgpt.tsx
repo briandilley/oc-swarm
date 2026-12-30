@@ -110,7 +110,7 @@ function SignIn({ step, login: now, ...steps }: { step: Step<ChatgptPlan>; login
     <Stack align="flex-start">
       <BeforeChatgpt />
       {same}
-      {(wasOpen || why) && (
+      {(wasOpen || why) && !start.isPending && (
         <Alert color="yellow" role="status">
           {why || "This sign-in took too long. Start it again."}
         </Alert>

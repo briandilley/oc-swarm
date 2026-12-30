@@ -52,7 +52,8 @@ function OnComputer({ step }: { step: Step<ClaudePlan> }) {
   const same = (
     <SameAsThere step={step} check={({ where }) => `Use the same account as on ${where}. Claude's page shows which account it is before you approve.`} />
   )
-  if (login) return <SignIn step={step} plan={login} same={same} />
+  // As long as the request goes that makes it, it would lead back someone who cancels.
+  if (login && !start.isPending) return <SignIn step={step} plan={login} same={same} />
   return (
     <Stack align="flex-start">
       <BeforeSigningIn />

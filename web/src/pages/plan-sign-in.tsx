@@ -298,12 +298,15 @@ export function useGoOn<One extends Login>({ service, id, others }: Step<One>) {
   const navigate = useNavigate()
   const [address] = useSearchParams()
   return useChange(async ({ machine, login, leave }: There<One>) => {
+    const page = window.location.pathname
     const kept: Kept = await request("POST", `${service.path}/${id}/start`, { machineId: machine }).then(
       () => ({ isNew: !login }),
       (error: Error) => ({ problem: error.message }),
     )
     // Only now, because a plan goes away with the last that there is of it.
     if (!kept.problem || others) await leave?.()
+    // They went to another page meanwhile.
+    if (window.location.pathname !== page) return
     navigate(signInAt(service, id, machine, address.getAll("also"), address.get("from")), { replace: true, state: kept })
   })
 }
