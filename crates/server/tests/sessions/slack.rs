@@ -768,10 +768,12 @@ async fn an_administrator_chooses_who_gives_it_work_and_who_allows_commands() {
         posts.find(|one| one["text"].as_str().unwrap().contains(says))
     };
     slack.wait_for("a refusal", told).await;
-    let state = slack.posts(GENERAL, &thread).remove(0);
-    let waits = "until someone answers";
-    slack.wait_for_state(GENERAL, &thread, waits).await;
-    assert!(state["blocks"].to_string().contains("Stop"));
+    let still_waits = |slack: &Slack| {
+        let state = slack.posts(GENERAL, &thread).remove(0);
+        let waits = state["text"] == "Waiting until someone answers below.";
+        (waits && state["blocks"].to_string().contains("Stop")).then_some(())
+    };
+    slack.wait_for("the state with Stop", still_waits).await;
     // Others can talk in the thread, and the agent hears nothing of it.
     slack.write(ALEX, GENERAL, Some(&thread), "say: Not for the bot");
     slack.choose(ALEX, GENERAL, &question, "Allow once");
