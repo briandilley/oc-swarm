@@ -23,7 +23,7 @@ import { type Command, MOST_AT_ONCE, useCommands } from "../commands"
 import { filesPage } from "../files"
 import { ABOUT_DIRECT, GH_NEEDS, mayReach, NETWORKS } from "../network"
 import { bytes, cores, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
-import { GitSwitch } from "./git"
+import { GitSwitch, nameOf, usable, whatItReaches } from "./git"
 import { Ports } from "./ports"
 import { SharedPorts, useSharing } from "./shared-previews"
 import { askToDelete, ResetButton, RunButton, SandboxState, sleeps } from "./sandboxes"
@@ -40,7 +40,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
   // Missing if they lost access to it, which still lets them stop and delete this.
   const machine = useApi<Machine>(`/machines/${sandbox.machineId}`).data
   // Those that they have finished connecting.
-  const connections = useApi<GitConnection[]>("/git-connections", 10).data?.filter(({ account }) => account) ?? []
+  const connections = usable(useApi<GitConnection[]>("/git-connections", 10).data)
   const path = `/sandboxes/${sandbox.id}`
   const away = () => navigate(machine ? `/machines/${machine.id}` : "/")
   const remove = useChange(() => request("DELETE", path), { done: away })
@@ -91,9 +91,10 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
             : ["Image", sandbox.earlierSetup ? `${sandbox.image}, with earlier tools. ${EARLIER_TOOLS}` : sandbox.image],
           ...(machine ? [["Network", <Network sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode]] : []),
           ...(sandbox.root !== null && !sandbox.direct ? [["System packages", aboutPackages(sandbox)] satisfies [string, ReactNode]] : []),
-          ...connections.map(
-            (connection) => [connection.name, <Git connection={connection} sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode],
-          ),
+          ...connections.map((connection) => {
+            const name = nameOf(connection, connections)
+            return [name, <Git connection={connection} name={name} sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode]
+          }),
           ...(sandbox.sleeps ? [["Without use", <Sleep sandbox={sandbox} times={sandbox.sleeps} />] satisfies [string, ReactNode]] : []),
           ["Created", <When at={sandbox.createdAt} />],
         ]}
@@ -190,8 +191,8 @@ function Sleep({ sandbox, times }: { sandbox: Sandbox; times: NonNullable<Sandbo
   )
 }
 
-function Git(props: { connection: GitConnection; sandbox: Sandbox; machine?: Machine }) {
-  const { connection, sandbox, machine } = props
+function Git(props: { connection: GitConnection; name: string; sandbox: Sandbox; machine?: Machine }) {
+  const { connection, name, sandbox, machine } = props
   const allowed = connection.sandboxes.some(({ id, allowed }) => id === sandbox.id && allowed)
   return (
     <Stack gap={4}>
@@ -200,10 +201,10 @@ function Git(props: { connection: GitConnection; sandbox: Sandbox; machine?: Mac
           connection={connection.id}
           sandbox={sandbox.id}
           allowed={allowed}
-          label={`Let this sandbox use ${connection.name}`}
+          label={`Let this sandbox use ${name}`}
         />
         <Text size="sm">
-          {allowed ? `Any code in here can use your repositories at ${connection.name}.` : "Off"}
+          {allowed ? `Any code in here can use ${whatItReaches(connection)}.` : "Off"}
         </Text>
       </Group>
       {allowed && machine && !mayReach(sandbox, machine, GH_NEEDS) && (

@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer as createWebServer, type Server, type ServerResponse } from "node:http"
 import { createServer as createSecureServer } from "node:https"
-import { type AddressInfo, createServer } from "node:net"
+import { type AddressInfo, createServer, type Server as NetServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -28,6 +28,11 @@ export class Swarm {
   private service?: Server
   private gitHost?: Server
   private gitHub?: Server
+  /** In place of the container with GitHub's own `gh`. */
+  private gh?: NetServer
+  private ghFolder = ""
+  /** Enters the code that someone has now, as an account at GitHub or as nobody. */
+  enterCode = (_account: string | undefined) => {}
   private openai?: { control: string }
   private models?: Server
   private worker?: { child: ChildProcess; env: Record<string, string> }
@@ -89,6 +94,7 @@ export class Swarm {
     if (names) await swarm.makeCertificate([names.swarm, names.previews], names.proxied ? "127.0.0.1" : ip)
     const env = {
       SWARM_TEST_GITHUB: await swarm.startGitHub(),
+      SWARM_GITHUB_SOCKET: await swarm.startGh(),
       SWARM_TEST_MODEL_SERVERS: await swarm.startModels(),
       SWARM_TEST_SLEEP_LOOKS: "1",
       // Looks every second how long agents work.
@@ -467,6 +473,7 @@ export class Swarm {
       }
       const server = url.pathname.startsWith("/api/") || url.pathname === "/login/oauth/access_token"
       if (server && this.gitHubIsDown) return void json({}, 503)
+      const account = /^Bearer gho_\d+_(.+)$/.exec(request.headers.authorization ?? "")?.[1]
       const login = { access_token: `ghu_${++logins}`, refresh_token: `ghr_${logins}`, expires_in: 28_800 }
       switch (`${request.method} ${url.pathname}`) {
         case "POST /settings/apps/new":
@@ -488,7 +495,17 @@ export class Swarm {
           installed = true
           return page("Install", `${app.setup_url}?installation_id=7&setup_action=install`)
         case "GET /api/user":
+          if (account === "riley-work") return json({ id: 584, login: account, name: "Riley at work" })
           return json({ id: 583, login: "riley-example", name: "Riley Example" })
+        case "GET /api/user/repos": {
+          const names = account === "riley-work" ? ["greenhouse/tomatoes"] : ["riley-example/shop", "riley-example/diary"]
+          return json([...names, "greenhouse/seeds"].map((full_name) => ({ full_name, private: true })))
+        }
+        case "GET /api/repos/greenhouse/seeds":
+          return json({ full_name: "greenhouse/seeds", private: true, permissions: { push: true } })
+        case "GET /api/repos/greenhouse/tomatoes":
+          if (account !== "riley-work") return json({}, 404)
+          return json({ full_name: "greenhouse/tomatoes", private: true, permissions: { push: true } })
         case "GET /api/user/installations": {
           const permissions = app.default_permissions
           const account = { login: "riley-example" }
@@ -507,6 +524,47 @@ export class Swarm {
     })
     await new Promise<void>((ready) => this.gitHub?.listen(0, "127.0.0.1", ready))
     return `http://127.0.0.1:${(this.gitHub.address() as AddressInfo).port}/`
+  }
+
+  /** Speaks like the keeper in the container `github`. See `crates/github/src/lib.rs`. */
+  private async startGh() {
+    let logins = 0
+    const login = (name: string) => ({
+      name,
+      token: `gho_${++logins}_${name}`,
+      ends: new Date(Date.now() + 8 * 60 * 60_000).toISOString(),
+      file: `ghr_${name}`,
+    })
+    this.gh = createServer((server) => {
+      server.on("error", () => {})
+      const say = (answer: object) => server.write(`${JSON.stringify(answer)}\n`)
+      const last = (answer: object) => server.end(`${JSON.stringify(answer)}\n`)
+      createInterface({ input: server }).once("line", (line) => {
+        const asked = JSON.parse(line)
+        switch (asked.ask) {
+          case "signIn":
+            say({ answer: "code", code: `ABCD-${1234 + logins}` })
+            this.enterCode = (account) => last(account ? { answer: "signedIn", login: login(account) } : { answer: "refused", why: "denied" })
+            return
+          case "renew":
+            return this.gitHubIsDown
+              ? last({ answer: "refused", why: "trouble" })
+              : last({ answer: "renewed", login: login(asked.file.replace("ghr_", "")) })
+          case "end":
+            return last(this.gitHubIsDown ? { answer: "refused", why: "trouble" } : { answer: "ended" })
+          case "held":
+            return last({ answer: "held", all: [] })
+          case "saved":
+            return last({ answer: "done" })
+        }
+        // Everything else waits for a `gh` that never comes.
+      })
+    })
+    // The path of a socket has to be short.
+    this.ghFolder = await mkdtemp(join(tmpdir(), "swarm-gh-"))
+    const socket = join(this.ghFolder, "keeper.sock")
+    await new Promise<void>((ready) => this.gh?.listen(socket, ready))
+    return socket
   }
 
   /** Leaves a sandbox on the host whose owner the server doesn't know. */
@@ -545,7 +603,10 @@ export class Swarm {
     for (const child of this.running) child.kill()
     // A failed test may leave sandboxes behind.
     await this.removeAll()
+    // Without waiting, because the server may still be connected.
+    this.gh?.close()
     await rm(this.folder, { recursive: true, force: true })
+    if (this.ghFolder) await rm(this.ghFolder, { recursive: true, force: true })
   }
 
   /** Ends once nothing of this host is left, no matter who removed it. Its worker may still be

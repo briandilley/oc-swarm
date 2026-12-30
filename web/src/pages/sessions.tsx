@@ -17,7 +17,8 @@ import {
   Textarea,
   TextInput,
 } from "@mantine/core"
-import { useQuery, type UseQueryResult } from "@tanstack/react-query"
+import { useDebouncedValue } from "@mantine/hooks"
+import { useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
 
@@ -27,6 +28,7 @@ import {
   type ChatgptPlan,
   type ClaudePlan,
   client,
+  type GitChoices,
   type GitConnection,
   type GitReach,
   type Machine,
@@ -48,6 +50,7 @@ import { usePromptFiles } from "../prompt-files"
 import { ASKS, LET_IT, type Warning } from "../../../plugin/src/without-asking"
 import { askOnce, HowToWork } from "../without-asking"
 import { WasTold } from "./agent-text"
+import { usable as usableAccounts } from "./git"
 import { AddFiles, FileList, pasteFiles } from "./prompt-files"
 import { ChangesButton } from "./session-changes"
 import { ItemView, Prompt } from "./session-items"
@@ -313,9 +316,16 @@ function StartForm(props: {
   const [text, setText] = useState(again?.text ?? "")
   const [withGit, setWithGit] = useState(false)
   const [chosenHow, setHow] = useState<"ask" | "without">()
-  const git = useApi<GitConnection[]>("/git-connections", 30).data?.find(({ account }) => account)
-  const reach = useApi<GitReach>(git?.signedIn ? `/git-connections/${git.id}/repositories` : undefined, 60)
-  const suggested = reach.data?.repositories.map(({ address }) => address) ?? []
+  const [chosenAccount, setAccount] = useState<string | null>(null)
+  // The usual one comes first.
+  const accounts = usableAccounts(useApi<GitConnection[]>("/git-connections", 30).data)
+  const reached = useQueries({
+    queries: accounts
+      .filter(({ signedIn }) => signedIn)
+      .map(({ id }) => ({ queryKey: [`/git-connections/${id}/repositories`], refetchInterval: 60_000 })),
+    combine: (all) => all.flatMap(({ data }) => (data as GitReach | undefined)?.repositories.map(({ address }) => address) ?? []),
+  })
+  const suggested = [...new Set(reached)]
   const files = usePromptFiles()
 
   /** Where a session can work on a machine: in one that its owner keeps, or in a new one. */
@@ -343,12 +353,22 @@ function StartForm(props: {
   const usual = chosen?.startsWithoutAsking ? "without" : "ask"
   const how = chosen?.mayWorkWithoutAsking ? (chosenHow ?? usual) : "ask"
 
+  const gives = place === NEW && withGit && accounts.length > 0
+  const [typed] = useDebouncedValue(repository.trim(), 400)
+  const where = new URLSearchParams({ repository: typed, ...(place && place !== NEW && { sandbox: place }) })
+  const fitting = useApi<GitChoices>(accounts.length > 1 && typed ? `/git-connections/for?${where}` : undefined, 60).data
+  const unclear = fitting && !fitting.chosen && fitting.accounts.length > 1
+  // Several fit the repository equally well, or nothing says which one the new sandbox should have.
+  const asksFor = unclear ? fitting.accounts : gives && accounts.length > 1 && !fitting?.chosen ? accounts : []
+  const account = asksFor.length > 0 ? asksFor.find(({ id }) => id === chosenAccount)?.id : (fitting?.chosen ?? accounts[0]?.id)
+
   const start = useChange(
     (files: string[]) =>
       askOnce(LET_IT, (read) => request<{ id: string } | { unread: Warning[] }>("POST", "/sessions", {
         machineId: machine,
         sandboxId: place === NEW ? null : place,
-        gitConnectionId: place === NEW && withGit && git ? git.id : null,
+        gitConnectionId: gives ? account : null,
+        gitAccountId: asksFor.length > 0 ? account : null,
         aiConnectionId: connection,
         model,
         repository,
@@ -360,7 +380,7 @@ function StartForm(props: {
       })),
     { quiet: true, done: (started) => started && navigate(`/sessions/${started.id}`) },
   )
-  const ready = Boolean(machine && place && connection && model.trim() && text.trim() && files.ready)
+  const ready = Boolean(machine && place && connection && model.trim() && text.trim() && files.ready && (asksFor.length === 0 || account))
   const send = () => {
     const chosen = ready && !start.isPending && files.take()
     if (chosen) start.mutate(chosen)
@@ -459,10 +479,12 @@ function StartForm(props: {
             )}
           </Stack>
         </Radio.Group>
-        {git && place === NEW && (
+        {accounts.length > 0 && place === NEW && (
           <Checkbox
-            label={`The new sandbox may use my ${git.name} connection`}
-            description="Any code in there can then read and change every repository that it reaches. A private repository below is copied without this too."
+            label="The new sandbox may use my GitHub connection"
+            description={`Any code in there can then read and change every repository that ${
+              accounts.length > 1 ? (accounts.find(({ id }) => id === account)?.account ?? "the account below") : "it"
+            } reaches. A private repository below is copied without this too.`}
             checked={withGit}
             onChange={(event) => setWithGit(event.currentTarget.checked)}
           />
@@ -493,7 +515,7 @@ function StartForm(props: {
           description={
             <>
               The agent starts with a copy of it. Leave this empty to start with an empty folder.{" "}
-              {!git && (
+              {accounts.length === 0 && (
                 <>
                   For private ones, first{" "}
                   <Anchor component={Link} to="/git" size="xs">
@@ -515,6 +537,22 @@ function StartForm(props: {
           autoComplete="off"
           spellCheck={false}
         />
+        {asksFor.length > 0 && (
+          <Select
+            label="GitHub account"
+            description={
+              unclear
+                ? "Several of your accounts reach this repository. The session works with this one, and its commits have that name."
+                : "The session works with this one, and its commits have that name."
+            }
+            placeholder="Choose one"
+            data={asksFor.map(({ id, account }) => ({ value: id, label: account ?? "" }))}
+            value={account ?? null}
+            onChange={setAccount}
+            allowDeselect={false}
+            required
+          />
+        )}
         <TextInput
           label="Branch (optional)"
           placeholder="The repository's usual one"

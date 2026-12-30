@@ -66,7 +66,7 @@ says so, and choosing it opens the right page.
 OpenCode shows which repository and branch it suggests, and warns you about changes you haven't committed or pushed yet. Commit and push
 what the agent needs. Then press Enter to start, or choose **Change** for another repository or branch. Nothing about your repository
 leaves your computer before your first prompt. If the repository is private,
-[connect GitHub](sessions.md#private-repositories-at-github) first.
+[connect GitHub](sessions.md#your-repositories-at-github) first.
 
 Such a session works in your own sandbox on that machine. To give one a new sandbox, for code that you don't trust, start it on the
 web page.

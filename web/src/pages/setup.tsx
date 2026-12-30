@@ -6,7 +6,7 @@ import { type ChatgptPlan, type ClaudePlan, client, type GitConnection, type Mac
 import { DIRECTLY } from "../network"
 import { Empty, Loaded, openForm, Page, Section, Setting } from "../parts"
 import { AccountState, FIRST_NAME, PlanState } from "./ai"
-import { GitSwitch, settingUp } from "./git"
+import { GitSwitch, nameOf, whatItReaches } from "./git"
 import { OtherSignIns } from "./logins"
 import { GoesAway, RunButton, SandboxState } from "./sandboxes"
 
@@ -18,7 +18,6 @@ export function SetUpMachines() {
   const plans = useApi<ClaudePlan[]>("/claude-plans", 2)
   const accounts = useApi<ChatgptPlan[]>("/chatgpt-plans", 2)
   const git = useApi<GitConnection[]>("/git-connections")
-  useEffect(settingUp.end, [])
   return (
     <Page
       title="Set up your machines"
@@ -287,22 +286,24 @@ function GitHub({ git, sandbox, place }: { git: GitConnection[]; sandbox: Sandbo
     return (
       <Setting
         title="GitHub"
-        about="For your private repositories. You connect it once for all your machines. You can skip this and do it later."
+        about="For your repositories there. You connect it once for all your machines. You can skip this and do it later."
       >
         <Button size="xs" component={Link} to="/git?from=set-up" aria-label={`Connect GitHub for ${place}`}>
           Connect GitHub
         </Button>
       </Setting>
     )
-  return git.map(({ id, name, account, signedIn, sandboxes }) => {
+  return git.map((connection) => {
+    const { id, account, signedIn, confirmed, sandboxes } = connection
+    const name = nameOf(connection, git)
     const here = sandboxes.find((one) => one.id === sandbox.id)
     // A new sandbox is missing until the next answer.
-    if (signedIn && !here) return null
-    return here && signedIn ? (
+    if (signedIn && confirmed && !here) return null
+    return here && signedIn && confirmed ? (
       <Setting
         key={id}
         title={name}
-        about={`Connected as ${account}. Any code in this sandbox can read and change the repositories that you chose, while this is on.`}
+        about={`Connected as ${account}. Any code in this sandbox can read and change ${whatItReaches(connection)}, while this is on.`}
       >
         <GitSwitch connection={id} sandbox={sandbox.id} allowed={here.allowed} label={`Use ${name} on ${place}`} />
       </Setting>
@@ -310,10 +311,14 @@ function GitHub({ git, sandbox, place }: { git: GitConnection[]; sandbox: Sandbo
       <Setting
         key={id}
         title={name}
-        about={account ? "GitHub ended the login, so your sandboxes can't use it right now." : "You haven't finished connecting it."}
+        about={
+          account && confirmed
+            ? "The login has ended, so your sandboxes can't use it right now. Connect it again."
+            : "You haven't finished connecting it."
+        }
       >
-        <Button size="xs" component={Link} to="/git?from=set-up" aria-label={`Sign in to ${name} for ${place}`}>
-          Sign in
+        <Button size="xs" component={Link} to="/git?from=set-up" aria-label={`Go on with ${name} for ${place}`}>
+          Go on
         </Button>
       </Setting>
     )

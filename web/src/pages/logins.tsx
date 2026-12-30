@@ -26,8 +26,8 @@ const TOOLS = {
   },
   gh: {
     title: "gh",
-    about: "GitHub's own tool, for pull requests in other people's projects.",
-    before: "Agents and other programs there can use it for all repositories of your GitHub account, not only for some that you choose.",
+    about: "GitHub's own tool. Only for an account that you don't want to connect, because this login stays in the sandbox.",
+    before: "Agents and other programs there can use it for all repositories of that GitHub account.",
     steps: [
       "Answer whether git should use this login too, and press Enter.",
       "Copy the code that gh shows. Then press Enter again. It can't open a browser here, and that's fine.",
@@ -251,8 +251,8 @@ function SignIn({ sandbox, tool }: { sandbox: Sandbox; tool: Tool }) {
         )}
         {tool === "gh" && usesConnection(sandbox, git.data) && (
           <Alert color="blue">
-            Your GitHub connection is on for this sandbox, so you probably don't need this. Signing in to gh is for pull
-            requests in other people's projects.
+            Your GitHub connection is on for this sandbox, so you probably don't need this. gh would then use this login
+            instead.
           </Alert>
         )}
         {machine.data && blocked(tool, sandbox, machine.data) && (

@@ -189,29 +189,36 @@ your sandbox, and don't keep it from falling asleep.
 
 If you need a new link, stop sharing and share again. Administrators don't get a list of what you share.
 
-## Private repositories at GitHub
+## Your repositories at GitHub
 
-Open **Git connections** in the menu under your name and connect GitHub once. `git` and `gh` then
-work in all your personal sandboxes, also in later ones, if the machine's image has them, as [the standard setup](hosts.md#the-image-and-its-script) does.
-**Set up your machines** has a switch for each machine. GitHub leads you through three pages, where you create
-an app that belongs only to you, allow it to act for you, and choose the repositories that it
-may use. This also works if GitHub can't reach your server.
+Open **Git connections** in the menu under your name, and press **Connect GitHub**. The page shows a short code. Press **Copy code** and
+**Open GitHub**, enter the code there, and allow **GitHub CLI**. That is the name of GitHub's own tool, which gets the login for the swarm. Back
+on the page, look whether it shows your account, and press **Yes, use it**. This also works if GitHub can't reach your server.
 
-**Any code in a sandbox that has the connection can read and change all of these
-repositories, and open, approve and merge pull requests there.** You can turn it off for each
-sandbox, and a new sandbox for a single session only gets it if you say so. A session can still
-start from a private repository there. The sandbox can then read that repository while it copies
-it, and nothing else.
+`git` and `gh` then work in all your personal sandboxes, also in later ones, if the machine's image has them, as [the standard setup](hosts.md#the-image-and-its-script) does. **Set up
+your machines** has a switch for each machine.
 
-On a machine that uses the proxy, `gh` also needs `api.github.com` among the approved sites. New
-machines have it, and so do older ones whose list nobody changed. If yours doesn't, `gh` and the
-sandbox's page say so.
+**Any code in a sandbox that has the connection can read and change every repository that your account reaches,** also those of your
+organizations and later ones. It can open, approve and merge pull requests, change GitHub Actions workflows, and write gists. GitHub can't
+limit this login to some repositories. You can turn it off for each sandbox, and a new sandbox for a single session only gets it if you say
+so.
 
-**Pull requests in other people's projects don't work with the connection.** Sign in to `gh` for those,
-under **Set up your machines**. That login reaches everything that your account does. If you let `gh`
-set up `git` too, `git` in that sandbox uses it instead of the connection.
+**Only enter a code that your own swarm shows you.** Whoever sends you one wants to get into your account.
 
-When you disconnect, the login ends at GitHub too, and the page shows where to delete the app.
+- **Private repositories without the login:** a session can start from one also in a sandbox that doesn't have the connection. The server then
+  gets the repository, up to 2 GB, and the login never gets into that sandbox. The machine's rules have to allow `github.com`.
+- **More than one account,** such as one for work: press **Connect another account**. GitHub takes the account that your browser is signed in to,
+  so change that there first. For each repository, the swarm takes the account that may do the most there. A new session asks if several fit
+  equally well, and its commits have the name of its account. The **usual account** counts for everything else. In a sandbox,
+  `SWARM_GITHUB=riley-work gh pr list` takes another one for a single command.
+- **An organization is missing:** if it has a sign-in of its own (SAML), open `github.com/orgs/NAME/sso` with its name, sign in there, and connect
+  your account again. An organization can also ask its owners to allow GitHub CLI first.
+- **`gh` says that it can't reach GitHub:** on a machine that uses the proxy, it needs `api.github.com` among the approved sites. New machines have
+  it, and so do older ones whose list nobody changed. The sandbox's page says so too.
+- **You connected GitHub earlier, with an app of your own:** that goes on working, only for the repositories that you chose. The page offers to
+  connect again, so that everything works. Your switches and your name in commits stay. Then delete the app at GitHub, as the page says.
+
+**Disconnect** ends the login at GitHub too.
 
 ## When something gets in the way
 

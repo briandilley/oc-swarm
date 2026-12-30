@@ -167,16 +167,14 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     // GitHub is connected once, and then each machine can have it or not.
     await buildBox.getByRole("link", { name: "Connect GitHub for Build box" }).click()
     await riley.getByRole("button", { name: "Connect GitHub", exact: true }).click()
-    await expect(riley.getByRole("heading", { name: "Create GitHub App" })).toBeVisible()
-    await riley.goto("/set-up")
-    await expect(buildBox.getByRole("link", { name: "Connect GitHub for Build box" })).toBeVisible()
+    await expect(riley.getByLabel("Code", { exact: true })).toHaveText(/^ABCD-\d{4}$/)
+    // Someone who looks elsewhere meanwhile finds the code again.
+    await riley.getByRole("link", { name: "Back to Set up your machines" }).click()
     await buildBox.getByRole("link", { name: "Connect GitHub for Build box" }).click()
-    await riley.getByRole("button", { name: "Connect GitHub", exact: true }).click()
-    for (const page of ["Create GitHub App", "Authorize", "Install"]) {
-      await expect(riley.getByRole("heading", { name: page })).toBeVisible()
-      await riley.getByRole("link", { name: "Go on" }).click()
-    }
-    await expect(riley.getByRole("region", { name: "What it reaches" })).toContainText("riley-example/shop")
+    await expect(riley.getByLabel("Code", { exact: true })).toBeVisible()
+    swarm.enterCode("riley-example")
+    await riley.getByRole("button", { name: "Yes, use it" }).click()
+    await expect(riley.getByRole("region", { name: "What riley-example reaches" })).toContainText("riley-example/shop")
     await picture("set-up-github-back")
     await riley.getByRole("link", { name: "Back to Set up your machines" }).click()
     const [onBox, onLinux] = ["Build box", "Linux containers"].map((name) => riley.getByRole("switch", { name: `Use GitHub on ${name}` }))
@@ -191,7 +189,7 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     await picture("set-up-github")
     // Someone who only wants to see the connection isn't sent back.
     await riley.goto("/git")
-    await expect(riley.getByRole("region", { name: "What it reaches" })).toBeVisible()
+    await expect(riley.getByRole("region", { name: "What riley-example reaches" })).toBeVisible()
     await expect(riley.getByRole("link", { name: "Back to Set up your machines" })).toHaveCount(0)
     await riley.goto("/set-up")
 

@@ -542,20 +542,33 @@ export type ClaudePlan = {
 /** The person's own way to their repositories at a Git host. */
 export type GitConnection = {
   id: string
+  /** Older ones have an app of their own at GitHub. All others come from a code. */
+  kind: "app" | "gh"
   name: string
   /** What they are called there. Missing until they finished connecting. */
   account: string | null
   signedIn: boolean
+  /** Whether they said that this account is theirs. No sandbox gets it before. */
+  confirmed: boolean
+  /** Whether it is the one that counts if nothing says which. */
+  usual: boolean
   /** Whether all of their personal sandboxes have it. */
   personal: boolean
   authorName: string
   authorEmail: string
   createdAt: string
   sandboxes: { id: string; name: string; machineName: string; personal: boolean; title: string | null; allowed: boolean }[]
-  /** Where they choose repositories, and where they delete the app. */
-  chooseAt: string
-  deleteAt: string
+  /** Where they choose repositories, and where they delete the app. Only if it has one. */
+  chooseAt: string | null
+  deleteAt: string | null
 }
+/** How far the person is with connecting an account. */
+export type GitConnecting =
+  | { state: "waiting"; code: string; page: string; until: string }
+  | { state: "connected"; id: string; account: string; confirmed: boolean }
+  | { state: "failed"; reason: string }
+/** Which accounts fit a repository. Nothing is chosen if several do, or if it makes no difference. */
+export type GitChoices = { chosen: string | null; accounts: { id: string; account: string }[] }
 /** What a Git connection reaches right now. */
 export type GitReach = {
   accounts: { name: string; all: boolean; workflows: boolean }[]
