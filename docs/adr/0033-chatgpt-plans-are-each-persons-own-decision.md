@@ -76,7 +76,8 @@ The terms allow personal data only "in accordance with a legally adequate privac
 presented to users before processing their data" (section 2.3). They ask for no public address of
 it. So each server has the notice at `/privacy/chatgpt`, which also opens without signing in. The
 rules that people read before they sign in link to it. It describes what the code does, so both
-change together. The project's owner approved its text on 2026-12-27. It can't name who runs a
+change together. The project's owner approved its text on 2026-12-27, and on 2026-12-29 the words
+"On the computer where your agents run with it" for where the login is. It can't name who runs a
 server, because the server doesn't know that.
 
 ## Consequences

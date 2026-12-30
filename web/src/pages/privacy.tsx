@@ -25,7 +25,7 @@ export function ChatgptPrivacy() {
       <Part title="What is kept, and where">
         <Items
           items={[
-            "On the computer that you choose, in a container that is only yours: your login for ChatGPT. It is two secret codes from OpenAI, never your password. Next to it are an ID that OpenAI gave this app for you, a code that recognizes your account without naming it, and a random number that tells OpenAI which container this is.",
+            "On the computer where your agents run with it, in a container that is only yours: your login for ChatGPT. It is two secret codes from OpenAI, never your password. Next to it are an ID that OpenAI gave this app for you, a code that recognizes your account without naming it, and a random number that tells OpenAI which container this is.",
             "On this server: the name that you give the account, the computer it is on, its models, and whether it works or has reached a limit. Never your login.",
             "In both places: the conversations with your agents, and how many tokens they used.",
             "OpenAI also sends your email address, and maybe your name. You see the address once, shortened like r…@example.com. Neither is kept.",
