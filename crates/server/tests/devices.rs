@@ -183,6 +183,105 @@ async fn a_host_without_containers_says_so_before_a_session_starts() {
     done(home.riley.post("/sessions", new).await).await;
 }
 
+/// It can do more since then, and its owner hasn't read that on the page where they approved it.
+#[tokio::test]
+async fn a_device_from_before_can_be_approved_once_more() {
+    let (_database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    // As from a page that was open since before the update, which sends no number.
+    let mut laptop = Device::signed_in(&server, &riley, "laptop").await;
+    let sign_ins = riley.json("/sign-ins").await;
+    let path = "/new-sessions";
+    let shown = done(laptop.get(path).await).await;
+    assert_eq!(shown["withoutAsking"], false);
+    assert_eq!(shown["mayTurnOn"], false);
+    let all = json!([{ "part": "general", "version": 1 }]);
+    let on = json!({ "withoutAsking": true, "read": all });
+    let reason = refused(laptop.post(path, on.clone()).await, StatusCode::CONFLICT).await;
+    assert!(reason.starts_with("Approve this device again"), "{reason}");
+    // The careful way needs no approval.
+    done(laptop.post(path, json!({ "withoutAsking": false })).await).await;
+
+    let again = async |laptop: &Device| {
+        let started = laptop.post("/start", json!({ "name": "Something else" }));
+        let started = done(started.await).await;
+        let text = |field: &str| started[field].as_str().unwrap().to_owned();
+        (text("code"), json!({ "secret": text("secret") }))
+    };
+    let allow = async |by: &Browser, code: &str, page: i32| {
+        let body = json!({ "code": code, "approve": true, "page": page });
+        by.post("/device-requests/answer", body).await
+    };
+    let (code, secret) = again(&laptop).await;
+    let found = done(find(&riley, &code).await).await;
+    assert_eq!(found, json!({ "name": "laptop", "again": true }));
+    // Nobody else can, also not an administrator, and that isn't a wrong code.
+    for answer in [find(&alex, &code).await, allow(&alex, &code, 9).await] {
+        let reason = refused(answer, StatusCode::CONFLICT).await;
+        assert!(reason.contains("someone else"), "{reason}");
+    }
+    let asks = async |laptop: &Device, secret: &Value| {
+        done(laptop.post("/token", secret.clone()).await).await["state"].clone()
+    };
+    assert_eq!(asks(&laptop, &secret).await, "waiting");
+    // Refusing takes nothing away.
+    done(answer(&riley, &code, false).await).await;
+    assert_eq!(asks(&laptop, &secret).await, "refused");
+    assert!(laptop.works().await);
+
+    // Neither does a page that doesn't say what is new.
+    let (code, _) = again(&laptop).await;
+    done(answer(&riley, &code, true).await).await;
+    assert_eq!(done(laptop.get(path).await).await["mayTurnOn"], false);
+
+    let (code, secret) = again(&laptop).await;
+    done(allow(&riley, &code, 9).await).await;
+    // The answer may get lost, so it can ask twice.
+    for _ in 0..2 {
+        assert_eq!(asks(&laptop, &secret).await, "renewed");
+    }
+    // It has the same sign-in, which the tools that it shares belong to.
+    let now = riley.json("/sign-ins").await;
+    let ids = |all: &Value| {
+        let all = all.as_array().unwrap().iter();
+        let mut ids: Vec<_> = all.map(|one| one["id"].to_string()).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(ids(&now), ids(&sign_ins));
+    assert_eq!(done(laptop.get(path).await).await["mayTurnOn"], true);
+    let left = done(laptop.post(path, on).await).await;
+    assert_eq!(left, json!({ "unread": [] }));
+    assert_eq!(riley.json(path).await["withoutAsking"], true);
+    assert_eq!(alex.json(path).await["withoutAsking"], false);
+
+    // A new one gets all of it at once.
+    let mut other = Device::start(&server, "desktop").await;
+    let found = done(find(&riley, &other.code).await).await;
+    assert_eq!(found, json!({ "name": "desktop" }));
+    done(allow(&riley, &other.code, 9).await).await;
+    assert_eq!(other.ask().await["state"], "approved");
+    assert_eq!(done(other.device.get(path).await).await["mayTurnOn"], true);
+
+    // One that was signed out meanwhile asks as a new one.
+    done(laptop.post("/sign-out", Value::Null).await).await;
+    let (code, secret) = again(&laptop).await;
+    let found = done(find(&alex, &code).await).await;
+    assert_eq!(found, json!({ "name": "Something else" }));
+    laptop.token.clear();
+    assert_eq!(asks(&laptop, &secret).await, "waiting");
+
+    let log: Vec<String> = audit(&alex)
+        .await
+        .into_iter()
+        .map(|event| event[1].clone())
+        .collect();
+    let count = |what: &str| log.iter().filter(|action| *action == what).count();
+    assert_eq!(count("Approved a device again"), 2, "{log:?}");
+    assert_eq!(count("Chose to have new sessions work without asking"), 1);
+    assert_eq!(count("Chose to have new sessions ask first"), 0);
+}
+
 #[tokio::test]
 async fn a_code_works_once_and_expires() {
     let (database, server, alex) = set_up().await;

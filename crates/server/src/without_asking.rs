@@ -10,15 +10,17 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use crate::{
+    access::Access,
     audit::{Action, Entry},
     history::add_entry,
-    hosts::{Hosts, lock_machine},
+    hosts::{Hosts, Machine, NetworkKind, lock_machine},
     identity::SignedIn,
     live::{Live, Update},
+    sandboxes::Denied,
 };
 
 pub const TURNED_OFF: &str = "An administrator turned off working without asking on this machine.";
-const UNREAD: &str = "You haven't read yet what working without asking means on this machine.";
+pub const UNREAD: &str = "You haven't read yet what working without asking means on this machine.";
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -74,6 +76,8 @@ pub struct Read {
 pub enum By {
     /// The owner of its session, in this browser or on this device.
     Owner(Uuid),
+    /// They want that for all their new sessions.
+    AsUsual,
     Swarm(Because),
 }
 
@@ -108,7 +112,173 @@ pub struct Place {
     direct: bool,
 }
 
+/// How a new session begins.
+pub enum How {
+    /// As its owner wants it for all new ones.
+    AsUsual,
+    AsksFirst,
+    /// They chose that for this one, and have just read these.
+    WithoutAsking(Vec<Read>),
+}
+
+/// How someone wants their new sessions to work, and what they have read about that.
+pub struct Wants {
+    pub without_asking: bool,
+    read: Vec<(Part, i32)>,
+}
+
+impl Wants {
+    /// What they still have to read before their agents can work like this in such a place.
+    fn unread(&self, place: Place) -> Vec<Warning> {
+        let knows = |one: &Warning| {
+            let mut read = self.read.iter();
+            read.any(|(part, version)| *part == one.part && *version >= one.version)
+        };
+        let missing = WARNINGS.into_iter();
+        let missing = missing.filter(|one| place.has(one.part) && !knows(one));
+        missing.collect()
+    }
+
+    /// Why a new session can't work like this in such a place.
+    pub fn why_not(&self, place: Place) -> Option<Because> {
+        if !place.allowed {
+            return Some(Because::Administrator);
+        }
+        (!self.unread(place).is_empty()).then_some(Because::Unread)
+    }
+}
+
+async fn wants(change: &mut PgConnection, user: Uuid) -> sqlx::Result<Wants> {
+    let without_asking = sqlx::query_scalar("SELECT without_asking FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(&mut *change)
+        .await?;
+    let read = sqlx::query_as("SELECT part, version FROM read_warnings WHERE user_id = $1")
+        .bind(user)
+        .fetch_all(change)
+        .await?;
+    Ok(Wants {
+        without_asking,
+        read,
+    })
+}
+
+impl Access {
+    pub async fn wants(&self, user: Uuid) -> sqlx::Result<Wants> {
+        wants(&mut *self.pool.acquire().await?, user).await
+    }
+
+    /// Whether someone's new sessions work without asking, and what they still have to read about that for
+    /// the machines that they can use now.
+    pub async fn new_sessions(&self, user: Uuid) -> sqlx::Result<(bool, Vec<Warning>)> {
+        let wants = self.wants(user).await?;
+        let unread = wants.unread(self.everywhere(user).await?);
+        Ok((wants.without_asking, unread))
+    }
+
+    /// Changes how someone's new sessions work, and none that they have. Changes nothing if they still
+    /// have to read something, and returns that.
+    pub async fn change_new_sessions(
+        &self,
+        by: &SignedIn,
+        on: bool,
+        read: &[Read],
+    ) -> sqlx::Result<Vec<Warning>> {
+        let everywhere = self.everywhere(by.user_id).await?;
+        let mut change = self.pool.begin().await?;
+        // New sessions wait for this.
+        sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(by.user_id)
+            .execute(&mut *change)
+            .await?;
+        remember(&mut change, by.user_id, read).await?;
+        let wants = wants(&mut change, by.user_id).await?;
+        let unread = wants.unread(everywhere);
+        if on && !unread.is_empty() {
+            change.commit().await?;
+            return Ok(unread);
+        }
+        if wants.without_asking != on {
+            sqlx::query("UPDATE users SET without_asking = $2 WHERE id = $1")
+                .bind(by.user_id)
+                .bind(on)
+                .execute(&mut *change)
+                .await?;
+            let action = match on {
+                true => Action::NewSessionsRun,
+                false => Action::NewSessionsAsk,
+            };
+            let entry = Entry::new(action).by(&by.username);
+            entry.record(&mut *change).await?;
+        }
+        change.commit().await?;
+        Ok(Vec::new())
+    }
+
+    /// All machines that someone can use, as one place.
+    async fn everywhere(&self, user: Uuid) -> sqlx::Result<Place> {
+        let machines = self.machines(user).await?;
+        let places = machines.iter().map(Place::on);
+        Ok(places.fold(Place::default(), |all, one| Place {
+            allowed: all.allowed || one.allowed,
+            normal: all.normal || one.normal,
+            direct: all.direct || one.direct,
+        }))
+    }
+}
+
+/// Decides how a session begins that this change adds. If its owner chose that it works without asking, and
+/// it can't, this says why, and the session must not start. Otherwise it asks first then, and says why.
+/// Comes after `people::lock_owner`.
+pub async fn begin(
+    change: &mut PgConnection,
+    by: &SignedIn,
+    session: Uuid,
+    how: &How,
+) -> sqlx::Result<Result<(), Denied>> {
+    let who = match how {
+        How::AsksFirst => return Ok(Ok(())),
+        How::AsUsual => By::AsUsual,
+        How::WithoutAsking(read) => {
+            remember(change, by.user_id, read).await?;
+            By::Owner(by.id)
+        }
+    };
+    let chosen = matches!(how, How::WithoutAsking(_));
+    let wants = wants(change, by.user_id).await?;
+    if !chosen && !wants.without_asking {
+        return Ok(Ok(()));
+    }
+    let place = Place::of(change, session).await?;
+    match wants.why_not(place) {
+        None => {
+            // Nobody has this one open yet, so there is nobody to tell.
+            set(change, session, true, who).await?;
+        }
+        Some(Because::Administrator) if chosen => return Ok(Denied::unavailable(TURNED_OFF)),
+        Some(Because::Unread) if chosen => return Ok(Err(Denied::Unread(wants.unread(place)))),
+        Some(because) => {
+            sqlx::query("UPDATE sessions SET asks_because = $2 WHERE id = $1")
+                .bind(session)
+                .bind(because)
+                .execute(change)
+                .await?;
+        }
+    }
+    Ok(Ok(()))
+}
+
 impl Place {
+    /// Where a new sandbox on this machine would be.
+    pub fn on(machine: &Machine) -> Self {
+        let direct = machine.sandboxes.is_direct();
+        Self {
+            allowed: machine.may_work_without_asking,
+            normal: direct || machine.network.network != Some(NetworkKind::Proxy),
+            direct,
+        }
+    }
+
     pub async fn of(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Self> {
         // A sandbox keeps its network until it starts again, so either may count.
         let place = sqlx::query_as(
@@ -178,19 +348,7 @@ pub async fn unread(
     user: Uuid,
     place: Place,
 ) -> sqlx::Result<Vec<Warning>> {
-    let read: Vec<(Part, i32)> =
-        sqlx::query_as("SELECT part, version FROM read_warnings WHERE user_id = $1")
-            .bind(user)
-            .fetch_all(change)
-            .await?;
-    let knows = |one: &Warning| {
-        let mut read = read.iter();
-        read.any(|(part, version)| *part == one.part && *version >= one.version)
-    };
-    let missing = WARNINGS
-        .into_iter()
-        .filter(|one| place.has(one.part) && !knows(one));
-    Ok(missing.collect())
+    Ok(wants(change, user).await?.unread(place))
 }
 
 /// Why an agent can't go on without asking, although its owner chose that. The machine may have changed
@@ -318,7 +476,7 @@ pub async fn set(
         .await?;
     }
     let because = match by {
-        By::Owner(_) => None,
+        By::Owner(_) | By::AsUsual => None,
         By::Swarm(because) => Some(because),
     };
     let was: bool = sqlx::query_scalar(
@@ -340,6 +498,7 @@ pub async fn set(
     let mut entry = json!({ "type": "without-asking", "on": on, "at": at });
     match by {
         By::Swarm(because) => entry["by"] = json!(because),
+        By::AsUsual => entry["by"] = "default".into(),
         By::Owner(sign_in) => {
             entry["by"] = "owner".into();
             let device: Option<Option<String>> =

@@ -18,6 +18,7 @@ use crate::{
     limits::OwnShare,
     line::Full,
     sandboxes::{Opening, Personal, Sandboxes},
+    without_asking::{Because, Place, Wants},
 };
 
 pub fn router() -> Router<App> {
@@ -53,6 +54,12 @@ pub struct MachineView {
     network: NetworkSettings,
     /// Whether agents can work without asking there.
     may_work_without_asking: bool,
+    /// What that means there, in short.
+    without_asking_means: String,
+    /// Whether the person's new sessions there work like that, unless they choose something else.
+    starts_without_asking: bool,
+    /// Why they don't, although the person wants that for new sessions.
+    asks_because: Option<&'static str>,
     /// Tells devices that `/set-up` exists. Older servers don't have that page.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     set_up_page: bool,
@@ -75,7 +82,10 @@ impl MachineView {
         opening: Opening,
         hosts: &Hosts,
         agents: &HashMap<Uuid, String>,
+        wants: &Wants,
     ) -> Self {
+        let place = Place::on(&machine);
+        let asks_because = wants.why_not(place);
         let has = agents.get(&machine.host_id).map(String::as_str);
         let state = if !hosts.is_online(machine.host_id) {
             MachineState::Offline
@@ -98,6 +108,11 @@ impl MachineView {
             share: opening.share,
             network: machine.network,
             may_work_without_asking: machine.may_work_without_asking,
+            without_asking_means: place.in_short(),
+            starts_without_asking: wants.without_asking && asks_because.is_none(),
+            asks_because: asks_because
+                .filter(|_| wants.without_asking)
+                .map(Because::explain),
             set_up_page: false,
         }
     }
@@ -123,9 +138,10 @@ pub async fn list(
     let openings = sandboxes.openings(&by, &machines).await?;
     let mut personal = sandboxes.personal(&by, &machines).await?;
     let agents = hosts.agents_of(&by).await?;
+    let wants = access.wants(by.user_id).await?;
     let view = |(machine, opening): (Machine, Opening)| {
         let personal = personal.remove(&machine.id).unwrap_or_default();
-        MachineView::new(&by, machine, personal, opening, &hosts, &agents)
+        MachineView::new(&by, machine, personal, opening, &hosts, &agents, &wants)
     };
     let all = machines.into_iter().zip(openings).map(view);
     Ok(Json(all.collect()))
@@ -146,8 +162,9 @@ async fn show(
     let personal = sandboxes.personal(&by, one).await?.remove(&machine.id);
     let personal = personal.unwrap_or_default();
     let agents = hosts.agents_of(&by).await?;
+    let wants = access.wants(by.user_id).await?;
     Ok(Json(MachineView::new(
-        &by, machine, personal, opening, &hosts, &agents,
+        &by, machine, personal, opening, &hosts, &agents, &wants,
     )))
 }
 

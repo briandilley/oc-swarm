@@ -7,6 +7,18 @@ ALTER TABLE sessions
     ADD COLUMN asks_because text CHECK (asks_because IN ('administrator', 'unread')),
     ADD CONSTRAINT asks_or_not CHECK (NOT without_asking OR asks_because IS NULL);
 
+-- What someone wants for their new sessions. A session keeps its own once it has started.
+ALTER TABLE users ADD COLUMN without_asking boolean NOT NULL DEFAULT false;
+
+-- Which version of the page for approving devices its owner agreed to, so that a device only does what they
+-- read there. Missing for browsers and phones. Everything until now was 8.
+ALTER TABLE sign_ins ADD COLUMN agreed_to integer;
+UPDATE sign_ins SET agreed_to = 8 WHERE device IS NOT NULL AND NOT phone;
+ALTER TABLE device_requests
+    ADD COLUMN agreed_to integer,
+    -- The sign-in of a device that only asks to do more. It keeps that one, and the tools it shares.
+    ADD COLUMN renews uuid REFERENCES sign_ins ON DELETE CASCADE;
+
 -- Whether people can choose this for their sessions there.
 ALTER TABLE machines ADD COLUMN may_work_without_asking boolean NOT NULL DEFAULT true;
 

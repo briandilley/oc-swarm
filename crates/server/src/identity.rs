@@ -97,8 +97,8 @@ pub enum Client<'a> {
         /// When they proved to the provider who they are. Missing if it doesn't say.
         proved_at: Option<OffsetDateTime>,
     },
-    /// With its name.
-    Device(&'a str),
+    /// With its name, and the version of the page where its owner approved it.
+    Device { name: &'a str, agreed_to: i32 },
     /// OpenCode Mobile, with a name for the phone.
     Phone { name: &'a str, unencrypted: bool },
 }
@@ -848,10 +848,14 @@ pub async fn start_sign_in(
         Client::Browser(user_agent) | Client::Through { user_agent, .. } => {
             (Action::SignedIn, user_agent, None)
         }
-        Client::Device(name) => (Action::DeviceSignedIn, "", Some(name)),
+        Client::Device { name, .. } => (Action::DeviceSignedIn, "", Some(name)),
         Client::Phone { name, .. } => (Action::PhoneAdded, "", Some(name)),
     };
     let phone = matches!(client, Client::Phone { .. });
+    let agreed_to = match client {
+        Client::Device { agreed_to, .. } => Some(agreed_to),
+        _ => None,
+    };
     let unencrypted = matches!(
         client,
         Client::Phone {
@@ -881,8 +885,9 @@ pub async fn start_sign_in(
     };
     sqlx::query(
         "INSERT INTO sign_ins
-             (token_hash, user_id, user_agent, device, provider_id, confirmed_at, phone, unencrypted)
-         VALUES ($1, $2, $3, $4, $5, least($6, now()), $7, $8)",
+             (token_hash, user_id, user_agent, device, provider_id, confirmed_at, phone, unencrypted,
+              agreed_to)
+         VALUES ($1, $2, $3, $4, $5, least($6, now()), $7, $8, $9)",
     )
     .bind(token.hash())
     .bind(user_id)
@@ -892,6 +897,7 @@ pub async fn start_sign_in(
     .bind(confirmed_at)
     .bind(phone)
     .bind(unencrypted)
+    .bind(agreed_to)
     .execute(&mut *change)
     .await?;
     Entry::new(action)

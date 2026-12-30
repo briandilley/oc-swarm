@@ -63,6 +63,8 @@ pub const OWN: &[&str] = &[
     "DELETE /api/linked-account",
     "POST /api/linked-account/start",
     "GET /api/machines",
+    "GET /api/new-sessions",
+    "POST /api/new-sessions",
     "POST /api/passkeys",
     // Why the person's own phones wait, and their codes. Whose code an answer is about goes by the
     // browser that made it. What phones themselves may do is in `phones/routes.rs`.
@@ -100,6 +102,8 @@ pub const OWN: &[&str] = &[
     "GET /api/device/shared-models",
     "GET /api/device/shared-tools",
     "GET /api/device/version",
+    "GET /api/device/new-sessions",
+    "POST /api/device/new-sessions",
     "POST /api/device/shared-models/api/chat",
     "POST /api/device/shared-models/v1/chat/completions",
     "POST /api/device/shared-models/v1/messages",

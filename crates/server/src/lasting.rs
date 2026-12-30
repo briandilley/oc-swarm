@@ -12,6 +12,7 @@ use crate::{
     commands::LOST_HOST,
     identity::{Identity, SignedIn},
     sandboxes::{Denied, Sandboxes},
+    without_asking::UNREAD,
 };
 
 /// The changes themselves say so at once. This is only for what nobody says, such as a sign-in
@@ -70,6 +71,7 @@ impl Lasting {
                 Denied::Missing => "This sandbox was deleted.".into(),
                 Denied::Unavailable(why) => why,
                 Denied::Full(full) => full.reason,
+                Denied::Unread(_) => UNREAD.into(),
             }))
         });
         self.unless_signed_out(&by, access).await

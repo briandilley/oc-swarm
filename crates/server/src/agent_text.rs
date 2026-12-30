@@ -443,7 +443,8 @@ impl AgentTexts {
     /// What the agent of one of the person's own sessions was told.
     pub async fn told(&self, by: &SignedIn, session: Uuid) -> sqlx::Result<Option<Told>> {
         let found: Option<(Option<String>, bool)> = sqlx::query_as(
-            "SELECT told, EXISTS (SELECT 1 FROM session_entries WHERE session_id = s.id)
+            "SELECT told, EXISTS (SELECT 1 FROM session_entries
+                 WHERE session_id = s.id AND source IS NOT NULL)
              FROM sessions s WHERE id = $1 AND owner_id = $2",
         )
         .bind(session)

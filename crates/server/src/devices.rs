@@ -19,6 +19,15 @@ const CODE_LENGTH: usize = 8;
 const LONGEST_NAME: usize = 60;
 /// Anyone who reaches the server can ask, so this keeps them from filling the database.
 const MOST_WAITING: i64 = 1000;
+/// The version of the page where people approve devices. Raise it when a device can do more, or when
+/// something there allows more than before. A device from before can't do that until it's approved again,
+/// and nobody has to sign it out for that. It has nothing to do with the version that devices speak.
+///
+/// Everything until 8 came before there was a number. 9 lets a device change how new sessions work.
+const PAGE: i32 = 9;
+const PAGE_WITHOUT_NUMBER: i32 = 8;
+/// From this page on, a device can have all new sessions work without asking.
+const MAY_CHANGE_NEW_SESSIONS: i32 = 9;
 /// In ten minutes, for each person.
 const MOST_WRONG_CODES: i32 = 10;
 
@@ -82,9 +91,18 @@ impl DeviceName {
     }
 }
 
+/// A device that waits for a person to decide.
+pub struct Waiting {
+    pub name: String,
+    /// Whether it is signed in as them already, and asks to do what is new.
+    pub again: bool,
+}
+
 /// What a person entered a code for.
 pub enum Entered<T> {
     Found(T),
+    /// It asks to do more for someone else.
+    Others,
     /// Wrong, already used or too old.
     Wrong,
     TooManyWrong,
@@ -97,6 +115,8 @@ pub enum Progress {
         token: Token,
         username: String,
     },
+    /// It can do more now, and keeps the token that it has.
+    Renewed,
     Refused,
     /// The code is too old, or the device already has its token.
     Gone,
@@ -112,6 +132,15 @@ impl Devices {
         sqlx::query_scalar("SELECT device FROM sign_ins WHERE id = $1 AND device IS NOT NULL")
             .bind(device.id)
             .fetch_optional(&self.pool)
+            .await
+    }
+
+    /// Whether its owner agreed that this device changes how their new sessions work.
+    pub async fn may_change_new_sessions(&self, device: &SignedIn) -> sqlx::Result<bool> {
+        sqlx::query_scalar("SELECT coalesce(agreed_to >= $2, false) FROM sign_ins WHERE id = $1")
+            .bind(device.id)
+            .bind(MAY_CHANGE_NEW_SESSIONS)
+            .fetch_one(&self.pool)
             .await
     }
 
@@ -138,8 +167,13 @@ impl Devices {
         change.commit().await
     }
 
-    /// Returns the code to show, and the secret that the device asks with.
-    pub async fn start(&self, name: &DeviceName) -> sqlx::Result<(Code, Token)> {
+    /// Returns the code to show, and the secret that the device asks with. `device` is set if it is signed
+    /// in already, and only wants to be approved once more.
+    pub async fn start(
+        &self,
+        name: &DeviceName,
+        device: Option<&SignedIn>,
+    ) -> sqlx::Result<(Code, Token)> {
         let (code, secret) = (Code::new(), Token::new());
         let mut change = self.pool.begin().await?;
         // One at a time, so that they can't get past the limit together.
@@ -155,64 +189,85 @@ impl Devices {
         .execute(&mut *change)
         .await?;
         sqlx::query(
-            "INSERT INTO device_requests (secret_hash, code_hash, name, expires_at)
-             VALUES ($1, $2, $3, now() + $4 * interval '1 second')",
+            // People know that one by the name that it had when they first approved it.
+            "INSERT INTO device_requests (secret_hash, code_hash, name, expires_at, renews)
+             VALUES ($1, $2, coalesce((SELECT device FROM sign_ins WHERE id = $5), $3),
+                 now() + $4 * interval '1 second', $5)",
         )
         .bind(secret.hash())
         .bind(code.hash())
         .bind(&name.0)
         .bind(f64::from(CODE_WORKS_FOR_SECONDS))
+        .bind(device.map(|device| device.id))
         .execute(&mut *change)
         .await?;
         change.commit().await?;
         Ok((code, secret))
     }
 
-    /// Finds the name of the device that shows a code.
-    pub async fn find(&self, by: &SignedIn, code: &Code) -> sqlx::Result<Entered<String>> {
+    /// Finds the device that shows a code.
+    pub async fn find(&self, by: &SignedIn, code: &Code) -> sqlx::Result<Entered<Waiting>> {
         let mut change = self.pool.begin().await?;
         if !may_enter_code(&mut change, by.user_id).await? {
             return Ok(Entered::TooManyWrong);
         }
-        let name: Option<String> = sqlx::query_scalar(
-            "SELECT name FROM device_requests
-             WHERE code_hash = $1 AND expires_at > now() AND approved_by IS NULL AND NOT refused",
-        )
-        .bind(code.hash())
-        .fetch_optional(&mut *change)
-        .await?;
-        let Some(name) = name else {
+        let found = waiting(&mut change, code).await?;
+        let Some((name, owner)) = found else {
             count_wrong_code(&mut change, by.user_id).await?;
             change.commit().await?;
             return Ok(Entered::Wrong);
         };
-        Ok(Entered::Found(name))
+        if owner.is_some_and(|owner| owner != by.user_id) {
+            return Ok(Entered::Others);
+        }
+        Ok(Entered::Found(Waiting {
+            name,
+            again: owner.is_some(),
+        }))
     }
 
     /// Lets the device that shows a code sign in as this person, or refuses it. Either
-    /// uses up the code.
+    /// uses up the code. `approve` is the version of the page where they allowed it, or 0 if it didn't say.
     pub async fn answer(
         &self,
         by: &SignedIn,
         code: &Code,
-        approve: bool,
+        approve: Option<i32>,
     ) -> sqlx::Result<Entered<()>> {
         let mut change = self.pool.begin().await?;
         if !may_enter_code(&mut change, by.user_id).await? {
             return Ok(Entered::TooManyWrong);
         }
-        let answered = sqlx::query(
-            "UPDATE device_requests SET approved_by = $2, refused = $2 IS NULL
-             WHERE code_hash = $1 AND expires_at > now() AND approved_by IS NULL AND NOT refused",
+        if let Some((_, Some(owner))) = waiting(&mut change, code).await?
+            && owner != by.user_id
+        {
+            return Ok(Entered::Others);
+        }
+        // A page that was open since before an update of the server shows less, and knows no number.
+        let agreed_to = approve.map(|page| page.clamp(PAGE_WITHOUT_NUMBER, PAGE));
+        let answered: Option<Option<Uuid>> = sqlx::query_scalar(
+            "UPDATE device_requests SET approved_by = $2, refused = $2 IS NULL, agreed_to = $3
+             WHERE code_hash = $1 AND expires_at > now() AND approved_by IS NULL AND NOT refused
+             RETURNING renews",
         )
         .bind(code.hash())
-        .bind(approve.then_some(by.id))
-        .execute(&mut *change)
+        .bind(approve.map(|_| by.id))
+        .bind(agreed_to)
+        .fetch_optional(&mut *change)
         .await?;
-        let found = answered.rows_affected() == 1;
+        let found = answered.is_some();
+        if let (Some(Some(device)), Some(agreed_to)) = (answered, agreed_to) {
+            sqlx::query("UPDATE sign_ins SET agreed_to = greatest(agreed_to, $2) WHERE id = $1")
+                .bind(device)
+                .bind(agreed_to)
+                .execute(&mut *change)
+                .await?;
+            let entry = Entry::new(Action::DeviceRenewed).by(&by.username);
+            entry.record(&mut *change).await?;
+        }
         if !found {
             count_wrong_code(&mut change, by.user_id).await?;
-        } else if !approve {
+        } else if approve.is_none() {
             Entry::new(Action::DeviceRefused)
                 .by(&by.username)
                 .record(&mut *change)
@@ -228,8 +283,8 @@ impl Devices {
 
     /// Tells a device what the person decided. Its token exists only in this one answer.
     pub async fn progress(&self, secret: &Token) -> sqlx::Result<Progress> {
-        let request: Option<(bool, Option<Uuid>)> = sqlx::query_as(
-            "SELECT refused, user_id FROM device_requests LEFT JOIN sign_ins s ON s.id = approved_by
+        let request: Option<(bool, Option<Uuid>, bool)> = sqlx::query_as(
+            "SELECT refused, user_id, renews IS NOT NULL FROM device_requests LEFT JOIN sign_ins s ON s.id = approved_by
              WHERE secret_hash = $1 AND expires_at > now()",
         )
         .bind(secret.hash())
@@ -237,9 +292,10 @@ impl Devices {
         .await?;
         let user_id = match request {
             None => return Ok(Progress::Gone),
-            Some((true, _)) => return Ok(Progress::Refused),
-            Some((false, None)) => return Ok(Progress::Waiting),
-            Some((false, Some(user_id))) => user_id,
+            Some((true, ..)) => return Ok(Progress::Refused),
+            Some((false, None, _)) => return Ok(Progress::Waiting),
+            Some((false, Some(_), true)) => return Ok(Progress::Renewed),
+            Some((false, Some(user_id), false)) => user_id,
         };
         let mut change = self.pool.begin().await?;
         // A new password ends all sign-ins, so none may start while it is saved.
@@ -248,21 +304,40 @@ impl Devices {
                 .bind(user_id)
                 .fetch_optional(&mut *change)
                 .await?;
-        let name: Option<String> = sqlx::query_scalar(
+        let request: Option<(String, i32)> = sqlx::query_as(
             "DELETE FROM device_requests WHERE secret_hash = $1 AND expires_at > now()
                  AND approved_by IN (SELECT id FROM current_sign_ins)
-             RETURNING name",
+             RETURNING name, coalesce(agreed_to, $2)",
         )
         .bind(secret.hash())
+        .bind(PAGE_WITHOUT_NUMBER)
         .fetch_optional(&mut *change)
         .await?;
-        let (Some(username), Some(name)) = (username, name) else {
+        let (Some(username), Some((name, agreed_to))) = (username, request) else {
             return Ok(Progress::Gone);
         };
-        let token = start_sign_in(&mut change, user_id, &username, Client::Device(&name)).await?;
+        let client = Client::Device {
+            name: &name,
+            agreed_to,
+        };
+        let token = start_sign_in(&mut change, user_id, &username, client).await?;
         change.commit().await?;
         Ok(Progress::Approved { token, username })
     }
+}
+
+/// The name of the device that shows this code, and whose it is if it's signed in already.
+async fn waiting(
+    change: &mut PgConnection,
+    code: &Code,
+) -> sqlx::Result<Option<(String, Option<Uuid>)>> {
+    sqlx::query_as(
+        "SELECT name, user_id FROM device_requests LEFT JOIN sign_ins s ON s.id = renews
+         WHERE code_hash = $1 AND expires_at > now() AND approved_by IS NULL AND NOT refused",
+    )
+    .bind(code.hash())
+    .fetch_optional(change)
+    .await
 }
 
 /// Holds the person's row until the change ends, so simultaneous guesses can't slip

@@ -327,3 +327,94 @@ async fn an_agent_asks_again_where_it_reaches_more_than_its_owner_knows() {
     assert_eq!(of(&entries, "settled")[0]["bySetting"], true);
     assert_eq!(of(&entries, "without-asking")[0]["by"], "unread");
 }
+
+#[tokio::test]
+async fn new_sessions_begin_as_their_owner_wants() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let sandbox = place.home.set_up_machine().await;
+    let path = "/new-sessions";
+    let want = async |on: bool, read: Value| {
+        let body = json!({ "withoutAsking": on, "read": read });
+        let told = done(riley.post(path, body).await).await;
+        told["unread"].as_array().unwrap().clone()
+    };
+    let task = "shell: touch a\nsay: Done";
+    let before = place.start_in(&sandbox, task, json!({})).await;
+    asks(&place, &before, 0).await;
+    let unread = want(true, json!([])).await;
+    assert_eq!(parts(&unread), ["general"]);
+    assert_eq!(riley.json(path).await["withoutAsking"], false);
+    assert!(want(true, as_read(&unread)).await.is_empty());
+    let shown = riley.json(path).await;
+    let expected = json!({ "withoutAsking": true, "unread": [], "mayTurnOn": true });
+    assert_eq!(shown, expected);
+
+    // It counts for new ones, and not for those that are there.
+    let machine = &place.home.machine;
+    assert_eq!(riley.json(machine).await["startsWithoutAsking"], true);
+    let session = place.start_in(&sandbox, task, json!({})).await;
+    let told = riley.json(&format!("{session}/told")).await;
+    assert!(told["why"].is_null() || told["why"] == "This agent hasn't started yet.");
+    let entries = turn(&place, &session, 0).await;
+    assert!(of(&entries, "asks").is_empty(), "{entries:?}");
+    // The conversation begins with that.
+    assert_eq!(entries[0]["type"], "without-asking", "{entries:?}");
+    assert_eq!(entries[0]["by"], "default");
+    assert_eq!(riley.json(&before).await["state"], "asking");
+    let first = json!({ "withoutAsking": false });
+    let first = place.start_in(&sandbox, task, first).await;
+    asks(&place, &first, 0).await;
+
+    // Where they haven't read what it means, it doesn't count.
+    let database = &place.home.database;
+    database.run("UPDATE machines SET network = 'normal'").await;
+    let shown = riley.json(machine).await;
+    assert_eq!(shown["startsWithoutAsking"], false);
+    let why = shown["asksBecause"].as_str().unwrap().to_owned();
+    assert!(why.contains("haven't read yet"), "{why}");
+    let unknown = place.start_in(&sandbox, task, json!({})).await;
+    let entries = until(&place, &unknown, 0, |all| !of(all, "asks").is_empty());
+    let entries = entries.await;
+    assert!(of(&entries, "without-asking").is_empty(), "{entries:?}");
+    assert_eq!(riley.json(&unknown).await["asksBecause"], why);
+
+    // Whoever chooses it for one session reads what is new before that starts.
+    let count = async || riley.json("/sessions").await.as_array().unwrap().len();
+    let there = count().await;
+    let start = async |read: Value| {
+        let mut new = place.new_session(task);
+        new["sandboxId"] = id(&sandbox).into();
+        new["withoutAsking"] = true.into();
+        new["read"] = read;
+        riley.post("/sessions", new).await
+    };
+    let told = done(start(json!([])).await).await;
+    let unread = told["unread"].as_array().unwrap();
+    assert_eq!(parts(unread), ["network"], "{told}");
+    assert_eq!(count().await, there);
+    let started = done(start(as_read(unread)).await).await;
+    let session = format!("/sessions/{}", started["id"].as_str().unwrap());
+    let entries = turn(&place, &session, 0).await;
+    assert_eq!(entries[0]["by"], "owner", "{entries:?}");
+    assert_eq!(riley.json(machine).await["startsWithoutAsking"], true);
+
+    // An administrator decides before anyone's default.
+    let off = json!({ "mayWorkWithoutAsking": false });
+    done(place.home.alex.patch(&place.home.settings, off).await).await;
+    let shown = riley.json(machine).await;
+    assert_eq!(shown["startsWithoutAsking"], false);
+    let why = shown["asksBecause"].as_str().unwrap();
+    assert!(why.contains("administrator"), "{why}");
+    assert_eq!(
+        refused(start(json!([])).await, StatusCode::CONFLICT).await,
+        why
+    );
+    let session = place.start_in(&sandbox, task, json!({})).await;
+    asks(&place, &session, 0).await;
+    assert_eq!(riley.json(&session).await["asksBecause"], why);
+    // And it stays theirs alone.
+    assert_eq!(place.home.alex.json(path).await["withoutAsking"], false);
+    assert!(want(false, json!([])).await.is_empty());
+    assert_eq!(riley.json(path).await["withoutAsking"], false);
+}

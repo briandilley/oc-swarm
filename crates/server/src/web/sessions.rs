@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::{
     App, Problem,
     files::large,
-    request::{Body, FromDevice, Ids},
+    request::{Body, FromDevice, Ids, PhonesOf},
     sandboxes::as_they_happen,
 };
 use crate::{
@@ -27,10 +27,11 @@ use crate::{
     next_model::Choice,
     prompt_files::PromptFiles,
     repositories::Repository,
+    sandboxes::Denied,
     session::Session,
     sessions::{Answer, Asking, Author, NewPrompt, NewSession, Sessions, Shown},
     stops::StoppedBy,
-    without_asking::{Read, Warning},
+    without_asking::{How, Read, Warning},
 };
 
 const LONGEST_MODEL: usize = 200;
@@ -140,14 +141,27 @@ pub struct New {
     branch: String,
     /// Its ID in OpenCode Mobile, for one that begins on a phone.
     app_session: Option<String>,
+    /// What the person chose for this one. Without it, it works as they want it for all new ones.
+    without_asking: Option<bool>,
+    /// What they have just read about that.
+    #[serde(default)]
+    read: Vec<Read>,
 }
 
 /// In the app, IDs of sessions are never longer.
 const LONGEST_APP_SESSION: usize = 200;
 
 #[derive(Serialize)]
-pub struct Added {
-    id: Uuid,
+#[serde(untagged)]
+pub enum Added {
+    Started {
+        id: Uuid,
+    },
+    /// The person has to read this first, so nothing has started. Only for those who chose that an agent
+    /// works without asking.
+    Unread {
+        unread: Vec<Warning>,
+    },
 }
 
 pub async fn create(
@@ -155,8 +169,18 @@ pub async fn create(
     State(files): State<PromptFiles>,
     by: SignedIn,
     device: Option<Extension<FromDevice>>,
+    phone: Option<Extension<PhonesOf>>,
     Body(new): Body<New>,
 ) -> Result<Json<Added>, Problem> {
+    let how = match new.without_asking {
+        None => How::AsUsual,
+        Some(false) => How::AsksFirst,
+        // The app has no way to show what it means, or to turn it back.
+        Some(true) if phone.is_some() => {
+            return Err(Problem::mistake("Choose this on the web page instead."));
+        }
+        Some(true) => How::WithoutAsking(new.read),
+    };
     if device.is_some() && new.git_connection_id.is_some() {
         return Err(Problem::mistake("Choose this on the web page instead."));
     }
@@ -177,13 +201,16 @@ pub async fn create(
         app_session: new
             .app_session
             .filter(|id| id.starts_with("ses_") && id.len() <= LONGEST_APP_SESSION),
+        how,
     };
     let created = sessions.create(&by, &new).await?;
     if created.is_err() {
         files.keep_shorter(&by, &new.prompt.files).await?;
     }
-    let id = created?;
-    Ok(Json(Added { id }))
+    Ok(Json(match created {
+        Err(Denied::Unread(unread)) => Added::Unread { unread },
+        created => Added::Started { id: created? },
+    }))
 }
 
 pub fn model(name: &str) -> Result<String, Problem> {
@@ -327,16 +354,16 @@ pub async fn answer(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HowToWork {
-    without_asking: bool,
+    pub without_asking: bool,
     /// What the person has just read about that.
     #[serde(default)]
-    read: Vec<Read>,
+    pub read: Vec<Read>,
 }
 
 #[derive(Serialize)]
 pub struct Unread {
     /// They have to read this first, so nothing has changed. Otherwise it is empty.
-    unread: Vec<Warning>,
+    pub unread: Vec<Warning>,
 }
 
 /// Has an agent work without asking, or ask first again. No local agent may do that for its person, so

@@ -36,7 +36,14 @@ export type Status = {
   user: { username: string; administrator: boolean; mayAddModels: boolean } | null
 }
 /** `direct` says whether new sandboxes there run directly on the host. */
-export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; full: Full | null; noAgents: string | null; room: number | null; share: OwnShare; personal: Personal[]; direct: boolean; mayWorkWithoutAsking: boolean } & NetworkSettings
+export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; full: Full | null; noAgents: string | null; room: number | null; share: OwnShare; personal: Personal[]; direct: boolean; mayWorkWithoutAsking: boolean } & {
+  /** What working without asking means there, in short. */
+  withoutAskingMeans: string
+  /** Whether the person's new sessions there work like that, unless they choose something else. */
+  startsWithoutAsking: boolean
+  /** Why they don't, although the person wants that for new sessions. */
+  asksBecause: string | null
+} & NetworkSettings
 /** Where all of the person's sessions on a machine work, once they set it up. */
 export type Personal = { id: string; name: string; direct: boolean; unavailable: string | null; full: Full | null }
 /** What the person may have on a machine, and has. */

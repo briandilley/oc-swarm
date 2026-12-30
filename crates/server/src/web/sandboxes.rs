@@ -29,6 +29,7 @@ use crate::{
     resets::Affected,
     sandboxes::{Denied, Sandbox, Sandboxes},
     sessions::Sessions,
+    without_asking::UNREAD,
 };
 
 /// Shorter than proxies usually wait for more of an answer.
@@ -130,6 +131,7 @@ impl From<Denied> for Problem {
             Denied::Missing => Self::NOT_FOUND,
             Denied::Unavailable(reason) => Self::conflict(reason),
             Denied::Full(full) => Self::conflict(full.reason),
+            Denied::Unread(_) => Self::conflict(UNREAD),
         }
     }
 }

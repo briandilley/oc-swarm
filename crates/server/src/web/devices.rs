@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::{
     App, Problem, ai, chatgpt, delegations, forwards,
     machines::{self, MachineView},
-    model_requests, prompt_files,
+    model_requests, new_sessions, prompt_files,
     request::{Body, FromDevice},
     sessions, sharing,
 };
@@ -22,7 +22,7 @@ use crate::{
     access::Access,
     agent_models::{self, Outdated},
     ai::{Added, AiConnections},
-    devices::{CODE_WORKS_FOR_SECONDS, Code, DeviceName, Devices, Entered, Progress},
+    devices::{CODE_WORKS_FOR_SECONDS, Code, DeviceName, Devices, Entered, Progress, Waiting},
     hosts::Hosts,
     identity::{Identity, SignedIn},
     models::Models,
@@ -119,6 +119,10 @@ pub fn device_router() -> Router<App> {
         .route("/ai-connections", get(ai_connections).post(add_connection))
         .route("/ai-connections/{id}/models", get(ai::models))
         .route("/version", get(version))
+        .route(
+            "/new-sessions",
+            get(new_sessions::show).post(new_sessions::change),
+        )
         .route("/chatgpt-plans", get(chatgpt::list).post(chatgpt::add))
         .route("/chatgpt-plans/{id}", delete(chatgpt::sign_out))
         .route("/chatgpt-plans/{id}/start", post(chatgpt::start))
@@ -214,11 +218,14 @@ struct Started {
     ask_every_seconds: u32,
 }
 
+/// A device that is signed in sends its token along, and then only asks to do more than before.
 async fn start(
     State(devices): State<Devices>,
+    device: Result<SignedIn, Problem>,
     Body(new): Body<New>,
 ) -> Result<Json<Started>, Problem> {
-    let (code, secret) = devices.start(&DeviceName::parse(&new.name)).await?;
+    let name = DeviceName::parse(&new.name);
+    let (code, secret) = devices.start(&name, device.ok().as_ref()).await?;
     Ok(Json(Started {
         code: code.shown(),
         secret: secret.reveal().to_owned(),
@@ -236,7 +243,12 @@ struct Asking {
 #[serde(rename_all = "lowercase", tag = "state")]
 enum Told {
     Waiting,
-    Approved { token: String, username: String },
+    Approved {
+        token: String,
+        username: String,
+    },
+    /// Only for a device that sent its token before, which it keeps.
+    Renewed,
     Refused,
     Gone,
 }
@@ -252,6 +264,7 @@ async fn token(
             token: token.reveal().to_owned(),
             username,
         },
+        Progress::Renewed => Told::Renewed,
         Progress::Refused => Told::Refused,
         Progress::Gone => Told::Gone,
     }))
@@ -392,6 +405,9 @@ struct Typed {
 struct Found {
     /// What the device calls itself, which may not be true.
     name: String,
+    /// Whether it is signed in as them already, and asks to do what is new.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    again: bool,
 }
 
 async fn find(
@@ -399,16 +415,18 @@ async fn find(
     by: SignedIn,
     Body(typed): Body<Typed>,
 ) -> Result<Json<Found>, Problem> {
-    let name = devices.find(&by, &Code::typed(&typed.code)).await?;
-    Ok(Json(Found {
-        name: name.or_problem()?,
-    }))
+    let found = devices.find(&by, &Code::typed(&typed.code)).await?;
+    let Waiting { name, again } = found.or_problem()?;
+    Ok(Json(Found { name, again }))
 }
 
 #[derive(Deserialize)]
 struct Answer {
     code: String,
     approve: bool,
+    /// The version of the page that the person read.
+    #[serde(default)]
+    page: i32,
 }
 
 async fn answer(
@@ -417,7 +435,8 @@ async fn answer(
     Body(answer): Body<Answer>,
 ) -> Result<StatusCode, Problem> {
     let code = Code::typed(&answer.code);
-    let answered = devices.answer(&by, &code, answer.approve).await?;
+    let approve = answer.approve.then_some(answer.page);
+    let answered = devices.answer(&by, &code, approve).await?;
     answered.or_problem()?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -426,6 +445,10 @@ impl<T> Entered<T> {
     fn or_problem(self) -> Result<T, Problem> {
         match self {
             Self::Found(found) => Ok(found),
+            Self::Others => Err(Problem::conflict(
+                "OpenCode is signed in as someone else there. Sign in here as that person, or run \
+                 /swarm-sign-out on the device and start again.",
+            )),
             Self::Wrong => Err(Problem::new(
                 StatusCode::NOT_FOUND,
                 "That code is wrong, already used or too old. Check it, or start again on the \

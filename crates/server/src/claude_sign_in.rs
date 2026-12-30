@@ -25,6 +25,7 @@ use crate::{
     plans::{CLAUDE, Plans},
     sandboxes::Denied,
     terminals::{Shown, Views},
+    without_asking::UNREAD,
 };
 
 /// How often a page that shows it gives its person their full time again. The terminal itself
@@ -185,6 +186,7 @@ impl ClaudeSignIns {
                 Denied::Missing => "This sign-in was canceled.".into(),
                 Denied::Unavailable(why) => why,
                 Denied::Full(full) => full.reason,
+                Denied::Unread(_) => UNREAD.into(),
             }))
         });
         self.lasting.clone().unless_signed_out(by, access).await

@@ -17,6 +17,7 @@ mod hosts;
 mod machines;
 mod model_requests;
 mod models;
+mod new_sessions;
 mod passkeys;
 mod people;
 mod phones;
@@ -309,6 +310,7 @@ pub fn router(
         .merge(hosts::router())
         .merge(machines::router())
         .merge(models::router())
+        .merge(new_sessions::router())
         .merge(passkeys::router())
         .merge(people::router())
         .merge(ports::router())

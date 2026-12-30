@@ -35,6 +35,7 @@ use crate::{
     sharing::Returned,
     stops::{Because, note_reason, stop_one},
     team,
+    without_asking::{How, UNREAD},
 };
 
 pub const MOST_TASKS: usize = 8;
@@ -919,12 +920,14 @@ impl Delegations {
             }),
             task: Some(id),
             app_session: None,
+            how: How::AsksFirst,
         };
         match self.sessions.create(owner, &new).await? {
             // Something is gone since we looked, or the plan ended. The next look finds out.
             Ok(_) | Err(Denied::Missing) => Ok(()),
             Err(Denied::Unavailable(why)) => self.note(id, State::Waiting, &why).await,
             Err(Denied::Full(full)) => self.note(id, State::Waiting, &full.reason).await,
+            Err(Denied::Unread(_)) => self.note(id, State::Waiting, UNREAD).await,
         }
     }
 

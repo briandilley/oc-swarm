@@ -36,7 +36,7 @@ use crate::{
     stops::{Because, StoppedBy, note_reason, note_who, only_owner_continues, stop_one},
     team::{self, MOST_UNREAD, Message},
     usage,
-    without_asking::{self, By, Place, Read, TURNED_OFF, Warning},
+    without_asking::{self, By, How, Place, Read, TURNED_OFF, Warning},
 };
 
 const MOST_LISTED: i64 = 200;
@@ -77,6 +77,7 @@ pub struct NewSession {
     pub task: Option<Uuid>,
     /// Its ID in OpenCode Mobile, if it began on a phone.
     pub app_session: Option<String>,
+    pub how: How,
 }
 
 pub struct NewPrompt {
@@ -408,6 +409,16 @@ impl Sessions {
         .bind(&new.app_session)
         .execute(&mut *change)
         .await?;
+        // The change holds its host, so nobody changes the machine meanwhile.
+        if let Err(denied) = without_asking::begin(&mut change, by, id, &new.how).await? {
+            change.rollback().await?;
+            if let (Denied::Unread(_), How::WithoutAsking(read)) = (&denied, &new.how) {
+                // They don't have to read these again when they try once more.
+                without_asking::remember(&mut *self.pool.acquire().await?, by.user_id, read)
+                    .await?;
+            }
+            return Ok(Err(denied));
+        }
         match add_prompt(&mut change, by, id, &new.prompt).await? {
             Added::New => {}
             Added::Before => {

@@ -33,6 +33,7 @@ use crate::{
     sleep::explain_ended,
     stops::{Because, stop_in_sandboxes, stop_without_access},
     updates,
+    without_asking::Warning,
 };
 
 /// What personal sandboxes are called.
@@ -373,6 +374,8 @@ pub enum Denied {
     Unavailable(String),
     /// There is no place for it now. A prompt can wait for one.
     Full(Full),
+    /// They have to read this before an agent can work without asking there.
+    Unread(Vec<Warning>),
 }
 
 impl Denied {

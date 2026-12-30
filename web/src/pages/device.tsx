@@ -1,4 +1,4 @@
-import { Alert, Button, Code, Group, List, Stack, Text, TextInput, Title } from "@mantine/core"
+import { Alert, Badge, Button, Code, Group, List, Stack, Text, TextInput, Title } from "@mantine/core"
 import { useState } from "react"
 import { Link } from "react-router"
 
@@ -6,7 +6,15 @@ import { inFours } from "../../../plugin/src/text"
 import { request, type Status, useApi, useChange } from "../api"
 import { Page, Section } from "../parts"
 
-type Asked = { code: string; name: string }
+type Asked = {
+  code: string
+  name: string
+  /** Whether it is signed in already, and asks to do what is new. */
+  again?: boolean
+}
+
+/** The version of what a person agrees to here. `PAGE` in `devices.rs` says when it goes up. */
+const PAGE = 9
 
 /** Where someone lets OpenCode on their computer sign in, using the code it shows. */
 export function ConnectDevice() {
@@ -86,16 +94,16 @@ function EnterCode({ done }: { done: (asked: Asked) => void }) {
 }
 
 function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel: () => void }) {
-  const { code, name } = props.asked
+  const { code, name, again } = props.asked
   const answer = useChange(
     async (approve: boolean) => {
-      await request("POST", "/device-requests/answer", { code, approve })
+      await request("POST", "/device-requests/answer", { code, approve, page: PAGE })
       return approve
     },
     { quiet: true, done: props.done },
   )
   return (
-    <Section title="Let this device sign in as you?">
+    <Section title={again ? "Let this device do more?" : "Let this device sign in as you?"}>
       <Stack>
         {answer.error && (
           <Alert color="red" role="alert">
@@ -113,6 +121,12 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
             {name}
           </Text>
         </div>
+        {again && (
+          <Alert color="blue">
+            It's signed in as you already. Devices can do more since you approved it, which is marked as new below. If you
+            refuse, it stays signed in and does what it did before.
+          </Alert>
+        )}
         <Alert color="yellow">
           Only allow this if you just started it yourself, on a device you trust. Other programs on it can do the same as
           you there. If someone sent you the code, refuse.
@@ -131,6 +145,15 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
             <List.Item>Start agents on those machines and tell them what to do</List.Item>
             <List.Item>
               Allow what those agents ask before they do it, such as running a command in their sandbox
+            </List.Item>
+            <List.Item>
+              Let your agents work without asking, also as the default for new sessions. That stays when you sign the
+              device out{" "}
+              {again && (
+                <Badge size="sm" variant="light">
+                  New
+                </Badge>
+              )}
             </List.Item>
             <List.Item>Stop agents, and see every file they changed</List.Item>
             <List.Item>
@@ -198,7 +221,7 @@ function Answered({ name, approved, again }: { name: string; approved: boolean; 
         <Text size="sm" style={{ overflowWrap: "anywhere" }}>
           {approved
             ? `Go back to OpenCode on ${name}. It continues by itself within a few seconds.`
-            : `${name} can't sign in with that code any more.`}
+            : `${name} can't use that code any more.`}
         </Text>
         <Group>
           <Button size="xs" variant="default" component={Link} to="/sign-ins">

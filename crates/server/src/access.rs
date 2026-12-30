@@ -14,7 +14,7 @@ use crate::{
 
 #[derive(Clone)]
 pub struct Access {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
     hosts: Hosts,
 }
 
