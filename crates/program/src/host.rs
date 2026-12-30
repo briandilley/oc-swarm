@@ -141,7 +141,7 @@ fn are_known(arguments: &[OsString]) -> bool {
     let mut rest = arguments.iter().map(|one| one.to_string_lossy());
     while let Some(one) = rest.next() {
         match &*one {
-            "--no-tools" => {}
+            "--no-tools" | "--macos-sandboxes" => {}
             "--fingerprint" | "--ca-file" => {
                 needs_server = true;
                 if rest.next().is_none() {
@@ -299,5 +299,23 @@ fn prepare_tools(computer: &Computer, release: &Release) {
     };
     if let Err(error) = keep() {
         println!("Where the image swarm-tools is from can't be looked up: {error:#}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever isn't known here goes to the script, which then says that this computer is a host already.
+    #[test]
+    fn a_host_can_get_sandboxes_directly_on_a_mac_later() {
+        let known = |words: &[&str]| {
+            let words: Vec<_> = words.iter().map(OsString::from).collect();
+            are_known(&words)
+        };
+        assert!(known(&[]) && known(&["--macos-sandboxes"]));
+        assert!(known(&["https://192.168.1.20:8080", "--macos-sandboxes"]));
+        assert!(!known(&["--macos-sandboxes", "right"]));
+        assert!(!known(&["--macos-sandboxes=yes"]));
     }
 }

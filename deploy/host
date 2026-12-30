@@ -30,12 +30,13 @@ $do_host --remove
 
   --ca-file <file>  Instead of a fingerprint, for a certificate from your own authority
   --no-tools        Doesn't get the image swarm-tools
-  --join-again      Joins with a new code, although this computer is a host already$(either "
+  --join-again      Joins with a new code, although this computer is a host already
+  --macos-sandboxes On a Mac: also gets what sandboxes directly on it need, such as for Xcode. Updates keep it$(either "
   --build           Builds everything from this source instead of downloading it" "")
 END
 }
 
-server='' fingerprint='' ca_file='' typed='' tools=yes kept='' old_tools='' again='' remove='' from_source=''
+server='' fingerprint='' ca_file='' typed='' tools=yes kept='' old_tools='' again='' remove='' from_source='' macos_sandboxes=''
 while [ $# != 0 ]; do
   case $1 in
     --fingerprint=* | --ca-file=*) option=${1%%=*} value=${1#*=} && shift && set -- "$option" "$value" "$@" ;;
@@ -47,6 +48,7 @@ while [ $# != 0 ]; do
       shift ;;
     --no-tools) tools= ;;
     --join-again) again=yes ;;
+    --macos-sandboxes) macos_sandboxes=yes ;;
     --remove) remove=yes ;;
     --build) from_source=yes ;;
     -h | --help) usage && exit ;;
@@ -231,6 +233,7 @@ work with. Nothing was changed. Update the server first, and then run the same c
   let_another
   set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again}
   [ -n "$asked_for_tools" ] || set -- "$@" --no-tools
+  [ -z "$macos_sandboxes" ] || set -- "$@" --macos-sandboxes
   result=0
   printf '%s\n' "$typed" | "$SWARM_PROGRAM" host-of "$wanted" "$@" || result=$?
   exit "$result"
@@ -398,6 +401,7 @@ remove() {
     echo "Stopping the worker. With virtual machines, this can take some minutes."
     remove_service
   fi
+  remove_accounts
   older=
   # Nobody would know them any more after this.
   [ ! -f "$place/tools-before" ] || older=$(delete_old_tools as_host | tr '\n' ' ')
@@ -412,6 +416,7 @@ remove() {
     echo "- Your own settings for the service: $unit.d
     sudo rm -r $unit.d"
   fi
+  say_what_accounts_stay
   echo "- Containers of sandboxes and agents, if there are any. This shows them, and deletes them with their files:
     docker ps --all --filter label=swarm.host${id:+=$id}
     docker ps --all --quiet --filter label=swarm.host${id:+=$id} | xargs -r docker rm --force
@@ -428,10 +433,12 @@ fi
 check_docker
 only_one
 check_others
+check_accounts
 # The same as for a new server. If there is one with this copy, the copy has to stay as it is.
 if [ -n "$server" ] && [ ! -e "$place" ] && [ ! -e "$unit" ] && [ ! -e "$state" ]; then
   set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again}
   [ -n "$tools" ] || set -- "$@" --no-tools
+  [ -z "$macos_sandboxes" ] || set -- "$@" --macos-sandboxes
   take_finished_version host "$part ${tools:+tools}" "$@"
 fi
 choose_way
@@ -481,6 +488,8 @@ is gone, add the host again. Then run the command that you see there, with --joi
   echo
   if wait_until_online 1; then echo "This host is online. The worker starts with the computer."; fi
 fi
+# Only now, because the worker from before may have come back until here.
+install_accounts
 get_tools
 echo
 [ "$SWARM_VERSION" = unknown ] || echo "The worker has version $SWARM_VERSION."

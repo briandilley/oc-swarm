@@ -157,6 +157,9 @@ all-processors = 200
 
 It needs systemd and the second version of cgroups, as current systems have.
 
+**On a Mac,** `oc-swarm host --macos-sandboxes` does all of that. The program is at `/Library/PrivilegedHelperTools/swarm-accounts` there, and
+the settings are half of what the Mac has.
+
 ## Limits for all sandboxes together
 
 systemd limits them, with [`swarm-sandboxes.slice`](systemd/swarm-sandboxes.slice). It belongs into

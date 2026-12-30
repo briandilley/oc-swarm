@@ -13,6 +13,7 @@ esac
 case "$*" in
   "version --format {{.Server.Arch}}") echo arm64 ;;
   version*) echo 29.1.3 ;;
+  "info --format {{.MemTotal}}") echo 33615904768 ;;
   "ps "*"label=swarm.host=host-1"*) ls "$here/containers" ;;
   "ps "*) ;;
   # As a registry does with a login that isn't valid any more.

@@ -8,7 +8,7 @@
 	<!-- Runs once for each connection, which is its standard input and output. -->
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/local/libexec/swarm-accounts</string>
+		<string>/Library/PrivilegedHelperTools/swarm-accounts</string>
 	</array>
 	<key>inetdCompatibility</key>
 	<dict>
