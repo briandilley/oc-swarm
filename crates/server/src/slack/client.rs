@@ -22,6 +22,8 @@ const ADDRESS: &str = "https://slack.com/api/";
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// For a whole file.
 const FILE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Until it begins to arrive.
+const FILE_BEGINS_WITHIN: Duration = Duration::from_secs(15);
 const FILES: &str = "files.slack.com";
 const LONGEST_ANSWER: usize = 8 * 1024 * 1024;
 /// How often to wait and try again when Slack says that it gets too much.
@@ -354,8 +356,10 @@ impl Slack {
             return Err(refused("another address"));
         }
         let request = self.client.get(url).timeout(FILE_TIMEOUT);
-        let sent = request.bearer_auth(token.reveal()).send().await;
+        let sent = request.bearer_auth(token.reveal()).send();
+        let sent = tokio::time::timeout(FILE_BEGINS_WITHIN, sent).await;
         let answer = sent.map_err(|_| Failure::Unclear)?;
+        let answer = answer.map_err(|_| Failure::Unclear)?;
         let status = answer.status();
         if status.is_success() {
             Ok(answer)

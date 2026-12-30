@@ -18,6 +18,9 @@ use crate::prompt_files::{LARGEST, MOST_FILES, NewFile};
 
 const LONGEST_NAME: usize = 200;
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(3);
+/// After that many files without an answer, the others of a message aren't asked for either.
+const MOST_UNANSWERED: usize = 3;
+const NOT_GIVEN: &str = "Slack didn't give it to the bot";
 
 /// A file in a message.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -57,8 +60,7 @@ impl SlackBot {
         said: &mut [Said],
     ) -> anyhow::Result<Vec<Uuid>> {
         let (mut given, mut total, mut place) = (Vec::new(), 0, 0);
-        // Once Slack didn't answer twice, the thread doesn't wait as long for the others.
-        let mut tries = 2;
+        let mut unanswered = 0;
         for one in said.iter_mut().rev() {
             // In the order in which people sent them.
             let mut first = 0;
@@ -69,10 +71,11 @@ impl SlackBot {
                     Some(_) if is_too_much => {
                         Some("only 10 files with 20 MB together fit into a message")
                     }
+                    Some(_) if unanswered >= MOST_UNANSWERED => Some(NOT_GIVEN),
                     Some(address) => {
                         place += 1;
                         let id = Uuid::from_u128(prompt.as_u128().wrapping_add(place));
-                        let why_not = self.fetch(bot, id, &file, address, &mut tries).await?;
+                        let why_not = self.fetch(bot, id, &file, address, &mut unanswered).await?;
                         if why_not.is_none() {
                             given.insert(first, id);
                             first += 1;
@@ -94,24 +97,29 @@ impl SlackBot {
         id: Uuid,
         file: &Attached,
         address: &str,
-        tries: &mut usize,
+        unanswered: &mut usize,
     ) -> anyhow::Result<Option<&'static str>> {
-        let refused = "Slack didn't give it to the bot";
-        let _place = self.fetching.acquire().await?;
-        let mut answer = self.slack.file(&bot.token, address).await;
-        if matches!(answer, Err(Failure::Unclear)) && *tries > 1 {
+        let mut tries = if *unanswered == 0 { 2 } else { 1 };
+        // Holds its place until all of the file is here, but not while it waits to try again.
+        let (_place, answer) = loop {
+            let place = self.fetching.acquire().await?;
+            let answer = self.slack.file(&bot.token, address).await;
+            tries -= 1;
+            if tries == 0 || !matches!(answer, Err(Failure::Unclear)) {
+                break (place, answer);
+            }
+            drop(place);
             sleep(TRY_AGAIN_AFTER).await;
-            answer = self.slack.file(&bot.token, address).await;
-        }
+        };
         let answer = match answer {
             Ok(answer) => answer,
             Err(failure) => {
                 if matches!(failure, Failure::Unclear) {
-                    *tries = 1;
+                    *unanswered += 1;
                 }
                 // The agent hears it. Waiting would hold up the whole thread for one file.
                 note(&failure, "fetch a file");
-                return Ok(Some(refused));
+                return Ok(Some(NOT_GIVEN));
             }
         };
         let new = NewFile {

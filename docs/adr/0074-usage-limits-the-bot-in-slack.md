@@ -28,7 +28,8 @@ work there until someone chooses again. With the bot's model instead, what peopl
 
 **Slack's address for a file has to be at `files.slack.com`.** It comes with the message, and the bot's token goes there.
 
-**A file that Slack doesn't give is left out,** after two tries, and the agent hears that. Otherwise, one file would hold up its thread.
+**A file that Slack doesn't give is left out,** and the agent hears that. Otherwise, one file would hold up its thread. The first one without an answer is tried twice. After
+three of them, the server doesn't ask for the others of that message, so a thread waits about a minute at most for files that never begin to arrive.
 
 ## What we didn't do
 
