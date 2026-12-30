@@ -78,20 +78,9 @@ async function until<T>(what: string, look: () => Promise<T | undefined | false>
   }
 }
 
-/** OpenCode says nothing about its address if its server doesn't answer within two seconds, as on a busy computer. */
-async function whereItIs() {
-  for (let tries = 1; ; tries++) {
-    const status = laptop.run("service", "status")
-    const [url] = status.match(/http:\/\/\S+/) ?? []
-    if (url) return url
-    if (tries === 5) throw new Error(`OpenCode's server is gone: ${status}`)
-    await sleep(500)
-  }
-}
-
 /** What a client needs for OpenCode's API. This starts OpenCode twice, and nothing here goes on meanwhile. */
 async function reach() {
-  const url = await whereItIs()
+  const url = await laptop.address()
   const login = Buffer.from(`opencode:${laptop.run("service", "get", "password").trim()}`).toString("base64")
   // The commands above keep Node from hearing that a restart closed its connections. It would use one again.
   await sleep(20)

@@ -153,7 +153,7 @@ before(async () => {
   await writeFile(join(project(), "a.txt"), "INSIDE")
   await laptop.configure({ permissions: [{ action: "*", resource: "*", effect: "allow" }] })
   laptop.run("service", "start")
-  const url = laptop.run("service", "status").match(/http:\/\/\S+/)![0]!
+  const url = await laptop.address()
   const login = Buffer.from(`opencode:${laptop.run("service", "get", "password").trim()}`).toString("base64")
   opencode = { url, login }
   await sleep(20)
