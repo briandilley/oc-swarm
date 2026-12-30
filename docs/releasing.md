@@ -78,6 +78,8 @@ if they shouldn't wait for the next version.
   **Re-run jobs > Re-run failed jobs**.
 - **Publishing ended in the middle:** press **Re-run failed jobs**. It finishes the same version. Nobody gets a version before all its files are there.
 - **`Say if it wasn't published` failed:** another job above it failed or was cancelled. Press **Re-run failed jobs**.
+- **`Say where the named images were built` failed:** the version is out and works. Only `gh attestation verify` doesn't know its images by name
+  yet. Press **Re-run failed jobs**.
 - **No Mac comes:** the job waits, and later versions of the same branch wait behind it. GitHub gives up after a day. A version never comes out without
   its files for Macs. Look at [githubstatus.com](https://www.githubstatus.com/), and run the failed jobs again later. If the run says that there is no
   `macos-26` any more, take a newer one in each file of `.github/workflows/` that names it.
@@ -205,8 +207,8 @@ The server, the worker, the web pages and OpenCode's plugin show the same. Progr
 - **Pull requests of others can publish nothing.** They run without secrets and can only read.
 - **Only three jobs change what people get,** and only after a push to `develop` or `main`. **Publish** runs nothing but `./release`.
   **Publish the plugin at npm** runs only `plugin/npm/publish.mjs`. The website's job runs `site/build`, only on `main`, and that brings the
-  install command too. Two more jobs may write, before **Publish**, and start nothing that was built: one puts images into the registry, where
-  nobody can find them by a name yet, and one signs where the files were built.
+  install command too. Three more jobs may write, and start nothing that was built. Before **Publish**, one puts images into the registry, where
+  nobody can find them by a name yet, and one signs where the files were built. After it, one signs the same for the names of the images.
 - **To compare by hand:** the notes of each version name its full commit. `git rev-parse HEAD` says yours. Git works that number
   out from all files and their history, so two copies with the same number have the same source.
 

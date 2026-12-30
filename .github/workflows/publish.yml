@@ -139,6 +139,33 @@ jobs:
           echo "::error::$VERSION wasn't published. Look above for the job that failed or was cancelled. Re-run jobs > Re-run failed jobs goes on with the same version, and so does the next push."
           exit 1
 
+  # A name such as server:0.1.0 is for both kinds of processors, and only ./release makes it. What build.yml says about each
+  # image doesn't count for the name, so this says the same for that.
+  names:
+    name: Say where the named images were built
+    needs: [plan, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The lines of the tag, because that is the version, whatever this run has built.
+      - env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          git fetch -q --depth 1 origin "+refs/tags/v$VERSION:refs/tags/v$VERSION"
+          git cat-file tag "v$VERSION" > "$RUNNER_TEMP/lines"
+          deploy/ready-made/named "$VERSION" "$RUNNER_TEMP/lines" | tee "$RUNNER_TEMP/checksums"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/checksums
+
   # For `opencode plugin add oc-swarm@latest`. It comes last, so that everything else is out if npm has a problem. npm knows this
   # workflow by the name of this file and by its environment, so there is no token that anyone could steal.
   npm:
