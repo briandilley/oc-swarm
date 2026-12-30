@@ -53,6 +53,8 @@ pub struct Known {
     /// Which repository each is for, and what it may do.
     logins: HashMap<String, (Vec<i64>, Value)>,
     pub pull_requests: Vec<Value>,
+    /// Of the main branch.
+    pub rules: Vec<Value>,
     /// What it says to the next tries to merge, instead of doing it.
     pub refusals: Vec<(StatusCode, &'static str)>,
 }
@@ -119,6 +121,10 @@ impl SlackGitHub {
                 get(pull).patch(change),
             )
             .route("/api/repos/{owner}/{name}/pulls/{number}/merge", put(merge))
+            .route(
+                "/api/repos/{owner}/{name}/rules/branches/{branch}",
+                get(rules),
+            )
             .route("/api/graphql", post(end_draft))
             .with_state(shared.clone())
             .merge(router);
@@ -219,7 +225,7 @@ async fn login(
 fn shown((id, name): &(i64, String)) -> Value {
     json!({
         "id": id, "full_name": name, "private": true, "default_branch": "main", "archived": false,
-        "allow_merge_commit": false, "allow_squash_merge": true
+        "allow_merge_commit": true, "allow_squash_merge": true
     })
 }
 
@@ -294,6 +300,7 @@ async fn propose(
         "ref": new["head"], "sha": "abc123", "repo": { "id": id.unwrap().0 }
     });
     new["repository"] = repository.into();
+    new["base"] = json!({ "ref": new["base"] });
     new["state"] = "open".into();
     new["merged"] = false.into();
     new["mergeable"] = Value::Null;
@@ -301,6 +308,25 @@ async fn propose(
     new["number"] = json!(known.pull_requests.len() + 1);
     known.pull_requests.push(new.clone());
     (StatusCode::CREATED, Json(new)).into_response()
+}
+
+async fn rules(
+    State(shared): State<Shared>,
+    Path((owner, name, branch)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let known = shared.lock();
+    if branch != "main"
+        || !known.may(
+            bearer(&headers),
+            &format!("{owner}/{name}"),
+            "metadata",
+            "read",
+        )
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Json(json!(known.rules)).into_response()
 }
 
 async fn pull(

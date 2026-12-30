@@ -97,7 +97,7 @@ async fn an_agent_opens_a_repository_and_a_pull_request() {
     let made = github.lock().pull_requests.clone();
     assert_eq!(made.len(), 1, "{made:?}");
     assert_eq!(
-        (&made[0]["base"], &made[0]["draft"]),
+        (&made[0]["base"]["ref"], &made[0]["draft"]),
         (&json!("main"), &json!(true))
     );
     let text = made[0]["body"].as_str().unwrap();
@@ -346,6 +346,20 @@ async fn an_agent_only_merges_its_own_pull_request_and_if_it_may() {
     assert!(heard.contains("isn't from this thread's branch"), "{heard}");
     github.lock().pull_requests[0]["head"]["ref"] = before;
 
+    // Into another branch.
+    github.lock().pull_requests[0]["base"]["ref"] = "production".into();
+    let heard = tell(&thread, MERGE).await;
+    assert!(
+        heard.contains("at another branch than the main one"),
+        "{heard}"
+    );
+    github.lock().pull_requests[0]["base"]["ref"] = "main".into();
+    github.lock().rules = vec![json!({ "type": "merge_queue" })];
+    let heard = tell(&thread, MERGE).await;
+    assert!(heard.contains("merges with a queue"), "{heard}");
+
+    // The repository allows more ways than the branch.
+    github.lock().rules = vec![json!({ "type": "required_linear_history" })];
     // GitHub needs a moment after the draft has ended.
     github.lock().pull_requests[0]["draft"] = true.into();
     github.lock().refusals = vec![(StatusCode::METHOD_NOT_ALLOWED, "Not mergeable yet")];
@@ -382,5 +396,24 @@ async fn an_administrator_can_take_merging_back_until_the_last_moment() {
         heard.contains("let the bot merge in this channel"),
         "{heard}"
     );
+    assert_eq!(github.lock().pull_requests[0]["merged"], false);
+
+    // So can everyone in the thread, by stopping it.
+    bot.code("merge").await;
+    sleep(Duration::from_secs(3)).await;
+    github.lock().pull_requests[0]["draft"] = true.into();
+    github.lock().refusals = vec![not_yet; 3];
+    let steps = format!("{MERGE}\nsay: Never");
+    bot.slack.write(ALEX, GENERAL, Some(&thread), &steps);
+    while github.lock().refusals.len() == 3 {
+        sleep(Duration::from_millis(50)).await;
+    }
+    let status = bot.slack.wait_for_state(GENERAL, &thread, "Working").await;
+    bot.slack.choose(ALEX, GENERAL, &status, "Stop");
+    bot.slack
+        .wait_for_state(GENERAL, &thread, "Stopped by")
+        .await;
+    // It would have worked by then.
+    sleep(Duration::from_secs(10)).await;
     assert_eq!(github.lock().pull_requests[0]["merged"], false);
 }

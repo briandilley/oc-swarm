@@ -153,9 +153,14 @@ flowchart TD
 
 - **Nobody is asked before a merge.** The agent is told to merge only when someone in the thread wants that, but it could be tricked by what it reads. If you also choose
   **Never ask** under **Commands**, one message can change your main branch, and the page warns you.
-- **So have GitHub look too.** Protect the branch there: require a review or passing checks, and don't let the bot's app bypass that. Without such a rule, GitHub also
-  merges while checks run or after they failed.
-- It merges in the first of these ways that the repository allows: a merge commit, squash, or rebase.
+- **So have GitHub look too.** Protect the branch there: require a review, choose "Dismiss stale pull request approvals when new commits are pushed", and don't let the bot's
+  app bypass that. Otherwise, an agent could push something else after the review. Passing checks are good to require too, but alone they don't stop a tricked agent, because it can
+  change the tests. Without any rule, GitHub also merges while checks run or after they failed.
+- **Private repositories on GitHub's free plans can't have such rules.** Don't choose **Merge too** for those.
+- It only merges into the repository's main branch, in the first of these ways that the repository and its rulesets allow: a merge commit, squash, or rebase. If an older branch protection
+  requires a linear history, turn off merge commits in the repository's settings.
+- It can't use a merge queue.
+- **Stop** also ends a merge, unless it is already on its way to GitHub.
 - If GitHub refuses after the draft has ended, the pull request stays open for review.
 
 To allow it in one channel only, choose it in that [channel's own settings](#give-a-channel-its-own-settings).

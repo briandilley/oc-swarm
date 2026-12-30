@@ -178,8 +178,8 @@ export function CodeField(props: {
         <Alert color="yellow" title={commands === "never" ? "One message can change your main branch" : "Nobody is asked before a merge"}>
           {commands === "never"
             ? "Agents run commands and merge without asking anyone. "
-            : "The thread is asked about commands such as git push, but not about the merge itself. "}
-          Have GitHub require a review or passing checks for that branch, and don't let the bot's app bypass that.
+            : "The thread may be asked about commands such as git push, but not about the merge itself. "}
+          Protect that branch at GitHub: require a review, have it dismiss approvals after a new push, and don't let the bot's app bypass that. Passing checks alone don't stop a tricked agent, because it can change the tests.
         </Alert>
       )}
     </>

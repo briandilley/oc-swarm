@@ -54,6 +54,8 @@ use crate::{
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Daemons say something every 5 seconds.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How soon a tool of the server hears that its agent was stopped.
+const STILL_WANTED_EVERY: Duration = Duration::from_millis(250);
 /// Finds what nobody announced, such as a sandbox that is ready now.
 const DELIVER_EVERY: Duration = Duration::from_secs(2);
 /// How long someone waits to hear that their key is gone everywhere.
@@ -914,7 +916,9 @@ impl Inner {
         tokio::spawn(async move {
             let returned = match inner.has_key(whose.owner, &wanted.input).await {
                 Ok(true) => Returned::problem(shared_calls::HAS_KEY),
-                Ok(false) if is_for_team(wanted.device) => inner.ask_team(session, wanted).await,
+                Ok(false) if is_for_team(wanted.device) => {
+                    inner.ask_team(agent.id, session, wanted).await
+                }
                 Ok(false) => inner.shared_calls.run(whose, session, wanted).await,
                 Err(error) => {
                     let error = format!("{error:#}");
@@ -940,9 +944,13 @@ impl Inner {
         });
     }
 
-    /// Has a tool do something that needs no device, see `team.rs`.
-    async fn ask_team(&self, from: Uuid, WantedCall { tool, input, .. }: WantedCall) -> Returned {
-        let (answer, answered) = oneshot::channel();
+    /// Has a tool do something that needs no device, see `team.rs`. Once the agent doesn't wait for
+    /// it any more, nobody waits for the answer either, and the tool can tell by that.
+    async fn ask_team(&self, agent: Uuid, from: Uuid, wanted: WantedCall) -> Returned {
+        let WantedCall {
+            id, tool, input, ..
+        } = wanted;
+        let (answer, mut answered) = oneshot::channel();
         let request = team::Request {
             from,
             tool,
@@ -955,7 +963,14 @@ impl Inner {
             &self.team
         };
         let sent = answers.send(request).await.is_ok();
-        let returned = if sent { answered.await.ok() } else { None };
+        let returned = loop {
+            if !sent || !self.shared_calls.is_going(agent, id) {
+                break None;
+            }
+            if let Ok(answer) = timeout(STILL_WANTED_EVERY, &mut answered).await {
+                break answer.ok();
+            }
+        };
         returned.unwrap_or_else(|| Returned::problem(SERVER_PROBLEM))
     }
 

@@ -49,9 +49,9 @@ pub struct BotRepository {
     pub base: String,
     #[serde(skip)]
     pub archived: bool,
-    /// How pull requests are merged there.
+    /// How pull requests can be merged there, in GitHub's own order.
     #[serde(skip)]
-    pub merges_with: &'static str,
+    merges_with: Vec<&'static str>,
 }
 
 impl BotRepository {
@@ -67,15 +67,16 @@ impl BotRepository {
             private: value["private"].as_bool().unwrap_or(true),
             base: value["default_branch"].as_str().unwrap_or("main").into(),
             archived: value["archived"] == true,
-            // GitHub's own order. Without the right to merge, it doesn't say what is allowed.
+            // Without the right to merge, GitHub doesn't say what is allowed.
             merges_with: [
                 ("merge", "allow_merge_commit"),
                 ("squash", "allow_squash_merge"),
                 ("rebase", "allow_rebase_merge"),
             ]
             .into_iter()
-            .find(|(_, allowed)| value[allowed] != false)
-            .map_or("merge", |(way, _)| way),
+            .filter(|(_, allowed)| value[allowed] != false)
+            .map(|(way, _)| way)
+            .collect(),
         })
     }
 }
@@ -102,7 +103,9 @@ impl May {
             Self::Read => json!({ "contents": "read" }),
             Self::Push => json!({ "contents": "write" }),
             Self::PullRequests => json!({ "contents": "read", "pull_requests": "write" }),
-            Self::Merge => json!({ "contents": "write", "pull_requests": "write" }),
+            Self::Merge => json!({
+                "metadata": "read", "contents": "write", "pull_requests": "write"
+            }),
         }
     }
 }
@@ -140,6 +143,9 @@ pub struct Mergeable {
     node: String,
     /// The commit that is looked at here. Only this one gets merged.
     commit: String,
+    way: &'static str,
+    /// Whether GitHub still has to look at it, and refuses until it has.
+    is_new: bool,
 }
 
 /// What a refusal is about. The hint is for the most common reason.
@@ -403,12 +409,64 @@ impl GitHub {
                  push, and try again.",
             );
         }
+        if !is_merged && found["base"]["ref"] != *repository.base {
+            return no(
+                "Someone pointed this pull request at another branch than the main one, so a person \
+                 has to merge it at GitHub.",
+            );
+        }
+        let way = match is_merged {
+            true => "",
+            false => self.way_to_merge(login, repository).await?,
+        };
         let text = |value: &Value| value.as_str().map(str::to_owned);
         Ok(Mergeable {
             is_merged,
             was_draft: found["draft"] == true,
+            is_new: found["draft"] == true || found["mergeable"].is_null(),
+            way,
             node: text(&found["node_id"]).ok_or(NoPullRequest::Unclear)?,
             commit: text(&head["sha"]).ok_or(NoPullRequest::Unclear)?,
+        })
+    }
+
+    /// The first way to merge that the repository and the rules of its main branch allow.
+    async fn way_to_merge(
+        &self,
+        login: &Secret,
+        repository: &BotRepository,
+    ) -> Result<&'static str, NoPullRequest> {
+        let base = utf8_percent_encode(&repository.base, NON_ALPHANUMERIC);
+        let path = format!(
+            "repos/{}/rules/branches/{base}?per_page=100",
+            repository.name
+        );
+        let (status, found) = self.ask_as(login, Method::GET, &path, None).await?;
+        let rules = match status {
+            status if status.is_success() => found.as_array().cloned().unwrap_or_default(),
+            // Private repositories on GitHub's free plans have none.
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Vec::new(),
+            status => return Err(refused(status, &found, "to say what its rules are")),
+        };
+        if rules.iter().any(|one| one["type"] == "merge_queue") {
+            return Err(NoPullRequest::Refused(
+                "This repository merges with a queue, which the bot can't use. A person has to do \
+                 it at GitHub."
+                    .into(),
+            ));
+        }
+        let allows = |way: &&&str| {
+            rules.iter().all(|one| match one["type"].as_str() {
+                Some("required_linear_history") => **way != "merge",
+                Some("pull_request") => one["parameters"]["allowed_merge_methods"]
+                    .as_array()
+                    .is_none_or(|all| all.iter().any(|one| one == **way)),
+                _ => true,
+            })
+        };
+        let way = repository.merges_with.iter().find(allows);
+        way.copied().ok_or_else(|| {
+            NoPullRequest::Refused("The rules of this repository allow no way to merge.".into())
         })
     }
 
@@ -432,7 +490,7 @@ impl GitHub {
         }
     }
 
-    /// Merges what was looked at, in the way that the repository allows. GitHub's rules for the
+    /// Merges what was looked at, in the way that is allowed. GitHub's rules for the
     /// branch count, so it may refuse. Otherwise says whether it is merged, or not ready yet.
     pub async fn merge(
         &self,
@@ -443,13 +501,13 @@ impl GitHub {
         is_last: bool,
     ) -> Result<bool, NoPullRequest> {
         let path = format!("repos/{}/pulls/{number}/merge", repository.name);
-        let ask = json!({ "sha": one.commit, "merge_method": repository.merges_with });
+        let ask = json!({ "sha": one.commit, "merge_method": one.way });
         let asked = self.ask_as(login, Method::PUT, &path, Some(ask));
         let (status, said) = asked.await?;
         if status.is_success() && said["merged"] == true {
             return Ok(true);
         }
-        if status == StatusCode::METHOD_NOT_ALLOWED && one.was_draft && !is_last {
+        if status == StatusCode::METHOD_NOT_ALLOWED && one.is_new && !is_last {
             return Ok(false);
         }
         Err(refused(status, &said, "to merge it"))
