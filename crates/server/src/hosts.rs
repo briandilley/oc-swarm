@@ -64,6 +64,8 @@ pub struct Host {
     pub tells_networks: Option<bool>,
     /// The same for requests to model servers.
     reaches_models: Option<bool>,
+    /// The same for containers where agents are root.
+    tells_root: Option<bool>,
     /// The version of OpenCode that an administrator chose for it, if nobody tested that one with the
     /// swarm.
     untested_open_code: Option<String>,
@@ -329,6 +331,8 @@ pub struct Machine {
     #[sqlx(try_from = "String")]
     pub system: System,
     pub draining: bool,
+    /// Whether agents are root in its new containers. Virtual machines and accounts never do that.
+    root: bool,
     pub host_draining: bool,
     #[serde(skip)]
     #[sqlx(json)]
@@ -695,7 +699,7 @@ const ONE_ANSWER: &str = "The worker on this Mac is too old to say whether sandb
      directly on it. Update it.";
 const AGENT_IS_ON_HOST: &str = "Your agent on this machine runs directly on its computer.";
 
-pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
+pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining, m.root,
         h.draining AS host_draining, backend, image, cpu_millis, memory_mb,
         network, public_internet, destinations, h.backends AS host_backends, tells_networks,
         h.direct AS host_direct,
@@ -767,7 +771,7 @@ pub enum Admission {
 }
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
-    last_seen_at, may_work_until, needs_update, tells_networks, reaches_models, draining,
+    last_seen_at, may_work_until, needs_update, tells_networks, reaches_models, protocol >= 47 AS tells_root, draining,
     revoked, direct, beside_server, outage_limit_seconds, backends, max_running, max_cpu_millis, max_memory_mb,
     max_storage_mb, agent_cpu_millis, agent_memory_mb, idle_minutes, most_awake_hours,
     (SELECT label->>'openCode' FROM agent_programs
@@ -1728,6 +1732,32 @@ impl Hosts {
             let entry = Entry::new(action).by(&by.username).about(&name);
             entry.record(&mut *change).await?;
         }
+        change.commit().await
+    }
+
+    /// Existing sandboxes stay as they are until their owner resets them.
+    pub async fn set_root(&self, by: &SignedIn, id: Uuid, root: bool) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let machine = lock_machine(&mut change, id).await?;
+        let Some(machine) = machine.filter(|machine| machine.root != root) else {
+            return Ok(());
+        };
+        sqlx::query("UPDATE machines SET root = $2 WHERE id = $1")
+            .bind(id)
+            .bind(root)
+            .execute(&mut *change)
+            .await?;
+        let detail = if root {
+            "Agents are root in new containers"
+        } else {
+            "Agents aren't root in new containers"
+        };
+        Entry::new(Action::MachineSandboxesChanged)
+            .by(&by.username)
+            .about(&machine.name)
+            .detail(detail)
+            .record(&mut *change)
+            .await?;
         change.commit().await
     }
 

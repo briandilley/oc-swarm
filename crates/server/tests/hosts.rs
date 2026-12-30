@@ -404,7 +404,13 @@ async fn the_oldest_worker_still_runs_sandboxes() {
     };
 
     worker.follow(id, Wanted::Running, Status::Running).await;
-    state("running").await;
+    let sandbox = state("running").await;
+    // It makes them without root, whatever the server asks for, and nobody claims anything else.
+    assert!(sandbox["root"].is_null());
+    let machine = alex.json(&settings).await;
+    let shown = ["root", "stillRoot", "notRootYet"].map(|name| machine[name].clone());
+    assert_eq!(shown, [json!(true), json!(0), json!(0)]);
+    assert_eq!(machine["host"]["tellsRoot"], false);
     done(alex.patch(&path, json!({ "running": false })).await).await;
     worker.follow(id, Wanted::Stopped, Status::Stopped).await;
     state("stopped").await;

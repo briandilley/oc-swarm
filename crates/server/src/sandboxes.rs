@@ -76,6 +76,8 @@ pub struct Sandbox {
     pub network: Option<NetworkKind>,
     /// What it gets the next time it starts.
     machine_network: Option<NetworkKind>,
+    /// Whether programs in it run as root, as its host said last. Missing until it did.
+    root: Option<bool>,
     /// What ran in it before it fell asleep, in words. Only while it sleeps or wakes up.
     ended_programs: Option<String>,
     /// Missing if it never goes to sleep by itself.
@@ -162,6 +164,8 @@ struct Row {
     problem: String,
     has_run: bool,
     replaces: bool,
+    root: bool,
+    has_root: Option<bool>,
     stopped_because: Option<Because>,
     network: Option<NetworkKind>,
     machine_network: Option<NetworkKind>,
@@ -238,6 +242,7 @@ impl Row {
             memory_mb: row.memory_mb,
             network: row.network,
             machine_network: row.machine_network,
+            root: row.has_root,
             ended_programs: match state {
                 State::FallingAsleep | State::Asleep | State::Waking => {
                     explain_ended(row.ended_programs.as_deref())
@@ -266,6 +271,19 @@ pub struct Networks {
     still_normal: i64,
     /// How many may have any network, because their host can't say or hasn't yet.
     unknown_networks: i64,
+}
+
+/// How many sandboxes differ from what their machine gives new ones. Their hosts said so, which older
+/// workers never do.
+#[derive(Clone, Copy, Default, sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Roots {
+    #[serde(skip)]
+    machine_id: Uuid,
+    /// Programs still run as root there, although that was turned off.
+    still_root: i64,
+    /// They don't yet, although new ones would.
+    not_root_yet: i64,
 }
 
 /// A personal sandbox where a session could start.
@@ -423,6 +441,24 @@ impl Sandboxes {
         .await?;
         let of = |one: Networks| (one.machine_id, one);
         Ok(counted.into_iter().map(of).collect())
+    }
+
+    pub async fn roots(&self, machines: &[Machine]) -> sqlx::Result<HashMap<Uuid, Roots>> {
+        let machines: Vec<Uuid> = machines.iter().map(|machine| machine.id).collect();
+        let counted: Vec<Roots> = sqlx::query_as(
+            "SELECT machine_id, count(*) FILTER (WHERE has_root AND NOT m.root) AS still_root,
+                 count(*) FILTER (WHERE NOT has_root AND m.root) AS not_root_yet
+             FROM sandboxes s JOIN machines m ON m.id = machine_id
+             WHERE m.id = ANY($1) AND wanted <> 'deleted'
+             GROUP BY machine_id",
+        )
+        .bind(machines)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(counted
+            .into_iter()
+            .map(|one| (one.machine_id, one))
+            .collect())
     }
 
     /// Returns the new sandbox's ID. The person's sessions can work together in a `personal` one.
@@ -632,10 +668,10 @@ impl Sandboxes {
         let full = line.join(&machine, &start).err();
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO sandboxes (machine_id, owner_id, name, personal, backend, image, cpu_millis,
-                 memory_mb, wanted, reported, replaces)
+                 memory_mb, wanted, reported, replaces, root)
              SELECT id, $2, $3, $4, backend, image, cpu_millis, memory_mb, $5,
                  -- Its host has nothing to stop.
-                 CASE WHEN $5 = 'stopped' THEN $5 END, $6
+                 CASE WHEN $5 = 'stopped' THEN $5 END, $6, root
              FROM machines
              WHERE id = $1 AND backend IS NOT NULL
              RETURNING id",
@@ -875,7 +911,7 @@ impl Sandboxes {
             agent: None,
             replaces: row.replaces,
             wanted_number: Some(row.wanted_number),
-            root: false,
+            root: row.root,
         };
         let query = format!("{MACHINE} WHERE host_id = $1");
         let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -1120,15 +1156,17 @@ impl Sandboxes {
                      ended_programs = CASE WHEN s.wanted <> 'running' OR $3 <> 'running'
                          THEN s.ended_programs END,
                      has_run = s.has_run OR $3 = 'running',
-                     workspace = coalesce($8, s.workspace)
+                     workspace = coalesce($8, s.workspace),
+                     has_root = coalesce($9, s.has_root)
                  FROM (
                      SELECT m.id, tells_networks IS NOT FALSE AND NOT $6 AS known
                      FROM machines m JOIN hosts h ON h.id = host_id WHERE host_id = $2
                  ) m, sandboxes before
                  WHERE s.id = $1 AND before.id = s.id AND m.id = s.machine_id
                      AND ($7::bigint IS NULL OR s.wanted_number = $7)
-                     AND ((s.reported, s.problem, s.workspace)
-                             IS DISTINCT FROM ($3, $4, coalesce($8, s.workspace))
+                     AND ((s.reported, s.problem, s.workspace, s.has_root)
+                             IS DISTINCT FROM ($3, $4, coalesce($8, s.workspace),
+                                 coalesce($9, s.has_root))
                          OR known AND (s.network IS DISTINCT FROM $5 OR s.network_unknown))
                  RETURNING before.reported",
             )
@@ -1140,6 +1178,7 @@ impl Sandboxes {
             .bind(report.network_unknown)
             .bind(report.wanted_number)
             .bind(is_folder(&report.workspace).then_some(&report.workspace))
+            .bind(report.root)
             .fetch_optional(&mut *change)
             .await?;
             // Otherwise it may still run, while its host is too busy to say so.

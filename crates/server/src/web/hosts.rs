@@ -21,7 +21,7 @@ use crate::{
     hosts::{Host, Hosts, Machine, NetworkChange, SandboxSettings, System},
     limits::{AgentSizeChange, LimitsChange, NEGATIVE, OwnShare, Share, SharesChange, TakenView},
     name::Name,
-    sandboxes::{MachineUsage, Networks, Sandboxes, Unowned},
+    sandboxes::{MachineUsage, Networks, Roots, Sandboxes, Unowned},
     settings::VERSION,
     sleep::SleepTimes,
 };
@@ -79,6 +79,8 @@ struct MachineView {
     taken: TakenView,
     #[serde(flatten)]
     networks: Networks,
+    #[serde(flatten)]
+    roots: Roots,
 }
 
 async fn with_usage(
@@ -88,8 +90,10 @@ async fn with_usage(
     let usage = sandboxes.usage(&machines).await?;
     let capacity = sandboxes.capacity(&machines).await?;
     let networks = sandboxes.networks(&machines).await?;
+    let roots = sandboxes.roots(&machines).await?;
     let view = |machine: Machine| MachineView {
         networks: networks.get(&machine.id).copied().unwrap_or_default(),
+        roots: roots.get(&machine.id).copied().unwrap_or_default(),
         usage: usage.get(&machine.id).copied(),
         taken: capacity.machine_view(&machine),
         machine,
@@ -401,6 +405,7 @@ struct MachineChange {
     limits: Option<LimitsChange>,
     shares: Option<SharesChange>,
     draining: Option<bool>,
+    root: Option<bool>,
 }
 
 async fn change_machine(
@@ -440,6 +445,9 @@ async fn change_machine(
     if change.limits.is_some() || change.shares.is_some() {
         let saved = hosts.set_machine_limits(&by, id, change.limits, change.shares);
         saved.await?.or_problem("machine", "")?;
+    }
+    if let Some(root) = change.root {
+        hosts.set_root(&by, id, root).await?;
     }
     if let Some(draining) = change.draining {
         hosts.drain_machine(&by, id, draining).await?;
