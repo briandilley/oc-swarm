@@ -22,7 +22,10 @@ use crate::{
     plans::Plans,
     providers::Model,
     sessions::Sessions,
-    slack::{ChannelToChoose, MachineToChoose, Shown, SlackBot, Tokens},
+    slack::{
+        ChannelToChoose, MachineToChoose, Shown, SlackBot, Tokens,
+        questions::{Commands, PersonToChoose},
+    },
     vault::Secret,
 };
 
@@ -38,6 +41,8 @@ pub fn router() -> Router<App> {
         )
         .route("/slack-bot/machine", put(choose_machine))
         .route("/slack-bot/model", put(choose_model))
+        .route("/slack-bot/commands", put(choose_commands))
+        .route("/slack-bot/people", get(people).put(choose_people))
         .route("/slack-bot/ai-connections", get(connections).post(add))
         .route("/slack-bot/ai-connections/{id}", delete(disconnect))
         .route("/slack-bot/ai-connections/{id}/models", get(models))
@@ -166,6 +171,48 @@ async fn choose_model(
     let connection = chosen.ai_connection_id;
     let saved = slack.choose_model(&by, connection, model).await?;
     saved.or_problem("model", "")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChosenCommands {
+    commands: Commands,
+    allowed_commands: Vec<String>,
+}
+
+async fn choose_commands(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+    Body(chosen): Body<ChosenCommands>,
+) -> Result<StatusCode, Problem> {
+    let list = &chosen.allowed_commands;
+    let saved = slack.choose_commands(&by, chosen.commands, list).await?;
+    saved.or_problem("bot", "")
+}
+
+async fn people(
+    State(slack): State<SlackBot>,
+    Administrator(_): Administrator,
+) -> Result<Json<Vec<PersonToChoose>>, Problem> {
+    let found = slack.people().await?;
+    Ok(Json(found.map_err(Problem::conflict)?))
+}
+
+/// Everyone in the channel, unless there is a list.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChosenPeople {
+    work_for: Option<Vec<String>>,
+    allow_for: Option<Vec<String>>,
+}
+
+async fn choose_people(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+    Body(chosen): Body<ChosenPeople>,
+) -> Result<StatusCode, Problem> {
+    let saved = slack.choose_people(&by, chosen.work_for, chosen.allow_for);
+    saved.await?.or_problem("bot", "")
 }
 
 /// Its AI connections are its own, and administrators look after them.

@@ -426,9 +426,16 @@ export type SlackBot = {
   machineProblem: string | null
   aiConnectionId: string | null
   model: string
+  commands: "always" | "listed" | "never"
+  /** How commands begin that nobody has to allow, if they are "listed". */
+  allowedCommands: string[]
+  /** Slack's IDs of who may give it work, and who may allow a command. Null is everyone in the channel. */
+  workFor: string[] | null
+  allowFor: string[] | null
   state: { connected: boolean; problem: string | null }
   channels: { id: string; name: string }[]
 }
+export type SlackPerson = { id: string; name: string }
 export type SlackBotPage = {
   /** What Slack makes the app from. */
   manifest: unknown

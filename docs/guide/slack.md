@@ -64,15 +64,47 @@ flowchart TD
 
 ## Who can do what
 
-- **Everyone in the channel** can give the bot work, write to its agents and press **Stop**. The message then says who stopped it.
+- **Everyone in the channel** can give the bot work, write to its agents and press **Stop**. The message then says who stopped it. To
+  have it work only for some of them, choose **Certain people** under **People**. The others can still read along.
 - **Channels with guests, or shared with another workspace,** can't be turned on. If a guest joins later, the bot stops its work there and
   says why. Direct messages to the bot don't do anything.
-- **Agents run commands without asking,** because nobody could answer. What holds them back is their sandbox, a new one for each thread, and
-  the sites that the machine may reach. If someone tricks an agent, it can still send what it knows to one of those sites.
+- **Agents run commands without asking,** unless you [choose something else](#have-it-ask-before-commands). What holds them back is their sandbox,
+  a new one for each thread, and the sites that the machine may reach. If someone tricks an agent, it can still send what it knows to one of
+  those sites.
 - **Only the thread is read,** not the rest of the channel. It goes to the AI service that you chose. Files in Slack aren't read yet,
   and the agent hears that there was one.
 - **Sessions of the bot** show on nobody's page, also not for administrators. **Usage of everyone** counts its tokens as "Slack bot".
 - Changes on the page show in the [audit log](people.md).
+
+## Have it ask before commands
+
+A command is what an agent types into its terminal, such as `npm install`. Under **Commands** you choose what the bot does before it runs one:
+
+| | |
+| --- | --- |
+| **Never ask** | Agents run any command in their sandbox. The bot starts out like this |
+| **Ask outside a list** | Commands on your list run at once, and the thread is asked about others |
+| **Always ask** | The thread is asked about each command |
+
+```mermaid
+flowchart TD
+  wants["The agent wants to run a command"] --> free{"Does it need someone?"}
+  free -->|"no"| runs["It runs"]
+  free -->|"yes"| asks["The thread shows the whole command,<br/>with three buttons"]
+  asks -->|"Allow once"| runs
+  asks -->|"Allow for this thread"| similar["It runs, and later ones<br/>like it don't ask"]
+  asks -->|"Refuse, or nobody<br/>answers for a day"| without["The agent hears that,<br/>and goes on without it"]
+```
+
+The first click counts, and the message then says whose it was. Everyone in the channel can answer, unless you choose **Certain people** for
+**Allow commands, if it asks** under **People**. The question then mentions them.
+
+- **On the list,** enter how commands begin, one on each line. `npm test` also covers `npm test -- --watch`, but not `npm test; ls`, because that is
+  more than one command. The list saves clicks, but doesn't protect: `npm test` runs whatever the files say.
+- **"Allow for this thread"** counts until the thread gets a new sandbox, also if you choose **Always ask** later. The question shows what else it covers.
+- **A command that is too long** to show in Slack is refused, because nobody could check it. The agent is told to put it into a file.
+
+A thread that waits for an answer counts as at work, so it holds one of the bot's 5 places until then.
 
 ## Limits
 
@@ -92,6 +124,8 @@ flowchart TD
 | "I'm not turned on in this channel" | Turn the channel on, see step 6 |
 | "I'm not set up yet" | Choose a machine and a model |
 | "I can't use my machine" | The machine's network or sandboxes were changed. Change them back, or choose another one |
+| "Waiting until someone answers below" | Someone has to press a button under the question in the thread |
+| "I only work for people whom an administrator chose" | Add them under **People** |
 | "Waiting" with a reason | It goes on by itself, for example once another thread is done |
 | "I can't begin with this" with a reason | Write again once that is over, for example when the host is online |
 

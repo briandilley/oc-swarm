@@ -158,6 +158,10 @@ pub struct Unanswered {
     /// Whether it is about more than a command or a folder of the sandbox, such as a tool on
     /// someone's device, or something that this server doesn't know.
     pub is_special: bool,
+    /// What it says in the history.
+    pub entry: Option<sqlx::types::Json<serde_json::Value>>,
+    /// Whether it waits for a day already.
+    pub is_old: bool,
 }
 
 impl Sessions {
@@ -269,17 +273,24 @@ impl Sessions {
     }
 
     /// What the agents of a bot wait for.
-    pub async fn unanswered(&self, of: &SignedIn) -> sqlx::Result<Vec<Unanswered>> {
+    pub async fn unanswered(
+        &self,
+        of: &SignedIn,
+        session: Option<Uuid>,
+    ) -> sqlx::Result<Vec<Unanswered>> {
         sqlx::query_as(
-            "SELECT q.session_id AS session, q.id, device IS NOT NULL OR NOT EXISTS (
-                 SELECT 1 FROM session_entries e WHERE e.session_id = q.session_id
-                     AND entry->>'type' = 'asks' AND entry->>'id' = q.id
-                     AND entry->>'kind' IS NULL) AS is_special
+            "SELECT q.session_id AS session, q.id, entry,
+                 device IS NOT NULL OR entry IS NULL OR entry->>'kind' IS NOT NULL AS is_special,
+                 asked_at < now() - interval '1 day' AS is_old
              FROM session_questions q JOIN sessions s ON s.id = q.session_id
-             WHERE owner_id = $1 AND answer IS NULL AND NOT stopping ORDER BY asked_at LIMIT $2",
+                 LEFT JOIN LATERAL (SELECT entry FROM session_entries e
+                     WHERE e.session_id = q.session_id AND entry->>'type' = 'asks'
+                         AND entry->>'id' = q.id LIMIT 1) e ON true
+             WHERE owner_id = $1 AND (q.session_id = $2 OR $2 IS NULL)
+                 AND answer IS NULL AND NOT stopping ORDER BY asked_at",
         )
         .bind(of.user_id)
-        .bind(MOST_LISTED)
+        .bind(session)
         .fetch_all(&self.pool)
         .await
     }

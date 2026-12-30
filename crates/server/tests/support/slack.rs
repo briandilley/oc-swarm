@@ -59,6 +59,8 @@ struct Kept {
     held: Option<&'static str>,
     /// Whether it takes no bot token any more.
     is_revoked: bool,
+    /// What only one person saw, and who.
+    whispers: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -145,6 +147,28 @@ impl Slack {
         let button = button.clone().find(|one| one["type"] == "button");
         let button = button.unwrap_or_else(|| panic!("no button: {message}"));
         self.press_as(by, channel, button);
+    }
+
+    /// The same for one of several buttons.
+    pub fn choose(&self, by: &str, channel: &str, message: &Value, label: &str) {
+        let blocks = message["blocks"].as_array().unwrap().iter();
+        let mut elements = blocks
+            .filter_map(|block| block["elements"].as_array())
+            .flatten();
+        let button = elements.find(|one| one["type"] == "button" && one["text"]["text"] == label);
+        let button = button.unwrap_or_else(|| panic!("no {label}: {message}"));
+        self.press_as(by, channel, button);
+    }
+
+    /// Waits until only this person read something with these words.
+    pub async fn wait_for_whisper(&self, to: &str, says: &str) {
+        self.wait_for(&format!("{says:?} for {to}"), |slack| {
+            let kept = slack.lock();
+            let mut all = kept.whispers.iter();
+            all.any(|(who, text)| who == to && text.contains(says))
+                .then_some(())
+        })
+        .await;
     }
 
     pub fn press_as(&self, by: &str, channel: &str, button: &Value) {
@@ -377,6 +401,13 @@ async fn answer(
             });
             let all: Vec<_> = all.map(|(_, one)| one).collect();
             json!({ "messages": all })
+        }
+        "chat.postEphemeral" => {
+            let text = |name: &str| body[name].as_str().unwrap().to_owned();
+            let whisper = (text("user"), text("text"));
+            assert!(!text("thread_ts").is_empty());
+            kept.whispers.push(whisper);
+            json!({ "message_ts": now })
         }
         "chat.postMessage" if kept.busy > 0 => {
             kept.busy -= 1;

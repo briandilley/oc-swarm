@@ -58,6 +58,8 @@ export class Slack {
         return { ok: true, channel: { ...this.channels.find(({ id }) => id === fields.get("channel")), is_member: true } }
       case "conversations.members":
         return { ok: true, members: ["UBOT", "U1"] }
+      case "users.list":
+        return { ok: true, members: ["alex", "riley"].map((name, n) => ({ id: `U${n}`, name })) }
       case "users.info":
         return { ok: true, user: { id: fields.get("user"), name: "riley" } }
       default:

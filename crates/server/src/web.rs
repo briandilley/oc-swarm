@@ -422,7 +422,7 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
             // Asks a model server.
             | ["model-servers", _, "found"]
             // Asks Slack.
-            | ["slack-bot", "channels"]
+            | ["slack-bot", "channels" | "people"]
         );
     }
     match parts[..] {

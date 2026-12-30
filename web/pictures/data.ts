@@ -510,6 +510,10 @@ const slackBot: SlackBotPage = {
     machineProblem: null,
     aiConnectionId: BOT_KEY,
     model: "mistral-large-latest",
+    commands: "listed",
+    allowedCommands: ["npm test", "npm run build"],
+    workFor: null,
+    allowFor: ["U0RILEY"],
     state: { connected: true, problem: null },
     channels: [GENERAL],
   },
@@ -524,6 +528,10 @@ export const alex: Record<string, unknown> = {
   "GET /status": status("alex", true),
   "GET /slack-bot": slackBot,
   "GET /slack-bot/channels": slackChannels,
+  "GET /slack-bot/people": [
+    { id: "U0ALEX", name: "Alex" },
+    { id: "U0RILEY", name: "Riley" },
+  ],
   "GET /slack-bot/ai-connections": {
     own: [{ id: BOT_KEY, name: "Key for Slack", provider: "compatible", address: "https://api.mistral.ai/v1", hasKey: true, device: null, createdAt: ago(3 * DAY) }],
     shared: null,

@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Button, Code, Group, List as MantineList, PasswordInput, Select, Stack, Switch, Table, Text } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Code, Group, List as MantineList, MultiSelect, PasswordInput, Radio, Select, Stack, Switch, Table, Text, Textarea } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { useState } from "react"
 import { Link } from "react-router"
@@ -10,6 +10,7 @@ import {
   type SlackBot,
   type SlackBotPage as Shown,
   type SlackChannel,
+  type SlackPerson,
   useApi,
   useChange,
 } from "../api"
@@ -35,12 +36,12 @@ export function SlackBotPage() {
             <Section title="Who can do what">
               <MantineList size="sm" spacing="xs">
                 <MantineList.Item>
-                  Everyone in a channel that you turn on can give it work, read its answers and stop it. Channels with
-                  guests, or shared with another workspace, don't work.
+                  Everyone in a channel that you turn on can read its answers. They can also give it work and stop it,
+                  unless you choose certain people. Channels with guests, or shared with another workspace, don't work.
                 </MantineList.Item>
                 <MantineList.Item>
-                  Each thread has a sandbox of its own. Agents run commands there without asking, because nobody could
-                  answer.
+                  Each thread has a sandbox of its own. Agents run commands there without asking, unless you choose
+                  something else under Commands.
                 </MantineList.Item>
                 <MantineList.Item>
                   It uses only what you give it here, and never anyone's own AI or Git connections. It can't open
@@ -185,6 +186,8 @@ function Connected({ bot, machines }: { bot: SlackBot; machines: Shown["machines
       <Machine bot={bot} machines={machines} />
       <Model bot={bot} />
       <Channels bot={bot} />
+      <People key={JSON.stringify([bot.workFor, bot.allowFor])} bot={bot} />
+      <Commands key={JSON.stringify([bot.commands, bot.allowedCommands])} bot={bot} />
     </>
   )
 }
@@ -402,5 +405,128 @@ function Channel({ channel }: { channel: SlackChannel }) {
       onChange={(event) => turn(event.currentTarget.checked)}
       styles={{ label: { overflowWrap: "anywhere" } }}
     />
+  )
+}
+
+/** Who may do something. Null is everyone in the channel. */
+type Who = string[] | null
+
+function People({ bot }: { bot: SlackBot }) {
+  const [workFor, setWorkFor] = useState<Who>(bot.workFor)
+  const [allowFor, setAllowFor] = useState<Who>(bot.allowFor)
+  const needsNames = workFor !== null || allowFor !== null
+  const people = useApi<SlackPerson[]>(bot.hasTokens && needsNames ? "/slack-bot/people" : undefined)
+  const save = useChange(() => request("PUT", "/slack-bot/people", { workFor, allowFor }), { quiet: true })
+  const isSame = JSON.stringify([workFor, allowFor]) === JSON.stringify([bot.workFor, bot.allowFor])
+  const isEmpty = workFor?.length === 0 || allowFor?.length === 0
+  return (
+    <Section title="People" about="They still have to be in the channel.">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          save.mutate()
+        }}
+      >
+        <Stack maw={560}>
+          <WhoField label="Give it work and stop it" who={workFor} change={setWorkFor} people={people.data} />
+          <WhoField label="Allow commands, if it asks" who={allowFor} change={setAllowFor} people={people.data} />
+          {(people.error ?? save.error) && (
+            <Alert color="red" role="alert">
+              {(people.error ?? save.error)?.message}
+            </Alert>
+          )}
+          <Group justify="flex-end">
+            <Button type="submit" size="xs" loading={save.isPending} disabled={isSame || isEmpty}>
+              Save people
+            </Button>
+          </Group>
+        </Stack>
+      </form>
+    </Section>
+  )
+}
+
+function WhoField(props: { label: string; who: Who; change: (who: Who) => void; people?: SlackPerson[] }) {
+  const { label, who, change, people = [] } = props
+  // Several can have the same name.
+  const isTwice = (name: string) => people.filter((one) => one.name === name).length > 1
+  const known = people.map(({ id, name }) => ({ value: id, label: !name || isTwice(name) ? `${name} (${id})`.trim() : name }))
+  // Someone may have left the workspace, or the names aren't here yet.
+  const unknown = (who ?? []).filter((id) => !people.some((one) => one.id === id)).map((id) => ({ value: id, label: id }))
+  return (
+    <Stack gap="xs">
+      <Radio.Group label={label} value={who ? "certain" : "everyone"} onChange={(value) => change(value === "certain" ? [] : null)}>
+        <Stack gap={6} mt={6}>
+          <Radio value="everyone" label="Everyone in the channel" />
+          <Radio value="certain" label="Certain people" />
+        </Stack>
+      </Radio.Group>
+      {who && (
+        <MultiSelect
+          aria-label={`${label}: certain people`}
+          placeholder={who.length ? undefined : "Choose people in Slack"}
+          data={[...known, ...unknown]}
+          value={who}
+          onChange={change}
+          searchable
+          limit={50}
+          maxValues={100}
+          nothingFoundMessage="Nobody found"
+        />
+      )}
+    </Stack>
+  )
+}
+
+function Commands({ bot }: { bot: SlackBot }) {
+  const [commands, setCommands] = useState(bot.commands)
+  const [list, setList] = useState(bot.allowedCommands.join("\n"))
+  const allowedCommands = list.split("\n")
+  const save = useChange(() => request("PUT", "/slack-bot/commands", { commands, allowedCommands }), { quiet: true })
+  const isSame = commands === bot.commands && list === bot.allowedCommands.join("\n")
+  return (
+    <Section
+      title="Commands"
+      about="Whether someone in the thread has to allow what an agent types into its terminal. What it may reach is decided by its machine, not here."
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          save.mutate()
+        }}
+      >
+        <Stack maw={560}>
+          <Radio.Group aria-label="Commands" value={commands} onChange={(value) => setCommands(value as SlackBot["commands"])}>
+            <Stack gap="xs">
+              <Radio value="never" label="Never ask" description="Agents run any command in their sandbox." />
+              <Radio value="listed" label="Ask outside a list" description="Commands on your list run at once. The thread is asked about others." />
+              <Radio value="always" label="Always ask" description="The thread is asked about each command." />
+            </Stack>
+          </Radio.Group>
+          {commands === "listed" && (
+            <Textarea
+              label="Commands that need nobody"
+              description="One on each line, such as npm test. It also covers what comes after it, such as npm test -- --watch. The list saves clicks, but doesn't protect: npm test runs whatever the files say."
+              value={list}
+              onChange={(event) => setList(event.currentTarget.value)}
+              styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)" } }}
+              autosize
+              minRows={3}
+              maxRows={12}
+            />
+          )}
+          {save.error && (
+            <Alert color="red" role="alert">
+              {save.error.message}
+            </Alert>
+          )}
+          <Group justify="flex-end">
+            <Button type="submit" size="xs" loading={save.isPending} disabled={isSame}>
+              Save commands
+            </Button>
+          </Group>
+        </Stack>
+      </form>
+    </Section>
   )
 }

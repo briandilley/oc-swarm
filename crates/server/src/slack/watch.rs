@@ -1,5 +1,5 @@
 //! What has to go on also while Slack is slow or away: ending work where the bot may not be any
-//! more, and answering its agents. And looking who is in a channel after someone joined.
+//! more, and passing answers on to its agents. And looking who is in a channel after someone joined.
 
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,6 @@ use super::{
     note,
     threads::{news, warn},
 };
-use crate::sessions::{Answer, Unanswered};
 
 const LOOK_EVERY: Duration = Duration::from_secs(3);
 /// Also how soon Slack is asked again if it didn't say who is in a channel.
@@ -42,7 +41,7 @@ impl SlackBot {
             return Ok(());
         }
         self.stop_where_closed().await?;
-        self.allow_all().await
+        self.answer_all().await
     }
 
     /// Ends the work in channels where the bot is off, or where a guest is. It looks at what is
@@ -61,25 +60,6 @@ impl SlackBot {
             if let Err(error) = self.stop(session, &why).await {
                 warn(&error, "can't stop an agent of the bot in Slack yet");
             }
-        }
-        Ok(())
-    }
-
-    /// Agents ask before they run a command. The bot has nobody to ask, so its agents may.
-    async fn allow_all(&self) -> anyhow::Result<()> {
-        let Some(user) = self.user().await? else {
-            return Ok(());
-        };
-        for asked in self.sessions.unanswered(&user).await? {
-            let Unanswered { session, id, .. } = asked;
-            let (answer, reason) = if asked.is_special {
-                (Answer::Refuse, "Nobody can allow this in Slack.")
-            } else {
-                (Answer::Once, "")
-            };
-            let answered = self.sessions.answer(&user, session, &id, answer, reason);
-            // The agent may not wait for it any more.
-            _ = answered.await?;
         }
         Ok(())
     }

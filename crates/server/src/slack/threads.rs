@@ -33,6 +33,7 @@ const KEPT_FOR_DAYS: i32 = 7;
 
 const BEGINS: &str = "Getting ready…";
 const DONE: &str = "Done.";
+const ASKS: &str = "Waiting until someone answers below.";
 
 /// Whatever a loop misses here is found when it looks the next time.
 pub(super) async fn news(happens: &mut Receiver<(Uuid, Happened)>) {
@@ -81,7 +82,9 @@ impl SlackBot {
         let places: Vec<Place> = sqlx::query_as(
             "SELECT channel, thread FROM slack_threads t WHERE status IS NOT NULL
                  OR EXISTS (SELECT 1 FROM session_entries e
-                     WHERE e.session_id = t.session_id AND number > posted)",
+                     WHERE e.session_id = t.session_id AND number > posted)
+                 OR EXISTS (SELECT 1 FROM slack_questions q
+                     WHERE q.channel = t.channel AND q.thread = t.thread)",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -125,6 +128,7 @@ impl SlackBot {
 
     async fn show_thread(&self, bot: &Bot, place: &Place, every: Duration) -> anyhow::Result<()> {
         let (channel, thread) = place;
+        let asks = self.show_questions(bot, place).await?;
         #[derive(sqlx::FromRow)]
         struct Row {
             session_id: Option<Uuid>,
@@ -214,6 +218,7 @@ impl SlackBot {
                 };
                 let steps = turn.iter().filter(|entry| entry["type"] == "tool").count();
                 let text = match (problem, steps) {
+                    (None, _) if asks => ASKS.into(),
                     (Some(problem), _) => format!("Waiting. {}", escape(&problem)),
                     (None, 0) => "Working…".into(),
                     (None, 1) => "Working… 1 step so far.".into(),

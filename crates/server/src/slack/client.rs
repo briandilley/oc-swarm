@@ -37,6 +37,9 @@ const HOLD_OFF: Duration = Duration::from_secs(60);
 /// The block of a message that says how far the agent is.
 pub const STATUS: &str = "swarm-status";
 pub const STOP: &str = "swarm-stop";
+pub const ALLOW: &str = "swarm-allow";
+pub const ALLOW_ALL: &str = "swarm-allow-thread";
+pub const REFUSE: &str = "swarm-refuse";
 
 pub struct Slack {
     client: Client,
@@ -164,6 +167,10 @@ struct Member {
     is_ultra_restricted: bool,
     #[serde(default)]
     is_stranger: bool,
+    #[serde(default)]
+    is_bot: bool,
+    #[serde(default)]
+    deleted: bool,
     #[serde(default)]
     profile: Profile,
 }
@@ -504,6 +511,24 @@ impl Slack {
         Ok(found.collect())
     }
 
+    /// The ID and name of everyone who could use the bot.
+    pub async fn everyone(&self, bot: &Secret) -> Answer<Vec<(String, String)>> {
+        let _turn = self.listing.lock().await;
+        let (all, _): (Vec<Member>, _) = self
+            .read_all(bot, "users.list", &[], "members", MOST_PAGES)
+            .await?;
+        let all = all.into_iter().filter_map(|one| {
+            // Slack's own one doesn't say that it is a bot.
+            if one.is_bot || one.deleted || one.id == "USLACKBOT" {
+                return None;
+            }
+            let id = one.id.clone();
+            let person = Person::from(one);
+            (!person.is_guest).then_some((id, person.name))
+        });
+        Ok(all.collect())
+    }
+
     /// What people and the bot wrote in a thread, the oldest first.
     pub async fn thread(&self, bot: &Secret, channel: &str, thread: &str) -> Answer<Vec<Said>> {
         let fields = [("channel", channel), ("ts", thread)];
@@ -531,6 +556,23 @@ impl Slack {
             .ask(bot, "chat.postMessage", &[], Some(&message))
             .await?;
         understand("chat.postMessage", answer["ts"].clone())
+    }
+
+    /// Says something that only one person sees, and that Slack doesn't keep.
+    pub async fn whisper(
+        &self,
+        bot: &Secret,
+        channel: &str,
+        thread: &str,
+        to: &str,
+        text: &str,
+    ) -> Answer<()> {
+        let message = json!({
+            "channel": channel, "thread_ts": thread, "user": to, "text": text,
+        });
+        self.ask(bot, "chat.postEphemeral", &[], Some(&message))
+            .await?;
+        Ok(())
     }
 
     pub async fn change(
