@@ -2879,6 +2879,8 @@ test("Riley sets up a machine, works there and resets it", async () => {
   // Looking at its files wakes it up, and so does opening a terminal.
   await riley.getByRole("link", { name: "Files", exact: true }).click()
   await expect(riley.getByRole("table", { name: "Files" }).getByRole("link")).toHaveText(["notes.txt"], { timeout: 45_000 })
+  // Otherwise this still sees below that it was asleep before.
+  await expect(riley.getByText(/^This sandbox is (asleep|waking up)\./)).toHaveCount(0, { timeout: 30_000 })
   passHour()
   await expect(riley.getByText("This sandbox is asleep. It wakes up once you open something here.")).toBeVisible({ timeout: 30_000 })
   await riley.screenshot({ path: "test-results/files-asleep.png" })
