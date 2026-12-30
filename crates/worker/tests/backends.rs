@@ -1059,6 +1059,8 @@ fn says_versions((docker, runc): (&str, &str)) -> String {
 async fn root_depends_on_the_docker_that_is_there_right_now() {
     let (test, other) = (TestDocker::new(), SlowDocker::new());
     let worker = Docker::new(&test.host, helpers()).at(other.api(120).await);
+    // Now, because this asks the real one what it understands.
+    let next = Docker::new(&test.host, helpers()).at(other.api(120).await);
     let is = |docker, runc| {
         let versions = Some((docker, runc));
         other.seen.send_modify(|seen| seen.versions = versions);
@@ -1084,12 +1086,17 @@ async fn root_depends_on_the_docker_that_is_there_right_now() {
         worker.delete(&sandbox.id).await.unwrap();
     }
 
-    let sandbox = by_itself();
+    // An administrator chose it for any Docker, so it goes on, also with a new worker.
+    let sandbox = with_root(spec(IMAGE));
     let id = &sandbox.id;
     is("29.10.1", "1.5.3");
     worker.create(&sandbox).await.unwrap();
-    // It keeps root on one with known holes, as after someone turned it off.
-    is("29.10.0", "1.5.3");
+    is("28.1.1", "1.2.5");
+    let helper = Helper::connect(&next, id).await;
+    assert_eq!(helper.shell("id -u").await.0, "0\n");
+    drop(helper);
+    worker.stop(id).await.unwrap();
+    worker.start(id, PROXY).await.unwrap();
     drop(worker.connect(id).await.unwrap());
     let refused = |done: Result<(), Failure>| {
         let Err(Failure::Explained(problem)) = done else {
@@ -1109,6 +1116,98 @@ async fn root_depends_on_the_docker_that_is_there_right_now() {
     is("", "");
     assert!(worker.start(id, PROXY).await.is_err());
     assert_eq!(condition(&test.backend, id).await, Some(Condition::Stopped));
+}
+
+/// Nobody chose root for a Docker with known holes, so it only counts for the one that was there.
+#[tokio::test]
+async fn root_that_came_by_itself_ends_with_an_older_docker() {
+    let (test, other) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(other.api(120).await);
+    // Now, because this asks the real one what it understands.
+    let next = Docker::new(&test.host, helpers()).at(other.api(120).await);
+    let is = |docker, runc| {
+        let versions = Some((docker, runc));
+        other.seen.send_modify(|seen| seen.versions = versions);
+    };
+    // An image can claim anything, such as one that someone saved from a sandbox.
+    let image = format!("swarm-test-claims:{}", test.host.to_lowercase());
+    let make = format!(
+        "printf 'FROM {IMAGE}\\nLABEL swarm.root=1 swarm.root.anyway=1\\n' | docker build -q -t {image} -"
+    );
+    let made = Command::new("sh").args(["-c", &make]).status().await;
+    assert!(made.unwrap().success());
+    let sandbox = Spec {
+        root_anyway: false,
+        ..with_root(spec(&image))
+    };
+    let (id, ordinary) = (&sandbox.id, spec(&image));
+    is("29.10.1", "1.5.3");
+    for one in [&sandbox, &ordinary] {
+        worker.create(one).await.unwrap();
+    }
+    let labels =
+        "{{index .Config.Labels \"swarm.root\"}} {{index .Config.Labels \"swarm.root.anyway\"}}";
+    assert_eq!(look(id, labels).await, "1 0");
+    assert_eq!(look(&ordinary.id, labels).await, "0 0");
+
+    let container = &look(id, "{{.Id}}").await;
+    let _connections = worker.connections(id).await.unwrap();
+    test.inside(id, "echo mine > /workspace/kept").await;
+    let problem = async || {
+        // This is where it hears of another version.
+        drop(worker.readiness().await);
+        let all = patiently(async || worker.list().await).await;
+        all.iter().find(|found| found.id == *id).unwrap().problem
+    };
+    assert_eq!(problem().await, None);
+
+    is("28.1.1", "1.2.5");
+    let started = other.seen.borrow().started_in(container);
+    let refused = |done: Result<(), Failure>| {
+        let Err(Failure::Explained(problem)) = done else {
+            panic!("{done:?}");
+        };
+        for part in ["Docker 28.1.1", "Docker 29.10.1 or newer", "reset"] {
+            assert!(problem.contains(part), "{problem}");
+        }
+    };
+    refused(worker.connect(id).await.map(drop));
+    // This one would first have to put its own helper in.
+    other.hold_the_next();
+    refused(next.connect(id).await.map(drop));
+    refused(next.connections(id).await.map(drop));
+    assert!(other.seen.borrow().hold);
+    other.seen.send_modify(|seen| seen.hold = false);
+    assert!(!is_paused(id).await);
+    assert!(problem().await.unwrap().contains("too old"));
+    assert_eq!(test.inside(id, END_DEVICE).await, "ended");
+    let gave_up = async {
+        while worker.readiness().await.device_problem.is_none() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), gave_up).await.unwrap();
+    assert_eq!(other.seen.borrow().started_in(container), started);
+    worker.stop(id).await.unwrap();
+    refused(worker.start(id, PROXY).await);
+    assert_eq!(condition(&test.backend, id).await, Some(Condition::Stopped));
+    // The other one never had root.
+    drop(worker.connect(&ordinary.id).await.unwrap());
+
+    is("29.10.1", "1.5.3");
+    worker.start(id, PROXY).await.unwrap();
+    assert_eq!(problem().await, None);
+    let helper = Helper::connect(&worker, id).await;
+    assert_eq!(
+        helper.shell("id -u; cat /workspace/kept").await.0,
+        "0\nmine\n"
+    );
+    drop(helper);
+    for one in [&sandbox, &ordinary] {
+        worker.delete(&one.id).await.unwrap();
+    }
+    let removed = Command::new("docker").args(["rmi", &image]).output().await;
+    assert!(removed.unwrap().status.success());
 }
 
 /// Docker does its part in the container of a script before anything of the image runs there.
@@ -1161,13 +1260,9 @@ async fn no_new_device_after_docker_got_too_old_for_root() {
     let _connections = worker.connections(id).await.unwrap();
     assert_eq!(other.seen.borrow().started_in(container), 1);
     assert_eq!(test.inside(id, HAS_DEVICE).await, "yes");
-    let end = "for p in /proc/[0-9]*; do
-            tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q '^/.swarm/helper network' \
-                && kill -9 ${p#/proc/} && echo ended
-        done";
 
     // One that is new enough gets another.
-    assert_eq!(test.inside(id, end).await, "ended");
+    assert_eq!(test.inside(id, END_DEVICE).await, "ended");
     let mut seen = other.seen.subscribe();
     let again = seen.wait_for(|seen| seen.started_in(container) == 2);
     drop(timeout(Duration::from_secs(60), again).await.unwrap());
@@ -1179,7 +1274,7 @@ async fn no_new_device_after_docker_got_too_old_for_root() {
     timeout(Duration::from_secs(60), has_device).await.unwrap();
 
     is("1.1.11");
-    assert_eq!(test.inside(id, end).await, "ended");
+    assert_eq!(test.inside(id, END_DEVICE).await, "ended");
     let gave_up = async {
         while worker.readiness().await.device_problem.is_none() {
             sleep(Duration::from_millis(100)).await;
@@ -1223,6 +1318,11 @@ async fn only_one_connection_at_a_time_makes_a_device() {
     assert_eq!(worker.readiness().await.device_problem, None);
 }
 
+/// Ends the helper that holds the network device.
+const END_DEVICE: &str = "for p in /proc/[0-9]*; do
+        tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q '^/.swarm/helper network' \
+            && kill -9 ${p#/proc/} && echo ended
+    done";
 const HAS_DEVICE: &str = "grep -q net0 /proc/net/route && echo yes || echo no";
 
 /// Docker could still begin to copy when nobody waits for that any more. Root could then lead it to

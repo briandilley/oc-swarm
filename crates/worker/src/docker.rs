@@ -517,15 +517,16 @@ impl Docker {
             return filled.get_or_try_init(fill).await.copied();
         }
         let api = self.api().await?.clone();
-        root::check(&api, container).await?;
         self.wait_for_first_program(container).await?;
-        let archive = archive(&self.programs, processor(&api).await?, None)?;
+        let programs = self.programs.clone();
         let (alone, container) = (self.naming_lock(container), container.to_owned());
         // Goes on by itself if nobody waits any more. It also notes itself that it is done, so whoever comes
         // next doesn't have to do it again.
         let work = tokio::spawn(async move {
             let copy = async || {
+                let archive = archive(&programs, processor(&api).await?, None)?;
                 let _alone = alone.lock().await;
+                root::check(&api, &container).await?;
                 // Usually for a tenth of a second.
                 let copy = upload(&api, &container, archive);
                 root::copy_while_paused(&api, &container, copy).await
@@ -714,10 +715,15 @@ impl Backend for Docker {
         // Once Docker is new enough, it would be root after a reset.
         let no_root = no_root.as_ref().and_then(root::problem_with_user);
         let still = self.stand_still(&containers);
+        // As the worker heard it at its last look.
+        let docker = self.last_version().clone();
         let mut known = HashSet::new();
         let describe = |container: ContainerSummary| {
             let no_root = no_root.clone().filter(|_| names_user(&container));
             let (network, root) = (network_of(&container), root::is_root(&container));
+            let runs = matches!(container.state, Some(State::RUNNING | State::PAUSED));
+            let docker = docker.as_ref().filter(|_| runs);
+            let too_old = docker.is_some_and(|docker| root::is_refused(docker, &container));
             let stands_still = container.id.is_some_and(|own| still.contains(&own));
             let mut labels = container.labels?;
             let earlier_setup = labels.get(EARLIER_SETUP).is_some_and(|value| value == "1");
@@ -739,7 +745,11 @@ impl Backend for Docker {
                 no_root,
                 earlier_setup,
                 // Its files are the host's, so they don't have to be saved.
-                problem: stands_still.then_some(root::STANDS_STILL),
+                problem: match (too_old, stands_still) {
+                    (true, _) => Some(root::TOO_OLD),
+                    (false, true) => Some(root::STANDS_STILL),
+                    (false, false) => None,
+                },
             })
         };
         Ok(containers.into_iter().filter_map(describe).collect())
@@ -762,6 +772,8 @@ impl Backend for Docker {
             // The server knows it a moment later, and then says why there is no root.
             let has_holes = !sandbox.root_anyway && root::warning(&docker).is_some();
             sandbox.root = !held_back && !has_holes && root::problem(&docker).is_none();
+            // That doesn't count for such an image, see `problem_with_user`.
+            sandbox.root_anyway &= !names_user;
         }
         let mut body = body(&self.host, &sandbox);
         if held_back {
@@ -1011,8 +1023,9 @@ fn body(host: &str, sandbox: &Spec) -> ContainerCreateBody {
         (SANDBOX, &sandbox.id),
         (OWNER, &sandbox.owner),
         (MACHINE, &sandbox.machine),
+        // All of these always, or those of the image would count.
         (root::ROOT, if user == 0 { "1" } else { "0" }),
-        // Always, or those of the image would count.
+        (root::ANYWAY, if sandbox.root_anyway { "1" } else { "0" }),
         (
             EARLIER_SETUP,
             match sandbox.made_from {

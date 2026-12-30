@@ -94,8 +94,8 @@ the sandbox's page says so until it worked. It also says so if Docker takes long
 A request that got no answer usually waits for the container's lock already. A newer one can win that at first. But once the first has waited for longer than a
 thousandth of a second and loses, Go gives the lock to whoever has waited longest. A later try needs it at least three times, to pause, copy and let the programs go
 on, so the first request is over before the last of these. What remains is one that hasn't even come that far by then. It would also do harm without its client,
-because Docker mounts the container's files before it reads what we send. That only concerns Docker before 29.5.1, so only machines where an
-administrator chose On. We read this in the source of 20.10.9, 28.1.1 and 29.10.1, and didn't try it.
+because Docker mounts the container's files before it reads what we send. That only concerns Docker before 29.5.1, so only sandboxes that
+were made while an administrator had chosen On. We read this in the source of 20.10.9, 28.1.1 and 29.10.1, and didn't try it.
 
 An image that names a user (`USER`) makes Docker look it up for each program, whatever we do. Older versions have no limit for that. So before the
 version below, a sandbox with such an image has no root, and its page says why. Failing instead would be worse, because the reset before it has deleted the old one already.
@@ -111,6 +111,10 @@ version below, a sandbox with such an image has no root, and its page says why. 
 
 The worker asks Docker again right before it makes a container with root, starts one or runs something new in it, because someone may have put
 an older one there since. A sandbox that has root already then doesn't start on a version of the last kind, and says why.
+
+**The same goes for one that got root by itself, as soon as Docker is older than 29.10.1.** Nobody chose root for such a Docker. So each container has a
+label that says whether an administrator had chosen On when it was made (`swarm.root.anyway`). Choosing it later only counts after a reset. The worker always sets
+this label and the one for root, because an image can bring labels along. With an image that names a user, On doesn't count.
 
 **Connections from before stay open, and that is safe.** Our helper then only starts programs from inside the container, without Docker. If Docker itself was
 replaced, they are gone anyway, because they belong to its process, also with `live-restore`. If only `runc` was, they go on, but its holes are in starting something

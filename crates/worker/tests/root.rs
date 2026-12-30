@@ -682,6 +682,12 @@ async fn an_image_with_a_user_only_gives_root_with_a_newer_docker() {
             .is_some_and(|why| why.contains("names a user"));
         assert_eq!(explains, !is_new && found.id == sandbox.id);
     }
+    // So choosing it for any Docker doesn't count for this one.
+    let label = "{{index .Config.Labels \"swarm.root.anyway\"}}";
+    let container = format!("swarm-{}", sandbox.id);
+    if is_new {
+        assert_eq!(docker(&["inspect", "-f", label, &container]).await, "0");
+    }
     for one in [&sandbox, &ordinary] {
         test.backend.delete(&one.id).await.unwrap();
     }

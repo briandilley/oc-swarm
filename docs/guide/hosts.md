@@ -164,7 +164,8 @@ they were until a reset.
 | An older one | No root. The machine's page says why | Root, after a warning |
 | Docker before 20.10.9, or runc before 1.1.12, which was new in February 2024 | No root | No root |
 
-If someone puts such an old one there later, sandboxes that have root already don't start any more. Their page says which version they need.
+If someone puts an older one there later, sandboxes with root don't work any more, unless they were made with **On** and it isn't as old as in the last line. Their page
+says so. They work again after an update of Docker, or after a reset, which deletes everything in them. Choosing **On** then also needs a reset.
 
 `docker version` on the host shows the numbers of Docker and runc, under **Server**. Docker Desktop has a number of its own, which its window shows. **The best way is to update Docker.** After that, agents are root in each new sandbox by themselves, and in others after a
 reset.

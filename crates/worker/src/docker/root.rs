@@ -58,6 +58,10 @@ const OF_HOST: [&str; 3] = ["/etc/hosts", "/etc/hostname", "/etc/resolv.conf"];
 /// What Docker sets in the mode of a file for a folder, link, pipe, device and so on.
 const NOT_A_FILE: u32 = 0x8f28_0000;
 
+/// Whether an administrator chose root also for a Docker with known holes, when the container was made.
+/// Always set, or that of the image would count.
+pub const ANYWAY: &str = "swarm.root.anyway";
+
 /// The versions without known holes that fit us. Whoever raises one also changes the list of what we
 /// looked at in `docs/adr/0071`. When to look again is in `docs/releasing.md`.
 ///
@@ -71,6 +75,10 @@ const OLDEST_DOCKER: [u32; 3] = [20, 10, 9];
 /// It also counts for images that name a user. Docker then reads the files above for each program
 /// that starts, and older versions take them into memory whatever their size.
 const FIRST_DOCKER: [u32; 3] = [29, 10, 1];
+/// For the owner of a sandbox that runs, if [`check`] fails for it.
+pub const TOO_OLD: &str = "Docker on this host got too old for a sandbox with root, so the worker can't \
+     connect to this one any more. It works again once Docker is updated there. A reset also helps, but \
+     deletes everything in it.";
 /// For the owner of a sandbox, if [`copy_while_paused`] couldn't let its programs go on.
 pub const STANDS_STILL: &str = "Its programs stand still, because Docker didn't finish something. The \
      worker keeps trying to let them go on. If this stays, stop the sandbox and start it again.";
@@ -92,7 +100,11 @@ pub fn is_root(container: &ContainerSummary) -> bool {
 }
 
 pub fn is_marked(labels: Option<&HashMap<String, String>>) -> bool {
-    labels.is_some_and(|labels| labels.get(ROOT).is_some_and(|value| value == "1"))
+    is_set(labels, ROOT)
+}
+
+fn is_set(labels: Option<&HashMap<String, String>>, name: &str) -> bool {
+    labels.is_some_and(|labels| labels.get(name).is_some_and(|value| value == "1"))
 }
 
 /// Why nobody may be root in containers of this Docker, and what to do about it.
@@ -146,13 +158,29 @@ pub fn problem_with_user(docker: &SystemVersion) -> Option<String> {
 }
 
 /// Why a container that has root already must not start here, or run anything new.
-fn refusal(docker: &SystemVersion, names_user: bool) -> Option<String> {
-    let with_user = || problem_with_user(docker).filter(|_| names_user);
-    let problem = problem(docker).or_else(with_user)?;
+fn refusal(docker: &SystemVersion, anyway: bool) -> Option<String> {
+    if let Some(problem) = problem(docker) {
+        return Some(format!(
+            "{problem} This sandbox was made with root, so it only works again after that. A reset also \
+             helps, but deletes everything in it."
+        ));
+    }
+    if anyway || warning(docker).is_none() {
+        return None;
+    }
     Some(format!(
-        "{problem} This sandbox was made with root, so it only works again after that. A reset also \
-         helps, but deletes everything in it."
+        "This sandbox got root because Docker on this host was new enough. Now it has Docker {}, which \
+         has known security holes. The sandbox works again with Docker {} or newer. A reset also helps, \
+         but deletes everything in it.",
+        docker.version.as_deref().unwrap_or("in an unknown version"),
+        written(FIRST_DOCKER),
     ))
+}
+
+/// Whether the worker leaves a container alone, because its Docker got too old for it.
+pub fn is_refused(docker: &SystemVersion, container: &ContainerSummary) -> bool {
+    let labels = container.labels.as_ref();
+    is_marked(labels) && refusal(docker, is_set(labels, ANYWAY)).is_some()
 }
 
 /// Fails if this Docker is too old for a container that has root already. Asks each time, because someone
@@ -160,9 +188,12 @@ fn refusal(docker: &SystemVersion, names_user: bool) -> Option<String> {
 pub async fn check(api: &Api, container: &str) -> Result<(), Failure> {
     let docker = api.version().await.map_err(explain)?;
     let found = api.inspect_container(container, None::<InspectContainerOptions>);
-    let config = found.await.map_err(explain)?.config.unwrap_or_default();
-    let names_user = config.user.is_some_and(|user| !user.is_empty());
-    let refusal = refusal(&docker, names_user);
+    let labels = found
+        .await
+        .map_err(explain)?
+        .config
+        .and_then(|config| config.labels);
+    let refusal = refusal(&docker, is_set(labels.as_ref(), ANYWAY));
     refusal.map_or(Ok(()), |problem| Err(Failure::Explained(problem)))
 }
 
@@ -475,6 +506,18 @@ mod tests {
                 "{warning}"
             );
             assert!(problem_with_user(&docker(None, old)).is_some(), "{old}");
+        }
+        // Once a container has root. Without a choice, it needs one that would give it by itself.
+        for (runc, version, by_itself, anyway) in [
+            ("1.5.3", "29.10.1", true, true),
+            ("1.5.3", "29.10.0", false, true),
+            ("1.2.5", "dev", false, true),
+            ("1.1.11", "29.10.1", false, false),
+            ("1.2.5", "20.10.8", false, false),
+        ] {
+            let docker = docker(Some(runc), version);
+            assert_eq!(refusal(&docker, false).is_none(), by_itself, "{version}");
+            assert_eq!(refusal(&docker, true).is_none(), anyway, "{version}");
         }
     }
 
