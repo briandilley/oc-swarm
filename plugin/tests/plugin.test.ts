@@ -1400,7 +1400,7 @@ test("Alex signs in to a Claude plan from OpenCode, on the page of that plan", a
   await terminal.enter()
   await terminal.shows("Sign in to Your Claude plan")
   await terminal.shows("You sign in on this page of your swarm, on any device:")
-  await terminal.shows("Everything that an agent reads for its work goes to Anthropic.")
+  await terminal.says("Sign in to Your Claude plan", "Everything that an agent reads for its work goes to Anthropic.")
   await terminal.capture("claude-page")
   await terminal.escape()
   await eventually("the plan is gone", async () => !(await plans()).length)
@@ -1424,7 +1424,8 @@ test("Alex signs in to a Claude plan from OpenCode, on the page of that plan", a
 
   // Whoever closes the wait hears of it anyway.
   await terminal.command("/swarm-claude")
-  await terminal.shows(/Your Claude plan Linux containers and Not set up Signed in/)
+  // Not all of that has room beside its name.
+  await terminal.shows(/Your Claude plan Linux.*Signed/)
   await terminal.capture("claude-plans")
   await terminal.command("Sign in to another")
   await terminal.shows("What should this plan be called?")
