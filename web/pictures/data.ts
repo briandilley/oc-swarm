@@ -193,6 +193,7 @@ const open: OpenSession = {
   used: { input: 29_800, output: 1_240, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0.014, unpriced: false, plan: false },
   waiting: [],
   answered: [],
+  phoneFile: null,
 }
 
 const ANSWER = `The code is fine, but the test depends on the clock. The test and \`lastHour\` each read the time. If a millisecond passes in between, the oldest reading is just over an hour old and gets left out.
