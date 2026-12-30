@@ -764,19 +764,13 @@ async fn an_administrator_chooses_who_gives_it_work_and_who_allows_commands() {
     // Whoever is told that it doesn't work for them changes nothing about the work.
     slack.write(ALEX, GENERAL, Some(&thread), "<@UBOT> say: Me too");
     let told = |slack: &Slack| {
-        let posts = slack.posts(GENERAL, &thread);
-        let mut told = posts
-            .iter()
-            .filter(|one| one["text"].as_str().unwrap().contains(says));
-        told.next().map(|_| posts[0].clone())
+        let mut posts = slack.posts(GENERAL, &thread).into_iter();
+        posts.find(|one| one["text"].as_str().unwrap().contains(says))
     };
-    let state = slack.wait_for("a refusal", told).await;
-    assert!(
-        state["text"]
-            .as_str()
-            .unwrap()
-            .contains("until someone answers")
-    );
+    slack.wait_for("a refusal", told).await;
+    let state = slack.posts(GENERAL, &thread).remove(0);
+    let waits = "until someone answers";
+    slack.wait_for_state(GENERAL, &thread, waits).await;
     assert!(state["blocks"].to_string().contains("Stop"));
     // Others can talk in the thread, and the agent hears nothing of it.
     slack.write(ALEX, GENERAL, Some(&thread), "say: Not for the bot");
