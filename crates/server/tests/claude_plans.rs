@@ -1343,7 +1343,14 @@ async fn copies_and_logins_are_deleted() {
     place.daemon_says(COPIES, "1").await;
     // Also one that was deleted while its host was away.
     place.home.kill_worker().await;
-    delete(&place.home.riley, &second).await;
+    // The session is locked by then. Plans come before sessions, so this may not wait for one, or it
+    // could wait forever for someone who chooses that plan for the same session.
+    let held = format!("SELECT 1 FROM ai_connections WHERE id = '{plan}' FOR NO KEY UPDATE");
+    let held = place.home.database.hold(&held).await;
+    let deleted = delete(&place.home.riley, &second);
+    let deleted = timeout(Duration::from_secs(10), deleted).await;
+    deleted.expect("deleting a session waits for a plan");
+    drop(held);
     place.home.server.process.kill().await.unwrap();
     place.home.start_server_again().await;
     place.home.start_worker_again().await;
