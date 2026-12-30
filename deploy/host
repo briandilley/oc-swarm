@@ -35,7 +35,7 @@ $do_host --remove
 END
 }
 
-server='' fingerprint='' ca_file='' typed='' again='' remove='' from_source='' macos_sandboxes=''
+server='' fingerprint='' ca_file='' typed='' again='' remove='' from_source='' macos_sandboxes='' no_tools=''
 while [ $# != 0 ]; do
   case $1 in
     --fingerprint=* | --ca-file=*) option=${1%%=*} value=${1#*=} && shift && set -- "$option" "$value" "$@" ;;
@@ -45,8 +45,8 @@ while [ $# != 0 ]; do
       [ $# -ge 2 ] || fail "Something has to come after $1. Copy the whole command from the host's page."
       if [ "$1" = --fingerprint ]; then fingerprint=$2; else ca_file=$2; fi
       shift ;;
-    # Commands from before still have it. The worker prepares the images itself now.
-    --no-tools) ;;
+    # Commands from before still have it. Only an older version of this, which this may start, does something with it.
+    --no-tools) no_tools=yes ;;
     --join-again) again=yes ;;
     --macos-sandboxes) macos_sandboxes=yes ;;
     --remove) remove=yes ;;
@@ -214,7 +214,7 @@ work with. Nothing was changed. Update the server first, and then run the same c
   new=''
   rm -rf "$out"
   let_another
-  set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again}
+  set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again} ${no_tools:+--no-tools}
   # Only if somebody typed it. The other one sees by itself what is here.
   [ -z "${asked_for_accounts-}" ] || set -- "$@" --macos-sandboxes
   result=0
@@ -394,7 +394,7 @@ check_others
 check_accounts
 # The same as for a new server. If there is one with this copy, the copy has to stay as it is.
 if [ -n "$server" ] && [ ! -e "$place" ] && [ ! -e "$unit" ] && [ ! -e "$state" ]; then
-  set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again}
+  set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again} ${no_tools:+--no-tools}
   [ -z "$macos_sandboxes" ] || set -- "$@" --macos-sandboxes
   take_finished_version host "$part" "$@"
 fi
