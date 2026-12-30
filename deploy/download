@@ -21,7 +21,7 @@ esac
 case ${1:+${for_arch:-none}} in "" | amd64 | arm64) ;; *) fail "Say --for amd64 or --for arm64." ;; esac
 
 # For any server, whether it has phones or not.
-set -- server builder phones tools
+set -- server builder phones
 take_finished_version download "worker $*" ${for_arch:+--for "$for_arch"}
 choose_source worker "$@"
 [ -z "$why" ] || fail "Nothing can be downloaded, because $why. Get a version with ./update first."
@@ -42,7 +42,7 @@ clean_up() {
   trap '' HUP INT TERM
   trap - EXIT
   rm -rf "$new"
-  for part in server builder phones tools; do
+  for part in server builder phones; do
     docker image rm "oc-swarm-download-$part:$SWARM_VERSION" >/dev/null 2>&1 || :
   done
   # It may have got the one for another processor, and a server here needs its own.
@@ -78,4 +78,5 @@ write_out "$new"/* "$new"
 mv "$new" "$to"
 echo
 echo "Done, with $(du -sh "$to" | awk '{ print $1 }'). Copy the whole folder of this repository to the other computer, and run
-./deploy/start or ./deploy/host there."
+./deploy/start or ./deploy/host there.
+Hosts also need an image for their sandboxes, which isn't in it. See \"Without the internet\" in the project's guide."

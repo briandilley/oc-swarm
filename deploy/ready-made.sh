@@ -135,7 +135,6 @@ name_of() {
     server) echo "The server" ;;
     builder) echo "The part that tries other versions of OpenCode" ;;
     phones) echo "The part for phones" ;;
-    tools) echo "The image swarm-tools" ;;
     worker | macworker) echo "The worker" ;;
   esac
 }
@@ -195,28 +194,9 @@ Tell the maintainers.$(either " To build from source instead, add --build." "")"
   for each; do
     docker tag "$(downloaded "$each")" "$(image_of "$each")" || fail "Docker can't name the image of version $SWARM_VERSION."
   done
-  if [ -n "$carried" ]; then set -- server builder phones tools; fi
+  if [ -n "$carried" ]; then set -- server builder phones; fi
   # Otherwise, Docker would keep each version under this name.
   for each; do docker image rm "$(downloaded "$each")" >/dev/null 2>&1 || :; done
-}
-
-# The image swarm-tools can be someone's own, and then nothing here may replace it. What it says about itself isn't enough,
-# because one that somebody made from ours says the same. So this compares it with what its version really has, and Docker
-# only gets a few KB for that if it is ours. After this, $whose is `ours`, `theirs`, or `unknown`.
-look_whose_tools() {
-  whose=theirs was=$(label_of version swarm-tools)
-  case $was in "" | *[!0-9a-z.-]*) return 0 ;; esac
-  sum=$(downloads_of "$was" | sed -nE "s/^download tools $arch sha256:([0-9a-f]{64}) [0-9]{1,12}\$/\1/p")
-  # A build of someone's own, or no answer from GitHub.
-  [ ${#sum} = 64 ] || { whose=unknown; return 0; }
-  there=$images_from/tools@sha256:$sum
-  (get_image "$there" -q) >/dev/null 2>&1 || { whose=unknown; return 0; }
-  [ "$(image_id "$there")" != "$(image_id swarm-tools)" ] || whose=ours
-  docker image rm "$there" >/dev/null 2>&1 || :
-}
-
-image_id() {
-  docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || echo "no $1"
 }
 
 # With the names that with_new gives them.
@@ -225,7 +205,6 @@ image_of() {
     server) echo "${SWARM_IMAGE:-$image}" ;;
     builder) echo "$SWARM_BUILDER_IMAGE" ;;
     phones) echo "$SWARM_PHONES_IMAGE" ;;
-    tools) echo swarm-tools ;;
   esac
 }
 

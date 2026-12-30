@@ -24,7 +24,7 @@ export SWARM_VERSION SWARM_COMMIT=0123456789abcdef
 folder=$(mktemp -d)
 trap 'docker rm -fv "$name" >/dev/null 2>&1 || true
   docker volume rm "$name" >/dev/null 2>&1 || true
-  docker image rm "$SWARM_IMAGE" "$SWARM_PHONES_IMAGE" "$SWARM_BUILDER_IMAGE" "$name:tools" >/dev/null 2>&1 || true
+  docker image rm "$SWARM_IMAGE" "$SWARM_PHONES_IMAGE" "$SWARM_BUILDER_IMAGE" "$name:worker" >/dev/null 2>&1 || true
   rm -rf "$folder"' EXIT
 trap 'exit 1' HUP INT TERM
 
@@ -43,18 +43,16 @@ label=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revi
 docker image inspect "$SWARM_PHONES_IMAGE" >/dev/null
 echo "The images of deploy/ can be built."
 
-# What ./deploy/host installs, and the image that it makes for sandboxes.
+# What ./deploy/host installs.
 DOCKER_BUILDKIT=1 docker build --target host --build-arg SWARM_VERSION --output type=tar,dest=- -f deploy/Dockerfile . > "$folder/host.tar"
 tar -xf "$folder/host.tar" -C "$folder"
 for file in agent-daemon.mjs "swarm-helper-$(uname -m | sed s/arm64/aarch64/)" "rg-$(uname -m | sed s/arm64/aarch64/)"; do
   [ -s "$folder/$file" ] || { echo "The worker for hosts comes without $file." >&2; exit 1; }
 done
 # In an image with nothing in it, so it needs no libraries of the host.
-printf 'FROM scratch\nCOPY swarm-worker /\n' | docker build -q -t "$name:tools" -f - "$folder" >/dev/null
-docker run --rm "$name:tools" /swarm-worker --version | grep -Fx "swarm-worker $SWARM_VERSION"
-DOCKER_BUILDKIT=1 docker build --load -t "$name:tools" - < deploy/tools.Dockerfile
-docker run --rm --network none "$name:tools" sh -c 'git --version && gh --version'
-echo "A host's worker and tools can be built."
+printf 'FROM scratch\nCOPY swarm-worker /\n' | docker build -q -t "$name:worker" -f - "$folder" >/dev/null
+docker run --rm "$name:worker" /swarm-worker --version | grep -Fx "swarm-worker $SWARM_VERSION"
+echo "A host's worker can be built."
 
 # Whichever of the two gets the new volume first, the server has to be able to make its socket there.
 for image in "$SWARM_IMAGE" "$SWARM_BUILDER_IMAGE"; do

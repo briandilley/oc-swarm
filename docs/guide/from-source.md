@@ -115,6 +115,20 @@ computer has. For another one, add `--for amd64` (Intel and AMD) or `--for arm64
 Copy the whole folder `oc-swarm` to the other computer, for example with a USB drive of 4 GB or more. There, use `./deploy/start` and
 `./deploy/host` as usual. They find the files in `deploy/downloads` and say so.
 
+**Hosts also need an image for their sandboxes.** The usual one comes from the internet, and so does what its script installs. So prepare one on a
+computer with the internet, Docker and the same kind of processor as the host, with what your agents need:
+
+```sh
+docker build -t team-tools - <<'END'
+FROM debian:stable
+RUN apt-get update && apt-get install -y git ca-certificates curl python3 ripgrep
+END
+docker save -o team-tools.tar team-tools
+```
+
+Copy the file to each host, and run `docker load -i team-tools.tar` there. Then choose the image `team-tools` in the machine's settings, without a
+script. Do the same again when you want newer tools.
+
 **To update,** do the same with a new folder. Then, on the server and on each host, in the copy that is there already:
 
 ```sh

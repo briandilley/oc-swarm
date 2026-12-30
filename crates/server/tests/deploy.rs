@@ -348,7 +348,7 @@ fn with_the_program_the_keys_are_elsewhere_and_messages_name_its_commands() {
     let sum = "0".repeat(64);
     let release = format!(
         "version 1.2.3\ncommit 0123abcd\n{}",
-        ["server", "builder", "tools", "worker"]
+        ["server", "builder", "worker"]
             .map(|part| format!("download {part} amd64 sha256:{sum} 1000000\n"))
             .concat()
     );

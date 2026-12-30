@@ -125,7 +125,7 @@ itself on whether it does. Only the owner of the account can change that, in a b
 1. On your profile at GitHub, open **Packages**, and then `oc-swarm/server`.
 2. Press **Package settings** on the right, and at the bottom, under **Danger Zone**, **Change visibility**.
 3. Select **Public**, type the name of the package, and press **I understand the consequences, change package visibility**. That can't be undone.
-4. Do the same for `oc-swarm/builder`, `oc-swarm/phones` and `oc-swarm/tools`.
+4. Do the same for `oc-swarm/builder` and `oc-swarm/phones`.
 5. Open the run again, and press **Re-run jobs > Re-run failed jobs**. Nothing was published before that.
 
 ### Turn on stable versions

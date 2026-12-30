@@ -180,14 +180,12 @@ read_version() {
   export SWARM_VERSION SWARM_COMMIT
 }
 # The text with a line for each download of a version. ready-made.sh says why it can be trusted. The program only has its
-# own by itself, and gets that of an older one from GitHub if the image swarm-tools here says that it is from there.
+# own.
 downloads_of() {
   if [ -z "$by_program" ]; then
     git cat-file tag "v$1" 2>/dev/null
-  elif [ "$1" = "$SWARM_VERSION" ]; then
-    cat "$scripts/release.txt"
   else
-    cat "$SWARM_FOLDER/tags/$1" 2>/dev/null
+    cat "$scripts/release.txt"
   fi
 }
 read_version

@@ -7,7 +7,7 @@ set -eu
 version=$1 lines=$2 registry=${3:-ghcr.io/briandilley/oc-swarm}
 list=$(mktemp)
 trap 'rm -f "$list"' EXIT
-for name in server builder phones tools; do
+for name in server builder phones; do
   wanted=$(sed -nE "s/^download $name [a-z0-9]+ (sha256:[0-9a-f]{64}) [0-9]+\$/\1/p" "$lines" | sort)
   [ -n "$wanted" ] || { echo "There is no $name in $lines." >&2; exit 1; }
   # Asked for only once, so the checksum and the images are of the same thing, also if the name changes meanwhile.

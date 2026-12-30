@@ -87,7 +87,7 @@ done
 lines=$folder/files/v9.9.9/oc-swarm-downloads.txt
 SWARM_PLAIN_REGISTRY=yes deploy/ready-made/push "$folder/built" "$registry" > "$lines" 2> "$folder/said" || wrong "it can't be pushed"
 cat "$lines"
-[ "$(wc -l < "$lines")" = 5 ] || wrong "there have to be five downloads"
+[ "$(wc -l < "$lines")" = 4 ] || wrong "there have to be four downloads"
 cp "$folder"/built/oc-swarm-worker-*.tar.gz "$folder/files/v9.9.9/"
 rm -r "$folder/built"
 deploy/ready-made/name 9.9.9 "$lines" "$registry" > "$folder/said" 2>&1 || wrong "the images can't get their names"
@@ -96,7 +96,7 @@ curl -fsS -o /dev/null -H 'accept: application/vnd.oci.image.index.v1+json' "htt
 # What GitHub proves is for exactly the images of the version.
 deploy/ready-made/named 9.9.9 "$lines" "$registry" > "$folder/said" 2>&1 || wrong "a name has other images"
 # The registry says itself which checksum each name has.
-for one in server builder phones tools; do
+for one in server builder phones; do
   curl -fsSI -H 'accept: application/vnd.oci.image.index.v1+json' -H 'accept: application/vnd.oci.image.manifest.v1+json' \
     "http://127.0.0.1:$port/v2/alex/oc-swarm/$one/manifests/9.9.9" | tr -d '\r' |
     awk -v name="$one-9.9.9" 'tolower($1) == "docker-content-digest:" { print substr($2, 8) "  " name }'
@@ -259,25 +259,6 @@ says "Downloading the server, version 9.9.9."
 came
 SWARM_PHONES='' try 'with_new get_whole_server' || wrong "the server can't be downloaded if nobody chose phones"
 came
-try 'choose_source tools; download_images tools' || wrong "swarm-tools can't be downloaded"
-in_licenses swarm-tools '^git .*snapshot'
-docker run --rm --network none swarm-tools gh --version
-# A host replaces it later only if it is exactly the one that its version has, whatever it says about itself.
-whose() {
-  try 'choose_source tools; look_whose_tools; echo "It is $whose."' || wrong "nobody can say whose image it is"
-  says "It is $1."
-}
-whose ours
-one=$(docker create swarm-tools none)
-docker commit "$one" swarm-tools >/dev/null
-docker rm "$one" >/dev/null
-whose theirs
-docker build -q -t swarm-tools --label org.opencontainers.image.version=9.9.7 - >/dev/null <<'END'
-FROM scratch
-LABEL nothing=else
-END
-whose unknown
-docker image rm swarm-tools >/dev/null
 
 echo "With the program oc-swarm, and without any source."
 # The same person in the network of the second Docker, because its ports are there and not here. They have what people
@@ -364,7 +345,6 @@ says "Taking the server from deploy/downloads/9.9.9-"
 came
 rm "$folder/worker"
 SWARM_FILES_FROM=http://127.0.0.1:1 try "$worker" || wrong "the carried worker doesn't work"
-! has swarm-tools || wrong "a server gets swarm-tools, which only hosts need"
 printf x | dd of="$(echo "$folder"/copy/deploy/downloads/*/images.tar)" bs=1 seek=5000 conv=notrunc 2>/dev/null
 ! try 'with_new get_whole_server' || wrong "it took damaged files"
 says "are damaged. Copy that folder again"

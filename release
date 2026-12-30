@@ -228,7 +228,7 @@ write_notes() {
 # The others are images. A part has the same name in the lines of the tag, so one for Windows needs a line here.
 all_parts() {
   for processor in amd64 arm64; do
-    for image in server builder phones tools; do echo "$image $processor"; done
+    for image in server builder phones; do echo "$image $processor"; done
     echo "worker $processor oc-swarm-worker-linux-$processor.tar.gz"
     echo "program $processor oc-swarm-linux-$processor.tar.gz"
     echo "macprogram $processor oc-swarm-macos-$processor.tar.gz"
