@@ -25,7 +25,10 @@ too.
 - **It has limits:** 8 agents, 4 hours and 30 messages, unless the plan says otherwise. Alex can change
   the hours and messages before the approval, up to 24 and 200. The number of agents is what the plan
   shows, so fewer of them need a new version.
-- **It allows no commands.** Agents of a plan ask before they run something, like all others.
+- **It says for each agent whether it asks before it runs something.** That begins with what Alex wants for new sessions, and Alex can change it
+  there. If any of them works without asking, the plan has the text about what that means, each time, and Alex approves that too. The local
+  agent can't propose it. An approval that says nothing about it means that all of them ask
+  ([ADR 0076](0076-the-server-answers-for-agents-that-work-without-asking.md)).
 - **A shared tool that isn't in the plan is refused** while the plan runs. One that is still asks.
 - **The model stays** while the plan runs, because Alex approved it. If its AI connection is
   disconnected or signed out, Alex can choose another, and the plan shows both. A limit that is used
@@ -60,7 +63,8 @@ step, and one that is done wakes up for it.
   whether it exists or not. Sessions outside of a plan don't have the tools, and the server refuses
   them even if a daemon offers them.
 - **A message allows nothing.** What an agent may do belongs to its session, so an agent that obeys
-  a message still can't use a shared tool that isn't in the plan, and still asks for the others. The
+  a message still can't use a shared tool that isn't in the plan, and still asks for the others. An agent that works without asking
+  can do what another one asks it for, so the plan says that this is possible. The
   server writes around each message which agent sent it, that no person did, and where it ends. That
   helps a careful AI and enforces nothing.
 - **It ends.** Messages count toward the number that Alex approved, together with those of the local

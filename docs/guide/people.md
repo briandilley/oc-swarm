@@ -41,7 +41,8 @@ see when somebody works today, and can differ a little from the total at the top
 
 ![What an administrator sees of everyone's usage](../pictures/usage-people.png)
 
-**The audit log** has sign-ins and changes to access.
+**The audit log** has sign-ins and changes to access, and who lets all their new sessions
+[work without asking](opencode.md#let-an-agent-work-without-asking).
 
 ## Sign in with passkeys
 

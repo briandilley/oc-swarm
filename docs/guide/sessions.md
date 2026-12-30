@@ -68,15 +68,31 @@ agent is allowed to do.
 ![The agent asks before it runs a command](../pictures/session.png)
 
 An agent reads and changes files in its session's folder by itself. In your sandbox, it asks
-before it uses other files, and it always asks before it runs a command. You see exactly what would run:
+before it uses other files, and before it runs a command. You see exactly what would run:
 
 - **Allow once**
 - **Allow for this session** also allows similar commands. The page says which.
 - **Refuse.** Give a reason, and the agent tries something else. Without one, it stops.
+- **Allow this and everything after it** lets this agent [work without asking](#let-an-agent-work-without-asking).
 
 It waits for you however long that takes. Send another prompt while it works to correct it, and it reads that before its next
 step. **Stop** ends what it does, with every command it started. **Show changes** compares
 the session's files with how they were when it started.
+
+## Let an agent work without asking
+
+Press **Asks first** below the prompt on a session's page, and choose **Work without asking**. The agent then runs every command by itself, also
+one that waits for your answer. To go back, choose **Ask first**. That counts from the next command on.
+
+The first time, the page says what this means for your sandbox, your other sessions there and your network. You read that once, here or in
+OpenCode, and later only what is new. The agent still asks before it uses tools that you share. [The guide for
+OpenCode](opencode.md#let-an-agent-work-without-asking) has the rest.
+
+- **For all new sessions,** open **How your new sessions work** in the menu with your name. When you start a session, you can still choose
+  something else for that one.
+- **If a session asks first although you chose otherwise,** its page says why. Either you haven't read yet what this means on its machine, or an
+  administrator turned it off there.
+- **The conversation shows what ran without asking,** also what subagents ran. For very many commands of subagents, only the beginning of each is kept.
 
 ## Files
 

@@ -9,6 +9,9 @@ that OpenCode suggests to that session. We don't use OpenCode's "always", which 
 for a project: all sessions with a sandbox of their own use the folder `/workspace`, so
 OpenCode sees one project, and an answer in one session would count in all others.
 
+The owner of a session can also let its agent work without asking. Then the server answers for them, and all of this stays the same for
+the agent ([ADR 0076](0076-the-server-answers-for-agents-that-work-without-asking.md)).
+
 ## Consequences
 
 - Only the session's owner can answer, in a browser or on a device they approved.

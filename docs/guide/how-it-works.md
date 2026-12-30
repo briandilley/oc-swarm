@@ -56,7 +56,8 @@ a session while its host is offline, and an agent goes on for a moment without t
   internet, and never your home or office network. With the normal network, they reach what the host reaches.
 - **Hosts from strangers.** They open no ports. They connect to the server, and recognize it by its key.
 
-**Agents also ask before they run a command.** That is for mistakes. The sandbox is what holds when code is hostile.
+**Agents also ask before they run a command,** unless you let one [work without asking](opencode.md#let-an-agent-work-without-asking). Asking is for
+mistakes. The sandbox is what holds when code is hostile.
 
 ### Whom you have to trust
 
@@ -99,6 +100,7 @@ phones, and new versions of OpenCode and the swarm.
 
 - [Agents run in a container of their own](../adr/0015-agent-daemons-run-like-sandboxes.md)
 - [Agents ask before they run commands](../adr/0016-agents-ask-before-they-run-commands.md)
+- [The server answers for agents that work without asking](../adr/0076-the-server-answers-for-agents-that-work-without-asking.md)
 - [Remote sessions are normal sessions in OpenCode](../adr/0042-remote-sessions-are-normal-sessions-in-opencode.md)
 - [Requests to shared models go through the server](../adr/0039-model-requests-go-through-the-server.md)
 - [Interrupted work waits for its owner](../adr/0021-interrupted-work-waits-for-its-owner.md)

@@ -69,6 +69,12 @@ out the second name and its ports. With others, make sure that the proxy
 If more people use their phones at the same moment than there is room for, the others wait, and their page says why.
 Give it more memory with `SWARM_PHONES_MEMORY`.
 
+## Agents that don't ask
+
+If one of your agents [works without asking](opencode.md#let-an-agent-work-without-asking), a line in its conversation says so, with a link to the
+page that changes it. The app itself can't. New sessions from the phone start as you chose for all new ones. On a machine where you haven't read
+yet what that means, they ask first.
+
 ## Files
 
 **Send videos, PDFs and other files with a prompt**, with the plus button of the app. They arrive in the folder of the session, just like

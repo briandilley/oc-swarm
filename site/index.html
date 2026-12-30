@@ -313,7 +313,7 @@ oc-swarm server</code></pre></div>
         <li><strong>It proposes a plan, and nothing starts yet.</strong> You read the prompt of each agent, word for word, where it works
           and what it may use.</li>
         <li><strong>You approve it once.</strong> The server then starts the agents, also if you close the laptop right after.</li>
-        <li><strong>They write to each other,</strong> and still ask you before they run commands.</li>
+        <li><strong>They write to each other,</strong> and ask you before they run commands, unless you chose otherwise for one.</li>
         <li><strong>They report back into your chat.</strong> Once all are done, your local agent sums up what came of it.</li>
       </ul>
       <p><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/opencode.md#plans-for-several-agents">How plans work</a></p>
@@ -429,8 +429,9 @@ oc-swarm server</code></pre></div>
     <ul class="plain">
       <li><strong>Project code can't get your AI key.</strong> The key stays with the agent, in a separate container. Even a malicious
         package in your project can't reach it.</li>
-      <li><strong>Agents ask before they run a command.</strong> That is for mistakes. The sandbox is what holds when code is
-        hostile.</li>
+      <li><strong>Agents ask before they run a command,</strong> unless you let one
+        <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/opencode.md#let-an-agent-work-without-asking">work without
+        asking</a>. Asking is for mistakes. The sandbox is what holds when code is hostile.</li>
       <li><strong>Your home network stays closed</strong> if you want that. Sandboxes then only reach the sites you approve.</li>
       <li><strong>Hosts check that it's really your server</strong> before they connect.</li>
     </ul>
@@ -466,7 +467,7 @@ oc-swarm server</code></pre></div>
     </div>
     <div class="pair">
       <img src="pictures/phone-session.png" width="780" height="1688" loading="lazy"
-        alt="The web page of a session on a phone. The agent wants to run npm test, with buttons to allow it once, allow it for this session, or refuse.">
+        alt="The web page of a session on a phone. The agent wants to run npm test, with buttons to allow it once, allow it for this session, refuse, or allow everything after it too.">
       <img src="pictures/phone-sessions.png" width="780" height="1688" loading="lazy"
         alt="Riley's sessions on a phone. One needs an answer, one is working, two are ready and two are asleep.">
     </div>

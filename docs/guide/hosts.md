@@ -220,6 +220,18 @@ page says that the standard one has changed since. Look at it there, and press *
 
 Agents get the text once their host has this version of OpenCode Swarm. See [Update the swarm](updates.md).
 
+## Whether agents may work without asking
+
+Agents ask their owner before each command. People can let their own agents
+[work without asking](opencode.md#let-an-agent-work-without-asking), after they read what that means on this machine. They decide it for their own
+sessions, and you can't see which ones.
+
+**To have all agents on a machine ask,** turn off **Let agents work without asking** on its page, under **Settings**. Those at work ask from their next
+command on. If you turn it on again, sessions that worked without asking go on asking until their owners change that.
+
+The sandbox decides what an agent can reach either way. This matters most on machines with the normal network, and for sandboxes [directly on the
+host](directly-on-a-host.md).
+
 ## Choose how sandboxes connect
 
 Nothing can run on a new machine until you choose this on its settings page:

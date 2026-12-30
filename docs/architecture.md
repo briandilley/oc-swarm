@@ -647,6 +647,11 @@ and [the research](research/shared-models.md) has the design.
    server closes all others, because a daemon that restarted has forgotten them. The agent
    hears that its command didn't run, and may ask again.
 
+If the agent works without asking, step 2 is the server's: `unasked.rs` saves the answer "once" together with the question, and the
+conversation gets an entry that says what ran. For the agent's own tools that is only a mark, and for its subagents it has the command. The daemon
+doesn't know the difference. `without_asking.rs` decides who may choose that, and has the texts that people read first. A machine that
+an administrator changes is checked there again, for all sessions on it. [ADR 0076](adr/0076-the-server-answers-for-agents-that-work-without-asking.md) says why the server answers.
+
 When its owner stops an agent, that works the same way: the server saves it and repeats it
 until the daemon confirms. Prompts that the agent hasn't read are taken back.
 
@@ -972,6 +977,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [AI credentials go to the agent daemon](adr/0009-send-ai-credentials-to-the-agent-daemon.md)
 - [Agent daemons run like sandboxes](adr/0015-agent-daemons-run-like-sandboxes.md)
 - [Agents ask before they run commands](adr/0016-agents-ask-before-they-run-commands.md)
+- [The server answers for agents that work without asking](adr/0076-the-server-answers-for-agents-that-work-without-asking.md)
 - [Devices sign in with a code and use only what is listed](adr/0017-devices-sign-in-with-a-code.md)
 - [Changes are compared with a copy in the daemon](adr/0018-compare-changes-with-a-copy-in-the-daemon.md)
 - [Virtual machines are small and have one connection](adr/0019-small-virtual-machines-with-one-connection.md)

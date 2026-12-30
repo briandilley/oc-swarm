@@ -88,7 +88,7 @@ Administrators see daily totals for each person, but never their sessions.
 ### Agents that can't run wild
 
 - **Each sandbox is a container or a small virtual machine.** Agents ask before they run a command, and you see exactly what
-  would run.
+  would run. You can also let one [work without asking](docs/guide/opencode.md#let-an-agent-work-without-asking).
 - **Your home network stays closed** if you want that. Sandboxes then only reach the sites you approve.
 - **Project code can't get your AI key.** The key stays with the agent, in a separate container. Even a malicious package in your
   project can't reach it.
