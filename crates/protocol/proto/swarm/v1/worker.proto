@@ -322,7 +322,7 @@ message Sandbox {
   // The setup that it is made from. It waits until that is ready, and only counts when it is made.
   // Missing if it uses `image` as it is, and for agent daemons. Older workers skip this and use
   // `image`, so the server never lets them make such a sandbox.
-  optional bytes setup = 15;
+  optional bytes setup = 16;
 }
 
 message Author {
