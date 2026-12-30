@@ -24,6 +24,8 @@ import type {
   Protocol,
   Session,
   SharedModel,
+  SlackBotPage,
+  SlackChannel,
   Status,
 } from "../src/api.ts"
 
@@ -494,4 +496,37 @@ const both = {
   "GET /programs": programs,
 }
 export const riley: Record<string, unknown> = { ...both, "GET /status": status("riley", false) }
-export const alex: Record<string, unknown> = { ...both, "GET /status": status("alex", true) }
+
+const BOT_KEY = id(200)
+const GENERAL = { id: "C0GREEN", name: "greenhouse" }
+const slackBot: SlackBotPage = {
+  manifest: {},
+  machines: [{ id: id(201), name: "For the Slack bot", problem: null }],
+  bot: {
+    userId: id(202),
+    teamName: "Greenhouse team",
+    hasTokens: true,
+    machineId: id(201),
+    machineProblem: null,
+    aiConnectionId: BOT_KEY,
+    model: "mistral-large-latest",
+    state: { connected: true, problem: null },
+    channels: [GENERAL],
+  },
+}
+const slackChannels: SlackChannel[] = [
+  { ...GENERAL, on: true, problem: null },
+  { id: "C0SENSOR", name: "sensors", on: false, problem: null },
+]
+
+export const alex: Record<string, unknown> = {
+  ...both,
+  "GET /status": status("alex", true),
+  "GET /slack-bot": slackBot,
+  "GET /slack-bot/channels": slackChannels,
+  "GET /slack-bot/ai-connections": {
+    own: [{ id: BOT_KEY, name: "Key for Slack", provider: "compatible", address: "https://api.mistral.ai/v1", hasKey: true, device: null, createdAt: ago(3 * DAY) }],
+    shared: null,
+  } satisfies { own: AiConnection[]; shared: AgentModels | null },
+  [`GET /slack-bot/ai-connections/${BOT_KEY}/models`]: [{ id: "mistral-large-latest", name: "Mistral Large" }],
+}

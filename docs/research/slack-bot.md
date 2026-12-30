@@ -1,6 +1,7 @@
 # A bot in Slack
 
-30 December 2026 · **Draft for review. Nothing of this is built.** · [Requirements](../requirements.md) ·
+30 December 2026 · **Agreed. Step 1 [of 5](#in-which-order) is built,** see the [guide](../guide/slack.md) and
+[ADR 0071](../adr/0071-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md) · [Requirements](../requirements.md) ·
 [Architecture](../architecture.md)
 
 Riley writes `@swarm fix the login bug` in a Slack channel. An agent works on it in a sandbox of its own, says in the
@@ -232,10 +233,11 @@ Each needs an ADR before the code.
 
 ## In which order
 
-1. The bot as a user, its settings page, and answers in Slack without a repository
+1. The bot as a user, its settings page, and answers in Slack without a repository. **Built,** with the sleeping and deleting of sandboxes from
+   step 4, because a few quiet threads would otherwise hold every place that the bot has. Files in a thread aren't passed on yet
 2. Questions about commands, and who may answer them
 3. The GitHub App, clones, pushes through the server, and pull requests
-4. Limits, sleeping and deleting
+4. Limits for tokens, and settings for each channel
 5. Merging
 
 Each comes with its tests, guide and ADR. Slack and GitHub are stand-ins in tests, so `docs/guide/status.md` says "only with a

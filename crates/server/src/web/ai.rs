@@ -46,7 +46,7 @@ async fn list(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct NewConnection {
+pub struct NewConnection {
     name: String,
     provider: Provider,
     /// Only for compatible services.
@@ -59,8 +59,8 @@ struct NewConnection {
 }
 
 #[derive(Serialize)]
-struct Added {
-    id: Uuid,
+pub struct Added {
+    pub id: Uuid,
 }
 
 /// Every new key has to pass this, wherever it comes from.
@@ -78,6 +78,14 @@ async fn add(
     by: SignedIn,
     Body(new): Body<NewConnection>,
 ) -> Result<Json<Added>, Problem> {
+    add_for(&connections, &by, &new).await
+}
+
+pub async fn add_for(
+    connections: &AiConnections,
+    by: &SignedIn,
+    new: &NewConnection,
+) -> Result<Json<Added>, Problem> {
     let service = Service::parse(new.provider, &new.address).map_err(Problem::mistake)?;
     let (name, key) = if new.needs_no_key {
         if new.provider != Provider::Compatible {
@@ -88,7 +96,7 @@ async fn add(
         let (name, key) = check_new(&new.name, &new.key)?;
         (name, Some(key))
     };
-    match connections.add(&by, &name, &service, key.as_ref()).await? {
+    match connections.add(by, &name, &service, key.as_ref()).await? {
         Some(id) => Ok(Json(Added { id })),
         None => Err(Problem::name_taken("connection", name.as_str())),
     }
@@ -125,7 +133,7 @@ async fn rename(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Disconnected {
+pub struct Disconnected {
     /// The machines where an agent may still have the key for now.
     maybe_on: Vec<String>,
 }
@@ -135,6 +143,14 @@ async fn disconnect(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
+) -> Result<Json<Disconnected>, Problem> {
+    disconnect_for(sessions, by, id).await
+}
+
+pub async fn disconnect_for(
+    sessions: Sessions,
+    by: SignedIn,
+    id: Uuid,
 ) -> Result<Json<Disconnected>, Problem> {
     // Goes on if the browser leaves.
     let ending = tokio::spawn(async move { sessions.disconnect(&by, id).await });

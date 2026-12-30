@@ -342,7 +342,8 @@ export type OwnUsage = {
   repositories: OwnRow[]
   sessions: OwnRow[]
 }
-export type PersonUsage = { id: string; username: string } & Used
+/** `bot` is the one in Slack, which has no page like a person. */
+export type PersonUsage = { id: string; username: string; bot: boolean } & Used
 export type Group = { id: string; name: string; members: { id: string; username: string }[] }
 export type SignIn = {
   id: string
@@ -414,6 +415,27 @@ export type SignInProvider = {
   /** Who couldn't sign in without it. */
   onlyWayFor: { id: string; username: string }[]
 }
+/** The bot in Slack, for administrators. The server never sends its tokens back. */
+export type SlackBot = {
+  userId: string
+  teamName: string
+  /** Missing after the encryption key was replaced. */
+  hasTokens: boolean
+  machineId: string | null
+  /** Why that won't do, if so. */
+  machineProblem: string | null
+  aiConnectionId: string | null
+  model: string
+  state: { connected: boolean; problem: string | null }
+  channels: { id: string; name: string }[]
+}
+export type SlackBotPage = {
+  /** What Slack makes the app from. */
+  manifest: unknown
+  machines: { id: string; name: string; problem: string | null }[]
+  bot: SlackBot | null
+}
+export type SlackChannel = { id: string; name: string; on: boolean; problem: string | null }
 export type PasskeySummary = {
   id: string
   name: string

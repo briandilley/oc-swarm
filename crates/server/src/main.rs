@@ -63,6 +63,7 @@ mod shared_calls;
 mod sharing;
 mod sign_in_provider;
 mod site;
+mod slack;
 mod sleep;
 mod stops;
 mod team;
@@ -142,7 +143,7 @@ const WRONG_KEY: &str = "SWARM_ENCRYPTION_KEY_FILE has a different key than the 
     protects this server's saved secrets. Put the original key back, for example from your \
     password manager. If it is lost, so are the secrets. Then run the server once with \
     --replace-encryption-key, which deletes all saved AI and Git connections, the keys of model \
-    servers and the sign-in provider's client secret, and drops prompts that wait with files";
+    servers, the sign-in provider's client secret and the Slack bot's tokens, and drops prompts that wait with files";
 const TOO_NEW: &str = "a newer version of the server has used this database. Use that version, or \
     restore the backup from before you upgraded";
 
@@ -284,6 +285,7 @@ async fn main() -> anyhow::Result<()> {
     let app = web::router(database.clone(), identity, hosts, outside, vault, address)?;
     let (delegations, asked_by_agents) = (app.delegations, app.asked_by_agents);
     let phones = app.phones;
+    let slack = app.slack;
     let prepared = tokio::spawn(async move {
         let own = prepare.await?;
         if let (Some(socket), Some(own)) = (settings.builder, own) {
@@ -298,6 +300,11 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(delegations.clone().answer_agents(asked_by_agents));
         tokio::spawn(delegations.look_after());
         tokio::spawn(versions.look_daily());
+        tokio::spawn(slack.clone().listen_always());
+        tokio::spawn(slack.clone().handle_always());
+        tokio::spawn(slack.clone().show_always());
+        tokio::spawn(slack.clone().allow_always());
+        tokio::spawn(slack.watch_always());
         phones.map(tokio::spawn);
         for_phones.map(tokio::spawn);
         anyhow::Ok(())

@@ -513,7 +513,7 @@ impl Identity {
     pub async fn offer_link(&self, username: &str) -> sqlx::Result<Option<Token>> {
         let mut change = self.pool.begin().await?;
         let id: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM users WHERE username = $1 FOR UPDATE")
+            sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND NOT bot FOR UPDATE")
                 .bind(username)
                 .fetch_optional(&mut *change)
                 .await?;

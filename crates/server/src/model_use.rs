@@ -395,7 +395,9 @@ impl Models {
                  JOIN hosts h ON h.id = host_id
              WHERE s.id = $1 AND h.id = $2 AND NOT revoked AND wanted = 'running'
                  AND EXISTS (SELECT 1 FROM runners r
-                     WHERE r.machine_id = m.id AND r.user_id = owner_id)",
+                     WHERE r.machine_id = m.id AND r.user_id = owner_id)
+                 -- Otherwise everyone in its channels could use them for anything.
+                 AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = owner_id AND bot)",
         )
         .bind(sandbox)
         .bind(host)

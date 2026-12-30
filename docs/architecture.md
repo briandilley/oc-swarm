@@ -675,6 +675,40 @@ sequenceDiagram
   hosts and everything after that. See
   [ADR 0051](adr/0051-the-server-starts-the-agents-of-a-plan.md).
 
+## How the bot in Slack works
+
+```mermaid
+sequenceDiagram
+  participant S as Slack
+  participant V as Server
+  participant A as The bot's agent daemon
+  V->>S: opens a WebSocket (Socket Mode)
+  S->>V: a message in a channel
+  V->>V: saves it, if it is for the bot
+  V->>S: confirms it
+  V->>S: asks who is in the channel
+  V->>S: posts "Getting ready…"
+  V->>A: a new session, or a prompt for the thread's session
+  A->>V: entries of the history, and questions
+  V->>A: allows each command once
+  V->>S: changes the message, every 5 seconds at most
+  V->>S: posts the answer, then "Done."
+```
+
+The bot is a row in `users` that nobody can sign in as. `slack_threads` says which session a thread has, which message shows its state, and
+up to which entry of the history the thread has heard everything. `slack_messages` holds what waits for a session. These loops in `slack/` work on
+the tables:
+
+- `socket.rs` keeps the connection, and saves what arrives.
+- `messages.rs` takes what waits. Messages in a thread go one after the other, and threads don't wait for each other.
+- `threads.rs` follows the history and posts answers.
+- `watch.rs` ends work in channels that are off or have a guest, and allows commands. That asks nothing of Slack, so it goes on while Slack is slow.
+  Another loop there looks who is in a channel after someone joined, and deletes sandboxes that nobody used for 7 days.
+
+All of them read the tables again every few seconds. So a restart loses nothing, and what the loops tell each other in memory only makes them faster.
+Whoever handles or shows a thread holds its lock in memory, because there is one server. Stopping an agent doesn't wait for it. None works while the server is closed after a restore.
+See [ADR 0071](adr/0071-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md).
+
 ## How a preview travels
 
 ```mermaid
@@ -942,6 +976,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [The server starts the agents of a plan, after one approval](adr/0051-the-server-starts-the-agents-of-a-plan.md)
 - [Hosts bring back sessions that are newer than a backup](adr/0044-hosts-bring-back-newer-sessions.md)
 - [Unused personal sandboxes sleep](adr/0045-unused-sandboxes-sleep.md)
+- [A bot in Slack is a user that nobody signs in as](adr/0071-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md)
 - [Hosts fetch the agent daemon from the server](adr/0055-hosts-fetch-the-agent-daemon-from-the-server.md)
 - [An agent daemon changes when nobody's work is lost](adr/0059-an-agent-daemon-changes-when-nobodys-work-is-lost.md)
 - [Other OpenCode versions are built beside the server, without a network](adr/0062-other-opencode-versions-are-built-beside-the-server.md)

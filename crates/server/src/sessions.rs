@@ -144,6 +144,22 @@ pub struct Shown {
     answered: Vec<Answered>,
 }
 
+impl Shown {
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+}
+
+/// Something that an agent waits for an answer to, for a bot that answers by itself.
+#[derive(sqlx::FromRow)]
+pub struct Unanswered {
+    pub session: Uuid,
+    pub id: String,
+    /// Whether it is about more than a command or a folder of the sandbox, such as a tool on
+    /// someone's device, or something that this server doesn't know.
+    pub is_special: bool,
+}
+
 impl Sessions {
     pub fn new(pool: PgPool, sandboxes: Sandboxes, agents: Agents, clones: Clones) -> Self {
         Self {
@@ -250,6 +266,22 @@ impl Sessions {
             }
         };
         Ok(questions.into_iter().map(describe).collect())
+    }
+
+    /// What the agents of a bot wait for.
+    pub async fn unanswered(&self, of: &SignedIn) -> sqlx::Result<Vec<Unanswered>> {
+        sqlx::query_as(
+            "SELECT q.session_id AS session, q.id, device IS NOT NULL OR NOT EXISTS (
+                 SELECT 1 FROM session_entries e WHERE e.session_id = q.session_id
+                     AND entry->>'type' = 'asks' AND entry->>'id' = q.id
+                     AND entry->>'kind' IS NULL) AS is_special
+             FROM session_questions q JOIN sessions s ON s.id = q.session_id
+             WHERE owner_id = $1 AND answer IS NULL AND NOT stopping ORDER BY asked_at LIMIT $2",
+        )
+        .bind(of.user_id)
+        .bind(MOST_LISTED)
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Which of the person's own sessions got a prompt with this ID.

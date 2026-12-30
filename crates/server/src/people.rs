@@ -64,7 +64,8 @@ pub enum Changed {
 const PERSON: &str = "SELECT u.id, username, administrator, may_add_models,
         u.id IN (SELECT id FROM able_to_sign_in) AS active,
         l.expires_at AS link_expires_at
-    FROM users u LEFT JOIN setup_links l ON l.user_id = u.id AND l.expires_at > now()";
+    FROM users u LEFT JOIN setup_links l ON l.user_id = u.id AND l.expires_at > now()
+    WHERE NOT bot";
 const GROUP: &str = "SELECT g.id, g.name,
         coalesce(json_agg(json_build_object('id', u.id, 'username', u.username) ORDER BY u.username)
             FILTER (WHERE u.id IS NOT NULL), '[]') AS members
@@ -88,7 +89,7 @@ impl People {
     }
 
     pub async fn get(&self, id: Uuid) -> sqlx::Result<Option<Person>> {
-        let query = format!("{PERSON} WHERE u.id = $1");
+        let query = format!("{PERSON} AND u.id = $1");
         sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(id)
             .fetch_optional(&self.pool)
@@ -452,10 +453,13 @@ pub async fn lock_owner(change: &mut PgConnection, id: Uuid) -> sqlx::Result<()>
 }
 
 async fn lock_person(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<(String, bool)>> {
-    sqlx::query_as("SELECT username, administrator FROM users WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(id)
-        .fetch_optional(change)
-        .await
+    sqlx::query_as(
+        // The bot in Slack has a page of its own.
+        "SELECT username, administrator FROM users WHERE id = $1 AND NOT bot FOR NO KEY UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(change)
+    .await
 }
 
 async fn lock_group(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<String>> {

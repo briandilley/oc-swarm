@@ -16,6 +16,7 @@ import {
 } from "@mantine/core"
 import { useDisclosure } from "@mantine/hooks"
 import {
+  IconBrandSlack,
   IconChartBar,
   IconChevronDown,
   IconCpu,
@@ -59,6 +60,7 @@ import { SetUpMachines } from "./pages/setup"
 import { NewSession, SessionPage, Sessions } from "./pages/sessions"
 import { AccountForLink, NotSetUp, SetUp, SignInPage, SignIns } from "./pages/sign-in"
 import { SharedTools } from "./pages/shared"
+import { SlackBotPage } from "./pages/slack"
 import { TerminalsPage } from "./pages/terminals"
 import { Usage, UsageOfEveryone } from "./pages/usage"
 import { WaysToSignIn } from "./pages/ways"
@@ -133,6 +135,7 @@ export function App() {
             <Route path="/people/sign-in-provider" element={<SignInProviderPage />} />
             <Route path="/people/:id" element={<PersonPage />} />
             <Route path="/groups/:id" element={<GroupPage />} />
+            <Route path="/slack-bot" element={<SlackBotPage />} />
             <Route path="/audit" element={<AuditLog />} />
           </>
         )}
@@ -151,6 +154,7 @@ const LINKS = [
   { to: "/hosts", label: "Hosts", icon: IconServer, administrator: true },
   { to: "/shared-models", label: "Shared models", icon: IconCpu, addsModels: true },
   { to: "/people", label: "People", icon: IconUsers, administrator: true },
+  { to: "/slack-bot", label: "Slack bot", icon: IconBrandSlack, administrator: true },
   { to: "/audit", label: "Audit log", icon: IconHistory, administrator: true },
 ]
 
@@ -183,7 +187,8 @@ function Closed({ backupMadeAt }: { backupMadeAt: string | null }) {
           A machine may have the normal network again although it was taken away since. Look under{" "}
           <Anchor component={Link} to="/hosts" size="sm">Hosts</Anchor> how the sandboxes of each machine connect. Access
           to models and removed model servers are back too, under{" "}
-          <Anchor component={Link} to="/shared-models" size="sm">Shared models</Anchor>.
+          <Anchor component={Link} to="/shared-models" size="sm">Shared models</Anchor>. So are the channels of the{" "}
+          <Anchor component={Link} to="/slack-bot" size="sm">Slack bot</Anchor>.
         </Text>
         <Text size="sm">
           Hosts that joined after the backup are refused until they join again as new hosts. Add them under{" "}

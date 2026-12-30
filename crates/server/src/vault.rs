@@ -149,6 +149,7 @@ impl Vault {
             "DELETE FROM ended_git_connections",
             "UPDATE model_servers SET api_key = NULL",
             "UPDATE sign_in_provider SET client_secret = NULL",
+            "UPDATE slack_bot SET app_token = NULL, bot_token = NULL",
             "DELETE FROM provider_questions",
             // Phones bring new ones by themselves.
             "DELETE FROM phone_notifications",
@@ -162,8 +163,8 @@ impl Vault {
         prompt_files::lose_all(&mut change).await?;
         Entry::new(Action::EncryptionKeyReplaced)
             .detail(
-                "All saved AI and Git connections, the keys of model servers and the client \
-                 secret of the sign-in provider were deleted, and prompts that waited with files \
+                "All saved AI and Git connections, the keys of model servers, the client \
+                 secret of the sign-in provider and the tokens of the Slack bot were deleted, and prompts that waited with files \
                  were dropped",
             )
             .record(&mut *change)

@@ -122,6 +122,14 @@ enum State {
     Idle,
 }
 
+/// Whether something still happens in a session, for a place that only shows that.
+pub enum Progress {
+    /// With what keeps it from going on right now, if anything.
+    Works(Option<String>),
+    /// With why it stopped or can't go on, unless its agent is just done.
+    Rests(Option<String>),
+}
+
 /// The same as [`SESSION`] finds it.
 #[derive(sqlx::FromRow)]
 pub struct Row {
@@ -242,6 +250,39 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
 impl Session {
     pub fn id(&self) -> Uuid {
         self.id
+    }
+
+    pub fn machine(&self) -> Option<Uuid> {
+        self.machine_id
+    }
+
+    pub fn model_name(&self) -> &str {
+        &self.model_name
+    }
+
+    /// Whether its next prompt already uses this connection and model.
+    pub fn goes_on_with(&self, connection: Uuid, model: &str) -> bool {
+        match &self.next {
+            Some(next) => next.ai_connection_id == connection && next.model == model,
+            None => self.ai_connection_id == Some(connection) && self.model == model,
+        }
+    }
+
+    /// Whether it can never go on.
+    pub fn is_over(&self) -> bool {
+        self.ended_because.is_some()
+    }
+
+    pub fn progress(&self) -> Progress {
+        if let Some(why) = self.ended_because {
+            return Progress::Rests(Some(why.into()));
+        }
+        match self.state {
+            State::Idle if self.stopping => Progress::Works(None),
+            State::Idle => Progress::Rests(self.stopped_because.clone()),
+            State::NotCloned => Progress::Rests(self.problem.clone()),
+            _ => Progress::Works(self.problem.clone()),
+        }
     }
 
     /// What it does, for another agent of its plan.

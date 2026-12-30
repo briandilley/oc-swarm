@@ -30,6 +30,7 @@ mod sandboxes;
 mod sessions;
 mod sharing;
 mod sign_in_provider;
+mod slack;
 mod terminals;
 mod usage;
 
@@ -81,6 +82,7 @@ use crate::{
     sessions::Sessions,
     sharing::Sharing,
     sign_in_provider::SignInProvider,
+    slack::SlackBot,
     team,
     terminals::{Terminals, Views},
     vault::Vault,
@@ -138,6 +140,7 @@ struct App {
     sessions: Sessions,
     sharing: Sharing,
     sign_in_provider: SignInProvider,
+    slack: SlackBot,
     terminals: Terminals,
     versions: Versions,
     address: Address,
@@ -149,6 +152,8 @@ pub struct Apps {
     /// Needs someone to look after them.
     pub delegations: Delegations,
     pub asked_by_agents: mpsc::Receiver<team::Request>,
+    /// Needs to listen, answer and show what happens.
+    pub slack: SlackBot,
     pub previews: Vec<Router>,
     /// Answers the OpenCodes that serve phones and looks after them, if there are any.
     pub phones: Option<BoxFuture<'static, ()>>,
@@ -211,7 +216,20 @@ pub fn router(
         clones.clone(),
     );
     let delegations = Delegations::new(database.pool.clone(), sessions.clone());
+    let models = Models::new(
+        database.pool.clone(),
+        vault.clone(),
+        hosts.clone(),
+        agents.live().clone(),
+    )?;
+    let slack = SlackBot::new(
+        database.pool.clone(),
+        vault.clone(),
+        access.clone(),
+        sessions.clone(),
+    )?;
     let app = App {
+        slack: slack.clone(),
         notifications: Notifications::new(database.pool.clone(), vault.clone())?,
         previews: previews.clone(),
         forwards,
@@ -233,12 +251,7 @@ pub fn router(
         programs: sandboxes.programs.clone(),
         sandboxes,
         sharing: agents.sharing().clone(),
-        models: Models::new(
-            database.pool.clone(),
-            vault.clone(),
-            hosts.clone(),
-            agents.live().clone(),
-        )?,
+        models,
         agents,
         access,
         ai,
@@ -303,6 +316,7 @@ pub fn router(
         .merge(sessions::router())
         .merge(sharing::router())
         .merge(sign_in_provider::router())
+        .merge(slack::router())
         .merge(terminals::router())
         .merge(usage::router())
         .layer(middleware::from_fn_with_state(app.clone(), while_closed))
@@ -332,6 +346,7 @@ pub fn router(
             swarm: previews::by_host(swarm, &previews, second),
             delegations,
             asked_by_agents,
+            slack,
             previews: Vec::new(),
             phones: open_codes,
             phones_port,
@@ -343,6 +358,7 @@ pub fn router(
         swarm,
         delegations,
         asked_by_agents,
+        slack,
         previews: places
             .map(|n| previews::place(previews.clone(), n))
             .collect(),
@@ -405,6 +421,8 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
             | ["device", "sandboxes", _, "ports"]
             // Asks a model server.
             | ["model-servers", _, "found"]
+            // Asks Slack.
+            | ["slack-bot", "channels"]
         );
     }
     match parts[..] {
@@ -425,7 +443,8 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         | ["hosts", _, "model-addresses", ..] => true,
         ["hosts", _] | ["hosts", _, "machines", _] => method != Method::DELETE,
         // One that was unlinked since the backup is linked again.
-        ["linked-account"] => method == Method::DELETE,
+        // A channel where it was turned off since is on again. Slack hears nothing of this.
+        ["linked-account"] | ["slack-bot", "channels", _] => method == Method::DELETE,
         _ => false,
     }
 }

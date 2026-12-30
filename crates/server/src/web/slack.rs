@@ -1,0 +1,260 @@
+//! Where administrators connect the bot in Slack, and choose what it works with and where.
+
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{delete, get, put},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{
+    App, Problem, ai,
+    request::{Administrator, Body, Ids},
+};
+use crate::{
+    agent_models::Offered,
+    ai::{AiConnection, AiConnections},
+    identity::SignedIn,
+    models::Models,
+    plans::Plans,
+    providers::Model,
+    sessions::Sessions,
+    slack::{ChannelToChoose, MachineToChoose, Shown, SlackBot, Tokens},
+    vault::Secret,
+};
+
+/// Longer than any of Slack's.
+const LONGEST_TOKEN: usize = 500;
+const LONGEST_MODEL: usize = 200;
+
+pub fn router() -> Router<App> {
+    Router::new()
+        .route(
+            "/slack-bot",
+            get(show).post(connect).patch(connect).delete(remove),
+        )
+        .route("/slack-bot/machine", put(choose_machine))
+        .route("/slack-bot/model", put(choose_model))
+        .route("/slack-bot/ai-connections", get(connections).post(add))
+        .route("/slack-bot/ai-connections/{id}", delete(disconnect))
+        .route("/slack-bot/ai-connections/{id}/models", get(models))
+        .route("/slack-bot/channels", get(channels))
+        .route(
+            "/slack-bot/channels/{channel}",
+            put(turn_on).delete(turn_off),
+        )
+}
+
+/// What to give Slack to create the app. The bot only hears channels that it is invited to.
+fn manifest() -> Value {
+    json!({
+        "display_information": {
+            "name": "Swarm",
+            "description": "Gives work to an agent of your OpenCode Swarm",
+        },
+        "features": { "bot_user": { "display_name": "swarm", "always_online": true } },
+        "oauth_config": { "scopes": { "bot": [
+            "channels:history", "channels:read", "chat:write", "groups:history", "groups:read",
+            "users:read",
+        ] } },
+        "settings": {
+            "event_subscriptions": { "bot_events": [
+                "channel_shared", "member_joined_channel", "message.channels", "message.groups",
+            ] },
+            "interactivity": { "is_enabled": true },
+            "org_deploy_enabled": false,
+            "socket_mode_enabled": true,
+            "token_rotation_enabled": false,
+        },
+    })
+}
+
+#[derive(Serialize)]
+struct Page {
+    manifest: Value,
+    machines: Vec<MachineToChoose>,
+    bot: Option<Shown>,
+}
+
+async fn show(
+    State(slack): State<SlackBot>,
+    Administrator(_): Administrator,
+) -> Result<Json<Page>, Problem> {
+    Ok(Json(Page {
+        manifest: manifest(),
+        machines: slack.machines().await?,
+        bot: slack.show().await?,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entered {
+    /// Empty or missing to keep the saved one, like the other.
+    app_token: Option<Secret>,
+    bot_token: Option<Secret>,
+}
+
+fn token(entered: Option<&Secret>, begins: &str, what: &str) -> Result<Option<Secret>, Problem> {
+    let text = entered.map_or("", |token| token.reveal().trim());
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.%".contains(&byte);
+    if !text.starts_with(begins) || text.len() > LONGEST_TOKEN || !text.bytes().all(allowed) {
+        return Err(Problem::mistake(format!(
+            "That isn't the {what}. It begins with {begins}. Copy it again."
+        )));
+    }
+    Ok(Some(Secret::new(text)))
+}
+
+async fn connect(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+    Body(entered): Body<Entered>,
+) -> Result<StatusCode, Problem> {
+    let tokens = Tokens {
+        app: token(entered.app_token.as_ref(), "xapp-", "app-level token")?,
+        bot: token(entered.bot_token.as_ref(), "xoxb-", "bot token")?,
+    };
+    let saved = slack.connect(&by, &tokens).await?;
+    saved.or_problem("bot", "")
+}
+
+async fn remove(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+) -> Result<StatusCode, Problem> {
+    slack.remove(&by).await?.or_problem("bot", "")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChosenMachine {
+    machine_id: Uuid,
+}
+
+async fn choose_machine(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+    Body(chosen): Body<ChosenMachine>,
+) -> Result<StatusCode, Problem> {
+    let saved = slack.choose_machine(&by, chosen.machine_id).await?;
+    saved.or_problem("machine", "")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChosenModel {
+    ai_connection_id: Uuid,
+    model: String,
+}
+
+async fn choose_model(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+    Body(chosen): Body<ChosenModel>,
+) -> Result<StatusCode, Problem> {
+    let model = chosen.model.trim();
+    if model.is_empty() || model.len() > LONGEST_MODEL {
+        return Err(Problem::mistake("Choose a model."));
+    }
+    let connection = chosen.ai_connection_id;
+    let saved = slack.choose_model(&by, connection, model).await?;
+    saved.or_problem("model", "")
+}
+
+/// Its AI connections are its own, and administrators look after them.
+async fn bot(slack: &SlackBot) -> Result<SignedIn, Problem> {
+    slack.user().await?.ok_or(Problem::NOT_FOUND)
+}
+
+#[derive(Serialize)]
+struct Connections {
+    own: Vec<AiConnection>,
+    /// The models that are shared with it, as one more connection.
+    shared: Option<Offered>,
+}
+
+async fn connections(
+    State(slack): State<SlackBot>,
+    State(connections): State<AiConnections>,
+    State(shared): State<Models>,
+    Administrator(_): Administrator,
+) -> Result<Json<Connections>, Problem> {
+    let bot = bot(&slack).await?;
+    Ok(Json(Connections {
+        own: connections.list(&bot).await?,
+        shared: shared.offered(&bot).await?,
+    }))
+}
+
+async fn add(
+    State(slack): State<SlackBot>,
+    State(connections): State<AiConnections>,
+    Administrator(by): Administrator,
+    Body(new): Body<ai::NewConnection>,
+) -> Result<Json<ai::Added>, Problem> {
+    let bot = bot(&slack).await?;
+    let added = ai::add_for(&connections, &bot, &new).await?;
+    slack.note(&by, "Added an AI connection").await?;
+    Ok(added)
+}
+
+async fn disconnect(
+    State(slack): State<SlackBot>,
+    State(sessions): State<Sessions>,
+    Administrator(by): Administrator,
+    Ids(id): Ids<Uuid>,
+) -> Result<Json<ai::Disconnected>, Problem> {
+    let bot = bot(&slack).await?;
+    let done = ai::disconnect_for(sessions, bot, id).await?;
+    slack.note(&by, "Disconnected an AI connection").await?;
+    Ok(done)
+}
+
+async fn models(
+    State(slack): State<SlackBot>,
+    connections: State<AiConnections>,
+    plans: State<Plans>,
+    shared: State<Models>,
+    Administrator(_): Administrator,
+    id: Ids<Uuid>,
+) -> Result<Json<Vec<Model>>, Problem> {
+    let bot = bot(&slack).await?;
+    ai::models(connections, plans, shared, bot, id).await
+}
+
+async fn channels(
+    State(slack): State<SlackBot>,
+    Administrator(_): Administrator,
+) -> Result<Json<Vec<ChannelToChoose>>, Problem> {
+    let found = slack.channels().await?;
+    Ok(Json(found.map_err(Problem::conflict)?))
+}
+
+async fn turn_on(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+    Path(channel): Path<String>,
+) -> Result<StatusCode, Problem> {
+    slack
+        .turn_on(&by, &channel)
+        .await?
+        .or_problem("channel", "")
+}
+
+async fn turn_off(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+    Path(channel): Path<String>,
+) -> Result<StatusCode, Problem> {
+    slack
+        .turn_off(&by, &channel)
+        .await?
+        .or_problem("channel", "")
+}

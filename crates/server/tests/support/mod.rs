@@ -21,6 +21,7 @@ pub mod phone;
 pub mod programs;
 pub mod provider;
 pub mod registry;
+pub mod slack;
 pub mod terminals;
 pub mod worker;
 
