@@ -335,7 +335,33 @@ async fn each_repository_gets_the_account_that_fits() {
     // In the personal sandbox, only one of them counts.
     let fits = ask("both/shop", &format!("&sandbox={}", id(&sandbox))).await;
     assert_eq!(fits["chosen"], accounts[0]["id"], "{fits}");
-    // Someone else has none.
+    // GitHub doesn't say for a while what one may do. That doesn't make the other one the right one.
+    for (name, push) in [("world/fish", false), ("work/bird", true)] {
+        place.github.add(name, &[("a.txt", "a\n")]).await;
+        place.github.set_rights("riley-work", name, Some(push));
+    }
+    place.github.set_public("world/fish");
+    done(riley.put(&choice).await).await;
+    place.github.set_limited("riley-example", true);
+    let login = place.home.inside(&sandbox, &fill_for("world/fish")).await;
+    assert_eq!(whose(login.trim()).as_deref(), Some("riley-example"));
+    // Only the other one can reach a private one for sure.
+    let login = place.home.inside(&sandbox, &fill_for("work/bird")).await;
+    assert_eq!(whose(login.trim()).as_deref(), Some("riley-work"));
+    let fits = ask("work/bird", "").await;
+    assert_eq!(fits["chosen"], Value::Null, "{fits}");
+    assert_eq!(fits["accounts"].as_array().unwrap().len(), 2, "{fits}");
+    // What it said before still counts.
+    let fits = ask(work, "").await;
+    assert_eq!(fits["chosen"], accounts[1]["id"], "{fits}");
+    place.github.set_limited("riley-example", false);
+
+    // Someone else has none, and doesn't hear whose sandbox that is.
+    let address = format!(
+        "{LIST}/for?repository=https://github.com/{work}&sandbox={}",
+        id(&sandbox)
+    );
+    refused(place.home.alex.get(&address).await, StatusCode::NOT_FOUND).await;
     let address = format!("{LIST}/for?repository=https://github.com/{work}");
     let fits = place.home.alex.json(&address).await;
     assert_eq!(fits, json!({ "chosen": null, "accounts": [] }));

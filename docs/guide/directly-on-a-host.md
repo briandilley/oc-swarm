@@ -16,6 +16,8 @@ trust.** It is off until an administrator turns it on for the host:
   services that only listen on that computer's `127.0.0.1`, and every container there that has a network,
   also ports that it doesn't publish.
 - They have no address for [shared models](shared-models.md#use-shared-models-in-a-sandbox) yet.
+- A session can only start from a private repository at GitHub if its sandbox may use your
+  [GitHub account](sessions.md#your-repositories-at-github).
 
 Better don't use it on the computer of the swarm's own server. Whoever breaks out there is next to the
 data of everyone. The page asks where the server runs, because the server can't always find that out,

@@ -435,6 +435,8 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
             parts[..],
             // May need a new login from GitHub.
             ["git-connections", _, "repositories"]
+            | ["git-connections", "for"]
+            | ["device", "git-connections", "for"]
             // Asks a host.
             | ["sandboxes", _, "ports"]
             | ["device", "sandboxes", _, "ports"]
@@ -670,6 +672,12 @@ mod tests {
             ),
             (Method::POST, "/git-connections", false),
             (Method::GET, "/git-connections/1/repositories", false),
+            (Method::GET, "/git-connections/for", false),
+            (Method::GET, "/device/git-connections/for", false),
+            (Method::GET, "/device/git-connections", true),
+            (Method::POST, "/git-connections/new", false),
+            (Method::POST, "/device/git-connections/new", false),
+            (Method::POST, "/device/git-connections/1/yes", false),
             (Method::GET, "/sandboxes/1/ports", false),
             (Method::POST, "/sandboxes/1/previews", false),
             (Method::GET, "/device/sandboxes/1/ports", false),

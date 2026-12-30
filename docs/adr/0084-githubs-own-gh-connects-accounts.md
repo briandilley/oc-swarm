@@ -31,7 +31,8 @@ doesn't say itself. People see "GitHub CLI" there, and the page and OpenCode exp
   and `api.github.com`. What goes through them is encrypted between `gh` and GitHub.
 - The server keeps the login and what renews it, encrypted. `gh` only gets them in memory, for one job.
 - **GitHub ends the old login before the new one arrives.** So nothing ever kills `gh` meanwhile, and the container holds a new login until the
-  server has saved it. If the server crashes at that very moment, the login is lost, and its owner connects again.
+  server has saved it. If the server crashes at that very moment, or GitHub takes longer than a normal stop waits, the login is lost, and its
+  owner connects again.
 - Sandboxes get the current login in the same way as before, each time that `git` or `gh` asks. No host and no sandbox gets what renews it.
 - `gh` also takes a login that never ends by itself, if GitHub gives one. The swarm ends such a one at once, because a copy of it would work forever.
 
@@ -41,7 +42,10 @@ doesn't say itself. People see "GitHub CLI" there, and the page and OpenCode exp
   choose with `SWARM_GITHUB`.
 - `git` only says which host it wants, so our helper finds the repository in what started it. **That is only a hint.** It can't open an account
   that isn't on for this sandbox, and the answer is the same whether a repository doesn't exist or another account would reach it.
-- If several fit equally well, a new session asks. An agent that starts one hears that its person has to choose, without the names.
+- **If GitHub doesn't say what an account may do, that isn't a no.** The usual account, or that of the session, stays. Another one could otherwise
+  comment in public under the wrong name. Only for a private repository, an account that surely reaches it takes the place of the usual one.
+- If several fit equally well, a new session asks. An agent that starts one hears that its person has to choose, without the names. Plans and
+  phones can't ask, so they get the usual one of those.
 - Commits in a session's folder have the name of its account.
 
 ## Sandboxes that may not have it
@@ -53,6 +57,8 @@ login. It passes on the two requests that read this one repository, and nothing 
 - The files go through the server, as terminals do. So there are limits: 2 GB and ten minutes for each, three at once for one person, and
   eight for all. Whoever starts more waits. Nothing is collected in memory, however large it is.
 - The server only does that if the machine's rules allow `github.com`. Otherwise it would lead around them.
+- It never does that for a sandbox directly on a host. Every program on that computer could listen at the address first, and answer with another
+  repository.
 - The agent starts after this has ended.
 
 We could have let the worker do it. Then the host would have the login of a whole account for a sandbox that may not have it.

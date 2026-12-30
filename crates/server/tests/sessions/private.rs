@@ -399,10 +399,42 @@ async fn a_clone_through_the_server_keeps_to_the_rules_of_the_machine() {
     assert!(problem.contains("don't allow github.com"), "{problem}");
     assert_eq!(github.git.received(), Vec::<String>::new());
 
+    // Directly on a host, others could listen where Git asks the server.
     place.allow(&[github::NAME]).await;
-    done(riley.post(&format!("{session}/clone"), json!({})).await).await;
+    let backend = "SELECT backend FROM sandboxes WHERE NOT personal";
+    let backend = place.home.database.text(backend).await;
+    let on = async |backend: &str| {
+        let change = format!("UPDATE sandboxes SET backend = '{backend}' WHERE NOT personal");
+        place.home.database.run(&change).await;
+        done(riley.post(&format!("{session}/clone"), json!({})).await).await;
+    };
+    on("accounts").await;
+    let shown = place.wait_for_state(&session, "notCloned").await;
+    let problem = shown["problem"].as_str().unwrap();
+    assert!(problem.contains("run directly on its host"), "{problem}");
+    assert_eq!(github.git.received(), Vec::<String>::new());
+
+    on(&backend).await;
     let entries = turn(&place, &session, 0).await;
     assert_eq!(of(&entries, "text")[0]["text"], "Hello");
+    // Turning it off counts at once, also for what is on its way.
+    github.git.hold_inside(&["hidden/fish"]);
+    let count = github.git.received().len();
+    let next = place.start_private(FISH, None, "say: Hello").await;
+    received(&github, count + 1).await;
+    let sandbox = place.sandbox(&next).await;
+    let account = riley.json("/git-connections").await[0]["id"].clone();
+    let switch = format!("/git-connections/{}{sandbox}", account.as_str().unwrap());
+    done(riley.delete(&switch).await).await;
+    place.wait_for_state(&next, "notCloned").await;
+    github.git.hold_inside(&[]);
+    done(riley.post(&format!("{next}/clone"), json!({})).await).await;
+    let shown = place.wait_for_state(&next, "notCloned").await;
+    let problem = shown["problem"].as_str().unwrap();
+    assert!(
+        problem.contains("turned off GitHub for this sandbox"),
+        "{problem}"
+    );
 }
 
 #[tokio::test]
@@ -441,13 +473,23 @@ async fn several_clones_through_the_server_wait_for_each_other() {
 async fn a_session_goes_on_with_the_account_that_its_owner_chose() {
     let (place, github, accounts) = Place::with_accounts().await;
     let riley = &place.home.riley;
+    let both = "https://github.com/both/fish";
     github.add("both/fish", &[("fish.txt", "blue\n")]).await;
-    accounts.have(riley, "riley-example", true).await;
-    let work = accounts.have(riley, "riley-work", true).await;
     let personal = place.home.set_up_machine().await;
+    let before = place
+        .start_private(both, Some(&personal), "say: Hello")
+        .await;
+    place.wait_for_state(&before, "notCloned").await;
+    let usual = accounts.have(riley, "riley-example", true).await;
+    let work = accounts.have(riley, "riley-work", true).await;
+    // Nobody can choose for this one any more, as with those of plans and phones.
+    done(riley.post(&format!("{before}/clone"), json!({})).await).await;
+    turn(&place, &before, 0).await;
+    let saved = "SELECT git_connection_id::text FROM sessions";
+    assert_eq!(place.home.database.text(saved).await, id(&usual));
 
     let mut new = place.new_session("say: Hello");
-    new["repository"] = "https://github.com/both/fish".into();
+    new["repository"] = both.into();
     new["sandboxId"] = id(&personal).into();
     let unclear = riley.post("/sessions", new.clone()).await;
     let reason = support::browser::refused(unclear, StatusCode::CONFLICT).await;
@@ -462,8 +504,20 @@ async fn a_session_goes_on_with_the_account_that_its_owner_chose() {
     let login = github.git.received().pop().unwrap();
     assert_eq!(accounts.whose(&login).as_deref(), Some("riley-work"));
 
+    // Older workers only say which clone it is for.
+    let fill = "cd /tmp; printf 'protocol=https\\nhost=github.com\\n\\n' |
+        GIT_TERMINAL_PROMPT=0 git credential fill | sed -n 's/^password=//p'";
+    let clone = format!("export SWARM_CLONE={}.x; {fill}", id(&session));
+    let login = place.home.inside(&personal, &clone).await;
+    assert_eq!(accounts.whose(login.trim()).as_deref(), Some("riley-work"));
+    let login = place.home.inside(&personal, fill).await;
+    assert_eq!(
+        accounts.whose(login.trim()).as_deref(),
+        Some("riley-example")
+    );
+
     // Its folder has that account's name, and everything else there has the usual one.
-    let there = "cd /workspace; cd \"$(find . -name fish.txt -not -path '*/.git/*' -exec dirname {} \\; | head -n 1)\"";
+    let there = format!("cd /workspace/{}", id(&session));
     let author = "git config user.email";
     let run = format!("{there}; {author}; cd /tmp; rm -rf x; git init -q x; cd x; {author}");
     let said = place.home.inside(&personal, &run).await;

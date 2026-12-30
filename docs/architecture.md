@@ -454,7 +454,8 @@ them. Only the host's administrator could read that.
    addresses without a password work, and not those of private networks. For a private repository
    at GitHub, the sandbox [asks for a login](#how-git-gets-a-login). One without the connection
    never gets it. Git there asks the server, at `http://127.0.0.1:3129/git/` and a name that counts for one attempt, and
-   the server gets the files (`git/cloning.rs`). Older connections, which have an app, give it a login that can only
+   the server gets the files (`git/cloning.rs`). It refuses that for sandboxes directly on a host, where every program could listen at this
+   address. Older connections, which have an app, give it a login that can only
    read this repository, and that ends once Git has.
 2. Once the sandbox runs, the server runs Git in there, with the same network as everything
    else in it. Prompts wait meanwhile.
@@ -588,7 +589,8 @@ flowchart LR
    `gh` talks to `api.github.com`, which a machine that uses the proxy has to allow besides
    `github.com`.
 3. If several accounts are on there, the server picks one (`git/choosing.rs`). For that, the helper also says which repository and
-   which session's folder it is about, as far as it can tell. Workers from before protocol 48 don't, and get the session's or the usual account.
+   which session's folder it is about, as far as it can tell. Workers from before protocol 48 only say which clone it is for. In a sandbox
+   that sessions share, those can only work with the usual account, and the server refuses to start one with another.
 4. The answer is a login that ends by itself. No program of ours writes it to a file. It
    doesn't matter which network the machine has: with the normal one, the worker answers these
    questions too, and refuses everything else that a helper would ask the proxy.
@@ -953,8 +955,8 @@ sequenceDiagram
   at most, and nothing is left of it afterwards.
 - **GitHub ends the old login before the new one arrives, so a new one must never get lost.** The keeper holds it until the server has
   saved it, also if the server ends in between. Nothing ever kills `gh` while it renews a login. If the container has to
-  end, it finishes first. Only a server that crashes in the very moment when GitHub answers can lose one. Its owner then signs in
-  again.
+  end, it finishes first. Only a server that ends in the very moment when GitHub answers can lose one, because it crashed or because
+  GitHub took longer than the 8 seconds that a normal stop waits. Its owner then signs in again.
 - **Someone can give up while they sign in.** Once `gh` has a login, the keeper lets it finish and then ends that login at GitHub.
   If GitHub gives a login but can't say whose it is, `gh` forgets it. Then nobody has it, but GitHub still shows it.
 - The version of `gh` and its checksums are in `deploy/Dockerfile`. `crates/github/tests` runs exactly that one, with a made-up

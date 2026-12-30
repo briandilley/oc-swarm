@@ -2,7 +2,7 @@
 //! ends after a while or when there is a next one, and only a login that works gets in.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -72,6 +72,10 @@ struct Known {
     /// What single accounts may do with a repository: `None` for nothing, or whether they may push. All
     /// others may push everywhere.
     rights: HashMap<(String, String), Option<bool>>,
+    /// Repositories that everyone may read.
+    public: HashSet<String>,
+    /// Accounts that have asked too much for now.
+    limited: HashSet<String>,
     /// Which repositories someone asked about.
     looked: Vec<String>,
     /// From which branch, and with which title.
@@ -297,6 +301,21 @@ impl GitHub {
         self.shared.lock().rights.insert(key, rights);
     }
 
+    /// Everyone may read it.
+    pub fn set_public(&self, repository: &str) {
+        self.shared.lock().public.insert(repository.into());
+    }
+
+    /// Whether this account has asked too much for now.
+    pub fn set_limited(&self, account: &str, limited: bool) {
+        let all = &mut self.shared.lock().limited;
+        if limited {
+            all.insert(account.into());
+        } else {
+            all.remove(account);
+        }
+    }
+
     /// Which repositories someone has asked about since the last time.
     pub fn looked(&self) -> Vec<String> {
         std::mem::take(&mut self.shared.lock().looked)
@@ -518,18 +537,23 @@ async fn repository(
     State(shared): State<Shared>,
     Path((owner, name)): Path<(String, String)>,
     headers: HeaderMap,
-) -> Result<String, StatusCode> {
+) -> Result<Response, StatusCode> {
     let mut known = shared.lock();
     let who = may_ask(&known, &headers)?;
     let name = format!("{owner}/{name}");
     known.looked.push(name.clone());
+    if known.limited.contains(&who) {
+        return Ok((StatusCode::FORBIDDEN, [("x-ratelimit-remaining", "0")]).into_response());
+    }
     let rights = known.rights.get(&(who, name.clone()));
     // GitHub never says that there is one which someone may not see.
     let push = rights.copied().unwrap_or(Some(true));
     let push = push.filter(|_| known.repositories.contains(&name));
     let push = push.ok_or(StatusCode::NOT_FOUND)?;
+    let private = !known.public.contains(&name);
     let permissions = json!({ "admin": false, "push": push, "pull": true });
-    Ok(json!({ "full_name": name, "private": true, "permissions": permissions }).to_string())
+    let about = json!({ "full_name": name, "private": private, "permissions": permissions });
+    Ok(Json(about).into_response())
 }
 
 /// Everything that an account reaches, a page at a time.

@@ -77,9 +77,6 @@ async fn yes(
     Ids(id): Ids<Uuid>,
     Body(yes): Body<Yes>,
 ) -> Result<Json<Ended>, Problem> {
-    if !git.waits_for_yes(&by, id).await? {
-        return Err(Problem::NOT_FOUND);
-    }
     change(git, by, Ids(id), Body(Change::yes(yes.personal))).await
 }
 
@@ -113,8 +110,8 @@ async fn choices(
     by: SignedIn,
     Query(wanted): Query<Wanted>,
 ) -> Result<Json<Choices>, Problem> {
-    let choices = git.choices(&by, &wanted.repository, wanted.sandbox).await?;
-    Ok(Json(choices))
+    let choices = git.choices(&by, &wanted.repository, wanted.sandbox);
+    Ok(Json(choices.await?.ok_or(Problem::NOT_FOUND)?))
 }
 
 /// How far the person is with connecting an account, or `null`.

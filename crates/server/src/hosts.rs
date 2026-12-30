@@ -400,6 +400,8 @@ const CLAUDE_PLANS_SINCE: u32 = 39;
 
 /// The first one whose agent daemons only offer a tool to some of their sessions.
 const TEAMS_SINCE: u32 = 41;
+/// Of several accounts at GitHub, for the sessions that share a sandbox.
+const ACCOUNTS_AT_GITHUB_SINCE: u32 = 48;
 
 /// The first one whose workers can make containers where agents are root.
 const ROOT_SINCE: u32 = 47;
@@ -1664,6 +1666,13 @@ impl Hosts {
         let connected = self.connected.lock();
         let connection = connected.get(&id);
         connection.is_some_and(|connection| connection.protocol_version < MODELS_SINCE)
+    }
+
+    /// Whether the worker of a connected host can't say which repository and session a program needs a login for.
+    pub fn is_too_old_for_accounts(&self, id: Uuid) -> bool {
+        let connected = self.connected.lock();
+        let connection = connected.get(&id);
+        connection.is_some_and(|connection| connection.protocol_version < ACCOUNTS_AT_GITHUB_SINCE)
     }
 
     /// Whether the machine of a sandbox lets it connect to a host, with HTTPS.

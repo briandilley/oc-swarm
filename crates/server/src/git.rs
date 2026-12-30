@@ -174,6 +174,9 @@ pub struct Change {
     usual: bool,
     personal: Option<bool>,
     author: Option<Author>,
+    /// Only if nobody has said yet whose it is. Devices can't change anything after that.
+    #[serde(skip)]
+    only_first: bool,
 }
 
 impl Change {
@@ -184,6 +187,7 @@ impl Change {
             usual: false,
             personal: Some(personal),
             author: None,
+            only_first: true,
         }
     }
 }
@@ -506,7 +510,9 @@ impl GitConnections {
             "UPDATE git_connections SET personal = coalesce($3, personal),
                  author_name = coalesce($4, author_name),
                  author_email = coalesce($5, author_email), confirmed = confirmed OR $6
-             WHERE id = $1 AND owner_id = $2 RETURNING confirmed AND account IS NOT NULL",
+             WHERE id = $1 AND owner_id = $2
+                 AND (NOT $7 OR NOT confirmed AND account IS NOT NULL)
+             RETURNING confirmed AND account IS NOT NULL",
         )
         .bind(id)
         .bind(by.user_id)
@@ -514,6 +520,7 @@ impl GitConnections {
         .bind(name)
         .bind(email)
         .bind(change.confirmed)
+        .bind(change.only_first)
         .fetch_optional(&mut *work)
         .await?;
         match confirmed {
@@ -528,19 +535,6 @@ impl GitConnections {
         work.commit().await?;
         self.0.hosts.sync_all();
         Ok(Ok(Some(self.0.clone().take_back(id).await?)))
-    }
-
-    /// Whether someone connected this account and hasn't said yet that it is theirs. Devices may only answer that,
-    /// and change nothing afterwards.
-    pub async fn waits_for_yes(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<bool> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM git_connections
-                 WHERE id = $1 AND owner_id = $2 AND account IS NOT NULL AND NOT confirmed)",
-        )
-        .bind(id)
-        .bind(by.user_id)
-        .fetch_one(&self.0.pool)
-        .await
     }
 
     /// Lets one of the person's own sandboxes use a connection, or not any more. That counts at
@@ -574,6 +568,9 @@ impl GitConnections {
         if chosen.rows_affected() == 0 {
             return Ok(None);
         }
+        if !allowed {
+            self.stop_passing(id, Some(sandbox));
+        }
         self.0.hosts.sync_all();
         Ok(Some(self.0.clone().take_back(id).await?))
     }
@@ -581,7 +578,7 @@ impl GitConnections {
     /// Ends one of the person's own connections, here at once. Returns whether GitHub said that
     /// it has ended there too, or nothing if there is no such connection.
     pub async fn disconnect(&self, by: &SignedIn, id: Uuid) -> anyhow::Result<Option<bool>> {
-        let (inner, owner) = (self.0.clone(), by.user_id);
+        let (git, inner, owner) = (self.clone(), self.0.clone(), by.user_id);
         let work = async move {
             // Before the turn, because a sandbox that asks now must not get anything.
             let mut change = inner.pool.begin().await?;
@@ -604,6 +601,7 @@ impl GitConnections {
                 .await?;
             have_usual(&mut change, owner).await?;
             change.commit().await?;
+            git.stop_passing(id, None);
             inner.hosts.sync_all();
             let ended = !had_login || inner.end(id).await?;
             Ok(Some(ended))
@@ -1349,13 +1347,23 @@ impl Inner {
             else {
                 continue;
             };
-            let owner: Option<Uuid> = sqlx::query_scalar(
-                "SELECT owner_id FROM git_connections WHERE id = $1 AND kind = 'gh'
-                 UNION ALL SELECT owner_id FROM ended_git_connections WHERE id = $1 AND kind = 'gh'",
+            let known: Option<(Uuid, Option<Vec<u8>>)> = sqlx::query_as(
+                "SELECT owner_id, renewal_token FROM git_connections WHERE id = $1 AND kind = 'gh'
+                 UNION ALL SELECT owner_id, renewal_token FROM ended_git_connections
+                 WHERE id = $1 AND kind = 'gh'",
             )
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
+            let (owner, saved) = known.unzip();
+            if let (Some(owner), Some(saved)) = (owner, saved.flatten())
+                && let Ok(saved) = self.vault.decrypt(&saved, &renewal(id, owner))
+                && saved.reveal() == file.reveal()
+            {
+                // Only the keeper hasn't heard of it. Saving it again would forget which sandboxes got it since.
+                self.keeper.saved(id).await;
+                continue;
+            }
             match (owner, login) {
                 (Some(owner), Some(login)) => _ = self.save_surely(id, owner, &login).await,
                 (Some(_), None) => {

@@ -337,12 +337,7 @@ impl GitHub {
         let request = self.for_app(Method::POST, app, "token/scoped", &ask)?;
         let mut answer = request.send().await.map_err(unclear)?;
         // For an account or a repository that it doesn't reach.
-        let limited = answer.headers().contains_key("retry-after")
-            || answer
-                .headers()
-                .get("x-ratelimit-remaining")
-                .is_some_and(|left| left == "0");
-        if answer.status() == StatusCode::FORBIDDEN && !limited {
+        if answer.status() == StatusCode::FORBIDDEN && !is_limited(&answer) {
             return Err(Failure::Refused);
         }
         let narrowed: Narrowed = parse(&body(&mut answer).await?)?;
@@ -416,6 +411,9 @@ impl GitHub {
                 let to = to.filter(|to| to.origin() == self.api.origin());
                 address = Ok(to.ok_or(Failure::Unclear)?);
                 continue;
+            }
+            if is_limited(&answer) {
+                return Err(Failure::Unclear);
             }
             // Such as an organization that wants people to sign in there first.
             if answer.status() == StatusCode::FORBIDDEN {
@@ -631,6 +629,16 @@ fn stand_in() -> Option<String> {
 #[cfg(not(debug_assertions))]
 fn stand_in() -> Option<String> {
     None
+}
+
+/// Whether someone has asked too much, which says nothing about what they may do.
+fn is_limited(answer: &Response) -> bool {
+    let headers = answer.headers();
+    let is_out = headers
+        .get("x-ratelimit-remaining")
+        .is_some_and(|left| left == "0");
+    let refused = [StatusCode::FORBIDDEN, StatusCode::TOO_MANY_REQUESTS].contains(&answer.status());
+    refused && (is_out || headers.contains_key("retry-after"))
 }
 
 /// How many pages there are, from a header such as `<https://…?page=2>; rel="next", <https://…?page=7>;

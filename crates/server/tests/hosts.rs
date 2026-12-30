@@ -657,9 +657,10 @@ async fn nobody_signs_in_through_the_oldest_worker_but_signing_out_works() {
     understood.expect("nobody signed out");
 }
 
-/// Its daemon would sign in over the login that is there, because it knows only one folder.
+/// Its daemon would sign in over the login that is there, because it knows only one folder. And it can't
+/// say which session needs a login for GitHub.
 #[tokio::test]
-async fn a_second_claude_plan_needs_a_newer_worker() {
+async fn second_accounts_need_a_newer_worker() {
     let (database, server, alex) = set_up().await;
     let host = add_host(&alex, "Old laptop").await;
     let code = create_code(&alex, &host).await;
@@ -723,6 +724,32 @@ async fn a_second_claude_plan_needs_a_newer_worker() {
         let reason = refused(refusal, StatusCode::CONFLICT).await;
         assert!(reason.contains("too old for this Claude plan"), "{reason}");
     }
+
+    let github =
+        "INSERT INTO git_connections (id, owner_id, provider, kind, name, account, personal, usual)
+        SELECT gen_random_uuid(), id, 'github', 'gh', 'GitHub', one, true, one = 'alex-example'
+        FROM users, unnest(ARRAY['alex-example', 'alex-work']) one";
+    database.run(github).await;
+    let network = json!({ "network": { "network": "proxy" } });
+    done(alex.patch(&settings, network).await).await;
+    let machine = settings.rsplit('/').next().unwrap();
+    let sandboxes = format!("/machines/{machine}/sandboxes");
+    let sandbox = add(&alex, &sandboxes, json!({ "name": "Tests" })).await;
+    let sandbox = sandbox.rsplit('/').next().unwrap();
+    let start = async |account: &str| {
+        let account = format!("SELECT id::text FROM git_connections WHERE account = '{account}'");
+        let account = database.text(&account).await;
+        let new = json!({
+            "machineId": machine, "sandboxId": sandbox, "gitAccountId": account,
+            "aiConnectionId": work.rsplit('/').next(), "model": "claude", "text": "Hello",
+        });
+        alex.post("/sessions", new).await.text().await.unwrap()
+    };
+    let needs = "This host needs an update before a session in your own sandbox";
+    let answer = start("alex-work").await;
+    assert!(answer.contains(needs), "{answer}");
+    let answer = start("alex-example").await;
+    assert!(!answer.contains(needs), "{answer}");
 }
 
 /// The agent that signs them in runs next to sandboxes, and nobody has chosen how to make those.

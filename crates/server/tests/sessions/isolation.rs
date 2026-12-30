@@ -967,6 +967,8 @@ const ALIKE: &[&str] = &[
     "POST /api/delegations/{task}/approve",
     "POST /api/delegations/{version}/approve",
     "POST /api/delegations/{row}/approve",
+    // They have said already that it is theirs. `git_accounts.rs` tries it before that.
+    "POST /api/device/git-connections/{git}/yes",
     // Both succeed without that.
     "DELETE /api/sign-ins/{sign_in}",
     "POST /api/device/sharing/leave",

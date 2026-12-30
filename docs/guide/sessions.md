@@ -210,10 +210,11 @@ so.
 **Only enter a code that your own swarm shows you.** Whoever sends you one wants to get into your account.
 
 - **Private repositories without the login:** a session can start from one also in a sandbox that doesn't have the connection. The server then
-  gets the repository, up to 2 GB, and the login never gets into that sandbox. The machine's rules have to allow `github.com`.
+  gets the repository, up to 2 GB, and the login never gets into that sandbox. The machine's rules have to allow `github.com`. This doesn't work
+  for sandboxes [directly on a host](directly-on-a-host.md).
 - **More than one account,** such as one for work: choose **Connect another account**, in OpenCode or on the page. GitHub takes the account that your browser is signed in to,
   so change that there first. For each repository, the swarm takes the account that may do the most there. A new session asks if several fit
-  equally well, and its commits have the name of its account. The **usual account** counts for everything else. In a sandbox,
+  equally well, and its commits have the name of its account. Plans and phones don't ask, and take the usual one of those. The **usual account** counts for everything else. In a sandbox,
   `SWARM_GITHUB=riley-work gh pr list` takes another one for a single command.
 - **An organization is missing:** if it has a sign-in of its own (SAML), open `github.com/orgs/NAME/sso` with its name, sign in there, and connect
   your account again. An organization can also ask its owners to allow GitHub CLI first.

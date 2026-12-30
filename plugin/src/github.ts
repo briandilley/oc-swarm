@@ -150,8 +150,8 @@ async function enterCode(helpers: Helpers, { code, until }: { code: string; unti
     if (closed) return void (await ask(stopConnectingGit))
   }
   if (!closed) dialog.clear()
-  // Stopped on the web page.
-  if (!now) return
+  // Stopped on the web page, or the server started again and knows nothing of it.
+  if (!now) return closed ? undefined : helpers.tell("GitHub isn't connected", "That code doesn't work any more. Run /swarm-github for a new one.")
   if (now.state === "failed") return helpers.tell("GitHub isn't connected", `${now.reason}\n\nRun /swarm-github for a new code.`)
   if (!now.confirmed) await isItYours(helpers, now.id, now.account)
   else await connected(helpers, now.account)

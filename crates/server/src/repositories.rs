@@ -239,7 +239,7 @@ impl Inner {
         // Whoever wants this repository in a sandbox of its own may not trust it with their
         // login. So that only gets what it needs for this repository, while Git gets the files.
         let way = match &at_github {
-            Some(address) if !job.personal => {
+            Some(address) => {
                 let waiting = Waiting {
                     session: job.session,
                     owner: job.owner,
@@ -248,9 +248,14 @@ impl Inner {
                     address,
                     attempt: &attempt,
                 };
-                self.git.way_to_clone(&waiting).await?
+                if job.personal {
+                    self.git.settle_in(&waiting).await?;
+                    Way::Alone
+                } else {
+                    self.git.way_to_clone(&waiting).await?
+                }
             }
-            _ => Way::Alone,
+            None => Way::Alone,
         };
         let through = match &way {
             Way::Through(through) => &*through.address,
@@ -272,7 +277,7 @@ impl Inner {
             folder: String::new(),
             environment: [
                 ("SWARM_CLONE", attempt.as_str()),
-                // In the sandbox itself, nobody else can listen to what goes to the server.
+                // Nobody else can listen there. Where others could, this never goes through the server.
                 (
                     "GIT_ALLOW_PROTOCOL",
                     if through.is_empty() { "https" } else { "http" },

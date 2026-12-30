@@ -52,6 +52,9 @@ const NOTHING_OWN: &[&str] = &[
     "GET /api/people/usage?days=30",
     // Only whether their own phones wait. `tests/phones.rs` has Alex's wait, and Riley sees nothing of it.
     "GET /api/phones",
+    // Nobody connects an account here. `tests/git_accounts.rs` has Riley do that, and Alex sees nothing of it.
+    "GET /api/git-connections/new",
+    "GET /api/device/git-connections/new",
     // Only the version of the swarm.
     "GET /api/device/version",
     // Only whether they want their new sessions to work without asking, and the text about that.

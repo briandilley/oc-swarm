@@ -7,8 +7,9 @@
 //! can read it.
 //!
 //! **A new login replaces the one from before at GitHub, so it must not get lost.** The keeper holds it
-//! until the server says [`Ask::Saved`], also if the server ends in between. Only a server that ends without
-//! a warning while GitHub is answering can lose one, because the answer comes through the server.
+//! until the server says [`Ask::Saved`], also if the server ends in between. Only a server that ends
+//! while GitHub is answering can lose one, because the answer comes through the server. A normal stop waits for
+//! that, but only for some seconds.
 
 use std::{fmt, io};
 

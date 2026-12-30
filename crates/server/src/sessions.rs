@@ -458,30 +458,55 @@ impl Sessions {
     ) -> sqlx::Result<Result<Option<Uuid>, Denied>> {
         let git = self.clones.git();
         if let Some(chosen) = new.git_account.or(new.git_connection) {
-            let has = git.has(by, chosen).await?;
-            return Ok(has.then_some(Some(chosen)).ok_or(Denied::Missing));
+            if !git.has(by, chosen).await? {
+                return Ok(Err(Denied::Missing));
+            }
+            return self.can_work_with(new, chosen).await;
+        }
+        // Nobody can ask there, and a plan mustn't wait for GitHub while others wait for it. So the best one is taken
+        // before the clone.
+        if new.app_session.is_some() || new.task.is_some() {
+            return Ok(Ok(None));
         }
         let Some(repository) = &new.repository else {
             return Ok(Ok(None));
         };
         let choices = git.choices(by, &repository.address, new.sandbox).await?;
+        let Some(choices) = choices else {
+            return Ok(Err(Denied::Missing));
+        };
         if !choices.is_unclear() {
-            return Ok(Ok(choices.chosen));
-        }
-        // The app for phones can't ask, and an agent hears no names.
-        if new.app_session.is_some() {
-            return Ok(Ok(choices.first()));
-        }
-        if new.task.is_some() {
-            return Ok(Denied::unavailable(
-                "Several of your owner's GitHub accounts reach this repository. They have to choose one.",
-            ));
+            return match choices.chosen {
+                Some(chosen) => self.can_work_with(new, chosen).await,
+                None => Ok(Ok(None)),
+            };
         }
         let names: Vec<_> = choices.accounts.iter().map(|one| &*one.account).collect();
         Ok(Err(Denied::Unavailable(format!(
             "Several of your GitHub accounts reach this repository: {}. Choose the one that this session works with.",
             names.join(", ")
         ))))
+    }
+
+    /// In a sandbox that sessions share, older workers can't say which of them a program belongs to. It would work with
+    /// the usual account.
+    async fn can_work_with(
+        &self,
+        new: &NewSession,
+        account: Uuid,
+    ) -> sqlx::Result<Result<Option<Uuid>, Denied>> {
+        let host: Option<Uuid> = sqlx::query_scalar("SELECT host_id FROM machines WHERE id = $1")
+            .bind(new.machine)
+            .fetch_optional(&self.pool)
+            .await?;
+        let too_old = host.is_some_and(|host| self.sandboxes.hosts.is_too_old_for_accounts(host));
+        if new.sandbox.is_some() && too_old && !self.clones.git().is_usual(account).await? {
+            return Ok(Denied::unavailable(
+                "This host needs an update before a session in your own sandbox can work with another GitHub account \
+                 than your usual one. Ask an administrator to update it, or start in a new sandbox.",
+            ));
+        }
+        Ok(Ok(Some(account)))
     }
 
     /// Continues one of the person's own sessions. It starts its sandbox if needed. Does
