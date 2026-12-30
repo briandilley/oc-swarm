@@ -71,7 +71,7 @@ any other.
    3 seconds. An event that arrives twice counts once.
 3. It checks the workspace, the channel, the person, and the limits. If something forbids it, it says so in the thread.
 4. For a new thread, it creates a session with a new sandbox. The agent knows the names of the
-   channel's repositories, and clones the ones that the task needs. A reply in a
+   channel's repositories, and [opens the ones that the task needs](#repositories-of-a-channel). A reply in a
    thread with a session is a prompt for it, without another mention.
 5. The agent works as in any session. The server changes one message in the thread. Slack allows
    [about 50 changes a minute](https://docs.slack.dev/reference/methods/chat.update) for the whole workspace, so all threads
@@ -85,6 +85,31 @@ write again.
 
 Whatever goes to Slack first passes through `redact.rs`, as the history does. Slack keeps its own copy, which the
 swarm can't delete. The settings page says so.
+
+### When a thread goes on later
+
+- **Its sandbox sleeps:** the next reply wakes it up, as with personal sandboxes.
+- **Its sandbox was deleted after 7 days:** a session can't go on without its sandbox. So the next reply starts a new session, which
+  reads the thread in Slack again and begins with the thread's branch, if there is one. The bot says so.
+- **The channel's tokens are used up:** the agent finishes its current answer and then waits. The thread says so, and a reply on the
+  next day goes on.
+- **An administrator turns the channel off, or a guest joins:** the server stops the work there at once.
+- **The server was restored from a backup:** it doesn't connect to Slack before an administrator opened it. Otherwise two servers
+  could answer.
+
+## What holds the agent back
+
+OpenCode runs in the agent daemon, outside the sandbox. Only commands and changes to files happen inside. So nothing that
+the agent does in the sandbox can change these rules:
+
+| Where | What decides | Holds even if the agent is tricked |
+| --- | --- | --- |
+| Agent daemon | OpenCode's permissions and our plugins: which tools there are, and whether commands ask | It has only the tools we list. But with **Never ask**, any command runs |
+| Sandbox | A container or virtual machine, new for each thread | Yes, as far as those keep things apart |
+| Host worker | Which sites the sandbox reaches | Yes, but [approved sites can receive data](#what-can-still-go-wrong) |
+| Server | Which repositories, branches, pull requests and merges | Yes. It has the only login, and checks each request |
+
+Hooks in the sandbox would be the wrong place, because a command there could change or remove them.
 
 ## Who may do what
 
@@ -118,6 +143,8 @@ The list saves clicks, and isn't a border: `npm test` runs whatever the reposito
 - a new sandbox for each thread, never a personal one
 - a machine that uses the proxy with approved sites. The page refuses one with the normal network or directly on a host
 - no login at GitHub in the sandbox. The server only passes on the channel's repositories
+- no shared models for programs in the sandbox. Personal sandboxes have those without a key, but nobody would count what they use here,
+  and a program could get around the channel's limit
 
 ## GitHub
 
@@ -145,6 +172,10 @@ could push could also merge, whatever our settings say. Therefore:
   for the branch still count.
 
 ### Repositories of a channel
+
+The agent opens a repository with a tool of the daemon. The server then clones it as for any session, into a folder of its own, and the daemon
+reads its `AGENTS.md` and skills before the agent goes on. If the agent just ran `git clone`, nobody would read those, because today
+the daemon only looks [when a session starts](../adr/0020-repositories-only-give-agents-text.md).
 
 The page lists all repositories that the app reaches, with a search and **Select all** for each organization. That ticks the ones
 that exist now. A repository that is created later has to be added, so that nobody opens it to a channel by accident.
@@ -180,8 +211,20 @@ Each needs an ADR before the code.
 
 - Someone in the channel, or text in a repository, can have the agent do something unwanted, and by default nobody is asked first. It can then use up the
   channel's tokens, push to its own branches, and send code of any of the channel's repositories to any approved site.
+- The usual approved sites include GitHub and other Git hosts. A tricked agent could send code there with a login that somebody else gave
+  it. So the page suggests a machine only for the bot, whose list has no Git hosts, because the bot's own `git` doesn't need them.
+  Package registries stay a smaller gap, because one can publish there too.
 - With **Never ask** and **Merge too** together, one message can change the main branch. The page warns about that.
 - Whoever is root on a host can read the bot's AI keys that are in use there, as with everyone's.
+
+## Proposed, not decided yet
+
+| Question | Proposal |
+| --- | --- |
+| Direct messages to the bot | Not in the first version. Nobody else would see them, and no channel's settings would count |
+| Pictures and files in a thread | Yes. Prompts can already have [up to 10 files](../adr/0032-files-of-a-prompt-wait-on-the-server.md) |
+| Messages of other bots | Ignored, so that two bots can't answer each other for ever |
+| Limits at first | 5 threads at work at once. No daily limit of tokens until an administrator enters one, and the page asks for it |
 
 ## In which order
 
