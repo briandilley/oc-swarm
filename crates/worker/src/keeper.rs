@@ -26,13 +26,14 @@ use uuid::Uuid;
 
 use crate::{
     agents::{self, Program},
-    backend::{Backend, Condition, Failure, Found, Problems, Spec},
+    backend::{Backend, Condition, Failure, Found, MadeFrom, Problems, Spec},
     budget::{Budget, Place},
     claude::Claude,
     links::{Links, NOT_RUNNING, Running, has_to_close},
     meter::Meter,
     network::Network,
     programs::{self, AgentPrograms, Sum},
+    setups::{self, Next, Setups},
 };
 
 /// Notices sandboxes that stopped or vanished by themselves.
@@ -77,6 +78,7 @@ pub struct Keeper {
     backends: Backends,
     claude: Arc<Claude>,
     programs: Arc<AgentPrograms>,
+    setups: Arc<Setups>,
     wanted: watch::Sender<Option<Sandboxes>>,
     reports: watch::Receiver<SandboxReports>,
     _work: JoinSet<()>,
@@ -105,6 +107,9 @@ impl Keeper {
         work.spawn(claude.clone().keep());
         let programs = daemon.sent.clone();
         work.spawn(programs.clone().keep(links.clone()));
+        let setups = Setups::new();
+        let containers = backends.values().filter(|one| one.about().containers);
+        work.spawn(setups.clone().keep(containers.cloned().collect()));
         let keep = Work::new(
             backends.clone(),
             meter,
@@ -112,6 +117,7 @@ impl Keeper {
             links.clone(),
             found,
             daemon,
+            setups.clone(),
         );
         work.spawn(keep.keep(wanted.clone(), list, locked, sender));
         Self {
@@ -120,6 +126,7 @@ impl Keeper {
             backends,
             claude,
             programs,
+            setups,
             wanted,
             reports,
             _work: work,
@@ -138,6 +145,7 @@ impl Keeper {
             self.backends[name].about().agents
         });
         self.programs.want(&list);
+        self.setups.want(&list);
         self.wanted.send_replace(Some(list));
     }
 
@@ -218,6 +226,11 @@ impl Keeper {
         &self.programs
     }
 
+    /// The images that this host sets up for new sandboxes.
+    pub fn setups(&self) -> &Setups {
+        &self.setups
+    }
+
     /// Changes after every look, even if it found nothing new.
     pub fn reports(&self) -> watch::Receiver<SandboxReports> {
         self.reports.clone()
@@ -239,6 +252,9 @@ struct Work {
     sizes: HashMap<String, ((u32, u32), JoinSet<()>)>,
     /// The program that is being checked, at most one at a time.
     check: Option<(Sum, JoinSet<()>)>,
+    setups: Arc<Setups>,
+    /// The image that is being set up, at most one at a time, and how its script connects.
+    setting_up: Option<(setups::Sum, NetworkKind, JoinSet<()>)>,
     jobs: JoinSet<Finished>,
     /// The job that is changing each sandbox right now.
     busy: HashMap<String, Job>,
@@ -287,6 +303,8 @@ struct State {
     network: Option<NetworkKind>,
     /// Whether programs run as root in it, and why not if they should. Missing until there is one.
     root: Option<(bool, Option<String>)>,
+    /// Whether it was made from an earlier setup than its machine's own.
+    earlier_setup: bool,
 }
 
 /// What a sandbox should be, and how it should connect while it runs.
@@ -314,6 +332,7 @@ impl Work {
         links: Arc<Links>,
         running: watch::Sender<HashMap<String, Running>>,
         daemon: Program,
+        setups: Arc<Setups>,
     ) -> Self {
         Self {
             backends,
@@ -325,6 +344,8 @@ impl Work {
             daemons: HashMap::new(),
             sizes: HashMap::new(),
             check: None,
+            setups,
+            setting_up: None,
             jobs: JoinSet::new(),
             busy: HashMap::new(),
             next_job: 0,
@@ -344,6 +365,7 @@ impl Work {
         reports: watch::Sender<SandboxReports>,
     ) {
         let mut stopping = false;
+        let mut setups = self.setups.changes();
         locked.mark_changed();
         loop {
             tokio::select! {
@@ -356,8 +378,9 @@ impl Work {
                         self.finished(done, &list.borrow());
                     }
                 }
-                // One that waited for it may start now.
+                // One that waited for either may start now.
                 () = self.meter.measured_another() => {}
+                Ok(()) = setups.changed() => {}
                 () = sleep(LOOK_EVERY) => {}
             }
             if *locked.borrow_and_update() {
@@ -404,6 +427,9 @@ impl Work {
         self.daemons.clear();
         self.sizes.clear();
         if let Some((_, mut work)) = self.check.take() {
+            work.shutdown().await;
+        }
+        if let Some((_, _, mut work)) = self.setting_up.take() {
             work.shutdown().await;
         }
         self.links.keep_only(&HashSet::new());
@@ -557,6 +583,7 @@ impl Work {
             no_place: false,
             network: self.network_now(id),
             root: self.root_now(id),
+            earlier_setup: self.earlier_setup_now(id),
         };
         self.states.insert(id.into(), state);
     }
@@ -569,6 +596,7 @@ impl Work {
             no_place: false,
             network: self.network_now(id),
             root: self.root_now(id),
+            earlier_setup: self.earlier_setup_now(id),
         };
         self.states.insert(id.into(), state);
     }
@@ -581,10 +609,15 @@ impl Work {
         self.states.get(id)?.root.clone()
     }
 
-    fn set_found(&mut self, id: &str, network: NetworkKind, root: Option<(bool, Option<String>)>) {
+    fn earlier_setup_now(&self, id: &str) -> bool {
+        self.states.get(id).is_some_and(|state| state.earlier_setup)
+    }
+
+    fn set_found(&mut self, id: &str, network: NetworkKind, made: Option<&Found>) {
         if let Some(state) = self.states.get_mut(id) {
             state.network = Some(network);
-            state.root = root;
+            state.root = made.map(|found| (found.root, found.no_root.clone()));
+            state.earlier_setup = made.is_some_and(|found| found.earlier_setup);
         }
     }
 
@@ -637,6 +670,13 @@ impl Work {
         });
         if self.check.is_some() {
             budget.add_check();
+        }
+        self.setting_up.take_if(|(setup, network, work)| {
+            while work.try_join_next().is_some() {}
+            work.is_empty() || !self.setups.wants(setup, *network)
+        });
+        if self.setting_up.is_some() {
+            budget.add_setup();
         }
         let before = self.running.borrow().clone();
         let mut running = HashMap::new();
@@ -709,7 +749,6 @@ impl Work {
             };
             // One that never ran is made again.
             let made = found.filter(|found| found.condition != Condition::Incomplete);
-            let root = made.map(|found| (found.root, found.no_root.clone()));
             self.take(step, sandbox, network, found, backend, &mut budget);
             self.set_found(
                 &id,
@@ -718,9 +757,11 @@ impl Work {
                 } else {
                     has
                 },
-                root,
+                made,
             );
         }
+        // First, because people may wait for it.
+        self.set_up_image(&lists, &mut budget);
         self.check_program(&lists, &mut budget);
         let kept = std::mem::take(&mut self.kept);
         for (name, (found, backend)) in lists {
@@ -801,6 +842,27 @@ impl Work {
         self.check = Some((program, work));
     }
 
+    /// Sets up the next image for new sandboxes, if there is one.
+    fn set_up_image(&mut self, lists: &Lists, budget: &mut Budget) {
+        let setups = &self.setups;
+        let Some((setup, name)) = setups.to_do().filter(|_| self.setting_up.is_none()) else {
+            return;
+        };
+        let backend = match lists.get(name.as_str()) {
+            Some((Ok(_), backend)) if backend.about().containers => backend.clone(),
+            Some((Err(failure), _)) => return setups.has_to_wait(&setup, &failure.describe()),
+            _ => return setups.has_to_wait(&setup, setups::NO_CONTAINERS),
+        };
+        let Some(may_use) = budget.take_setup() else {
+            return setups.has_to_wait(&setup, setups::NO_ROOM);
+        };
+        let network = setups.network_of(&setup);
+        let mut work = JoinSet::new();
+        let to_network = self.network.clone();
+        work.spawn(setups.clone().set_up(setup, may_use, backend, to_network));
+        self.setting_up = Some((setup, network, work));
+    }
+
     /// Gives an agent daemon that runs its new size, in the background. Until that works, it goes
     /// on with the old one.
     fn resize(&mut self, daemon: &Sandbox, backend: &Arc<dyn Backend>) {
@@ -844,6 +906,21 @@ impl Work {
             Step::Fail(problem) => return self.fail(&id, problem.into(), goal),
             _ => {}
         }
+        let mut from = (sandbox.image.clone(), MadeFrom::Image);
+        if let (Step::Create { .. }, Some(setup), None) = (&step, &sandbox.setup, &sandbox.agent) {
+            match self.setups.next_for(&sandbox.machine_id, setup) {
+                Next::Make(image, made_from) => from = (image, made_from),
+                Next::Wait(why) => return self.set(&id, Status::Preparing, why),
+                Next::Fail(problem) => {
+                    self.fail(&id, problem.into(), goal);
+                    // It goes on as soon as that works.
+                    if let Some(state) = self.states.get_mut(&id) {
+                        state.retry = None;
+                    }
+                    return;
+                }
+            }
+        }
         // Don't repeat something that just failed, unless something else is wanted now.
         let retry = self.states.get(&id).and_then(|state| state.retry);
         if retry.is_some_and(|(failed, at)| failed == goal && Instant::now() < at) {
@@ -875,7 +952,10 @@ impl Work {
             Step::Start if still_saves => Kind::Saves,
             _ => Kind::Other,
         };
+        let is_from_setup = from.1 != MadeFrom::Image;
+        let starting = is_from_setup.then(|| self.setups.starts_from(&id, &from.0));
         self.start(id.clone(), kind, async move {
+            let _starting = starting;
             match step {
                 Step::Create { replace } => {
                     if replace {
@@ -888,13 +968,14 @@ impl Work {
                         image: match sandbox.agent {
                             Some(_) if backend.about().containers => agents::IMAGE.into(),
                             Some(_) => String::new(),
-                            None => sandbox.image,
+                            None => from.0,
                         },
                         cpu_millis: sandbox.cpu_millis,
                         memory_mb: sandbox.memory_mb,
                         network,
                         daemon: sandbox.agent.is_some(),
                         root: sandbox.root,
+                        made_from: from.1,
                     };
                     backend.create(&spec).await
                 }
@@ -947,7 +1028,7 @@ impl Work {
                     .as_ref()
                     .and_then(|(_, why_not)| why_not.clone())
                     .unwrap_or_default(),
-                earlier_setup: false,
+                earlier_setup: state.earlier_setup,
             }
         };
         SandboxReports {
@@ -1077,6 +1158,16 @@ pub async fn clear_out(backends: Backends, delete: bool) {
                     check(backend.delete(&id).await);
                 } else if matches!(condition, Condition::Running | Condition::Stopping) {
                     check(backend.stop(&id).await);
+                }
+            }
+            if delete {
+                match backend.results().await {
+                    Ok(results) => {
+                        for result in results {
+                            check(backend.remove_result(&result.id).await);
+                        }
+                    }
+                    Err(failure) => check(Err(failure)),
                 }
             }
         }

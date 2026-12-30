@@ -38,7 +38,7 @@ impl Docker {
     pub(super) async fn check(&self, program: &[u8]) -> Result<Tried, Failure> {
         self.pull_if_missing(IMAGE).await?;
         let api = self.api().await?;
-        let running = self.network.keep_check(api);
+        let running = self.network.keep(api, "program");
         let container = body(&self.host, &running.label);
         // Docker finishes this even if nobody waits any more, and then it has to go too.
         let made = tokio::spawn({

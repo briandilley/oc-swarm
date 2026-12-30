@@ -19,6 +19,14 @@ pub const CHECK: Need = Need {
     agent: true,
 };
 
+/// What a script that sets up an image may use, if the host's own limits have that much.
+const SETUP: Need = Need {
+    cpu_millis: 2000,
+    memory_mb: 2048,
+    new: false,
+    agent: true,
+};
+
 pub struct Budget {
     host: Share,
     machines: HashMap<String, Share>,
@@ -128,6 +136,30 @@ impl Budget {
             self.add_check();
         }
         fits
+    }
+
+    /// The same for a script that sets up an image. Returns what it may use.
+    pub fn take_setup(&mut self) -> Option<Need> {
+        let need = self.setup();
+        let fits = self.host.reached(&self.host.taken, &need).is_none();
+        fits.then(|| {
+            self.add_setup();
+            need
+        })
+    }
+
+    pub fn add_setup(&mut self) {
+        let need = self.setup();
+        self.host.taken.add(&need);
+    }
+
+    fn setup(&self) -> Need {
+        let limits = &self.host.limits;
+        Need {
+            cpu_millis: SETUP.cpu_millis.min(limits.cpu_millis.unwrap_or(u32::MAX)),
+            memory_mb: SETUP.memory_mb.min(limits.memory_mb.unwrap_or(u32::MAX)),
+            ..SETUP
+        }
     }
 
     /// All that a sandbox has to fit in.

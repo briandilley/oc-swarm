@@ -291,6 +291,7 @@ impl Backend for Qemu {
                 // It has one, but nothing of its owner's runs as that.
                 root: false,
                 no_root: None,
+                earlier_setup: false,
                 condition,
                 problem: lost.then_some(MAY_BE_LOST),
             });

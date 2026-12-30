@@ -58,6 +58,7 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, new: impl Fn() -> S
         network,
         root: sandbox.root,
         no_root: None,
+        earlier_setup: false,
         problem: None,
     };
     assert_eq!(backend.list().await.unwrap(), [found]);

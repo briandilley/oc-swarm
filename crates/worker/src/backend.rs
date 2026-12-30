@@ -7,7 +7,7 @@ use std::{
     fs,
     ops::RangeInclusive,
     path::PathBuf,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -23,7 +23,7 @@ use tokio::{
     sync::mpsc,
 };
 
-use crate::claude::Checked;
+use crate::{claude::Checked, network::Network};
 
 #[async_trait]
 pub trait Backend: Send + Sync {
@@ -85,6 +85,30 @@ pub trait Backend: Send + Sync {
     /// fails if that says nothing about the program. Only asked of what uses container images.
     async fn try_program(&self, _program: &[u8]) -> Result<Tried, Failure> {
         Err(anyhow::anyhow!("this can't run programs for agents").into())
+    }
+
+    /// Runs an administrator's script once in an image, and keeps the result for sandboxes. `tell` hears
+    /// how far that is. The script only reaches the internet, through `network` if it has the proxy.
+    /// Nothing of an unfinished one stays, also if this is dropped. Only fails if that says nothing about
+    /// the script. Only asked of what uses container images, like the two below.
+    async fn set_up(
+        &self,
+        _order: &Order,
+        _network: &Arc<Network>,
+        _tell: &(dyn Fn(Stage) + Send + Sync),
+    ) -> Result<Outcome, Failure> {
+        Err(anyhow::anyhow!("this can't set up images").into())
+    }
+
+    /// All results that this host still has. The first time, this also has removed what an earlier worker
+    /// left in the middle of its work.
+    async fn results(&self) -> Result<Vec<Prepared>, Failure> {
+        Ok(Vec::new())
+    }
+
+    /// Never removes one that a sandbox was made from.
+    async fn remove_result(&self, _id: &str) -> Result<(), Failure> {
+        Ok(())
     }
 
     /// What each sandbox is doing, or nothing for those that aren't running.
@@ -206,6 +230,73 @@ pub struct OwnNode {
     pub memory_mb: u32,
 }
 
+/// What to do with an image before sandboxes are made from it, see [`crate::setups`].
+#[derive(Clone, Debug)]
+pub struct Order {
+    /// The checksum of all that decides what comes out, as text.
+    pub name: String,
+    pub image: String,
+    /// Empty if sandboxes use the image as it is. Then this only gets it and looks at it.
+    pub script: String,
+    pub network: NetworkKind,
+    pub asked: i64,
+    /// Whether to look for a newer image, although there is one here.
+    pub newest: bool,
+    /// The image that somebody looked at last.
+    pub known: Option<String>,
+    pub cpu_millis: u32,
+    pub memory_mb: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stage {
+    Downloading,
+    Running,
+    Saving,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Ready(Prepared),
+    /// It is still the image that is `known`.
+    Same,
+    /// The problem is in words for administrators. Nobody can trust the output.
+    Failed {
+        problem: String,
+        output: String,
+    },
+}
+
+/// An image that sandboxes can be made from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prepared {
+    /// What the backend calls it.
+    pub id: String,
+    pub name: String,
+    pub asked: i64,
+    /// In seconds since 1970.
+    pub made_at: i64,
+    /// How long it took.
+    pub seconds: u32,
+    pub size_bytes: u64,
+    /// What it takes on top of the image before it.
+    pub added_bytes: u64,
+    /// What sessions need and it doesn't have.
+    pub missing: Vec<String>,
+    /// Whether a sandbox was made from it.
+    pub in_use: bool,
+}
+
+/// Whose script a sandbox's image is from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MadeFrom {
+    /// Nobody's.
+    Image,
+    Setup,
+    /// The one before, because its own had failed.
+    EarlierSetup,
+}
+
 /// How a program for agent daemons did in its check.
 #[derive(Debug, PartialEq)]
 pub enum Tried {
@@ -303,6 +394,7 @@ pub struct Spec {
     /// Whether programs run as root, if its backend can do that. Otherwise, and always for agent
     /// daemons, they run as an ordinary user.
     pub root: bool,
+    pub made_from: MadeFrom,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -317,6 +409,8 @@ pub struct Found {
     pub root: bool,
     /// Why they don't, although they should.
     pub no_root: Option<String>,
+    /// Whether it was made from an earlier setup, because its own had failed.
+    pub earlier_setup: bool,
     /// What its owner should know, although it can be used, such as that files are missing.
     pub problem: Option<&'static str>,
 }

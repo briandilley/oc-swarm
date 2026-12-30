@@ -31,6 +31,7 @@ fn found(id: &str, condition: Condition, problem: Option<&'static str>) -> Found
     Found {
         root: false,
         no_root: None,
+        earlier_setup: false,
         id: id.into(),
         owner: OWNER.into(),
         machine: "linux".into(),

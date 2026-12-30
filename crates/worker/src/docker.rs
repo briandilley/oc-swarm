@@ -7,8 +7,10 @@ mod device;
 mod moves;
 mod network;
 mod root;
+mod setup;
 
 pub use network::any_is_dockers;
+pub use setup::Limits as SetupLimits;
 
 use std::{
     cmp::Reverse,
@@ -46,14 +48,16 @@ use tokio::{
 use tokio_util::io::StreamReader;
 
 use crate::backend::{
-    About, Activity, Backend, Condition, Failure, Found, HOME, Io, NormalNetwork, Problems,
-    Programs, Readiness, Spec, System, Tried, proxy_variables,
+    About, Activity, Backend, Condition, Failure, Found, HOME, Io, MadeFrom, NormalNetwork, Order,
+    Outcome, Prepared, Problems, Programs, Readiness, Spec, Stage, System, Tried, proxy_variables,
 };
 
 const HOST: &str = "swarm.host";
 const SANDBOX: &str = "swarm.sandbox";
 const OWNER: &str = "swarm.owner";
 const MACHINE: &str = "swarm.machine";
+/// Whether a sandbox was made from an earlier setup than its machine's own.
+const EARLIER_SETUP: &str = "swarm.earlier-setup";
 
 /// The user that everything in a sandbox runs as, unless that is root.
 const USER: u64 = 1000;
@@ -104,6 +108,9 @@ pub struct Docker {
     guard: Box<dyn Fn() + Send + Sync>,
     stop_timeout: Duration,
     check_timeout: Duration,
+    setup_limits: setup::Limits,
+    /// Done once this worker has looked for what an earlier one left.
+    tidied: sync::Once,
 }
 
 impl Docker {
@@ -124,6 +131,8 @@ impl Docker {
             guard: Box::new(|| {}),
             stop_timeout: STOP_TIMEOUT,
             check_timeout: check::LONGEST,
+            setup_limits: setup::Limits::default(),
+            tidied: sync::Once::new(),
         }
     }
 
@@ -157,6 +166,12 @@ impl Docker {
     /// For tests of programs that never end.
     pub fn checking_within(mut self, time: Duration) -> Self {
         self.check_timeout = time;
+        self
+    }
+
+    /// For tests of scripts that never end, or that fill the disk.
+    pub fn setting_up_within(mut self, limits: SetupLimits) -> Self {
+        self.setup_limits = limits;
         self
     }
 
@@ -266,6 +281,8 @@ impl Docker {
     async fn remove(&self, container: &str) -> Result<(), Failure> {
         let options = RemoveContainerOptions {
             force: true,
+            // Only what ran a script has one.
+            v: true,
             ..Default::default()
         };
         let api = self.api().await?;
@@ -296,7 +313,8 @@ impl Docker {
         // Certainly new, because it only starts after this.
         let as_root = user_of(sandbox) == 0;
         self.name_user(container, New::Yes(as_root)).await?;
-        if as_root {
+        // A script ran as root in there.
+        if as_root || sandbox.made_from != MadeFrom::Image {
             root::repair(self.api().await?, container).await?;
         }
         self.set_network(container, sandbox.network).await
@@ -356,6 +374,12 @@ impl Docker {
             }) => {}
             Err(error) => return Err(explain(error)),
         }
+        self.pull(image).await
+    }
+
+    /// Gets the newest one with this name.
+    async fn pull(&self, image: &str) -> Result<(), Failure> {
+        let api = self.api().await?;
         tracing::info!(image, "downloading an image");
         let options = CreateImageOptions {
             from_image: Some(image.into()),
@@ -538,6 +562,19 @@ impl Docker {
         timeout(ANSWER_TIMEOUT, named).await.map_err(stuck)
     }
 
+    /// Removes what only sandboxes and scripts need, if there are none any more. Tries it again after the
+    /// next one.
+    async fn clean_up_if_empty(&self) {
+        let (Ok(api), Ok(left)) = (self.api().await, self.containers(None).await) else {
+            return;
+        };
+        let is_ours = |one: &ContainerSummary| network::is_check(one) || device::is_maker(one);
+        if left.iter().all(is_ours) {
+            self.network.remove(api).await;
+            self.devices.clean_up(api).await;
+        }
+    }
+
     fn naming_lock(&self, container: &str) -> Arc<Mutex<()>> {
         let mut locks = self.naming.lock().unwrap_or_else(PoisonError::into_inner);
         // Whoever holds one or waits for it has it too.
@@ -606,6 +643,7 @@ impl Backend for Docker {
             let no_root = no_root.clone().filter(|_| names_user(&container));
             let (network, root) = (network_of(&container), root::is_root(&container));
             let mut labels = container.labels?;
+            let earlier_setup = labels.get(EARLIER_SETUP).is_some_and(|value| value == "1");
             let id = labels.remove(SANDBOX)?;
             if !known.insert(id.clone()) {
                 return None;
@@ -622,6 +660,7 @@ impl Backend for Docker {
                 network,
                 root,
                 no_root,
+                earlier_setup,
                 // Its files are the host's, so they don't have to be saved.
                 problem: None,
             })
@@ -631,8 +670,11 @@ impl Backend for Docker {
 
     async fn create(&self, sandbox: &Spec) -> Result<(), Failure> {
         let mut sandbox = sandbox.clone();
-        sandbox.image = with_tag(&sandbox.image);
-        self.pull_if_missing(&sandbox.image).await?;
+        // Nobody else has what a script left, which goes by its ID.
+        if !sandbox.image.starts_with("sha256:") {
+            sandbox.image = with_tag(&sandbox.image);
+            self.pull_if_missing(&sandbox.image).await?;
+        }
         let names_user = self.refuse_volumes(&sandbox.image).await?;
         let api = self.api().await?;
         // A sandbox without root is better than none.
@@ -743,13 +785,7 @@ impl Backend for Docker {
         for container in found.into_iter().rev() {
             self.remove(&container.id.unwrap_or_default()).await?;
         }
-        let api = self.api().await?;
-        let left = self.containers(None).await?;
-        let is_ours = |one: &ContainerSummary| network::is_check(one) || device::is_maker(one);
-        if left.iter().all(is_ours) {
-            self.network.remove(api).await;
-            self.devices.clean_up(api).await;
-        }
+        self.clean_up_if_empty().await;
         Ok(())
     }
 
@@ -796,6 +832,23 @@ impl Backend for Docker {
 
     async fn try_program(&self, program: &[u8]) -> Result<Tried, Failure> {
         self.check(program).await
+    }
+
+    async fn set_up(
+        &self,
+        order: &Order,
+        network: &Arc<crate::network::Network>,
+        tell: &(dyn Fn(Stage) + Send + Sync),
+    ) -> Result<Outcome, Failure> {
+        self.run_setup(order, network, tell).await
+    }
+
+    async fn results(&self) -> Result<Vec<Prepared>, Failure> {
+        self.list_results().await
+    }
+
+    async fn remove_result(&self, id: &str) -> Result<(), Failure> {
+        self.remove_image(id).await
     }
 
     async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {
@@ -880,6 +933,14 @@ fn body(host: &str, sandbox: &Spec) -> ContainerCreateBody {
         (OWNER, &sandbox.owner),
         (MACHINE, &sandbox.machine),
         (root::ROOT, if user == 0 { "1" } else { "0" }),
+        // Always, or those of the image would count.
+        (
+            EARLIER_SETUP,
+            match sandbox.made_from {
+                MadeFrom::EarlierSetup => "1",
+                MadeFrom::Image | MadeFrom::Setup => "0",
+            },
+        ),
     ];
     let mut limits = confined(sandbox.cpu_millis, sandbox.memory_mb);
     if user == 0 {

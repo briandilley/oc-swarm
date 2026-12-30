@@ -133,6 +133,7 @@ impl Backend for Computer {
         let found = self.daemons.iter().map(|(id, (_, owner))| Found {
             root: false,
             no_root: None,
+            earlier_setup: false,
             id: id.clone(),
             owner: (*owner).into(),
             machine: String::new(),

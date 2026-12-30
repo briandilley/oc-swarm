@@ -409,7 +409,8 @@ message SetupState {
     STATE_RUNNING = 3;
     STATE_SAVING = 4;
     STATE_READY = 5;
-    // It is only tried again if `asked` changes, or after the worker started again.
+    // A script that failed is only tried again if `asked` changes, or after the worker started again. After
+    // other trouble, such as a download that failed, the worker tries again by itself after a while.
     STATE_FAILED = 6;
   }
   bytes sha256 = 1;

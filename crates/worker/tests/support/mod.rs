@@ -27,7 +27,9 @@ use swarm_protocol::{
 use swarm_worker::{
     accounts::{Accounts, SOCKET},
     agents::Program,
-    backend::{About, Activity, Backend, Failure, Folders, Found, HOME, Io, Readiness, Spec},
+    backend::{
+        About, Activity, Backend, Failure, Folders, Found, HOME, Io, MadeFrom, Readiness, Spec,
+    },
     claude::{Claude, Source},
     docker::Docker,
     outside::Outside,
@@ -66,6 +68,7 @@ pub fn spec(image: &str) -> Spec {
         network: PROXY,
         daemon: false,
         root: false,
+        made_from: MadeFrom::Image,
     }
 }
 
@@ -348,8 +351,8 @@ pub struct TestSandboxes {
 
 /// Cleans up in the end.
 enum Owner {
-    Docker(TestDocker),
-    Qemu(TestQemu),
+    Docker(Box<TestDocker>),
+    Qemu(Box<TestQemu>),
     Accounts(Box<TestAccounts>),
 }
 
@@ -377,7 +380,7 @@ impl TestSandboxes {
                 name: "qemu",
                 image: image::NAME,
                 backend: Arc::new(backend),
-                owner: Owner::Qemu(qemu),
+                owner: Owner::Qemu(Box::new(qemu)),
             }
         } else {
             let docker = TestDocker::new();
@@ -385,7 +388,7 @@ impl TestSandboxes {
                 name: "docker",
                 image: IMAGE,
                 backend: Arc::new(Docker::new(&docker.host, helpers())),
-                owner: Owner::Docker(docker),
+                owner: Owner::Docker(Box::new(docker)),
             }
         }
     }
