@@ -1,0 +1,175 @@
+//! The standard script with its real downloads, as a new machine starts with it, and what agents do with its
+//! tools after that. Takes about 10 minutes for each image, and downloads about 500 MB:
+//!   cargo test -p swarm-server --test standard_setup -- --ignored --nocapture
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use support::{
+    browser::done,
+    home::{Home, docker, id, only, shares},
+    terminals::Page,
+};
+
+/// What agents do by themselves, and how the next command shows that it worked.
+const TOOLS: [(&str, &str, &str); 5] = [
+    (
+        "npm",
+        "npm install -g --silent cowsay@1.6.0",
+        "cowsay from-npm | grep -o from-npm",
+    ),
+    (
+        "pip",
+        "pip install -q pycowsay==0.0.0.2",
+        "pycowsay from-pip | grep -o from-pip",
+    ),
+    (
+        "uv",
+        "uv tool install -q ruff==0.14.0",
+        "ruff --version | grep -o 'ruff 0.14.0'",
+    ),
+    (
+        "mise",
+        "mise use -g -y node@22 2>&1",
+        "node --version | grep -o '^v22'",
+    ),
+    ("pnpm", "pnpm add -g --silent semver@7.6.3", "semver 1.2.3"),
+];
+/// Nothing of how it was set up may be left, wherever programs keep settings.
+const LEFT: &str = "env; cat /etc/environment /etc/profile /etc/profile.d/* /etc/bash.bashrc /etc/gitconfig \
+    /etc/pip.conf /etc/npmrc /usr/local/etc/npmrc /etc/wgetrc /etc/curlrc /root/.npmrc /root/.gitconfig \
+    /root/.config/pip/pip.conf /root/.profile 2>/dev/null; cat /etc/apt/apt.conf /etc/apt/apt.conf.d/* \
+    /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null; npm config ls -l; pip config list; true";
+
+/// Prints and returns what a command says, which has to work.
+async fn run(home: &Home, sandbox: &str, command: &str) -> String {
+    let since = Instant::now();
+    let path = format!("{sandbox}/commands");
+    let command_of = json!({ "command": format!("({command}) 2>&1; echo \"ended with $?\"") });
+    let response = home.riley.post(&path, command_of).await;
+    let text = response.text().await.unwrap();
+    let mut said = Vec::new();
+    for line in text.lines() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let event: serde_json::Value = serde_json::from_str(line).unwrap();
+        if let Some(part) = event["stdout"].as_str() {
+            said.extend(STANDARD.decode(part).unwrap());
+        }
+    }
+    let said = String::from_utf8_lossy(&said).into_owned();
+    println!("$ {command}\n{said}  after {:?}", since.elapsed());
+    let said = said.strip_suffix("ended with 0\n");
+    said.unwrap_or_else(|| panic!("{command} failed: {text}"))
+        .trim()
+        .to_owned()
+}
+
+async fn everything_works_with(image: &str) {
+    let home = Home::new().await;
+    let shown = home.alex.json(&home.settings).await;
+    let script = &shown["setup"]["standard"]["script"];
+    let change = json!({
+        "sandboxes": {
+            "backend": "docker", "image": image, "script": script, "cpuMillis": 2000, "memoryMb": 2048,
+        },
+        "network": { "network": "proxy" }, "shares": shares(100, 100), "limits": only(json!({})),
+    });
+    done(home.alex.patch(&home.settings, change).await).await;
+    let since = Instant::now();
+    let ended = |one: &serde_json::Value| {
+        let state = &one["setup"]["progress"]["state"];
+        state == "ready" || state == "failed"
+    };
+    let half_an_hour = Duration::from_secs(30 * 60);
+    let shown = home
+        .alex
+        .wait_within(half_an_hour, &home.settings, ended)
+        .await;
+    let progress = &shown["setup"]["progress"];
+    println!("after {:?}: {progress}", since.elapsed());
+    assert_eq!(progress["state"], "ready");
+    assert_eq!(progress["missing"], json!([]));
+
+    let host = id(&home.host);
+    let filter = format!("--filter=reference=swarm-setup-{host}");
+    let result = docker(&["images", "--format", "{{.Repository}}:{{.Tag}}", &filter]).await;
+    let result = result.trim();
+    assert_eq!(result.lines().count(), 1, "{result}");
+    println!("{}", docker(&["history", result]).await);
+    let all = docker(&["image", "inspect", result]).await;
+    let run_in = ["run", "--rm", "--network=none", "--entrypoint=sh"];
+    let left = docker(&[&run_in[..], &[result, "-c", LEFT]].concat()).await;
+    for ours in [
+        "127.0.0.1",
+        "http_proxy",
+        "HTTP_PROXY",
+        "GIT_CONFIG",
+        "SWARM_",
+        "/.swarm/setup",
+    ] {
+        let has = |text: &str| text.lines().any(|line| line.contains(ours));
+        assert!(!has(&all) && !has(&left), "{ours} is in {left}");
+    }
+
+    for root in [true, false] {
+        println!("== with root: {root}");
+        done(
+            home.alex
+                .patch(&home.settings, json!({ "root": root }))
+                .await,
+        )
+        .await;
+        let sandbox = home.create(if root { "Root" } else { "User" }).await;
+        home.wait_until(&sandbox, "running").await;
+        let who = run(&home, &sandbox, "id -u; echo $LANG").await;
+        assert_eq!(who, if root { "0\nC.UTF-8" } else { "1000\nC.UTF-8" });
+        run(
+            &home,
+            &sandbox,
+            "git clone -q --depth 1 https://github.com/octocat/Hello-World /tmp/clone",
+        )
+        .await;
+        run(&home, &sandbox, "cd /tmp && printf '#include <iostream>\\nint main(){std::cout<<1;}' > a.cpp && g++ a.cpp && ./a.out").await;
+        run(&home, &sandbox, "convert -size 40x40 xc:red /tmp/a.png && ffmpeg -loglevel error -y -loop 1 -i /tmp/a.png -t 1 -pix_fmt yuv420p /tmp/a.mp4").await;
+        for (_, install, _) in TOOLS {
+            run(&home, &sandbox, install).await;
+        }
+        let works = async || {
+            for (tool, _, shows) in TOOLS {
+                assert!(!run(&home, &sandbox, shows).await.is_empty(), "{tool}");
+            }
+            let (_, mut page) = Page::new(&home.riley, &sandbox).await;
+            let shown = page.run(&home.riley, "node --version").await;
+            assert!(shown.contains("v22"), "{shown}");
+        };
+        works().await;
+        for (running, state) in [(false, "stopped"), (true, "running")] {
+            let change = json!({ "running": running });
+            done(home.riley.patch(&sandbox, change).await).await;
+            home.wait_until(&sandbox, state).await;
+        }
+        works().await;
+        if root {
+            run(
+                &home,
+                &sandbox,
+                "apt-get update -qq && apt-get install -y -qq cowsay",
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "downloads about 500 MB"]
+async fn everything_works_with_debian() {
+    everything_works_with("debian:13").await;
+}
+
+#[tokio::test]
+#[ignore = "downloads about 500 MB"]
+async fn everything_works_with_ubuntu() {
+    everything_works_with("ubuntu:26.04").await;
+}

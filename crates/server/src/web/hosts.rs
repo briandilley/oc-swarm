@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::StatusCode,
     routing::{get, post, put},
 };
@@ -23,11 +23,14 @@ use crate::{
     name::Name,
     sandboxes::{MachineUsage, Networks, Roots, Sandboxes, Unowned},
     settings::VERSION,
+    setups,
     sleep::SleepTimes,
 };
 
 /// In seconds. The database enforces the same range.
 const OUTAGE_LIMITS: RangeInclusive<i32> = 10..=86_400;
+/// Room for the longest script and more, so that whoever sends a longer one hears what is wrong.
+const LONGEST_CHANGE: usize = 512 * 1024;
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -42,7 +45,16 @@ pub fn router() -> Router<App> {
             "/hosts/{id}/machines/{machine}",
             get(show_machine)
                 .patch(change_machine)
-                .delete(remove_machine),
+                .delete(remove_machine)
+                .layer(DefaultBodyLimit::max(LONGEST_CHANGE)),
+        )
+        .route(
+            "/hosts/{id}/machines/{machine}/setup",
+            post(run_setup_again),
+        )
+        .route(
+            "/hosts/{id}/machines/{machine}/setup/keep",
+            post(keep_script),
         )
         .route(
             "/hosts/{id}/machines/{machine}/access/{holder}",
@@ -353,6 +365,7 @@ async fn add_machine(
 struct MachineSettings {
     #[serde(flatten)]
     machine: MachineView,
+    setup: setups::Shown,
     host: Host,
     access: Vec<Grant>,
     people: Vec<PersonView>,
@@ -389,6 +402,7 @@ async fn show_machine(
     Ok(Json(MachineSettings {
         people,
         machine: machines.pop().ok_or(Problem::NOT_FOUND)?,
+        setup: hosts.setup_of(id).await?.ok_or(Problem::NOT_FOUND)?,
         host: hosts.get(host).await?.ok_or(Problem::NOT_FOUND)?,
         access: access.grants(id).await?,
     }))
@@ -452,6 +466,24 @@ async fn change_machine(
     if let Some(draining) = change.draining {
         hosts.drain_machine(&by, id, draining).await?;
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn run_setup_again(
+    State(hosts): State<Hosts>,
+    Administrator(by): Administrator,
+    Ids((_, id)): Ids<(Uuid, Uuid)>,
+) -> Result<StatusCode, Problem> {
+    hosts.run_setup_again(&by, id).await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn keep_script(
+    State(hosts): State<Hosts>,
+    Administrator(_): Administrator,
+    Ids((_, id)): Ids<(Uuid, Uuid)>,
+) -> Result<StatusCode, Problem> {
+    hosts.keep_script(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

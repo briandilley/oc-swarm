@@ -29,6 +29,7 @@ use crate::{
     name::Name,
     people::lock_owner,
     programs::Programs,
+    setups::{self, SETUPS_SINCE},
     sleep::explain_ended,
     stops::{Because, stop_in_sandboxes, stop_without_access},
     updates,
@@ -82,6 +83,8 @@ pub struct Sandbox {
     root_problem: String,
     /// That would be different after a reset.
     reset_changes_root: bool,
+    /// Its machine's script had failed when it was made, so it has the tools from an earlier one.
+    earlier_setup: bool,
     /// What ran in it before it fell asleep, in words. Only while it sleeps or wakes up.
     ended_programs: Option<String>,
     /// Missing if it never goes to sleep by itself.
@@ -173,6 +176,8 @@ struct Row {
     root_problem: String,
     machine_gives_root: bool,
     image_prevents_root: bool,
+    setup: Option<Vec<u8>>,
+    earlier_setup: bool,
     stopped_because: Option<Because>,
     network: Option<NetworkKind>,
     machine_network: Option<NetworkKind>,
@@ -279,6 +284,7 @@ impl Row {
                 .has_root
                 .is_some_and(|has| has != (row.machine_gives_root && !row.image_prevents_root)),
             root_problem: row.root_problem,
+            earlier_setup: row.earlier_setup,
             ended_programs: match state {
                 State::FallingAsleep | State::Asleep | State::Waking => {
                     explain_ended(row.ended_programs.as_deref())
@@ -712,10 +718,11 @@ impl Sandboxes {
         let full = line.join(&machine, &start).err();
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO sandboxes (machine_id, owner_id, name, personal, backend, image, cpu_millis,
-                 memory_mb, wanted, reported, replaces, root)
+                 memory_mb, wanted, reported, replaces, root, setup)
              SELECT id, $2, $3, $4, backend, image, cpu_millis, memory_mb, $5,
                  -- Its host has nothing to stop.
-                 CASE WHEN $5 = 'stopped' THEN $5 END, $6, root <> 'off'
+                 CASE WHEN $5 = 'stopped' THEN $5 END, $6, root <> 'off',
+                 CASE WHEN script <> '' THEN setup END
              FROM machines
              WHERE id = $1 AND backend IS NOT NULL
              RETURNING id",
@@ -742,6 +749,7 @@ impl Sandboxes {
     /// Why nothing new can run on a machine, if so, whether or not there is room. An existing sandbox
     /// has the `backend` that it was made with.
     fn why_closed(&self, machine: &Machine, backend: Option<&str>) -> Option<&'static str> {
+        let is_new = backend.is_none();
         let backend = backend.or(machine.sandboxes.backend.as_deref());
         let network = machine.network.network;
         if machine.sandboxes.backend.is_none() {
@@ -757,6 +765,8 @@ impl Sandboxes {
             Some("An administrator has to set up this machine first. Its network isn't chosen yet.")
         } else if machine.needs_update() {
             Some(WORKER_TOO_OLD)
+        } else if is_new && machine.needs_update_for_script() {
+            Some(TOO_OLD_FOR_SCRIPT)
         } else if !machine.takes_new_work() {
             Some("This machine is draining, so nothing new can run there.")
         } else if !self.hosts.is_online(machine.host_id) {
@@ -937,7 +947,7 @@ impl Sandboxes {
             machine_id: row.machine_id.to_string(),
             wanted: match row.wanted.as_str() {
                 "running"
-                    if !waiting.contains(&row.id)
+                    if !waiting.contains_key(&row.id)
                         && direct::why_not(&row.backend, row.host_direct, row.machine_network)
                             .is_none() =>
                 {
@@ -957,7 +967,7 @@ impl Sandboxes {
             wanted_number: Some(row.wanted_number),
             // Someone may have turned it off while there was no room to make this one.
             root: row.root && row.machine_gives_root,
-            setup: None,
+            setup: row.setup,
         };
         let query = format!("{MACHINE} WHERE host_id = $1");
         let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -970,6 +980,14 @@ impl Sandboxes {
             .fetch_optional(&self.pool)
             .await?;
         let exceptions = Exceptions::on(&self.pool, &[host]).await?;
+        let earlier: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
+            "SELECT machine_id, sha256 FROM earlier_setups JOIN machines m ON m.id = machine_id
+             WHERE host_id = $1",
+        )
+        .bind(host)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut earlier: HashMap<_, _> = earlier.into_iter().collect();
         let machine = |machine: Machine| v1::Machine {
             id: machine.id.to_string(),
             limits: Some(of_machine(&machine)),
@@ -982,7 +1000,7 @@ impl Sandboxes {
                 })
                 .collect(),
             network: Some(machine.network.into()),
-            earlier_setup: None,
+            earlier_setup: earlier.remove(&machine.id),
         };
         let kept: Vec<Uuid> = self.hosts.kept(host).iter().map(|kept| kept.id).collect();
         let removed_ids =
@@ -996,7 +1014,7 @@ impl Sandboxes {
             machines: machines.into_iter().map(machine).collect(),
             limits: limits.map(v1::Limits::from),
             programs: self.programs.wanted_on(host).await?,
-            setups: None,
+            setups: setups::wanted_on(&self.pool, host).await?,
         };
         if closed {
             // It may be the wrong backup, and another one could still know what this one doesn't.
@@ -1190,10 +1208,10 @@ impl Sandboxes {
             };
             let mut problem = short(&report.problem);
             let mut reported = reported;
-            if waiting.contains(&id) {
+            if let Some(why) = waiting.get(&id) {
                 match reported {
                     "running" => reported = "preparing",
-                    "stopped" => (reported, problem) = ("failed", WORKER_TOO_OLD.into()),
+                    "stopped" => (reported, problem) = ("failed", (*why).into()),
                     _ => {}
                 }
             }
@@ -1209,7 +1227,8 @@ impl Sandboxes {
                      has_run = s.has_run OR $3 = 'running',
                      workspace = coalesce($8, s.workspace),
                      has_root = coalesce($9, s.has_root),
-                     root_problem = CASE WHEN $9 IS NULL THEN s.root_problem ELSE $10 END
+                     root_problem = CASE WHEN $9 IS NULL THEN s.root_problem ELSE $10 END,
+                     earlier_setup = s.earlier_setup OR $11
                  FROM (
                      SELECT m.id, tells_networks IS NOT FALSE AND NOT $6 AS known
                      FROM machines m JOIN hosts h ON h.id = host_id WHERE host_id = $2
@@ -1220,6 +1239,7 @@ impl Sandboxes {
                              IS DISTINCT FROM ($3, $4, coalesce($8, s.workspace),
                                  coalesce($9, s.has_root),
                                  CASE WHEN $9 IS NULL THEN s.root_problem ELSE $10 END)
+                         OR $11 AND NOT s.earlier_setup
                          OR known AND (s.network IS DISTINCT FROM $5 OR s.network_unknown))
                  RETURNING before.reported",
             )
@@ -1233,6 +1253,7 @@ impl Sandboxes {
             .bind(is_folder(&report.workspace).then_some(&report.workspace))
             .bind(report.root)
             .bind(short(&report.root_problem))
+            .bind(report.earlier_setup)
             .fetch_optional(&mut *change)
             .await?;
             // Otherwise it may still run, while its host is too busy to say so.
@@ -1348,20 +1369,33 @@ pub struct Opening {
 
 const WORKER_TOO_OLD: &str = "The worker on this host is too old for the normal network. An \
      administrator has to update it first.";
+const TOO_OLD_FOR_SCRIPT: &str = "The worker on this host is too old to prepare the image of this \
+     machine. An administrator has to update it first.";
 
 /// What would run on a host with the normal network, although its worker doesn't know that. It
-/// couldn't take it away again. They go on as soon as the worker is new enough.
-async fn waiting_for_update(from: impl PgExecutor<'_>, host: Uuid) -> sqlx::Result<HashSet<Uuid>> {
-    let waiting: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT s.id FROM sandboxes s JOIN machines m ON m.id = machine_id
+/// couldn't take it away again. Also those that it would make without the script of their machine. Says
+/// why, for each. They go on as soon as the worker is new enough.
+async fn waiting_for_update(
+    from: impl PgExecutor<'_>,
+    host: Uuid,
+) -> sqlx::Result<HashMap<Uuid, &'static str>> {
+    let waiting: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT s.id, coalesce(tells_networks IS FALSE AND 'normal' IN (s.network, m.network), false)
+         FROM sandboxes s JOIN machines m ON m.id = machine_id
              JOIN hosts h ON h.id = host_id
-         WHERE host_id = $1 AND tells_networks IS FALSE AND wanted = 'running'
-             AND 'normal' IN (s.network, m.network)",
+         WHERE host_id = $1 AND wanted = 'running'
+             AND (tells_networks IS FALSE AND 'normal' IN (s.network, m.network)
+                 OR s.setup IS NOT NULL AND NOT has_run AND protocol < $2)",
     )
     .bind(host)
+    .bind(SETUPS_SINCE.cast_signed())
     .fetch_all(from)
     .await?;
-    Ok(waiting.into_iter().collect())
+    let why = |(id, network)| match network {
+        true => (id, WORKER_TOO_OLD),
+        false => (id, TOO_OLD_FOR_SCRIPT),
+    };
+    Ok(waiting.into_iter().map(why).collect())
 }
 
 /// Only for one of the person's own sandboxes, so that nobody waits because of another.

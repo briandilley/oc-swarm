@@ -26,6 +26,7 @@ use crate::{
     limits::{AgentSize, AgentSizeChange, Limits, LimitsChange, Share, Shares, SharesChange},
     name::{Name, name_taken},
     programs::{PROGRAMS_SINCE, daemon_knows},
+    setups,
     sleep::SleepTimes,
     stops::{Because, stop_all_on, stop_on_machine, stop_without_access},
     token::Token,
@@ -87,6 +88,8 @@ pub struct Host {
     agents: AgentSize,
     #[sqlx(json)]
     pub backends: Vec<Backend>,
+    /// What the images that it prepared take on its disk. Missing until it says so.
+    setups_bytes: Option<i64>,
     #[sqlx(skip)]
     pub online: bool,
     /// Missing while it is offline, and shortly after it connects.
@@ -352,6 +355,9 @@ pub struct Machine {
     /// Whether an administrator lets sandboxes run directly on its host.
     #[serde(skip)]
     pub host_direct: bool,
+    /// What its host's worker speaks. Missing until it connects.
+    #[serde(skip)]
+    protocol: Option<i32>,
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub sandboxes: SandboxSettings,
@@ -410,6 +416,17 @@ impl Machine {
     /// Whether nothing can run there until someone updates the worker.
     pub fn needs_update(&self) -> bool {
         self.network.network == Some(NetworkKind::Normal) && self.tells_networks == Some(false)
+    }
+
+    /// The same for new sandboxes, which an older worker would make without the machine's script.
+    pub fn needs_update_for_script(&self) -> bool {
+        let has_script = self
+            .sandboxes
+            .script
+            .as_ref()
+            .is_some_and(|one| !one.is_empty());
+        let protocol = self.protocol.map(i32::cast_unsigned);
+        has_script && protocol.is_some_and(|one| one < setups::SETUPS_SINCE)
     }
 
     /// Why its sandboxes can't have the normal network with this image, if so.
@@ -580,6 +597,10 @@ pub struct SandboxSettings {
     /// Nothing can run there without one.
     pub backend: Option<String>,
     pub image: String,
+    /// What its host does with the image first, for containers only. Empty for the image as it is. Missing
+    /// if a change leaves it alone. Only for the machine's own page, because it can be long.
+    #[serde(skip_serializing)]
+    pub script: Option<String>,
     pub cpu_millis: i32,
     pub memory_mb: i32,
 }
@@ -592,13 +613,13 @@ impl SandboxSettings {
         let starts_well = self.image.starts_with(|c: char| c.is_ascii_alphanumeric());
         let named = starts_well && self.image.len() <= 255 && self.image.chars().all(allowed);
         if self.backend.is_some() && !self.is_direct() && !named {
-            Some("Enter an image, such as swarm-tools.")
+            Some("Enter an image, such as debian:13.")
         } else if !(100..=1_024_000).contains(&self.cpu_millis) {
             Some("Choose at least 0.1 cores.")
         } else if !(64..=16_777_216).contains(&self.memory_mb) {
             Some("Choose at least 64 MB of memory.")
         } else {
-            None
+            self.script.as_deref().and_then(setups::problem)
         }
     }
 
@@ -725,9 +746,9 @@ const ONE_ANSWER: &str = "The worker on this Mac is too old to say whether sandb
 const AGENT_IS_ON_HOST: &str = "Your agent on this machine runs directly on its computer.";
 
 pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining, m.root,
-        h.draining AS host_draining, backend, image, cpu_millis, memory_mb,
+        h.draining AS host_draining, backend, image, script, cpu_millis, memory_mb,
         network, public_internet, destinations, h.backends AS host_backends, tells_networks,
-        h.direct AS host_direct,
+        h.direct AS host_direct, protocol,
         m.max_running, m.max_cpu_millis, m.max_memory_mb, m.max_storage_mb,
         max_sandboxes, person_sandboxes, person_running, sandbox_agents
     FROM machines m JOIN hosts h ON h.id = host_id";
@@ -797,7 +818,7 @@ pub enum Admission {
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
     last_seen_at, may_work_until, needs_update, tells_networks, reaches_models, tells_root, draining,
-    revoked, direct, beside_server, outage_limit_seconds, backends, max_running, max_cpu_millis, max_memory_mb,
+    revoked, direct, beside_server, outage_limit_seconds, backends, setups_bytes, max_running, max_cpu_millis, max_memory_mb,
     max_storage_mb, agent_cpu_millis, agent_memory_mb, idle_minutes, most_awake_hours,
     (SELECT label->>'openCode' FROM agent_programs
         WHERE sha256 = wanted_program AND NOT tested AND NOT only_own_program) AS untested_open_code
@@ -1073,6 +1094,16 @@ impl Hosts {
         if settings.is_direct() {
             settings.image.clear();
         }
+        let offered = &machine.host_backends;
+        let backend = settings.backend.as_deref();
+        let backend = backend.and_then(|name| find_backend(offered, name, machine.system));
+        let runs_containers = backend.is_some_and(|backend| backend.containers);
+        settings.script = match (settings.script, &machine.sandboxes.script) {
+            _ if settings.backend.is_some() && !runs_containers => Some(String::new()),
+            (Some(script), _) => Some(setups::tidy(&script)),
+            // It stays also while sandboxes are off, so that nobody has to write it again.
+            (None, old) => old.clone(),
+        };
         let settings = &settings;
         if machine.sandboxes == *settings {
             return Ok(Saved::Done);
@@ -1085,9 +1116,8 @@ impl Hosts {
                 return Ok(Saved::Refused(DIRECT_NEEDS_NORMAL.into()));
             }
         }
-        let offered = &machine.host_backends;
-        if let Some(name) = &settings.backend {
-            let Some(backend) = find_backend(offered, name, machine.system) else {
+        if settings.backend.is_some() {
+            let Some(backend) = backend else {
                 return Ok(Saved::Refused(
                     "This host can't make sandboxes that way for this machine's system.".into(),
                 ));
@@ -1112,6 +1142,8 @@ impl Hosts {
                 )));
             }
         }
+        setups::change(&mut change, id, settings, runs_containers).await?;
+        setups::forget_unused(&mut change, machine.host_id).await?;
         sqlx::query(
             "UPDATE machines SET backend = $2, image = $3, cpu_millis = $4, memory_mb = $5
              WHERE id = $1",
@@ -1127,13 +1159,22 @@ impl Hosts {
             settings.describe(offered),
             machine.sandboxes.describe(offered),
         );
+        // Not the script itself, because it may have secrets in it although it shouldn't.
+        let script = machine.sandboxes.script != settings.script;
+        let detail = match (new == old, script) {
+            (true, _) => "Another script for its image".into(),
+            (false, true) => format!("{new}, with another script. Was {old}"),
+            (false, false) => format!("{new}. Was {old}"),
+        };
         Entry::new(Action::MachineSandboxesChanged)
             .by(&by.username)
             .about(&machine.name)
-            .detail(&format!("{new}. Was {old}"))
+            .detail(&detail)
             .record(&mut *change)
             .await?;
         change.commit().await?;
+        // It prepares the image now, so that the first sandbox doesn't wait for it.
+        self.sync(machine.host_id);
         Ok(Saved::Done)
     }
 
@@ -1427,6 +1468,7 @@ impl Hosts {
             .record(&mut *change)
             .await?;
         stop_without_access(&mut change).await?;
+        setups::forget_unused(&mut change, machine.host_id).await?;
         change.commit().await?;
         self.sync(machine.host_id);
         Ok(())
@@ -1894,7 +1936,7 @@ pub async fn lock_host_of_machine(
 }
 
 /// Also holds its host.
-async fn lock_machine(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Machine>> {
+pub async fn lock_machine(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Machine>> {
     lock_host_of_machine(change, id).await?;
     let query = format!("{MACHINE} WHERE m.id = $1 FOR NO KEY UPDATE OF m");
     sqlx::query_as(sqlx::AssertSqlSafe(query))

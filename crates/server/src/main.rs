@@ -60,6 +60,7 @@ mod sandboxes;
 mod session;
 mod sessions;
 mod settings;
+mod setups;
 mod shared_calls;
 mod sharing;
 mod sign_in_provider;

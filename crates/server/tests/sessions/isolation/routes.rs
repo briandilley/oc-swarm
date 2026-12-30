@@ -138,6 +138,8 @@ pub const ADMINISTRATORS: &[&str] = &[
     "DELETE /api/hosts/{host}/machines/{settings}",
     "GET /api/hosts/{host}/machines/{settings}/agent-text",
     "PUT /api/hosts/{host}/machines/{settings}/agent-text",
+    "POST /api/hosts/{host}/machines/{settings}/setup",
+    "POST /api/hosts/{host}/machines/{settings}/setup/keep",
     "PUT /api/hosts/{host}/machines/{settings}/access/{holder}",
     "DELETE /api/hosts/{host}/machines/{settings}/access/{holder}",
     "PUT /api/hosts/{host}/machines/{settings}/exceptions/{person}",

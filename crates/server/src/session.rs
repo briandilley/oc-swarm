@@ -179,6 +179,7 @@ pub struct Row {
     pub asleep: bool,
     ended_programs: Option<Vec<String>>,
     sandbox_problem: Option<String>,
+    earlier_setup: Option<bool>,
     workspace: Option<String>,
     delegation: Option<Uuid>,
     /// Whether that still runs.
@@ -194,6 +195,10 @@ pub struct Row {
 const UNHEARD: &str = "The server was restored from a backup, and this machine hasn't said yet what \
     its agents did since. Your prompt starts by itself after that, unless the agent has read it \
     already. To take it back, stop the session.";
+
+const EARLIER_TOOLS: &str = "Your sandbox has the tools from before a change to its machine, because the \
+    script for the new ones had failed. Once an administrator has fixed it, a reset of the sandbox gets \
+    them.";
 
 const UPDATING: &str = "OpenCode is being updated on this machine, so your prompt waits. It starts by \
     itself, in 10 minutes at the latest.";
@@ -222,7 +227,7 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         coalesce(limited, false) AS limited, u.provider, plan_name,
         coalesce(plan_problem, '') AS plan_problem,
         a.reported AS agent_reported, a.problem AS agent_problem, b.wanted AS sandbox_wanted,
-        b.reported AS sandbox_reported, b.problem AS sandbox_problem,
+        b.reported AS sandbox_reported, b.problem AS sandbox_problem, b.earlier_setup,
         asleep_since IS NOT NULL AS asleep, ended_programs, workspace,
         (SELECT delegation_id FROM delegation_tasks t JOIN delegation_versions v
             ON v.id = version_id WHERE t.session_id = s.id) AS delegation,
@@ -542,6 +547,10 @@ impl Row {
             }
             Sleep::Waking => "Your sandbox is waking up.",
         });
+        let has_earlier = row.earlier_setup == Some(true)
+            && row.sandbox_reported.as_deref() == Some("running")
+            && ended_because.is_none();
+        let sandbox_note = sandbox_note.or(has_earlier.then_some(EARLIER_TOOLS));
         let plan_problem = row.plan_problem();
         let has_connection = row.has_connection();
         let needs_connection = !has_connection || row.unusable_plan().is_some() || row.model_gone;
@@ -602,6 +611,16 @@ impl Row {
             ),
             _ if failed(&row.sandbox_reported) => row.sandbox_problem,
             State::Starting if row.updating && !row.sent => Some(UPDATING.into()),
+            // Such as for the machine's script, which can take minutes.
+            State::Starting
+                if row.sandbox_reported.as_deref() == Some("preparing")
+                    && row
+                        .sandbox_problem
+                        .as_ref()
+                        .is_some_and(|why| !why.is_empty()) =>
+            {
+                row.sandbox_problem
+            }
             _ if failed(&row.agent_reported) => row.agent_problem,
             State::Working | State::Asking
                 if row.sandbox_reported.as_deref() == Some("preparing") =>
