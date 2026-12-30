@@ -596,6 +596,8 @@ async fn pass_on(
         tracing::debug!(path, "refused a folder to a phone");
         return Err(Refusal::NOT_ALLOWED);
     }
+    let uploads = std::mem::take(&mut allowed.uploads);
+    app.prompt_files.keep_longer(by, &uploads).await?;
     // Before the agent can be done with it.
     if let Some(wish) = allowed.wish.take() {
         fulfill(app, by, wish).await?;

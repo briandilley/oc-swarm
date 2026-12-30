@@ -11,7 +11,10 @@ use reqwest::{Body, header};
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::support::browser::{send_file, zeros};
+use crate::support::{
+    browser::{send_file, zeros},
+    home::{Home, id},
+};
 
 const WRITE: &str = "/api/experimental/fs/write";
 const LARGEST: usize = 200 << 20;
@@ -102,6 +105,78 @@ async fn a_file_from_a_phone_waits_on_the_server_for_its_prompt() {
     assert!(!std::path::Path::new(&format!("/tmp/uploads/{id}")).exists());
     assert_eq!(swarm.keeper.heard(), []);
     assert!(!swarm.server.log().contains("planted") && !swarm.server.log().contains("clip"));
+}
+
+/// Someone's phone, with a machine whose sandboxes work. Also returns what a new session there needs.
+async fn with_a_machine(keeper: &Keeper) -> (Home, Phone, Value) {
+    let home = Home::with_both(&[], &[("SWARM_PHONES", &keeper.socket())]).await;
+    home.use_image("alpine:3.20").await;
+    let phone = Phone::added(&home.server, &home.riley).await;
+    let connection = json!({
+        "name": "Work", "provider": "compatible", "address": "https://model.test/v1", "key": "sk-x"
+    });
+    let connection = done(home.riley.post("/ai-connections", connection).await).await;
+    let new = json!({
+        "machineId": id(&home.machine), "aiConnectionId": connection["id"], "model": "m",
+        "text": "Look",
+    });
+    (home, phone, new)
+}
+
+#[tokio::test]
+async fn a_prompt_from_a_phone_gets_the_files_that_it_names() {
+    let keeper = Keeper::start();
+    let (home, phone, new) = with_a_machine(&keeper).await;
+    let riley = person(&home.alex, "riley").await;
+    let riley: Uuid = id(&riley).parse().unwrap();
+    let alexs = Phone::added(&home.server, &home.alex).await;
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    done(sent(&phone, ids[0], "clip.mov", "x").await).await;
+    // This is Alex's, so nothing that Riley's phone says changes it.
+    done(sent(&alexs, ids[1], "alexs", "x").await).await;
+    let hours = async |name: &str| {
+        let left = format!(
+            "SELECT round(extract(epoch FROM waits_until - now()) / 3600)::text FROM prompt_files
+             WHERE name = '{name}'"
+        );
+        home.database.text(&left).await
+    };
+    assert_eq!(hours("clip.mov").await, "1");
+    let attached = ids.map(|id| json!({ "name": "x", "mime": "x", "path": path(id, "x") }));
+    let prompt = json!({ "text": "Look", "metadata": { "attachments": attached } });
+    let route = "/api/session/ses_1/prompt";
+    done(phone.send(Method::POST, route, &prompt).await).await;
+    // It may wait there until the agent is done.
+    assert_eq!(hours("clip.mov").await, "24");
+    assert_eq!(hours("alexs").await, "1");
+    assert_eq!(keeper.heard().len(), 1);
+
+    // What the plugin asks for once it is its turn.
+    let start = async |files: &[Uuid], prompt: Uuid| {
+        let mut new = new.clone();
+        new["files"] = json!(files);
+        new["promptId"] = json!(prompt);
+        keeper.send_server(riley, "POST", "/sessions", &new).await
+    };
+    let (status, answer) = start(&ids, Uuid::new_v4()).await;
+    assert_eq!(status, 409, "{answer}");
+    assert!(answer.contains("Attach them again"), "{answer}");
+    // The app sends them again under other IDs, so these would only take up room.
+    assert_eq!(hours("clip.mov").await, "1");
+    // Once, also if it asks again because the answer got lost.
+    let prompt = Uuid::new_v4();
+    for _ in 0..2 {
+        let (status, answer) = start(&ids[..1], prompt).await;
+        assert_eq!(status, 200, "{answer}");
+    }
+    let given = "SELECT string_agg(name, ', ') FROM prompt_files WHERE prompt_id IS NOT NULL";
+    assert_eq!(home.database.text(given).await, "clip.mov");
+    assert_eq!(
+        home.riley.json("/sessions").await.as_array().unwrap().len(),
+        1
+    );
+    let (status, answer) = start(&ids[..1], Uuid::new_v4()).await;
+    assert_eq!(status, 409, "{answer}");
 }
 
 /// The app takes "not found" for a server without files, and then sends no more until someone

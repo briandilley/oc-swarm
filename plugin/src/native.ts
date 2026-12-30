@@ -46,6 +46,7 @@ import {
   type Start,
   YOU_STOPPED,
 } from "./native-session.ts"
+import { fromPhone } from "./phone-files.ts"
 import { beginningOf, whileRead } from "./reading.ts"
 import { all, ask, begin, connectionsFor, look, places, reach, refuseLate, send, SIGN_IN, untilHeard, upload } from "./remote.ts"
 import { answer, arrived, chatgptPlans, entries, entryOf, machines, modelOf, models, Problem, questions, type Session, session as sessionOf, stop, stopFirst } from "./server.ts"
@@ -108,6 +109,8 @@ type Note = {
 }
 type Prompted = { id: string; text: string; metadata?: Record<string, unknown> }
 type Message = Prompted & { type?: string }
+/** What a prompt says, and the files that the server has already. */
+const wordsOfPrompt = (prompt: Prompted) => (forPhones ? fromPhone(prompt) : { text: prompt.text, files: [] })
 const noteOf = ({ metadata }: Prompted) => (metadata?.swarm ?? {}) as Note
 /** The prompts that a session here sent itself. */
 const ownIn = (messages: readonly Message[]) =>
@@ -702,7 +705,7 @@ class Native {
   private async titleOf(sessionID: string) {
     const messages = await this.context.session.context({ sessionID: sessionID as never })
     const first = messages.find((one) => one.type === "user")
-    return (first?.type === "user" && inLine(first.text).slice(0, 60)) || "Remote session"
+    return (first?.type === "user" && inLine(wordsOfPrompt(first).text).slice(0, 60)) || "Remote session"
   }
 
   /** OpenCode has one of these for each folder. Each looks after the sessions there. */
@@ -778,7 +781,8 @@ class Native {
       const files = await this.uploaded(local, id, prompt, over)
       over.throwIfAborted()
       this.leaving.set(local, id)
-      if (files) await send(remote, id, prompt.text, files, over)
+      const words = wordsOfPrompt(prompt)
+      if (files) await send(remote, id, words.text, [...words.files, ...files], over)
       this.attached.forget(local, prompt.id, true)
     })()
     prompts.set(prompt.id, now)
@@ -1217,7 +1221,7 @@ class Native {
       const going = this.lines.get(local)?.prompts.get(one.id)
       if (going) await going
       else if (!(await reach((access) => arrived(access, idFrom(`${local}/${one.id}`)))))
-        say(emit, `This wasn't sent, because it was stopped before: ${visible(one.text).slice(0, 200)}`)
+        say(emit, `This wasn't sent, because it was stopped before: ${visible(wordsOfPrompt(one).text).slice(0, 200)}`)
     }
     if (!bound) {
       const place = (await places()).find(
@@ -1225,19 +1229,21 @@ class Native {
       )
       if (!place || !(await connectionsFor(machine)).some(({ id }) => id === connection))
         throw new Problem(await this.whyNowhere(machine))
+      const words = wordsOfPrompt(last)
       const what = {
         machineId: machine,
         sandboxId: place.sandbox,
         aiConnectionId: connection,
         model: rest.join("/"),
-        text: last.text,
+        text: words.text,
         ...(begins.address && { repository: begins.address, branch: begins.branch }),
         // For notifications, which have to open this one.
         ...(forPhones && { appSession: local }),
       }
       // What this asked until here goes on after the computer slept, but the prompt doesn't.
       refuseLate(began)
-      const files = await this.uploaded(local, promptId, last, signal)
+      const more = await this.uploaded(local, promptId, last, signal)
+      const files = more && [...words.files, ...more]
       signal.throwIfAborted()
       this.leaving.set(local, promptId)
       const remote = files

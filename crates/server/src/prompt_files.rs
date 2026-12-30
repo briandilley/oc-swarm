@@ -489,6 +489,40 @@ impl PromptFiles {
         Ok(Ok(()))
     }
 
+    /// Keeps files for longer, because a phone sent their prompt. That can wait until the agent is
+    /// done with the one before, and only gets here then.
+    pub async fn keep_longer(&self, by: &SignedIn, files: &[Uuid]) -> sqlx::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE prompt_files SET waits_until = now() + interval '1 day'
+             WHERE owner_id = $1 AND chosen_id = ANY($2) AND complete AND prompt_id IS NULL",
+        )
+        .bind(by.user_id)
+        .bind(files)
+        .execute(&self.0.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Takes that back after their prompt was refused. Otherwise two of those could keep a person
+    /// from sending any more files for a day.
+    pub async fn keep_shorter(&self, by: &SignedIn, files: &[Uuid]) -> sqlx::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE prompt_files SET waits_until = least(waits_until, now() + interval '1 hour')
+             WHERE owner_id = $1 AND chosen_id = ANY($2) AND prompt_id IS NULL",
+        )
+        .bind(by.user_id)
+        .bind(files)
+        .execute(&self.0.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Makes room for a file, and forgets what arrived of it before.
     async fn begin(&self, by: &SignedIn, new: &NewFile) -> sqlx::Result<Result<Begun, NotTaken>> {
         let mut change = self.0.pool.begin().await?;
@@ -509,7 +543,7 @@ impl PromptFiles {
         if waiting + new.bytes > MOST_WAITING {
             return Ok(Err(NotTaken::NoRoom(
                 "Up to 400 MB of your files can wait for agents. Send this once some of them \
-                 have arrived.",
+                 have arrived. Those without a prompt are deleted within a day.",
             )));
         }
         if !self.0.folder.has_room(new.bytes as u64)? {
@@ -723,7 +757,8 @@ pub async fn claim(
     .await?;
     if claimed.len() < files.len() {
         return Ok(Denied::unavailable(
-            "The files of this prompt didn't all arrive, so it wasn't sent. Send it again.",
+            "Some files of this prompt didn't arrive or waited for too long, so it wasn't sent. \
+             Attach them again.",
         ));
     }
     let total: i64 = claimed.iter().copied().map(i64::from).sum();

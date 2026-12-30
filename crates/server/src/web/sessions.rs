@@ -23,6 +23,7 @@ use crate::{
     identity::SignedIn,
     lasting::Lasting,
     next_model::Choice,
+    prompt_files::PromptFiles,
     repositories::Repository,
     session::Session,
     sessions::{Answer, Asking, Author, NewPrompt, NewSession, Sessions, Shown},
@@ -122,6 +123,7 @@ pub struct Added {
 
 pub async fn create(
     State(sessions): State<Sessions>,
+    State(files): State<PromptFiles>,
     by: SignedIn,
     device: Option<Extension<FromDevice>>,
     Body(new): Body<New>,
@@ -147,7 +149,11 @@ pub async fn create(
             .app_session
             .filter(|id| id.starts_with("ses_") && id.len() <= LONGEST_APP_SESSION),
     };
-    let id = sessions.create(&by, &new).await??;
+    let created = sessions.create(&by, &new).await?;
+    if created.is_err() {
+        files.keep_shorter(&by, &new.prompt.files).await?;
+    }
+    let id = created?;
     Ok(Json(Added { id }))
 }
 
@@ -205,6 +211,7 @@ pub struct Prompt {
 
 pub async fn prompt(
     State(sessions): State<Sessions>,
+    State(files): State<PromptFiles>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
     Body(prompt): Body<Prompt>,
@@ -218,7 +225,11 @@ pub async fn prompt(
             false => Author::Owner,
         },
     };
-    sessions.prompt(&by, id, &prompt).await??;
+    let sent = sessions.prompt(&by, id, &prompt).await?;
+    if sent.is_err() {
+        files.keep_shorter(&by, &prompt.files).await?;
+    }
+    sent?;
     Ok(StatusCode::NO_CONTENT)
 }
 

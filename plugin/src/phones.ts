@@ -11,6 +11,7 @@ import { forPhones } from "./account.ts"
 import { Link, Pace } from "./link.ts"
 import { type Bound, register as registerNative, shut } from "./native.ts"
 import { agentOf, entriesAfter, folderOf, machineAt, prepareFolder, PROVIDER, type Start } from "./native-session.ts"
+import { fromPhone } from "./phone-files.ts"
 import { historyOf } from "./phones-history.ts"
 import { all, reach } from "./remote.ts"
 import { machines, modelOf, type Session } from "./server.ts"
@@ -196,7 +197,7 @@ class Sessions {
   private async firstWords(local: string) {
     const messages = await this.context.session.context({ sessionID: local as never })
     const first = messages.find(({ type }) => type === "user")
-    return first?.type === "user" ? inLine(first.text).slice(0, LONGEST_NAME) : ""
+    return first?.type === "user" ? inLine(fromPhone(first).text).slice(0, LONGEST_NAME) : ""
   }
 
   private async copy(session: Session, entries: Parameters<typeof historyOf>[0], before?: Local) {

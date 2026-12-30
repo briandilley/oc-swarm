@@ -67,6 +67,16 @@ It never answers "not found", because the app then takes this for a server witho
 Who sends more than three files at once gets "try again", which the app does by itself. So does an upload that stood
 still for too long. Other refusals are final, such as for a file that is too large.
 
+The prompt names its files twice: in notes that the app has for itself, and as lines in the text, such as ``Attached
+file: `/tmp/uploads/…/clip.mov` ``. Nothing is there, so the plugin takes out the lines of the files in the notes, and
+sends their IDs instead. A line that someone wrote themselves isn't in the notes, and stays. The server then gives the
+files to the prompt like any others. The notes stay in the copy of the session, because the app shows files by them.
+
+A prompt can wait in that OpenCode until the agent is done. So once the server sees such a prompt, its files stay for a
+day, and not only for an hour. If the server then refuses the prompt, it is an hour again, because the app sends them
+under new IDs with the next one. The server doesn't hear of a prompt that the plugin refuses, such as the first one for
+a machine that is offline. Its files stay for the day, and count for the 400 MB of their person.
+
 ## Who an OpenCode belongs to
 
 The server alone decides that, from the phone's token. Nothing in a request can name another person, and

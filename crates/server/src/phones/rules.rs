@@ -6,7 +6,7 @@
 //! this also reads what is in each request, and builds a new one that only has what it knows.
 
 use axum::http::Method;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use url::form_urlencoded;
 use uuid::Uuid;
 
@@ -211,6 +211,8 @@ pub struct Allowed {
     pub folders: Vec<String>,
     pub answer: Answer,
     pub wish: Option<Wish>,
+    /// The files that a prompt names, which came before it.
+    pub uploads: Vec<Uuid>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -260,6 +262,7 @@ pub fn check(method: &Method, path: &str, query: &str, body: &[u8]) -> Result<Al
     if body.is_empty() && matches!(wish, Some(Wish::Always(..))) {
         answer = Answer::Nothing;
     }
+    let uploads = uploads_in(&body).collect();
     let body = has_body.then(|| Value::Object(body).to_string());
     Ok(Allowed {
         method: method.clone(),
@@ -268,6 +271,7 @@ pub fn check(method: &Method, path: &str, query: &str, body: &[u8]) -> Result<Al
         folders,
         answer,
         wish,
+        uploads,
     })
 }
 
@@ -364,6 +368,29 @@ fn is_model(value: &Value) -> bool {
     only_in(&mut value.clone(), &known)
 }
 
+/// Whether these notes only have files that the app sent before, and say no more about them than it does.
+fn names_uploads(notes: &Value) -> bool {
+    let is_upload: Fits = |path| path.as_str().and_then(Upload::at).is_some();
+    let known = [("name", TEXT), ("mime", TEXT), ("path", is_upload)];
+    let mut files = notes["attachments"].as_array().cloned();
+    files.as_mut().is_some_and(|files| {
+        files
+            .iter_mut()
+            .all(|file| !file["path"].is_null() && only_in(file, &known))
+    })
+}
+
+fn uploads_in(body: &Fields) -> impl Iterator<Item = Uuid> {
+    let files = body
+        .get("metadata")
+        .and_then(|it| it["attachments"].as_array());
+    let paths = files
+        .into_iter()
+        .flatten()
+        .filter_map(|it| it["path"].as_str());
+    paths.filter_map(Upload::at).map(|upload| upload.id)
+}
+
 fn address_in(notes: &Value) -> Option<String> {
     let address = notes["notification"]["callbackURL"].as_str();
     address.map(str::to_owned)
@@ -376,7 +403,12 @@ impl Takes {
         let session = || part(3);
         match self {
             Self::Prompt => {
-                let notes = body.remove("metadata")?;
+                let mut notes = body.remove("metadata")?;
+                // By these, the app shows files instead of the lines about them in the text.
+                let attached = notes.get_mut("attachments").map(Value::take);
+                if let Some(attached) = attached.filter(|it| !it.is_null()) {
+                    body.insert("metadata".into(), json!({ "attachments": attached }));
+                }
                 Some(Wish::Prompt(session(), address_in(&notes)?))
             }
             // It always sends all of its notes, so none about this means that it doesn't want any.
@@ -424,6 +456,7 @@ impl Takes {
                 ("text", TEXT),
                 ("delivery", TEXT),
                 ("files", Value::is_array),
+                ("metadata", names_uploads),
             ],
             Self::View => &[("idle", NUMBER)],
             Self::FormReply => &[("answer", Value::is_object)],
@@ -612,6 +645,47 @@ mod tests {
             let refused = sent(Method::POST, path, &prompt);
             assert_eq!(refused, Err(Refused::Part("body")), "{prompt}");
         }
+    }
+
+    #[test]
+    fn a_prompt_can_only_name_files_that_the_app_sent() {
+        let path = "/api/session/ses_1/prompt";
+        let id: Uuid = "0b6e3c1e-7a53-4a4c-9d0c-0f6f3f0b7a11".parse().unwrap();
+        let place = format!("/tmp/uploads/{id}/clip.mov");
+        let prompt = |files: Value| {
+            json!({ "text": "Look", "metadata": { "displayText": "Look", "comments": [],
+                "attachments": files, "swarm": { "files": ["x"] },
+                "notification": { "callbackURL": "https://relay.example/x" } } })
+        };
+        let clip = json!({ "name": "clip.mov", "mime": "video/quicktime", "path": place });
+        let allowed = sent(Method::POST, path, &prompt(json!([clip]))).unwrap();
+        assert_eq!(allowed.uploads, [id]);
+        assert!(matches!(allowed.wish, Some(Wish::Prompt(..))));
+        let left = json!({ "text": "Look", "metadata": { "attachments": [clip] } });
+        let body: Value = serde_json::from_str(&allowed.body.unwrap()).unwrap();
+        assert_eq!(body, left);
+        let none = sent(Method::POST, path, &prompt(Value::Null)).unwrap();
+        assert_eq!(
+            (none.uploads, none.body.unwrap()),
+            (vec![], r#"{"text":"Look"}"#.into())
+        );
+        for files in [
+            json!("x"),
+            json!(["x"]),
+            json!([{}]),
+            json!([{ "path": "/etc/passwd" }]),
+            json!([clip, { "path": format!("{place}/x") }]),
+            json!([{ "path": place, "uri": "file:///etc/hosts" }]),
+            json!([{ "path": place, "name": ["x"] }]),
+        ] {
+            let refused = sent(Method::POST, path, &prompt(files.clone()));
+            assert_eq!(refused, Err(Refused::Part("body")), "{files}");
+        }
+        // Nothing else has such notes.
+        let place =
+            json!({ "location": { "directory": "/a" }, "metadata": { "attachments": [clip] } });
+        let started = sent(Method::POST, "/api/session", &place).unwrap();
+        assert!(started.uploads.is_empty());
     }
 
     #[test]
