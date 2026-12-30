@@ -3787,7 +3787,7 @@ test("Alex sees all hosts on a map, or in a table", async () => {
   await expect(alex.getByText("1 of 1 host online")).toBeVisible()
   await expect(map.getByRole("list", { name: "Machines on Home server" }).getByRole("link", { name: "Linux containers" })).toBeVisible()
 
-  // The page only asks who is there once Alex wants to know, and then shows the same numbers as the machine's page.
+  // The page only asks who is there once Alex wants to know.
   const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\//.test(url.pathname)
   let asked = 0
   await alex.route(isMachine, (route) => {
@@ -3800,30 +3800,28 @@ test("Alex sees all hosts on a map, or in a table", async () => {
   await press(alex, "People on Linux containers")
   await expect(people.getByRole("link", { name: "riley", exact: true })).toBeVisible()
   expect(asked).toBeGreaterThan(0)
-  const riley = await alex.evaluate(async () => {
-    const [host] = await (await fetch("/api/hosts")).json()
-    const machine = host.machines.find(({ name }: { name: string }) => name === "Linux containers")
-    const { people } = await (await fetch(`/api/hosts/${host.id}/machines/${machine.id}`)).json()
-    return people.find(({ username }: { username: string }) => username === "riley")
-  })
-  const all = riley.takenSandboxes
-  const words = all === 0 ? "No sandboxes" : `${riley.takenRunning} of ${all} ${all === 1 ? "sandbox" : "sandboxes"} running`
-  await expect(people.getByRole("listitem").filter({ hasText: "riley" })).toContainText(words)
   await alex.screenshot({ path: "test-results/hosts-map.png", fullPage: true })
 
-  // Many people don't fill the page, and those with the most running sandboxes come first.
+  // Many people don't fill the page. Nothing tells who of them works right now, not even their order or a color.
   await alex.route(isMachine, async (route) => {
     const response = await route.fetch()
     const machine = await response.json()
-    const many = Array.from({ length: 12 }, (_, n) => ({ ...riley, id: `${n}`, username: `person-${n}`, takenSandboxes: n, takenRunning: n, access: n > 0 }))
+    const many = Array.from({ length: 12 }, (_, n) => ({ ...machine.people[0], id: `${n}`, username: `person-${n}`, takenSandboxes: n, takenRunning: n, access: n < 11 }))
     await route.fulfill({ response, json: { ...machine, people: many } })
   })
-  await expect(people.getByRole("link").first()).toHaveText("person-11", { timeout: 15_000 })
-  await expect(people.getByRole("link")).toHaveCount(8)
+  await expect(people.getByRole("link")).toHaveText(Array.from({ length: 8 }, (_, n) => `person-${n}`), { timeout: 15_000 })
   await people.getByRole("button", { name: "Show 4 more" }).click()
   await expect(people.getByRole("link")).toHaveCount(12)
-  await expect(people.getByRole("listitem").last()).toContainText("No sandboxes, no access")
-  await alex.unroute(isMachine)
+  await expect(people.getByRole("listitem")).toHaveText(Array.from({ length: 12 }, (_, n) => (n < 11 ? `person-${n}` : "person-11No access")))
+  const colors = await people.getByRole("link").evaluateAll((links) => links.map((link) => getComputedStyle(link.parentElement!).borderLeftColor))
+  expect(new Set(colors).size).toBe(1)
+  // Everything fits on a phone.
+  await alex.setViewportSize({ width: 375, height: 700 })
+  await expect(alex.getByRole("navigation")).not.toBeInViewport()
+  await alex.screenshot({ path: "test-results/hosts-map-phone.png", fullPage: true })
+  expect(await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await alex.setViewportSize({ width: 1280, height: 720 })
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
 
   // Nobody knows what runs on a host without a connection.
   const isHosts = (url: URL) => url.pathname === "/api/hosts"
@@ -3836,7 +3834,7 @@ test("Alex sees all hosts on a map, or in a table", async () => {
   await expect(map.getByText("Offline", { exact: true })).toBeVisible({ timeout: 15_000 })
   await expect(map.getByText("3 sandboxes", { exact: true }).first()).toBeVisible()
   await expect(map.getByText("2 of 3 sandboxes running")).toHaveCount(0)
-  await alex.unroute(isHosts)
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
 
   // The browser remembers the choice.
   await alex.getByText("Table", { exact: true }).click()

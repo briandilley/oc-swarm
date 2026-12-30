@@ -80,7 +80,7 @@ const PICTURES: Record<string, Picture> = {
     as: alex,
     path: "/hosts",
     shows: "Tower",
-    height: 836,
+    height: 820,
     first: async (page) => {
       await press(page, "People on Linux tower")
       await page.getByRole("link", { name: "riley" }).waitFor()

@@ -468,6 +468,7 @@ const machinePages = Object.fromEntries(
     `GET /hosts/${machine.hostId}/machines/${machine.id}`,
     {
       ...machine,
+      setup: { script: "", standard: { image: "debian:13", script: "" }, standardChanged: false, progress: null, usesEarlier: false, needsUpdate: false },
       host: hosts.find(({ id }) => id === machine.hostId)!,
       access: people.map(({ id, username }) => ({ holder: `person-${id}`, name: username })),
       people,

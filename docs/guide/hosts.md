@@ -10,8 +10,8 @@ A **host** is a computer that runs agents. It can be the one running the server.
 **Hosts** opens with a **Map**: the server, its hosts, and the machines of each. It shows which hosts are online, how busy they are, and
 how many sandboxes run on each machine. Press a name to open its page.
 
-Press **People** on a machine to see who can use it, and how many sandboxes each of them has there. These are the same numbers as on the
-machine's page. The map never shows sessions.
+Press **People** on a machine to see who can use it, sorted by name. Someone with **No access** is there too if they still have a sandbox or
+an exception on it. How many sandboxes each person has is only on the machine's page. The map never shows sessions.
 
 **Table** shows the same hosts in a list. Your browser remembers which one you chose.
 

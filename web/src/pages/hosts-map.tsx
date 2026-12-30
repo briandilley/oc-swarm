@@ -1,48 +1,94 @@
-import { Anchor, Badge, Button, Group, Loader, Stack, Text } from "@mantine/core"
+import { Anchor, Badge, Box, type BoxProps, Button, Flex, Group, Loader, Paper, Stack, Text } from "@mantine/core"
 import { useDisclosure } from "@mantine/hooks"
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react"
-import type { CSSProperties, ReactNode } from "react"
+import { Children, isValidElement, type ReactNode } from "react"
 import { Link } from "react-router"
 
-import { DIRECT, type HostWithMachines, type MachineSettings, type MachineSetup, type PersonOn, useApi } from "../api"
+import { DIRECT, type HostWithMachines, type MachineSettings, type MachineSetup, useApi } from "../api"
 import { Gauge } from "../parts"
 import { Draining, fullestDisk, HostStatus } from "./host-status"
-import styles from "./hosts-map.module.css"
 
 /** How many people a machine shows at first. */
 const FEW = 8
+/** How wide their boxes are. */
+const PERSON = 176
 
-/** The server, its hosts, their machines, and who has sandboxes there. */
+/** From this width on, all four columns fit beside each other. Below, everything is indented instead. */
+const WIDE = "lg"
+/** In pixels: above and below each box, how far down lines meet it, and how long they are. */
+const GAP = 6
+const JOIN = 22
+const REACH = 18
+const LINE = "2px solid light-dark(var(--mantine-color-gray-4), var(--mantine-color-dark-3))"
+
+/** The server, its hosts, their machines, and who can use them. */
 export const HostsMap = ({ hosts }: { hosts: HostWithMachines[] }) => (
-  <div className={styles.map}>
-    <div className={styles.entry}>
-      <Box className={styles.root} color="indigo">
-        <Text fw={600}>Swarm server</Text>
-        <Dimmed>
-          {hosts.filter(({ online }) => online).length} of {hosts.length} {hosts.length === 1 ? "host" : "hosts"} online
-        </Dimmed>
+  <Entry>
+    <Card w={140} color="indigo">
+      <Text fw={600}>Swarm server</Text>
+      <Dimmed>
+        {hosts.filter(({ online }) => online).length} of {hosts.length} {hosts.length === 1 ? "host" : "hosts"} online
+      </Dimmed>
+    </Card>
+    <Next label="Hosts">
+      {hosts.map((host) => (
+        <HostEntry key={host.id} host={host} />
+      ))}
+    </Next>
+  </Entry>
+)
+
+/** A box, and beside or below it what its lines lead to. */
+const Entry = ({ children }: { children: ReactNode }) => (
+  <Flex direction={{ base: "column", [WIDE]: "row" }} align={{ base: "stretch", [WIDE]: "flex-start" }}>
+    {children}
+  </Flex>
+)
+
+const Line = (props: BoxProps) => <Box pos="absolute" left={0} aria-hidden {...props} />
+const Across = (props: BoxProps) => <Line top={GAP + JOIN} w={REACH} style={{ borderTop: LINE }} {...props} />
+
+/** What the lines of a box lead to. The first box is as high up as the one before. */
+const Next = ({ label, children }: { label: string; children: ReactNode }) => {
+  const all = Children.toArray(children)
+  return (
+    <Box pos="relative" miw={0} mt={{ base: 0, [WIDE]: -GAP }} ml={{ base: 14, [WIDE]: 0 }} pl={{ base: 0, [WIDE]: REACH }}>
+      <Across visibleFrom={WIDE} />
+      {/* Safari only calls it a list with the role, because it has no bullets. */}
+      <Box component="ul" role="list" aria-label={label} m={0} p={0} style={{ listStyle: "none" }}>
+        {all.map((child, index) => {
+          const isLast = index === all.length - 1
+          return (
+            <Box component="li" key={isValidElement(child) ? child.key : index} pos="relative" py={GAP} pl={REACH}>
+              <Line
+                top={{ base: 0, [WIDE]: index === 0 ? GAP + JOIN : 0 }}
+                bottom={isLast ? undefined : 0}
+                h={isLast ? { base: GAP + JOIN, [WIDE]: index === 0 ? 0 : GAP + JOIN } : undefined}
+                style={{ borderLeft: LINE }}
+              />
+              <Across />
+              {child}
+            </Box>
+          )
+        })}
       </Box>
-      <Next label="Hosts">
-        {hosts.map((host) => (
-          <HostEntry key={host.id} host={host} />
-        ))}
-      </Next>
-    </div>
-  </div>
-)
+    </Box>
+  )
+}
 
-/** What the lines of a box lead to. */
-const Next = ({ label, children }: { label: string; children: ReactNode }) => (
-  // Safari only calls it a list with the role, because it has no bullets.
-  <ul className={styles.next} role="list" aria-label={label}>
+/** Its left side has the color of a state. */
+const Card = ({ w, color, children }: { w: number; color?: string; children: ReactNode }) => (
+  <Paper
+    withBorder
+    w={{ base: "100%", [WIDE]: w }}
+    maw={420}
+    px={12}
+    py={10}
+    bg="var(--mantine-color-default)"
+    style={{ flex: "none", borderLeft: `4px solid var(--mantine-color-${color ? `${color}-6` : "default-border"})` }}
+  >
     {children}
-  </ul>
-)
-
-const Box = ({ color, className = "", children }: { color?: string; className?: string | undefined; children: ReactNode }) => (
-  <div className={`${styles.box} ${className}`} style={color ? ({ "--state": `var(--mantine-color-${color}-6)` } as CSSProperties) : undefined}>
-    {children}
-  </div>
+  </Paper>
 )
 
 const Dimmed = ({ children }: { children: ReactNode }) => (
@@ -63,8 +109,8 @@ function HostEntry({ host }: { host: HostWithMachines }) {
   const { usage } = host
   const disk = fullestDisk(usage)
   return (
-    <li className={styles.entry}>
-      <Box className={styles.host} color={colorOf(host)}>
+    <Entry>
+      <Card w={250} color={colorOf(host)}>
         <Stack gap={6}>
           <Group justify="space-between" gap={6}>
             <Anchor component={Link} to={`/hosts/${host.id}`} fw={600} style={{ overflowWrap: "anywhere" }}>
@@ -80,7 +126,7 @@ function HostEntry({ host }: { host: HostWithMachines }) {
             </Group>
           )}
         </Stack>
-      </Box>
+      </Card>
       {host.machines.length > 0 && (
         <Next label={`Machines on ${host.name}`}>
           {host.machines.map((machine) => (
@@ -88,7 +134,7 @@ function HostEntry({ host }: { host: HostWithMachines }) {
           ))}
         </Next>
       )}
-    </li>
+    </Entry>
   )
 }
 
@@ -114,8 +160,8 @@ function MachineEntry({ host, machine }: { host: HostWithMachines; machine: Mach
   const isOff = machine.backend === DIRECT && !host.direct
   const color = !host.online ? "gray" : !isSetUp || isOff || machine.draining || host.draining ? "yellow" : "green"
   return (
-    <li className={styles.entry}>
-      <Box color={color}>
+    <Entry>
+      <Card w={210} color={color}>
         <Stack gap={4} align="flex-start">
           <Anchor component={Link} to={path} fw={600} style={{ overflowWrap: "anywhere" }}>
             {machine.name}
@@ -144,60 +190,49 @@ function MachineEntry({ host, machine }: { host: HostWithMachines; machine: Mach
             People
           </Button>
         </Stack>
-      </Box>
-      {open && <PeopleOn machine={machine.name} path={path} online={host.online} />}
-    </li>
+      </Card>
+      {open && <PeopleOn machine={machine.name} path={path} />}
+    </Entry>
   )
 }
 
-/** Only asks for them once someone wants to see them. */
-function PeopleOn({ machine, path, online }: { machine: string; path: string; online: boolean }) {
+/**
+ * Only asks for them once someone wants to see them. It says nothing about what they have there, because someone who
+ * watches this page would then learn when they work. See ADR 0028.
+ */
+function PeopleOn({ machine, path }: { machine: string; path: string }) {
   const { data, error } = useApi<MachineSettings>(path)
   const [all, { open }] = useDisclosure()
+  const label = `People on ${machine}`
   if (!data)
     return (
-      <Next label={`People on ${machine}`}>
-        <li className={styles.entry}>
-          <Box className={styles.person}>{error ? <Text size="sm">{error.message}</Text> : <Loader size="xs" aria-label="Loading" />}</Box>
-        </li>
+      <Next label={label}>
+        <Card w={PERSON}>{error ? <Text size="sm">{error.message}</Text> : <Loader size="xs" aria-label="Loading" />}</Card>
       </Next>
     )
-  // Whoever has the most there comes first.
-  const people = [...data.people].sort((a, b) => b.takenRunning - a.takenRunning || b.takenSandboxes - a.takenSandboxes)
+  // The server sorts them by name.
+  const { people } = data
   const shown = all ? people : people.slice(0, FEW)
   return (
-    <Next label={`People on ${machine}`}>
-      {shown.map((person) => (
-        <PersonEntry key={person.id} person={person} online={online} />
+    <Next label={label}>
+      {shown.map(({ id, username, access }) => (
+        <Card key={id} w={PERSON}>
+          <Anchor component={Link} to={`/people/${id}`} size="sm" style={{ overflowWrap: "anywhere" }}>
+            {username}
+          </Anchor>
+          {!access && <Dimmed>No access</Dimmed>}
+        </Card>
       ))}
       {people.length === 0 && (
-        <li className={styles.entry}>
-          <Box className={styles.person}>
-            <Dimmed>Nobody can use it yet</Dimmed>
-          </Box>
-        </li>
+        <Card w={PERSON}>
+          <Dimmed>Nobody can use it yet</Dimmed>
+        </Card>
       )}
       {shown.length < people.length && (
-        <li className={styles.entry}>
-          <Button size="xs" variant="default" mt={7} onClick={open}>
-            Show {people.length - shown.length} more
-          </Button>
-        </li>
+        <Button size="xs" variant="default" mt={7} onClick={open}>
+          Show {people.length - shown.length} more
+        </Button>
       )}
     </Next>
   )
 }
-
-const PersonEntry = ({ person, online }: { person: PersonOn; online: boolean }) => (
-  <li className={styles.entry}>
-    <Box className={styles.person} color={online && person.takenRunning > 0 ? "green" : "gray"}>
-      <Anchor component={Link} to={`/people/${person.id}`} size="sm" style={{ overflowWrap: "anywhere" }}>
-        {person.username}
-      </Anchor>
-      <Dimmed>
-        {sandboxes(person.takenSandboxes, person.takenRunning, online)}
-        {!person.access && ", no access"}
-      </Dimmed>
-    </Box>
-  </li>
-)
