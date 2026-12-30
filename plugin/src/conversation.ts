@@ -144,6 +144,8 @@ export const answerOf = ({ answer, bySetting }: Settled) =>
 /** Says that the agent works in another way from here on, and who chose that. */
 export function changeOf({ on, by, device }: Extract<Item, { kind: "without-asking" }>) {
   const what = on ? "From now on, the agent works without asking." : "From now on, the agent asks before each command."
+  if (!on && by === "administrator") return `${what} An administrator turned off working without asking on this machine.`
+  if (!on && by === "unread") return `${what} You haven't read yet what working without asking means on this machine now.`
   return by === "owner" ? `${what} You chose that${device ? ` on “${asName(device)}”` : ""}.` : what
 }
 

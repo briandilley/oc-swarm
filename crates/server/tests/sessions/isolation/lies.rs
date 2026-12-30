@@ -946,6 +946,8 @@ async fn the_server_only_answers_what_it_may() {
     let of_session = format!("FROM session_entries WHERE session_id = '{session}'");
     let works = format!("UPDATE sessions SET without_asking = true WHERE id = '{session}'");
     stage.database.run(&works).await;
+    let read = "INSERT INTO read_warnings SELECT id, 'general', 1 FROM users";
+    stage.database.run(read).await;
 
     let asks = |id: &str, subagent: bool, command: &str| {
         json!({

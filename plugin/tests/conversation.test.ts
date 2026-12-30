@@ -154,6 +154,8 @@ test("a change of whether the agent asks says who chose it, and what it answered
   assert.equal(answerOf(question.settled), "Allowed when you chose to work without asking")
   assert.equal(changeOf(change), "From now on, the agent works without asking. You chose that on “Laptop”.")
   assert.equal(changeOf({ ...change, on: false, device: "" }), "From now on, the agent asks before each command. You chose that.")
+  assert.match(changeOf({ ...change, on: false, by: "administrator" }), /each command\. An administrator turned off/)
+  assert.match(changeOf({ ...change, on: false, by: "unread" }), /each command\. You haven't read yet/)
   // Something else that a newer server knows.
   assert.equal(changeOf({ ...change, by: "clock" }), "From now on, the agent works without asking.")
 })

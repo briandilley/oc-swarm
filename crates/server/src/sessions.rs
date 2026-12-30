@@ -36,7 +36,7 @@ use crate::{
     stops::{Because, StoppedBy, note_reason, note_who, only_owner_continues, stop_one},
     team::{self, MOST_UNREAD, Message},
     usage,
-    without_asking::{self, Place, Read, Warning},
+    without_asking::{self, By, Place, Read, TURNED_OFF, Warning},
 };
 
 const MOST_LISTED: i64 = 200;
@@ -677,19 +677,23 @@ impl Sessions {
         let mut change = self.pool.begin().await?;
         lock_owner(&mut change, by.user_id).await?;
         without_asking::remember(&mut change, by.user_id, read).await?;
+        without_asking::hold_machine(&mut change, row.machine_id).await?;
         // Questions come while this is locked too, so each is either open by now or sees the change.
         if !lock_session(&mut change, id).await? {
             return Ok(Err(Denied::Missing));
         }
         if on {
             let place = Place::of(&mut change, id).await?;
+            if !place.allowed {
+                return Ok(Denied::unavailable(TURNED_OFF));
+            }
             let unread = without_asking::unread(&mut change, by.user_id, place).await?;
             if !unread.is_empty() {
                 change.commit().await?;
                 return Ok(Ok(unread));
             }
         }
-        let added = without_asking::set(&mut change, id, on, by.id).await?;
+        let added = without_asking::set(&mut change, id, on, By::Owner(by.id)).await?;
         usage::wait(&mut change, id).await?;
         change.commit().await?;
         self.agents.live().tell(id, added);

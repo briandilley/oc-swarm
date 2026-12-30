@@ -51,6 +51,8 @@ pub struct MachineView {
     share: Option<OwnShare>,
     #[serde(flatten)]
     network: NetworkSettings,
+    /// Whether agents can work without asking there.
+    may_work_without_asking: bool,
     /// Tells devices that `/set-up` exists. Older servers don't have that page.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     set_up_page: bool,
@@ -95,6 +97,7 @@ impl MachineView {
             room: opening.room,
             share: opening.share,
             network: machine.network,
+            may_work_without_asking: machine.may_work_without_asking,
             set_up_page: false,
         }
     }

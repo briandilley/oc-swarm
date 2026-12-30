@@ -13,6 +13,7 @@ use crate::{
     plans::Usable,
     sleep::{explain_ended, these_ended},
     stops::{Because, StoppedBy},
+    without_asking::{self, TURNED_OFF},
 };
 
 pub const NO_CONNECTION: &str =
@@ -83,6 +84,10 @@ pub struct Session {
     background: Option<String>,
     /// Whether its agents run everything by themselves, instead of asking their owner first.
     without_asking: bool,
+    /// Why they ask, if its owner didn't choose that.
+    asks_because: Option<&'static str>,
+    /// Whether its owner can choose the other. An administrator may have turned it off for the machine.
+    may_work_without_asking: bool,
 }
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -190,6 +195,8 @@ pub struct Row {
     awaited: Option<Vec<String>>,
     left_running: Option<Vec<String>>,
     without_asking: bool,
+    asks_because: Option<without_asking::Because>,
+    may_work_without_asking: bool,
     plan_id: Option<Uuid>,
     #[sqlx(flatten)]
     plan: Usable,
@@ -209,6 +216,9 @@ const UPDATING: &str = "OpenCode is being updated on this machine, so your promp
 pub const SESSION: &str = "SELECT s.*, a.host_id,
         EXISTS (SELECT 1 FROM runners r
             WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id) AS usable,
+        -- One without a machine never goes on.
+        coalesce((SELECT m.may_work_without_asking FROM machines m WHERE m.id = s.machine_id), true)
+            AS may_work_without_asking,
         EXISTS (SELECT 1 FROM unheard_agents h WHERE h.id = s.agent_id) AS unheard,
         EXISTS (SELECT 1 FROM held_agents h WHERE h.id = s.agent_id) AS updating,
         EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id) AS waiting,
@@ -715,6 +725,11 @@ impl Row {
             delegation: row.delegation,
             background,
             without_asking: row.without_asking,
+            asks_because: match row.may_work_without_asking {
+                true => row.asks_because.map(without_asking::Because::explain),
+                false => Some(TURNED_OFF),
+            },
+            may_work_without_asking: row.may_work_without_asking,
         }
     }
 }

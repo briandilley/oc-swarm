@@ -87,6 +87,7 @@ const machine = (id: string, name: string, share: [taken: number, sandboxes: num
   share: { takenSandboxes: share[0], sandboxes: share[1], takenRunning: share[2], running: share[3], exception: false },
   personal,
   direct: false,
+  mayWorkWithoutAsking: true,
   network: "proxy",
   publicInternet: true,
   destinations: [],
@@ -175,6 +176,8 @@ const session = (title: string, on: { machine: string; sandbox: string; own?: tr
     delegation: null,
     background: null,
     withoutAsking: false,
+    asksBecause: null,
+    mayWorkWithoutAsking: true,
     ...more,
   }
 }

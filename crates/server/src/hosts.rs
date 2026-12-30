@@ -24,12 +24,14 @@ use crate::{
     backup, direct,
     identity::SignedIn,
     limits::{AgentSize, AgentSizeChange, Limits, LimitsChange, Share, Shares, SharesChange},
+    live::Live,
     name::{Name, name_taken},
     programs::{PROGRAMS_SINCE, daemon_knows},
     setups,
     sleep::SleepTimes,
     stops::{Because, stop_all_on, stop_on_machine, stop_without_access},
     token::Token,
+    without_asking,
 };
 
 const MOST_DISKS: usize = 32;
@@ -346,6 +348,8 @@ pub struct Machine {
     pub draining: bool,
     /// Whether agents are root in its new containers. Virtual machines and accounts never do that.
     root: Root,
+    /// Whether people can have their agents work without asking there.
+    pub may_work_without_asking: bool,
     pub host_draining: bool,
     #[serde(skip)]
     #[sqlx(json)]
@@ -745,7 +749,8 @@ const ONE_ANSWER: &str = "The worker on this Mac is too old to say whether sandb
      directly on it. Update it.";
 const AGENT_IS_ON_HOST: &str = "Your agent on this machine runs directly on its computer.";
 
-pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining, m.root,
+pub const MACHINE: &str =
+    "SELECT m.id, host_id, m.name, system, m.draining, m.root, may_work_without_asking,
         h.draining AS host_draining, backend, image, script, cpu_millis, memory_mb,
         network, public_internet, destinations, h.backends AS host_backends, tells_networks,
         h.direct AS host_direct, protocol,
@@ -1185,6 +1190,7 @@ impl Hosts {
         by: &SignedIn,
         id: Uuid,
         chosen: &NetworkChange,
+        live: &Live,
     ) -> sqlx::Result<Saved> {
         let mut change = self.pool.begin().await?;
         let Some(machine) = lock_machine(&mut change, id).await? else {
@@ -1238,7 +1244,10 @@ impl Hosts {
             ]))
             .record(&mut *change)
             .await?;
+        // Agents may reach more now than their owners have read about.
+        let added = without_asking::check_all_on(&mut change, id).await?;
         change.commit().await?;
+        live.tell_all(added);
         self.sync(machine.host_id);
         Ok(Saved::Done)
     }

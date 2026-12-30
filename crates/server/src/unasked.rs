@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::{history::add_entry, live::Update, sessions::Answer};
+use crate::{history::add_entry, live::Update, sessions::Answer, without_asking};
 
 /// The same as in `agent/src/questions.ts`, which refuses such questions already. It counts like
 /// JavaScript does.
@@ -19,15 +19,20 @@ const START: usize = 500;
 
 /// Whether the server answers what the agent of a session that is locked asks. One that has to stop gets
 /// no answers. A question of a kind that isn't known here may be about more than running something, so
-/// only its owner can answer that.
-pub async fn answers(change: &mut PgConnection, session: Uuid, asks: &Value) -> sqlx::Result<bool> {
-    if !asks["kind"].is_null() {
-        return Ok(false);
+/// only its owner can answer that. If its session can't go on without asking, this also returns what says
+/// so in the conversation.
+pub async fn answers(
+    change: &mut PgConnection,
+    session: Uuid,
+    asks: &Value,
+) -> sqlx::Result<(bool, Option<Update>)> {
+    let (on, changed) = without_asking::check(change, session).await?;
+    if !on || !asks["kind"].is_null() {
+        return Ok((false, changed));
     }
-    sqlx::query_scalar("SELECT without_asking AND NOT stopping FROM sessions WHERE id = $1")
-        .bind(session)
-        .fetch_one(change)
-        .await
+    let goes_on = sqlx::query_scalar("SELECT NOT stopping FROM sessions WHERE id = $1");
+    let goes_on = goes_on.bind(session).fetch_one(change).await?;
+    Ok((goes_on, None))
 }
 
 /// Allows it, and says so in the conversation. Returns nothing if the daemon only asks again.

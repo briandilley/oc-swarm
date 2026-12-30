@@ -210,6 +210,13 @@ impl Live {
         }
     }
 
+    /// The same for several sessions.
+    pub fn tell_all(&self, added: Vec<(Uuid, Update)>) {
+        for (session, update) in added {
+            self.tell(session, [update]);
+        }
+    }
+
     fn tell_one(&self, session: Uuid, update: Update) {
         let mut all = self.lock();
         let Some(live) = all.get_mut(&session) else {

@@ -40,13 +40,18 @@ pub async fn question(pool: &PgPool, session: Uuid, mut entry: Value) -> sqlx::R
     }
     let id = entry["id"].as_str().unwrap_or_default().to_owned();
     let mut added = Vec::new();
-    let mut answered = false;
-    let alone = entry["type"] == "asks" && unasked::answers(&mut change, session, &entry).await?;
+    let (mut alone, mut answered) = (false, false);
+    if entry["type"] == "asks" {
+        let (answers, changed) = unasked::answers(&mut change, session, &entry).await?;
+        alone = answers;
+        added.extend(changed);
+    }
     match entry["type"].as_str() {
         Some("asks") if id.is_empty() || id.len() > LONGEST_ID => {}
         Some("asks") if alone => {
-            added.extend(unasked::answer(&mut change, session, &id, entry).await?);
-            answered = !added.is_empty();
+            let new = unasked::answer(&mut change, session, &id, entry).await?;
+            answered = new.is_some();
+            added.extend(new);
         }
         Some("asks") => {
             let new = sqlx::query(

@@ -2,7 +2,13 @@
 ALTER TABLE sessions
     ADD COLUMN without_asking boolean NOT NULL DEFAULT false,
     -- How much the commands of its subagents take that ran like that, as far as they were kept in full.
-    ADD COLUMN unasked_bytes bigint NOT NULL DEFAULT 0;
+    ADD COLUMN unasked_bytes bigint NOT NULL DEFAULT 0,
+    -- Why it asks, if its owner didn't choose that.
+    ADD COLUMN asks_because text CHECK (asks_because IN ('administrator', 'unread')),
+    ADD CONSTRAINT asks_or_not CHECK (NOT without_asking OR asks_because IS NULL);
+
+-- Whether people can choose this for their sessions there.
+ALTER TABLE machines ADD COLUMN may_work_without_asking boolean NOT NULL DEFAULT true;
 
 ALTER TABLE session_questions
     -- Whether the owner ever saw it. If not, the server answered at once, and the conversation has an

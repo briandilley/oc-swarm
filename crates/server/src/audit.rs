@@ -75,6 +75,8 @@ actions! {
     MachineRemoved "machine.removed" "Removed a machine"
     MachineSandboxesChanged "machine.sandboxes_changed" "Changed how a machine runs sandboxes"
     MachineNetworkChanged "machine.network_changed" "Changed where a machine's sandboxes may connect"
+    WithoutAskingOn "machine.without_asking_on" "Let agents work without asking on a machine"
+    WithoutAskingOff "machine.without_asking_off" "Turned off working without asking on a machine"
     SandboxCreated "sandbox.created" "Created a sandbox"
     SandboxDeleted "sandbox.deleted" "Deleted a sandbox"
     SandboxGivenBack "sandbox.given_back" "Got back a sandbox that is newer than the backup"

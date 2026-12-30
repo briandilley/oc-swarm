@@ -2,13 +2,16 @@
 
 use super::{personal::latest_in, shared::Laptop, *};
 
-/// As if its owner had chosen it.
+/// As if its owner had chosen it, and read what it means.
 async fn set(place: &Place, session: &str, without_asking: bool) {
     let change = format!(
         "UPDATE sessions SET without_asking = {without_asking} WHERE id = '{}'",
         id(session)
     );
     place.home.database.run(&change).await;
+    let read =
+        "INSERT INTO read_warnings SELECT id, 'general', 1 FROM users ON CONFLICT DO NOTHING";
+    place.home.database.run(read).await;
 }
 
 #[tokio::test]
@@ -204,4 +207,123 @@ async fn choosing_it_answers_what_is_open_and_needs_the_text_once() {
     assert_eq!(parts(&unread), ["general"]);
     // Neither asks anyone again whose sessions work like this already.
     assert_eq!(riley.json(&session).await["withoutAsking"], true);
+}
+
+#[tokio::test]
+async fn an_administrator_can_have_all_agents_on_a_machine_ask() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let sandbox = place.home.set_up_machine().await;
+    let start = async |prompt: &str| {
+        let session = place.start_in(&sandbox, prompt, json!({})).await;
+        let unread = choose(&place, &session, true, json!([])).await;
+        choose(&place, &session, true, as_read(&unread)).await;
+        session
+    };
+    let session =
+        start("shell: until [ -e go ]; do sleep 0.1; done\nshell: touch a\nsay: Done").await;
+    let quiet = start("say: Done").await;
+    let asks_first = place.start_in(&sandbox, "say: Done", json!({})).await;
+    turn(&place, &quiet, 0).await;
+    turn(&place, &asks_first, 0).await;
+    until(&place, &session, 0, |all| !of(all, "tool").is_empty()).await;
+    sleep(Duration::from_secs(1)).await;
+
+    let settings = &place.home.settings;
+    let turn_it = async |on: bool| {
+        let change = json!({ "mayWorkWithoutAsking": on });
+        done(alex.patch(settings, change).await).await;
+    };
+    // Riley can't.
+    let theirs = riley.patch(settings, json!({ "mayWorkWithoutAsking": false }));
+    assert_eq!(theirs.await.status(), StatusCode::FORBIDDEN);
+    for _ in 0..2 {
+        turn_it(false).await;
+    }
+    assert_eq!(alex.json(settings).await["mayWorkWithoutAsking"], false);
+    assert_eq!(
+        riley.json(&place.home.machine).await["mayWorkWithoutAsking"],
+        false
+    );
+    let off = "An administrator turned off working without asking on this machine.";
+    for one in [&session, &quiet, &asks_first] {
+        let shown = riley.json(one).await;
+        assert_eq!(shown["withoutAsking"], false, "{shown}");
+        assert_eq!(shown["mayWorkWithoutAsking"], false, "{shown}");
+        assert_eq!(shown["asksBecause"], off, "{shown}");
+    }
+    // Only those hear of it for whom something changed.
+    let changes = async |session: &str| {
+        let all = until(&place, session, 0, |all| !of(all, "ready").is_empty()).await;
+        let changes = of(&all, "without-asking").into_iter();
+        let changes =
+            changes.map(|one| (one["on"] == true, one["by"].as_str().unwrap().to_owned()));
+        changes.collect::<Vec<_>>()
+    };
+    let expected = [(true, "owner".to_owned()), (false, "administrator".into())];
+    assert_eq!(changes(&quiet).await, expected);
+    assert!(changes(&asks_first).await.is_empty());
+
+    // What runs goes on, and the next command asks.
+    place
+        .home
+        .inside(&sandbox, &format!("touch /workspace/{}/go", id(&session)))
+        .await;
+    let question = asks(&place, &session, 0).await;
+    assert_eq!(question["input"]["command"], "touch a");
+    let path = format!("{session}/without-asking");
+    let on = json!({ "withoutAsking": true });
+    let why = refused(riley.post(&path, on).await, StatusCode::CONFLICT).await;
+    assert!(why.contains(off), "{why}");
+
+    // Turning it on again starts nothing by itself.
+    turn_it(true).await;
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["state"], "asking", "{shown}");
+    assert_eq!(shown["mayWorkWithoutAsking"], true);
+    assert_eq!(shown["asksBecause"], off);
+    assert!(choose(&place, &session, true, json!([])).await.is_empty());
+    assert_eq!(riley.json(&session).await["asksBecause"], Value::Null);
+    turn(&place, &session, 0).await;
+
+    // Administrators learn of the machine, and never that there are sessions.
+    let log = format!("{:?}", audit(alex).await);
+    assert_eq!(
+        log.matches("Turned off working without asking").count(),
+        1,
+        "{log}"
+    );
+    assert_eq!(
+        log.matches("Let agents work without asking").count(),
+        1,
+        "{log}"
+    );
+    assert!(!log.to_lowercase().contains("session"), "{log}");
+}
+
+#[tokio::test]
+async fn an_agent_asks_again_where_it_reaches_more_than_its_owner_knows() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let session = place.start("say: Ready").await;
+    let ready = turn(&place, &session, 0).await;
+    set(&place, &session, true).await;
+    // As if this had changed in a way that nothing here noticed.
+    let database = &place.home.database;
+    database.run("UPDATE machines SET network = 'normal'").await;
+    place.prompt(&session, "shell: touch a\nsay: Done").await;
+    let after = last_number(&ready);
+    asks(&place, &session, after).await;
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["withoutAsking"], false, "{shown}");
+    assert_eq!(shown["state"], "asking");
+    let why = shown["asksBecause"].as_str().unwrap();
+    assert!(why.contains("haven't read yet"), "{why}");
+    // They only have to read what is new.
+    let unread = choose(&place, &session, true, json!([])).await;
+    assert_eq!(parts(&unread), ["network"]);
+    choose(&place, &session, true, as_read(&unread)).await;
+    let entries = turn(&place, &session, after).await;
+    assert_eq!(of(&entries, "settled")[0]["bySetting"], true);
+    assert_eq!(of(&entries, "without-asking")[0]["by"], "unread");
 }

@@ -36,7 +36,7 @@ export type Status = {
   user: { username: string; administrator: boolean; mayAddModels: boolean } | null
 }
 /** `direct` says whether new sandboxes there run directly on the host. */
-export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; full: Full | null; noAgents: string | null; room: number | null; share: OwnShare; personal: Personal[]; direct: boolean } & NetworkSettings
+export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; full: Full | null; noAgents: string | null; room: number | null; share: OwnShare; personal: Personal[]; direct: boolean; mayWorkWithoutAsking: boolean } & NetworkSettings
 /** Where all of the person's sessions on a machine work, once they set it up. */
 export type Personal = { id: string; name: string; direct: boolean; unavailable: string | null; full: Full | null }
 /** What the person may have on a machine, and has. */
@@ -689,6 +689,10 @@ export type Session = {
   background: string | null
   /** Whether its agents run everything by themselves, instead of asking first. */
   withoutAsking: boolean
+  /** Why they ask, if their owner didn't choose that. */
+  asksBecause: string | null
+  /** Whether their owner can choose the other. */
+  mayWorkWithoutAsking: boolean
 }
 /** What one agent of a plan does. Names stay after what they belong to is gone. */
 export type PlanTask = {

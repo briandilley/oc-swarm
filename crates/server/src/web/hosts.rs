@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     access::{Access, Grant, Holder, PersonOn},
+    agents::Agents,
     direct::ServerIs,
     hosts::{Host, Hosts, Machine, NetworkChange, Root, SandboxSettings, System},
     limits::{AgentSizeChange, LimitsChange, NEGATIVE, OwnShare, Share, SharesChange, TakenView},
@@ -420,10 +421,13 @@ struct MachineChange {
     shares: Option<SharesChange>,
     draining: Option<bool>,
     root: Option<Root>,
+    #[serde(rename = "mayWorkWithoutAsking")]
+    without_asking: Option<bool>,
 }
 
 async fn change_machine(
     State(hosts): State<Hosts>,
+    State(agents): State<Agents>,
     Administrator(by): Administrator,
     Ids((_, id)): Ids<(Uuid, Uuid)>,
     Body(change): Body<MachineChange>,
@@ -453,7 +457,7 @@ async fn change_machine(
         saved.or_problem("machine", "")?;
     }
     if let Some(chosen) = network {
-        let saved = hosts.set_network(&by, id, &chosen).await?;
+        let saved = hosts.set_network(&by, id, &chosen, agents.live()).await?;
         saved.or_problem("machine", "")?;
     }
     if change.limits.is_some() || change.shares.is_some() {
@@ -462,6 +466,10 @@ async fn change_machine(
     }
     if let Some(root) = change.root {
         hosts.set_root(&by, id, root).await?;
+    }
+    if let Some(on) = change.without_asking {
+        let done = hosts.let_work_without_asking(&by, id, on, agents.live());
+        done.await?;
     }
     if let Some(draining) = change.draining {
         hosts.drain_machine(&by, id, draining).await?;

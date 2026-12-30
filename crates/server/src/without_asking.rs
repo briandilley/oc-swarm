@@ -9,7 +9,16 @@ use swarm_protocol::ACCOUNTS;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-use crate::{history::add_entry, live::Update};
+use crate::{
+    audit::{Action, Entry},
+    history::add_entry,
+    hosts::{Hosts, lock_machine},
+    identity::SignedIn,
+    live::{Live, Update},
+};
+
+pub const TURNED_OFF: &str = "An administrator turned off working without asking on this machine.";
+const UNREAD: &str = "You haven't read yet what working without asking means on this machine.";
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -60,9 +69,39 @@ pub struct Read {
     version: i32,
 }
 
+/// Who or what decides whether an agent asks.
+#[derive(Clone, Copy)]
+pub enum By {
+    /// The owner of its session, in this browser or on this device.
+    Owner(Uuid),
+    Swarm(Because),
+}
+
+/// Why an agent asks, although its owner didn't choose that.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum Because {
+    /// Turned it off for its machine.
+    Administrator,
+    /// The owner hasn't read what it means there.
+    Unread,
+}
+
+impl Because {
+    pub fn explain(self) -> &'static str {
+        match self {
+            Self::Administrator => TURNED_OFF,
+            Self::Unread => UNREAD,
+        }
+    }
+}
+
 /// Where the agent of a session works, as far as it matters here.
 #[derive(Clone, Copy, Default, sqlx::FromRow)]
 pub struct Place {
+    /// Whether its machine lets agents work like this.
+    pub allowed: bool,
     /// Whether it has the normal network, or may have it.
     normal: bool,
     /// Whether that is directly on a host.
@@ -73,7 +112,8 @@ impl Place {
     pub async fn of(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Self> {
         // A sandbox keeps its network until it starts again, so either may count.
         let place = sqlx::query_as(
-            "SELECT coalesce(b.backend = $2, false) AS direct,
+            "SELECT coalesce(m.may_work_without_asking, false) AS allowed,
+                 coalesce(b.backend = $2, false) AS direct,
                  b.id IS NOT NULL AND (b.network_unknown OR b.backend = $2
                      OR coalesce(b.network, m.network) IS NULL
                      OR b.network IS NOT DISTINCT FROM 'normal'
@@ -153,14 +193,116 @@ pub async fn unread(
     Ok(missing.collect())
 }
 
+/// Why an agent can't go on without asking, although its owner chose that. The machine may have changed
+/// since. A new version of a text doesn't count, because only new sessions need that.
+async fn why_not(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Option<Because>> {
+    let place = Place::of(change, session).await?;
+    if !place.allowed {
+        return Ok(Some(Because::Administrator));
+    }
+    let read: Vec<Part> = sqlx::query_scalar(
+        "SELECT part FROM read_warnings
+         WHERE user_id = (SELECT owner_id FROM sessions WHERE id = $1)",
+    )
+    .bind(session)
+    .fetch_all(change)
+    .await?;
+    let is_new = |one: &Warning| place.has(one.part) && !read.contains(&one.part);
+    Ok(WARNINGS.iter().any(is_new).then_some(Because::Unread))
+}
+
+/// Has the agent of a session that is locked ask again if it has to. Returns whether it goes on without
+/// that.
+pub async fn check(
+    change: &mut PgConnection,
+    session: Uuid,
+) -> sqlx::Result<(bool, Option<Update>)> {
+    let on: bool = sqlx::query_scalar("SELECT without_asking FROM sessions WHERE id = $1")
+        .bind(session)
+        .fetch_one(&mut *change)
+        .await?;
+    if !on {
+        return Ok((false, None));
+    }
+    let Some(because) = why_not(change, session).await? else {
+        return Ok((true, None));
+    };
+    let added = set(change, session, false, By::Swarm(because)).await?;
+    Ok((false, added))
+}
+
+/// The same for all sessions on a machine that was changed in this transaction, which has locked it. Show
+/// what this returns on open pages afterward.
+pub async fn check_all_on(
+    change: &mut PgConnection,
+    machine: Uuid,
+) -> sqlx::Result<Vec<(Uuid, Update)>> {
+    let sessions: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM sessions WHERE machine_id = $1 AND without_asking ORDER BY id FOR UPDATE",
+    )
+    .bind(machine)
+    .fetch_all(&mut *change)
+    .await?;
+    let mut all = Vec::new();
+    for session in sessions {
+        let (_, added) = check(change, session).await?;
+        all.extend(added.map(|added| (session, added)));
+    }
+    Ok(all)
+}
+
+/// Keeps a machine as it is until the end of the change. Comes before its sessions are locked, as when an
+/// administrator changes it.
+pub async fn hold_machine(change: &mut PgConnection, machine: Option<Uuid>) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1 FROM machines WHERE id = $1 FOR SHARE")
+        .bind(machine)
+        .execute(change)
+        .await?;
+    Ok(())
+}
+
+impl Hosts {
+    /// Lets people choose that their agents work without asking there, or has all of them ask again.
+    /// Turning it on once more starts nothing by itself.
+    pub async fn let_work_without_asking(
+        &self,
+        by: &SignedIn,
+        machine: Uuid,
+        on: bool,
+        live: &Live,
+    ) -> sqlx::Result<()> {
+        let mut change = self.pool().begin().await?;
+        let found = lock_machine(&mut change, machine).await?;
+        let Some(found) = found.filter(|found| found.may_work_without_asking != on) else {
+            return Ok(());
+        };
+        sqlx::query("UPDATE machines SET may_work_without_asking = $2 WHERE id = $1")
+            .bind(machine)
+            .bind(on)
+            .execute(&mut *change)
+            .await?;
+        let action = match on {
+            true => Action::WithoutAskingOn,
+            false => Action::WithoutAskingOff,
+        };
+        // Nothing about sessions, because administrators don't learn that there are any.
+        let entry = Entry::new(action).by(&by.username).about(&found.name);
+        entry.record(&mut *change).await?;
+        let added = check_all_on(&mut change, machine).await?;
+        change.commit().await?;
+        live.tell_all(added);
+        Ok(())
+    }
+}
+
 /// Changes it for a session that is locked, and says so in the conversation. If it doesn't ask any more,
 /// that also answers what it asks right now. Only a person can answer about shared tools and what isn't
-/// known here, and an agent that has to stop gets no answers. `by` is the browser or device of its owner.
+/// known here, and an agent that has to stop gets no answers.
 pub async fn set(
     change: &mut PgConnection,
     session: Uuid,
     on: bool,
-    by: Uuid,
+    by: By,
 ) -> sqlx::Result<Option<Update>> {
     if on {
         sqlx::query(
@@ -175,27 +317,40 @@ pub async fn set(
         .execute(&mut *change)
         .await?;
     }
-    let changed = sqlx::query(
-        "UPDATE sessions SET without_asking = $2 WHERE id = $1 AND without_asking <> $2",
+    let because = match by {
+        By::Owner(_) => None,
+        By::Swarm(because) => Some(because),
+    };
+    let was: bool = sqlx::query_scalar(
+        "UPDATE sessions s SET without_asking = $2, asks_because = $3
+         FROM (SELECT id, without_asking AS was FROM sessions WHERE id = $1) before
+         WHERE s.id = before.id RETURNING was",
     )
     .bind(session)
     .bind(on)
-    .execute(&mut *change)
+    .bind(because)
+    .fetch_one(&mut *change)
     .await?;
-    if changed.rows_affected() == 0 {
+    if was == on {
         return Ok(None);
     }
-    let device: Option<String> = sqlx::query_scalar("SELECT device FROM sign_ins WHERE id = $1")
-        .bind(by)
-        .fetch_optional(&mut *change)
-        .await?
-        .flatten();
     let at = OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .unwrap_or_default();
-    let mut entry = json!({ "type": "without-asking", "on": on, "by": "owner", "at": at });
-    if let Some(device) = device {
-        entry["device"] = device.into();
+    let mut entry = json!({ "type": "without-asking", "on": on, "at": at });
+    match by {
+        By::Swarm(because) => entry["by"] = json!(because),
+        By::Owner(sign_in) => {
+            entry["by"] = "owner".into();
+            let device: Option<Option<String>> =
+                sqlx::query_scalar("SELECT device FROM sign_ins WHERE id = $1")
+                    .bind(sign_in)
+                    .fetch_optional(&mut *change)
+                    .await?;
+            if let Some(device) = device.flatten() {
+                entry["device"] = device.into();
+            }
+        }
     }
     add_entry(change, session, None, entry).await
 }
@@ -206,7 +361,14 @@ mod tests {
 
     #[test]
     fn the_short_line_has_the_facts_of_its_place() {
-        let line = |normal, direct| Place { normal, direct }.in_short();
+        let line = |normal, direct| {
+            Place {
+                allowed: true,
+                normal,
+                direct,
+            }
+            .in_short()
+        };
         assert_eq!(line(false, false), "It runs every command by itself");
         assert_eq!(
             line(true, false),
