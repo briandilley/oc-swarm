@@ -2688,7 +2688,7 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await expect(own.getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 })
   await press(riley, "Reset Personal sandbox")
   await expect(dialog(riley)).toContainText("also those that Git ignores, such as .env")
-  await expect(dialog(riley)).toContainText("such as sign-ins, installed tools and settings")
+  await expect(dialog(riley)).toContainText("such as sign-ins, installed tools, system packages and settings")
   const lost = dialog(riley).getByRole("row")
   await expect(lost).toHaveCount(3, { timeout: 30_000 })
   await expect(lost.nth(1)).toContainText("1 file not committed, 1 commit not pushed")

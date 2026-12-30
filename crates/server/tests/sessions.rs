@@ -3629,6 +3629,9 @@ async fn an_agent_stops_when_its_owner_stops_the_sandbox() {
 #[tokio::test]
 async fn an_agent_waits_for_a_sandbox_that_crashed() {
     let place = Place::new().await;
+    // Containers of root start in `/`, which can't be broken like the folder below.
+    let ordinary = json!({ "root": "off" });
+    done(place.home.alex.patch(&place.home.settings, ordinary).await).await;
     let work = "shell: sleep 4240\nread: /etc/hostname\nsay: Went on";
     let session = place.start(work).await;
     let sandbox = place.sandbox(&session).await;
