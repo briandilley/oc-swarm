@@ -79,8 +79,7 @@ A **host** is a computer that runs agents. It needs systemd and Docker.
    oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
    ```
 
-4. It downloads the host's program and asks for the code. Then it gets the image that sandboxes start from, about 175 MB, and the
-   host's page says **Online**.
+4. It downloads the host's program and asks for the code. The host's page then says **Online**.
 
 It starts with the computer from now on. Repeat this for each Linux computer that you want to add.
 
@@ -113,7 +112,8 @@ People don't choose a host, but one of its **machines**, such as "Linux containe
    ![A new machine, with nothing chosen yet](../pictures/setup-machine.png)
 
 2. Next to **Sandboxes**, press **Set up**. Docker, an image and [a script that adds tools](hosts.md#the-image-and-its-script) are filled in. Choose how many
-   CPU cores and how much memory each sandbox gets, and press **Save**.
+   CPU cores and how much memory each sandbox gets, and press **Save**. Once you have
+   chosen the network too, the host downloads about 500 MB for this, and the first sandbox waits some minutes for it.
 
    ![Docker, with the image debian:13 and the standard script](../pictures/setup-machine-sandboxes.png)
 

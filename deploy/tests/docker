@@ -18,7 +18,6 @@ case "$*" in
   "ps "*) ;;
   # As a registry does with a login that isn't valid any more.
   "pull "*) if [ -e "$here/old-login" ] && [ -z "${DOCKER_CONFIG-}" ]; then echo "Error response from daemon: denied: denied" >&2; exit 1; fi
-    [ ! -e "$here/private" ] || { echo "Error response from daemon: unauthorized" >&2; exit 1; }
     for last; do :; done; touch "$(image "$last")" ;;
   "tag "*) cp "$(image "$2")" "$(image "$3")" ;;
   "image rm "*)

@@ -208,18 +208,6 @@ fails "is a host already, of the swarm at $server" '' https://192.168.1.20:8443
 says "To update its worker: oc-swarm update"
 says_not "sudo"
 
-step "a saved login that the registry refuses"
-rm "$here/images/swarm-tools"
-touch "$here/old-login" "$here/private"
-fails "The image swarm-tools can't be downloaded" ''
-says "denied: denied"
-says_not "docker logout"
-rm "$here/private"
-works ''
-says "ghcr.io refused the login that Docker has saved for it, so this went without one."
-[ -e "$here/images/swarm-tools" ] || wrong "there is no image swarm-tools"
-rm "$here/old-login"
-
 step "an update, with a sandbox, while other work uses another Docker"
 touch "$here/containers/one"
 echo "unix://$here/other.sock" > "$here/context"
