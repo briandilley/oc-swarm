@@ -1,41 +1,40 @@
-import { Alert, Button, Group, List as Points, Loader, Modal, Stack, Text } from "@mantine/core"
+import { Alert, Button, Group, List as Points, Loader, Modal, Stack, Table, Text } from "@mantine/core"
 import { useState } from "react"
 import { useParams } from "react-router"
 
 import { Problem, request, useApi, useChange } from "../api"
-import { Page, Section, ToCopy, When } from "../parts"
+import { List, Page, Section, ToCopy, When } from "../parts"
 import { otherShown, type Previews, TabTrouble, useShownElsewhere, useTabs, Warning } from "./ports"
 
 export type Shared = { id: string; sandboxId: string; port: number; endsAt: string }
-type Invitation = { sandboxId: string; by: string; own: boolean; port: number; running: boolean; endsAt: string }
+type Invitation = { sandboxId: string; by: string; own: boolean; port: number; ready: boolean; endsAt: string }
 
-/** Lets the owner of a sandbox show one of its ports to others, and take that back. */
-export function ShareButton({ sandbox, port, size = "compact-xs" }: { sandbox: string; port: number; size?: string }) {
+export type Sharing = ReturnType<typeof useSharing>
+
+/** Lets the owner of a sandbox show its ports to others, and take that back. The dialog has a link that nobody can get again,
+ * so it belongs where nothing that comes and goes takes it away. */
+export function useSharing(sandbox: string | undefined) {
   const { data } = useApi<Shared[]>("/shared-previews")
-  const [asks, setAsks] = useState(false)
+  const [port, setPort] = useState<number>()
   const [link, setLink] = useState<string>()
-  const shared = data?.find((one) => one.sandboxId === sandbox && one.port === port)
-  const share = useChange(() => request<{ link: string }>("POST", `/sandboxes/${sandbox}/shared-previews`, { port }), {
+  const all = data?.filter(({ sandboxId }) => sandboxId === sandbox)
+  const share = useChange((port: number) => request<{ link: string }>("POST", `/sandboxes/${sandbox}/shared-previews`, { port }), {
     done: ({ link }) => setLink(link),
   })
   const close = () => {
-    setAsks(false)
+    setPort(undefined)
     setLink(undefined)
   }
   const stop = useChange((id: string) => request("DELETE", `/shared-previews/${id}`), { done: close })
-  if (!data) return null
-  return (
-    <>
-      <Button
-        size={size}
-        variant={shared ? "light" : "default"}
-        style={{ flexShrink: 0 }}
-        aria-label={shared ? `Port ${port} is shared` : `Share port ${port}`}
-        onClick={() => setAsks(true)}
-      >
-        {shared ? "Shared" : "Share"}
-      </Button>
-      <Modal opened={asks} onClose={close} title={shared || link ? `Port ${port} is shared` : `Share port ${port}?`} closeOnClickOutside={!link}>
+  const shared = all?.find((one) => one.port === port)
+  const dialog = (
+    <Modal
+      opened={port !== undefined}
+      onClose={close}
+      title={shared || link ? `Port ${port} is shared` : `Share port ${port ?? ""}?`}
+      closeOnClickOutside={!link}
+    >
+      {port !== undefined && (
         <Stack>
           {link ? (
             <>
@@ -53,7 +52,9 @@ export function ShareButton({ sandbox, port, size = "compact-xs" }: { sandbox: s
               <Text fw={500}>Anyone with an account on this server who has the link can open your site. Nobody else can.</Text>
               <Points size="sm" spacing="xs">
                 <Points.Item>They use your real running site. What they submit, change or delete there happens in your sandbox.</Points.Item>
-                <Points.Item>They see whatever answers on this port, now or later. They don't get your conversation, files, terminal or other ports.</Points.Item>
+                <Points.Item>
+                  They see whatever answers on this port, now or later. They don't get your conversation, files, terminal or other ports.
+                </Points.Item>
                 <Points.Item>It lasts until you stop sharing, but at most 7 days.</Points.Item>
                 <Points.Item>It only works while your sandbox and the site run. Visitors don't keep the sandbox awake.</Points.Item>
               </Points>
@@ -74,15 +75,66 @@ export function ShareButton({ sandbox, port, size = "compact-xs" }: { sandbox: s
                 <Button variant="default" onClick={close}>
                   Cancel
                 </Button>
-                <Button loading={share.isPending} onClick={() => share.mutate()}>
+                <Button loading={share.isPending} onClick={() => share.mutate(port)}>
                   Share
                 </Button>
               </>
             )}
           </Group>
         </Stack>
-      </Modal>
-    </>
+      )}
+    </Modal>
+  )
+  return { all, ask: setPort, dialog }
+}
+
+export function ShareButton({ sharing, port, size = "compact-xs" }: { sharing: Sharing; port: number; size?: string }) {
+  if (!sharing.all) return null
+  const shared = sharing.all.some((one) => one.port === port)
+  return (
+    <Button
+      size={size}
+      variant={shared ? "light" : "default"}
+      style={{ flexShrink: 0 }}
+      aria-label={shared ? `Port ${port} is shared` : `Share port ${port}`}
+      onClick={() => sharing.ask(port)}
+    >
+      {shared ? "Shared" : "Share"}
+    </Button>
+  )
+}
+
+/** Also while the sandbox doesn't run, because its owner has to be able to stop sharing at any time. */
+export function SharedPorts({ sandbox }: { sandbox: string }) {
+  const { data } = useApi<Shared[]>("/shared-previews")
+  const stop = useChange((id: string) => request("DELETE", `/shared-previews/${id}`))
+  const all = data?.filter(({ sandboxId }) => sandboxId === sandbox)
+  if (!all?.length) return null
+  return (
+    <Section title="Shared ports" about="Anyone with an account on this server who has the link can open these while the sandbox runs.">
+      <List head={["Port", "Ends", ""]}>
+        {all.map(({ id, port, endsAt }) => (
+          <Table.Tr key={id}>
+            <Table.Td>{port}</Table.Td>
+            <Table.Td>
+              <When at={endsAt} />
+            </Table.Td>
+            <Table.Td ta="right">
+              <Button
+                size="compact-xs"
+                color="red"
+                variant="light"
+                aria-label={`Stop sharing port ${port}`}
+                loading={stop.isPending && stop.variables === id}
+                onClick={() => stop.mutate(id)}
+              >
+                Stop sharing
+              </Button>
+            </Table.Td>
+          </Table.Tr>
+        ))}
+      </List>
+    </Section>
   )
 }
 
@@ -122,12 +174,12 @@ export function SharedPreviewPage() {
         </>
       }
     >
-      <Section title={data.running ? `Open port ${data.port}?` : "Not now"}>
+      <Section title={data.ready ? `Open port ${data.port}?` : "Not now"}>
         {!previews.data.available ? (
           <Text>This server can't show previews.</Text>
-        ) : !data.running ? (
-          <Alert color="yellow" title="It isn't running right now">
-            {data.own ? "Start your sandbox and the site first." : `Only ${data.by} can start it. This page notices when it runs.`}
+        ) : !data.ready ? (
+          <Alert color="yellow" title="It can't be opened right now">
+            {data.own ? "Start your sandbox first." : `Its sandbox probably doesn't run, and only ${data.by} can start it.`} This page notices when it works.
           </Alert>
         ) : open ? (
           <>

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react"
 
 import { client, request, type Sandbox, useApi, useChange } from "../api"
 import { Empty, List, Section } from "../parts"
-import { ShareButton, type Shared } from "./shared-previews"
+import { ShareButton, useSharing } from "./shared-previews"
 
 export type Listening = { ports: { number: number; command: string }[]; more: boolean }
 export type Previews = {
@@ -31,14 +31,12 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
   const { show } = tabs
   const own = previews?.open.filter(({ sandboxId }) => sandboxId === sandbox.id) ?? []
   const close = useChange((id: string) => request("DELETE", `/previews/${id}`))
-
-  const shared = useApi<Shared[]>("/shared-previews").data?.filter(({ sandboxId }) => sandboxId === sandbox.id) ?? []
-
+  const sharing = useSharing(sandbox.id)
   const listed = data?.ports ?? []
-  const waiting = [...new Set([...own, ...shared].map(({ port }) => port))].filter((port) => !listed.some(({ number }) => number === port))
+  const waiting = own.filter(({ port }) => !listed.some(({ number }) => number === port))
   const rows = [
     ...listed.map(({ number, command }) => ({ number, program: command ? <Code>{command}</Code> : <Dimmed>Unknown</Dimmed> })),
-    ...waiting.map((port) => ({ number: port, program: <Dimmed>Nothing answers here now. The preview keeps trying.</Dimmed> })),
+    ...waiting.map(({ port }) => ({ number: port, program: <Dimmed>Nothing answers here now. The preview keeps trying.</Dimmed> })),
   ].sort((a, b) => a.number - b.number)
   return (
     <Section
@@ -65,7 +63,7 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
                       <Badge variant="light" color="green">
                         Open
                       </Badge>
-                      <ShareButton sandbox={sandbox.id} port={number} />
+                      <ShareButton sharing={sharing} port={number} />
                       <Button size="compact-xs" variant="default" aria-label={`Show port ${number}`} onClick={() => show.mutate(number)}>
                         Show
                       </Button>
@@ -76,7 +74,7 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
                   ) : (
                     previews?.available && (
                       <Group gap="xs" justify="flex-end">
-                        <ShareButton sandbox={sandbox.id} port={number} />
+                        <ShareButton sharing={sharing} port={number} />
                         <Button size="compact-xs" variant="default" aria-label={`Open port ${number}`} onClick={() => setAsks(number)}>
                           Open
                         </Button>
@@ -99,6 +97,7 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
           This server can't show previews yet, because it has a domain and they need another one. An administrator sets SWARM_PREVIEW_NAME, as the guide about domains says. In OpenCode, /swarm-ports works without it.
         </Text>
       )}
+      {sharing.dialog}
       {previews?.available && !error && <Other open={setAsks} />}
       {previews && <TabTrouble tabs={tabs} previews={previews} mt="md" />}
       <Modal opened={asks !== undefined} onClose={() => setAsks(undefined)} title={`Open a preview of port ${asks ?? ""}?`}>

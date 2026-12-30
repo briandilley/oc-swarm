@@ -818,7 +818,7 @@ async fn only_people_with_the_link_open_a_shared_port() {
     let expected = [
         ("by", json!("riley")),
         ("own", json!(false)),
-        ("running", json!(true)),
+        ("ready", json!(true)),
     ];
     for (name, value) in expected {
         assert_eq!(invitation[name], value, "{invitation}");
@@ -888,10 +888,10 @@ async fn a_shared_port_ends_with_what_it_depends_on() {
     done(riley.patch(&sandbox, json!({ "running": false })).await).await;
     cut(busy).await;
     home.wait_until(&sandbox, "stopped").await;
-    assert_eq!(alex.json(&link).await["running"], false);
+    assert_eq!(alex.json(&link).await["ready"], false);
     let answer = alex.post(&link, Value::Null).await;
     let problem = refused(answer, StatusCode::CONFLICT).await;
-    assert!(problem.contains("isn't running"), "{problem}");
+    assert!(problem.contains("right now"), "{problem}");
     assert_eq!(riley.json(&sandbox).await["state"], "stopped");
     let start = async || {
         done(riley.patch(&sandbox, json!({ "running": true })).await).await;

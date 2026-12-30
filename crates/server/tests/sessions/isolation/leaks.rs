@@ -23,8 +23,10 @@ async fn readable(place: &Place, by: &Work, except: &[&str]) -> Vec<(String, Str
         "GET /api/people/usage?days=30",
     ];
     for route in own.chain(&of_administrators) {
-        // One isn't for reading, and the other says nothing without a cookie, see `accounts.rs`.
-        let is_other = route.ends_with("/web-socket") || route.ends_with("/linked-account");
+        // One isn't for reading, one says nothing without a cookie, see `accounts.rs`, and one needs the secret
+        // of a link, see `previews.rs`.
+        let others = ["/web-socket", "/linked-account", "/{link}"];
+        let is_other = others.iter().any(|end| route.ends_with(end));
         if !route.starts_with("GET ") || is_other || except.iter().any(|one| route.contains(one)) {
             continue;
         }

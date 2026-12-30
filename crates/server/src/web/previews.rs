@@ -737,9 +737,9 @@ fn from_the_preview(request: &Request, origin: &str, web_socket: bool, within: W
 }
 
 const LINK_USED: &str = "This link doesn't work any more. Open the preview again on the page of the \
-    session or its sandbox.";
+    session or its sandbox, or with the link that someone shared with you.";
 const CLOSED: &str = "This preview is closed, or it isn't open in this tab. Open it again on the page of the session \
-    or its sandbox.";
+    or its sandbox, or with the link that someone shared with you.";
 const ONLY_IN_A_TAB: &str = "Your browser can't show the preview here. Choose \"Open in tab\" on the page of \
     the session.";
 /// What our own small pages may do.

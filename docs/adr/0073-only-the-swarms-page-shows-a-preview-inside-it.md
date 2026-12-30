@@ -67,6 +67,7 @@ in the frame, the page says so and offers a tab.
   on until Riley notices that nothing appears in the conversation. The page around it can neither prevent nor
   notice that. After five seconds without a click or a key in there, Chromium refuses. The warning says so.
 - A browser that doesn't say where requests come from only shows previews in a tab.
-- One sandbox at a time, only for its owner, and the ways a preview ends are as before. A page takes its frame away when the preview
+- One sandbox at a time, only for its owner, and the ways a preview ends are as before. What others get through
+  [a shared link](0074-people-share-a-preview-with-a-link.md) never opens inside the page. A page takes its frame away when the preview
   closes, also if nobody looks at that page. If only the session ends, it does so once someone looks. It hears at once if another page of the same browser shows another
   sandbox, and otherwise asks the server every few seconds. Browsers slow that down for pages that nobody looks at.

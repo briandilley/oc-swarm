@@ -142,7 +142,8 @@ that port, but not your conversation, files, terminal or other ports.
 
 They see that you shared it and what a preview can do, and then choose **Open preview**. It opens in a tab.
 
-Choose **Shared** and then **Stop sharing** to end it. That closes it for everyone at once, and your own preview goes on. It also ends
+Choose **Shared** and then **Stop sharing** to end it. The sandbox's page also lists what you share under **Shared ports**, even while
+the sandbox doesn't run. That closes it for everyone at once, and your own preview goes on. It also ends
 after 7 days, or if you lose access to the machine. It only works while your sandbox and the site run. Visitors can't start
 your sandbox, and don't keep it from falling asleep.
 
