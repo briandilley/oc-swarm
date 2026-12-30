@@ -84,7 +84,9 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
       <Facts
         facts={[
           ["Status", <SandboxState sandbox={sandbox} offline={machine?.state === "offline"} />],
-          sandbox.direct ? ["Runs", ABOUT_DIRECT] : ["Image", sandbox.image],
+          sandbox.direct
+            ? ["Runs", ABOUT_DIRECT]
+            : ["Image", sandbox.earlierSetup ? `${sandbox.image}, with earlier tools. ${EARLIER_TOOLS}` : sandbox.image],
           ...(machine ? [["Network", <Network sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode]] : []),
           ...(sandbox.root !== null && !sandbox.direct ? [["System packages", aboutPackages(sandbox)] satisfies [string, ReactNode]] : []),
           ...connections.map(
@@ -123,6 +125,10 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
     </Page>
   )
 }
+
+/** Its owner may miss what an administrator just added. */
+const EARLIER_TOOLS =
+  "The script that adds them had failed when this sandbox was made. Once an administrator has fixed it, a reset gives you the new ones."
 
 const aboutPackages = ({ root, rootProblem, resetChangesRoot }: Sandbox) =>
   root

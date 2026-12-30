@@ -703,7 +703,19 @@ test("Riley uses a sandbox", async () => {
   await expect(sections.first()).toHaveAccessibleName("Settings")
   await alex.screenshot({ path: "test-results/machine-new.png" })
   await press(alex, "Set up sandboxes")
-  await expect(dialog(alex).getByLabel("Image")).toHaveValue("swarm-tools")
+  // The standard setup is filled in, and has everything that agents need.
+  await expect(dialog(alex).getByLabel("Image")).toHaveValue("debian:13")
+  const script = dialog(alex).getByRole("textbox", { name: "Script" })
+  await expect(script).toHaveValue(/apt-get install/)
+  await expect(dialog(alex).getByText("so leave out passwords and keys")).toBeVisible()
+  await expect(dialog(alex).getByText("The script can reach the whole internet")).toBeVisible()
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/machine-setup.png", fullPage: true })
+  await expect(dialog(alex).getByRole("button", { name: "Use the standard setup" })).toHaveCount(0)
+  await script.fill("")
+  await dialog(alex).getByRole("button", { name: "Use the standard setup" }).click()
+  await expect(script).toHaveValue(/apt-get install/)
+  await script.fill("")
   await fill(alex, "Image", "alpine:3.20", "Save")
   await expect(alex.getByText("Docker, alpine:3.20.")).toBeVisible()
   await expect(sections.first()).toHaveAccessibleName("Settings")
@@ -1089,6 +1101,93 @@ test("Alex opens a machine's network and closes it again", async () => {
   await press(riley, "Delete")
   await dialog(riley).getByRole("button", { name: "Delete" }).click()
   await heading(riley, "Linux containers")
+})
+
+test("Alex has an image set up with a script", async () => {
+  const [host] = await (await alex.request.get("/api/hosts")).json()
+  const headers = { "sec-fetch-site": "same-origin" }
+  const made = await alex.request.post(`/api/hosts/${host.id}/machines`, { data: { name: "With tools", system: "linux" }, headers })
+  expect(made.ok()).toBe(true)
+  await alex.goto(`/hosts/${host.id}`)
+  await alex.getByRole("link", { name: "With tools" }).click()
+  await alex.getByRole("combobox", { name: "Person or group" }).click()
+  await alex.getByRole("option", { name: "Family" }).click()
+  await press(alex, "Give access")
+  const settings = alex.getByRole("region", { name: "Settings" })
+  const change = async (script: string) => {
+    await press(alex, "Set up sandboxes")
+    await dialog(alex).getByLabel("Image").fill("alpine:3.20")
+    await fill(alex, "Script", script, "Save", "textbox")
+    await expect(dialog(alex)).toHaveCount(0)
+  }
+  await change("echo of-the-script; echo made > /made")
+  await expect(settings.getByText("The host sets it up once you choose a network.")).toBeVisible()
+  await press(alex, "Choose network")
+  await dialog(alex).getByRole("radio", { name: "Through the proxy" }).check()
+  await dialog(alex).getByRole("button", { name: "Save" }).click()
+  await expect(settings.getByText(/^Ready since .*\. That took \d+ s, and it has \d+/)).toBeVisible({ timeout: 90_000 })
+  // Alpine has no Git, which most sessions need.
+  await expect(settings.getByRole("alert")).toContainText("This image has no git")
+  await expect(settings.getByRole("alert")).toContainText("Sessions can't clone repositories or show changes without git.")
+  await alex.screenshot({ path: "test-results/image-ready.png", fullPage: true })
+
+  // The script counts for new sandboxes, and a failed one leaves the last image that worked.
+  const inside = async (name: string, state: RegExp) => {
+    await riley.goto("/")
+    await riley.getByRole("link", { name: "With tools" }).click()
+    await press(riley, "Create sandbox")
+    await fill(riley, "Name", name, "Create sandbox")
+    await riley.getByRole("link", { name, exact: true }).click()
+    await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 60_000 })
+    await expect(riley.getByText(state)).toBeVisible()
+    await riley.getByRole("textbox", { name: "Command" }).fill("cat /made")
+    await riley.getByRole("textbox", { name: "Command" }).press("Enter")
+    await expect(riley.getByRole("article", { name: "cat /made" }).getByText("made", { exact: true })).toBeVisible()
+  }
+  await inside("Before", /^alpine:3\.20$/)
+  await change("echo of-the-script; echo 'no package <b>foo</b>' >&2; exit 4")
+  const failed = settings.getByRole("alert").filter({ hasText: "The image couldn't be set up" })
+  await expect(failed).toBeVisible({ timeout: 90_000 })
+  await expect(failed).toContainText("New sandboxes get the last image that worked, with the tools from before your change.")
+  await expect(failed.getByRole("region", { name: "The end of what the script said" })).toContainText("no package <b>foo</b>")
+  await alex.screenshot({ path: "test-results/image-failed.png", fullPage: true })
+  await inside("After", /^alpine:3\.20, with earlier tools\. .* a reset gives you the new ones\.$/)
+  await riley.screenshot({ path: "test-results/sandbox-earlier-tools.png", fullPage: true })
+  await expect(riley.getByText("of-the-script")).toHaveCount(0)
+
+  // Run again helps if only something outside was broken.
+  await press(alex, "Set up the image again")
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/image-again.png" })
+  await dialog(alex).getByRole("button", { name: "Run again" }).click()
+  await expect(failed).toBeVisible({ timeout: 90_000 })
+
+  // After an update that brought another standard script.
+  const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\/[^/]+$/.test(url.pathname)
+  await alex.route(isMachine, async (route) => {
+    const response = await route.fetch()
+    const machine = await response.json()
+    const script = "set -e\napt-get update\napt-get install -y git"
+    const progress = { ...machine.setup?.progress, state: "ready", problem: "", output: "", missing: [] }
+    const setup = { ...machine.setup, script, usesEarlier: false, standardChanged: true, standard: { image: "debian:13", script: `${script} jq` }, progress }
+    await route.fulfill({ response, json: { ...machine, setup } })
+  })
+  await alex.reload()
+  const changed = settings.getByRole("alert").filter({ hasText: "The standard script has changed since" })
+  await changed.getByRole("button", { name: "Show the difference" }).click()
+  await expect(changed.getByRole("region", { name: "The difference" })).toHaveText("  set -e\n  apt-get update\n- apt-get install -y git\n+ apt-get install -y git jq")
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/image-standard-changed.png", fullPage: true })
+  // The page asks again all the time.
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
+
+  await alex.reload()
+  await settings.getByRole("button", { name: "Remove", exact: true }).click()
+  await dialog(alex).getByRole("button", { name: "Remove" }).click()
+  await expect(alex.getByRole("link", { name: "With tools" })).toHaveCount(0)
+  await alex.getByRole("link", { name: "Linux containers" }).click()
+  await riley.goto("/")
+  await riley.getByRole("link", { name: "Linux containers" }).click()
 })
 
 test("Riley looks through, downloads and uploads files", async () => {

@@ -80,6 +80,8 @@ export type Sandbox = {
   rootProblem: string
   /** That would be different after a reset. */
   resetChangesRoot: boolean
+  /** Its machine's script had failed when it was made, so it has the tools from before. */
+  earlierSetup: boolean
   /** What ran in it before it fell asleep, in words. */
   endedPrograms: string | null
   /** When it goes to sleep without use, and until when its owner keeps it running anyway. Null if it
@@ -172,7 +174,30 @@ export type Backend = {
 export type SandboxSettings = { backend: string | null; image: string; cpuMillis: number; memoryMb: number }
 /** With `auto`, agents are only root where the host has nothing against it. */
 export type RootChoice = "auto" | "on" | "off"
-
+/** What a machine's host does with the image before sandboxes are made from it. Only containers have a script. */
+export type ImageSetup = {
+  script: string
+  /** What new machines start with. */
+  standard: { image: string; script: string }
+  /** Whether a newer version of the swarm brought another one since somebody saved this script. */
+  standardChanged: boolean
+  /** Null if the host hasn't said anything yet. */
+  progress: {
+    state: "waiting" | "downloading" | "running" | "saving" | "ready" | "failed"
+    since: string
+    problem: string
+    /** The end of what a script said that failed. Nobody can trust it. */
+    output: string
+    /** About what new sandboxes are made from now. All null if there is nothing yet. */
+    madeAt: string | null
+    seconds: number | null
+    sizeBytes: number | null
+    missing: ("git" | "ca-certificates")[] | null
+  } | null
+  /** Its script failed, so new sandboxes are made from the last image that worked. */
+  usesEarlier: boolean
+  needsUpdate: boolean
+}
 export type MachineSetup = {
   id: string
   hostId: string
@@ -226,6 +251,8 @@ export type Host = {
   backends: Backend[]
   online: boolean
   usage: Usage | null
+  /** What scripts of its machines added to their images, on its disk. Null until it says so. */
+  setupsBytes: number | null
 } & Limits &
   AgentSize &
   SleepTimes
@@ -333,7 +360,7 @@ export type AgentText = {
 }
 /** What a session's agent was told, or why nothing. */
 export type Told = { told: string; why: null } | { told: null; why: string }
-export type MachineSettings = MachineSetup & { host: Host; access: { holder: string; name: string }[]; people: PersonOn[] }
+export type MachineSettings = MachineSetup & { setup: ImageSetup; host: Host; access: { holder: string; name: string }[]; people: PersonOn[] }
 export type Person = {
   id: string
   username: string

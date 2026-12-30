@@ -13,7 +13,6 @@ import {
   Table,
   Text,
   Textarea,
-  TextInput,
 } from "@mantine/core"
 import { useDisclosure } from "@mantine/hooks"
 import { modals } from "@mantine/modals"
@@ -68,6 +67,7 @@ import {
 import { WhoCanUse } from "./access"
 import { aboutText } from "./agent-text"
 import { DirectIsOff, DirectSandboxes, putsAgentsOnHost } from "./direct"
+import { type Image, ImageFields, ImageSetup, imageOf } from "./image-setup"
 import { AgentDaemons, Capacity, People } from "./limits"
 
 function HostStatus({ host }: { host: Host }) {
@@ -245,7 +245,7 @@ function MachineResources({ usage, host }: { usage: MachineUsage; host: Usage })
   )
 }
 
-function Resources({ usage }: { usage: Usage }) {
+function Resources({ usage, setupsBytes }: { usage: Usage; setupsBytes: number | null }) {
   return (
     <Section title="Resources" about="What the whole computer is using, including work outside the swarm.">
       <Stack>
@@ -259,6 +259,11 @@ function Resources({ usage }: { usage: Usage }) {
         {usage.disks.map((disk) => (
           <Gauge key={disk.path} label={`Disk ${disk.path}`} used={disk.usedBytes} total={disk.bytes} />
         ))}
+        {setupsBytes !== null && setupsBytes > 0 && (
+          <Text size="sm" c="dimmed">
+            {bytes(setupsBytes)} of that is what the scripts of its machines added to their images.
+          </Text>
+        )}
       </Stack>
     </Section>
   )
@@ -525,7 +530,7 @@ function HostDetails({ host }: { host: HostWithDetails }) {
         ]}
       />
 
-      {host.usage && <Resources usage={host.usage} />}
+      {host.usage && <Resources usage={host.usage} setupsBytes={host.setupsBytes} />}
 
       <Capacity
         limits={host}
@@ -818,16 +823,14 @@ const aboutBackend = ({ name, label, containers }: Backend) =>
     ? `${label} makes containers, which share the host's Linux. Virtual machines protect the host better from project code.`
     : `${label} makes virtual machines. Each has a Linux of its own, which protects the host better than containers do.`
 
-/** The setup of a host gets it. Sessions can clone there, because it has Git. */
-const TOOLS = "swarm-tools"
-
 function SandboxForm({ path, machine }: { path: string; machine: MachineSettings }) {
   const offered = machine.host.backends.filter(({ systems }) => systems.includes(machine.system))
   // Nobody should get the least safe one without choosing it.
   const safer = offered.filter(({ name }) => name !== DIRECT)
   const first = safer.find(({ problem }) => !problem) ?? safer[0]
   const [backend, setBackend] = useState(machine.backend ?? first?.name ?? "off")
-  const [image, setImage] = useState(machine.image || TOOLS)
+  const [setup, setSetup] = useState<Image>(imageOf(machine))
+  const { image } = setup
   const chosen = offered.find(({ name }) => name === backend)
   const isCurrent = backend === machine.backend
   // What the machine uses now can stay, even if the host doesn't have it any more.
@@ -844,6 +847,8 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
         sandboxes: {
           backend: backend === "off" ? null : backend,
           image: direct ? "" : images.length === 0 || images.includes(image) ? image.trim() : images[0],
+          // Only containers have one, and it stays while sandboxes are off.
+          ...(chosen?.containers && { script: setup.script }),
           cpuMillis: Math.round(Number(cpu) * 1000),
           memoryMb: Math.round(Number(memory) * 1024),
         },
@@ -904,20 +909,16 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
                 description="What is ready on the host"
                 data={images}
                 value={images.includes(image) ? image : images[0]}
-                onChange={(value) => setImage(value ?? "")}
+                onChange={(value) => setSetup({ ...setup, image: value ?? "" })}
                 allowDeselect={false}
               />
             ) : (
-              <TextInput
-                label="Image"
-                description={`${TOOLS} comes with the host's setup, and has Git. The host downloads others the first time, unless it has them already.`}
-                placeholder={TOOLS}
-                value={image}
-                onChange={(event) => setImage(event.currentTarget.value)}
-                required
-                autoCapitalize="none"
-                spellCheck={false}
-              />
+              <ImageFields machine={machine} value={setup} change={setSetup} />
+            )}
+            {!direct && images.length > 0 && (
+              <Text size="sm" c="dimmed">
+                Only containers can have a script that adds tools to their image.
+              </Text>
             )}
             <Group grow align="start">
               <CoresInput label="CPU for each" value={cpu} onChange={setCpu} min={0.1} step={1} required />
@@ -936,7 +937,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
           </>
         )}
         <Text size="sm" c="dimmed">
-          Existing sandboxes keep their settings.
+          {chosen?.containers ? "New sandboxes wait until the image is ready. Existing ones keep their settings." : "Existing sandboxes keep their settings."}
         </Text>
         <Group justify="flex-end">
           <Button type="submit" loading={save.isPending} disabled={!canChoose}>
@@ -1263,6 +1264,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
         </Button>
       </Setting>
       {machine.backend === DIRECT && !host.direct && <DirectIsOff host={host} />}
+      <ImageSetup machine={machine} path={path} />
       <SystemPackages machine={machine} path={path} />
       <Divider />
       <Setting title="Network" about={aboutNetwork(machine)}>
