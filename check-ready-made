@@ -282,7 +282,7 @@ person() {
   here run --rm --network "container:$name" --user "$(id -u):$(id -g)" -e HOME="$folder/home" \
     -v "$folder/docker:$folder/docker" -v "$folder/home:$folder/home" -v "$folder/oc-swarm:/usr/local/bin/oc-swarm:ro" \
     -w "$folder/home" -e DOCKER_HOST="$DOCKER_HOST" -e DOCKER_CONFIG="$folder/home/.docker" -e SWARM_IMAGES_FROM -e SWARM_IMAGE -e SWARM_PROJECT \
-    -e SWARM_FILES_FROM="http://127.0.0.1:$(cat "$folder/home/port")" -e SWARM_OPEN_TO=computer \
+    -e SWARM_FILES_FROM="http://127.0.0.1:$(cat "$folder/home/port")" -e SWARM_OPEN_TO="${open_to:-computer}" \
     --entrypoint env "$name-person" "$@" > "$folder/said" 2>&1
 }
 build_program() {
@@ -313,6 +313,25 @@ says "Server: runs, version 9.9.9"
 person oc-swarm settings SWARM_TIME_ZONE=Asia/Tokyo && person oc-swarm server || wrong "it doesn't start with a setting"
 docker inspect "$(docker ps -q --filter "label=com.docker.compose.service=server")" | grep -q SWARM_TIME_ZONE=Asia/Tokyo ||
   wrong "Compose doesn't read the settings"
+[ -z "$(docker ps -aq --filter "label=com.docker.compose.service=phones")" ] || wrong "phones run, but only this computer can open the server"
+# Once others can open it, phones can connect, although nobody chose that.
+open_to=network person oc-swarm server || wrong "the server doesn't start for a network"
+cat "$folder/said"
+says "Downloading the part for phones, version 9.9.9."
+says "New: phones can connect now at port 28088."
+at=$(sed -n 's|.*open https://\([0-9.]*\):8080/phones/add.*|\1|p' "$folder/said")
+[ -n "$at" ] || wrong "it doesn't say where people add a phone"
+[ -n "$(docker ps -q --filter "label=com.docker.compose.service=phones" --filter status=running)" ] || wrong "the container for phones doesn't run"
+# As a phone does: it gets the certificate, trusts it, and then connects. Without a code, there is nothing for it yet.
+person curl -fsS "http://$at:28088/" || wrong "phones find nothing at their port"
+says "Certificate Trust Settings"
+person curl -fsS -o phone.crt "http://$at:28088/opencode-swarm.crt" || wrong "phones get no certificate"
+{ echo "-----BEGIN CERTIFICATE-----"; base64 "$folder/home/phone.crt"; echo "-----END CERTIFICATE-----"; } > "$folder/home/phone.pem"
+person curl -sS --cacert phone.pem -o /dev/null -w '%{http_code}\n' "https://$at:28088/live" || wrong "a phone that trusts the certificate can't connect"
+says 404
+open_to=network person oc-swarm server || wrong "the server doesn't start again with phones"
+! grep -q "New:" "$folder/said" || wrong "it says each time that phones are new"
+says "To use it from OpenCode Mobile, open https://$at:8080/phones/add"
 person oc-swarm backup || wrong "there is no backup"
 says "Backup made: $folder/home/.local/share/oc-swarm/backups/oc-swarm-"
 key=$(cat "$folder/home/.local/share/oc-swarm/secrets/encryption-key")
