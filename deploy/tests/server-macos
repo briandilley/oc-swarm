@@ -44,6 +44,10 @@ case $all in
   "image inspect "*) exec test -e "$(image "$last")" ;;
   "image ls "*) [ ! -e "$(image "$last")" ] || echo "$last"; exit ;;
   "image rm "*) exec rm "$(image "$last")" ;;
+  # As a registry does with a login that isn't valid any more.
+  "pull "*) if [ -e "$here/old-login" ] && [ -z "${DOCKER_CONFIG-}" ]; then echo "Error response from daemon: denied: denied" >&2; exit 1; fi ;;
+esac
+case $all in
   "pull "*/phones@*) [ ! -e "$here/no-phones" ] || { echo "manifest unknown" >&2; exit 1; }; cat "$here/next" > "$(image "$last")"; exit ;;
   "pull "*) cat "$here/next" > "$(image "$last")"; exit ;;
   "tag "*) exec cp "$(image "$2")" "$(image "$3")" ;;
@@ -132,8 +136,11 @@ publish() { version "$1" && use "$1"; }
 publish 1.2.3
 step "a new server"
 fails "There is no server here. Nothing was changed." '' remove
+touch "$here/old-login"
 works '' start
+rm "$here/old-login"
 says "Downloading the server, version 1.2.3."
+says "ghcr.io refused the login that Docker has saved for it, so this went without one."
 says "/setup/abc"
 says "OpenCode Swarm is ready at https://192.168.1.20:8080"
 says "To use it from OpenCode Mobile, open https://192.168.1.20:8080/phones/add"
