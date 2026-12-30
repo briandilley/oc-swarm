@@ -81,7 +81,7 @@ New machines have the standard setup: the image `debian:13`, and a script with t
 - **Databases:** the clients of PostgreSQL, MySQL, Redis and SQLite
 - **Pictures and video:** ImageMagick and `ffmpeg`
 
-This downloads about 500 MB and takes about 2 GB of the host's disk. On our computer, it was ready after 2 to 4 minutes. The machine's page shows how far it is under **Image**, and
+This downloads about 500 MB and takes about 2 GB of the host's disk. On our computer, it was ready after 2 to 4 minutes, or 7 to 8 with `ubuntu:26.04`. The machine's page shows how far it is under **Image**, and
 later how long it took and how large it is. New sandboxes wait for it, and say so.
 
 **To change it,** edit the script, such as by adding packages to its lists. It works with Debian and Ubuntu, on Intel and ARM. You can also write your own, for any

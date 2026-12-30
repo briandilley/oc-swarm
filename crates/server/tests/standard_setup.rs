@@ -1,17 +1,18 @@
 //! The standard script with its real downloads, as a new machine starts with it, and what agents do with its
-//! tools after that. Takes about 10 minutes for each image, and downloads about 500 MB:
+//! tools after that, also in virtual machines. Takes about 10 minutes for each image, and downloads about 500 MB:
 //!   cargo test -p swarm-server --test standard_setup -- --ignored --nocapture
 
 mod support;
 
 use std::time::Instant;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use support::{
     browser::done,
     home::{Home, docker, id, only, shares},
-    terminals::Page,
+    terminals::{self, Page, show},
 };
+use tokio::process::Command;
 
 /// What agents do by themselves, and how the next command shows that it worked.
 const TOOLS: [(&str, &str, &str); 5] = [
@@ -37,6 +38,10 @@ const TOOLS: [(&str, &str, &str); 5] = [
     ),
     ("pnpm", "pnpm add -g --silent semver@7.6.3", "semver 1.2.3"),
 ];
+const COMPILE: &str = "cd /tmp && printf '#include <iostream>\\nint main(){std::cout<<1;}' > a.cpp && \
+    g++ a.cpp && ./a.out";
+const PICTURES: &str = "convert -size 40x40 xc:red /tmp/a.png && ffmpeg -loglevel error -y -loop 1 \
+    -i /tmp/a.png -t 1 -pix_fmt yuv420p /tmp/a.mp4";
 /// Nothing of how it was set up may be left, wherever programs keep settings.
 const LEFT: &str = "env; cat /etc/environment /etc/profile /etc/profile.d/* /etc/bash.bashrc /etc/gitconfig \
     /etc/pip.conf /etc/npmrc /usr/local/etc/npmrc /etc/wgetrc /etc/curlrc /root/.npmrc /root/.gitconfig \
@@ -53,7 +58,7 @@ async fn run(home: &Home, sandbox: &str, command: &str) -> String {
     let mut said = Vec::new();
     for line in text.lines() {
         use base64::{Engine, engine::general_purpose::STANDARD};
-        let event: serde_json::Value = serde_json::from_str(line).unwrap();
+        let event: Value = serde_json::from_str(line).unwrap();
         if let Some(part) = event["stdout"].as_str() {
             said.extend(STANDARD.decode(part).unwrap());
         }
@@ -66,7 +71,8 @@ async fn run(home: &Home, sandbox: &str, command: &str) -> String {
         .to_owned()
 }
 
-async fn everything_works_with(image: &str) {
+/// A machine with the standard script, once it is ready, and the name of the result.
+async fn set_up(image: &str) -> (Home, String) {
     let home = Home::new().await;
     let shown = home.alex.json(&home.settings).await;
     let script = &shown["setup"]["standard"]["script"];
@@ -78,7 +84,7 @@ async fn everything_works_with(image: &str) {
     });
     done(home.alex.patch(&home.settings, change).await).await;
     let since = Instant::now();
-    let ended = |one: &serde_json::Value| {
+    let ended = |one: &Value| {
         let state = &one["setup"]["progress"]["state"];
         state == "ready" || state == "failed"
     };
@@ -91,12 +97,50 @@ async fn everything_works_with(image: &str) {
     let host = id(&home.host);
     let filter = format!("--filter=reference=swarm-setup-{host}");
     let result = docker(&["images", "--format", "{{.Repository}}:{{.Tag}}", &filter]).await;
-    let result = result.trim();
     assert_eq!(result.lines().count(), 1, "{result}");
-    println!("{}", docker(&["history", result]).await);
-    let all = docker(&["image", "inspect", result]).await;
+    (home, result)
+}
+
+/// Installs programs in a sandbox and uses them, also after it was stopped.
+async fn tools_work_in(home: &Home, sandbox: &str) {
+    run(
+        home,
+        sandbox,
+        "git clone -q --depth 1 https://github.com/octocat/Hello-World /tmp/clone",
+    )
+    .await;
+    run(home, sandbox, COMPILE).await;
+    run(home, sandbox, PICTURES).await;
+    for (_, install, _) in TOOLS {
+        run(home, sandbox, install).await;
+    }
+    let works = async || {
+        for (tool, _, shows) in TOOLS {
+            assert!(!run(home, sandbox, shows).await.is_empty(), "{tool}");
+        }
+        let terminal = terminals::start(&home.riley, sandbox, "").await;
+        let mut page = Page::open(&home.riley, &terminal, show("page")).await;
+        // Its prompt depends on the image, and on whether that sandbox has root.
+        let line = "node --version; echo end-$((1 + 1))\r";
+        page.type_in(&home.riley, line).await;
+        let shown = page.until(&home.riley, "end-2").await;
+        assert!(shown.contains("v22"), "{shown}");
+    };
+    works().await;
+    for (running, state) in [(false, "stopped"), (true, "running")] {
+        let change = json!({ "running": running });
+        done(home.riley.patch(sandbox, change).await).await;
+        home.wait_until(sandbox, state).await;
+    }
+    works().await;
+}
+
+async fn everything_works_with(image: &str) {
+    let (home, result) = set_up(image).await;
+    println!("{}", docker(&["history", &result]).await);
+    let all = docker(&["image", "inspect", &result]).await;
     let run_in = ["run", "--rm", "--network=none", "--entrypoint=sh"];
-    let left = docker(&[&run_in[..], &[result, "-c", LEFT]].concat()).await;
+    let left = docker(&[&run_in[..], &[&result, "-c", LEFT]].concat()).await;
     for ours in [
         "127.0.0.1",
         "http_proxy",
@@ -122,7 +166,7 @@ async fn everything_works_with(image: &str) {
         let sandbox = home.create(if root { "Root" } else { "User" }).await;
         home.wait_until(&sandbox, "running").await;
         // Hosts with an older Docker give nobody root, whatever the machine wants.
-        let known = |one: &serde_json::Value| !one["root"].is_null();
+        let known = |one: &Value| !one["root"].is_null();
         let has_root = home.riley.wait_for(&sandbox, known).await["root"] == true;
         println!("== it has root: {has_root}");
         let who = run(&home, &sandbox, "id -u; echo $LANG").await;
@@ -134,32 +178,7 @@ async fn everything_works_with(image: &str) {
                 "1000\nC.UTF-8"
             }
         );
-        run(
-            &home,
-            &sandbox,
-            "git clone -q --depth 1 https://github.com/octocat/Hello-World /tmp/clone",
-        )
-        .await;
-        run(&home, &sandbox, "cd /tmp && printf '#include <iostream>\\nint main(){std::cout<<1;}' > a.cpp && g++ a.cpp && ./a.out").await;
-        run(&home, &sandbox, "convert -size 40x40 xc:red /tmp/a.png && ffmpeg -loglevel error -y -loop 1 -i /tmp/a.png -t 1 -pix_fmt yuv420p /tmp/a.mp4").await;
-        for (_, install, _) in TOOLS {
-            run(&home, &sandbox, install).await;
-        }
-        let works = async || {
-            for (tool, _, shows) in TOOLS {
-                assert!(!run(&home, &sandbox, shows).await.is_empty(), "{tool}");
-            }
-            let (_, mut page) = Page::new(&home.riley, &sandbox).await;
-            let shown = page.run(&home.riley, "node --version").await;
-            assert!(shown.contains("v22"), "{shown}");
-        };
-        works().await;
-        for (running, state) in [(false, "stopped"), (true, "running")] {
-            let change = json!({ "running": running });
-            done(home.riley.patch(&sandbox, change).await).await;
-            home.wait_until(&sandbox, state).await;
-        }
-        works().await;
+        tools_work_in(&home, &sandbox).await;
         if has_root {
             run(
                 &home,
@@ -181,4 +200,41 @@ async fn everything_works_with_debian() {
 #[ignore = "downloads about 500 MB"]
 async fn everything_works_with_ubuntu() {
     everything_works_with("ubuntu:26.04").await;
+}
+
+/// The steps of docs/guide/virtual-machines.md.
+#[tokio::test]
+#[ignore = "downloads about 500 MB, and needs QEMU and KVM"]
+async fn the_result_also_works_in_virtual_machines() {
+    let (home, result) = set_up("debian:13").await;
+    let folder = tempfile::tempdir().unwrap();
+    let files = folder.path().join("tools.tar.gz");
+    let container = docker(&["create", "--network=none", &result]).await;
+    let export = format!("docker export {container} | gzip -1 > {}", files.display());
+    let exported = Command::new("sh").args(["-c", &export]).status().await;
+    docker(&["rm", &container]).await;
+    assert!(exported.unwrap().success());
+    let mut prepare = home.worker_files.command();
+    prepare.args(["prepare-image", "--name", "tools", "--files"]);
+    let prepared = prepare.arg(&files).output().await.unwrap();
+    assert!(prepared.status.success(), "{prepared:?}");
+    println!("{}", String::from_utf8_lossy(&prepared.stdout));
+
+    let ready = |host: &Value| {
+        let mut all = host["backends"].as_array().unwrap().iter();
+        all.any(|one| one["name"] == "qemu" && one["images"] == json!(["tools"]))
+    };
+    home.alex.wait_for(&home.host, ready).await;
+    let change = json!({ "sandboxes": {
+        "backend": "qemu", "image": "tools", "cpuMillis": 2000, "memoryMb": 2048,
+    } });
+    done(home.alex.patch(&home.settings, change).await).await;
+    let sandbox = home.create("Virtual").await;
+    home.wait_until(&sandbox, "running").await;
+    assert_eq!(home.all_virtual_machines().len(), 1);
+    assert_eq!(
+        run(&home, &sandbox, "id -u; echo $LANG").await,
+        "1000\nC.UTF-8"
+    );
+    tools_work_in(&home, &sandbox).await;
 }

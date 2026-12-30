@@ -29,8 +29,8 @@ at once if one of them had a security problem:
    docker run --rm -i ubuntu:26.04 sh < crates/server/src/setups/standard.sh
    ```
 
-3. On Linux with Docker, this test sets up a machine with it as people do, and uses the tools in sandboxes with and without root. It needs a
-   PostgreSQL in `TEST_POSTGRES`, as `./check` starts one:
+3. On Linux with Docker, QEMU and KVM, this test sets up a machine with it as people do. Then it uses the tools in sandboxes with and
+   without root, and in a virtual machine. It needs a PostgreSQL in `TEST_POSTGRES`, as `./check` starts one:
 
    ```sh
    cargo build --workspace && ./crates/helper/build
