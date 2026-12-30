@@ -98,6 +98,12 @@ _Avoid_: Native, bare metal, local
 
 **Image**: The files a new **Sandbox** starts with, such as a Linux system with tools. Containers download theirs. For virtual machines, an **Administrator** prepares them on the **Host**.
 
+**Script**: What an **Administrator** has done with a **Machine**'s **Image** before **Sandboxes** are made from it, such as installing tools. Each **Host** runs it once, and keeps the result as an **Image** of its own. Only containers have one.
+_Avoid_: Dockerfile, build
+
+**Standard setup**: The **Image** and the **Script** that new **Machines** start with.
+_Avoid_: Default image, `swarm-tools`
+
 **Draining**: A **Machine** or **Host** state that blocks new **Tasks** while allowing running **Tasks** to finish.
 
 **Environment**: A **User**'s portable configuration for running **Agents** on compatible **Machines**, including permissions and the choice of disposable or persistent **Sandboxes**.

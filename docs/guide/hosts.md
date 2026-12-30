@@ -81,7 +81,7 @@ New machines have the standard setup: the image `debian:13`, and a script with t
 - **Databases:** the clients of PostgreSQL, MySQL, Redis and SQLite
 - **Pictures and video:** ImageMagick and `ffmpeg`
 
-This downloads about 500 MB and takes about 2 GB of the host's disk. On our computer, it was ready after 3 to 4 minutes. The machine's page shows how far it is under **Image**, and
+This downloads about 500 MB and takes about 2 GB of the host's disk. On our computer, it was ready after 2 to 4 minutes. The machine's page shows how far it is under **Image**, and
 later how long it took and how large it is. New sandboxes wait for it, and say so.
 
 **To change it,** edit the script, such as by adding packages to its lists. It works with Debian and Ubuntu, on Intel and ARM. You can also write your own, for any
@@ -97,6 +97,7 @@ Some things to know about the script:
 
 **After a change,** new sandboxes wait until the host is done. Those that exist stay as they are until someone resets them. If the script fails, the
 page shows why, with the end of what the script said. New sandboxes then get the last image that worked, and their page says that they have earlier tools.
+The host tries the script again if you change it, press **Run again**, or update the worker.
 
 **For newer packages,** press **Run again** next to **Image**. The host gets the newest image and runs the script again. Until that is done, new sandboxes get the
 result from before. Nothing does this by itself. If a newer version of the swarm has another standard script, the page says so and shows the difference. Yours stays until
