@@ -226,6 +226,8 @@ struct Own {
     signing_out: bool,
     /// Someone signed in to it before, maybe without a login now.
     used: bool,
+    /// Whether it is the right account is still open, so it says nothing about others.
+    unsure: bool,
     /// The person's machines there.
     machines: Vec<String>,
 }
@@ -308,8 +310,8 @@ impl Plans {
             return Ok(Ok(None));
         }
         sqlx::query(
-            "INSERT INTO plan_logins (id, plan_id, agent_id, signing_in_until)
-             VALUES ($1, $2, $3, now() + make_interval(mins => $4))",
+            "INSERT INTO plan_logins (id, plan_id, agent_id, signing_in_until, new_sign_in)
+             VALUES ($1, $2, $3, now() + make_interval(mins => $4), true)",
         )
         .bind(Uuid::new_v4())
         .bind(id)
@@ -341,10 +343,11 @@ impl Plans {
             return Ok(Err(Denied::Missing));
         }
         let leaving: bool = sqlx::query_scalar(
-            "INSERT INTO plan_logins AS l (id, plan_id, agent_id, signing_in_until)
-             VALUES ($1, $2, $3, now() + make_interval(mins => $4))
+            "INSERT INTO plan_logins AS l (id, plan_id, agent_id, signing_in_until, new_sign_in)
+             VALUES ($1, $2, $3, now() + make_interval(mins => $4), true)
              ON CONFLICT (plan_id, agent_id) DO UPDATE SET signing_in_until =
-                 CASE WHEN l.signing_out THEN l.signing_in_until ELSE excluded.signing_in_until END
+                 CASE WHEN l.signing_out THEN l.signing_in_until ELSE excluded.signing_in_until END,
+                 new_sign_in = l.new_sign_in OR NOT l.signed_in
              RETURNING signing_out",
         )
         .bind(Uuid::new_v4())
@@ -359,18 +362,23 @@ impl Plans {
         change.commit().await?;
         self.hosts.sync(host);
         self.agents.look(host).await?;
-        self.wake_another(by, id, host).await?;
+        if let Err(error) = self.wake_another(by, id, host).await {
+            // They are asked instead.
+            tracing::warn!(%error, "can't wake an agent daemon to compare ChatGPT accounts");
+        }
         Ok(Ok(()))
     }
 
     /// Has another agent daemon run that has a login of the plan, so that it can say whose account
     /// that is when the person comes back from OpenAI. Without one that is online and has room,
-    /// they are asked instead.
+    /// they are asked instead. A login that they were asked about themselves can't answer for
+    /// others before they did.
     async fn wake_another(&self, by: &SignedIn, plan: Uuid, host: Uuid) -> sqlx::Result<()> {
         let others: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
             "SELECT login_id, p.host_id, backend = $4 FROM usable_plans p
-                 JOIN agents a ON a.id = agent_id
-             WHERE plan_id = $1 AND p.owner_id = $2 AND p.host_id <> $3 AND used AND NOT signing_out
+                 JOIN agents a ON a.id = p.agent_id JOIN plan_logins l ON l.id = login_id
+             WHERE p.plan_id = $1 AND p.owner_id = $2 AND p.host_id <> $3 AND used
+                 AND NOT p.signing_out AND NOT l.unsure
              ORDER BY login_id",
         )
         .bind(plan)
@@ -466,11 +474,11 @@ impl Plans {
     ) -> anyhow::Result<Result<Finished, Denied>> {
         let own: Vec<Own> = sqlx::query_as(
             "SELECT login_id, p.plan_id, plan_name, host_id, p.agent_id, p.signing_out,
-                 used, ARRAY(
+                 used, l.unsure, ARRAY(
                      SELECT m.name FROM machines m JOIN runners r ON r.machine_id = m.id
                      WHERE m.host_id = p.host_id AND r.user_id = p.owner_id ORDER BY lower(m.name))
                      AS machines
-             FROM usable_plans p
+             FROM usable_plans p JOIN plan_logins l ON l.id = login_id
              WHERE owner_id = $1 AND provider = 'chatgpt-plan' ORDER BY login_id",
         )
         .bind(by.user_id)
@@ -483,7 +491,11 @@ impl Plans {
         };
         let agent = this.agent_id;
         let others = own.iter().filter(|one| {
-            one.plan_id == this.plan_id && one.login_id != login && one.used && !one.signing_out
+            one.plan_id == this.plan_id
+                && one.login_id != login
+                && one.used
+                && !one.signing_out
+                && !one.unsure
         });
         let others: Vec<&Own> = others.collect();
         let (whose, there) = self.whose(&others).await.unzip();
@@ -535,9 +547,10 @@ impl Plans {
     /// now, because someone can sign in on two at the same time.
     async fn signed_in(&self, by: &SignedIn, own: &Own, compared: bool) -> sqlx::Result<bool> {
         let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, by.user_id).await?;
         lock_own(&mut change, by, CHATGPT, own.plan_id).await?;
         let unsure: Option<bool> = sqlx::query_scalar(
-            "UPDATE plan_logins l SET login = true, unsure = NOT $2 AND EXISTS (
+            "UPDATE plan_logins l SET login = true, new_sign_in = false, unsure = NOT $2 AND EXISTS (
                  SELECT 1 FROM usable_plans o WHERE o.plan_id = l.plan_id AND o.login_id <> l.id
                      AND o.used AND NOT o.signing_out)
              WHERE id = $1 RETURNING unsure",
@@ -547,6 +560,11 @@ impl Plans {
         .fetch_optional(&mut *change)
         .await?;
         change.commit().await?;
+        // Nobody has to ask the other agent daemon any more.
+        sqlx::query("UPDATE plan_logins SET awake_until = NULL WHERE plan_id = $1")
+            .bind(own.plan_id)
+            .execute(&self.pool)
+            .await?;
         Ok(unsure.unwrap_or_default())
     }
 

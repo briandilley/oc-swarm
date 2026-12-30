@@ -497,7 +497,9 @@ async fn let_sign_in(change: &mut PgConnection, login: Uuid, host: Uuid) -> sqlx
     .fetch_one(&mut *change)
     .await?;
     sqlx::query(
-        "UPDATE plan_logins SET signing_in_until = now() + make_interval(mins => $2) WHERE id = $1",
+        "UPDATE plan_logins SET signing_in_until = now() + make_interval(mins => $2),
+             new_sign_in = new_sign_in OR NOT signed_in
+         WHERE id = $1",
     )
     .bind(login)
     .bind(if ready {

@@ -33,8 +33,9 @@ function OnComputer({ step }: { step: Step<ChatgptPlan> }) {
   const [finishing, setFinishing] = useState<ChatgptPlan>()
   const [answer, setAnswer] = useState<Answer>()
   const login = finishing ?? step.login
-  // It stays open until they answer, also after a reload or on another device.
-  if (!answer && step.login && !step.login.signingOut && (finished?.result.unsure || step.login.unsure)) {
+  // It stays open until they answer, also after a reload or on another device. While the page still
+  // waits, the agents may be comparing.
+  if (!answer && !finishing && step.login && !step.login.signingOut && (finished?.result.unsure || step.login.unsure)) {
     const as = finished?.result.hint ? ` as ${finished.result.hint}` : ""
     const question = `You signed in${as}. Is that the account that you use as ${step.login.name}?`
     return <IsItTheSame {...{ step, question }} answered={setAnswer} signedOut={() => setFinished(undefined)} />

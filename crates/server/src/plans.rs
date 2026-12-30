@@ -249,8 +249,9 @@ impl Plans {
         let models: Option<Json<Vec<Model>>> = sqlx::query_scalar(
             "SELECT models FROM plan_logins l JOIN ai_connections c ON c.id = plan_id
              WHERE c.id = $1 AND owner_id = $2
-             -- It is the same plan everywhere, and those that work know it best.
-             ORDER BY signed_in AND NOT signing_out DESC, l.id LIMIT 1",
+             -- It is the same plan everywhere, and those that work know it best. One that was just
+             -- signed in may not have asked yet.
+             ORDER BY models = '[]', signed_in AND NOT signing_out DESC, l.id LIMIT 1",
         )
         .bind(id)
         .bind(of.user_id)
@@ -416,8 +417,8 @@ impl Plans {
     /// Ends the work that uses one of the person's own logins, and has its host delete that once
     /// it is connected and has room for the daemon, which has to do that. Until then the login
     /// stays, as one that is signing out. What uses the same plan on other hosts goes on. Someone
-    /// who only changed their mind about signing in means it `if_unused`, and maybe signed in
-    /// somewhere else since. Returns whether there is such a login.
+    /// who only changed their mind about signing in means it `if_unused`. If somebody ever signed in
+    /// to it, only that sign-in is over then. Returns whether there is such a login.
     pub async fn sign_out(
         &self,
         by: &SignedIn,
@@ -450,6 +451,12 @@ impl Plans {
             let used = sqlx::query_scalar("SELECT used FROM usable_plans WHERE login_id = $1");
             let used: Option<bool> = used.bind(login).fetch_optional(&mut *change).await?;
             if used == Some(true) {
+                sqlx::query("UPDATE plan_logins SET signing_in_until = NULL WHERE id = $1")
+                    .bind(login)
+                    .execute(&mut *change)
+                    .await?;
+                change.commit().await?;
+                self.hosts.sync(host);
                 return Ok(true);
             }
         }
@@ -514,6 +521,10 @@ async fn move_login(
             .execute(&mut *change)
             .await?;
     }
+    sqlx::query("SELECT settle_plan($1)")
+        .bind(old)
+        .execute(&mut *change)
+        .await?;
     Ok(())
 }
 
@@ -614,6 +625,21 @@ pub async fn heard(pool: &PgPool, agent: Uuid, told: &Value) -> sqlx::Result<()>
             .and_then(|id| Uuid::parse_str(id).ok())
             .unwrap_or_default()
     });
+    let signed_in = told["signedIn"].as_bool();
+    let mut change = pool.begin().await?;
+    if signed_in == Some(true) {
+        // If someone signs in on two computers at the same time, the second one sees the first.
+        sqlx::query(
+            "SELECT 1 FROM ai_connections WHERE id IN (SELECT plan_id FROM plan_logins
+                 WHERE agent_id = $1 AND new_sign_in AND NOT signed_in
+                     AND CASE WHEN own_folder THEN id = $2 ELSE $2 IS NULL END)
+             FOR NO KEY UPDATE",
+        )
+        .bind(agent)
+        .bind(id)
+        .execute(&mut *change)
+        .await?;
+    }
     sqlx::query(
         "UPDATE plan_logins SET signed_in = coalesce($2, signed_in),
              -- Somebody may have signed in since there was none.
@@ -621,17 +647,17 @@ pub async fn heard(pool: &PgPool, agent: Uuid, told: &Value) -> sqlx::Result<()>
              limited_until = $3, limited = $7, problem = $4,
              -- Kept to choose from while it is signed out.
              models = CASE WHEN $2 THEN $5 ELSE models END,
-             -- Nobody can compare the accounts of Claude, so only the person knows.
-             unsure = CASE WHEN $2 AND NOT signed_in AND signing_in_until IS NOT NULL
-                     AND EXISTS (SELECT 1 FROM ai_connections c
-                         WHERE c.id = plan_id AND provider = 'claude-plan')
+             -- Nobody can compare the accounts of Claude, so only the person knows. For ChatGPT,
+             -- whoever finishes the sign-in says it better, unless their answer got lost.
+             new_sign_in = new_sign_in AND $2 IS NOT TRUE,
+             unsure = CASE WHEN $2 AND NOT signed_in AND new_sign_in
                  THEN EXISTS (SELECT 1 FROM usable_plans o WHERE o.plan_id = plan_logins.plan_id
                      AND o.login_id <> plan_logins.id AND o.used AND NOT o.signing_out)
                  ELSE unsure END
          WHERE agent_id = $1 AND CASE WHEN own_folder THEN id = $8 ELSE $8 IS NULL END",
     )
     .bind(agent)
-    .bind(told["signedIn"].as_bool())
+    .bind(signed_in)
     .bind(limited_until.and_then(|at| OffsetDateTime::from_unix_timestamp(at).ok()))
     .bind(shorten(
         told["problem"].as_str().unwrap_or_default(),
@@ -641,9 +667,9 @@ pub async fn heard(pool: &PgPool, agent: Uuid, told: &Value) -> sqlx::Result<()>
     .bind(told["login"].as_bool())
     .bind(told["limited"] == true)
     .bind(id)
-    .execute(pool)
+    .execute(&mut *change)
     .await?;
-    Ok(())
+    change.commit().await
 }
 
 /// The logins that an agent daemon may use now. It keeps those that it `has` a little longer if it

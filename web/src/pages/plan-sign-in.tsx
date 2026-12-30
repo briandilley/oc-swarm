@@ -4,11 +4,11 @@
 
 import { Alert, Button, Checkbox, Group, List, Stack, Text, TextInput } from "@mantine/core"
 import { modals } from "@mantine/modals"
-import { type ReactNode, useState } from "react"
+import { type ReactNode, type RefObject, useRef, useState } from "react"
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
 
 import { type Computer, computersOf, inList, type Login, loginOn, type PlanOf, plansOf } from "../../../plugin/src/computers"
-import { CHATGPT_PLANS, CLAUDE_PLANS, client, type Machine, request, useApi, useChange } from "../api"
+import { CHATGPT_PLANS, CLAUDE_PLANS, client, type Machine, Problem, request, useApi, useChange } from "../api"
 import { Empty, Loaded, NameForm, openForm, Page } from "../parts"
 
 /** Where the person came from, and goes back to. In the address, so that a reload keeps it. */
@@ -169,6 +169,8 @@ export type Step<One> = {
   offer: Next<One> | undefined
   /** Such as "Work is signed in on 1 of 2 computers". Nothing with only one. */
   summary: string
+  /** The computer that gets ready while the person still signs in on this one. */
+  ahead: RefObject<{ machine: string; asked: Promise<unknown> } | null>
 }
 
 /** The page of one plan. People can leave and come back at any point, also in another browser. */
@@ -179,6 +181,7 @@ export function SignInPage<One extends Login>({ service, children }: { service: 
   const logins = useApi<One[]>(service.list, 2)
   const [address] = useSearchParams()
   const kept = useKept()
+  const ahead: Step<One>["ahead"] = useRef(null)
   return (
     <Loaded query={machines}>
       {(machines) => (
@@ -206,7 +209,7 @@ export function SignInPage<One extends Login>({ service, children }: { service: 
             }
             const left = computers.filter((one) => !loginAt(one)?.signedIn)
             const step: Step<One> = {
-              ...{ service, id, plan, login, where },
+              ...{ service, id, plan, login, where, ahead },
               machine: wanted,
               others: signedIn.length ? { where: inList(signedIn.map(({ name }) => name)), offline: signedIn.every((one) => !leadsTo(one)) } : undefined,
               next: firstOf(chosen),
@@ -312,9 +315,26 @@ export const on = (machine: string | undefined) => (machine ? `?${new URLSearchP
 export const forget = ({ path }: Service, id: string, machine: string | undefined) =>
   request("DELETE", `${path}/${id}?${new URLSearchParams({ ...(machine && { machineId: machine }), ifUnused: "true" })}`)
 
-/** The next one can be ready already, and nobody needs that then. */
-const forgetNext = async <One extends Login>({ service, id, next }: Step<One>) => {
-  if (next?.login) await forget(service, id, next.machine)
+/** Has the next computer get ready already, for what takes minutes. */
+export function getNextReady<One extends Login>({ service, id, next, ahead }: Step<One>) {
+  if (!next || next.login || ahead.current?.machine === next.machine) return
+  const asked = request("POST", `${service.path}/${id}/start`, { machineId: next.machine }).then(
+    () => client.invalidateQueries(),
+    // Its own page says why.
+    () => {},
+  )
+  ahead.current = { machine: next.machine, asked }
+}
+
+/** The next one can be ready already, or just begin with that, and nobody needs it then. */
+const forgetNext = async <One extends Login>({ service, id, next, ahead }: Step<One>) => {
+  const began = next && ahead.current?.machine === next.machine
+  if (began) await ahead.current?.asked
+  if (!next || !(next.login || began)) return
+  await forget(service, id, next.machine).catch((error) => {
+    // It never began, or went along with the plan.
+    if (!(error instanceof Problem && error.status === 404)) throw error
+  })
 }
 
 /** What people can do instead of signing in on this computer. What is done on others stays. */

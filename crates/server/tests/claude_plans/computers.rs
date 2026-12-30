@@ -67,7 +67,7 @@ async fn each_computer_has_a_login_and_a_limit_of_its_own() {
     let place = Place::new().await;
     let home = &place.home;
     let riley = &home.riley;
-    let second = Second::new(home, "alpine:3.20").await;
+    let mut second = Second::new(home, "alpine:3.20").await;
     let work = place.sign_in_as("Work", "tower").await;
     let private = place.sign_in_as("Home", "home").await;
     let extra = place.sign_in_at(&second, "Extra", "extra").await;
@@ -83,6 +83,34 @@ async fn each_computer_has_a_login_and_a_limit_of_its_own() {
         }
         done(riley.post(&same, json!({})).await).await;
     }
+    // A login that works again by itself is still the same one. Only someone who signed in while the
+    // server didn't hear of it has to be asked.
+    let in_attic = async || {
+        let all = logins(home, PLANS).await.into_iter();
+        let mut all = all.filter(|(machine, _)| machine == "Attic containers");
+        all.find(|(_, login)| login["id"] == *work).unwrap().1
+    };
+    for is_new in [false, true] {
+        second.go_offline(home).await;
+        let ended = format!(
+            "UPDATE plan_logins SET signed_in = false, new_sign_in = {is_new}
+             WHERE plan_id = '{work}' AND agent_id IN (
+                 SELECT id FROM agents WHERE host_id = '{}')",
+            id(&second.host)
+        );
+        home.database.run(&ended).await;
+        second.come_back(home).await;
+        let is_back = async {
+            while in_attic().await["signedIn"] != true {
+                sleep(Duration::from_millis(200)).await;
+            }
+        };
+        timeout(Duration::from_secs(PATIENCE), is_back)
+            .await
+            .unwrap();
+        assert_eq!(in_attic().await["unsure"], is_new);
+    }
+    done(riley.post(&same, json!({})).await).await;
     // Who can't tell computers apart sees one plan with all machines where it works.
     let all = riley.json(PLANS).await;
     let all: Vec<_> = all.as_array().unwrap().iter().collect();

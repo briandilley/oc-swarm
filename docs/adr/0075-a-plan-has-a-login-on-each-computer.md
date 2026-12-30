@@ -67,7 +67,7 @@ check whether it is that one.
 the other account's plan, and nothing else happens.
 
 **The question stays until they answer it.** The server keeps with the login that nobody could tell (`unsure`), and nothing about the account. So a
-reload or another device doesn't lose it. Until then the login works, because most people do use the same account. If it was another
+reload or another device doesn't lose it. A login with an open question can't vouch for a third one. Until then the login works, because most people do use the same account. If it was another
 one, they sign out there, or the login becomes a plan of its own. Its sessions, tasks and usage on that computer go along with it.
 
 ## Consequences
@@ -81,4 +81,4 @@ one, they sign out there, or the login becomes a plan of its own. Its sessions, 
   only one login, so that nobody signs out of the wrong one.
 - Someone who cancels a sign-in doesn't mean a login that works by now, such as from their phone. So that request says `ifUnused`, and the
   server decides.
-- Between server, worker and daemon, nothing changes. Older hosts and daemons don't notice.
+- Between server, worker and daemon, only the question whose account it is is new. Older daemons don't know it, so the person is asked.

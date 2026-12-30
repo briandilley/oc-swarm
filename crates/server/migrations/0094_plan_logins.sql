@@ -14,6 +14,8 @@ ALTER TABLE plan_logins
     -- Nobody could tell whether it is for the same account as the plan's other logins, and the
     -- person hasn't said so yet.
     ADD COLUMN unsure boolean NOT NULL DEFAULT false,
+    -- Someone began to sign in, and nobody knows yet that they did.
+    ADD COLUMN new_sign_in boolean NOT NULL DEFAULT false,
     -- Its daemon runs until then, to say whose account it has.
     ADD COLUMN awake_until timestamptz;
 UPDATE plan_logins l SET plan_id = c.id, agent_id = c.agent_id,
@@ -42,7 +44,8 @@ SELECT l.id AS login_id, plan_id, c.owner_id, l.agent_id, host_id, signed_in, si
     -- Whether someone ever signed in to it, also if it ended since.
     l.signed_in OR coalesce(l.login, false) OR l.models <> '[]' AS used,
     l.unsure AND l.signed_in AND NOT l.signing_out AND EXISTS (SELECT 1 FROM plan_logins o
-        WHERE o.plan_id = l.plan_id AND o.id <> l.id AND NOT o.signing_out) AS unsure
+        WHERE o.plan_id = l.plan_id AND o.id <> l.id AND NOT o.signing_out
+            AND (o.signed_in OR coalesce(o.login, false) OR o.models <> '[]')) AS unsure
 FROM plan_logins l JOIN ai_connections c ON c.id = plan_id JOIN agents a ON a.id = l.agent_id
     JOIN hosts h ON h.id = host_id;
 
@@ -98,6 +101,14 @@ CREATE TABLE former_logins (
 );
 CREATE INDEX former_logins_agent ON former_logins (agent_id);
 
+-- Without another login that someone signed in to, there is nothing to compare any more. Whoever signs
+-- in next is asked about that one.
+CREATE FUNCTION settle_plan(plan uuid) RETURNS void LANGUAGE sql AS $$
+    UPDATE plan_logins l SET unsure = false WHERE plan_id = plan AND unsure AND NOT EXISTS (
+        SELECT 1 FROM usable_plans o
+        WHERE o.plan_id = plan AND o.login_id <> l.id AND o.used AND NOT o.signing_out)
+$$;
+
 -- Nothing on a host goes on with a plan after its login there is gone. The plan goes with its last
 -- login, however that ends: also along with its host.
 CREATE FUNCTION leave_plan() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -121,6 +132,7 @@ BEGIN
     WHERE ai_connection_id = OLD.plan_id AND (agent_id = OLD.agent_id OR agent_id IS NULL);
     DELETE FROM ai_connections c WHERE id = OLD.plan_id
         AND NOT EXISTS (SELECT 1 FROM plan_logins l WHERE l.plan_id = c.id);
+    PERFORM settle_plan(OLD.plan_id);
     RETURN NULL;
 END $$;
 CREATE TRIGGER leave_plan AFTER DELETE ON plan_logins

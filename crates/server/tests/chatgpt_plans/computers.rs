@@ -453,8 +453,23 @@ async fn a_plan_has_the_same_account_on_each_computer() {
         .hears(riley, &session, "riley heard: In the attic")
         .await;
 
-    // Nothing keeps or says what the daemons compared.
+    // Both agents run while they have a session.
+    let session = place.start(riley, &work, "On Tower").await;
+    place.hears(riley, &session, "riley heard: On Tower").await;
     let codes = codes(&[&home.host, &second.host]).await;
+
+    // While it's open whether the first one is the right account, it can't vouch for another one.
+    sign_out(home, &format!("{PLANS}/{work}"), &second.machine).await;
+    let gone = |all: &Value| all.as_array().unwrap().len() == 1;
+    riley.wait_within(PATIENCE, LOGINS, gone).await;
+    openai.wait_for("open", json!(["riley"])).await;
+    let open = "UPDATE plan_logins SET unsure = true";
+    home.database.run(open).await;
+    let finished = done(place.sign_in_too(on_second, &work, "riley").await).await;
+    assert_eq!(finished["unsure"], true, "{finished}");
+    openai.wait_for("open", json!(["riley", "riley"])).await;
+
+    // Nothing keeps or says what the daemons compared.
     let mut kept = place.everywhere().await;
     kept.push(("the second worker's log", second.files.log.text()));
     for (place, text) in kept {

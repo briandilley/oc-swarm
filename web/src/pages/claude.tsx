@@ -1,10 +1,10 @@
 import { Alert, Button, Group, List, Loader, Menu, Progress, Stack, Text } from "@mantine/core"
 import { type ReactNode, useEffect, useState } from "react"
 
-import { type ClaudePlan, client, request, useApi, useChange } from "../api"
+import { type ClaudePlan, request, useApi, useChange } from "../api"
 import { confirm, Page } from "../parts"
 import { BeforeSigningIn, SignOutOfClaude } from "./ai"
-import { type Answer, ChooseComputers, CLAUDE, Done, Instead, IsItTheSame, on, Over, SameAsThere, SignInPage, type Step, useGoOn, useKept, useWayBack } from "./plan-sign-in"
+import { type Answer, ChooseComputers, CLAUDE, Done, getNextReady, Instead, IsItTheSame, on, Over, SameAsThere, SignInPage, type Step, useGoOn, useKept, useWayBack } from "./plan-sign-in"
 import { isAt, Shown } from "./terminals"
 
 /** The daemon looks at a new login within a second, and then asks Claude Code about it. */
@@ -29,19 +29,14 @@ export function ClaudeSignInPage() {
 }
 
 function OnComputer({ step }: { step: Step<ClaudePlan> }) {
-  const { id, plan, login, machine, where, others, next } = step
+  const { plan, login, machine, where, others, next } = step
   const [answer, setAnswer] = useState<Answer>()
   const { problem } = useKept()
   const start = useGoOn(step)
   const isReady = Boolean(login?.canSignIn || login?.signedIn)
   // The download takes minutes, so the next computer already begins with it.
   useEffect(() => {
-    if (isReady && next && !next.login)
-      request("POST", `/claude-plans/${id}/start`, { machineId: next.machine }).then(
-        () => client.invalidateQueries(),
-        // Its own page says why.
-        () => {},
-      )
+    if (isReady) getNextReady(step)
   }, [isReady, next?.machine])
   if (typeof answer === "object") return <Done step={{ ...step, offer: undefined, summary: "" }} text={`Your agents on ${where} can use ${answer.name} now.`} />
   if (login?.signedIn && !login.signingOut)

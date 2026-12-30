@@ -71,6 +71,7 @@ pub struct TestDatabase {
 pub const BEFORE_LOGINS: &str = "
     DROP TRIGGER leave_plan ON plan_logins;
     DROP FUNCTION leave_plan;
+    DROP FUNCTION settle_plan;
     DROP TABLE former_logins;
     DROP VIEW usable_plans;
     CREATE OR REPLACE VIEW active_agents AS SELECT id FROM agents;
@@ -93,7 +94,7 @@ pub const BEFORE_LOGINS: &str = "
         WHERE provider = 'claude-plan' AND NOT own_folder;
     UPDATE plan_logins SET id = plan_id;
     ALTER TABLE plan_logins DROP COLUMN plan_id, DROP COLUMN agent_id, DROP COLUMN own_folder,
-        DROP COLUMN unsure, DROP COLUMN awake_until;
+        DROP COLUMN unsure, DROP COLUMN new_sign_in, DROP COLUMN awake_until;
     ALTER TABLE plan_logins RENAME TO plans;
     ALTER INDEX plan_logins_pkey RENAME TO plans_pkey;
     ALTER TABLE plans ADD CONSTRAINT claude_plans_id_fkey

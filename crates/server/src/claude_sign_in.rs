@@ -146,7 +146,7 @@ impl ClaudeSignIns {
     /// signing out does. Returns whether there is such a login.
     pub async fn cancel(&self, by: &SignedIn, login: Uuid) -> anyhow::Result<bool> {
         let Some(daemon) = self.plans.keep_old_login(by, login).await? else {
-            return self.plans.sign_out(by, CLAUDE, login).await;
+            return self.plans.sign_out(by, CLAUDE, login, true).await;
         };
         let ended = self.hosts.end_claude_sign_in(daemon, which(login)).await;
         if let Err(error) = ended {
