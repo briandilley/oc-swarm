@@ -729,10 +729,12 @@ async fn a_daemon_only_changes_when_nobodys_work_is_lost() {
     };
     let plan = |what: &str| {
         format!(
-            "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
-             SELECT gen_random_uuid(), owner_id, 'Plan', 'claude-plan', id FROM agents;
-             INSERT INTO plans (id) SELECT id FROM ai_connections WHERE provider = 'claude-plan';
-             UPDATE plans SET {what}"
+            "INSERT INTO ai_connections (id, owner_id, name, provider)
+             SELECT gen_random_uuid(), owner_id, 'Plan', 'claude-plan' FROM agents;
+             INSERT INTO plan_logins (id, plan_id, agent_id)
+             SELECT gen_random_uuid(), c.id, a.id FROM ai_connections c JOIN agents a USING (owner_id)
+             WHERE provider = 'claude-plan';
+             UPDATE plan_logins SET {what}"
         )
     };
     let unused = "UPDATE sandboxes SET used_at = now() - interval '3 days';

@@ -1,68 +1,12 @@
 //! Plans for several agents, which their owner approves as a whole.
 
-use tokio::process::Child;
 use uuid::Uuid;
 
 use super::{models::choose, personal::latest_in, shared::Laptop, *};
-use crate::support::{
-    left,
-    worker::{TestHost, running_host, signal},
-};
+use crate::support::{second::Second, worker::signal};
 
 /// Longer than the server takes to look at all plans again.
 const LOOKS_AGAIN: Duration = Duration::from_secs(13);
-
-/// Another host of Alex's, with a machine that Riley may use.
-pub(super) struct Second {
-    pub(super) host: String,
-    settings: String,
-    pub(super) machine: String,
-    files: TestHost,
-    worker: Child,
-}
-
-impl Second {
-    pub(super) async fn new(place: &Place) -> Self {
-        let Home { server, alex, .. } = &place.home;
-        let settings = place.home.worker_files.settings.clone();
-        let settings: Vec<_> = settings.iter().map(|(a, b)| (&**a, &**b)).collect();
-        let (host, files, worker) = running_host(server, alex, "Attic", &settings).await;
-        let settings = add_machine(alex, &host, "Attic containers", "linux").await;
-        place.home.use_image_for(&settings, IMAGE).await;
-        let second = Self {
-            machine: format!("/machines/{}", id(&settings)),
-            host,
-            settings,
-            files,
-            worker,
-        };
-        second.let_in(place, true).await;
-        second
-    }
-
-    pub(super) async fn let_in(&self, place: &Place, granted: bool) {
-        let riley = person(&place.home.alex, "riley").await;
-        set_access(&place.home.alex, &self.settings, &riley, granted).await;
-    }
-
-    pub(super) async fn go_offline(&mut self, place: &Place) {
-        self.worker.kill().await.unwrap();
-        place.home.alex.wait_until_online(&self.host, false).await;
-    }
-
-    pub(super) async fn come_back(&mut self, place: &Place) {
-        (self.worker, self.files.log) = self.files.run_logged();
-        place.home.alex.wait_until_online(&self.host, true).await;
-    }
-}
-
-impl Drop for Second {
-    fn drop(&mut self) {
-        let _ = self.worker.start_kill();
-        std::thread::sleep(Duration::from_millis(200));
-        left::remove_all(id(&self.host));
-    }
-}
 
 /// Changes parts of something, such as a task.
 pub(super) fn with(mut whole: Value, parts: Value) -> Value {
@@ -136,7 +80,7 @@ pub(super) fn texts(entries: &[Value]) -> Vec<&str> {
 #[tokio::test]
 async fn one_approval_starts_agents_on_two_hosts_and_nothing_else() {
     let mut place = Place::new().await;
-    let second = Second::new(&place).await;
+    let second = Second::new(&place.home, IMAGE).await;
     let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
     let there = json!({ "machineId": id(&second.machine) });
     let tasks = json!([
@@ -323,8 +267,8 @@ async fn a_plan_only_has_what_its_owner_may_use() {
     let place = Place::new().await;
     let (alex, riley) = (&place.home.alex, &place.home.riley);
     let laptop = Laptop::new(&place, riley, "Laptop").await;
-    let second = Second::new(&place).await;
-    second.let_in(&place, false).await;
+    let second = Second::new(&place.home, IMAGE).await;
+    second.let_in(&place.home, false).await;
     let theirs = place.for_alex().await;
     let set_up = format!("{}/set-up", place.home.machine);
     let sandbox = done(alex.post(&set_up, Value::Null).await).await;
@@ -431,12 +375,12 @@ async fn a_plan_that_ends_says_which_command_an_agent_waited_for() {
 #[tokio::test]
 async fn a_plan_that_ends_stops_its_agents_and_starts_no_more() {
     let mut place = Place::new().await;
-    let mut second = Second::new(&place).await;
+    let mut second = Second::new(&place.home, IMAGE).await;
     let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
     let there = json!({ "machineId": id(&second.machine) });
     for why in ["owner", "agent", "time"] {
         place.asked.hold(true);
-        second.go_offline(&place).await;
+        second.go_offline(&place.home).await;
         let tasks = json!([
             place.task("Here", "say: Half |an answer"),
             place.task("Quick", "say: Done"),
@@ -479,7 +423,7 @@ async fn a_plan_that_ends_stops_its_agents_and_starts_no_more() {
         assert_eq!(riley.json(&plan).await["endedBecause"], why);
 
         // The last one never starts, and the others go on like any session.
-        second.come_back(&place).await;
+        second.come_back(&place.home).await;
         sleep(LOOKS_AGAIN).await;
         assert_eq!(riley.json(&plan).await["tasks"][2]["session"], Value::Null);
         place.asked.hold(false);
@@ -536,7 +480,7 @@ impl Place {
 #[tokio::test]
 async fn losing_a_machine_only_stops_its_part_of_a_plan() {
     let place = Place::new().await;
-    let mut second = Second::new(&place).await;
+    let mut second = Second::new(&place.home, IMAGE).await;
     let riley = &place.home.riley;
     let laptop = Laptop::new(&place, riley, "Laptop").await;
     place.asked.hold(true);
@@ -551,17 +495,17 @@ async fn losing_a_machine_only_stops_its_part_of_a_plan() {
     being_written(&place, &sessions[0], "Goes ").await;
     being_written(&place, &sessions[1], "Half ").await;
     // Another plan waits for that machine.
-    second.go_offline(&place).await;
+    second.go_offline(&place.home).await;
     let waits = json!([with(place.task("Later", "say: Never"), there)]);
     let later = place.propose(&laptop, waits).await;
     place.approve(&later).await;
-    second.let_in(&place, false).await;
+    second.let_in(&place.home, false).await;
     let shown = riley.json(&later).await;
     assert_eq!(shown["tasks"][0]["state"], "failed");
     let problem = shown["tasks"][0]["problem"].as_str().unwrap();
     assert!(problem.contains("can't use this machine"), "{problem}");
-    second.come_back(&place).await;
-    second.let_in(&place, true).await;
+    second.come_back(&place.home).await;
+    second.let_in(&place.home, true).await;
 
     let reason = stopped_because(&place, &sessions[1]).await;
     assert!(reason.contains("lost access"), "{reason}");
@@ -578,7 +522,7 @@ async fn losing_a_machine_only_stops_its_part_of_a_plan() {
 #[tokio::test]
 async fn the_models_of_a_plan_only_change_if_a_connection_is_gone() {
     let place = Place::new().await;
-    let second = Second::new(&place).await;
+    let second = Second::new(&place.home, IMAGE).await;
     let riley = &place.home.riley;
     let laptop = Laptop::new(&place, riley, "Laptop").await;
     let (gone, third) = (place.connect("Gone").await, place.connect("Third").await);
@@ -731,12 +675,12 @@ async fn a_task_whose_shared_model_is_gone_never_starts() {
 #[tokio::test]
 async fn plans_from_a_backup_have_ended() {
     let mut place = Place::new().await;
-    let mut second = Second::new(&place).await;
+    let mut second = Second::new(&place.home, IMAGE).await;
     let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
     place.share(10, 1).await;
     place.asked.hold(true);
     let there = json!({ "machineId": id(&second.machine) });
-    second.go_offline(&place).await;
+    second.go_offline(&place.home).await;
     let tasks = json!([
         place.task("Here", "say: Half |an answer"),
         place.task("In line", "say: Never"),
@@ -766,7 +710,7 @@ async fn plans_from_a_backup_have_ended() {
     place.home.database.finish_restore().await;
     place.home.start_server_again().await;
     place.home.open().await;
-    second.come_back(&place).await;
+    second.come_back(&place.home).await;
     place.asked.hold(false);
     let riley = &place.home.riley;
     for plan in [&plan, &proposed] {

@@ -67,6 +67,7 @@ pub struct Plan {
 
 #[derive(sqlx::FromRow)]
 struct PlanRow {
+    #[sqlx(rename = "plan_id")]
     id: Uuid,
     #[sqlx(rename = "plan_name")]
     name: String,
@@ -193,23 +194,24 @@ impl Plans {
         };
         let id = Uuid::new_v4();
         let added = sqlx::query(
-            "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
-             VALUES ($1, $2, $3, 'chatgpt-plan', $4)",
+            "INSERT INTO ai_connections (id, owner_id, name, provider)
+             VALUES ($1, $2, $3, 'chatgpt-plan')",
         )
         .bind(id)
         .bind(by.user_id)
         .bind(name.as_str())
-        .bind(agent)
         .execute(&mut *change)
         .await;
         if name_taken(added)? {
             return Ok(Ok(None));
         }
         sqlx::query(
-            "INSERT INTO plans (id, signing_in_until)
-             VALUES ($1, now() + make_interval(mins => $2))",
+            "INSERT INTO plan_logins (id, plan_id, agent_id, signing_in_until)
+             VALUES ($1, $2, $3, now() + make_interval(mins => $4))",
         )
+        .bind(Uuid::new_v4())
         .bind(id)
+        .bind(agent)
         .bind(SIGN_IN_MINUTES)
         .execute(&mut *change)
         .await?;
@@ -220,7 +222,7 @@ impl Plans {
     }
 
     /// Gets ready for signing in to one of the person's own plans again, or gives them more
-    /// time. It stays on the host where it is, of which they choose one of their machines.
+    /// time. They choose one of their machines on a host where it has a login.
     pub async fn start_chatgpt(
         &self,
         by: &SignedIn,
@@ -233,9 +235,9 @@ impl Plans {
             Err(denied) => return Ok(Err(denied)),
         };
         let leaving: Option<bool> = sqlx::query_scalar(
-            "UPDATE plans p SET signing_in_until = CASE WHEN signing_out THEN signing_in_until
+            "UPDATE plan_logins SET signing_in_until = CASE WHEN signing_out THEN signing_in_until
                  ELSE now() + make_interval(mins => $4) END
-             FROM ai_connections c WHERE c.id = p.id AND p.id = $1 AND owner_id = $2
+             FROM ai_connections c WHERE c.id = plan_id AND c.id = $1 AND owner_id = $2
                  AND agent_id = $3 AND provider = 'chatgpt-plan' RETURNING signing_out",
         )
         .bind(id)
@@ -261,20 +263,21 @@ impl Plans {
     pub async fn chatgpt_link(
         &self,
         by: &SignedIn,
-        id: Uuid,
+        login: Uuid,
         port: Option<u16>,
     ) -> anyhow::Result<Result<String, Denied>> {
         // The daemon gives them that long from now on.
         let agent: Option<Option<Uuid>> = sqlx::query_scalar(
             "WITH open AS (
-                 UPDATE plans SET signing_in_until = now() + make_interval(mins => $3)
-                 WHERE id IN (SELECT id FROM usable_plans WHERE id = $1 AND owner_id = $2
-                     AND provider = 'chatgpt-plan' AND signing_in)
+                 UPDATE plan_logins SET signing_in_until = now() + make_interval(mins => $3)
+                 WHERE id IN (SELECT login_id FROM usable_plans WHERE login_id = $1
+                     AND owner_id = $2 AND provider = 'chatgpt-plan' AND signing_in)
                  RETURNING id)
-             SELECT CASE WHEN id IN (SELECT id FROM open) THEN agent_id END FROM ai_connections
-             WHERE id = $1 AND owner_id = $2 AND provider = 'chatgpt-plan'",
+             SELECT CASE WHEN login_id IN (SELECT id FROM open) THEN agent_id END
+             FROM usable_plans
+             WHERE login_id = $1 AND owner_id = $2 AND provider = 'chatgpt-plan'",
         )
-        .bind(id)
+        .bind(login)
         .bind(by.user_id)
         .bind(SIGN_IN_MINUTES)
         .fetch_optional(&self.pool)
@@ -285,7 +288,7 @@ impl Plans {
             Some(Some(agent)) => agent,
         };
         let body = json!({ "port": port });
-        let told = match self.ask_chatgpt(agent, id, "begin", &body).await {
+        let told = match self.ask_chatgpt(agent, login, "begin", &body).await {
             Ok(told) => told,
             Err(denied) => return Ok(Err(denied)),
         };
@@ -305,58 +308,72 @@ impl Plans {
     pub async fn finish_chatgpt(
         &self,
         by: &SignedIn,
-        id: Uuid,
+        login: Uuid,
         address: &str,
     ) -> anyhow::Result<Result<Finished, Denied>> {
-        let own: Vec<(Uuid, String, Uuid, bool)> = sqlx::query_as(
-            "SELECT id, plan_name, agent_id, signing_out FROM usable_plans
+        #[derive(sqlx::FromRow)]
+        struct Own {
+            login_id: Uuid,
+            plan_id: Uuid,
+            plan_name: String,
+            agent_id: Uuid,
+            signing_out: bool,
+        }
+        let own: Vec<Own> = sqlx::query_as(
+            "SELECT login_id, plan_id, plan_name, agent_id, signing_out FROM usable_plans
              WHERE owner_id = $1 AND provider = 'chatgpt-plan'",
         )
         .bind(by.user_id)
         .fetch_all(&self.pool)
         .await?;
-        let agent = match own.iter().find(|(one, ..)| *one == id) {
+        let this = match own.iter().find(|one| one.login_id == login) {
             None => return Ok(Err(Denied::Missing)),
-            Some((.., true)) => return Ok(Denied::unavailable(LEAVING)),
-            Some((_, _, agent, false)) => *agent,
+            Some(this) if this.signing_out => return Ok(Denied::unavailable(LEAVING)),
+            Some(this) => this,
         };
+        let agent = this.agent_id;
         let body = json!({ "address": address });
-        let told: Told = match self.ask_chatgpt(agent, id, "finish", &body).await {
+        let told: Told = match self.ask_chatgpt(agent, login, "finish", &body).await {
             Ok(told) => serde_json::from_value(told)?,
             Err(denied) => return Ok(Err(denied)),
         };
         if let Some(problem) = told.problem {
             return Ok(Err(Denied::Unavailable(shorten(&problem, LONGEST_PROBLEM))));
         }
-        // The daemon can only speak for the plans in it.
-        let name = |other: &Uuid| {
-            let mut own = own.iter();
-            let found = own.find(|(one, _, on, _)| one == other && *on == agent && *one != id);
-            found.map(|(_, name, ..)| name.clone())
+        // The daemon can only speak for the logins in it.
+        let find = |other: Uuid| {
+            let mut own = own.iter().filter(|one| one.agent_id == agent);
+            own.find(|one| one.login_id == other && other != login)
         };
-        let same = told.same.and_then(|other| Some((other, name(&other)?)));
+        let same = told.same.and_then(find);
         if same.is_some() {
             // Nobody could choose it for a session yet, so there is nothing to show.
-            plans::forget(&self.pool, agent, id, true, &Keys::default()).await?;
+            plans::forget(&self.pool, agent, login, true, &Keys::default()).await?;
         }
-        let id = same.as_ref().map_or(id, |(other, _)| *other);
+        let now = same.unwrap_or(this);
         // Otherwise the list could still say "Not signed in" to someone who was just told that
         // agents can use it. If it takes longer, the login is there anyway.
-        if let Ok(shown) = timeout(MODELS_TIMEOUT, self.shows_login(id)).await {
+        if let Ok(shown) = timeout(MODELS_TIMEOUT, self.shows_login(now.login_id)).await {
             shown?;
         }
         Ok(Ok(Finished {
-            id,
+            id: now.plan_id,
             hint: told.hint.map(|hint| shorten(&hint, LONGEST_HINT)),
-            same: same.map(|(_, name)| name),
-            alike: told.alike.iter().filter_map(name).collect(),
+            same: same.map(|one| one.plan_name.clone()),
+            alike: told
+                .alike
+                .into_iter()
+                .filter_map(find)
+                .map(|one| one.plan_name.clone())
+                .collect(),
         }))
     }
 
-    /// Waits until the daemon has said that somebody is signed in to a plan, or it is gone.
-    async fn shows_login(&self, id: Uuid) -> sqlx::Result<()> {
+    /// Waits until the daemon has said that a login works, or it is gone.
+    async fn shows_login(&self, login: Uuid) -> sqlx::Result<()> {
         loop {
-            let query = sqlx::query_scalar("SELECT signed_in FROM plans WHERE id = $1").bind(id);
+            let query = sqlx::query_scalar("SELECT signed_in FROM plan_logins WHERE id = $1");
+            let query = query.bind(login);
             if query.fetch_optional(&self.pool).await?.unwrap_or(true) {
                 return Ok(());
             }
@@ -388,11 +405,11 @@ impl Plans {
     async fn ask_chatgpt(
         &self,
         agent: Uuid,
-        id: Uuid,
+        login: Uuid,
         what: &str,
         body: &Value,
     ) -> Result<Value, Denied> {
-        let path = format!("chatgpt/{id}/{what}");
+        let path = format!("chatgpt/{login}/{what}");
         self.agents.sign_in(agent, &path, body).await.map_err(|error| {
             // Not what it was asked, which nobody else may see.
             tracing::warn!(%agent, error = format!("{error:#}"), "can't sign someone in to ChatGPT");

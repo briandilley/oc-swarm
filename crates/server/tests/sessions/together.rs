@@ -3,10 +3,13 @@
 
 use std::io::ErrorKind;
 
-use super::{delegations::Second, personal::latest_in, sleeping::said, usage::daemon, *};
-use crate::support::programs::{
-    Program, SETTING, STUMBLED, STUMBLES, all_run, go_back, is_back, is_ready, is_updated, shows,
-    update,
+use super::{personal::latest_in, sleeping::said, usage::daemon, *};
+use crate::support::{
+    programs::{
+        Program, SETTING, STUMBLED, STUMBLES, all_run, go_back, is_back, is_ready, is_updated,
+        shows, update,
+    },
+    second::Second,
 };
 
 /// Longer than the server takes to look again whether a daemon can change.
@@ -42,7 +45,7 @@ impl Place {
 async fn all_hosts_change_and_one_that_was_offline_follows() {
     let (own, newer) = (Program::own(), Program::newer());
     let place = Place::with_program(&newer).await;
-    let mut attic = Second::new(&place).await;
+    let mut attic = Second::new(&place.home, IMAGE).await;
     let (alex, database) = (&place.home.alex, &place.home.database);
     let hosts = [place.home.host.clone(), attic.host.clone()];
     let mut there = place.new_session("say: Penguins");
@@ -63,14 +66,14 @@ async fn all_hosts_change_and_one_that_was_offline_follows() {
     }
 
     // Back, also with what was said since.
-    attic.go_offline(&place).await;
+    attic.go_offline(&place.home).await;
     go_back(alex).await;
     is_back(alex, &hosts[0]).await;
     place.goes_on(&sessions[0], &["Penguins", "Next"]).await;
     all_run(database, &hosts[0], &own).await;
     let waits = |host: &Value| host["online"] == false && host["change"]["state"] == "changing";
     shows(alex, &hosts[1], waits).await;
-    attic.come_back(&place).await;
+    attic.come_back(&place.home).await;
     is_back(alex, &hosts[1]).await;
     place.goes_on(&sessions[1], &["Penguins", "Next"]).await;
     all_run(database, &hosts[1], &own).await;

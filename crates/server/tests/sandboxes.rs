@@ -11,7 +11,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sqlx::{Connection, Executor, PgConnection};
 use support::{
-    Server,
+    BEFORE_LOGINS, Server,
     backend::{on_qemu, sandboxes},
     browser::{Browser, add_machine, audit, done, person, refused, set_access, set_up},
     commands::Running,
@@ -1392,6 +1392,7 @@ async fn an_update_leaves_everyone_what_they_have() {
     home.wait_until(&sandboxes[0], "stopped").await;
 
     home.server.process.kill().await.unwrap();
+    home.database.run(BEFORE_LOGINS).await;
     home.database.run(BEFORE_COMMANDS).await;
     home.database.run(BEFORE_SLEEP).await;
     home.database.run(BEFORE_SHARES).await;
@@ -1442,6 +1443,7 @@ async fn shares_fit_into_a_database_with_newer_migrations() {
     ) one (what)";
     let new = database.text(everything).await;
     assert!(new.contains("machine_exceptions") && new.contains("busy_sessions"));
+    database.run(BEFORE_LOGINS).await;
     database.run(BEFORE_COMMANDS).await;
     database.run(BEFORE_SLEEP).await;
     database.run(BEFORE_SHARES).await;

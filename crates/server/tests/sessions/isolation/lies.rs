@@ -677,12 +677,14 @@ impl<'a> Busy<'a> {
             }
         };
         timeout(PATIENCE, shows).await.unwrap();
+        let plan = claude["id"].as_str().unwrap();
         names.extend([
             ("agent", "2".to_owned()),
             ("question", format!("{word} asks")),
             ("call", Uuid::new_v4().to_string()),
             ("message", Uuid::new_v4().to_string()),
-            ("plan", claude["id"].as_str().unwrap().into()),
+            // What its daemon knows it by.
+            ("plan", stage.database.login(plan).await),
             ("device", of.device.clone()),
             ("shared", of.shared.clone()),
         ]);
@@ -691,6 +693,7 @@ impl<'a> Busy<'a> {
             of.ai.clone(),
             second.clone(),
             names["plan"].clone(),
+            plan.into(),
         ];
         for session in [&session, &second] {
             ids.extend(stage.places(session).await);

@@ -288,6 +288,36 @@ pub const THEIRS: &[(&str, &str)] = &[
     ),
     ("DELETE /api/claude-plans/{canceled}/sign-in", ""),
     ("POST /api/claude-plans/{claude}/sign-in/show", SHOW),
+    // With the computer of the login that is meant.
+    (
+        "DELETE /api/chatgpt-plans/{chatgpt}?machineId={machine}",
+        "",
+    ),
+    (
+        "POST /api/chatgpt-plans/{chatgpt}/link?machineId={machine}",
+        "{}",
+    ),
+    (
+        "POST /api/chatgpt-plans/{chatgpt}/finish?machineId={machine}",
+        r#"{"address":"http://localhost/?code=1"}"#,
+    ),
+    ("DELETE /api/claude-plans/{folder}?machineId={machine}", ""),
+    (
+        "GET /api/claude-plans/{claude}/sign-in?machineId={machine}",
+        "",
+    ),
+    (
+        "POST /api/claude-plans/{claude}/sign-in?machineId={machine}",
+        r#"{"account":"plan","size":{"columns":80,"rows":24}}"#,
+    ),
+    (
+        "DELETE /api/claude-plans/{canceled}/sign-in?machineId={machine}",
+        "",
+    ),
+    (
+        "POST /api/claude-plans/{claude}/sign-in/show?machineId={machine}",
+        SHOW,
+    ),
     ("GET /api/download-attempts/{attempt}", ""),
     (
         "GET /api/git-connections/for?repository=https://github.com/hidden/fish&sandbox={sandbox}",
@@ -607,6 +637,7 @@ const IDS: &[&str] = &[
     "phones Answered.id",
     "programs Back.hosts",
     "programs Choice.hosts",
+    "request At.machine_id",
     "sandboxes Shown.sessions",
     "sessions New.ai_connection_id",
     "sessions New.files",

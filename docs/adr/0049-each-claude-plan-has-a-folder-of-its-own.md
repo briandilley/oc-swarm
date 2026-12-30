@@ -6,7 +6,7 @@ name each, sign in to each, and choose one for each session, as with
 [ADR 0023](0023-claude-plans-stay-in-the-agent-daemon.md) says about a Claude plan counts for each.
 
 Claude Code keeps one login in one folder. So the agent daemon has a folder for each plan, called
-`claude-plans/<ID of the plan>`, with Claude Code's settings, a home folder, a folder to work in and
+`claude-plans/<ID of the login>`, with Claude Code's settings, a home folder, a folder to work in and
 one for temporary files. In OpenCode, each plan is an AI provider of its own. Its login, models,
 limit, problems, conversations and running programs belong only to that.
 
@@ -17,8 +17,11 @@ too, but goes on with the next one when one reaches its limit. We don't use that
 
 Until now there was one folder, `claude`, and one provider, `claude-agent`. Whoever has a login there
 keeps it: the same folder, the same provider and the same messages between server and daemon. In
-the database, `own_folder` is false for it. Moving it would be tidier, but one mistake would cost
+the database, `own_folder` is false for it, in `plan_logins`. Moving it would be tidier, but one mistake would cost
 people their login. Once they sign out, the folder is gone, and the next plan gets one with an ID.
+
+*Changed since:* a plan can have a login on several hosts, each with an ID of its own. What is said here about a
+plan in a daemon counts for its login there. See [ADR 0075](0075-a-plan-has-a-login-on-each-computer.md).
 
 ## Limits never lead to another plan
 
@@ -35,7 +38,7 @@ Its documentation says so for versions before 2.1.318. A sign-in can also end at
 owner cancels, or the host restarts. Then the old login was gone, or a new one counted
 that nobody wanted any more.
 
-So each sign-in runs in a new folder, `new/<ID of the plan>-<random>`. Once Claude Code says that
+So each sign-in runs in a new folder, `new/<ID of the login>-<random>`. Once Claude Code says that
 it worked, and its file for the login is there and not empty, we rename that file to its place in the
 folder of the plan. That is one step, so there is always either the old login or the new one. We don't
 read the file, and Claude Code's settings and conversations stay as they are. The new folder is
@@ -96,5 +99,5 @@ the real OpenCode and Anthropic's real package, and notice each of these:
   work, and not for each plan.
 - After a restore, the daemon says which logins it has. Those of plans that are newer than the backup
   are ended, as before.
-- Claude Code may tell its model which folder it works in, and that has the ID of the plan in it. The
+- Claude Code may tell its model which folder it works in, and that has the ID of the login in it. The
   ID is random and opens nothing.

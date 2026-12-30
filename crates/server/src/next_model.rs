@@ -127,7 +127,7 @@ pub async fn choose(
     if latest == Some(chosen) {
         return Ok(Ok(Vec::new()));
     }
-    if leaves_a_claude_limit(change, &now, chosen.connection).await? {
+    if leaves_a_claude_limit(change, session.id, &now, chosen.connection).await? {
         return Ok(Denied::unavailable(AT_CLAUDE_LIMIT));
     }
     sqlx::query("UPDATE sessions SET choices = choices + 1 WHERE id = $1")
@@ -160,15 +160,18 @@ pub async fn choose(
 }
 
 /// Whether a session would get around the limit of its Claude plan with another one. That counts
-/// for the plan that it has and for the one that it was about to get. See ADR 0049.
+/// for the plan that it has and for the one that it was about to get. What counts is the login on
+/// its own host, because that is the one it uses. See ADR 0049.
 async fn leaves_a_claude_limit(
     change: &mut PgConnection,
+    session: Uuid,
     now: &Now,
     chosen: Uuid,
 ) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM usable_plans
-                 WHERE id IN ($1, $2) AND id <> $3 AND provider = 'claude-plan'
+                 WHERE plan_id IN ($1, $2) AND plan_id <> $3 AND provider = 'claude-plan'
+                     AND agent_id = (SELECT agent_id FROM sessions WHERE id = $4)
                      AND limited_until IS NOT NULL)
              AND EXISTS (SELECT 1 FROM ai_connections
                  WHERE id = $3 AND provider = 'claude-plan')",
@@ -176,6 +179,7 @@ async fn leaves_a_claude_limit(
     .bind(now.ai_connection_id)
     .bind(now.next_connection_id)
     .bind(chosen)
+    .bind(session)
     .fetch_one(change)
     .await
 }
@@ -268,19 +272,24 @@ async fn change_now(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Ve
     Ok(added.into_iter().collect())
 }
 
-/// Forgets every choice of an AI connection that is about to go. Prompts that waited for it are
-/// taken back, because they were never meant for the one from before. So is their place in the
-/// line, if they waited for one. Both the connection and the sessions have to be locked. Returns
-/// what to show on open pages of each.
+/// Forgets every choice of an AI connection that is about to go, or only those in one agent daemon
+/// if a plan loses its login there. Prompts that waited for it are taken back, because they were
+/// never meant for the one from before. So is their place in the line, if they waited for one. Both
+/// the connection and the sessions have to be locked. Returns what to show on open pages of each.
 pub async fn forget(
     change: &mut PgConnection,
     connection: Uuid,
+    only_in: Option<Uuid>,
     keys: &Keys,
 ) -> sqlx::Result<Vec<(Uuid, Vec<Update>)>> {
     let sessions: Vec<Uuid> = sqlx::query_scalar(
-        "DELETE FROM next_models WHERE ai_connection_id = $1 RETURNING session_id",
+        "DELETE FROM next_models n USING sessions s
+         WHERE s.id = session_id AND n.ai_connection_id = $1
+             AND ($2::uuid IS NULL OR agent_id = $2)
+         RETURNING session_id",
     )
     .bind(connection)
+    .bind(only_in)
     .fetch_all(&mut *change)
     .await?;
     let mut dropped = Vec::new();

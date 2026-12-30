@@ -16,7 +16,7 @@ async fn a_claude_plan_goes_on_after_an_update_and_after_going_back() {
     place.said(&session, 1).await;
     is_ready(alex, host).await;
     // Someone who has just signed in gets some time, in which nothing changes.
-    let over = "UPDATE plans SET signing_in_until = NULL";
+    let over = "UPDATE plan_logins SET signing_in_until = NULL";
     database.run(over).await;
 
     let recalls = async |turns: usize| {
@@ -26,7 +26,7 @@ async fn a_claude_plan_goes_on_after_an_update_and_after_going_back() {
         let said = place.said(&session, turns).await;
         assert!(said.starts_with("Earlier: "), "{said}");
         assert!(said.contains("Remember the penguins"), "{said}");
-        let config = config(&plan);
+        let config = place.config(&plan).await;
         let modes = format!("stat -c %a {config} {config}/.credentials.json");
         assert_eq!(place.in_daemon(&modes).await, "700\n600");
     };

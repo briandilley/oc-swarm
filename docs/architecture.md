@@ -502,12 +502,12 @@ flowchart LR
    when Riley can sign in.
 2. Riley signs in with `claude auth login` of Claude Code itself, in a terminal on the page. The
    helper in the daemon's container keeps it, as in a sandbox, but the worker decides what runs
-   there, and that is only this. It starts through the daemon's program with the ID of the plan,
+   there, and that is only this. It starts through the daemon's program with the ID of the login,
    and that has a folder for each. See [ADR 0037](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md).
 3. The daemon notices the login and asks Claude Code whether it is a plan and which models it
    has. It tells the server only that, and the plan then appears next to the AI connections.
 4. A prompt goes to the daemon as with any AI connection. OpenCode starts a Claude Code for
-   the session with the folder of the plan that Riley chose, and without any tools of its own. What it wants to do comes back to OpenCode, which
+   the session with the folder of the login there of the plan that Riley chose, and without any tools of its own. What it wants to do comes back to OpenCode, which
    asks the owner and works in the sandbox.
 5. The daemon says when a login ended or a limit is reached. The server shows it and holds
    prompts back while there is no login. Prompts with other AI connections don't wait. While
@@ -523,7 +523,7 @@ because it is only for sandboxes.
 When a daemon ends for any reason, the worker ends every Claude Code it left. To sign out, the
 server first stops the work that uses the plan, and ends a sign-in that still goes on. Then the
 daemon runs `claude auth logout` and deletes the folder, and only after that the server forgets
-the plan. Riley's other plans there go on.
+the login. Riley's other plans there go on.
 
 Each plan is an AI provider of its own in OpenCode, with its own models, limit and problems. A login
 from before people could have several stays in the folder where it was. See
@@ -565,13 +565,26 @@ A daemon can reach `api.openai.com` and `auth.openai.com` for a plan only while 
 login there, or signs in or out. Its requests never use WebSockets, because those would pass by our
 plugin.
 
-To sign out, the server first stops the work that uses the account. Then the daemon ends the
-login at OpenAI and deletes its file, and only after that the server forgets the account. If
+To sign out, the server first stops the work that uses the login. Then the daemon ends it
+at OpenAI and deletes its file, and only after that the server forgets it. If
 OpenAI didn't confirm the end, the server keeps the account's name and tells Riley where to end
 the login in ChatGPT, until Riley says that it's done.
 
 What plans of all services have in common is in `crates/server/src/plans.rs`. See
 [ADR 0033](adr/0033-chatgpt-plans-are-each-persons-own-decision.md).
+
+## A plan and its logins
+
+A plan is an entry in `ai_connections`, like any AI connection. `plan_logins` has a row for each agent daemon with a login of it, at most one
+on each host. A session has a plan, and uses the login of its own daemon, never another one. So every query that joins sessions with plans
+needs both. The view `usable_plans` has a row for each login, with `login_id` and `plan_id`.
+
+Whatever goes to a daemon or comes from it has the login's ID, and whatever people see has the plan's. Only logins from before this was
+possible have the same ID as their plan.
+
+Signing out ends one login, with the work in that daemon. The trigger `leave_plan` then takes the plan along if it was the last one, also when a
+host is removed. `former_logins` keeps which plan a login had, for usage that the daemon tells later. See
+[ADR 0075](adr/0075-a-plan-has-a-login-on-each-computer.md).
 
 ## How `git` gets a login
 
@@ -1057,6 +1070,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)
 - [ChatGPT plans on a host are each person's own decision](adr/0033-chatgpt-plans-are-each-persons-own-decision.md)
+- [A plan has a login on each computer](adr/0075-a-plan-has-a-login-on-each-computer.md)
 - [Devices can add AI keys, but only when their owner confirms it](adr/0034-devices-can-add-ai-keys.md)
 - [Requests to shared models go through the server](adr/0039-model-requests-go-through-the-server.md)
 - [GitHub's own `gh` connects accounts, with a short code](adr/0084-githubs-own-gh-connects-accounts.md)

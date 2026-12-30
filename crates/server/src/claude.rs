@@ -72,12 +72,13 @@ impl Plan {
 /// Where someone signs in right now.
 pub struct SigningIn {
     pub daemon: Daemon,
-    /// Whether the daemon has a folder for this plan, with its ID.
+    /// Whether the daemon has a folder for this login, with its ID.
     pub own_folder: bool,
 }
 
 #[derive(sqlx::FromRow)]
 struct PlanRow {
+    #[sqlx(rename = "plan_id")]
     id: Uuid,
     #[sqlx(rename = "plan_name")]
     name: String,
@@ -208,26 +209,29 @@ impl Plans {
                 }));
             }
         }
-        let id = Uuid::new_v4();
+        let (id, login) = (Uuid::new_v4(), Uuid::new_v4());
         let added = sqlx::query(
-            "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id, own_folder)
-             VALUES ($1, $2, $3, 'claude-plan', $4, $5)",
+            "INSERT INTO ai_connections (id, owner_id, name, provider)
+             VALUES ($1, $2, $3, 'claude-plan')",
         )
         .bind(id)
         .bind(by.user_id)
         .bind(name.as_str())
-        .bind(agent)
-        .bind(own_folder)
         .execute(&mut *change)
         .await;
         if name_taken(added)? {
             return Ok(Ok(None));
         }
-        sqlx::query("INSERT INTO plans (id) VALUES ($1)")
-            .bind(id)
-            .execute(&mut *change)
-            .await?;
-        let_sign_in(&mut change, id, host).await?;
+        sqlx::query(
+            "INSERT INTO plan_logins (id, plan_id, agent_id, own_folder) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(login)
+        .bind(id)
+        .bind(agent)
+        .bind(own_folder)
+        .execute(&mut *change)
+        .await?;
+        let_sign_in(&mut change, login, host).await?;
         change.commit().await?;
         self.hosts.sync(host);
         self.agents.look(host).await?;
@@ -235,8 +239,8 @@ impl Plans {
     }
 
     /// Gets ready for signing in to one of the person's own plans again, tries again after a
-    /// problem, or gives them more time. It stays on the host where it is, of which they choose
-    /// one of their machines.
+    /// problem, or gives them more time. They choose one of their machines on a host where it has
+    /// a login.
     pub async fn start_claude(
         &self,
         by: &SignedIn,
@@ -248,10 +252,11 @@ impl Plans {
             Ok(ready) => ready,
             Err(denied) => return Ok(Err(denied)),
         };
-        let found: Option<(bool, bool)> = sqlx::query_as(
-            "SELECT signing_out, own_folder FROM ai_connections c JOIN plans p USING (id)
-             WHERE id = $1 AND owner_id = $2 AND agent_id = $3 AND provider = 'claude-plan'
-             FOR UPDATE OF p",
+        let found: Option<(Uuid, bool, bool)> = sqlx::query_as(
+            "SELECT l.id, signing_out, own_folder
+             FROM ai_connections c JOIN plan_logins l ON plan_id = c.id
+             WHERE c.id = $1 AND owner_id = $2 AND agent_id = $3 AND provider = 'claude-plan'
+             FOR UPDATE OF l",
         )
         .bind(id)
         .bind(by.user_id)
@@ -262,15 +267,15 @@ impl Plans {
             .hosts
             .is_too_old_for_claude_plans(&mut *change, host, by.user_id);
         let too_old = too_old.await?;
-        match found {
+        let login = match found {
             None => return Ok(Err(Denied::Missing)),
-            Some((true, _)) => return Ok(Denied::unavailable(LEAVING)),
-            Some((_, true)) if too_old => {
+            Some((_, true, _)) => return Ok(Denied::unavailable(LEAVING)),
+            Some((.., true)) if too_old => {
                 return Ok(Denied::unavailable(TOO_OLD_FOR_THIS));
             }
-            Some(_) => {}
-        }
-        let_sign_in(&mut change, id, host).await?;
+            Some((login, ..)) => login,
+        };
+        let_sign_in(&mut change, login, host).await?;
         change.commit().await?;
         self.hosts.sync(host);
         self.agents.look(host).await?;
@@ -294,11 +299,11 @@ impl Plans {
         )
     }
 
-    /// The daemon where the person may sign in to one of their own plans right now.
+    /// The daemon where the person may make one of their own logins right now.
     pub async fn signing_in(
         &self,
         by: &SignedIn,
-        id: Uuid,
+        login: Uuid,
     ) -> sqlx::Result<Result<SigningIn, Denied>> {
         #[derive(sqlx::FromRow)]
         struct Row {
@@ -314,9 +319,9 @@ impl Plans {
                  SELECT 1 FROM machines m JOIN runners r ON r.machine_id = m.id
                  WHERE m.host_id = p.host_id AND r.user_id = p.owner_id) AS has_access
              FROM usable_plans p
-             WHERE id = $1 AND owner_id = $2 AND provider = 'claude-plan'",
+             WHERE login_id = $1 AND owner_id = $2 AND provider = 'claude-plan'",
         )
-        .bind(id)
+        .bind(login)
         .bind(by.user_id)
         .fetch_optional(&self.pool)
         .await?;
@@ -351,30 +356,30 @@ impl Plans {
     }
 
     /// Gives someone who signs in right now their full time again.
-    pub async fn extend_sign_in(&self, id: Uuid) -> sqlx::Result<()> {
+    pub async fn extend_sign_in(&self, login: Uuid) -> sqlx::Result<()> {
         sqlx::query(
-            "UPDATE plans SET signing_in_until =
+            "UPDATE plan_logins SET signing_in_until =
                  greatest(signing_in_until, now() + make_interval(mins => $2))
              WHERE id = $1 AND NOT signing_out AND signing_in_until > now()",
         )
-        .bind(id)
+        .bind(login)
         .bind(SIGN_IN_MINUTES)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// Lets nobody go on signing in to one of the person's own plans that has a login from
-    /// before, which stays. Returns its daemon, or nothing without such a login.
-    pub async fn keep_old_login(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Option<Daemon>> {
+    /// Lets nobody go on replacing one of the person's own logins if it was there before, and
+    /// then it stays. Returns its daemon, or nothing without such a login.
+    pub async fn keep_old_login(&self, by: &SignedIn, login: Uuid) -> sqlx::Result<Option<Daemon>> {
         let daemon: Option<Daemon> = sqlx::query_as(
-            "UPDATE plans p SET signing_in_until = NULL
-             FROM ai_connections c JOIN agents a ON a.id = agent_id
-             WHERE p.id = $1 AND c.id = p.id AND c.owner_id = $2 AND login
+            "UPDATE plan_logins l SET signing_in_until = NULL
+             FROM ai_connections c, agents a
+             WHERE l.id = $1 AND c.id = plan_id AND a.id = agent_id AND c.owner_id = $2 AND login
                  AND c.provider = 'claude-plan'
              RETURNING host_id, agent_id, c.owner_id",
         )
-        .bind(id)
+        .bind(login)
         .bind(by.user_id)
         .fetch_optional(&self.pool)
         .await?;
@@ -413,13 +418,13 @@ impl Plans {
             // People get their time once they can sign in. After a problem they try again
             // themselves, so that the host doesn't go on downloading for nobody.
             sqlx::query(
-                "UPDATE plans
+                "UPDATE plan_logins
                  SET signing_in_until = CASE WHEN $2 THEN now() + make_interval(mins => $3) END
                  WHERE id IN (
-                     SELECT p.id FROM plans p JOIN ai_connections c ON c.id = p.id
+                     SELECT l.id FROM plan_logins l JOIN ai_connections c ON c.id = plan_id
                          JOIN agents a ON a.id = agent_id
                      WHERE host_id = $1 AND provider = 'claude-plan' AND signing_in_until > now()
-                     ORDER BY p.id FOR UPDATE OF p)",
+                     ORDER BY l.id FOR UPDATE OF l)",
             )
             .bind(host)
             .bind(told.ready)
@@ -437,7 +442,7 @@ impl Plans {
 
 /// Gives someone time to sign in, also for what comes first. What went wrong before doesn't
 /// count for this try.
-async fn let_sign_in(change: &mut PgConnection, id: Uuid, host: Uuid) -> sqlx::Result<()> {
+async fn let_sign_in(change: &mut PgConnection, login: Uuid, host: Uuid) -> sqlx::Result<()> {
     let ready: bool = sqlx::query_scalar(
         "UPDATE hosts SET claude_problem = '' WHERE id = $1 RETURNING claude_ready",
     )
@@ -445,9 +450,9 @@ async fn let_sign_in(change: &mut PgConnection, id: Uuid, host: Uuid) -> sqlx::R
     .fetch_one(&mut *change)
     .await?;
     sqlx::query(
-        "UPDATE plans SET signing_in_until = now() + make_interval(mins => $2) WHERE id = $1",
+        "UPDATE plan_logins SET signing_in_until = now() + make_interval(mins => $2) WHERE id = $1",
     )
-    .bind(id)
+    .bind(login)
     .bind(if ready {
         SIGN_IN_MINUTES
     } else {

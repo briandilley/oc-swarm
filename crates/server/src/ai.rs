@@ -77,7 +77,7 @@ impl AiConnections {
             "SELECT id, name, provider, address, api_key IS NOT NULL AS has_key, device, created_at,
                  chosen_id
              FROM ai_connections
-             WHERE owner_id = $1 AND agent_id IS NULL AND provider <> 'shared'
+             WHERE owner_id = $1 AND provider NOT IN ('claude-plan', 'chatgpt-plan', 'shared')
              ORDER BY lower(name)",
         )
         .bind(of.user_id)
@@ -200,7 +200,8 @@ impl AiConnections {
         let found: Option<bool> = sqlx::query_scalar(
             "UPDATE ai_connections SET api_key = CASE provider WHEN 'compatible' THEN NULL
                  ELSE api_key END
-             WHERE id = $1 AND owner_id = $2 AND agent_id IS NULL AND provider <> 'shared'
+             WHERE id = $1 AND owner_id = $2
+                 AND provider NOT IN ('claude-plan', 'chatgpt-plan', 'shared')
              RETURNING api_key IS NULL",
         )
         .bind(id)
@@ -248,7 +249,8 @@ impl AiConnections {
         }
         let found: Vec<Found> = sqlx::query_as(
             "SELECT id, provider, address, api_key FROM ai_connections
-             WHERE id = ANY($1) AND owner_id = $2 AND agent_id IS NULL AND provider <> 'shared'",
+             WHERE id = ANY($1) AND owner_id = $2
+                 AND provider NOT IN ('claude-plan', 'chatgpt-plan', 'shared')",
         )
         .bind(ids)
         .bind(owner)

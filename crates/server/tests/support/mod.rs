@@ -22,6 +22,7 @@ pub mod phone;
 pub mod programs;
 pub mod provider;
 pub mod registry;
+pub mod second;
 pub mod terminals;
 pub mod worker;
 
@@ -65,6 +66,40 @@ pub struct TestDatabase {
     pub name: String,
 }
 
+/// As if the server had been older until now, when each plan had only one login, with the same ID.
+/// Something else has to replace the views, or run the same migration again.
+pub const BEFORE_LOGINS: &str = "
+    DROP TRIGGER leave_plan ON plan_logins;
+    DROP FUNCTION leave_plan;
+    DROP TABLE former_logins;
+    DROP VIEW usable_plans;
+    CREATE OR REPLACE VIEW active_agents AS SELECT id FROM agents;
+    CREATE OR REPLACE VIEW agent_ties AS SELECT id, false AS works, false AS waits FROM agents;
+    ALTER TABLE ai_connections DROP CONSTRAINT ai_connections_key_check,
+        ADD COLUMN agent_id uuid REFERENCES agents ON DELETE CASCADE,
+        ADD COLUMN own_folder boolean NOT NULL DEFAULT false;
+    UPDATE ai_connections c SET agent_id = l.agent_id,
+        own_folder = l.own_folder AND provider = 'claude-plan'
+    FROM plan_logins l WHERE plan_id = c.id;
+    ALTER TABLE ai_connections
+        ADD CONSTRAINT ai_connections_own_folder_check
+            CHECK (provider = 'claude-plan' OR NOT own_folder),
+        ADD CONSTRAINT ai_connections_plan_check CHECK (
+            (provider IN ('claude-plan', 'chatgpt-plan')) = (agent_id IS NOT NULL)
+            AND CASE WHEN provider IN ('claude-plan', 'chatgpt-plan', 'shared') THEN api_key IS NULL
+                ELSE api_key IS NOT NULL OR provider = 'compatible' END);
+    CREATE INDEX ai_connections_agent ON ai_connections (agent_id);
+    CREATE UNIQUE INDEX ai_connections_claude ON ai_connections (agent_id)
+        WHERE provider = 'claude-plan' AND NOT own_folder;
+    UPDATE plan_logins SET id = plan_id;
+    ALTER TABLE plan_logins DROP COLUMN plan_id, DROP COLUMN agent_id, DROP COLUMN own_folder;
+    ALTER TABLE plan_logins RENAME TO plans;
+    ALTER INDEX plan_logins_pkey RENAME TO plans_pkey;
+    ALTER TABLE plans ADD CONSTRAINT claude_plans_id_fkey
+        FOREIGN KEY (id) REFERENCES ai_connections ON DELETE CASCADE;
+    CREATE VIEW usable_plans AS SELECT id FROM plans;
+    DELETE FROM _sqlx_migrations WHERE version = 94";
+
 impl TestDatabase {
     pub async fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -92,6 +127,12 @@ impl TestDatabase {
             .execute(sqlx::AssertSqlSafe(sql.to_owned()))
             .await
             .unwrap();
+    }
+
+    /// What an agent daemon calls the only login of a plan. The two have different IDs.
+    pub async fn login(&self, plan: &str) -> String {
+        let login = format!("SELECT id::text FROM plan_logins WHERE plan_id = '{plan}'");
+        self.text(&login).await
     }
 
     /// A copy of what is there now, for [`Self::restore`]. The server has to be stopped.

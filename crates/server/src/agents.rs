@@ -272,16 +272,16 @@ struct Given {
     needed: Needed,
     /// Those of them that have a key. The others lost it, or never had one.
     with_key: Vec<Uuid>,
-    /// The plans of its owner that it may use.
+    /// Its logins that it may use.
     plans: Vec<Login>,
     shared: Option<agent_models::Given>,
 }
 
 impl Given {
-    /// Whether the daemon can use this AI connection, or this plan, with this model.
-    fn has(&self, id: Uuid, model: &str, is_plan: bool) -> bool {
-        if is_plan {
-            return self.plans.iter().any(|plan| plan.id == id);
+    /// Whether the daemon can use this AI connection with this model, or its login of a plan.
+    fn has(&self, id: Uuid, model: &str, login: Option<Uuid>) -> bool {
+        if let Some(login) = login {
+            return self.plans.iter().any(|plan| plan.id == login);
         }
         let mut needed = self.needed.iter();
         needed.any(|(one, models)| *one == id && models.iter().any(|one| one == model))
@@ -1399,10 +1399,11 @@ impl Inner {
             folder: Option<String>,
             ai_connection_id: Uuid,
             model: String,
-            /// Whether it uses the Claude plan that has no ID in the daemon.
+            /// What the daemon has for that, if it is a plan of any AI service, instead of a
+            /// connection with a key.
+            login_id: Option<Uuid>,
+            /// Whether that is the Claude login that has no ID in the daemon.
             plan: bool,
-            /// Whether it uses a plan of any AI service, instead of a connection with a key.
-            uses_plan: bool,
             first: bool,
             /// Whether the agent may have it already.
             sent: bool,
@@ -1438,7 +1439,7 @@ impl Inner {
         self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
             "SELECT p.id, p.session_id, p.text, p.sent, p.sender, s.sandbox_id, s.folder, s.ai_connection_id,
-                 s.model, c.provider = 'claude-plan' AND NOT own_folder AS plan, u.id IS NOT NULL AS uses_plan,
+                 s.model, l.id AS login_id, coalesce(NOT own_folder, false) AS plan,
                  NOT EXISTS (SELECT 1 FROM session_entries e
                      WHERE e.session_id = s.id AND source IS NOT NULL) AS first,
                  (SELECT title FROM delegation_tasks t WHERE t.session_id = s.id) AS title,
@@ -1453,9 +1454,10 @@ impl Inner {
                  JOIN sandboxes b ON b.id = s.sandbox_id
                  JOIN machines m ON m.id = b.machine_id
                  JOIN ai_connections c ON c.id = s.ai_connection_id
-                 LEFT JOIN plans u ON u.id = c.id
+                 LEFT JOIN plan_logins l ON l.plan_id = c.id AND l.agent_id = s.agent_id
              WHERE s.agent_id = $1 AND NOT stopping AND waits_since IS NULL
-                 AND (u.id IS NULL OR signed_in AND NOT signing_out AND u.problem = '')
+                 AND CASE WHEN l.id IS NULL THEN c.provider NOT IN ('claude-plan', 'chatgpt-plan')
+                     ELSE signed_in AND NOT signing_out AND l.problem = '' END
                  AND coalesce(clone, 'done') = 'done'
                  AND b.wanted = 'running' AND b.reported = 'running'
                  -- They wait for the agent to finish, and then get another model. One that may
@@ -1486,7 +1488,7 @@ impl Inner {
             // prompt came after the connections were given above, its own may still be missing, and
             // the agent would fail. Whoever added the prompt has this look again.
             let has =
-                |given: &Given| given.has(prompt.ai_connection_id, &prompt.model, prompt.uses_plan);
+                |given: &Given| given.has(prompt.ai_connection_id, &prompt.model, prompt.login_id);
             if !sent.as_ref().is_some_and(has) {
                 later.insert(prompt.session_id);
                 continue;
@@ -1562,7 +1564,8 @@ impl Inner {
                 "files": files,
                 "sandbox": prompt.sandbox_id,
                 "folder": prompt.folder,
-                "connection": prompt.ai_connection_id,
+                // The daemon knows nothing of the plan that its login belongs to.
+                "connection": prompt.login_id.unwrap_or(prompt.ai_connection_id),
                 "model": prompt.model,
                 "plan": prompt.plan,
                 "first": prompt.first,
@@ -1710,10 +1713,10 @@ impl Inner {
     }
 
     async fn sign_out_of(&self, agent: &Agent, login: &Login, keys: &Keys) -> anyhow::Result<()> {
-        let plan = login.id;
+        let id = login.id;
         if login.is_claude() {
             // First, or it could still write a login after everything was deleted.
-            self.end_claude_sign_in(agent, which(plan)).await?;
+            self.end_claude_sign_in(agent, which(id)).await?;
         }
         let path = format!("{}/sign-out", login.path());
         let answer = self.ask(agent, &path, &()).await?;
@@ -1732,7 +1735,7 @@ impl Inner {
             let told: Value = serde_json::from_slice(&told).unwrap_or_default();
             told["confirmed"] == true
         };
-        let dropped = plans::forget(&self.pool, agent.id, plan, confirmed, keys).await?;
+        let dropped = plans::forget(&self.pool, agent.id, id, confirmed, keys).await?;
         for (session, dropped) in dropped {
             self.live.tell(session, dropped);
         }
@@ -1741,7 +1744,7 @@ impl Inner {
             // note without the login stays there, so nothing has to try again.
             let path = format!("{}/settle", login.path());
             if let Err(error) = self.ask(agent, &path, &()).await {
-                tracing::debug!(%plan, "an agent daemon keeps its note about a login: {error:#}");
+                tracing::debug!(login = %id, "an agent daemon keeps its note about a login: {error:#}");
             }
         }
         self.hosts.sync(agent.host_id);
@@ -1760,7 +1763,7 @@ impl Inner {
         let had = sent.iter().flat_map(|given| &given.needed);
         let has: Vec<Uuid> = had.map(|(id, _)| *id).collect();
         let had = sent.iter().flat_map(|given| &given.plans);
-        let had: Vec<Uuid> = had.map(|plan| plan.id).collect();
+        let had: Vec<Uuid> = had.map(|login| login.id).collect();
         let plans = plans::wanted(&self.pool, agent.id, &had).await?;
         let needed: Needed = sqlx::query_as(
             "SELECT a.ai_connection_id, array_agg(DISTINCT a.model ORDER BY a.model)
@@ -1905,6 +1908,21 @@ impl Lines {
 /// Has the host delete a daemon that nothing needs any more, with all of its files. The host
 /// has to be locked. Returns whether it goes.
 pub async fn delete_unneeded(change: &mut PgConnection, agent: Uuid) -> sqlx::Result<bool> {
+    // Who deletes a session has locked it already, and plans come before sessions. So this only
+    // locks plans that nobody can choose there.
+    let needed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE agent_id = $1)
+             OR EXISTS (SELECT 1 FROM plan_logins
+                 WHERE agent_id = $1 AND (login IS DISTINCT FROM false
+                     OR signing_in_until > now()))",
+    )
+    .bind(agent)
+    .fetch_one(&mut *change)
+    .await?;
+    if needed {
+        return Ok(false);
+    }
+    plans::lock_all_in(change, agent).await?;
     let deleted = sqlx::query(
         "DELETE FROM agents WHERE id = $1
              AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = $1)
@@ -1917,7 +1935,7 @@ pub async fn delete_unneeded(change: &mut PgConnection, agent: Uuid) -> sqlx::Re
                  WHERE agent_id = $1 AND folder IS NOT NULL AND wanted = 'running')
              -- Unless it certainly has no login, and nobody signs in right now.
              AND NOT EXISTS (
-                 SELECT 1 FROM ai_connections JOIN plans USING (id)
+                 SELECT 1 FROM plan_logins
                  WHERE agent_id = $1 AND (login IS DISTINCT FROM false
                      OR signing_in_until > now()))",
     )
@@ -1958,7 +1976,7 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
              LEFT JOIN next_models n ON n.session_id = s.id
              -- Also what comes next, so that the host knows it before the agent needs it.
              JOIN ai_connections c ON c.id IN (s.ai_connection_id, n.ai_connection_id)
-         WHERE host_id = $1 AND c.agent_id IS NULL AND provider <> 'shared'",
+         WHERE host_id = $1 AND provider NOT IN ('claude-plan', 'chatgpt-plan', 'shared')",
     )
     .bind(host)
     .fetch_all(pool)

@@ -84,9 +84,10 @@ async fn a_plan_can_be_signed_out_while_its_agents_stop() {
         let plan = Uuid::new_v4();
         let insert = format!(
             "BEGIN;
-             INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
-                 SELECT '{plan}', owner_id, 'Plan {round}', 'chatgpt-plan', id FROM agents;
-             INSERT INTO plans (id, login) VALUES ('{plan}', true);
+             INSERT INTO ai_connections (id, owner_id, name, provider)
+                 SELECT '{plan}', owner_id, 'Plan {round}', 'chatgpt-plan' FROM agents;
+             INSERT INTO plan_logins (id, plan_id, agent_id, login)
+                 SELECT gen_random_uuid(), '{plan}', id, true FROM agents;
              UPDATE sessions SET ai_connection_id = '{plan}';
              COMMIT"
         );

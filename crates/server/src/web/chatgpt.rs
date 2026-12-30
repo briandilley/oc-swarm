@@ -2,7 +2,7 @@
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Query, State},
     http::StatusCode,
     routing::{delete, get, post},
 };
@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::{
     App, Problem,
-    request::{Body, Ids},
+    request::{At, Body, Ids},
 };
 use crate::{
     chatgpt::{Finished, Plan, Unconfirmed},
@@ -90,13 +90,15 @@ pub async fn link(
     State(plans): State<Plans>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
+    Query(At { machine_id }): Query<At>,
     Body(Port { port }): Body<Port>,
 ) -> Result<Json<Address>, Problem> {
     // Browsers and people's own programs can't use those below.
     if port.is_some_and(|port| port < 1024) {
         return Err(Problem::mistake("Choose a port from 1024 on."));
     }
-    let address = plans.chatgpt_link(&by, id, port).await??;
+    let login = plans.login_of(&by, CHATGPT, id, machine_id).await??;
+    let address = plans.chatgpt_link(&by, login, port).await??;
     Ok(Json(Address { address }))
 }
 
@@ -104,10 +106,12 @@ pub async fn finish(
     State(plans): State<Plans>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
+    Query(At { machine_id }): Query<At>,
     Body(Address { address }): Body<Address>,
 ) -> Result<Json<Finished>, Problem> {
+    let login = plans.login_of(&by, CHATGPT, id, machine_id).await??;
     // Goes on if the browser leaves, because this works only once.
-    let finishing = async move { plans.finish_chatgpt(&by, id, &address).await };
+    let finishing = async move { plans.finish_chatgpt(&by, login, &address).await };
     let finished = tokio::spawn(finishing).await;
     Ok(Json(finished.map_err(anyhow::Error::from)???))
 }
@@ -117,9 +121,11 @@ pub async fn sign_out(
     State(plans): State<Plans>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
+    Query(At { machine_id }): Query<At>,
 ) -> Result<StatusCode, Problem> {
+    let login = plans.login_of(&by, CHATGPT, id, machine_id).await??;
     // Goes on if the browser leaves.
-    let ending = tokio::spawn(async move { plans.sign_out(&by, CHATGPT, id).await });
+    let ending = tokio::spawn(async move { plans.sign_out(&by, CHATGPT, login).await });
     if ending.await.map_err(anyhow::Error::from)?? {
         Ok(StatusCode::NO_CONTENT)
     } else {

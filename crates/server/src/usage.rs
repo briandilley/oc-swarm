@@ -340,14 +340,21 @@ async fn add_used(
     if used.is_empty() {
         return Ok(());
     }
-    // Numbers of a connection that is gone still say what it was.
-    let known: Vec<(Uuid, String, bool)> = sqlx::query_as(
-        "SELECT id, provider, coalesce(agent_id = $3, false) AND provider = 'claude-plan'
-             AND NOT own_folder
-         FROM ai_connections WHERE owner_id = $1
-         UNION SELECT connection_id, provider, false FROM usage
+    // What the daemon calls it, and what it counts for. For a plan, the daemon only knows its own
+    // login. Numbers of one that is gone still say what it was.
+    let known: Vec<(Uuid, Uuid, String, bool)> = sqlx::query_as(
+        "WITH logins AS (
+             SELECT l.id, plan_id, provider, NOT own_folder AS without_id
+             FROM plan_logins l JOIN ai_connections c ON c.id = plan_id WHERE agent_id = $3
+             UNION ALL SELECT id, plan_id, provider, false FROM former_logins f
+             WHERE agent_id = $3 AND NOT EXISTS (SELECT 1 FROM plan_logins l WHERE l.id = f.id))
+         SELECT * FROM logins
+         UNION SELECT id, id, provider, false FROM ai_connections
+         WHERE owner_id = $1 AND provider NOT IN ('claude-plan', 'chatgpt-plan')
+         UNION SELECT connection_id, connection_id, provider, false FROM usage
          WHERE user_id = $1 AND connection_id = ANY($2) AND provider IS NOT NULL
-             AND NOT EXISTS (SELECT 1 FROM ai_connections WHERE id = connection_id)",
+             AND NOT EXISTS (SELECT 1 FROM ai_connections WHERE id = connection_id)
+             AND NOT EXISTS (SELECT 1 FROM logins WHERE id = connection_id)",
     )
     .bind(owner)
     .bind(
@@ -358,12 +365,12 @@ async fn add_used(
     .bind(agent)
     .fetch_all(&mut *change)
     .await?;
-    // The daemon doesn't know the ID of this Claude plan, but there is only one like that.
+    // The daemon has no ID for this Claude login, but there is only one like that.
     let plan = known.iter().find(|(.., without_id)| *without_id);
-    let plan = plan.map(|(id, ..)| *id);
-    let providers: HashMap<Uuid, String> = known
+    let plan = plan.map(|(_, plan, ..)| *plan);
+    let known: HashMap<Uuid, (Uuid, String)> = known
         .into_iter()
-        .map(|(id, provider, _)| (id, provider))
+        .map(|(id, connection, provider, _)| (id, (connection, provider)))
         .collect();
     let most_models = if session.is_some() {
         MOST_MODELS
@@ -403,9 +410,9 @@ async fn add_used(
         let (connection, provider) = if one.plan {
             (plan, Some(CLAUDE))
         } else {
-            let known = one.connection.and_then(|id| providers.get_key_value(&id));
-            known.map_or((None, None), |(id, provider)| {
-                (Some(*id), Some(&**provider))
+            let known = one.connection.and_then(|id| known.get(&id));
+            known.map_or((None, None), |(connection, provider)| {
+                (Some(*connection), Some(&**provider))
             })
         };
         times.push(time_in(period, one.at));

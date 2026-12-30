@@ -423,28 +423,12 @@ impl Work {
 
         // These need a real service or a browser with a passkey, and only the rows matter here.
         let owner = format!("'{owner_id}'");
-        for (kind, name, more) in [
-            (
-                "claude",
-                "claude-plan",
-                "INSERT INTO plans (id, login) VALUES ('{id}', false);",
-            ),
-            (
-                "folder",
-                "claude-plan",
-                "INSERT INTO plans (id, login) VALUES ('{id}', false);",
-            ),
+        for (kind, name, own_folder) in [
+            ("claude", "claude-plan", "false"),
+            ("folder", "claude-plan", "true"),
             // Without a login, canceling its sign-in deletes the plan, as soon as the daemon has time for that.
-            (
-                "canceled",
-                "claude-plan",
-                "INSERT INTO plans (id, login) VALUES ('{id}', false);",
-            ),
-            (
-                "chatgpt",
-                "chatgpt-plan",
-                "INSERT INTO plans (id, login) VALUES ('{id}', false);",
-            ),
+            ("canceled", "claude-plan", "true"),
+            ("chatgpt", "chatgpt-plan", "true"),
             ("sign_out", "", ""),
             ("passkey", "", ""),
         ] {
@@ -459,12 +443,11 @@ impl Work {
                      VALUES ('{new}', {owner}, '{word}', 'localhost', '{word}', '{{}}')"
                 ),
                 _ => format!(
-                    "BEGIN; INSERT INTO ai_connections
-                         (id, owner_id, name, provider, agent_id, own_folder)
-                     SELECT '{new}', owner_id, '{word} {kind}', '{name}', id, '{kind}' IN ('folder', 'canceled')
-                     FROM agents
-                     WHERE owner_id = {owner}; {} COMMIT",
-                    more.replace("{id}", &new)
+                    "BEGIN; INSERT INTO ai_connections (id, owner_id, name, provider)
+                     VALUES ('{new}', {owner}, '{word} {kind}', '{name}');
+                     INSERT INTO plan_logins (id, plan_id, agent_id, own_folder, login)
+                     SELECT gen_random_uuid(), '{new}', id, {own_folder}, false FROM agents
+                     WHERE owner_id = {owner}; COMMIT"
                 ),
             };
             home.database.run(&insert).await;
@@ -944,7 +927,7 @@ const HELD: &str = "SELECT 1 FROM sandboxes WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM sessions WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM agents WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM ai_connections WHERE owner_id = <owner> FOR UPDATE;
-    SELECT 1 FROM plans WHERE id IN
+    SELECT 1 FROM plan_logins WHERE plan_id IN
         (SELECT id FROM ai_connections WHERE owner_id = <owner>) FOR UPDATE;
     SELECT 1 FROM git_connections WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM delegations WHERE owner_id = <owner> FOR UPDATE;
@@ -1066,7 +1049,7 @@ async fn nobody_reaches_anything_with_someone_elses_ids() {
         "model_limits",
         "model_servers",
         "passkeys",
-        "plans",
+        "plan_logins",
         "prompt_files",
         "prompt_ids",
         "sandboxes",

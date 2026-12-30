@@ -277,11 +277,13 @@ async fn add(
                  AND NOT EXISTS (SELECT 1 FROM sessions o
                      WHERE o.sandbox_id = b.id AND (o.folder IS NULL OR new.folder IS NULL))
                  AND (new.folder IS NOT NULL OR NOT b.personal)
+             -- For a plan, the daemon only knows its own login.
+             LEFT JOIN plan_logins l ON l.agent_id = $1 AND NOT signing_out
+                 AND CASE WHEN new.plan THEN NOT own_folder ELSE l.id = new.connection END
              LEFT JOIN ai_connections c ON c.owner_id = $2
-                 AND CASE WHEN new.plan THEN c.provider = 'claude-plan' AND NOT own_folder
-                     ELSE c.id = new.connection END
-                 AND (c.agent_id IS NULL OR c.agent_id = $1)
-                 AND NOT EXISTS (SELECT 1 FROM plans p WHERE p.id = c.id AND signing_out)
+                 AND CASE WHEN l.id IS NOT NULL THEN c.id = l.plan_id
+                     ELSE NOT new.plan AND c.id = new.connection
+                         AND c.provider NOT IN ('claude-plan', 'chatgpt-plan') END
                  -- One that was shared after the backup isn't here any more.
                  AND (c.provider <> 'shared' OR EXISTS (SELECT 1 FROM agent_models g
                      WHERE g.user_id = $2 AND g.model = new.model))

@@ -608,7 +608,7 @@ async fn nobody_signs_in_through_the_oldest_worker_but_signing_out_works() {
     let plan = done(alex.post("/claude-plans", claude.clone()).await).await;
     let plan = format!("/claude-plans/{}", plan["id"].as_str().unwrap());
     // Such a daemon only ever had the one from before.
-    let before = "UPDATE ai_connections SET own_folder = false";
+    let before = "UPDATE plan_logins SET own_folder = false";
     database.run(before).await;
     let sandboxes = format!("/machines/{machine}/sandboxes");
     let sandbox = add(&alex, &sandboxes, json!({ "name": "Tests" })).await;
@@ -700,8 +700,7 @@ async fn second_accounts_need_a_newer_worker() {
     let refusal = alex.post("/claude-plans", plan("Work")).await;
     let reason = refused(refusal, StatusCode::CONFLICT).await;
     assert!(reason.contains("still being signed out"), "{reason}");
-    let folders = "SELECT string_agg(own_folder::text, ' ') FROM ai_connections
-        WHERE provider = 'claude-plan'";
+    let folders = "SELECT string_agg(own_folder::text, ' ') FROM plan_logins";
     assert_eq!(database.text(folders).await, "false");
 
     old.abort();
@@ -795,7 +794,7 @@ async fn nobody_signs_in_to_a_plan_on_a_machine_that_is_not_set_up() {
         }
     }
     assert_eq!(database.count("agents").await, "0");
-    assert_eq!(database.count("plans").await, "0");
+    assert_eq!(database.count("plan_logins").await, "0");
 
     let with = async |backend: Value| {
         let sandboxes =

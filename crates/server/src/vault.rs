@@ -140,7 +140,7 @@ impl Vault {
         .fetch_all(&mut *change)
         .await?;
         for connection in chosen {
-            next_model::forget(&mut change, connection, &Keys::default()).await?;
+            next_model::forget(&mut change, connection, None, &Keys::default()).await?;
         }
         // Reading any that stayed would fail, and with it all of that person's agents.
         for query in [

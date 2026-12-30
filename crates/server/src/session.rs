@@ -238,9 +238,10 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
                 AND NOT EXISTS (SELECT 1 FROM agent_models g WHERE g.user_id = s.owner_id
                     AND g.model = coalesce(n.model, s.model))) AS model_gone,
         (SELECT name FROM ai_connections c WHERE c.id = n.ai_connection_id) AS next_connection,
-        u.id AS plan_id, coalesce(signed_in, false) AS signed_in,
+        -- Without a login on its own host, it isn't signed in, wherever else its owner is.
+        p.id AS plan_id, coalesce(signed_in, false) AS signed_in,
         coalesce(signing_out, false) AS signing_out, limited_until,
-        coalesce(limited, false) AS limited, u.provider, plan_name,
+        coalesce(limited, false) AS limited, p.provider, p.name AS plan_name,
         coalesce(plan_problem, '') AS plan_problem,
         a.reported AS agent_reported, a.problem AS agent_problem, b.wanted AS sandbox_wanted,
         b.reported AS sandbox_reported, b.problem AS sandbox_problem, b.earlier_setup,
@@ -260,7 +261,9 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         LEFT JOIN sandboxes b ON b.id = sandbox_id
         LEFT JOIN next_models n ON n.session_id = s.id
         -- What counts is whether the next prompt can use it.
-        LEFT JOIN usable_plans u ON u.id = coalesce(n.ai_connection_id, s.ai_connection_id)";
+        LEFT JOIN ai_connections p ON p.id = coalesce(n.ai_connection_id, s.ai_connection_id)
+            AND p.provider IN ('claude-plan', 'chatgpt-plan')
+        LEFT JOIN usable_plans u ON u.plan_id = p.id AND u.agent_id = s.agent_id";
 
 impl Session {
     pub fn id(&self) -> Uuid {

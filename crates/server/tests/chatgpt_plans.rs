@@ -2,6 +2,8 @@
 //! ours, see `agent/tests/openai.mjs`. Nothing here ever connects to the real one. What the
 //! daemon does by itself is in `agent/tests`.
 
+#[path = "chatgpt_plans/computers.rs"]
+mod computers;
 mod support;
 #[path = "chatgpt_plans/together.rs"]
 mod together;
@@ -134,6 +136,11 @@ impl Place {
         self.plan(person, &plan, |plan| plan["canSignIn"] == true)
             .await;
         plan
+    }
+
+    /// What its daemon calls the login of a plan.
+    async fn login(&self, plan: &str) -> String {
+        self.home.database.login(plan).await
     }
 
     async fn link(&self, person: &Browser, plan: &str) -> String {
@@ -438,7 +445,11 @@ async fn two_people_use_their_own_accounts_on_the_same_host() {
     let logins = format!("grep -rl {SECRET} /home /tmp /root /etc /run /var 2>/dev/null; true");
     let logins = place.in_daemons(&logins).await;
     let folder = "/home/agent/.swarm-daemon/chatgpt";
-    let mut expected = [&alex_plan, &riley_plan].map(|plan| format!("{folder}/{plan}.json"));
+    let ids = [
+        place.login(&alex_plan).await,
+        place.login(&riley_plan).await,
+    ];
+    let mut expected = ids.map(|login| format!("{folder}/{login}.json"));
     expected.sort();
     let mut found = logins.clone();
     found.sort();
@@ -639,6 +650,7 @@ async fn one_person_has_several_accounts_on_a_host() {
         assert_eq!(place.in_daemons(&reach(host)).await, ["403"]);
     }
     let copy = riley.json("/chatgpt-plans").await[0]["id"].clone();
+    let login = place.login(copy.as_str().unwrap()).await;
     assert_eq!(riley.json("/chatgpt-sign-outs").await, json!([]));
     // Logins go although OpenAI doesn't answer. The daemon notes that until it is saved here.
     let trouble = json!({ "trouble": { "/api/accounts/oauth/revoke": 503 } });
@@ -646,11 +658,12 @@ async fn one_person_has_several_accounts_on_a_host() {
     sign_out(copy.as_str().unwrap()).await;
     place.names(riley, &["Work"]).await;
     let told = riley.json("/chatgpt-sign-outs").await;
-    assert_eq!([&told[0]["id"], &told[0]["name"]], [&copy, &json!("Copy")]);
-    let path = format!("/chatgpt-sign-outs/{}", copy.as_str().unwrap());
+    assert_eq!([&told[0]["id"], &told[0]["name"]], [&*login, "Copy"]);
+    let path = format!("/chatgpt-sign-outs/{login}");
     done(riley.delete(&path).await).await;
     let files = "ls /home/agent/.swarm-daemon/chatgpt | sort | tr '\\n' ' '";
-    let expected = format!("{work}.json host");
+    let login = place.login(&work).await;
+    let expected = format!("{login}.json host");
     let has_settled = async {
         while place.in_daemons(files).await != [&*expected] {
             sleep(Duration::from_millis(200)).await;
@@ -674,10 +687,10 @@ async fn one_person_has_several_accounts_on_a_host() {
     assert_eq!(left, json!(["riley-private", "riley-work", "riley-work"]));
     let told = riley.json("/chatgpt-sign-outs").await;
     assert_eq!(told.as_array().unwrap().len(), 1, "{told}");
-    assert_eq!([&told[0]["id"], &told[0]["name"]], [&*work, "Work"]);
+    assert_eq!([&told[0]["id"], &told[0]["name"]], [&*login, "Work"]);
     let alex = &place.home.alex;
     assert_eq!(alex.json("/chatgpt-sign-outs").await, json!([]));
-    let path = format!("/chatgpt-sign-outs/{work}");
+    let path = format!("/chatgpt-sign-outs/{login}");
     refused(alex.delete(&path).await, StatusCode::NOT_FOUND).await;
     done(riley.delete(&path).await).await;
     assert_eq!(riley.json("/chatgpt-sign-outs").await, json!([]));
@@ -819,10 +832,10 @@ async fn an_agent_never_gets_to_another_account() {
     let riley = &place.home.riley;
     let (private, _) = place.sign_in(riley, "Private", "riley-private").await;
     let (work, _) = place.sign_in(riley, "Work", "riley-work").await;
-    let subagent = |plan: &str, model: &str, prompt: &str| {
+    let subagent = |login: &str, model: &str, prompt: &str| {
         let input = json!({
             "agent": "general", "description": "Helps",
-            "model": format!("ai-{plan}/{model}"), "prompt": prompt
+            "model": format!("ai-{login}/{model}"), "prompt": prompt
         });
         format!("tool: subagent {input}")
     };
@@ -833,11 +846,12 @@ async fn an_agent_never_gets_to_another_account() {
         all.map(|one| one["body"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
+    let logins = [place.login(&private).await, place.login(&work).await];
     let session = place
-        .start(riley, &work, &subagent(&private, MODEL, "Not for you"))
+        .start(riley, &work, &subagent(&logins[0], MODEL, "Not for you"))
         .await;
     place.hears(riley, &session, "its own AI connection").await;
-    let prompt = subagent(&work, "gpt-6.3-astra", "For you too");
+    let prompt = subagent(&logins[1], "gpt-6.3-astra", "For you too");
     place.prompt(riley, &session, &prompt).await;
     let helped = |body: &String| {
         let body: Value = serde_json::from_str(body).unwrap();
@@ -855,7 +869,11 @@ async fn an_agent_never_gets_to_another_account() {
 
     // Also the other way around, while the first one goes on.
     let other = place
-        .start(riley, &private, &subagent(&work, MODEL, "Neither for you"))
+        .start(
+            riley,
+            &private,
+            &subagent(&logins[1], MODEL, "Neither for you"),
+        )
         .await;
     place.hears(riley, &other, "its own AI connection").await;
     for body in asked("riley-work").await {
@@ -911,7 +929,7 @@ async fn signing_in_can_fail_and_start_again() {
     let link = place.link(riley, &plan).await;
     let declined = place.agree(&link, "riley", json!({ "declines": true }));
     fails(&declined.await, "didn't allow this").await;
-    let late = "UPDATE plans SET signing_in_until = now() - interval '1 second'";
+    let late = "UPDATE plan_logins SET signing_in_until = now() - interval '1 second'";
     place.home.database.run(late).await;
     let answer = riley.post(&format!("{path}/link"), json!({})).await;
     let reason = refused(answer, StatusCode::CONFLICT).await;
@@ -1022,12 +1040,16 @@ async fn a_restore_keeps_newer_logins_and_ends_those_without_an_account() {
     let trouble = json!({ "trouble": { "/api/accounts/oauth/revoke": 503 } });
     place.openai.ask("set", trouble).await;
     place.home.server.process.kill().await.unwrap();
+    // What the daemon calls them.
+    let (kept, lost) = (place.login(&kept).await, place.login(&lost).await);
+    let told = place.login(&told).await;
     let forget = format!(
         "INSERT INTO unconfirmed_sign_outs (id, owner_id, name)
-             SELECT id, owner_id, name FROM ai_connections WHERE id = '{told}';
+             SELECT l.id, owner_id, name FROM ai_connections c JOIN plan_logins l ON plan_id = c.id
+             WHERE l.id = '{told}';
          UPDATE agents SET logins_unchecked = true
-             WHERE id = (SELECT agent_id FROM ai_connections WHERE id = '{told}');
-         DELETE FROM ai_connections WHERE id IN ('{lost}', '{told}')"
+             WHERE id = (SELECT agent_id FROM plan_logins WHERE id = '{told}');
+         DELETE FROM plan_logins WHERE id IN ('{lost}', '{told}')"
     );
     place.home.database.run(&forget).await;
     place.home.start_server_again().await;
@@ -1049,7 +1071,7 @@ async fn a_restore_keeps_newer_logins_and_ends_those_without_an_account() {
         .wait_for("waiting", json!(["riley-kept"]))
         .await;
     // Only Riley's, because Alex's may be stopping right now.
-    let agent = format!("SELECT agent_id::text FROM ai_connections WHERE id = '{kept}'");
+    let agent = format!("SELECT agent_id::text FROM plan_logins WHERE id = '{kept}'");
     let agent = place.home.database.text(&agent).await;
     let daemon = docker(&[
         "ps",

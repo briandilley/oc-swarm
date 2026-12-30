@@ -1,0 +1,115 @@
+//! A Claude plan with a login on two computers. The accounts there are different ones, which nobody
+//! would do, so that each answer shows which login it came with.
+
+use super::*;
+use crate::support::second::{Second, logins, sign_out};
+
+const PLANS: &str = "/claude-plans";
+
+impl Place {
+    /// Riley signs in on the second computer, under a name of its own.
+    async fn sign_in_at(&self, second: &Second, name: &str, account: &str) -> String {
+        let riley = &self.home.riley;
+        let new = json!({ "machineId": id(&second.machine), "name": name });
+        let added = done(riley.post(PLANS, new).await).await;
+        let plan = added["id"].as_str().unwrap();
+        self.plan_with(plan, |plan| plan["canSignIn"] == true).await;
+        self.type_code_at(second, plan, account).await;
+        self.plan_with(plan, |plan| plan["usable"] == true).await;
+        plan.into()
+    }
+
+    async fn open_sign_in_at(&self, second: &Second, plan: &str) -> Page {
+        let riley = &self.home.riley;
+        let (path, at) = (format!("{PLANS}/{plan}/sign-in"), second.query());
+        let new = json!({ "account": "plan", "size": size() });
+        done(riley.post(&format!("{path}{at}"), new).await).await;
+        let mut page = Page::open_at(riley, &format!("{path}/show{at}"), show("page")).await;
+        page.until(riley, "prompted > ").await;
+        page
+    }
+
+    async fn type_code_at(&self, second: &Second, plan: &str, account: &str) {
+        let mut page = self.open_sign_in_at(second, plan).await;
+        page.type_in(&self.home.riley, &format!("right-{account}\r"))
+            .await;
+        assert_eq!(page.end().await, Some(json!({ "exit": 0 })));
+    }
+
+    async fn start_at(&self, second: &Second, plan: &str, prompt: &str) -> String {
+        let mut new = self.new_session(plan, prompt);
+        new["machineId"] = json!(id(&second.machine));
+        let added = done(self.home.riley.post("/sessions", new).await).await;
+        format!("/sessions/{}", added["id"].as_str().unwrap())
+    }
+}
+
+#[tokio::test]
+async fn each_computer_has_a_login_and_a_limit_of_its_own() {
+    let place = Place::new().await;
+    let home = &place.home;
+    let riley = &home.riley;
+    let second = Second::new(home, "alpine:3.20").await;
+    let work = place.sign_in_as("Work", "tower").await;
+    let private = place.sign_in_as("Home", "home").await;
+    let copy = place.sign_in_at(&second, "Copy", "attic").await;
+    let extra = place.sign_in_at(&second, "Extra", "extra").await;
+    Second::join(home, &work, &copy).await;
+    let here = place.start_with(&work, "Penguins").await;
+    let there = place.start_at(&second, &work, "Seals").await;
+    let who = "claude: WHO";
+    for (session, account) in [(&here, "tower"), (&there, "attic")] {
+        place.said(session, 1).await;
+        place.prompt(session, who).await;
+        place.hears(session, &format!("{account} heard")).await;
+    }
+
+    // Only the login on Tower reached its limit, and only what uses that has to stay with it.
+    place.prompt(&here, "claude: LIMIT 3600").await;
+    let reason = place.stopped_because(&here).await;
+    assert!(reason.contains("has reached its limit until"), "{reason}");
+    let limited: Vec<_> = logins(home, PLANS)
+        .await
+        .into_iter()
+        .filter(|(_, login)| login["limitedUntil"].is_string())
+        .map(|(machine, login)| (machine, login["id"].clone()))
+        .collect();
+    assert_eq!(limited, [("Linux containers".into(), json!(work))]);
+    let choose = async |session: &str, plan: &str, seen: i32| {
+        let chosen = json!({ "aiConnectionId": plan, "model": "opus", "choices": seen });
+        let path = format!("{session}/ai-connection");
+        riley.by_device(&path, chosen).await
+    };
+    let refusal = refused(choose(&here, &private, 0).await, StatusCode::CONFLICT).await;
+    assert!(refusal.contains("to another Claude plan"), "{refusal}");
+    done(choose(&there, &extra, 0).await).await;
+    place.prompt(&there, who).await;
+    place.hears(&there, "extra heard").await;
+    done(choose(&there, &work, 1).await).await;
+
+    // Riley signs in again in the attic, and meanwhile signs out on Tower.
+    let path = format!("{PLANS}/{work}");
+    let again = json!({ "machineId": id(&second.machine) });
+    done(riley.post(&format!("{path}/start"), again).await).await;
+    let mut page = place.open_sign_in_at(&second, &work).await;
+    let running = format!("{path}/sign-in");
+    let several = refused(riley.get(&running).await, StatusCode::CONFLICT).await;
+    assert!(several.contains("on several computers"), "{several}");
+    let is_running =
+        async |at: &str| riley.json(&format!("{running}{at}")).await["running"].clone();
+    assert_eq!(is_running(&second.query()).await, true);
+    sign_out(home, &path, &home.machine).await;
+    let gone = |all: &Value| {
+        let all = all.as_array().unwrap().iter();
+        all.filter(|one| one["id"] == *work).count() == 1
+    };
+    riley.wait_within(PATIENCE, PLANS, gone).await;
+    let reason = place.stopped_because(&here).await;
+    assert!(reason.contains("Choose another"), "{reason}");
+    // Now it is clear which one is meant.
+    assert_eq!(is_running("").await, true);
+    page.type_in(riley, "right-again\r").await;
+    assert_eq!(page.end().await, Some(json!({ "exit": 0 })));
+    place.prompt(&there, who).await;
+    place.hears(&there, "again heard").await;
+}

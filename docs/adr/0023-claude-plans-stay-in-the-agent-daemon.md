@@ -41,7 +41,8 @@ through the server would break Anthropic's rules.
   Code and the package together.
 - OpenCode cancels an answer only once its next part arrives. Our plugin ends it as soon as
   the agent is stopped, so that Claude Code doesn't work on.
-- A login belongs to one person on one host. Someone who works on two hosts signs in twice.
+- A login belongs to one person on one host. Someone who works on two hosts signs in twice. A plan can have
+  a login on each, see [ADR 0075](0075-a-plan-has-a-login-on-each-computer.md).
   People can also have several plans on one host, each with a login of its own. See
   [ADR 0049](0049-each-claude-plan-has-a-folder-of-its-own.md).
   The daemon's container and its files stay as long as the login does, also without sessions.

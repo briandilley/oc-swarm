@@ -17,7 +17,7 @@ async fn a_chatgpt_plan_goes_on_after_an_update_and_after_going_back() {
     place.hears(riley, &session, "riley heard: Remember").await;
     is_ready(alex, host).await;
     // Someone who has just signed in gets some time, in which nothing changes.
-    let over = "UPDATE plans SET signing_in_until = NULL";
+    let over = "UPDATE plan_logins SET signing_in_until = NULL";
     database.run(over).await;
 
     let goes_on = async |prompt: &str| {

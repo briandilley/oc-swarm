@@ -24,7 +24,7 @@ would answer its questions for them, and an update of Claude Code could break th
 
 - Only the owner of a plan can use its terminal, and only in a browser. Server and worker both
   check whose it is. Administrators and devices can't.
-- Each plan has one such terminal at most, which has the ID of the plan. Whoever comes back, also
+- Each login of a plan has one such terminal at most, which has the ID of the login. Whoever comes back, also
   in another browser, finds the same one, and nothing about it is in the database.
 - It ends when Claude Code is done, when its owner cancels, signs out of the browser that used it
   last, gets a new password or loses access, after 15 minutes without them, and when the daemon or

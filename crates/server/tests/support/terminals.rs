@@ -64,7 +64,11 @@ impl Page {
     }
 
     pub async fn open(by: &Browser, terminal: &str, show: Value) -> Self {
-        let response = by.post(&format!("{terminal}/show"), show).await;
+        Self::open_at(by, &format!("{terminal}/show"), show).await
+    }
+
+    pub async fn open_at(by: &Browser, path: &str, show: Value) -> Self {
+        let response = by.post(path, show).await;
         assert_eq!(response.status(), StatusCode::OK);
         let mut page = Self {
             response,

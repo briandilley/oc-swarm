@@ -973,6 +973,17 @@ impl Hosts {
                 .bind(id)
                 .fetch_all(&mut *change)
                 .await?;
+        // Those that lose a login here, before their sessions, like everywhere else. The last login
+        // takes its plan along, also if another host is removed at the same time.
+        sqlx::query(
+            "SELECT 1 FROM ai_connections WHERE id IN (
+                 SELECT plan_id FROM plan_logins l JOIN agents a ON a.id = agent_id
+                 WHERE host_id = $1)
+             ORDER BY id FOR UPDATE",
+        )
+        .bind(id)
+        .execute(&mut *change)
+        .await?;
         let mut removed = Vec::new();
         for (machine, name) in machines {
             let users = access::holders(&mut change, machine).await?;

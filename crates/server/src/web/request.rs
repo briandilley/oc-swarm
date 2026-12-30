@@ -245,6 +245,14 @@ impl<T: DeserializeOwned, S: Send + Sync> OptionalFromRequest<S> for Body<T> {
 /// The IDs in a path. Anything else can't exist.
 pub struct Ids<T>(pub T);
 
+/// Which computer is meant, for what someone can have on several. They only know their machines
+/// there. Not needed if there is only one.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct At {
+    pub machine_id: Option<Uuid>,
+}
+
 impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for Ids<T> {
     type Rejection = Problem;
 

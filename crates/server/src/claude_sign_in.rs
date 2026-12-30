@@ -40,7 +40,7 @@ pub struct ClaudeSignIns {
     views: Views,
 }
 
-/// The agent daemon that a plan belongs to.
+/// The agent daemon that a login belongs to.
 #[derive(Clone, Copy, sqlx::FromRow)]
 pub struct Daemon {
     pub host_id: Uuid,
@@ -62,45 +62,45 @@ impl ClaudeSignIns {
     pub async fn is_running(
         &self,
         by: &SignedIn,
-        plan: Uuid,
+        login: Uuid,
     ) -> sqlx::Result<Result<bool, Denied>> {
         let listed = self
-            .ask(by, plan, Asked::List(ListTerminals::default()))
+            .ask(by, login, Asked::List(ListTerminals::default()))
             .await?;
-        let id = plan.to_string();
+        let id = login.to_string();
         Ok(listed.map(|answer| match answer {
             Body::Terminals(all) => all.terminals.iter().any(|one| one.id == id),
             _ => false,
         }))
     }
 
-    /// Starts it, unless it already runs. Its terminal has the ID of the plan.
+    /// Starts it, unless it already runs. Its terminal has the ID of the login.
     pub async fn start(
         &self,
         by: &SignedIn,
-        plan: Uuid,
+        login: Uuid,
         account: ClaudeAccount,
         size: TerminalSize,
     ) -> sqlx::Result<Result<(), Denied>> {
-        let SigningIn { daemon, own_folder } = match self.plans.signing_in(by, plan).await? {
+        let SigningIn { daemon, own_folder } = match self.plans.signing_in(by, login).await? {
             Ok(found) => found,
             Err(denied) => return Ok(Err(denied)),
         };
         let start = Asked::Start(StartClaudeSignIn {
-            id: plan.to_string(),
+            id: login.to_string(),
             account: account.into(),
             size: Some(size),
             sign_in: by.id.to_string(),
             own_folder,
         });
-        let started = self.ask(by, plan, start).await?;
+        let started = self.ask(by, login, start).await?;
         // They may have signed out or lost access just before it started, and then nobody else
         // ends it.
-        let allowed = self.plans.signing_in(by, plan).await?;
+        let allowed = self.plans.signing_in(by, login).await?;
         let started = started.and_then(|_| allowed.map(|_| ()));
         if started.is_err() {
             let hosts = self.hosts.clone();
-            tokio::spawn(async move { hosts.end_claude_sign_in(daemon, which(plan)).await });
+            tokio::spawn(async move { hosts.end_claude_sign_in(daemon, which(login)).await });
         }
         Ok(started)
     }
@@ -109,10 +109,10 @@ impl ClaudeSignIns {
     pub async fn show(
         &self,
         by: &SignedIn,
-        plan: Uuid,
+        login: Uuid,
         show: ShowTerminal,
     ) -> sqlx::Result<Result<Shown, Denied>> {
-        let daemon = match self.plans.signing_in(by, plan).await? {
+        let daemon = match self.plans.signing_in(by, login).await? {
             Ok(found) => found.daemon,
             Err(denied) => return Ok(Err(denied)),
         };
@@ -121,34 +121,34 @@ impl ClaudeSignIns {
             self.views.open(by.user_id, by.id, stream)
         };
         // A host that is stuck can take a while, and must not show it to them after that.
-        let shown = work_unless(self.lost(by, plan), open).await;
+        let shown = work_unless(self.lost(by, login), open).await;
         Ok(shown.map_err(Denied::Unavailable))
     }
 
     /// Returns once the person may not go on signing in, and says why, unless they are signed
     /// out here. Until then, they have time for it.
-    pub async fn over(self, by: SignedIn, plan: Uuid) -> Option<String> {
+    pub async fn over(self, by: SignedIn, login: Uuid) -> Option<String> {
         let extend = async {
             loop {
-                if let Err(error) = self.plans.extend_sign_in(plan).await {
+                if let Err(error) = self.plans.extend_sign_in(login).await {
                     tracing::warn!(%error, "can't give someone more time to sign in to Claude");
                 }
                 sleep(EXTEND_EVERY).await;
             }
         };
         tokio::select! {
-            why = self.lost(&by, plan) => why,
+            why = self.lost(&by, login) => why,
             () = extend => None,
         }
     }
 
     /// Ends it. Without a login from before, this deletes everything that Claude Code wrote, as
-    /// signing out does. Returns whether there is such a plan.
-    pub async fn cancel(&self, by: &SignedIn, plan: Uuid) -> anyhow::Result<bool> {
-        let Some(daemon) = self.plans.keep_old_login(by, plan).await? else {
-            return self.plans.sign_out(by, CLAUDE, plan).await;
+    /// signing out does. Returns whether there is such a login.
+    pub async fn cancel(&self, by: &SignedIn, login: Uuid) -> anyhow::Result<bool> {
+        let Some(daemon) = self.plans.keep_old_login(by, login).await? else {
+            return self.plans.sign_out(by, CLAUDE, login).await;
         };
-        let ended = self.hosts.end_claude_sign_in(daemon, which(plan)).await;
+        let ended = self.hosts.end_claude_sign_in(daemon, which(login)).await;
         if let Err(error) = ended {
             // It ends by itself, because no page can show it any more.
             tracing::info!(error, "can't end signing in to Claude");
@@ -167,21 +167,21 @@ impl ClaudeSignIns {
     async fn ask(
         &self,
         by: &SignedIn,
-        plan: Uuid,
+        login: Uuid,
         asked: Asked,
     ) -> sqlx::Result<Result<Body, Denied>> {
-        let daemon = match self.plans.signing_in(by, plan).await? {
+        let daemon = match self.plans.signing_in(by, login).await? {
             Ok(found) => found.daemon,
             Err(denied) => return Ok(Err(denied)),
         };
         let answer = self.hosts.ask_claude_sign_in(daemon, asked);
-        let answer = work_unless(self.lost(by, plan), answer).await;
+        let answer = work_unless(self.lost(by, login), answer).await;
         Ok(answer.map_err(Denied::Unavailable))
     }
 
-    async fn lost(&self, by: &SignedIn, plan: Uuid) -> Option<String> {
+    async fn lost(&self, by: &SignedIn, login: Uuid) -> Option<String> {
         let access = lost(self.hosts.changes(), || async {
-            let found = self.plans.signing_in(by, plan).await?;
+            let found = self.plans.signing_in(by, login).await?;
             Ok(found.err().map(|denied| match denied {
                 Denied::Missing => "This sign-in was canceled.".into(),
                 Denied::Unavailable(why) => why,
@@ -224,7 +224,7 @@ impl Hosts {
     }
 }
 
-/// The only one of a plan.
-pub fn which(plan: Uuid) -> Which {
-    Which::Id(plan.to_string())
+/// The only one of a login.
+pub fn which(login: Uuid) -> Which {
+    Which::Id(login.to_string())
 }

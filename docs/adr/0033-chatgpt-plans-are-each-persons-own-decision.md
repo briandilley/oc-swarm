@@ -82,7 +82,8 @@ server, because the server doesn't know that.
 
 ## Consequences
 
-- A person signs in once for each account and host. The login is in a file of its own that only
+- A person signs in once for each account and host. The same plan can have a login on several, see
+  [ADR 0075](0075-a-plan-has-a-login-on-each-computer.md). The login is in a file of its own that only
   their daemon can read. It isn't encrypted, because its key would have to be next to it.
 - The daemon renews each login itself. OpenAI ends the old one with that. If the daemon dies
   before it saved the new one, the person has to sign in again. So the worker lets it finish that

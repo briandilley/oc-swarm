@@ -3,7 +3,7 @@
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Query, State},
     http::StatusCode,
     response::Response,
     routing::{delete, get, post},
@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::{
     App, Problem,
-    request::{Body, Ids},
+    request::{At, Body, Ids},
     terminals::{Show, Size, show_until},
 };
 use crate::{
@@ -87,9 +87,11 @@ pub async fn sign_out(
     State(plans): State<Plans>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
+    Query(At { machine_id }): Query<At>,
 ) -> Result<StatusCode, Problem> {
+    let login = plans.login_of(&by, CLAUDE, id, machine_id).await??;
     // Goes on if the browser leaves.
-    let ending = tokio::spawn(async move { plans.sign_out(&by, CLAUDE, id).await });
+    let ending = tokio::spawn(async move { plans.sign_out(&by, CLAUDE, login).await });
     if ending.await.map_err(anyhow::Error::from)?? {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -100,10 +102,13 @@ pub async fn sign_out(
 /// Says whether Claude Code waits for the person in a terminal, wherever they started that.
 async fn is_running(
     State(sign_ins): State<ClaudeSignIns>,
+    State(plans): State<Plans>,
     by: SignedIn,
     Ids(plan): Ids<Uuid>,
+    Query(At { machine_id }): Query<At>,
 ) -> Result<Json<Value>, Problem> {
-    let running = sign_ins.is_running(&by, plan).await??;
+    let login = plans.login_of(&by, CLAUDE, plan, machine_id).await??;
+    let running = sign_ins.is_running(&by, login).await??;
     Ok(Json(json!({ "running": running })))
 }
 
@@ -135,33 +140,42 @@ struct SignIn {
 /// Does nothing if it runs already.
 async fn sign_in(
     State(sign_ins): State<ClaudeSignIns>,
+    State(plans): State<Plans>,
     by: SignedIn,
     Ids(plan): Ids<Uuid>,
+    Query(At { machine_id }): Query<At>,
     Body(new): Body<SignIn>,
 ) -> Result<StatusCode, Problem> {
     let (account, size) = (new.account.into(), new.size.into());
-    sign_ins.start(&by, plan, account, size).await??;
+    let login = plans.login_of(&by, CLAUDE, plan, machine_id).await??;
+    sign_ins.start(&by, login, account, size).await??;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Answers like any other terminal.
 async fn show(
     State(sign_ins): State<ClaudeSignIns>,
+    State(plans): State<Plans>,
     by: SignedIn,
     Ids(plan): Ids<Uuid>,
+    Query(At { machine_id }): Query<At>,
     Body(show): Body<Show>,
 ) -> Result<Response, Problem> {
-    let shown = sign_ins.show(&by, plan, show.of(plan, &by)).await??;
-    Ok(show_until(shown, sign_ins.over(by, plan)))
+    let login = plans.login_of(&by, CLAUDE, plan, machine_id).await??;
+    let shown = sign_ins.show(&by, login, show.of(login, &by)).await??;
+    Ok(show_until(shown, sign_ins.over(by, login)))
 }
 
 async fn cancel(
     State(sign_ins): State<ClaudeSignIns>,
+    State(plans): State<Plans>,
     by: SignedIn,
     Ids(plan): Ids<Uuid>,
+    Query(At { machine_id }): Query<At>,
 ) -> Result<StatusCode, Problem> {
+    let login = plans.login_of(&by, CLAUDE, plan, machine_id).await??;
     // Goes on if the browser leaves.
-    let ending = tokio::spawn(async move { sign_ins.cancel(&by, plan).await });
+    let ending = tokio::spawn(async move { sign_ins.cancel(&by, login).await });
     if ending.await.map_err(anyhow::Error::from)?? {
         Ok(StatusCode::NO_CONTENT)
     } else {

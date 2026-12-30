@@ -293,8 +293,10 @@ const TASK: &str = "SELECT t.*,
             AS replaced_model,
         CASE WHEN NOT EXISTS (SELECT 1 FROM runners r
                  WHERE r.machine_id = t.machine_id AND r.user_id = $1) THEN 'machine'
-             WHEN t.ai_connection_id IS NULL OR EXISTS (SELECT 1 FROM plans p
-                 WHERE p.id = t.ai_connection_id AND signing_out) THEN 'connection'
+             WHEN t.ai_connection_id IS NULL OR EXISTS (
+                 SELECT 1 FROM usable_plans p JOIN machines m ON m.host_id = p.host_id
+                 WHERE plan_id = t.ai_connection_id AND m.id = t.machine_id AND signing_out)
+                 THEN 'connection'
              WHEN EXISTS (SELECT 1 FROM ai_connections o
                  WHERE o.id = t.ai_connection_id AND provider = 'shared')
                  AND NOT EXISTS (SELECT 1 FROM agent_models g
@@ -1257,16 +1259,25 @@ pub async fn fail_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
     Ok(())
 }
 
-/// The same for an AI connection that is about to go.
-pub async fn fail_using(change: &mut PgConnection, connection: Uuid) -> sqlx::Result<()> {
+/// The same for an AI connection that is about to go, or for a plan that loses its login in one
+/// agent daemon. Then only the tasks on the machines of that host fail.
+pub async fn fail_using(
+    change: &mut PgConnection,
+    connection: Uuid,
+    only_in: Option<Uuid>,
+) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE delegation_tasks SET state = 'failed', problem = $2 WHERE id IN (
              SELECT id FROM delegation_tasks WHERE state = 'waiting' AND ai_connection_id = $1
                  AND id IN (SELECT id FROM running_tasks)
+                 AND ($3::uuid IS NULL OR machine_id IN (
+                     SELECT m.id FROM machines m JOIN agents a ON a.host_id = m.host_id
+                     WHERE a.id = $3))
              ORDER BY id FOR UPDATE)",
     )
     .bind(connection)
     .bind(NO_CONNECTION)
+    .bind(only_in)
     .execute(change)
     .await?;
     Ok(())

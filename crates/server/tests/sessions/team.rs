@@ -3,7 +3,7 @@
 use uuid::Uuid;
 
 use super::{
-    delegations::{Second, texts, with},
+    delegations::{texts, with},
     models::choose,
     personal::latest_in,
     private::needs_approval,
@@ -11,6 +11,7 @@ use super::{
     usage::changed_daemon,
     *,
 };
+use crate::support::second::Second;
 
 const NOT_IN_PLAN: &str = "There is no other agent with that number in your plan";
 
@@ -59,7 +60,7 @@ impl Place {
 async fn agents_of_a_plan_write_to_each_other_across_hosts_and_to_nobody_else() {
     let place = Place::new().await;
     let riley = &place.home.riley;
-    let mut second = Second::new(&place).await;
+    let mut second = Second::new(&place.home, IMAGE).await;
     let laptop = Laptop::new(&place, riley, "Laptop").await;
     let there = json!({ "machineId": id(&second.machine) });
     let tasks = json!([
@@ -151,7 +152,7 @@ async fn agents_of_a_plan_write_to_each_other_across_hosts_and_to_nobody_else() 
     }
 
     // Nothing is kept for an agent that can't be reached.
-    second.go_offline(&place).await;
+    second.go_offline(&place.home).await;
     let told = does(&place, &sessions[0], &send(2, "say: Never")).await;
     let why = "Nothing was sent to agent 2. The reason: This machine is offline.";
     assert_eq!(told, [why]);
@@ -368,7 +369,7 @@ async fn two_messages_at_the_same_moment_both_count() {
 #[tokio::test]
 async fn a_message_continues_nothing_that_was_interrupted() {
     let place = Place::new().await;
-    let second = Second::new(&place).await;
+    let second = Second::new(&place.home, IMAGE).await;
     let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
     let gone = place.connect("Gone").await;
     let another = place.connect("Another").await;
@@ -395,10 +396,10 @@ async fn a_message_continues_nothing_that_was_interrupted() {
     };
 
     works().await;
-    second.let_in(&place, false).await;
+    second.let_in(&place.home, false).await;
     is_refused().await;
     // Also with the access back.
-    second.let_in(&place, true).await;
+    second.let_in(&place.home, true).await;
     let why = stopped_because(&place, there).await;
     assert!(why.contains("lost access"), "{why}");
     is_refused().await;

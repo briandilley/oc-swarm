@@ -941,8 +941,8 @@ impl Sessions {
         .await?;
         // Before the sessions, so that none starts with it in the meantime.
         let found = sqlx::query(
-            "SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 AND agent_id IS NULL
-                 AND provider <> 'shared' FOR NO KEY UPDATE",
+            "SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2
+                 AND provider NOT IN ('claude-plan', 'chatgpt-plan', 'shared') FOR NO KEY UPDATE",
         )
         .bind(connection)
         .bind(by.user_id)
@@ -951,7 +951,8 @@ impl Sessions {
         if found.is_none() {
             return Ok(None);
         }
-        let (stopped, dropped) = stop_using(&mut change, connection, DISCONNECTED, &keys).await?;
+        let (stopped, dropped) =
+            stop_using(&mut change, connection, None, DISCONNECTED, &keys).await?;
         // All of the person's daemons, because a session that used it may be deleted already.
         let holders: Vec<KeyHolder> = sqlx::query_as(
             "SELECT a.id AS agent, host_id AS host, coalesce((
@@ -1264,34 +1265,39 @@ async fn find_open_in(
 type Ended = (Vec<Uuid>, Vec<(Uuid, Vec<Update>)>);
 
 /// Ends all work that uses an AI connection, which has to be locked, and forgets where it was
-/// chosen for later. `not_cloned` is as in [`stop_in`].
+/// chosen for later. A plan can lose its login in only one agent daemon, and then its work in the
+/// others goes on. `not_cloned` is as in [`stop_in`].
 pub async fn stop_using(
     change: &mut sqlx::PgConnection,
     connection: Uuid,
+    only_in: Option<Uuid>,
     not_cloned: &str,
     keys: &Keys,
 ) -> sqlx::Result<Ended> {
     // All of them, because deleting it changes all. Only then look at their prompts, or one
     // that arrives right now would be missed.
     sqlx::query(
-        "SELECT 1 FROM sessions WHERE ai_connection_id = $1
-             OR id IN (SELECT session_id FROM next_models WHERE ai_connection_id = $1)
+        "SELECT 1 FROM sessions WHERE ($2::uuid IS NULL OR agent_id = $2) AND (ai_connection_id = $1
+             OR id IN (SELECT session_id FROM next_models WHERE ai_connection_id = $1))
          ORDER BY id FOR UPDATE",
     )
     .bind(connection)
+    .bind(only_in)
     .execute(&mut *change)
     .await?;
     let using: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM sessions s WHERE ai_connection_id = $1
+             AND ($2::uuid IS NULL OR agent_id = $2)
              AND (id IN (SELECT id FROM active_sessions UNION SELECT id FROM open_sessions)
                  OR clone = 'waiting'
                  OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))",
     )
     .bind(connection)
+    .bind(only_in)
     .fetch_all(&mut *change)
     .await?;
-    delegations::fail_using(change, connection).await?;
-    let mut dropped = next_model::forget(change, connection, keys).await?;
+    delegations::fail_using(change, connection, only_in).await?;
+    let mut dropped = next_model::forget(change, connection, only_in, keys).await?;
     for id in &using {
         note_reason(change, *id, Because::Connection).await?;
         dropped.push((*id, stop_in(change, *id, not_cloned, keys).await?));

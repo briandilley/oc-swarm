@@ -2,6 +2,8 @@
 //! Anthropic's real package. Only the program of Claude Code is ours. The worker gets it in
 //! the same way as the real one, and what it does is in `agent/tests/claude.mjs`.
 
+#[path = "claude_plans/computers.rs"]
+mod computers;
 mod support;
 #[path = "claude_plans/together.rs"]
 mod together;
@@ -30,6 +32,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{
+    BEFORE_LOGINS,
     browser::{
         Browser, PASSWORD, audit, choice, create_link, done, person, refused, sent_file, set_access,
     },
@@ -50,11 +53,6 @@ const CLAUDE: &str = include_str!("../../../agent/tests/claude.mjs");
 const LOGIN: &str = "stand-in-login";
 /// OpenCode and the slow start of a daemon on a busy computer.
 const PATIENCE: u64 = 90;
-
-/// Where a daemon has what Claude Code writes about one of its plans.
-fn config(plan: &str) -> String {
-    format!("/home/agent/.swarm-daemon/claude-plans/{plan}/config")
-}
 
 /// Another AI service, which says the same to everyone, or uses a tool or thinks what a prompt
 /// names.
@@ -236,12 +234,24 @@ impl Place {
         (sign_in, page)
     }
 
+    /// What Riley's daemon calls its login of a plan.
+    async fn login(&self, plan: &str) -> String {
+        self.home.database.login(plan).await
+    }
+
+    /// Where that has what Claude Code writes about it.
+    async fn config(&self, plan: &str) -> String {
+        let login = self.login(plan).await;
+        format!("/home/agent/.swarm-daemon/claude-plans/{login}/config")
+    }
+
     /// Without its questions, because that needs a terminal. Returns the ID of the plan.
     async fn sign_in(&self, arguments: &str) -> String {
         done(self.begin_sign_in().await).await;
         let plan = self.plan(|plan| plan["canSignIn"] == true).await;
         let plan = plan["id"].as_str().unwrap();
-        let command = format!("node ~/.swarm-daemon.mjs claude-plan {plan} auth {arguments}");
+        let login = self.login(plan).await;
+        let command = format!("node ~/.swarm-daemon.mjs claude-plan {login} auth {arguments}");
         self.daemon_says(&command, "Signed in.").await;
         plan.into()
     }
@@ -259,8 +269,9 @@ impl Place {
 
     /// Runs Claude Code right in the folder of a plan, and has the daemon look again.
     async fn by_claude_code(&self, plan: &str, arguments: &str, expected: &str) {
+        let login = self.login(plan).await;
         let command = format!(
-            "own=~/.swarm-daemon/claude-plans/{plan} && cd $own &&
+            "own=~/.swarm-daemon/claude-plans/{login} && cd $own &&
              mkdir -p config home tmp work && touch signed-out && cd work &&
              CLAUDE_CONFIG_DIR=$own/config HOME=$own/home TMPDIR=$own/tmp \
                  ~/.swarm-claude/claude auth {arguments} && touch $own/signed-out"
@@ -271,7 +282,7 @@ impl Place {
     /// Signs in to a plan as the version before folders of their own left it. Returns its ID.
     async fn sign_in_from_before(&self) -> String {
         done(self.begin_sign_in().await).await;
-        let change = "UPDATE ai_connections SET own_folder = false";
+        let change = "UPDATE plan_logins SET own_folder = false";
         self.home.database.run(change).await;
         // The daemon hears of it once anyone starts again.
         self.sign_in_as("Your Claude plan", "alex").await
@@ -509,7 +520,7 @@ impl Place {
 
     /// Has only sessions keep the daemon, as if signing in was long ago.
     async fn stop_signing_in(&self) {
-        let change = "UPDATE plans SET signing_in_until = NULL";
+        let change = "UPDATE plan_logins SET signing_in_until = NULL";
         self.home.database.run(change).await;
     }
 
@@ -644,7 +655,7 @@ async fn an_agent_uses_its_owners_claude_plan() {
         assert_eq!(said, format!("{host}: {status}"));
     }
 
-    let config = config(&plan);
+    let config = place.config(&plan).await;
     // The login is only where Claude Code put it, and only that daemon's user can read it.
     place.prompt(&session, "claude: REFUSE").await;
     place.stopped_because(&session).await;
@@ -708,7 +719,7 @@ async fn a_plan_and_a_key_are_never_mixed() {
         .await;
     let find = format!(
         "grep -rl 'Only for the key' {}/projects; true",
-        config(&plan)
+        place.config(&plan).await
     );
     assert_eq!(place.in_daemon(&find).await, "", "{turn:?}");
 
@@ -866,6 +877,7 @@ async fn an_update_lets_people_use_their_plans_everywhere() {
 
     // As if the server had been older until now, and plans off on this host.
     place.home.server.process.kill().await.unwrap();
+    place.home.database.run(BEFORE_LOGINS).await;
     place
         .home
         .database
@@ -936,11 +948,11 @@ async fn plans_of_another_service_stay_out_of_it() {
     };
     riley.wait_within(PATIENCE, "/chatgpt-plans", ready).await;
     // As if Riley had signed in. The daemon says something again only if that changes.
-    let change = "UPDATE plans SET signed_in = true, login = true, signing_in_until = NULL";
+    let change = "UPDATE plan_logins SET signed_in = true, login = true, signing_in_until = NULL";
     database.run(change).await;
     let plan = place.sign_in("login").await;
-    let others = "SELECT coalesce(json_agg(p ORDER BY p.id), '[]')::text
-         FROM plans p JOIN ai_connections c USING (id) JOIN agents a ON a.id = agent_id
+    let others = "SELECT coalesce(json_agg(l ORDER BY l.id), '[]')::text
+         FROM plan_logins l JOIN ai_connections c ON c.id = plan_id
          WHERE provider = 'chatgpt-plan'";
     let before = database.text(others).await;
     assert_eq!(before.matches("signing_out").count(), 2, "{before}");
@@ -1084,7 +1096,7 @@ async fn a_plan_that_cannot_be_used_says_why() {
     let work = place.connect().await;
     // One that pays for each use isn't a plan.
     let plan = place.sign_in_with_old_key().await;
-    let config = config(&plan);
+    let config = place.config(&plan).await;
     let paid = place.plan(|plan| plan["problem"].is_string()).await;
     let paid = paid["problem"].as_str().unwrap().to_owned();
     if !paid.contains("pays for each use") {
@@ -1213,7 +1225,7 @@ async fn a_plan_that_cannot_be_used_says_why() {
 #[tokio::test]
 async fn a_login_stays_while_claude_code_is_broken() {
     let (place, plan) = Place::signed_in().await;
-    let config = config(&plan);
+    let config = place.config(&plan).await;
     let riley = &place.home.riley;
     let work = place.connect().await;
     let first = place.start(&plan, "Hello").await;
@@ -1293,6 +1305,7 @@ async fn signing_in_and_out_wait_for_room() {
     place.plan(|plan| plan["signedIn"] == true).await;
 
     // Without room, the daemon can't delete the login yet, and the server says so.
+    let login = place.login(&plan).await;
     let daemon = place.daemon().await;
     place.stop_signing_in().await;
     // Has the host hear about it.
@@ -1314,7 +1327,7 @@ async fn signing_in_and_out_wait_for_room() {
     let gone = |all: &Value| *all == json!([]);
     riley.wait_within(PATIENCE, "/claude-plans", gone).await;
     let left = place.files().await;
-    assert!(!left.contains(&plan), "{left}");
+    assert!(!left.contains(&login), "{left}");
 }
 
 #[tokio::test]
@@ -1337,7 +1350,7 @@ async fn copies_and_logins_are_deleted() {
     // It was the last session, but the login stays.
     let login = format!(
         "test -f {}/.credentials.json && echo there || echo gone",
-        config(&plan)
+        place.config(&plan).await
     );
     let third = place.start(&plan, "Three").await;
     place.said(&third, 1).await;
@@ -1346,7 +1359,8 @@ async fn copies_and_logins_are_deleted() {
     assert_eq!(place.in_daemon(&login).await, "there");
 
     // Signing out ends work with it, and leaves nothing.
-    let login = format!("/{plan}/config/.credentials.json");
+    let id = place.login(&plan).await;
+    let login = format!("/{id}/config/.credentials.json");
     assert!(place.files().await.contains(&login));
     let path = format!("/claude-plans/{plan}");
     delete(&place.home.riley, &path).await;
@@ -1359,7 +1373,7 @@ async fn copies_and_logins_are_deleted() {
     let riley = &place.home.riley;
     riley.wait_within(PATIENCE, "/claude-plans", gone).await;
     let left = place.files().await;
-    assert!(!left.contains(&plan), "{left}");
+    assert!(!left.contains(&id), "{left}");
     let reason = place.stopped_because(&third).await;
     assert!(reason.contains("Choose another"), "{reason}");
 
@@ -1385,7 +1399,8 @@ async fn a_restore_ends_logins_without_an_account() {
         place.sign_in_as("Home", "home").await,
         place.sign_in_as("Work", "work").await,
     ];
-    let folders = ["claude", &plans[0], &plans[1]];
+    let logins = [place.login(&plans[0]).await, place.login(&plans[1]).await];
+    let folders = ["claude", &logins[0], &logins[1]];
     let files = place.files().await;
     for folder in folders {
         let login = format!("/{folder}/config/.credentials.json");
@@ -1452,8 +1467,9 @@ async fn one_person_has_several_claude_plans_on_a_host() {
     let find = |text: &str| {
         format!("grep -rl '{text}' ~/.swarm-daemon/claude-plans | cut -d/ -f6 | sort -u")
     };
-    assert_eq!(place.in_daemon(&find("Private things")).await, home);
-    assert_eq!(place.in_daemon(&find("Office things")).await, work);
+    let (login_home, login_work) = (place.login(&home).await, place.login(&work).await);
+    assert_eq!(place.in_daemon(&find("Private things")).await, login_home);
+    assert_eq!(place.in_daemon(&find("Office things")).await, login_work);
     assert_eq!(
         place
             .in_daemon("ls ~/.swarm-daemon | grep -cx claude; true")
@@ -1492,7 +1508,7 @@ async fn one_person_has_several_claude_plans_on_a_host() {
     place.prompt(&two, who).await;
     place.hears(&two, "home heard").await;
     // It knows what they talked about before.
-    let mut both = [home.as_str(), work.as_str()];
+    let mut both = [login_home.as_str(), login_work.as_str()];
     both.sort_unstable();
     assert_eq!(
         place.in_daemon(&find("Office things")).await,
@@ -1530,8 +1546,8 @@ async fn one_person_has_several_claude_plans_on_a_host() {
     let gone = |all: &Value| all.as_array().unwrap().len() == 1;
     riley.wait_within(PATIENCE, "/claude-plans", gone).await;
     let files = place.files().await;
-    assert!(!files.contains(&work), "{files}");
-    assert!(files.contains(&format!("/{home}/config/.credentials.json")));
+    assert!(!files.contains(&login_work), "{files}");
+    assert!(files.contains(&format!("/{login_home}/config/.credentials.json")));
     let reason = place.stopped_because(&three).await;
     assert!(reason.contains("Choose another"), "{reason}");
     place.in_daemon("touch /tmp/go-on").await;
@@ -1567,12 +1583,13 @@ async fn the_same_account_can_be_signed_in_twice() {
     let two = place.start_with(&second, "Seals").await;
     place.said(&two, 1).await;
 
+    let (login_first, login_second) = (place.login(&first).await, place.login(&second).await);
     done(riley.delete(&format!("/claude-plans/{second}")).await).await;
     let gone = |all: &Value| all.as_array().unwrap().len() == 1;
     riley.wait_within(PATIENCE, "/claude-plans", gone).await;
     let files = place.files().await;
-    assert!(!files.contains(&second), "{files}");
-    assert!(files.contains(&format!("/{first}/config/.credentials.json")));
+    assert!(!files.contains(&login_second), "{files}");
+    assert!(files.contains(&format!("/{login_first}/config/.credentials.json")));
     let plan = place.plan_with(&first, |plan| plan["usable"] == true).await;
     assert_eq!(plan["signedIn"], true);
     place.prompt(&one, who).await;
@@ -1636,7 +1653,7 @@ async fn a_plan_from_before_stays_as_it_was() {
     assert_ne!(after, before);
     let files = place.files().await;
     assert!(
-        !files.contains("/claude/") && files.contains(&after),
+        !files.contains("/claude/") && files.contains(&place.login(&after).await),
         "{files}"
     );
 }
@@ -1649,6 +1666,7 @@ async fn an_update_gives_every_claude_plan_a_name_of_its_own() {
     let database = &place.home.database;
     let before = include_str!("../migrations/0037_plans.sql");
     let (_, view) = before.split_once("CREATE OR REPLACE VIEW").unwrap();
+    database.run(BEFORE_LOGINS).await;
     database
         .run(
             "DROP VIEW usable_plans;
@@ -1683,7 +1701,8 @@ async fn an_update_gives_every_claude_plan_a_name_of_its_own() {
     let names =
         "SELECT string_agg(username || ': ' || name, E'\\n' ORDER BY username, name COLLATE \"C\")
         FROM ai_connections c JOIN users u ON u.id = owner_id
-        WHERE provider = 'claude-plan' AND NOT own_folder";
+            JOIN plan_logins l ON plan_id = c.id
+        WHERE provider = 'claude-plan' AND NOT own_folder AND l.id = c.id";
     let names = place.home.database.text(names).await;
     let long = "Your Claude plan (Long name Long name Long name Long name L";
     let expected = [
@@ -1760,7 +1779,7 @@ async fn a_picture_that_anthropic_refuses_ends_no_session() {
     let plan = place.sign_in("login").await;
     place.plan(|plan| plan["signedIn"] == true).await;
     place
-        .in_daemon(&format!("touch {}/blind", config(&plan)))
+        .in_daemon(&format!("touch {}/blind", place.config(&plan).await))
         .await;
     let picture = BASE64_STANDARD
         .decode("R0lGODdhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=")
@@ -1910,11 +1929,11 @@ async fn riley_signs_in_to_claude_and_nobody_else_can() {
     assert!(link.contains("&end=1"), "{link}");
 
     // Looking at it gives Riley their full time again.
-    let change = "UPDATE plans SET signing_in_until = now() + interval '20 seconds'";
+    let change = "UPDATE plan_logins SET signing_in_until = now() + interval '20 seconds'";
     place.home.database.run(change).await;
     drop(other);
     let mut other = Page::open(&phone, &sign_in, show("phone")).await;
-    let left = "SELECT max(signing_in_until) > now() + interval '14 minutes' FROM plans";
+    let left = "SELECT max(signing_in_until) > now() + interval '14 minutes' FROM plan_logins";
     let extended = async {
         while place
             .home
@@ -1998,9 +2017,10 @@ impl Place {
         let session = self.start_with(plan, "Penguins").await;
         self.said(&session, 1).await;
         let turns = Cell::new(1);
+        let login = format!("/new/{}-", self.login(plan).await);
         let is_left = async || {
             let files = self.files().await;
-            files.contains("/new/first-") || files.contains(&format!("/new/{plan}-"))
+            files.contains("/new/first-") || files.contains(&login)
         };
         // Only a daemon that starts again reads everything from the disk.
         let restart = async || drop(docker(&["kill", &self.daemon().await]).await);
@@ -2049,7 +2069,7 @@ impl Place {
         // One that is finished takes its place, and nothing else in the folder changes.
         let config = match self.files().await.contains("/claude/config/") {
             true => "~/.swarm-daemon/claude/config".into(),
-            false => config(plan),
+            false => self.config(plan).await,
         };
         self.in_daemon(&format!("echo mine > {config}/settings.json"))
             .await;
@@ -2099,7 +2119,7 @@ async fn an_old_key_goes_before_a_plan_comes() {
         .await;
     let others = place.sign_in_as("Team", "team").await;
     let look = async |plan: &str| {
-        let own = format!("~/.swarm-daemon/claude-plans/{plan}");
+        let own = format!("~/.swarm-daemon/claude-plans/{}", place.login(plan).await);
         let files = format!(
             "find {own} -type f | sort | while read one; do stat -c '%n %i %Y' $one; md5sum $one; done"
         );
@@ -2112,7 +2132,7 @@ async fn an_old_key_goes_before_a_plan_comes() {
     let (sign_in, mut page) = place.open_sign_in(riley, "plan").await;
     page.type_in(riley, "right-new almost\r").await;
     page.until(riley, "The new login is there").await;
-    let key = format!("/{plan}/config/.claude.json");
+    let key = format!("/{}/config/.claude.json", place.login(&plan).await);
     assert!(place.files().await.contains(&key));
     done(riley.delete(&sign_in).await).await;
     page.end().await;
@@ -2228,7 +2248,7 @@ async fn a_conversation_goes_on_from_and_to_a_claude_plan() {
         done(riley.by_device(&path, chosen).await).await;
     };
     let dot = "R0lGODdhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=";
-    let copies = format!("cat {}/projects/*/*.jsonl", config(&plan));
+    let copies = format!("cat {}/projects/*/*.jsonl", place.config(&plan).await);
     let asked = || {
         let all = place.download.asked.lock().unwrap();
         all.last().unwrap()["messages"].to_string()
@@ -2352,7 +2372,7 @@ async fn a_prompt_for_a_plan_that_is_gone_reaches_no_other_service() {
     let path = format!("{session}/ai-connection");
     done(place.home.riley.by_device(&path, chosen).await).await;
     place.prompt(&session, "Only for Claude").await;
-    let lose = "UPDATE plans SET signing_out = true";
+    let lose = "UPDATE plan_logins SET signing_out = true";
     place.home.database.run(lose).await;
     let entries = place
         .until(&session, |all| !of(all, "dropped").is_empty())
