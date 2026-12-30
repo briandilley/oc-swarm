@@ -46,6 +46,8 @@ mod support;
 mod team;
 #[path = "sessions/together.rs"]
 mod together;
+#[path = "sessions/told.rs"]
+mod told;
 #[path = "sessions/updates.rs"]
 mod updates;
 #[path = "sessions/usage.rs"]

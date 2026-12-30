@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 use crate::{
     agent_models,
+    agent_text::{self, AgentTexts},
     ai::{AiConnections, Dropped},
     background, chatgpt, claude,
     claude_sign_in::{Daemon, which},
@@ -37,6 +38,7 @@ use crate::{
     live::Live,
     next_model,
     plans::{self, Login},
+    programs::daemon_knows,
     prompt_files::{PromptFiles, Ready},
     providers::Service,
     redact::Keys,
@@ -107,6 +109,7 @@ struct Inner {
     ai: AiConnections,
     folders: Folders,
     files: PromptFiles,
+    texts: AgentTexts,
     /// The daemons it is connected to.
     followed: Mutex<HashMap<Uuid, Arc<Followed>>>,
     live: Arc<Live>,
@@ -307,6 +310,7 @@ impl Agents {
             shared_calls,
             team,
             folders: Folders::new(pool.clone(), hosts.clone()),
+            texts: AgentTexts::new(pool.clone(), hosts.clone()),
             pool,
             hosts,
             ai,
@@ -393,6 +397,11 @@ impl Agents {
     /// What happens in all sessions right now.
     pub fn live(&self) -> &Arc<Live> {
         &self.0.live
+    }
+
+    /// What agents are told about where they work.
+    pub fn texts(&self) -> &AgentTexts {
+        &self.0.texts
     }
 
     /// The tools that people share from their devices.
@@ -1399,6 +1408,13 @@ impl Inner {
             title: Option<String>,
             /// Whether some of its files aren't in the sandbox yet.
             waits_for_files: bool,
+            /// Whether the agent may have none of its prompts yet.
+            fresh: bool,
+            /// What it is told about where it works. Missing until that is written.
+            told: Option<String>,
+            /// Whether it knows that it can reach the internet, if that is certain, and whether it can.
+            told_internet: Option<bool>,
+            internet: bool,
         }
         // One that just stopped can go on with another model at once.
         let is_quiet = |session| followed.is_quiet(session);
@@ -1423,10 +1439,15 @@ impl Inner {
                      WHERE e.session_id = s.id AND source IS NOT NULL) AS first,
                  (SELECT title FROM delegation_tasks t WHERE t.session_id = s.id) AS title,
                  EXISTS (SELECT 1 FROM prompt_files f
-                     WHERE prompt_id = p.id AND saved_as IS NULL) AS waits_for_files
+                     WHERE prompt_id = p.id AND saved_as IS NULL) AS waits_for_files,
+                 NOT EXISTS (SELECT 1 FROM session_prompts o
+                     WHERE o.session_id = s.id AND o.sent) AS fresh,
+                 told, told_internet,
+                 coalesce(coalesce(b.network, m.network) = 'normal', false) OR public_internet AS internet
              FROM session_prompts p JOIN sessions s ON s.id = p.session_id
                  JOIN active_sessions a ON a.id = s.id
                  JOIN sandboxes b ON b.id = s.sandbox_id
+                 JOIN machines m ON m.id = b.machine_id
                  JOIN ai_connections c ON c.id = s.ai_connection_id
                  LEFT JOIN plans u ON u.id = c.id
              WHERE s.agent_id = $1 AND NOT stopping AND waits_since IS NULL
@@ -1448,6 +1469,8 @@ impl Inner {
         .bind(agent.id)
         .fetch_all(&self.pool)
         .await?;
+        let since = agent_text::SINCE;
+        let knows = daemon_knows(&self.pool, agent.host_id, agent.owner_id, since).await?;
         // Their sessions can't take a prompt yet. The others don't wait for that, and the next
         // prompts of the same session stay behind this one.
         let mut later = HashSet::new();
@@ -1481,6 +1504,23 @@ impl Inner {
                     .await?;
                 continue;
             }
+            let is_new = prompt.first && prompt.fresh;
+            if is_new && prompt.told.is_none() && knows == Some(true) {
+                let new = agent_text::New {
+                    session: prompt.session_id,
+                    host: agent.host_id,
+                    sandbox: prompt.sandbox_id,
+                    owner: agent.owner_id,
+                };
+                self.texts.write(new, followed.more.clone());
+                later.insert(prompt.session_id);
+                continue;
+            }
+            // What it was told itself stays as it is. A daemon that doesn't know this would lose it.
+            let network = knows == Some(true)
+                && prompt.told.is_some()
+                && prompt.told_internet != Some(prompt.internet);
+            let network = network.then(|| agent_text::network_now(prompt.internet));
             // Its owner may have just taken it back. Or they lost the machine. Without its files,
             // it only finds out whether the sandbox is ready for them.
             let still = sqlx::query(
@@ -1523,6 +1563,8 @@ impl Inner {
                 "plan": prompt.plan,
                 "first": prompt.first,
                 "title": prompt.title,
+                "told": prompt.told.filter(|_| prompt.first),
+                "network": network,
             });
             // An older daemon takes any prompt and says nothing about files that it doesn't know.
             // It has no such address for those with files.
@@ -1534,7 +1576,15 @@ impl Inner {
             };
             let path = format!("sessions/{}/{kind}", prompt.session_id);
             match self.ask(agent, &path, &body).await?.status() {
-                StatusCode::NO_CONTENT => {}
+                StatusCode::NO_CONTENT => {
+                    if network.is_some() {
+                        sqlx::query("UPDATE sessions SET told_internet = $2 WHERE id = $1")
+                            .bind(prompt.session_id)
+                            .bind(prompt.internet)
+                            .execute(&self.pool)
+                            .await?;
+                    }
+                }
                 StatusCode::NOT_FOUND if with_files => {
                     self.drop_prompt(&prompt.id, prompt.session_id, NO_FILES_YET, keys)
                         .await?;

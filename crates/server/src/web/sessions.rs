@@ -18,7 +18,8 @@ use super::{
     sandboxes::as_they_happen,
 };
 use crate::{
-    agents::Changes,
+    agent_text::Told,
+    agents::{Agents, Changes},
     comeback,
     identity::SignedIn,
     lasting::Lasting,
@@ -48,6 +49,7 @@ pub fn router() -> Router<App> {
         .route("/sessions/{id}/stop", post(stop))
         .route("/sessions/{id}/changes", post(changes))
         .route("/sessions/{id}/entries", get(follow))
+        .route("/sessions/{id}/told", get(told))
         .layer(DefaultBodyLimit::max(LONGEST_BODY))
 }
 
@@ -99,6 +101,16 @@ pub async fn show(
         session,
         phone_file,
     }))
+}
+
+/// What its agent knows about where it works.
+async fn told(
+    State(agents): State<Agents>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<Json<Told>, Problem> {
+    let told = agents.texts().told(&by, id).await?;
+    Ok(Json(told.ok_or(Problem::NOT_FOUND)?))
 }
 
 #[derive(Deserialize)]

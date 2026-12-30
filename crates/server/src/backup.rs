@@ -250,6 +250,8 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
              after_restore = 'sessions'",
         // An administrator may have changed these since.
         "UPDATE sandboxes SET network_unknown = true",
+        // Agents may have heard something else about it since, so they hear it once more.
+        "UPDATE sessions SET told_internet = NULL",
         // Nobody waits for these any more. Otherwise the page wouldn't say who isn't signed in.
         "UPDATE plans SET signing_in_until = NULL",
     ] {

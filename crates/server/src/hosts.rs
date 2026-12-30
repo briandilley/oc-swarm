@@ -112,7 +112,7 @@ pub struct Backend {
     images: Vec<String>,
     /// Whether it uses container images. Agent daemons can run there.
     #[serde(default)]
-    containers: bool,
+    pub containers: bool,
     /// Why they can't run there without those, or empty if they can. Missing where they never can.
     #[serde(default)]
     agents_problem: Option<String>,
@@ -346,7 +346,7 @@ pub struct Machine {
     pub host_draining: bool,
     #[serde(skip)]
     #[sqlx(json)]
-    host_backends: Vec<Backend>,
+    pub host_backends: Vec<Backend>,
     #[serde(skip)]
     tells_networks: Option<bool>,
     /// Whether an administrator lets sandboxes run directly on its host.

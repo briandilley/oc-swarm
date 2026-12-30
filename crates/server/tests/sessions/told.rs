@@ -1,0 +1,171 @@
+//! What agents are told about where they work, up to the AI service.
+
+use reqwest::Method;
+
+use super::*;
+
+const NOW: &str = "This is what counts now for the network of your sandbox:";
+
+impl Place {
+    async fn set_text(&self, path: &str, text: Option<&str>) {
+        let body = json!({ "text": text });
+        done(self.home.alex.send(Method::PUT, path, body).await).await;
+    }
+
+    async fn told(&self, session: &str) -> Value {
+        self.home.riley.json(&format!("{session}/told")).await
+    }
+
+    /// What comes before the conversation in the last question of an agent.
+    fn last_instructions(&self) -> String {
+        let question: Value = serde_json::from_str(&self.last_question()).unwrap();
+        let first = &question["messages"][0];
+        assert_eq!(first["role"], "system");
+        match &first["content"] {
+            Value::String(text) => text.clone(),
+            parts => {
+                let parts = parts.as_array().unwrap().iter();
+                let parts = parts.map(|part| part["text"].as_str().unwrap());
+                parts.collect::<Vec<_>>().join("\n\n")
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn agents_know_where_they_work() {
+    let mut place = Place::new().await;
+    place.allow(&["example.com"]).await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let machine = format!("{}/agent-text", place.home.settings);
+
+    let session = place.start("say: Hello").await;
+    let entries = turn(&place, &session, 0).await;
+    let told = place.told(&session).await["told"].take();
+    let told = told.as_str().unwrap();
+
+    let name = riley.json(&place.home.machine).await["name"].take();
+    let name = name.as_str().unwrap();
+    let sandbox = place.sandbox(&session).await;
+    let installs = match place.home.inside(&sandbox, "id -u").await.as_str() {
+        "0" => {
+            "You're root here, so install what you need, for example with `apk add …`. Look first"
+        }
+        _ => "You aren't root here, so install into your home folder. Look first",
+    };
+    for expected in [
+        &format!(
+            "on the machine {name}. Your commands run in a sandbox: an Alpine 3.20 container with "
+        ),
+        "**Your folder** is /workspace",
+        installs,
+        "What you install stays for this session only.",
+        "**Network:** You only reach approved sites.",
+        "You can look at pictures.\n",
+    ] {
+        assert!(told.contains(expected), "{expected}: {told}");
+    }
+    let instructions = place.last_instructions();
+    assert!(instructions.contains(told), "{instructions}");
+    assert!(instructions.contains("The repository's own instructions count more."));
+    // Nobody else reads it, because it names folders and what a sandbox has.
+    refused(
+        alex.get(&format!("{session}/told")).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    // Alex changes it. Only new sessions get that.
+    place
+        .set_text("/agent-text", Some("Greet the penguins of {machine}."))
+        .await;
+    place.prompt(&session, "say: Again").await;
+    let entries = turn(&place, &session, last_number(&entries)).await;
+    assert_eq!(place.last_instructions(), instructions);
+    let other = place.start("say: Hello").await;
+    turn(&place, &other, 0).await;
+    let greets = format!("Greet the penguins of {name}.");
+    assert_eq!(place.told(&other).await["told"], greets);
+    assert!(place.last_instructions().contains(&greets));
+    place.set_text(&machine, Some("Greet the bears.")).await;
+    let other = place.start("say: Hello").await;
+    turn(&place, &other, 0).await;
+    assert_eq!(place.told(&other).await["told"], "Greet the bears.");
+    assert!(!place.last_instructions().contains("penguins"));
+
+    // Its agent hears once if the sandbox can reach something else by now, and nothing changes above.
+    assert!(!place.last_question().contains(NOW));
+    let network = json!({ "network": { "network": "proxy", "publicInternet": true } });
+    done(alex.patch(&place.home.settings, network).await).await;
+    let mut after = last_number(&entries);
+    for _ in 0..2 {
+        place.prompt(&session, "say: Again").await;
+        after = last_number(&turn(&place, &session, after).await);
+        let question = place.last_question();
+        let said = format!("{NOW} You can reach the internet.");
+        assert_eq!(question.matches(&said).count(), 1, "{question}");
+        assert_eq!(place.last_instructions(), instructions);
+    }
+    assert_eq!(place.told(&session).await["told"], told);
+
+    // After a restore, nobody is sure what it heard since the backup. So it hears it once more.
+    place.home.server.process.kill().await.unwrap();
+    place.home.database.finish_restore().await;
+    place.home.start_server_again().await;
+    place.home.open().await;
+    for text in ["After the restore", "And again"] {
+        place.prompt(&session, &format!("say: {text}")).await;
+        let answered = |all: &[Value]| of(all, "text").iter().any(|one| one["text"] == text);
+        until(&place, &session, after, answered).await;
+        let question = place.last_question();
+        assert_eq!(question.matches(NOW).count(), 2, "{question}");
+        assert_eq!(place.last_instructions(), instructions);
+    }
+}
+
+#[tokio::test]
+async fn a_sandbox_that_says_nothing_holds_up_no_session() {
+    // Tests with virtual machines have no container to change.
+    if on_qemu() {
+        return;
+    }
+    let place = Place::new().await;
+    let sandbox = place.home.set_up_machine().await;
+    let first = place.start_in(&sandbox, "say: Hello", json!({})).await;
+    turn(&place, &first, 0).await;
+    let first = place.told(&first).await["told"].take();
+    assert!(first.as_str().unwrap().contains("root here"), "{first}");
+
+    // Someone can change any program in there.
+    let slow = "printf '#!/bin/sh\necho 0; exec sleep 600' > /usr/local/bin/id; chmod 755 /usr/local/bin/id";
+    let container = place.home.container(&sandbox).await;
+    docker(&["exec", "-u", "0", &container, "sh", "-c", slow]).await;
+    let session = place.start_in(&sandbox, "say: Hello", json!({})).await;
+    turn(&place, &session, 0).await;
+    let told = place.told(&session).await["told"].take();
+    let told = told.as_str().unwrap();
+    assert!(told.contains("an Alpine 3.20 container"), "{told}");
+    assert!(
+        told.contains("**Installing software:** Look first"),
+        "{told}"
+    );
+    assert!(
+        told.contains("stays until the user resets the sandbox"),
+        "{told}"
+    );
+}
+
+#[tokio::test]
+async fn an_older_host_tells_its_agents_nothing() {
+    let place = Place::new().await;
+    // Its daemon would ignore the text, and then nobody may read that its agent got it.
+    let older = "UPDATE hosts SET protocol = 46";
+    place.home.database.run(older).await;
+    let session = place.start("say: Hello").await;
+    turn(&place, &session, 0).await;
+    assert!(!place.last_question().contains("working in OpenCode Swarm"));
+    let told = place.told(&session).await;
+    assert_eq!(told["told"], Value::Null);
+    let why = told["why"].as_str().unwrap();
+    assert!(why.contains("its host needed an update"), "{why}");
+}
