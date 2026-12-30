@@ -74,12 +74,21 @@ const GITHUB_PROBLEM: &str = "GitHub isn't answering right now. Try again shortl
 const NO_APP: &str = "Connect GitHub first.";
 
 /// What the bot may do in repositories.
-#[derive(Clone, Copy, PartialEq, sqlx::Type, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, sqlx::Type, serde::Deserialize, serde::Serialize)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum Code {
     Read,
     PullRequests,
+}
+
+impl Code {
+    pub(super) fn in_words(self) -> &'static str {
+        match self {
+            Self::Read => "Only reads repositories",
+            Self::PullRequests => "May open pull requests",
+        }
+    }
 }
 
 /// The app at GitHub, as administrators see it.
@@ -478,12 +487,8 @@ impl SlackBot {
     }
 
     pub async fn choose_code(&self, by: &SignedIn, code: Code) -> sqlx::Result<Saved> {
-        let detail = match code {
-            Code::Read => "Only reads repositories",
-            Code::PullRequests => "May open pull requests",
-        };
         let query = sqlx::query("UPDATE slack_bot SET code = $1").bind(code);
-        self.choose(by, query, detail).await
+        self.choose(by, query, code.in_words()).await
     }
 
     async fn app_row(&self) -> sqlx::Result<Option<AppRow>> {
@@ -568,10 +573,11 @@ impl SlackBot {
         // An agent can be faster than the server is with noting that this is its thread.
         for _ in 0..20 {
             let place: Option<Place> = sqlx::query_as(
-                "SELECT t.channel, t.thread, s.sandbox_id, b.code
+                "SELECT t.channel, t.thread, s.sandbox_id, r.code
                  FROM slack_threads t JOIN sessions s ON s.id = session_id
                      JOIN slack_channels c ON c.id = channel
                      JOIN slack_bot b ON b.user_id = s.owner_id
+                     JOIN slack_rules r ON r.channel = t.channel
                  WHERE s.id = $1 AND c.problem IS NULL AND s.sandbox_id IS NOT NULL",
             )
             .bind(session)
@@ -959,7 +965,7 @@ impl SlackBot {
             .strip_suffix(".git")
             .unwrap_or(git.repository);
         let found: Option<(i64, String, String, Code)> = sqlx::query_as(
-            "SELECT w.repository, w.name, w.branch, b.code
+            "SELECT w.repository, w.name, w.branch, u.code
              FROM sandboxes x JOIN machines m ON m.id = machine_id
                  JOIN slack_bot b ON b.user_id = x.owner_id
                  JOIN sessions s ON s.sandbox_id = x.id
@@ -967,6 +973,7 @@ impl SlackBot {
                  JOIN slack_channels c ON c.id = t.channel
                  JOIN slack_work w ON w.channel = t.channel AND w.thread = t.thread
                  JOIN slack_repositories r ON r.channel = t.channel AND r.id = w.repository
+                 JOIN slack_rules u ON u.channel = t.channel
              WHERE x.id = $1 AND m.host_id = $2 AND lower(w.name) = lower($3)
                  AND wanted = 'running' AND c.problem IS NULL",
         )

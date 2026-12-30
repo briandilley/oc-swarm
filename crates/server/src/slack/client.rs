@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::anyhow;
-use reqwest::{Client, Method, StatusCode, header, redirect};
+use reqwest::{Client, Method, Response, StatusCode, header, redirect};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex as Turn, time::sleep};
@@ -20,6 +20,9 @@ use crate::{providers::public_tls, vault::Secret};
 
 const ADDRESS: &str = "https://slack.com/api/";
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// For a whole file.
+const FILE_TIMEOUT: Duration = Duration::from_secs(120);
+const FILES: &str = "files.slack.com";
 const LONGEST_ANSWER: usize = 8 * 1024 * 1024;
 /// How often to wait and try again when Slack says that it gets too much.
 const PATIENCE: usize = 3;
@@ -334,6 +337,33 @@ impl Slack {
             });
         }
         Err(Failure::Unclear)
+    }
+
+    /// Fetches a file that someone attached. Its address comes with a message, so nobody but Slack
+    /// may get the token there.
+    pub async fn file(&self, token: &Secret, address: &str) -> Answer<Response> {
+        let refused = |why: &str| Failure::Refused(why.into());
+        let url = Url::parse(address).map_err(|_| refused("no address"))?;
+        let is_slack = match self.is_stand_in() {
+            true => url.origin() == self.address.origin(),
+            false => {
+                url.scheme() == "https" && url.host_str() == Some(FILES) && url.port().is_none()
+            }
+        };
+        if !is_slack {
+            return Err(refused("another address"));
+        }
+        let request = self.client.get(url).timeout(FILE_TIMEOUT);
+        let sent = request.bearer_auth(token.reveal()).send().await;
+        let answer = sent.map_err(|_| Failure::Unclear)?;
+        let status = answer.status();
+        if status.is_success() {
+            Ok(answer)
+        } else if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+            Err(Failure::Unclear)
+        } else {
+            Err(refused(status.as_str()))
+        }
     }
 
     async fn read<T: DeserializeOwned>(

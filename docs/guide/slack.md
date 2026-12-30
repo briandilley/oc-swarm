@@ -47,7 +47,8 @@ flowchart TD
   machine --> model["4. Give the bot a model:<br/>an API key or a shared model"]
   model --> invite["5. Invite the bot<br/>to a channel in Slack"]
   invite --> on["6. Turn the channel on"]
-  on --> ask["Mention the bot there"]
+  on --> limit["7. Choose a daily limit"]
+  limit --> ask["Mention the bot there"]
 ```
 
 1. Open **Slack bot** on the web page. Follow the steps under **Create the app in Slack**. You copy a text there that tells Slack what the
@@ -61,6 +62,7 @@ flowchart TD
    are used, and a Claude or ChatGPT plan can't be, because it belongs to one person.
 5. In Slack, write `/invite @swarm` in a channel.
 6. Under **Channels**, press **Look again** and turn the channel on.
+7. Under **Daily limit**, enter how many [tokens](#limit-what-a-channel-uses) each channel can use in a day.
 
 ## Who can do what
 
@@ -72,11 +74,18 @@ flowchart TD
 - **Agents run commands without asking,** unless you [choose something else](#have-it-ask-before-commands). What holds them back is their sandbox,
   a new one for each thread, and the sites that the machine may reach. If someone tricks an agent, it can still send what it knows to one of
   those sites.
-- **Only the thread is read,** not the rest of the channel. It goes to the AI service that you chose. Files in Slack aren't read yet,
-  and the agent hears that there was one.
+- **Only the thread is read,** not the rest of the channel. It goes to the AI service that you chose. The agent also gets [files and pictures](#files-and-pictures) from the thread.
 - **Sessions of the bot** show on nobody's page, also not for administrators. **Usage of everyone** counts its tokens as "Slack bot".
 - **Everyone in a channel can read all of its repositories** through the bot, also without access at GitHub.
 - Changes on the page show in the [audit log](people.md).
+
+## Files and pictures
+
+Whoever attaches a log, a table or a screenshot to a message gives it to the agent too. It lands in the thread's sandbox, like the
+[files of a prompt](sessions.md). When the agent joins a thread later, it also gets the files from before.
+
+One message brings up to 10 files with 20 MB together, the newest first. The agent hears which ones it didn't get, and why. Files that only link to
+somewhere else, such as Google Drive, stay there.
 
 ## Let it work on code
 
@@ -156,6 +165,40 @@ Whoever answers has to be in the channel.
 
 A thread that waits for an answer counts as at work, so it holds one of the bot's 5 places until then.
 
+## Limit what a channel uses
+
+Everyone in a channel can give the bot work, and you pay for it. So enter a number under **Daily limit**. It counts for each channel by itself, and at first there is none.
+
+```mermaid
+flowchart TD
+  works["Agents work in a channel"] --> count["The server counts their tokens<br/>after each answer of the AI"]
+  count --> most{"How much of the<br/>limit is used?"}
+  most -->|"less than 75%"| works
+  most -->|"75%, and again at 90%"| warn["The channel hears it once,<br/>in the thread used last"]
+  warn --> works
+  most -->|"all"| stops["All agents of the channel stop,<br/>and their threads say why"]
+  stops --> next["The next day, someone mentions<br/>the bot there again"]
+  next --> works
+```
+
+- **All tokens count,** also those that the AI service reads from its cache, and those of titles and summaries. The [page **Usage**](people.md) adds them up in the same way.
+- **It can go a little over.** The AI service only says after an answer what that used, and several agents can be at it at once. So set a limit
+  at your AI service too.
+- **A day** begins at midnight in the time zone of your server.
+- Deleting a thread's sandbox gives nothing back. Another limit counts at once.
+
+Below each channel that is on, the page shows what it has used today.
+
+## Give a channel its own settings
+
+Press **Settings** below a channel:
+
+- **Another model** counts only there, for example a cheaper one for a channel with simple questions.
+- **Its own settings** are its own limit, people, commands and what agents may do at GitHub. They begin as what counts now. From then on, the bot's
+  don't count there any more, also when you change them. Turn it off again, and the bot's count at once.
+
+The machine is the same for all channels.
+
 ## Limits
 
 - The bot starts with room for 50 threads with a sandbox on its machine, and 5 at work at once. More wait for their turn. You can change that on the machine's page
@@ -163,7 +206,7 @@ A thread that waits for an answer counts as at work, so it holds one of the bot'
 - A sandbox that nobody uses [goes to sleep](sessions.md), and the next message wakes it up. After 7 days without use, it is deleted with its files.
   The bot says so in the thread a day before. If someone writes there later, a new agent
   reads the thread and starts again. After 90 more days, that needs another mention.
-- There is no limit for tokens yet. Set one at your AI service.
+- Tokens have no limit until you [enter one](#limit-what-a-channel-uses).
 - A swarm has one bot, for one workspace.
 
 ## If it doesn't answer
@@ -175,6 +218,8 @@ A thread that waits for an answer counts as at work, so it holds one of the bot'
 | "I'm not set up yet" | Choose a machine and a model |
 | "I can't use my machine" | The machine's network or sandboxes were changed. Change them back, or choose another one |
 | "Waiting until someone answers below" | Someone has to press a button under the question in the thread |
+| "This channel has used its tokens for today" | Wait until tomorrow, or enter a higher number under **Daily limit** or in the channel's **Settings** |
+| The agent says that Slack didn't give it a file | In Slack's settings of the app, look whether it has the scope `files:read`, and install it again |
 | "I only work for people whom an administrator chose" | Add them under **People** |
 | The agent says that a channel has no repositories | Press **Choose repositories** below that channel |
 | "GitHub doesn't let the bot into this repository" | Press **Change its access at GitHub** and add it there |
@@ -189,7 +234,7 @@ If you [lose the encryption key](backups.md#if-you-lose-the-encryption-key), pre
 again, because the key of its app is lost too.
 
 After a [restore](backups.md), the bot stays away until you open the server. Until then, you can turn off channels that shouldn't be on any more, and
-choose again under **Commands** whether it asks and under **GitHub** what agents may do. Repositories that you took from a channel since are back too. Take them away again with **Choose repositories**, which works before you open the server. So does **Disconnect GitHub**. Look at **People** too. If someone is back there who was taken off since, turn off the channels first,
+choose again under **Commands** whether it asks and under **GitHub** what agents may do. Repositories that you took from a channel since are back too. Take them away again with **Choose repositories**, which works before you open the server. So does **Disconnect GitHub**. Look at **People** and the **Settings** of each channel too. If something is back there that was changed since, turn off the channels first,
 and change that after you open the server.
 
 To remove the bot, press **Remove**. That deletes its sandboxes, keys and tokens in the swarm. What it wrote in Slack stays, and so does

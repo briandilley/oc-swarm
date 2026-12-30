@@ -415,8 +415,24 @@ export type SignInProvider = {
   /** Who couldn't sign in without it. */
   onlyWayFor: { id: string; username: string }[]
 }
+/** What counts for the bot in Slack, or for one of its channels. */
+export type SlackSettings = {
+  commands: "always" | "listed" | "never"
+  /** How commands begin that nobody has to allow, if they are "listed". */
+  allowedCommands: string[]
+  /** Slack's IDs of who may give it work, and who may allow a command. Null is everyone in the channel. */
+  workFor: string[] | null
+  allowFor: string[] | null
+  /** What it may do in repositories. */
+  code: "read" | "pull_requests"
+  /** For each channel. Null is no limit. */
+  dailyTokens: number | null
+}
+/** What a channel has of its own, and what it used today. */
+export type SlackChosen = { settings: SlackSettings | null; aiConnectionId: string | null; model: string; tokens: number }
+export type SlackChannelOn = { id: string; name: string; repositories: SlackRepository[]; chosen: SlackChosen | null }
 /** The bot in Slack, for administrators. The server never sends its tokens back. */
-export type SlackBot = {
+export type SlackBot = SlackSettings & {
   userId: string
   teamName: string
   /** Missing after the encryption key was replaced. */
@@ -426,16 +442,8 @@ export type SlackBot = {
   machineProblem: string | null
   aiConnectionId: string | null
   model: string
-  commands: "always" | "listed" | "never"
-  /** How commands begin that nobody has to allow, if they are "listed". */
-  allowedCommands: string[]
-  /** Slack's IDs of who may give it work, and who may allow a command. Null is everyone in the channel. */
-  workFor: string[] | null
-  allowFor: string[] | null
   state: { connected: boolean; problem: string | null }
-  channels: { id: string; name: string; repositories: SlackRepository[] }[]
-  /** What it may do in repositories. */
-  code: "read" | "pull_requests"
+  channels: SlackChannelOn[]
   /** Its app there. Without a key after the encryption key was replaced. */
   github: { name: string; owner: string; hasKey: boolean; chooseAt: string; deleteAt: string } | null
 }

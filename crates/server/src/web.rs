@@ -231,6 +231,7 @@ pub fn router(
         access.clone(),
         sessions.clone(),
         git.clone(),
+        prompt_files.clone(),
     )?;
     let app = App {
         slack: slack.clone(),
@@ -455,7 +456,7 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         // A channel where it was turned off since is on again. Slack hears nothing of this.
         ["linked-account"] | ["slack-bot", "channels", _] => method == Method::DELETE,
         // Agents may ask less often again than since the backup, or do more in repositories.
-        ["slack-bot", "commands" | "code"]
+        ["slack-bot", "commands" | "code" | "limit"]
         // Until then, these can only be taken away.
         | ["slack-bot", "channels", _, "repositories"] => true,
         ["slack-bot", "github"] => method == Method::DELETE,

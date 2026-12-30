@@ -43,6 +43,8 @@ mod shared_models;
 mod slack;
 #[path = "sessions/slack_code.rs"]
 mod slack_code;
+#[path = "sessions/slack_limits.rs"]
+mod slack_limits;
 #[path = "sessions/sleeping.rs"]
 mod sleeping;
 mod support;

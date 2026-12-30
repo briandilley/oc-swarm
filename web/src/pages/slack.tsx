@@ -11,7 +11,6 @@ import {
   type SlackBotPage as Shown,
   type SlackChannel,
   type SlackPerson,
-  type SlackRepository,
   useApi,
   useChange,
 } from "../api"
@@ -19,6 +18,7 @@ import { confirm, Empty, List, Loaded, openForm, Page, Section, Setting, ToCopy 
 import { AddForm, find } from "./ai"
 import { ModelField } from "./sessions"
 import { Code as GitHub, Repositories } from "./slack-code"
+import { Limit, Own } from "./slack-limits"
 
 const NEW_APP = "https://api.slack.com/apps?new_app=1"
 const CONNECTIONS = "/slack-bot/ai-connections"
@@ -190,6 +190,7 @@ function Connected({ bot, machines }: { bot: SlackBot; machines: Shown["machines
       <GitHub bot={bot} />
       <Channels bot={bot} />
       <People key={JSON.stringify([bot.workFor, bot.allowFor])} bot={bot} />
+      <Limit key={bot.dailyTokens} bot={bot} />
       <Commands key={JSON.stringify([bot.commands, bot.allowedCommands])} bot={bot} />
     </>
   )
@@ -233,10 +234,43 @@ function Machine({ bot, machines }: { bot: SlackBot; machines: Shown["machines"]
   )
 }
 
-type Choice = { id: string; model: string }
+export type Choice = { id: string; model: string }
+type Models = { own: AiConnection[]; shared: AgentModels | null }
+
+export const useModels = () => useApi<Models>(CONNECTIONS, 30)
+
+export function ModelChoice(props: Models & { value: { id: string | null; model: string }; change: (choice: Choice) => void }) {
+  const { own, shared, change } = props
+  const { id, model } = props.value
+  return (
+    <>
+      <Select
+        label="AI connection"
+        placeholder="Choose one"
+        data={[
+          ...own.map(({ id, name }) => ({ value: id, label: name })),
+          ...(shared ? [{ value: shared.id, label: "Shared local models" }] : []),
+        ]}
+        value={id}
+        onChange={(id) => id && change({ id, model: "" })}
+        allowDeselect={false}
+      />
+      {id && (
+        <ModelField
+          key={id}
+          path={CONNECTIONS}
+          connection={id}
+          shared={shared?.id === id}
+          value={model}
+          change={(model) => change({ id, model })}
+        />
+      )}
+    </>
+  )
+}
 
 function Model({ bot }: { bot: SlackBot }) {
-  const all = useApi<{ own: AiConnection[]; shared: AgentModels | null }>(CONNECTIONS, 30)
+  const all = useModels()
   const [draft, setDraft] = useState<Choice>()
   const save = useChange(({ id, model }: Choice) => request("PUT", "/slack-bot/model", { aiConnectionId: id, model }), {
     done: () => setDraft(undefined),
@@ -271,27 +305,7 @@ function Model({ bot }: { bot: SlackBot }) {
                 }}
               >
                 <Stack maw={400}>
-                  <Select
-                    label="AI connection"
-                    placeholder="Choose one"
-                    data={[
-                      ...own.map(({ id, name }) => ({ value: id, label: name })),
-                      ...(shared ? [{ value: shared.id, label: "Shared local models" }] : []),
-                    ]}
-                    value={id}
-                    onChange={(id) => id && setDraft({ id, model: "" })}
-                    allowDeselect={false}
-                  />
-                  {id && (
-                    <ModelField
-                      key={id}
-                      path={CONNECTIONS}
-                      connection={id}
-                      shared={shared?.id === id}
-                      value={model}
-                      change={(model) => setDraft({ id, model })}
-                    />
-                  )}
+                  <ModelChoice own={own} shared={shared} value={{ id, model }} change={setDraft} />
                   <Group justify="flex-end">
                     <Button type="submit" size="xs" loading={save.isPending} disabled={!draft || !model.trim()}>
                       Save model
@@ -382,7 +396,7 @@ function Channels({ bot }: { bot: SlackBot }) {
           <Channel
             key={channel.id}
             channel={channel}
-            repositories={bot.github ? bot.channels.find(({ id }) => id === channel.id)?.repositories : undefined}
+            bot={bot}
           />
         ))}
         {!bot.hasTokens ? <Empty>Enter the tokens first.</Empty> : <Loaded query={found}>{() => all.length === 0 && <Empty>The bot isn't in any channel yet.</Empty>}</Loaded>}
@@ -391,8 +405,9 @@ function Channels({ bot }: { bot: SlackBot }) {
   )
 }
 
-function Channel({ channel, repositories }: { channel: SlackChannel; repositories?: SlackRepository[] }) {
+function Channel({ channel, bot }: { channel: SlackChannel; bot: SlackBot }) {
   const { id, name, on, problem } = channel
+  const has = bot.channels.find((one) => one.id === id)
   const change = useChange((on: boolean) => request(on ? "PUT" : "DELETE", `/slack-bot/channels/${id}`))
   const turn = (on: boolean) =>
     on
@@ -413,7 +428,8 @@ function Channel({ channel, repositories }: { channel: SlackChannel; repositorie
         onChange={(event) => turn(event.currentTarget.checked)}
         styles={{ label: { overflowWrap: "anywhere" } }}
       />
-      {on && repositories && <Repositories channel={channel} chosen={repositories} />}
+      {on && has && bot.github && <Repositories channel={channel} chosen={has.repositories} />}
+      {on && has?.chosen && <Own bot={bot} channel={has} chosen={has.chosen} />}
     </Stack>
   )
 }
@@ -456,7 +472,7 @@ function People({ bot }: { bot: SlackBot }) {
   )
 }
 
-function WhoField(props: { label: string; who: Who; change: (who: Who) => void; people?: SlackPerson[] }) {
+export function WhoField(props: { label: string; who: Who; change: (who: Who) => void; people?: SlackPerson[] }) {
   const { label, who, change, people = [] } = props
   // Several can have the same name.
   const isTwice = (name: string) => people.filter((one) => one.name === name).length > 1
@@ -507,25 +523,7 @@ function Commands({ bot }: { bot: SlackBot }) {
         }}
       >
         <Stack maw={560}>
-          <Radio.Group aria-label="Commands" value={commands} onChange={(value) => setCommands(value as SlackBot["commands"])}>
-            <Stack gap="xs">
-              <Radio value="never" label="Never ask" description="Agents run any command in their sandbox." />
-              <Radio value="listed" label="Ask outside a list" description="Commands on your list run at once. The thread is asked about others." />
-              <Radio value="always" label="Always ask" description="The thread is asked about each command." />
-            </Stack>
-          </Radio.Group>
-          {commands === "listed" && (
-            <Textarea
-              label="Commands that need nobody"
-              description="One on each line, such as npm test. It also covers what comes after it, such as npm test -- --watch. The list saves clicks, but doesn't protect: npm test runs whatever the files say."
-              value={list}
-              onChange={(event) => setList(event.currentTarget.value)}
-              styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)" } }}
-              autosize
-              minRows={3}
-              maxRows={12}
-            />
-          )}
+          <CommandsField commands={commands} change={setCommands} list={list} changeList={setList} />
           {save.error && (
             <Alert color="red" role="alert">
               {save.error.message}
@@ -539,5 +537,39 @@ function Commands({ bot }: { bot: SlackBot }) {
         </Stack>
       </form>
     </Section>
+  )
+}
+
+export function CommandsField(props: {
+  commands: SlackBot["commands"]
+  change: (commands: SlackBot["commands"]) => void
+  list: string
+  changeList: (list: string) => void
+  /** Where nothing above says it. */
+  label?: string
+}) {
+  const { commands, change, list, changeList, label } = props
+  return (
+    <>
+      <Radio.Group label={label} aria-label={label ? undefined : "Commands"} value={commands} onChange={(value) => change(value as SlackBot["commands"])}>
+        <Stack gap="xs">
+          <Radio value="never" label="Never ask" description="Agents run any command in their sandbox." />
+          <Radio value="listed" label="Ask outside a list" description="Commands on your list run at once. The thread is asked about others." />
+          <Radio value="always" label="Always ask" description="The thread is asked about each command." />
+        </Stack>
+      </Radio.Group>
+      {commands === "listed" && (
+        <Textarea
+          label="Commands that need nobody"
+          description="One on each line, such as npm test. It also covers what comes after it, such as npm test -- --watch. The list saves clicks, but doesn't protect: npm test runs whatever the files say."
+          value={list}
+          onChange={(event) => changeList(event.currentTarget.value)}
+          styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)" } }}
+          autosize
+          minRows={3}
+          maxRows={12}
+        />
+      )}
+    </>
   )
 }

@@ -519,9 +519,11 @@ const slackBot: SlackBotPage = {
       {
         ...GENERAL,
         repositories: ["shop", "sensors", "website"].map((name, at) => ({ id: at + 1, name: `greenhouse-team/${name}`, private: true })),
+        chosen: { settings: null, aiConnectionId: null, model: "", tokens: 412_300 },
       },
     ],
     code: "pull_requests",
+    dailyTokens: 2_000_000,
     github: {
       name: "swarm-bot-4f21c8",
       owner: "greenhouse-team",

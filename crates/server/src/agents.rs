@@ -875,8 +875,10 @@ impl Inner {
         };
         // Only what the bot in Slack may do now.
         let code: Option<Code> = sqlx::query_scalar(
-            "SELECT code FROM slack_bot JOIN slack_github g ON private_key IS NOT NULL
-             WHERE user_id = $1",
+            // One daemon works for all channels. Each call then looks at its own.
+            "SELECT coalesce((SELECT max(code) FROM slack_rules WHERE code = 'pull_requests'),
+                 'read')
+             FROM slack_bot JOIN slack_github g ON private_key IS NOT NULL WHERE user_id = $1",
         )
         .bind(owner)
         .fetch_optional(&self.pool)

@@ -23,7 +23,7 @@ pub(super) struct Bot {
 
 impl Bot {
     /// Set up by an administrator, and turned on in one channel.
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let bot = Self::unconnected(&[]).await;
         bot.connect().await;
         bot.choose().await;
@@ -56,7 +56,7 @@ impl Bot {
         self.choose_model("test-model").await;
     }
 
-    async fn choose_model(&self, model: &str) {
+    pub(super) async fn choose_model(&self, model: &str) {
         let new = json!({
             "name": model, "provider": "compatible", "address": "https://model.test/v1",
             "key": KEY
@@ -87,7 +87,7 @@ impl Bot {
             .write(RILEY, GENERAL, None, &format!("<@UBOT> {text}"))
     }
 
-    async fn is_done(&self, thread: &str) {
+    pub(super) async fn is_done(&self, thread: &str) {
         self.slack.wait_for_state(GENERAL, thread, DONE).await;
     }
 
