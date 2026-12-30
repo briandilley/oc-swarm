@@ -58,7 +58,7 @@ test("Riley opens and closes a preview on the sandbox's page", async () => {
   await ports.getByRole("button", { name: "Close port 3000" }).click()
   await expect(ports.getByRole("button", { name: "Open port 3000" })).toBeVisible()
   await tab.reload()
-  await expect(tab.getByText("This preview is closed.")).toBeVisible()
+  await expect(tab.getByText("This preview is closed")).toBeVisible()
 
   // Another sandbox says which previews it closes. This is as wide as a phone.
   const blog = await riley.sandbox("Blog")
@@ -70,7 +70,7 @@ test("Riley opens and closes a preview on the sandbox's page", async () => {
   await page.screenshot({ path: "test-results/preview-other-phone.png" })
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
   await (await open("Open preview")).close()
-  await expect(early.getByText("This preview is closed.")).toBeVisible({ timeout: 15_000 })
+  await expect(early.getByText("This preview is closed")).toBeVisible({ timeout: 15_000 })
   await page.screenshot({ path: "test-results/previews-phone.png", fullPage: true })
 
   // A browser that opens no tab and refuses WebSockets, as older phones may.
