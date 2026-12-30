@@ -246,7 +246,7 @@ test("a plan in words is plain, also with a title that isn't", () => {
     planWith([
       { title: "One”\n2. “Fake", state: "failed", problem: "You can't use this machine any more." },
       { title: "Two", model: "0b9f", modelName: "Riley’s “big” one", session: session({ stoppedNote: "You stopped this agent. It goes on once you write to it." }) },
-      { title: "Three" },
+      { title: "Three", withoutAsking: true },
     ]),
   )
   const lines = text.split("\n")
@@ -258,7 +258,7 @@ test("a plan in words is plain, also with a title that isn't", () => {
   assert.match(lines[2]!, / with “Riley’s “big” one”, session /)
   // The note is for Alex, so a local agent would think that it did that.
   assert.match(lines[2]!, /It was stopped, and waits for a prompt\. If the person stopped it, only they can continue it/)
-  assert.match(lines[3]!, /Its session was deleted\.$/)
+  assert.match(lines[3]!, / with “test-model”, works without asking: Its session was deleted\.$/)
 })
 
 test("a chat hears what lasts, and nothing of what Alex talks about with an agent", async () => {
@@ -292,6 +292,10 @@ test("a chat hears what lasts, and nothing of what Alex talks about with an agen
   assert.ok(result.text.length < 1_200)
   // It went on since the server was asked.
   assert.equal(now(idle, says(brief, done, { type: "started" })).key, "")
+
+  // What Alex chose since then doesn't change that.
+  const chose: Entry = { type: "without-asking", number: 8, on: true, by: "owner" }
+  assert.equal(now(idle, says(brief, done, chose)).key, "done:p1")
 
   const limit = { session: session({ state: "idle", stoppedBecause: "Your plan has reached its limit." }) }
   const noted = { session: session({ state: "idle", stoppedNote: "You stopped this agent." }) }

@@ -1,6 +1,6 @@
 // Turns what happened in a remote session into messages of OpenCode, for sessions that nobody opened there before.
 
-import { add, EMPTY, type Entry, type Item } from "./conversation.ts"
+import { add, changeOf, EMPTY, type Entry, type Item } from "./conversation.ts"
 import { instead, messageId, sayWho } from "./native-session.ts"
 import { inLine } from "./text.ts"
 
@@ -13,7 +13,15 @@ export type History = {
 }
 
 /** Who answers there, and when something happened last. */
-type About = { local: string; agent: string; model: { providerID: string; id: string }; at: number; working: boolean }
+type About = {
+  local: string
+  agent: string
+  model: { providerID: string; id: string }
+  at: number
+  working: boolean
+  /** The session's web page, for what the app can't do. */
+  page?: string | undefined
+}
 
 /** Everything until the end of the last turn. A turn that goes on is followed from its beginning. */
 export function historyOf(entries: Entry[], about: About): History {
@@ -61,7 +69,7 @@ export function historyOf(entries: Entry[], about: About): History {
       if (item.dropped) fails(item, item.dropped)
       continue
     }
-    const part = partOf(item, time)
+    const part = partOf(item, time, about.page)
     if (part) answering(item).content.push(part)
     if (item.kind !== "ended") continue
     if (item.problem) fails(item, item.problem)
@@ -78,7 +86,7 @@ const FILE = (() => {
   return { mime, data, source: { type: "inline" } }
 })()
 
-function partOf(item: Item, created: number) {
+function partOf(item: Item, created: number, page?: string) {
   switch (item.kind) {
     case "text":
       return { type: "text", text: item.text }
@@ -86,6 +94,8 @@ function partOf(item: Item, created: number) {
       return { type: "reasoning", text: item.text }
     case "model":
       return { type: "text", text: `Now with ${inLine(item.model)} (${inLine(item.connection)}).` }
+    case "without-asking":
+      return { type: "text", text: changeOf(item, page) }
     case "tool": {
       const input = typeof item.input === "object" && item.input && !Array.isArray(item.input) ? item.input : {}
       const text = item.result?.text ?? "It ended before it was done."

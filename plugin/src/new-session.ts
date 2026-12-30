@@ -2,7 +2,7 @@ import type { Local, Repository } from "./repository.ts"
 import { inLine } from "./text.ts"
 
 /** What the person should know before a remote session starts. Without an address, it starts with an empty folder. */
-export function aboutStart({ address, branch }: Repository, local: Local | undefined, server: string) {
+export function aboutStart({ address, branch }: Repository, local: Local | undefined, server: string, withoutAsking = false) {
   const isHere = Boolean(address) && local?.repository?.address === address
   const missing = isHere ? local!.missing : []
   const parts = address
@@ -21,6 +21,7 @@ export function aboutStart({ address, branch }: Repository, local: Local | undef
       ]
   return [
     ...parts,
+    withoutAsking && "The agent works without asking, as you chose for new sessions. To change it, run /swarm-without-asking.",
     "Your sessions in this sandbox can reach each other's files and everything you signed in to there. " +
       `For code you don't trust, start a session with a new sandbox: ${server}/sessions/new`,
   ]

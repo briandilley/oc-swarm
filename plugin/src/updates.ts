@@ -5,7 +5,7 @@ import type { Plugin } from "@opencode/plugin"
 import { createHash } from "node:crypto"
 
 import { load } from "./account.ts"
-import type { Conversation } from "./conversation.ts"
+import type { Conversation, Item } from "./conversation.ts"
 import { Link, Pace } from "./link.ts"
 import { nameOf as nameOfPlan, waits } from "./planned.ts"
 import { cut, lastWords, marked, nameOf, reach, read, stateOf, STOPPED } from "./remote.ts"
@@ -294,6 +294,9 @@ const ENDED: Partial<Record<NonNullable<Plan["endedBecause"]>, { text: string; s
 /** The keys of what may pass by itself. */
 const PASSING = new Set(["waits", "offline", "problem", "asks"])
 
+/** What its owner chose or what it asked, and what its subagents ran, say nothing about whether an agent finished. */
+const NO_WORK = new Set<Item["kind"]>(["model", "question", "without-asking", "unasked"])
+
 /** What a task does. An idle one needs the conversation of its session. */
 export function stateNow({ session, state, problem }: PlanTask, conversation?: Conversation): Now {
   if (!session) {
@@ -312,7 +315,7 @@ export function stateNow({ session, state, problem }: PlanTask, conversation?: C
   if (session.state !== "idle" || !conversation) return AT_WORK
   const { items, working } = conversation
   const { stoppedBecause, stoppedNote } = session
-  const last = items.findLast(({ kind }) => kind !== "model" && kind !== "question")
+  const last = items.findLast(({ kind }) => !NO_WORK.has(kind))
   // The server also gives a reason to stop when nothing was stopped, such as a limit that the last reply
   // reached. That comes and goes, so only the conversation says whether the agent finished.
   const isDone = !working && (last?.kind === "text" || last?.kind === "thinking" || last?.kind === "tool")

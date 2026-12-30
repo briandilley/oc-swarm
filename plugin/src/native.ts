@@ -25,6 +25,7 @@ import {
   follow,
   isEarly,
   type Item,
+  changeOf,
   NO_PICTURES,
   type Question,
   REFUSING,
@@ -48,7 +49,7 @@ import {
 } from "./native-session.ts"
 import { fromPhone } from "./phone-files.ts"
 import { beginningOf, whileRead } from "./reading.ts"
-import { all, ask, begin, connectionsFor, look, places, reach, refuseLate, send, SIGN_IN, untilHeard, upload } from "./remote.ts"
+import { all, ask, begin, connectionsFor, look, pageOf, places, reach, refuseLate, send, SIGN_IN, untilHeard, upload } from "./remote.ts"
 import { answer, arrived, changeHow, chatgptPlans, entries, entryOf, machines, modelOf, models, Problem, questions, type Session, session as sessionOf, stop, stopFirst } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine, titleOf, visible } from "./text.ts"
@@ -1430,6 +1431,7 @@ class Native {
     const { context } = this
     // Whatever stops the agent from now on is new here.
     if ((await context.storage.get(toldIn(local))) === undefined) await this.tell(local, NONE)
+    const page = await pageOf(account, bound.remote)
     const prompt = { ...bound.prompt! }
     const over = new AbortController()
     const forms = new Map<string, AbortController>()
@@ -1498,7 +1500,11 @@ class Native {
       for (const item of conversation.items) {
         // OpenCode only adds at the end.
         if (isEarly(conversation, item)) continue
-        if (item.kind !== "question") partOf(item, written, open, emit, `${account.server}/sessions/${bound.remote}`)
+        if (item.kind === "without-asking") {
+          // The agent did nothing yet, so this is no answer. The terminal has a key, and says above the prompt which.
+          if (!written.has(item.id)) say(out, changeOf(item, forPhones && page), item.id)
+          written.set(item.id, Infinity)
+        } else if (item.kind !== "question") partOf(item, written, open, emit, page)
         else if (item.settled) forms.get(item.id)?.abort()
         else if (!forms.has(item.id)) {
           const settled = new AbortController()
@@ -1663,7 +1669,7 @@ function say(emit: Emit, text: string, id = "swarm") {
 }
 
 /** What is new in a part of the conversation. */
-function partOf(item: Item, written: Map<string, number>, open: Set<string>, emit: Emit, page: string) {
+function partOf(item: Item, written: Map<string, number>, open: Set<string>, emit: Emit, page: string | undefined) {
   const before = written.get(item.id)
   if (item.kind === "text" || item.kind === "thinking") {
     const kind = item.kind === "text" ? "text" : "reasoning"
@@ -1684,7 +1690,7 @@ function partOf(item: Item, written: Map<string, number>, open: Set<string>, emi
     const why = inLine(item.problem)
     say(
       emit,
-      item.pictures ? `${NO_PICTURES} See ${page} for details.` : `The AI service had a problem. Trying again.${why && ` It said: ${why}`}`,
+      item.pictures ? `${NO_PICTURES}${page ? ` See ${page} for details.` : ""}` : `The AI service had a problem. Trying again.${why && ` It said: ${why}`}`,
       item.id,
     )
     for (const one of [id, item.id]) written.set(one, Infinity)

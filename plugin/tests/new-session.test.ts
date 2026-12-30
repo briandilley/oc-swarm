@@ -17,6 +17,8 @@ test("before a session starts, people read what its agent won't get from their c
   assert.match(text, /A private repository only works if you connected GitHub: https:\/\/swarm\.test\/git\n/)
   assert.match(text, /can reach each other's files .* new sandbox: https:\/\/swarm\.test\/sessions\/new$/)
   assert.match(aboutStart(shop, { repository: shop, missing: [] }, SERVER), /Everything here is committed and pushed/)
+  assert.doesNotMatch(text, /without asking/)
+  assert.match(aboutStart(shop, undefined, SERVER, true), /The agent works without asking, as you chose for new sessions\./)
 })
 
 test("before a session starts, nothing is said about a repository that isn't the one here", () => {

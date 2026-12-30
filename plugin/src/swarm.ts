@@ -349,18 +349,18 @@ export class Swarm {
     const connection = await this.chooseConnection(earlier, machine.id, preferred)
     const model = connection && (await this.chooseModel(connection, earlier))
     if (!connection || !model) return
-    const repository = await this.confirmStart(name, await this.patiently(looking, LOOKING))
+    const repository = await this.confirmStart(machine, name, await this.patiently(looking, LOOKING))
     if (!repository) return
     await this.createNative(machine.name, { machine: machine.id, sandbox, ...repository }, `${connection.id}/${model}`)
   }
 
   /** Says what the agent starts with and what it won't get, before anything starts. */
-  private async confirmStart(place: string, local: Local | undefined): Promise<Repository | undefined> {
+  private async confirmStart({ startsWithoutAsking }: Machine, place: string, local: Local | undefined): Promise<Repository | undefined> {
     const { dialog } = this.context.ui
     const start = local?.repository ?? EMPTY_FOLDER
     const answer = dialog.confirm({
       title: `New session on ${place}`,
-      message: aboutStart(start, local, this.server),
+      message: aboutStart(start, local, this.server, startsWithoutAsking),
       label: { confirm: "Start", cancel: "Change" },
     })
     dialog.set({ size: "large" })

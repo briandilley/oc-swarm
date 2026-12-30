@@ -184,6 +184,7 @@ async function propose(input: Input, { chat, folder, signal, idFor }: Around): P
   const lines = [
     `The plan for ${count(tasks.length, "agent")} waits for the person's approval. Its id is ${plan}, version ${version}. Nothing started yet.`,
     `They read and approve it with /swarm-plan in OpenCode's terminal, or at ${link}. Give them that link.`,
+    "Only they choose there whether an agent asks before it runs commands.",
     "Then end your turn. This chat hears by itself what comes of it, and you go on once all of its agents are done.",
   ]
   const missing = await notPushed(folder, tasks, signal)
@@ -327,8 +328,9 @@ export function inWords(plan: Plan): string {
   return [`Plan ${id}, version ${version}, for ${count(tasks.length, "agent")}. ${state}`, ...tasks.map(aboutTask)].join("\n")
 }
 
-function aboutTask({ title, machineName, model, modelName, replacedModel, state, problem, session }: PlanTask, index: number) {
-  const name = `${index + 1}. ${nameOf(title)} on ${nameOf(machineName)} with ${nameOf(replacedModel ?? modelName ?? model)}`
+function aboutTask({ title, machineName, model, modelName, replacedModel, state, problem, withoutAsking, session }: PlanTask, index: number) {
+  const how = (session?.withoutAsking ?? withoutAsking) ? ", works without asking" : ""
+  const name = `${index + 1}. ${nameOf(title)} on ${nameOf(machineName)} with ${nameOf(replacedModel ?? modelName ?? model)}${how}`
   if (session) return `${name}, session ${session.id}: ${visible(stateOf(session))}`
   const now = { waiting: "It hasn't started.", failed: "It can't start.", started: "Its session was deleted." }[state]
   return `${name}: ${[now, visible(problem)].filter(Boolean).join(" ")}`

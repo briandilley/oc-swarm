@@ -722,6 +722,9 @@ async fn the_plugin_only_gets_what_sessions_need() {
         assert_eq!(status, 200, "{path}");
         assert!(answer.to_lowercase().contains("swarm-device-version: "));
     }
+    // It has no other way to know that, and names web pages for what the app can't do.
+    let (_, answer) = ask("GET", "/address").await;
+    assert!(answer.contains(r#"{"address":"http"#), "{answer}");
     // One of these OpenCodes can't use up what the server has for everyone.
     let mut open = Vec::new();
     for _ in 0..64 {

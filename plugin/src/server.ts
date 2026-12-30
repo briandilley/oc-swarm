@@ -84,6 +84,8 @@ export type Machine = {
   setUpPage?: boolean
   /** Whether the person's new sessions there work without asking. Older servers don't have that. */
   startsWithoutAsking?: boolean
+  /** Why they don't, although the person wants that for new sessions. */
+  asksBecause?: string | null
 }
 /** Why its agent would wait for a place. Older servers don't say. */
 type Full = { for: string }
@@ -280,6 +282,8 @@ export type NewSession = {
   machineId: string
   /** The personal sandbox to work in. */
   sandboxId: string
+  /** Has it ask first, whatever the person wants for new sessions. Without this, it begins as they want it. */
+  withoutAsking?: false
   aiConnectionId: string
   model: string
   text: string
@@ -419,6 +423,9 @@ export const sessions = (access: Access) => ask<Session[]>(access, "GET", "/sess
 /** Which version of the swarm the server is. Older ones don't say. */
 export const swarmVersion = async (access: Access) =>
   (await ask<{ version?: string }>(access, "GET", "/version", { anyVersion: true }).catch(() => undefined))?.version
+
+/** Where people open the swarm in a browser, for the OpenCode of phones. It only has a socket. */
+export const inBrowser = async (access: Access) => (await ask<{ address: string }>(access, "GET", "/address")).address
 
 export const session = (access: Access, id: string) => ask<OpenSession>(access, "GET", at(id))
 export const create = (access: Access, body: NewSession) => ask<{ id: string }>(access, "POST", "/sessions", { body })

@@ -13,7 +13,7 @@ import { type Bound, register as registerNative, shut } from "./native.ts"
 import { agentOf, entriesAfter, folderOf, machineAt, prepareFolder, PROVIDER, type Start } from "./native-session.ts"
 import { fromPhone } from "./phone-files.ts"
 import { historyOf } from "./phones-history.ts"
-import { all, reach } from "./remote.ts"
+import { all, pageOf, reach } from "./remote.ts"
 import { machines, modelOf, type Session } from "./server.ts"
 import { inLine, titleOf } from "./text.ts"
 
@@ -211,7 +211,7 @@ class Sessions {
     const at = Date.parse(session.activeAt ?? "") || Date.now()
     const agent = agentOf(machineName)
     const model = { providerID: PROVIDER, id }
-    const { messages, seen, prompt } = historyOf(entries, { local, agent, model, at, working: session.state !== "idle" })
+    const { messages, seen, prompt } = historyOf(entries, { local, agent, model, at, working: session.state !== "idle", page: await pageOf(forPhones!, session.id) })
     await this.ask("POST", `/api/rpc/${PHONES}/offer${within(directory)}`, { input: { model: id } })
     if (before) await this.remove(local)
     const bound: Bound = { machine: machineId ?? "", remote: session.id, model: id, seen, ...(prompt && { prompt: { ...prompt, done: true } }) }

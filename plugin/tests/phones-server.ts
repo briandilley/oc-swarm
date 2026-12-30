@@ -128,6 +128,7 @@ export class PhonesServer {
     const [, kind, id = "", what, question] = path.split("/")
     const session = this.sessions.find((one) => one.id === id)
     if (isFile) return say()
+    if (path === "/address") return say({ address: "https://swarm.example" })
     if (path === "/machines") return say(this.machines)
     if (path === "/ai-connections") return say([{ id: "work", name: "Work" }])
     if (kind === "ai-connections") return say([{ id: "large", name: "Large" }, { id: "small", name: "Small" }])

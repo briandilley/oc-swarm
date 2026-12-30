@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto"
 import { setTimeout as sleep } from "node:timers/promises"
 
-import { load } from "./account.ts"
+import { type Account, forPhones, load } from "./account.ts"
 import { type Conversation, EMPTY, follow, type Item, inputs } from "./conversation.ts"
 import { Link, Pace } from "./link.ts"
 import {
@@ -15,6 +15,7 @@ import {
   type Choice,
   create,
   entries,
+  inBrowser,
   type Machine,
   machines,
   modelNameOf,
@@ -182,6 +183,13 @@ export async function places(): Promise<Place[]> {
 export const connectionsFor = async (machine: string): Promise<Choice[]> =>
   (await reach(aiConnections)).filter(({ machines }) => !machines || machines.includes(machine))
 
+let browser: string | undefined
+/** The web page of a session, or nothing if the server doesn't say where it is. */
+export async function pageOf({ server }: Account, id: string) {
+  const address = forPhones ? (browser ??= await inBrowser(forPhones).catch(() => undefined)) : server
+  return address && `${address}/sessions/${id}`
+}
+
 /** The newest first, as the server lists them. */
 export const all = () => reach(sessions)
 export const look = (id: string) => reach((access) => session(access, id))
@@ -316,4 +324,4 @@ export function marked(text: string) {
 export const nameOf = (name: string) => `“${inLine(name)}”`
 
 export const about = (one: Session) =>
-  `${nameOf(titleOf(one))} on ${nameOf(one.machineName)}, model ${inLine(modelNameOf(one))}, id ${one.id}: ${visible(stateOf(one))}`
+  `${nameOf(titleOf(one))} on ${nameOf(one.machineName)}, model ${inLine(modelNameOf(one))}, id ${one.id}${one.withoutAsking ? ", works without asking" : ""}: ${visible(stateOf(one))}`

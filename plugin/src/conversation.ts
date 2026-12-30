@@ -141,8 +141,11 @@ export const answerOf = ({ answer, bySetting }: Settled) =>
       ? ANSWERS[answer]
       : "This was answered"
 
-/** Says that the agent works in another way from here on, and who chose that. */
-export function changeOf({ on, by, device }: Extract<Item, { kind: "without-asking" }>) {
+/** Says that the agent works in another way from here on, and who chose that. `page` is for apps that can't change it. */
+export function changeOf(item: Extract<Item, { kind: "without-asking" }>, page?: string) {
+  return item.on && page ? `${why(item)} Change it at ${page}` : why(item)
+}
+function why({ on, by, device }: Extract<Item, { kind: "without-asking" }>) {
   const what = on ? "From now on, the agent works without asking." : "From now on, the agent asks before each command."
   if (!on && by === "administrator") return `${what} An administrator turned off working without asking on this machine.`
   if (!on && by === "unread") return `${what} You haven't read yet what working without asking means on this machine now.`
@@ -173,7 +176,7 @@ export function missed(session: { offline: boolean; behind: boolean; endedBecaus
 
 /** Whether the conversation ends with the problem that the session still has, so nobody reads it twice. */
 export function isTold(problem: string, items: Item[]) {
-  const last = items.at(-1)
+  const last = items.findLast(({ kind }) => kind !== "without-asking")
   return last?.kind === "ended" && Boolean(last.problem?.includes(problem))
 }
 

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    App, Problem, ai, chatgpt, delegations, forwards,
+    Address, App, Problem, ai, chatgpt, delegations, forwards,
     machines::{self, MachineView},
     model_requests, new_sessions, prompt_files,
     request::{Body, FromDevice},
@@ -165,6 +165,7 @@ pub fn phones_router() -> Router<App> {
             post(sessions::choose_connection),
         )
         .route("/sessions/{id}/stop", post(sessions::stop))
+        .route("/address", get(address))
         .layer(DefaultBodyLimit::max(sessions::LONGEST_BODY))
         .merge(prompt_files::router())
         .fallback(async || Problem::NOT_FOUND)
@@ -183,6 +184,17 @@ struct Version {
 async fn version(_: SignedIn) -> Json<Version> {
     let version = settings::VERSION;
     Json(Version { version })
+}
+
+#[derive(Serialize)]
+struct InBrowser {
+    address: String,
+}
+
+/// Where people open the swarm in a browser. That OpenCode only has a socket, and says what the app can't do.
+async fn address(_: SignedIn, State(address): State<Address>) -> Json<InBrowser> {
+    let address = address.url.origin().ascii_serialization();
+    Json(InBrowser { address })
 }
 
 async fn list_machines(

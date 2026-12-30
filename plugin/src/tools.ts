@@ -171,11 +171,16 @@ export class Tools {
       const connection = named(await connectionsFor(place.machine.id), words(input.connection), ({ name }) => name, "AI connection", listed)
       const repository = repositoryOf(input)
       const with_ = repository ? `, starting from ${inLine(repository.repository)}` : ""
+      // As the person wants it for new sessions. Older servers don't say, and their agents ask.
+      const { startsWithoutAsking: free, asksBecause } = place.machine
+      const asks = ["They ask you before each command.", inLine(asksBecause ?? "")].join(" ").trim().replace(/\.$/, "")
+      const how = free === undefined ? "" : `. ${free ? "They work without asking" : asks}`
       await this.allowNow(
         chat,
         context,
-        JSON.stringify([place.machine.id, connection.id, repository?.repository]),
-        `Start sessions on ${nameOf(place.machine.name)} with your AI connection ${nameOf(connection.name)}${with_}, and work with those`,
+        // If that changed since they answered, they hear it.
+        JSON.stringify([place.machine.id, connection.id, repository?.repository, free ?? false]),
+        `Start sessions on ${nameOf(place.machine.name)} with your AI connection ${nameOf(connection.name)}${with_}, and work with those${how}`,
       )
       const known = await all()
       const model = await modelFor(connection, words(input.model), known)
@@ -183,7 +188,7 @@ export class Tools {
       const { id: promptId, again } = await this.idFor(root, context, what)
       const before = again ? await reach((access) => arrived(access, promptId)) : undefined
       if (!before) this.checkLimits(chat, known)
-      const id = before ?? (await begin({ ...what, promptId }, context.signal))
+      const id = before ?? (await begin({ ...what, promptId, ...(free === false && { withoutAsking: false }) }, context.signal))
       chat.started.add(id)
       return `The remote session started. Its id is ${id}. The person sees it with /swarm.`
     })
@@ -257,7 +262,7 @@ export class Tools {
     // The same for one that doesn't exist and one that is someone else's.
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new Problem("There is no such remote session. Use an id from remote_list.")
     const one = await look(id)
-    await this.allow(context, id, `Read ${nameOf(titleOf(one))} on ${nameOf(one.machineName)}, and send prompts to its agent`)
+    await this.allow(context, id, `Read ${nameOf(titleOf(one))} on ${nameOf(one.machineName)}, and send prompts to its agent${one.withoutAsking ? ", which works without asking" : ""}`)
     return [root, id]
   }
 

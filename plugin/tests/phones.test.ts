@@ -171,6 +171,27 @@ test("a session that starts elsewhere appears by itself, and one that is deleted
   await eventually("it goes", async () => !(await phones.local("web")))
 })
 
+test("the app says which sessions work without asking, and where to change that", async () => {
+  const { server } = phones
+  const starts: Entry = { type: "without-asking", on: true, by: "default" }
+  server.start("free")
+  server.happens("free", starts)
+  server.turn("free", "Begin", "Done")
+  const { id } = await eventually("it appears", () => phones.local("free"))
+  const line = (who: string) =>
+    `From now on, the agent works without asking. You chose that ${who}. Change it at https://swarm.example/sessions/free`
+  assert.deepEqual(await phones.shown(id), [line("for all new sessions"), "> Begin", "Done"])
+  // The app hears of this with what the agent does next.
+  server.happens("free", { type: "without-asking", on: false, by: "owner", device: "Laptop" })
+  server.turn("free", "Go on", "Done again")
+  await eventually("it goes on", async () => (await phones.shown(id)).at(-1) === "Done again")
+  assert.deepEqual((await phones.shown(id)).slice(3), [
+    "> Go on",
+    "From now on, the agent asks before each command. You chose that on “Laptop”.",
+    "Done again",
+  ])
+})
+
 test("a session that can't be read keeps no other one away, and comes later", async () => {
   const { server } = phones
   server.broken.add("broken")
@@ -379,6 +400,7 @@ test("nothing runs or answers here", async () => {
   await sleep(1_000)
   assert.deepEqual(await phones.shown(id), ["> Hello"])
   assert.deepEqual([...phones.server.paths].sort(), [
+    "GET /address",
     "GET /ai-connections",
     "GET /ai-connections/work/models",
     "GET /machines",

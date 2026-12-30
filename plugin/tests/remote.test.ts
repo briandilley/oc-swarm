@@ -362,7 +362,7 @@ test("a local agent starts a session once Alex allowed it, continues it and read
   const asked = await local.asks()
   assert.equal(asked.action, `remote_sessions: ${asked.resources[0]}. This counts for the whole chat.`)
   assert.deepEqual(asked.resources, [
-    "Start sessions on “Linux containers” with your AI connection “Work”, and work with those",
+    "Start sessions on “Linux containers” with your AI connection “Work”, and work with those. They ask you before each command",
   ])
   assert.match(asked.message, /goes to the AI service of this chat/)
   assert.equal(asked.save, undefined, "OpenCode offers to always allow it")
@@ -404,6 +404,29 @@ test("a local agent starts a session once Alex allowed it, continues it and read
   // The token never reached the AI.
   const { token } = JSON.parse(await readFile(laptop.account, "utf8"))
   assert.ok(!ai.seen.includes(token))
+})
+
+test("the question before a local agent starts a session says how that works, and comes again once that changed", async () => {
+  const wants = (withoutAsking: boolean, read: object[] = []) => alex("POST", "/new-sessions", { withoutAsking, read })
+  const { unread } = await wants(true)
+  if (unread.length) await wants(true, unread.map(({ part, version }: { part: string; version: number }) => ({ part, version })))
+  const local = await chat()
+  const starts = async (how: RegExp) => {
+    await local.use("remote_start", { ...START, prompt: "$ echo one\nIt ran" })
+    const asked = await local.asks()
+    assert.match(asked.resources[0], how)
+    await local.answer(asked.id, "once")
+    return idIn(await local.done())
+  }
+  const free = await starts(/, and work with those\. They work without asking$/)
+  await becomes(free, "idle")
+  assert.equal((await alex("GET", `/sessions/${free}`)).withoutAsking, true)
+  assert.match((await allowed(local, "remote_list", {})).returned, new RegExp(`id ${free}, works without asking: `))
+  await wants(false)
+  const asks = await starts(/, and work with those\. They ask you before each command$/)
+  await becomes(asks, "asking")
+  assert.equal((await alex("GET", `/sessions/${asks}`)).withoutAsking, false)
+  await alex("POST", `/sessions/${asks}/stop`)
 })
 
 test("only Alex continues an agent that Alex stopped, and a local agent the one that it stopped", async () => {
