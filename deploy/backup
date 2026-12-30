@@ -104,7 +104,10 @@ echo "Also not in there: the files in sandboxes and people's logins for Claude a
 echo "are on their hosts$([ -z "$(setting SWARM_TLS_CERT)" ] || echo ", and your own certificate with its key")."
 if [ -n "$usual" ]; then
   echo
-  echo "This folder is beside the server, and only the newest $keep stay there. If the disk breaks, all of them are gone."
+  # ./restore has a number here that keeps all of them.
+  few=
+  [ "$keep" -ge 1000000 ] || few=", and only the newest $keep stay there"
+  echo "This folder is beside the server$few. If the disk breaks, all of them are gone."
   echo "Another disk is better. This says which one to use from now on:"
   echo "  oc-swarm settings SWARM_BACKUP_FOLDER=/path/to/folder"
 fi

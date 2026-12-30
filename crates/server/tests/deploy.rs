@@ -127,6 +127,8 @@ fn opens_to_a_private_network_with_https() {
         ("eth0", "192.168.1.20"),
         ("docker0", "172.17.0.1"),
         ("br-1a2b3c", "172.18.0.1"),
+        // The one of sandboxes, if this computer is a host too.
+        ("swarmf1ac5366bd", "172.19.0.1"),
         ("tailscale0", "100.101.102.103"),
     ]);
     let started = home.start(&[]);

@@ -69,8 +69,8 @@ names() {
 # IPv6, where most computers have a public address.
 cards() {
   if command -v ip >/dev/null; then
-    # Without the networks of containers and virtual machines.
-    ip -4 -o addr show scope global | awk '$2 !~ /^(docker|br-|veth|virbr|podman|cni|lxc)/ { print $2, $4 }'
+    # Without the networks of containers and virtual machines. Those of our own sandboxes start with swarm.
+    ip -4 -o addr show scope global | awk '$2 !~ /^(docker|br-|veth|virbr|podman|cni|lxc|swarm[0-9a-f]+$)/ { print $2, $4 }'
   else
     ifconfig | awk '/^[a-z]/ { name = $1; sub(/:$/, "", name) }
       $1 == "inet" && name !~ /^(lo|bridge|vmenet)/ { print name, $2 }'
