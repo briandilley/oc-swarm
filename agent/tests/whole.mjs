@@ -18,9 +18,21 @@ const OLDEST = new URL("../oldest/", import.meta.url)
 const [VERSION] = readdirSync(OLDEST).filter((name) => /^\d+$/.test(name))
 /** What such a worker gives a daemon. */
 export const WORKER = JSON.parse(readFileSync(new URL(`${VERSION}/worker.json`, OLDEST), "utf8"))
-const { root } = protobuf.parse(proto("sandbox"))
-for (const name of ["terminal", "ports"]) protobuf.parse(proto(name), root)
+/**
+ * What the daemon also sends, although that worker skips it. Only for what it can do without: commands
+ * then don't find programs in the home folder, as before.
+ */
+const SKIPPED = [["Run", new protobuf.Field("findsOwnPrograms", 6, "bool")]]
+const root = messages()
 const [HelperRequest, HelperReply] = ["HelperRequest", "HelperReply"].map((name) => root.lookupType(`swarm.v1.${name}`))
+const withSkipped = messages()
+for (const [type, field] of SKIPPED) withSkipped.lookupType(`swarm.v1.${type}`).add(field)
+
+function messages() {
+  const { root } = protobuf.parse(proto("sandbox"), new protobuf.Root())
+  for (const name of ["terminal", "ports"]) protobuf.parse(proto(name), root)
+  return root
+}
 
 function proto(name) {
   return readFileSync(new URL(`${VERSION}/swarm/v1/${name}.proto`, OLDEST), "utf8")
@@ -137,8 +149,9 @@ export class Whole {
       const end = 4 + buffer.readUInt32BE()
       const sent = buffer.subarray(4, end)
       const decoded = type.decode(sent)
+      const known = withSkipped.lookupType(type.fullName)
       // Decoding leaves out what the type doesn't have.
-      if (!sent.equals(type.encode(decoded).finish())) this.unknown.push(`${type.name} ${JSON.stringify(decoded)} from ${sent.toString("hex")}`)
+      if (!sent.equals(known.encode(known.decode(sent)).finish())) this.unknown.push(`${type.name} ${JSON.stringify(decoded)} from ${sent.toString("hex")}`)
       buffer = buffer.subarray(end)
       return decoded
     }
