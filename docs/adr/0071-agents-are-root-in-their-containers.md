@@ -91,8 +91,9 @@ with 28.1.1 and 29.10.2, also with a client that goes away in the middle: Docker
 request that Docker hasn't begun when the worker gives up on it. So without an answer, the programs stay still. The worker tries again every few seconds, and
 the sandbox's page says so until it worked. It also says so if Docker takes longer than 30 seconds to copy.
 
-A request that got no answer usually waits for the container's lock already. Go lets those that wait longest go first, so it is over before a
-later try lets the programs go on. What remains is one that hasn't even come that far by then. It would also do harm without its client,
+A request that got no answer usually waits for the container's lock already. A newer one can win that at first. But once the first has waited for longer than a
+thousandth of a second and loses, Go gives the lock to whoever has waited longest. A later try needs it at least three times, to pause, copy and let the programs go
+on, so the first request is over before the last of these. What remains is one that hasn't even come that far by then. It would also do harm without its client,
 because Docker mounts the container's files before it reads what we send. That only concerns Docker before 29.5.1, so only machines where an
 administrator chose On. We read this in the source of 20.10.9, 28.1.1 and 29.10.1, and didn't try it.
 
