@@ -309,8 +309,9 @@ async fn phones_come_by_themselves_and_go_along_with_upgrades_and_restores() {
         assert!(text.contains(add) && !text.contains(new), "{text}");
         assert!(offers(&home).await);
     }
-    // The part came from the version that failed.
-    home.next_version("");
+    // The part came from the version that failed. This one has a name of its own, to tell it from the next.
+    let first = home.program("first", "");
+    home.write("stand-in/next", &first);
     let upgraded = home.run("upgrade", &["backups"]).await;
     assert!(upgraded.worked, "{}", upgraded.text);
 
