@@ -105,6 +105,7 @@ version below, a sandbox with such an image has no root, and its page says why. 
 
 The worker asks Docker again right before it makes a container with root, starts one or runs something new in it, because someone may have put
 an older one there since. A sandbox that has root already then doesn't start on a version of the last kind, and says why.
+[Scripts that set up an image](0072-each-host-sets-up-the-image-for-its-sandboxes.md) may still run there, because Docker does nothing in their container while they run.
 
 The worker has the numbers in one place, at the top of `crates/worker/src/docker/root.rs`. On 2026-12-29, we read:
 
