@@ -1271,7 +1271,10 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   await signIn(terminal)
   await terminal.escape()
   const add = async (name: string) => {
-    // Everyone reads this first. Both machines are on one computer, so nothing asks where.
+    // Alex has machines on two computers.
+    await terminal.shows("Where should agents use this account?")
+    await terminal.command("Linux containers")
+    // Everyone reads this first.
     await terminal.shows(/“a remote runtime only that user controls”.*whoever has root there.*“Creating multiple accounts/)
     await terminal.shows("https://openai.com/policies/sign-in-with-chatgpt-terms")
     await terminal.shows(`Your data here: ${swarm.url}/privacy/chatgpt`)
@@ -1285,6 +1288,11 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   // The usual way: the browser comes back to this computer, and nobody has to copy anything.
   await laptop.opened()
   await terminal.command("/swarm-chatgpt")
+  await terminal.shows(/Linux containers and Not set up .*Windows VMs Can't be used/)
+  await terminal.capture("chatgpt-computers")
+  await terminal.command("Windows")
+  await terminal.shows("You can't sign in on Windows VMs now")
+  await terminal.enter()
   await add("")
   const [link] = await laptop.opens()
   await terminal.shows("Sign in on the page that opened in your browser")
@@ -1369,11 +1377,17 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   await eventually("all accounts are gone", async () => !(await accounts()).length)
 })
 
-test("Alex signs in to a Claude plan from OpenCode, on the page of that plan", async () => {
+test("Alex signs in to a Claude plan from OpenCode, on the page of that plan", async (t) => {
   const plans = () => alex("GET", "/claude-plans") as Promise<{ id: string; name: string; signedIn: boolean }[]>
   for (const { id } of await plans()) await alex("DELETE", `/claude-plans/${id}`)
   await eventually("no plan is left", async () => !(await plans()).length)
   const person = (await alex("GET", "/people")).find((one: { username: string }) => one.username === "alex")
+  // With only one computer left, nothing asks where.
+  const { id: old } = (await alex("GET", "/hosts")).find(({ name }: { name: string }) => name === "Old server")
+  const [windows] = (await alex("GET", `/hosts/${old}`)).machines
+  const access = `/hosts/${old}/machines/${windows.id}/access/person-${person.id}`
+  await alex("DELETE", access)
+  t.after(() => alex("PUT", access))
   const terminal = await laptop.opencode()
   await signIn(terminal)
   await terminal.escape()

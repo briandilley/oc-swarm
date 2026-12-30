@@ -905,7 +905,11 @@ async fn signing_in_can_fail_and_start_again() {
     {
         docker(&["kill", daemon]).await;
     }
-    fails(&address, "tart signing in again").await;
+    // The daemon that started since then only knows its own links, so Riley needs a new one.
+    fails(&address, "Open OpenAI's page again").await;
+    let link = place.link(riley, &plan).await;
+    let declined = place.agree(&link, "riley", json!({ "declines": true }));
+    fails(&declined.await, "didn't allow this").await;
     let late = "UPDATE plans SET signing_in_until = now() - interval '1 second'";
     place.home.database.run(late).await;
     let answer = riley.post(&format!("{path}/link"), json!({})).await;
