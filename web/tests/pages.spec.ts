@@ -505,7 +505,8 @@ test("Alex learns what a host needs for virtual machines", async () => {
   await expect(save).toBeEnabled()
   await alex.waitForTimeout(400)
   await alex.screenshot({ path: "test-results/no-network-device.png" })
-  await alex.unroute(isMachine)
+  // The page asks again all the time, and `unroute` would let the test fail over a question that is still open.
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
   await alex.reload()
 })
 
@@ -680,7 +681,7 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await expect(dialog(alex).getByRole("button", { name: "Save" })).toBeEnabled()
   await expect(dialog(alex).getByLabel("Image")).toHaveCount(0)
   await picture("machine")
-  await alex.unroute(isHost)
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
   await alex.reload()
 })
 
@@ -1069,7 +1070,7 @@ test("Alex opens a machine's network and closes it again", async () => {
   change = { direct: true }
   await alex.reload()
   await expect(about(/are kept apart from each other\. Sandboxes directly on this host can connect to containers\.$/)).toBeVisible()
-  await alex.unroute(isMachine)
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
   await alex.reload()
 
   // What people read about sandboxes directly on a host.
@@ -2057,7 +2058,7 @@ test("Riley works with an agent", async () => {
   // Commands in the background, which the agent waits for or left there on purpose.
   const stop = riley.getByRole("button", { name: "Stop", exact: true })
   const leaves = async (state: string, background: string) => {
-    await riley.unroute("**/api/sessions/*")
+    await riley.unrouteAll({ behavior: "ignoreErrors" })
     await riley.route("**/api/sessions/*", async (route) => {
       const session = await (await route.fetch()).json()
       // Riley stopped it above, which ends all commands.
@@ -2082,7 +2083,7 @@ test("Riley works with an agent", async () => {
   const asksToStop = riley.waitForRequest((request) => request.url().endsWith("/stop") && request.method() === "POST")
   await stop.click()
   expect((await (await asksToStop).response())?.ok()).toBe(true)
-  await riley.unroute("**/api/sessions/*")
+  await riley.unrouteAll({ behavior: "ignoreErrors" })
   await expect(talk.getByText(long)).toHaveCount(0, { timeout: 10_000 })
   await expect(stop).toBeHidden()
 
@@ -2379,7 +2380,7 @@ test("Riley adds files to prompts", async () => {
   await riley.reload()
   await expect(talk.getByRole("status").filter({ hasText: why })).toBeVisible()
   await riley.screenshot({ path: "test-results/session-file-from-phone.png" })
-  await riley.unroute(isSession)
+  await riley.unrouteAll({ behavior: "ignoreErrors" })
   await riley.reload()
   await expect(replies).toHaveCount(2)
   await expect(talk.getByText(why)).toBeHidden()
@@ -2622,7 +2623,7 @@ test("Riley approves a plan for two agents, and ends it", async () => {
     await route.fulfill({ json: plan })
   })
   await expect(tests.getByText("This machine is full right now.")).toBeVisible({ timeout: 10_000 })
-  await riley.unroute("**/api/delegations/*")
+  await riley.unrouteAll({ behavior: "ignoreErrors" })
   // Waking up is no problem, and says the same as in its session.
   const waking = "Your sandbox is waking up. Your prompt starts by itself."
   await riley.route("**/api/delegations/*", async (route) => {
@@ -2633,7 +2634,7 @@ test("Riley approves a plan for two agents, and ends it", async () => {
   await expect(tests.getByRole("note")).toHaveText(waking, { timeout: 10_000 })
   await expect(tests.getByRole("alert")).toHaveCount(0)
   await riley.screenshot({ path: "test-results/plan-waking.png", fullPage: true })
-  await riley.unroute("**/api/delegations/*")
+  await riley.unrouteAll({ behavior: "ignoreErrors" })
   await expect(tests.getByRole("note")).toHaveCount(0)
   await expect(tests.getByText("This machine is full right now.")).toHaveCount(0)
 
