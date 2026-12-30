@@ -145,8 +145,9 @@ mv "$unit" "$here/daemons/other.plist"
 fails "in $here/daemons/other.plist" '' $server
 rm "$here/daemons/other.plist"
 mkdir "$here/own"; cp "$here/worker/swarm-worker" "$here/own/"
-"$here/own/swarm-worker" run 2>/dev/null & own=$!
+# First, because the worker writes there at once, and ends if it can't.
 mkdir "$state"
+"$here/own/swarm-worker" run 2>/dev/null & own=$!
 # macOS looks at a new program before it runs, which can take longer than a second.
 tries=0
 until ps -axww -o pid=,args= | grep -qE "^ *$own [^ ]*/swarm-worker run"; do
