@@ -80,7 +80,7 @@ if they shouldn't wait for the next version.
 - **`Say if it wasn't published` failed:** another job above it failed or was cancelled. Press **Re-run failed jobs**.
 - **No Mac comes:** the job waits, and later versions of the same branch wait behind it. GitHub gives up after a day. A version never comes out without
   its files for Macs. Look at [githubstatus.com](https://www.githubstatus.com/), and run the failed jobs again later. If the run says that there is no
-  `macos-26` any more, take a newer one in `.github/workflows/build.yml`.
+  `macos-26` any more, take a newer one in each file of `.github/workflows/` that names it.
 - **It says something about workflows:** a later push changed the files in `.github/workflows`, and GitHub then doesn't let the run make a tag.
   That push gets the number.
 - **A version has a serious problem:** publish the next one. A published version never changes and never goes away.
