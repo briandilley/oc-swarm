@@ -692,6 +692,8 @@ async fn a_sandbox_starts_whatever_a_script_did_to_the_files_that_docker_reads()
     for root in [false, true] {
         let sandbox = Spec {
             root,
+            // Also with a Docker that has known holes.
+            root_anyway: root,
             made_from: MadeFrom::Setup,
             ..spec(&result.id)
         };
