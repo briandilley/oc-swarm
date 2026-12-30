@@ -942,8 +942,19 @@ async fn signing_in_can_fail_and_start_again() {
     place
         .plan(riley, &plan, |plan| plan["canSignIn"] == true)
         .await;
-    // Without a program that waits for the answer, any port will do.
-    let link = done(riley.post(&format!("{path}/link"), json!({})).await).await;
+    // Without a program that waits for the answer, any port will do. The daemon may only just start again.
+    let link = async {
+        loop {
+            let answer = riley.post(&format!("{path}/link"), json!({})).await;
+            if answer.status() != StatusCode::CONFLICT {
+                return done(answer).await;
+            }
+            let reason = refused(answer, StatusCode::CONFLICT).await;
+            assert!(reason.contains("Wait a moment"), "{reason}");
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let link = timeout(Duration::from_secs(PATIENCE), link).await.unwrap();
     let link = link["address"].as_str().unwrap();
     let address = place.agree(link, "riley", json!({})).await;
     done(place.finish(riley, &plan, &address).await).await;
