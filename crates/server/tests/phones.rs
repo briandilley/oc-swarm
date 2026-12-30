@@ -3,6 +3,8 @@
 
 mod support;
 
+#[path = "phones/files.rs"]
+mod files;
 #[path = "phones/notifications.rs"]
 mod notifications;
 #[path = "phones/own_port.rs"]

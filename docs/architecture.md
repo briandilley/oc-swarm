@@ -742,7 +742,8 @@ answers what is listed there. Web pages use the rest of `/api/` with a cookie.
 
 People can also add phones with OpenCode Mobile, unless an administrator turned that off with `SWARM_PHONES=off`. The app takes the swarm for a
 computer with OpenCode. The server passes a list of its requests on to an OpenCode that runs for that
-person in a container, and refuses all others. `crates/server/src/phones/rules.rs` has the list. See
+person in a container, and refuses all others. `crates/server/src/phones/rules.rs` has the list. Files that the app
+sends never get there, because the server keeps them for their prompt itself. See
 [ADR 0056](adr/0056-phones-only-reach-a-list-of-an-opencodes-routes.md).
 
 The server also sends notifications to those phones, through a service of the app's maker that can't read them. See

@@ -28,7 +28,7 @@ use url::{Host, Url};
 use uuid::Uuid;
 
 use super::{
-    App, Problem, host,
+    App, Problem, host, prompt_files,
     request::{Administrator, Body},
     to_this_computer,
 };
@@ -42,8 +42,9 @@ use crate::{
         keeper::NotOpened,
         notifications::{Notifications, Pairing, Pairs, Registration},
         own_port::{Unencrypted, is_private},
-        rules::{self, Answer, Refused, Wish},
+        rules::{self, Answer, Refused, Upload, Wish},
     },
+    prompt_files::NotTaken,
     token::Token,
 };
 pub use open_code::answer_open_codes;
@@ -63,6 +64,8 @@ const ARRIVES_IN: Duration = Duration::from_secs(60);
 const ANSWERS_IN: Duration = Duration::from_secs(60);
 /// How soon the app may try again while others use all the room.
 const TRY_AGAIN_IN: &str = "30";
+/// The same while the person's own files use it. The app waits longer by itself each time.
+const NEXT_FILE_IN: &str = "2";
 
 /// For the page where people add phones. Only there if the server knows a container for them.
 pub fn router() -> Router<App> {
@@ -340,6 +343,8 @@ struct Refusal {
     status: StatusCode,
     tag: &'static str,
     message: &'static str,
+    /// In seconds.
+    again_in: Option<&'static str>,
 }
 
 impl Refusal {
@@ -348,6 +353,18 @@ impl Refusal {
             status,
             tag,
             message,
+            again_in: None,
+        }
+    }
+
+    const fn for_now(message: &'static str, again_in: &'static str) -> Self {
+        Self {
+            again_in: Some(again_in),
+            ..Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ServiceUnavailableError",
+                message,
+            )
         }
     }
 
@@ -376,20 +393,31 @@ impl Refusal {
         "InvalidRequestError",
         "This is too large, or took too long. Leave out some pictures.",
     );
-    const AWAY: Self = Self::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "ServiceUnavailableError",
+    /// The app shows its own words for all that is wrong with a file.
+    const FILE_TOO_LARGE: Self = Self::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "InvalidRequestError",
+        "This file is too large for a prompt.",
+    );
+    const FILE_NOT_TAKEN: Self = Self::new(
+        StatusCode::CONFLICT,
+        "ConflictError",
+        "The swarm can't take this file now.",
+    );
+    const MANY_FILES: Self = Self::for_now("You are sending other files already.", NEXT_FILE_IN);
+    /// The phone may have been without a network for a moment.
+    const CUT_OFF: Self = Self::for_now("The upload was cut off.", NEXT_FILE_IN);
+    const AWAY: Self = Self::for_now(
         "The swarm can't do that right now. Try again shortly.",
+        TRY_AGAIN_IN,
     );
-    const FULL: Self = Self::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "ServiceUnavailableError",
+    const FULL: Self = Self::for_now(
         "Others use the swarm from their phones, and there is no room for one more. Try again shortly.",
+        TRY_AGAIN_IN,
     );
-    const CLOSED: Self = Self::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "ServiceUnavailableError",
+    const CLOSED: Self = Self::for_now(
         "The swarm was restored from a backup, and an administrator has to open it first.",
+        TRY_AGAIN_IN,
     );
     const NEEDS_HTTPS: Self = Self::new(
         StatusCode::MISDIRECTED_REQUEST,
@@ -407,8 +435,8 @@ impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         let body = Json(json!({ "_tag": self.tag, "message": self.message }));
         let mut response = (self.status, body).into_response();
-        if self.status == StatusCode::SERVICE_UNAVAILABLE {
-            let wait = HeaderValue::from_static(TRY_AGAIN_IN);
+        if let Some(wait) = self.again_in {
+            let wait = HeaderValue::from_static(wait);
             response.headers_mut().insert(header::RETRY_AFTER, wait);
         }
         response
@@ -508,6 +536,12 @@ async fn pass_on(
     by: &SignedIn,
     request: Request,
 ) -> Result<Response, Refusal> {
+    let uri = request.uri();
+    let query = uri.query().unwrap_or_default();
+    if let Some(upload) = rules::upload(request.method(), uri.path(), query) {
+        let upload = upload.map_err(|_| Refusal::NOT_ALLOWED)?;
+        return take_file(app, by, upload, request).await;
+    }
     let unencrypted = request.extensions().get::<Unencrypted>().is_some();
     let (parts, body) = request.into_parts();
     let path = parts.uri.path();
@@ -535,7 +569,7 @@ async fn pass_on(
             "pid": 1,
             "hostname": name_for(by),
             "urls": urls(app, unencrypted),
-            "paths": { "tmp": "/tmp" },
+            "paths": { "tmp": rules::TEMPORARY },
             "capabilities": { "persistentPty": false },
         }))
         .into_response());
@@ -614,6 +648,26 @@ async fn pass_on(
         Answer::AsItIs | Answer::Info | Answer::Nothing => {}
     }
     Ok((status, Json(body)).into_response())
+}
+
+/// Keeps a file for its prompt, like one from a page. That OpenCode never hears of it. The app must
+/// never get "not found", or it sends no more files until someone opens it again.
+async fn take_file(
+    app: &App,
+    by: &SignedIn,
+    upload: Upload,
+    request: Request,
+) -> Result<Response, Refusal> {
+    let path = upload.path();
+    let taken = prompt_files::take(&app.prompt_files, by, upload.id, upload.name, request);
+    match taken.await? {
+        Ok(()) => Ok(Json(json!({ "data": { "path": path } })).into_response()),
+        Err(NotTaken::Mistake(_)) => Err(Refusal::NOT_ALLOWED),
+        Err(NotTaken::TooLarge) => Err(Refusal::FILE_TOO_LARGE),
+        Err(NotTaken::Busy) => Err(Refusal::MANY_FILES),
+        Err(NotTaken::CutOff) => Err(Refusal::CUT_OFF),
+        Err(NotTaken::NoRoom(_) | NotTaken::Failed(_)) => Err(Refusal::FILE_NOT_TAKEN),
+    }
 }
 
 /// Does what a phone wants about notifications.

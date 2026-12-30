@@ -53,6 +53,20 @@ has what it knows:
 OpenCode itself, so it fails for a new version until someone has decided about each new route. Until then
 the server refuses those.
 
+## Files stay on the server
+
+The app sends a video or a PDF before its prompt, with a route that writes a file where OpenCode is. That one never
+gets through. **The server takes the file itself**, before anything reads the body, and keeps it like those from **Add
+files** ([ADR 0032](0032-files-of-a-prompt-wait-on-the-server.md)), with the same limits. Neither the container nor
+the OpenCode in it gets the file, or any way to write one.
+
+The app also says where the file should be. The server only accepts `/tmp/uploads/<uuid>/<name>`, takes the ID and the
+name from that, and writes nothing there. The ID only counts among the files of the same person.
+
+It never answers "not found", because the app then takes this for a server without files until someone opens it again.
+Who sends more than three files at once gets "try again", which the app does by itself. So does an upload that stood
+still for too long. Other refusals are final, such as for a file that is too large.
+
 ## Who an OpenCode belongs to
 
 The server alone decides that, from the phone's token. Nothing in a request can name another person, and

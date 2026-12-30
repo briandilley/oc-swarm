@@ -8,6 +8,10 @@
 use axum::http::Method;
 use serde_json::{Map, Value};
 use url::form_urlencoded;
+use uuid::Uuid;
+
+/// What the app takes for the folder for temporary files of that OpenCode.
+pub const TEMPORARY: &str = "/tmp";
 
 /// Which folder a request is about.
 const FOLDER: &str = "location[directory]";
@@ -265,6 +269,54 @@ pub fn check(method: &Method, path: &str, query: &str, body: &[u8]) -> Result<Al
         answer,
         wish,
     })
+}
+
+/// A file that the app wants to put where that OpenCode is, for a prompt that comes later. The
+/// server keeps it instead, and its path is only a name there. Nothing is ever written to it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Upload {
+    pub id: Uuid,
+    pub name: String,
+}
+
+impl Upload {
+    /// Only a path in exactly the form that the app makes.
+    pub fn at(path: &str) -> Option<Self> {
+        let rest = path.strip_prefix(TEMPORARY)?.strip_prefix("/uploads/")?;
+        let (given, name) = rest.split_once('/')?;
+        let id: Uuid = given.parse().ok()?;
+        let is_plain = given == id.to_string() && !name.is_empty() && !name.contains('/');
+        is_plain.then(|| Self {
+            id,
+            name: name.to_owned(),
+        })
+    }
+
+    pub fn path(&self) -> String {
+        format!("{TEMPORARY}/uploads/{}/{}", self.id, self.name)
+    }
+}
+
+/// What the app sends as a file, if this is such a request. That is known before its body arrives,
+/// which the rest here never sees.
+pub fn upload(method: &Method, path: &str, query: &str) -> Option<Result<Upload, Refused>> {
+    if method != Method::POST || path != "/api/experimental/fs/write" {
+        return None;
+    }
+    let mut uploads = Vec::new();
+    for (name, value) in form_urlencoded::parse(query.as_bytes()) {
+        match &*name {
+            "path" => uploads.push(Upload::at(&value)),
+            // The machine of the session, which decides nothing.
+            FOLDER => {}
+            _ => return Some(Err(Refused::Part("query"))),
+        }
+    }
+    let upload = match <[_; 1]>::try_from(uploads) {
+        Ok([Some(upload)]) => Ok(upload),
+        _ => Err(Refused::Part("path")),
+    };
+    Some(upload)
 }
 
 /// Compares the path as it arrived. Anything that another program could read differently, such as
@@ -684,6 +736,56 @@ mod tests {
         ] {
             assert!(!is_known(&Method::POST, path), "{path}");
         }
+    }
+
+    #[test]
+    fn a_file_can_only_be_named_and_not_put_anywhere() {
+        let route = "/api/experimental/fs/write";
+        let id = "0b6e3c1e-7a53-4a4c-9d0c-0f6f3f0b7a11";
+        let asked = |path: &str| {
+            let mut query = form_urlencoded::Serializer::new(String::new());
+            query.append_pair(FOLDER, "/people/1/Linux");
+            let query = query.append_pair("path", path).finish();
+            upload(&Method::POST, route, &query).unwrap()
+        };
+        // Whatever else a name may not be is the same for all files of prompts.
+        for name in ["clip.mov", "Zo\u{eb} + 1.pdf", "..", "a\n`b`"] {
+            let path = format!("/tmp/uploads/{id}/{name}");
+            let taken = asked(&path).unwrap();
+            assert_eq!((taken.id.to_string(), &*taken.name), (id.into(), name));
+            assert_eq!(taken.path(), path);
+        }
+        for path in [
+            "",
+            "/etc/passwd",
+            "/tmp/clip.mov",
+            &format!("/tmp/uploads/{id}"),
+            &format!("/tmp/uploads/{id}/"),
+            &format!("/tmp/uploads/{id}/../clip.mov"),
+            &format!("/tmp/uploads/{id}//clip.mov"),
+            &format!("/tmp/uploads/{}/clip.mov", id.to_uppercase()),
+            &format!("/tmp/uploads/{}/clip.mov", id.replace('-', "")),
+            &format!("/tmp//uploads/{id}/clip.mov"),
+            &format!("/tmp2/uploads/{id}/clip.mov"),
+            &format!("tmp/uploads/{id}/clip.mov"),
+            &format!("/private/tmp/uploads/{id}/clip.mov"),
+            "/tmp/uploads/../clip.mov",
+        ] {
+            assert_eq!(asked(path), Err(Refused::Part("path")), "{path}");
+        }
+        let path = format!("path=/tmp/uploads/{id}/a");
+        for (query, part) in [
+            ("", "path"),
+            (&*format!("{path}&{path}"), "path"),
+            (&*format!("{path}&append=true"), "query"),
+        ] {
+            let refused = upload(&Method::POST, route, query);
+            assert_eq!(refused, Some(Err(Refused::Part(part))), "{query}");
+        }
+        assert_eq!(upload(&Method::PUT, route, &path), None);
+        assert_eq!(upload(&Method::POST, "/api/session", &path), None);
+        // Nothing else could let it through by mistake.
+        assert!(!is_known(&Method::POST, route));
     }
 
     /// Otherwise the last one of these could count for OpenCode, and the first one here.

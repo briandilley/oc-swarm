@@ -37,13 +37,13 @@ use crate::{
 };
 
 /// For one prompt, together.
-pub const LARGEST: i64 = 200 << 20;
+const LARGEST: i64 = 200 << 20;
 pub const TOO_LARGE: &str = "The files of a prompt can have up to 200 MB together. Put larger ones \
      in the sandbox with its file explorer.";
 pub const MOST_FILES: usize = 10;
 /// For one person, together.
 const MOST_WAITING: i64 = 400 << 20;
-const MOST_AT_ONCE: usize = 3;
+pub const MOST_AT_ONCE: usize = 3;
 /// How long an upload may stand still.
 const STALLED: Duration = Duration::from_secs(30);
 /// Encrypted one by one, so that no file is in memory as a whole.
@@ -123,6 +123,21 @@ impl<E: Into<anyhow::Error>> From<E> for Failed {
     fn from(error: E) -> Self {
         Self::Later(error.into())
     }
+}
+
+/// Why a file can't wait here.
+pub enum NotTaken {
+    /// It isn't described the right way.
+    Mistake(&'static str),
+    TooLarge,
+    /// This person sends as many as they can already.
+    Busy,
+    /// Trying again soon won't help.
+    NoRoom(&'static str),
+    /// Only this attempt. There may be a newer one.
+    Failed(&'static str),
+    /// The rest didn't come. Sending it again may work at once.
+    CutOff,
 }
 
 pub struct NewFile {
@@ -404,15 +419,17 @@ impl PromptFiles {
         by: &SignedIn,
         new: NewFile,
         mut parts: impl Stream<Item = Result<Bytes, axum::Error>> + Unpin,
-    ) -> anyhow::Result<Result<(), Denied>> {
-        let mut place = match self.take_place(by.user_id) {
-            Ok(place) => place,
-            Err(denied) => return Ok(Err(denied)),
+    ) -> anyhow::Result<Result<(), NotTaken>> {
+        if new.bytes > LARGEST {
+            return Ok(Err(NotTaken::TooLarge));
+        }
+        let Some(mut place) = self.take_place(by.user_id) else {
+            return Ok(Err(NotTaken::Busy));
         };
         self.clean().await?;
         let file = match self.begin(by, &new).await? {
             Ok(file) => file,
-            Err(denied) => return Ok(Err(denied)),
+            Err(why) => return Ok(Err(why)),
         };
         place.begun = Some(file);
         let mut contents = self.0.folder.write(file.attempt).await?;
@@ -423,7 +440,7 @@ impl PromptFiles {
                 Ok(Some(Ok(more))) => more,
                 Ok(None) => break,
                 Ok(Some(Err(_))) | Err(_) => {
-                    return Ok(Denied::unavailable("The upload was cut off."));
+                    return Ok(Err(NotTaken::CutOff));
                 }
             };
             total += more.len() as i64;
@@ -436,8 +453,8 @@ impl PromptFiles {
                 part.extend(now);
                 rest = later;
                 let kept = self.keep(by, file, number, &part, &mut contents);
-                if let Err(denied) = kept.await? {
-                    return Ok(Err(denied));
+                if let Err(why) = kept.await? {
+                    return Ok(Err(why));
                 }
                 part.clear();
                 number += 1;
@@ -445,12 +462,14 @@ impl PromptFiles {
             part.extend(rest);
         }
         if total != new.bytes {
-            return Ok(Denied::unavailable("This file changed while it was sent."));
+            return Ok(Err(NotTaken::Failed(
+                "This file changed while it was sent.",
+            )));
         }
         if !part.is_empty() {
             let kept = self.keep(by, file, number, &part, &mut contents);
-            if let Err(denied) = kept.await? {
-                return Ok(Err(denied));
+            if let Err(why) = kept.await? {
+                return Ok(Err(why));
             }
         }
         self.0.folder.finish(contents).await?;
@@ -464,14 +483,14 @@ impl PromptFiles {
         .execute(&self.0.pool)
         .await?;
         if complete.rows_affected() == 0 {
-            return Ok(Denied::unavailable(SENT_AGAIN));
+            return Ok(Err(NotTaken::Failed(SENT_AGAIN)));
         }
         place.begun = None;
         Ok(Ok(()))
     }
 
     /// Makes room for a file, and forgets what arrived of it before.
-    async fn begin(&self, by: &SignedIn, new: &NewFile) -> sqlx::Result<Result<Begun, Denied>> {
+    async fn begin(&self, by: &SignedIn, new: &NewFile) -> sqlx::Result<Result<Begun, NotTaken>> {
         let mut change = self.0.pool.begin().await?;
         // Unlike most changes, two of the same person's have to wait for each other here, or
         // both would get the last room.
@@ -488,13 +507,13 @@ impl PromptFiles {
         .fetch_one(&mut *change)
         .await?;
         if waiting + new.bytes > MOST_WAITING {
-            return Ok(Denied::unavailable(
+            return Ok(Err(NotTaken::NoRoom(
                 "Up to 400 MB of your files can wait for agents. Send this once some of them \
                  have arrived.",
-            ));
+            )));
         }
         if !self.0.folder.has_room(new.bytes as u64)? {
-            return Ok(no_room());
+            return Ok(Err(no_room()));
         }
         let attempt = Uuid::new_v4();
         let begun: Option<Uuid> = sqlx::query_scalar(
@@ -513,7 +532,7 @@ impl PromptFiles {
         .fetch_optional(&mut *change)
         .await?;
         let Some(id) = begun else {
-            return Ok(Denied::unavailable("This file was sent already."));
+            return Ok(Err(NotTaken::Failed("This file was sent already.")));
         };
         // While the server starts, there may still be contents of an attempt from before.
         sqlx::query("DELETE FROM prompt_file_parts WHERE file_id = $1")
@@ -532,7 +551,7 @@ impl PromptFiles {
         number: i32,
         part: &[u8],
         contents: &mut File,
-    ) -> anyhow::Result<Result<(), Denied>> {
+    ) -> anyhow::Result<Result<(), NotTaken>> {
         // It may be slow, and nothing deletes it while it goes on.
         let latest = sqlx::query(
             "UPDATE prompt_files SET waits_until = now() + interval '1 hour'
@@ -543,11 +562,11 @@ impl PromptFiles {
         .execute(&self.0.pool)
         .await?;
         if latest.rows_affected() == 0 {
-            return Ok(Denied::unavailable(SENT_AGAIN));
+            return Ok(Err(NotTaken::Failed(SENT_AGAIN)));
         }
         // Each time, because others fill the disk too.
         if !self.0.folder.has_room(part.len() as u64)? {
-            return Ok(no_room());
+            return Ok(Err(no_room()));
         }
         let of = part_of(file.id, by.user_id, number);
         let part = self.0.vault.encrypt_bytes(part, &of)?;
@@ -565,16 +584,14 @@ impl PromptFiles {
         self.clean().await
     }
 
-    fn take_place(&self, person: Uuid) -> Result<Place, Denied> {
+    fn take_place(&self, person: Uuid) -> Option<Place> {
         let mut busy = self.busy();
         let count = busy.entry(person).or_default();
         if *count >= MOST_AT_ONCE {
-            return Err(Denied::Unavailable(format!(
-                "You are sending {MOST_AT_ONCE} files already. Wait until one is done."
-            )));
+            return None;
         }
         *count += 1;
-        Ok(Place {
+        Some(Place {
             files: self.clone(),
             person,
             begun: None,
@@ -587,9 +604,9 @@ impl PromptFiles {
 }
 
 /// Whoever runs the server only sees this in its log.
-fn no_room<T>() -> Result<T, Denied> {
+fn no_room() -> NotTaken {
     tracing::warn!("the disk is nearly full, so people can't send files with their prompts");
-    Denied::unavailable(NO_ROOM)
+    NotTaken::NoRoom(NO_ROOM)
 }
 
 /// One of the uploads that a person can have at once.

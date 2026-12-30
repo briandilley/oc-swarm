@@ -13,7 +13,7 @@ use reqwest::{Body, Response, StatusCode, header};
 use serde_json::{Value, json};
 use support::{
     PATIENCE, Peak, Server,
-    browser::{Browser, audit, done, person, refused, send_file, sent_file, set_access},
+    browser::{Browser, audit, done, person, refused, send_file, sent_file, set_access, zeros},
     command,
     home::{Home, id},
 };
@@ -30,16 +30,6 @@ const MB: usize = 1 << 20;
 /// A file that arrives in parts, until one of them fails.
 fn in_parts<const N: usize>(parts: [io::Result<Bytes>; N]) -> Body {
     let parts = parts.map(|part| part.map(Frame::data));
-    Body::wrap(StreamBody::new(stream::iter(parts)))
-}
-
-/// So many zeros, which are never in memory together.
-fn zeros(bytes: usize) -> Body {
-    let part = Bytes::from(vec![0; MB]);
-    let parts = (0..bytes.div_ceil(MB)).map(move |number| {
-        let left = bytes - number * MB;
-        io::Result::Ok(Frame::data(part.slice(..left.min(MB))))
-    });
     Body::wrap(StreamBody::new(stream::iter(parts)))
 }
 
