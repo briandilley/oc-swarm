@@ -66,7 +66,7 @@ function OnComputer({ step }: { step: Step<ClaudePlan> }) {
         <Button disabled={!machine || !plan} loading={start.isPending} onClick={() => machine && start.mutate({ machine, login })}>
           {problem ? "Try again" : "Continue"}
         </Button>
-        <Instead step={step} cancel={async () => {}} />
+        <Instead step={step} cancel={async () => {}} wait={start.isPending} />
       </Group>
     </Stack>
   )
@@ -89,7 +89,7 @@ function SignIn({ step, plan, same }: { step: Step<ClaudePlan>; plan: ClaudePlan
     if (found.data?.running) setShown((count) => count || 1)
   }, [found.data])
   const again = useGoOn(step)
-  const stop = <Instead step={step} cancel={() => request("DELETE", path)} />
+  const stop = <Instead step={step} cancel={() => request("DELETE", path)} wait={again.isPending} />
   /** Only this one is meant, if they have it elsewhere too. */
   const there = step.others && step.where
   const ways = <Ways start={(account) => start.mutate(account)} starting={start.isPending} />

@@ -68,19 +68,21 @@ function OnComputer({ step }: { step: Step<ChatgptPlan> }) {
 
 type Steps = { finishing: (is: boolean) => void; done: (result: Finished) => void }
 
-function SignIn({ step, login, ...steps }: { step: Step<ChatgptPlan>; login: ChatgptPlan | undefined } & Steps) {
+function SignIn({ step, login: now, ...steps }: { step: Step<ChatgptPlan>; login: ChatgptPlan | undefined } & Steps) {
   const { id, machine } = step
   const { isNew, problem } = useKept()
+  const start = useGoOn(step)
+  // The list can show it before the request that starts it has ended. Only then the page knows whether it's new.
+  const login = start.isPending ? undefined : now
   const signingIn = login?.signingIn ?? false
   const [wasOpen, setWasOpen] = useState(signingIn)
   useEffect(() => {
     if (signingIn) setWasOpen(true)
   }, [signingIn])
-  const start = useGoOn(step)
   const cancel = async () => {
     if (isNew && login) await forget(CHATGPT, id, machine)
   }
-  const stop = <Instead step={step} cancel={cancel} />
+  const stop = <Instead step={step} cancel={cancel} wait={start.isPending} />
   const same = (
     <SameAsThere
       step={step}

@@ -337,8 +337,9 @@ const forgetNext = async <One extends Login>({ service, id, next, ahead }: Step<
   })
 }
 
-/** What people can do instead of signing in on this computer. What is done on others stays. */
-export function Instead<One extends Login>({ step, cancel }: { step: Step<One>; cancel: () => Promise<unknown> }) {
+/** What people can do instead of signing in on this computer. What is done on others stays. `wait` is for as long
+ * as a request goes that would lead them back. */
+export function Instead<One extends Login>({ step, cancel, wait }: { step: Step<One>; cancel: () => Promise<unknown>; wait?: boolean }) {
   const navigate = useNavigate()
   const back = useWayBack()
   const goOn = useGoOn(step)
@@ -347,11 +348,11 @@ export function Instead<One extends Login>({ step, cancel }: { step: Step<One>; 
   return (
     <>
       {next && (
-        <Button variant="default" loading={goOn.isPending} onClick={() => goOn.mutate({ ...next, leave: cancel })}>
+        <Button variant="default" disabled={wait || stop.isPending} loading={goOn.isPending} onClick={() => goOn.mutate({ ...next, leave: cancel })}>
           Skip this computer
         </Button>
       )}
-      <Button variant="default" loading={stop.isPending} onClick={() => stop.mutate()}>
+      <Button variant="default" disabled={wait || goOn.isPending} loading={stop.isPending} onClick={() => stop.mutate()}>
         Cancel
       </Button>
     </>
@@ -436,10 +437,10 @@ export function Done<One extends Login>({ step, text, children }: { step: Step<O
       <Group>
         {plan && next ? (
           <>
-            <Button loading={goOn.isPending} onClick={() => goOn.mutate(next)}>
+            <Button disabled={later.isPending} loading={goOn.isPending} onClick={() => goOn.mutate(next)}>
               Go on with {next.where}
             </Button>
-            <Button variant="default" loading={later.isPending} onClick={() => later.mutate()}>
+            <Button variant="default" disabled={goOn.isPending} loading={later.isPending} onClick={() => later.mutate()}>
               Finish later
             </Button>
           </>
