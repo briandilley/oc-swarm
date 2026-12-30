@@ -116,7 +116,7 @@ ask shed GET "/hosts/$shed"
 containers=$(field '.machines[0].id')
 ask shed PUT "/hosts/$shed/machines/$containers/access/person-$owner"
 wait_for "the host offers Docker" 'try_to_ask shed PATCH "/hosts/$shed/machines/$containers" "{\"network\":{\"network\":\"normal\"},
-  \"sandboxes\":{\"backend\":\"docker\",\"image\":\"swarm-tools\",\"cpuMillis\":500,\"memoryMb\":256}}"'
+  \"sandboxes\":{\"backend\":\"docker\",\"image\":\"node:24-alpine\",\"cpuMillis\":500,\"memoryMb\":256}}"'
 ask shed POST "/machines/$containers/sandboxes" '{"name":"Bench"}'
 bench=$(field .id)
 wait_for "the sandbox runs" 'try_to_ask shed GET "/sandboxes/$bench" && [ "$(field .state)" = running ]'

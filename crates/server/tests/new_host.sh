@@ -64,7 +64,6 @@ case " $* " in
     [ ! -f /tests/meanwhile ] || . /tests/meanwhile
     case " $* " in *" --build-arg SWARM_VERSION "*) echo "$SWARM_VERSION" > /tests/built/version ;; esac
     exec tar -C /tests/next -cf - . ;;
-  *" -t swarm-tools "*) cat > /dev/null; exec /usr/bin/docker tag node:24-alpine swarm-tools ;;
 esac
 exec /usr/bin/docker "$@"
 END
@@ -103,26 +102,6 @@ END
   ask POST "$link" -d '{"username":"alex","password":"correct horse battery"}'
   person=$(ask GET /people | jq -r '.[0].id')
 }
-
-# As CI makes one for a version. Its checksum is in $tools after that.
-publish_tools() {
-  one=127.0.0.1:5000/tools:$1
-  made=$(docker create "${2:-node:24-alpine}" true)
-  docker commit --change "LABEL org.opencontainers.image.version=$1 org.opencontainers.image.revision=${revision:-$(git_as_alex "rev-parse v1.2.4^{commit}")}" \
-    "$made" "$one" > /dev/null
-  docker rm "$made" > /dev/null
-  docker push -q "$one" > /dev/null
-  tools=$(docker inspect -f '{{index .RepoDigests 0}}' "$one")
-  tools=${tools#*@sha256:}
-  docker image rm "$one" > /dev/null
-}
-# What the version from before had, as a host got it then.
-has_tools() {
-  docker pull -q "127.0.0.1:5000/tools@sha256:$1" > /dev/null
-  docker tag "127.0.0.1:5000/tools@sha256:$1" swarm-tools
-  docker image rm "127.0.0.1:5000/tools@sha256:$1" > /dev/null
-}
-tools_are() { [ "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' swarm-tools)" = "$1" ] || wrong "swarm-tools isn't from $1"; }
 
 first_half() {
   mv /tests/project /home/alex/oc-swarm
@@ -165,7 +144,7 @@ first_half() {
   # The version before knows nothing of this. It only says how it was started, and what someone typed.
   printf '%s\n' '#!/bin/sh' 'read -r code; echo "older: $* $code"' > /home/alex/oc-swarm/deploy/host
   arch=$(docker version --format '{{.Server.Arch}}')
-  { echo "OpenCode Swarm 1.2.4"; echo; for part in worker server builder phones tools; do
+  { echo "OpenCode Swarm 1.2.4"; echo; for part in worker server builder phones; do
     echo "download $part $arch sha256:$(printf x | sha256sum | cut -d ' ' -f 1) 1000000"; done; } > /tmp/message
   chmod a+r /tmp/message
   copy "commit -qam Older"
@@ -318,14 +297,13 @@ first_half() {
   cat "$said"
   says "This host is online."
   rights_are_right
-  ! grep -q "stays as it is" "$said" || wrong "there was no image before"
   is_online "$host" || wrong "it isn't online"
   # Docker builds with the version of this copy, and the page shows what the program says. `./check-images`
   # tests that it is the same one.
   says "The worker has version 1.2.3."
   [ "$(cat /tests/built/version)" = 1.2.3 ] || wrong "it was built as another version"
   case $(ask GET "/hosts/$host" | jq -r .workerVersion) in "" | null | unknown) wrong "the page doesn't show the version" ;; esac
-  docker image inspect swarm-tools > /dev/null
+  ! grep -q swarm-tools "$said" || wrong "it says something about an image that nobody needs"
   ! journalctl -q | grep -qF -- "$code" || wrong "the code is in the logs"
   ! grep -rqF -- "$code" /etc/systemd "$place" "$said" || wrong "the code is in a file"
 
@@ -360,7 +338,7 @@ first_half() {
   ask PUT "/hosts/$host/machines/$machine/access/person-$person"
   # The worker first finds out whether it can offer that.
   wait_for 'ask PATCH "/hosts/$host/machines/$machine" -d "{\"network\":{\"network\":\"normal\"},\"sandboxes\":
-    {\"backend\":\"docker\",\"image\":\"swarm-tools\",\"cpuMillis\":500,\"memoryMb\":256}}" 2> /dev/null'
+    {\"backend\":\"docker\",\"image\":\"node:24-alpine\",\"cpuMillis\":500,\"memoryMb\":256}}" 2> /dev/null'
   sandbox=$(ask POST "/machines/$machine/sandboxes" -d '{"name":"Shop"}' | jq -r .id)
   wait_for '[ "$(ask GET "/sandboxes/$sandbox" | jq -r .state)" = running ]' 90
   container=$(docker ps -q --filter "label=swarm.sandbox=$sandbox")
@@ -452,8 +430,7 @@ END
     tar -C /tests/next -czf "$archive" .
     chmod -R a+rX /tests/files
     printf '%s\n' "OpenCode Swarm 1.2.4" "" "- download worker $arch sha256:0 1 (#1)" "" \
-      "download worker $arch sha256:$(sha256sum < "$archive" | cut -d ' ' -f 1) $(wc -c < "$archive")" \
-      "download tools $arch sha256:${tools:-$(printf x | sha256sum | cut -d ' ' -f 1)} 1000000" > /tmp/message
+      "download worker $arch sha256:$(sha256sum < "$archive" | cut -d ' ' -f 1) $(wc -c < "$archive")" > /tmp/message
     chmod a+r /tmp/message
     git_as_alex "tag -f -a -F /tmp/message v1.2.4" > /dev/null
   }
@@ -486,7 +463,6 @@ END
   works '' ./deploy/host
   says "The worker of version 1.2.4 is here already."
   says "up to date"
-  says "The image swarm-tools stays as it is, from 20"
   [ "$(process)" = "$before" ] || wrong "it started again"
   mv /tests/right "$archive"
   # Unless something happened to it.
@@ -496,61 +472,28 @@ END
   cmp "$place/$(dirname "$(version)")/agent-daemon.mjs" /tests/next/agent-daemon.mjs || wrong "it is still damaged"
   goes_on
 
-  step "newer tools"
-  docker run -d --name registry -p 127.0.0.1:5000:5000 registry:2 > /dev/null
-  wait_for 'curl -fsS -o /dev/null http://127.0.0.1:5000/v2/'
-  echo "SWARM_IMAGES_FROM=127.0.0.1:5000" >> /home/alex/oc-swarm/deploy/.env
-  publish_tools 1.2.2
-  older=$tools
-  printf '%s\n' "OpenCode Swarm 1.2.2" "" "download tools $arch sha256:$older 1000000" > /tmp/message
-  git_as_alex "tag -a -F /tmp/message v1.2.2 v1.2.3^{commit}"
-  has_tools "$older"
-  old=$(docker image inspect -f '{{.Id}}' swarm-tools)
-  docker create --name uses-it swarm-tools true > /dev/null
-  publish_tools 1.2.4
-  publish
+  step "what is left of the image with tools"
+  # Earlier versions downloaded one, and noted those that a newer one replaced.
+  docker tag node:24-alpine swarm-tools
+  for one in used named; do
+    made=$(docker create node:24-alpine true)
+    eval "$one=$(docker commit -c "LABEL older=$one" "$made")"
+    docker rm "$made" > /dev/null
+  done
+  printf '%s\n' "$used" "$named" > $place/tools-before
+  docker tag "$named" theirs
+  docker create --name uses-it "$used" true > /dev/null
   before=$(process)
   works '' ./deploy/host
-  cat "$said"
-  says "Downloading the image swarm-tools for sandboxes, version 1.2.4."
-  says "New sandboxes get these tools. Those that are here already keep theirs."
   says "Sandboxes here still use older tools, so that image stays too."
-  tools_are 1.2.4
-  docker image inspect "$old" > /dev/null || wrong "the image from before is gone, and something uses it"
+  docker image inspect swarm-tools "$used" > /dev/null || wrong "an image is gone that something may use"
   [ "$(process)" = "$before" ] || wrong "the worker started again"
-  goes_on
   docker rm uses-it > /dev/null
   works '' ./deploy/host
-  ! grep -q "swarm-tools\|older tools" "$said" || wrong "it says something about tools that are right"
-  ! docker image inspect "$old" > /dev/null 2>&1 || wrong "the image from before stays"
+  ! docker image inspect "$used" > /dev/null 2>&1 || wrong "the image from before stays"
   [ ! -e $place/tools-before ] || wrong "it still remembers the image from before"
-
-  # Somebody's own, made from ours, so it says the same about itself.
-  has_tools "$older"
-  made=$(docker create swarm-tools true)
-  docker commit "$made" swarm-tools > /dev/null
-  docker rm "$made" > /dev/null
-  own=$(docker image inspect -f '{{.Id}}' swarm-tools)
-  works '' ./deploy/host
-  says "The image swarm-tools stays as it is, from 20"
-  says "because it isn't one that we published"
-  [ "$(docker image inspect -f '{{.Id}}' swarm-tools)" = "$own" ] || wrong "somebody's own image is gone"
-  # One of ours that somebody also calls something else.
-  has_tools "$older"
-  docker tag swarm-tools mine
-  works '' ./deploy/host
-  tools_are 1.2.4
-  docker image inspect mine > /dev/null || wrong "a name that somebody gave is gone"
-  docker image rm mine > /dev/null
-  # Nobody answers that could say so.
-  has_tools "$older"
-  docker stop -t 0 registry > /dev/null
-  works '' ./deploy/host
-  says "because nothing here can tell now whether it is one that we published"
-  tools_are 1.2.2
-  docker rm registry > /dev/null
-  docker tag node:24-alpine swarm-tools
-  sed -i '/^SWARM_IMAGES_FROM/d' /home/alex/oc-swarm/deploy/.env
+  docker image inspect swarm-tools theirs > /dev/null || wrong "an image is gone that it may not delete"
+  docker image rm swarm-tools theirs > /dev/null
   goes_on
 
   # One that was built right, and doesn't work.
@@ -567,19 +510,11 @@ END
   carried=/home/alex/oc-swarm/deploy/downloads/1.2.4-$arch
   mkdir -p "$carried"
   mv "$archive" "$carried"
-  made=$(/usr/bin/docker create swarm-tools)
-  commit=$(git_as_alex "rev-parse HEAD")
-  /usr/bin/docker commit --change "LABEL org.opencontainers.image.revision=$commit" "$made" oc-swarm-download-tools:1.2.4 > /dev/null
-  /usr/bin/docker rm "$made" > /dev/null
-  /usr/bin/docker save -o "$carried/images.tar" oc-swarm-download-tools:1.2.4
-  /usr/bin/docker image rm oc-swarm-download-tools:1.2.4 swarm-tools > /dev/null
-  (cd "$carried" && sha256sum ./*.tar ./*.tar.gz > checksums)
+  (cd "$carried" && sha256sum ./*.tar.gz > checksums)
   chown -R alex: /home/alex/oc-swarm/deploy/downloads
   works '' ./deploy/host
   cat "$said"
   says "Taking the worker from deploy/downloads/1.2.4-$arch"
-  [ "$(/usr/bin/docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' swarm-tools)" = "$commit" ] ||
-    wrong "swarm-tools wasn't carried here"
   goes_on
   rm -r "$carried" /home/alex/oc-swarm/deploy/.env
   mv /tests/docker /usr/local/bin/docker
@@ -627,7 +562,7 @@ second_half() {
   ask DELETE "/hosts/$host"
   wait_for '[ -z "$(docker ps -aq --filter "label=swarm.host=$host" --filter label=swarm.sandbox)" ]' 120
   # Older images of swarm-tools: one that nothing uses, one that a sandbox uses, and one that somebody gave a name.
-  made=$(docker create swarm-tools true)
+  made=$(docker create node:24-alpine true)
   for one in free used named; do
     id=$(docker commit -c "LABEL older=$one" "$made")
     echo "$id" >> $place/tools-before
@@ -727,7 +662,7 @@ END
     worker=$folder/oc-swarm-worker-linux-$arch.tar.gz program=$folder/oc-swarm-linux-$arch.tar.gz
     tar -C /tests/next -czf "$worker" .
     line() { echo "download $1 $arch sha256:$(sha256sum < "$2" | cut -d ' ' -f 1) $(wc -c < "$2")"; }
-    lines=$(line worker "$worker"; line server "$worker"; [ -z "${tools-}" ] || echo "download tools $arch sha256:$tools 1000000")
+    lines=$(line worker "$worker"; line server "$worker")
     { cat /tests/oc-swarm; printf '\n# release for tests\nversion %s\ncommit %s\n%s\n' "$1" "$(commit "$1")" "$lines"; } > "/tests/programs/$1/oc-swarm"
     chmod 755 "/tests/programs/$1/oc-swarm"
     tar -C "/tests/programs/$1" -czf "$program" oc-swarm
@@ -871,12 +806,8 @@ END
   is_online "$host" || wrong "it isn't online"
   mv /tests/kept /tests/next/swarm-worker
 
-  # The worker has the version of its server, and only the image is missing. The program is newer, so it has other tools.
-  step "only the image with tools is missing"
-  docker run -d --name registry -p 127.0.0.1:5000:5000 registry:2 > /dev/null
-  wait_for 'curl -fsS -o /dev/null http://127.0.0.1:5000/v2/'
-  works '' oc-swarm settings SWARM_IMAGES_FROM=127.0.0.1:5000
-  revision=$(commit 1.3.5) && publish_tools 1.3.5
+  # The worker has the version of its server, and the program is newer.
+  step "nothing to do"
   # Unlike the others here, this one says its version.
   mv /tests/next/swarm-worker /tests/next/real-worker
   cat > /tests/next/swarm-worker <<'END'
@@ -887,7 +818,7 @@ END
   chmod 755 /tests/next/swarm-worker
   release 1.3.5
   mv /tests/next/real-worker /tests/next/swarm-worker
-  tools='' && release 1.3.6
+  release 1.3.6
   install -m 755 /tests/programs/1.3.6/oc-swarm /usr/local/bin/oc-swarm
   printf 1.3.5 > $state/server-version
   works '' oc-swarm host
@@ -895,23 +826,12 @@ END
   works '' oc-swarm status
   says "Host: its worker runs, version 1.3.5"
   is_online "$host" || wrong "it isn't online"
-  # As the script says it to people who want newer ones.
-  docker tag swarm-tools swarm-tools:before && docker image rm swarm-tools > /dev/null
-  printf 1.3.5 > $state/server-version
-  works '' oc-swarm host
-  says "Downloading the image swarm-tools for sandboxes, version 1.3.5."
-  tools_are 1.3.5
+  before=$(process)
   printf 1.3.5 > $state/server-version
   works '' oc-swarm host
   says "The host already has the version that its server said last: 1.3.5"
-  # Nothing that is out fits this server, so at least it says how to get back the one from before.
-  docker image rm swarm-tools > /dev/null
-  printf development > $state/server-version
-  works '' oc-swarm update
-  says "docker tag swarm-tools:before swarm-tools"
-  works '' docker tag swarm-tools:before swarm-tools
-  works '' oc-swarm update
-  ! grep -q "swarm-tools" "$said" || wrong "it says something about an image that is there"
+  [ "$(process)" = "$before" ] || wrong "the worker started again"
+  ! docker image inspect swarm-tools > /dev/null 2>&1 || wrong "it still gets an image for sandboxes"
 
   fails 'type remove:' '' oc-swarm host --remove
   works 'remove
