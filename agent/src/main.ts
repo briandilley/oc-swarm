@@ -11,6 +11,7 @@ import { join } from "node:path"
 
 import { borders } from "./borders"
 import { ChatGPT } from "./chatgpt"
+import type { Whose } from "./chatgpt-login"
 import { check, checkIn } from "./check"
 import { onlyChosen, subagents } from "./chosen"
 import { addThread, deleteUnfinished, Folder } from "./claude-files"
@@ -143,8 +144,15 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
     // like one by chance, and nobody could sign in with a link that has something removed.
     sendText(response, 200, JSON.stringify(await chatgpt.begin(id, port)))
   } else if (kind === "chatgpt" && id && more === "finish") {
-    const { address } = body as { address: string }
-    send(response, 200, await chatgpt.finish(id, address))
+    const { address, whose } = body as { address: string; whose?: Whose | null }
+    send(response, 200, await chatgpt.finish(id, address, whose ?? undefined))
+  } else if (kind === "chatgpt" && id && more === "whose") {
+    // Older daemons don't know this one and the next, so the server takes a 404 as "can't tell".
+    // As it is, because this code can look like a key by chance too.
+    sendText(response, 200, JSON.stringify({ whose: (await chatgpt.whose(id)) ?? null }))
+  } else if (kind === "chatgpt" && id && more === "is-for") {
+    const { whose } = body as { whose: Whose }
+    sendText(response, 200, JSON.stringify({ same: (await chatgpt.isFor(id, whose)) ?? null }))
   } else if (kind === "chatgpt" && id && more === "sign-out") {
     const confirmed = await chatgpt.signOut(id)
     if (confirmed === undefined) response.writeHead(TAKEN.later).end()

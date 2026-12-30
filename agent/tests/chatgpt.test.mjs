@@ -136,7 +136,7 @@ const TOKEN = "/api/accounts/oauth/token"
 const REVOKE = "/api/accounts/oauth/revoke"
 
 beforeEach(async () => {
-  Object.assign(openai, { lifetime: 3600, trouble: {}, knowsClients: false, keepsRefresh: false, repeats: false, claims: {}, requests: [] })
+  Object.assign(openai, { lifetime: 3600, trouble: {}, knowsClients: false, keepsRefresh: false, isOpaque: false, repeats: false, claims: {}, requests: [] })
   for (const all of [openai.sessions, openai.clients, openai.codes]) all.clear()
   daemon = new Daemon()
   await daemon.start()
@@ -500,6 +500,89 @@ test("the same account twice doesn't end the first", async () => {
   await daemon.signOut(THIRD_PLAN)
   await daemon.lookAgain(HOME_PLAN)
   await daemon.plan(HOME_PLAN, signedIn)
+})
+
+/** What the daemon of another computer of the same person says about its login. */
+async function elsewhere(account) {
+  const other = new Daemon()
+  await other.start()
+  try {
+    await other.allow(THIRD_PLAN)
+    await other.signIn(THIRD_PLAN, account)
+    await other.plan(THIRD_PLAN, signedIn)
+    const { whose } = (await other.ask(`chatgpt/${THIRD_PLAN}/whose`, null)).body
+    assert.ok(!other.log.includes(whose.account) && !other.log.includes(whose.host), other.log)
+    return whose
+  } finally {
+    await other.kill()
+    rmSync(other.home, { recursive: true, force: true })
+  }
+}
+
+/** All that is kept in a daemon, and what it wrote. */
+function everything() {
+  const files = readdirSync(daemon.home, { recursive: true, withFileTypes: true }).filter((one) => one.isFile())
+  return [daemon.log, ...files.map((one) => readFileSync(join(one.parentPath, one.name), "latin1"))]
+}
+
+test("on another computer, only the same account is taken, and nothing of the comparison stays", async () => {
+  const whose = await elsewhere(RILEY)
+  assert.match(whose.host, /^urn:uuid:/)
+  assert.match(whose.account, /^[\w-]{43}$/)
+  const finishAs = async (account) => {
+    const { address } = await daemon.begin(HOME_PLAN)
+    const back = openai.signIn(address, account)
+    return (await daemon.ask(`chatgpt/${HOME_PLAN}/finish`, { address: back, whose })).body
+  }
+  const before = new Set(openai.sessions.keys())
+  const refused = await finishAs(RILEY_AT_WORK)
+  assert.equal(refused.another, true)
+  assert.match(refused.problem, /^That is another ChatGPT account than on your other computer, so nothing was saved here\./)
+  assert.deepEqual(daemon.files(), ["host"])
+  const [ended] = [...openai.sessions.keys()].filter((one) => !before.has(one))
+  assert.ok(isRevoked(ended))
+  // The next try isn't bound to that one.
+  assert.deepEqual(await finishAs(RILEY), { hint: "r…@example.com", alike: [], compared: true })
+  await daemon.plan(HOME_PLAN, signedIn)
+  assert.notEqual(daemon.read(HOME_PLAN).account, whose.account)
+  for (const content of everything())
+    for (const secret of [whose.host, whose.account]) assert.ok(!content.includes(secret), daemon.log)
+})
+
+test("two logins that are there already can be compared, but only for sure", async () => {
+  const isFor = async (id, whose) => (await daemon.ask(`chatgpt/${id}/is-for`, { whose })).body.same
+  const whose = await elsewhere(RILEY)
+  const nobody = (await daemon.ask(`chatgpt/${HOME_PLAN}/whose`, null)).body
+  assert.deepEqual(nobody, { whose: null })
+  assert.equal(await isFor(HOME_PLAN, whose), null)
+  await daemon.signIn(HOME_PLAN, RILEY)
+  await daemon.signIn(WORK_PLAN, RILEY_AT_WORK)
+  assert.equal(await isFor(HOME_PLAN, whose), true)
+  assert.equal(await isFor(WORK_PLAN, whose), false)
+  for (const content of everything())
+    for (const secret of [whose.host, whose.account]) assert.ok(!content.includes(secret), daemon.log)
+
+  // One that OpenAI ended still says whose it was. After signing out, nothing does.
+  const said = async (id) => (await daemon.ask(`chatgpt/${id}/whose`, null)).body.whose
+  const before = await said(WORK_PLAN)
+  openai.sessions.get(daemon.read(WORK_PLAN).tokens.refresh).revoked = true
+  await daemon.lookAgain(WORK_PLAN, HOME_PLAN)
+  await daemon.plan(WORK_PLAN, (plan) => !plan.signedIn)
+  assert.deepEqual(await said(WORK_PLAN), before)
+  assert.equal(await isFor(WORK_PLAN, whose), null)
+  await daemon.signOut(WORK_PLAN)
+  assert.equal(await said(WORK_PLAN), null)
+
+  // If a login says nothing about whose it is, or something else than when they signed in.
+  await daemon.signOut(HOME_PLAN)
+  openai.isOpaque = true
+  await daemon.signIn(HOME_PLAN, RILEY)
+  assert.equal(await isFor(HOME_PLAN, whose), null)
+  await daemon.signOut(HOME_PLAN)
+  openai.isOpaque = false
+  openai.claims = { sub: "somebody-else" }
+  await daemon.signIn(HOME_PLAN, RILEY)
+  assert.equal(await isFor(HOME_PLAN, whose), null)
 })
 
 test("secrets stay hidden as long as they work", async () => {

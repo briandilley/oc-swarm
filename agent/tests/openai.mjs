@@ -43,6 +43,10 @@ const FULL = 2_000_000
 const LATE = 8_000
 
 const secret = (kind) => `${kind}-${SECRET}-${randomUUID()}`
+const part = (content) => Buffer.from(JSON.stringify(content)).toString("base64url")
+/** In the form that OpenAI documents, only without a real signature. It says for whom it is. */
+const accessOf = ({ sub }, client) =>
+  [part({ alg: "RS256" }), part({ sub, aud: API, client_id: client, iss: ISSUER }), secret("access")].join(".")
 const json = (response, status, body) =>
   response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body))
 
@@ -72,6 +76,8 @@ export class OpenAI {
   refusals = []
   /** What requests had that a plan doesn't take. OpenCode doesn't show that for titles. */
   unsupported = []
+  /** Whether logins say nothing about whose they are. */
+  isOpaque = false
   /** Changes what is in ID tokens. */
   claims = {}
 
@@ -300,7 +306,7 @@ export class OpenAI {
       if (!old || old.client !== form.client_id || old.revoked) return refuse("invalid_grant")
       if (old.over) return json(response, 401, { error: { code: "refresh_token_reused" } })
       if (this.keepsRefresh) {
-        Object.assign(old, { access: secret("access"), until: Date.now() + this.lifetime * 1000 })
+        Object.assign(old, { access: accessOf(old.account, old.client), until: Date.now() + this.lifetime * 1000 })
         return json(response, 200, { access_token: old.access, token_type: "Bearer", expires_in: this.lifetime })
       }
       old.over = true
@@ -315,7 +321,7 @@ export class OpenAI {
       .setProtectedHeader({ alg: "RS256", kid: "one" })
       .setIssuer(ISSUER)
       .setAudience(this.claims.aud ?? client)
-      .setSubject(account.sub)
+      .setSubject(this.claims.sub ?? account.sub)
       .setIssuedAt()
       .setExpirationTime("1h")
     const id_token = await token.sign(this.claims.forged ? this.wrongKey : this.key)
@@ -323,7 +329,7 @@ export class OpenAI {
   }
 
   issue({ client, account, scope }) {
-    const access = secret("access")
+    const access = this.isOpaque ? secret("access") : accessOf(account, client)
     const refresh = secret("refresh")
     this.sessions.set(refresh, { client, account, scope, access, until: Date.now() + this.lifetime * 1000 })
     return { access_token: access, refresh_token: refresh, token_type: "Bearer", expires_in: this.lifetime, scope }

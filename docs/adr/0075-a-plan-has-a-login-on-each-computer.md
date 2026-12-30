@@ -42,8 +42,27 @@ Otherwise, if two hosts are removed at the same time, each would still see the l
 ## Nothing is joined by itself
 
 The update makes each entry from before a plan with one login, also if two of them are the same account. Nobody can tell from what the server
-has. Their names say nothing. Claude Code's details of the account are left alone, see ADR 0049. Each daemon makes its code for a ChatGPT
-account with a number of its own, so two codes can't be compared.
+has. Their names say nothing. Claude Code's details of the account are left alone, see ADR 0049. The code
+that a daemon saves for a ChatGPT account is made with a number of its own, so the server can't compare two of them.
+
+## Whether it is the same account
+
+**ChatGPT: the daemons can tell.** One daemon gives its code and its number, and the server passes both to the other one. That makes the
+same code from its number and OpenAI's ID of the person, and compares.
+
+- **While someone signs in,** the daemon has that ID from OpenAI's signed answer. If it is another account, nothing is saved there, and the login
+  ends at OpenAI at once.
+- **For two logins that are there already,** the daemon reads the ID from its own access token, because nothing keeps it. OpenAI's documentation says
+  that it is in there. The daemon only trusts it if it gives the code that was saved when they signed in. *This was only read there, and tried with our
+  stand-in. Nobody has tried it with a real login.*
+- **Otherwise nobody knows,** such as with an older daemon, or one that is offline. "Can't tell" never counts as "the same". Then the person has to say it.
+
+The code and the number are for this one comparison. Neither the server nor the other daemon keeps them, and they get into no log, audit entry
+or message. They have no name and no email address in them, and nobody can sign in with them. But whoever already knows an account's ID at OpenAI could
+check whether it is that one.
+
+**Claude: nobody can tell.** ADR 0049 decided against looking at the account. So the person has to say it. If they are wrong, agents on that computer use
+the other account's plan, and nothing else happens.
 
 ## Consequences
 

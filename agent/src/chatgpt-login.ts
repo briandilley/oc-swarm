@@ -9,7 +9,7 @@ import { mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-import { createLocalJWKSet, type JSONWebKeySet, jwtVerify } from "jose"
+import { createLocalJWKSet, decodeJwt, type JSONWebKeySet, jwtVerify } from "jose"
 
 import { MISTAKES, readPasted } from "../../plugin/src/pasted"
 
@@ -67,6 +67,8 @@ const SAYS = {
   refused:
     "OpenAI didn't accept this. Maybe the end of the address was missing. Open OpenAI's page again and copy the new address.",
   noPlan: `You signed in, but didn't let agents use your ChatGPT plan. ${AGAIN} Allow it on OpenAI's page.`,
+  another:
+    "That is another ChatGPT account than on your other computer, so nothing was saved here. Sign in again with the same one, or add this one as an account of its own.",
   other: "That is another ChatGPT account than before. Sign in with the same one, or add the other one by itself.",
   unreachable: `OpenAI can't be reached right now. ${AGAIN}`,
   unsaved: `Your login couldn't be saved on this machine. ${AGAIN}`,
@@ -92,8 +94,19 @@ type Saved = {
   unsure?: true
 }
 
+/**
+ * What recognizes an account without naming it: the code of a login, and the number of the daemon
+ * that made it. Both only pass through the server and another daemon of the same person, which
+ * compares them once. Nobody keeps them there, and no log or message may have them. See ADR 0075.
+ */
+export type Whose = { host: string; account: string }
+
 /** What the person hears after signing in. */
 export type Finished = {
+  /** It isn't the account that it had to be, so nothing is saved here. */
+  another?: true
+  /** It is certainly the one that it had to be. Older daemons can't tell, and don't say this. */
+  compared?: true
   /** Why it didn't work, and what to do. */
   problem?: string
   /** A hint at the account, such as "r…@example.com", to show once. Nothing keeps it. */
@@ -119,6 +132,18 @@ type Answer = {
 export class Ended extends Error {}
 /** OpenAI doesn't answer. The login may be fine. */
 export class Unreachable extends Error {}
+
+/** For whom a login is, as a code that only makes sense with the number of the same daemon. */
+const accountOf = (host: string, sub: string) => createHash("sha256").update(`${host} ${sub}`).digest("base64url")
+
+/** OpenAI's ID of the person, as its login says it. Only counts if it fits what signing in showed. */
+function subjectOf(access: string) {
+  try {
+    return decodeJwt(access).sub
+  } catch {
+    return undefined
+  }
+}
 
 const random = () => randomBytes(32).toString("base64url")
 const text = (value: unknown) => (typeof value === "string" && value ? value : undefined)
@@ -220,14 +245,23 @@ export class Logins {
   /** Makes the link where the person signs in, see {@link Login.begin}. */
   begin = async (id: string, port?: number | null) => this.of(id).begin(await this.hostID(), port)
 
-  /** Takes the address that the browser was sent to. */
-  finish = (id: string, address: string): Promise<Finished> => {
+  /** What another daemon of the same person needs to recognize this account, if there is one. */
+  whose = async (id: string): Promise<Whose | undefined> => {
+    const account = await this.of(id).account()
+    return account === undefined ? undefined : { host: await this.hostID(), account }
+  }
+
+  /** Whether a login here is for this account, or nothing if that can't be told. */
+  isFor = async (id: string, whose: Whose) => this.of(id).isFor(whose, await this.hostID())
+
+  /** Takes the address that the browser was sent to. It may have to be for a certain account. */
+  finish = (id: string, address: string, whose?: Whose): Promise<Finished> => {
     const finished = this.last.then(async () => {
       const host = await this.hostID()
       // Also those that nothing used since this daemon started.
       const others = (await this.saved()).filter((one) => one !== id).map(this.of)
       for (const one of others) await one.exists()
-      return this.of(id).finish(address, host, others)
+      return this.of(id).finish(address, host, others, whose)
     })
     this.last = finished.catch(() => {})
     return finished
@@ -290,6 +324,24 @@ class Login {
   /** Whether there was one that OpenAI ended. */
   hasEnded = () => !this.saved.tokens && !!this.saved.account && !this.saved.asks
 
+  /** The code of its account, also after OpenAI ended the login. Signing out forgets it. */
+  account = async () => {
+    await this.loaded
+    return this.saved.account
+  }
+
+  /**
+   * Whether its login is for this account. Nothing here keeps OpenAI's ID of the person, but the
+   * login has it. That it is the same one as when they signed in shows in the code from then.
+   */
+  isFor = async (whose: Whose, host: string) => {
+    await this.loaded
+    const { tokens, account } = this.saved
+    const sub = tokens && subjectOf(tokens.access)
+    if (!sub || accountOf(host, sub) !== account) return undefined
+    return accountOf(whose.host, sub) === whose.account
+  }
+
   redact = (text: string) => {
     for (const secret of this.secrets) text = text.replaceAll(secret, "[login removed]")
     return text
@@ -327,7 +379,7 @@ class Login {
       return { address: `${AUTHORIZE}?${query}` }
     })
 
-  finish = (address: string, host: string, others: Login[]) =>
+  finish = (address: string, host: string, others: Login[], whose?: Whose) =>
     this.alone(async (): Promise<Finished> => {
       if (this.saved.tokens) return { problem: SAYS.already }
       const pasted = readPasted(address)
@@ -351,7 +403,7 @@ class Login {
       if (!code || client === NEW_CLIENT) return { problem: SAYS.refused }
       this.hide(code)
       try {
-        return await this.exchange(code, client, attempt, host, others)
+        return await this.exchange(code, client, attempt, host, others, whose)
       } catch (error) {
         this.say(`can't sign in to ChatGPT: ${error}`)
         return { problem: error instanceof Unreachable ? SAYS.unreachable : SAYS.refused }
@@ -364,6 +416,7 @@ class Login {
     { verifier, nonce, redirect }: Attempt,
     host: string,
     others: Login[],
+    whose: Whose | undefined,
   ): Promise<Finished> => {
     const answer = await post(TOKEN, {
       grant_type: "authorization_code",
@@ -383,7 +436,9 @@ class Login {
     let kept = false
     try {
       const { sub, email } = await this.verify(text(body.id_token) ?? "", client, nonce)
-      const account = createHash("sha256").update(`${host} ${sub}`).digest("base64url")
+      if (whose && accountOf(whose.host, sub) !== whose.account) return { problem: SAYS.another, another: true }
+      const compared = whose && { compared: true as const }
+      const account = accountOf(host, sub)
       if (this.saved.account && this.saved.account !== account) return { problem: SAYS.other }
       if (!(text(body.scope) ?? "").split(" ").includes(USES_PLAN)) {
         await this.write({ client, account, asks: true, unsure: this.saved.unsure })
@@ -396,7 +451,7 @@ class Login {
       try {
         const login = { client, account, tokens }
         kept = !!same && (await same.take(login))
-        if (same && kept) return { same: same.id, hint }
+        if (same && kept) return { same: same.id, hint, ...compared }
         await this.keep(login)
         kept = true
       } catch (error) {
@@ -404,7 +459,7 @@ class Login {
         return { problem: SAYS.unsaved }
       }
       const alike = others.filter((one) => one.saved.tokens && one.saved.account === account)
-      return { hint, alike: alike.map(({ id }) => id) }
+      return { hint, alike: alike.map(({ id }) => id), ...compared }
     } finally {
       // Nobody would ever use or end it.
       if (!kept) await this.revoke(tokens, client)

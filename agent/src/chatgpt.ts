@@ -6,7 +6,7 @@ import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { Model, Provider } from "@opencode/sdk/effect"
 import { Effect } from "effect"
 
-import { API, ask, Ended, Logins, Unreachable, USER_AGENT } from "./chatgpt-login"
+import { API, ask, Ended, Logins, Unreachable, USER_AGENT, type Whose } from "./chatgpt-login"
 import { away, isFinal, judge, type Outcome, refuse, rewrite, STOPS } from "./chatgpt-requests"
 import { CAUTIOUS, connectionOf, name, PLACEHOLDER } from "./connections"
 
@@ -105,7 +105,9 @@ export class ChatGPT {
   /** The plans that something is saved for here, also those that the server doesn't want. */
   saved = () => this.logins.saved()
   begin = (id: string, port?: number | null) => this.logins.begin(id, port)
-  finish = (id: string, address: string) => this.logins.finish(id, address)
+  finish = (id: string, address: string, whose?: Whose) => this.logins.finish(id, address, whose)
+  whose = (id: string) => this.logins.whose(id)
+  isFor = (id: string, whose: Whose) => this.logins.isFor(id, whose)
 
   /**
    * Ends a login at OpenAI and deletes it. Returns whether OpenAI confirmed that, or nothing
