@@ -104,4 +104,28 @@ says "The server has version $B already."
 says "The worker is up to date, so it wasn't restarted."
 look "$folder/after"
 diff "$folder/before" "$folder/after" > "$said" || wrong "a second update changed something"
+
+# As the guide says for hosts without the internet: an image that somebody prepared comes in a file. From here on, this
+# computer reaches nobody, and Docker has nothing of that image but the file.
+works home 'one=$(docker create node:24-alpine) && docker commit "$one" team-tools && docker rm "$one" &&
+  docker save -o team-tools.tar team-tools && docker image rm team-tools'
+as_root home "docker image rm node:24-alpine >/dev/null 2>&1; docker image inspect node:24-alpine team-tools" && wrong "the images are still there"
+as_root home 'card=$(ip -o link | sed -n "s/^[0-9]*: \([^:@]*\).*52:54:00:00:00:0.*/\1/p") && ip link set "$card" down' || wrong "the internet can't be cut"
+fails home "" 'curl -fsS -m 10 https://ghcr.io/v2/'
+forget_asked
+works home 'docker load -i team-tools.tar'
+says "Loaded image: team-tools"
+ask home PATCH "/hosts/$home/machines/$containers" "{\"network\":{\"network\":\"normal\"},
+  \"sandboxes\":{\"backend\":\"docker\",\"image\":\"team-tools\",\"cpuMillis\":500,\"memoryMb\":256}}"
+ask home POST "/machines/$containers/sandboxes" '{"name":"Alone"}'
+alone=$(field .id)
+runs "$alone"
+as_root home "id=\$(docker ps -q --filter label=swarm.sandbox=$alone) && docker inspect -f '{{.Config.Image}}' \$id && docker exec \$id node --version" ||
+  wrong "the sandbox doesn't run without the internet"
+says "team-tools"
+# The host itself starts again without it too.
+as_root home "systemctl restart swarm-worker" || wrong "the worker doesn't restart"
+wait_for "the host is online without the internet" 'is_online home "$home" && [ "$(version_of_worker home)" = "$B" ]'
+runs "$alone"
+! asked "" || wrong "something reached the internet: $(cat "$state/asked")"
 turn_off home
