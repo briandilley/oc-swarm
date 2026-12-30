@@ -271,7 +271,7 @@ async function useTool(name, input) {
   const uuid = randomUUID()
   tell({ type: "user", uuid, parent_tool_use_id: null, message })
   write("user", uuid, message)
-  return result.content.map((part) => part.text ?? "").join("\n")
+  return result.content.map((part) => (part.type === "image" ? `[${part.mimeType} ${part.data}]` : part.text)).join("\n")
 }
 
 /** What the proxy says about a destination. */
