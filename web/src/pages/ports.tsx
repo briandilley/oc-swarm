@@ -3,6 +3,7 @@ import { useEffect, useState } from "react"
 
 import { client, request, type Sandbox, useApi, useChange } from "../api"
 import { Empty, List, Section } from "../parts"
+import { ShareButton, type Sharing } from "./shared-previews"
 
 export type Listening = { ports: { number: number; command: string }[]; more: boolean }
 export type Previews = {
@@ -19,18 +20,17 @@ export type Opened = { id: string; url: string }
 /** How long a browser may take to get to a preview, in milliseconds. */
 export const PATIENCE = 10_000
 
-export function Ports({ sandbox }: { sandbox: Sandbox }) {
+export function Ports({ sandbox, sharing }: { sandbox: Sandbox; sharing: Sharing }) {
   const path = `/sandboxes/${sandbox.id}`
   const { data, error } = useApi<Listening>(`${path}/ports`)
   const all = useApi<Previews>("/previews")
   const previews = all.data
   const elsewhere = useShownElsewhere()
   const [asks, setAsks] = useState<number>()
-  const tabs = useTabs(sandbox.id, () => setAsks(undefined))
+  const tabs = useTabs({ path: `/sandboxes/${sandbox.id}/previews`, sandbox: sandbox.id }, () => setAsks(undefined))
   const { show } = tabs
   const own = previews?.open.filter(({ sandboxId }) => sandboxId === sandbox.id) ?? []
   const close = useChange((id: string) => request("DELETE", `/previews/${id}`))
-
   const listed = data?.ports ?? []
   const waiting = own.filter(({ port }) => !listed.some(({ number }) => number === port))
   const rows = [
@@ -40,7 +40,7 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
   return (
     <Section
       title="Ports"
-      about="Programs in this sandbox that wait for connections, such as a development server. Only you can see this list, and only you can open a preview."
+      about="Programs in this sandbox that wait for connections, such as a development server. Only you can see this list, and only you can open a preview, unless you share it."
     >
       {error ? (
         <Text size="sm">{error.message}</Text>
@@ -62,6 +62,7 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
                       <Badge variant="light" color="green">
                         Open
                       </Badge>
+                      <ShareButton sharing={sharing} port={number} />
                       <Button size="compact-xs" variant="default" aria-label={`Show port ${number}`} onClick={() => show.mutate(number)}>
                         Show
                       </Button>
@@ -71,7 +72,8 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
                     </Group>
                   ) : (
                     previews?.available && (
-                      <Group justify="flex-end">
+                      <Group gap="xs" justify="flex-end">
+                        <ShareButton sharing={sharing} port={number} />
                         <Button size="compact-xs" variant="default" aria-label={`Open port ${number}`} onClick={() => setAsks(number)}>
                           Open
                         </Button>
@@ -143,7 +145,7 @@ export function otherShown(sandbox: string | undefined, previews: { data: Previe
 }
 
 /** Opens previews of a sandbox in tabs. */
-export function useTabs(sandbox: string, done?: () => void) {
+export function useTabs({ path, sandbox }: { path: string; sandbox: string }, done?: () => void) {
   /** Only if the browser didn't let us open a tab. */
   const [link, setLink] = useState<Opened>()
   const [opened, setOpened] = useState<Opened>()
@@ -152,7 +154,7 @@ export function useTabs(sandbox: string, done?: () => void) {
       // Before anything else, because browsers only allow it right after a click.
       const tab = window.open("", "_blank")
       try {
-        const preview = await request<Opened>("POST", `/sandboxes/${sandbox}/previews`, { port })
+        const preview = await request<Opened>("POST", path, { port })
         tellShown(sandbox)
         if (!tab) return setLink(preview)
         tab.opener = null
@@ -255,14 +257,30 @@ function Other({ open }: { open: (port: number) => void }) {
   )
 }
 
-export function Warning(props: { embedded?: boolean; named: boolean; others: string | undefined; busy: boolean; open: () => void; cancel: () => void }) {
+export function Warning(props: {
+  embedded?: boolean
+  /** Who shares it, if someone else does. */
+  by?: string
+  named: boolean
+  others: string | undefined
+  busy: boolean
+  open: () => void
+  cancel?: () => void
+}) {
   const other = useApi<Sandbox>(props.others && `/sandboxes/${props.others}`).data
   const live = useWebSockets()
   return (
     <Stack>
       <Text fw={500}>A preview can reach devices in your home network more easily than a website can.</Text>
       <Points size="sm" spacing="xs">
-        <Points.Item>Only open it if you trust the code in this sandbox that far.</Points.Item>
+        <Points.Item>
+          {props.by ? `Only open it if you trust ${props.by} and the code in their sandbox that far.` : "Only open it if you trust the code in this sandbox that far."}
+        </Points.Item>
+        {props.by && (
+          <Points.Item>
+            It is {props.by}'s real running site. What you submit, change or delete there happens in their sandbox, and they can see it.
+          </Points.Item>
+        )}
         <Points.Item>It shows whatever answers on this port, now or later.</Points.Item>
         <Points.Item>The server passes it on, so whoever runs it could read along. Nothing is recorded.</Points.Item>
         <Points.Item>Don't enter a password there that you use anywhere else, also not the one for this server.</Points.Item>
@@ -290,9 +308,11 @@ export function Warning(props: { embedded?: boolean; named: boolean; others: str
         </Alert>
       )}
       <Group justify="flex-end">
-        <Button variant="default" onClick={props.cancel}>
-          Cancel
-        </Button>
+        {props.cancel && (
+          <Button variant="default" onClick={props.cancel}>
+            Cancel
+          </Button>
+        )}
         <Button loading={props.busy} onClick={props.open}>
           Open preview
         </Button>

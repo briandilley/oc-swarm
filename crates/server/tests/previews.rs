@@ -755,6 +755,208 @@ async fn losing_the_sandbox_cuts_previews_at_once() {
     preview.is_closed().await;
 }
 
+/// Returns the end of the link, which is its secret.
+async fn share(by: &Browser, sandbox: &str, port: u16) -> String {
+    let path = format!("{sandbox}/shared-previews");
+    let answer = done(by.post(&path, json!({ "port": port })).await).await;
+    let link = answer["link"].as_str().unwrap();
+    let (_, secret) = link.split_once("/shared-previews/").unwrap();
+    secret.to_owned()
+}
+
+/// Opens what someone else shared.
+async fn visit(by: &Browser, secret: &str) -> Preview {
+    let link = format!("/preview-links/{secret}");
+    let answer = done(by.post(&link, Value::Null).await).await;
+    let id = answer["id"].as_str().unwrap().to_owned();
+    Preview::follow(id, answer["url"].as_str().unwrap()).await
+}
+
+async fn leads_nowhere(by: &Browser, secret: &str) {
+    let link = format!("/preview-links/{secret}");
+    for answer in [by.get(&link).await, by.post(&link, Value::Null).await] {
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn only_people_with_the_link_open_a_shared_port() {
+    let (home, sandbox) = place().await;
+    let (riley, alex) = (&home.riley, &home.alex);
+    let shares = format!("{sandbox}/shared-previews");
+    let port = json!({ "port": 3000 });
+    // Not theirs to share, not even for an administrator.
+    let answer = alex.post(&shares, port.clone()).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let own = riley.post(&shares, json!({ "port": 3129 })).await;
+    refused(own, StatusCode::CONFLICT).await;
+
+    let secret = share(riley, &sandbox, 3000).await;
+    let link = format!("/preview-links/{secret}");
+    let stranger = Browser::new(&home.server, "");
+    for answer in [
+        stranger.get(&link).await,
+        stranger.post(&link, Value::Null).await,
+    ] {
+        assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+    }
+    leads_nowhere(alex, "guessed").await;
+    let list = riley.json("/shared-previews").await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert!(!list.to_string().contains(&secret));
+    let id = list[0]["id"].as_str().unwrap();
+    // Knowing its ID is not enough.
+    leads_nowhere(alex, id).await;
+    assert_eq!(alex.json("/shared-previews").await, json!([]));
+    let answer = alex.delete(&format!("/shared-previews/{id}")).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let again = riley.post(&shares, port.clone()).await;
+    let problem = refused(again, StatusCode::CONFLICT).await;
+    assert!(problem.contains("shared already"), "{problem}");
+
+    let invitation = alex.json(&link).await;
+    let expected = [
+        ("by", json!("riley")),
+        ("own", json!(false)),
+        ("ready", json!(true)),
+    ];
+    for (name, value) in expected {
+        assert_eq!(invitation[name], value, "{invitation}");
+    }
+    // Looking opens nothing.
+    assert_eq!(alex.json("/previews").await["open"], json!([]));
+    let visit = visit(alex, &secret).await;
+    assert_eq!(visit.get("/", &[]).await.status(), StatusCode::OK);
+    // Nothing else of the sandbox comes with it.
+    for path in ["", "/ports", "/files?path=/", "/terminals"] {
+        let answer = alex.get(&format!("{sandbox}{path}")).await;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    listen(&home, &sandbox, 9000).await;
+    let own = format!("{sandbox}/previews");
+    let other = alex.post(&own, json!({ "port": 9000 })).await;
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+
+    // Using it for longer than the server waits before it notes that isn't use of the sandbox.
+    let busy = visit.busy().await;
+    sleep(Duration::from_secs(12)).await;
+    let noted = "SELECT count(*)::text FROM sandboxes WHERE previewed_at IS NOT NULL";
+    assert_eq!(home.database.text(noted).await, "0");
+
+    // Everyone has a pass of their own, and the owner's preview goes on.
+    let own = Preview::open(riley, &sandbox, 3000).await;
+    assert_ne!(own.cookie, visit.cookie);
+    let through_link = self::visit(riley, &secret).await;
+    assert_eq!(through_link.id, own.id);
+    done(riley.delete(&format!("/shared-previews/{id}")).await).await;
+    cut(busy).await;
+    visit.is_closed().await;
+    leads_nowhere(alex, &secret).await;
+    assert_eq!(through_link.get("/", &[]).await.status(), StatusCode::OK);
+
+    // A new link is for a new share. The old one stays dead, and nobody told administrators.
+    let new = share(riley, &sandbox, 3000).await;
+    leads_nowhere(alex, &secret).await;
+    self::visit(alex, &new).await;
+    let log = alex.json("/audit").await.to_string();
+    assert!(
+        log.contains("riley") && !log.to_lowercase().contains("preview"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn a_shared_port_ends_with_what_it_depends_on() {
+    let (home, sandbox) = place().await;
+    let (riley, alex) = (&home.riley, &home.alex);
+    let secret = share(riley, &sandbox, 3000).await;
+    let link = format!("/preview-links/{secret}");
+
+    // Whoever visits signs out, and only they are cut off.
+    let phone = Browser::new(&home.server, "phone");
+    done(phone.sign_in("alex", PASSWORD).await).await;
+    let on_phone = visit(&phone, &secret).await;
+    let visiting = visit(alex, &secret).await;
+    let busy = on_phone.busy().await;
+    done(phone.post("/sign-out", Value::Null).await).await;
+    cut(busy).await;
+    on_phone.is_closed().await;
+    assert_eq!(visiting.get("/", &[]).await.status(), StatusCode::OK);
+
+    // It works again with the sandbox, but nobody who visits can start that.
+    let busy = visiting.busy().await;
+    done(riley.patch(&sandbox, json!({ "running": false })).await).await;
+    cut(busy).await;
+    home.wait_until(&sandbox, "stopped").await;
+    assert_eq!(alex.json(&link).await["ready"], false);
+    let answer = alex.post(&link, Value::Null).await;
+    let problem = refused(answer, StatusCode::CONFLICT).await;
+    assert!(problem.contains("right now"), "{problem}");
+    assert_eq!(riley.json(&sandbox).await["state"], "stopped");
+    let start = async || {
+        done(riley.patch(&sandbox, json!({ "running": true })).await).await;
+        home.wait_until(&sandbox, "running").await;
+        listen(&home, &sandbox, 3000).await;
+    };
+    start().await;
+    let visiting = visit(alex, &secret).await;
+
+    // Losing the machine ends it for good.
+    let busy = visiting.busy().await;
+    let account = person(alex, "riley").await;
+    set_access(alex, &home.settings, &account, false).await;
+    cut(busy).await;
+    leads_nowhere(alex, &secret).await;
+    set_access(alex, &home.settings, &account, true).await;
+    home.wait_until(&sandbox, "stopped").await;
+    start().await;
+    leads_nowhere(alex, &secret).await;
+    assert_eq!(riley.json("/shared-previews").await, json!([]));
+
+    // So does its time.
+    let secret = share(riley, &sandbox, 3000).await;
+    let days =
+        "SELECT round(extract(epoch FROM ends_at - now()) / 86400)::text FROM shared_previews";
+    assert_eq!(home.database.text(days).await, "7");
+    let visiting = visit(alex, &secret).await;
+    let busy = visiting.busy().await;
+    home.database
+        .run("UPDATE shared_previews SET ends_at = now()")
+        .await;
+    timeout(PATIENCE, end(busy)).await.unwrap();
+    leads_nowhere(alex, &secret).await;
+    assert_eq!(riley.json("/shared-previews").await, json!([]));
+
+    // And its sandbox.
+    let secret = share(riley, &sandbox, 3000).await;
+    let visiting = visit(alex, &secret).await;
+    let busy = visiting.busy().await;
+    done(riley.delete(&sandbox).await).await;
+    cut(busy).await;
+    leads_nowhere(alex, &secret).await;
+}
+
+#[tokio::test]
+async fn visitors_leave_room_for_the_owner() {
+    let (home, sandbox) = place().await;
+    let secret = share(&home.riley, &sandbox, 3000).await;
+    let visiting = visit(&home.alex, &secret).await;
+    let mut all = Vec::new();
+    for _ in 0..32 {
+        all.push(visiting.echoing().await);
+    }
+    let own = Preview::open(&home.riley, &sandbox, 3000).await;
+    let (theirs, own) = tokio::join!(visiting.get("/", &[]), async {
+        let since = Instant::now();
+        (own.get("/", &[]).await.status(), since.elapsed())
+    });
+    assert_eq!(theirs.status(), StatusCode::BAD_GATEWAY);
+    let text = theirs.text().await.unwrap();
+    assert!(text.contains("Too many people"), "{text}");
+    assert_eq!(own.0, StatusCode::OK);
+    assert!(own.1 < Duration::from_secs(5), "{own:?}");
+}
+
 #[tokio::test]
 async fn a_page_with_many_connections_leaves_room_for_the_rest() {
     let (home, sandbox) = place().await;
@@ -789,6 +991,7 @@ async fn a_restored_server_shows_nothing_until_it_is_open() {
     let before = Preview::open(&home.riley, &sandbox, 3000).await;
     let (_, link) = ask(&home.riley, &sandbox, 5173).await;
     let (_, link) = link.split_once("/.swarm-preview/").unwrap();
+    let secret = share(&home.riley, &sandbox, 3000).await;
     let busy = before.busy().await;
     home.server.process.kill().await.unwrap();
     cut(busy).await;
@@ -834,6 +1037,8 @@ async fn a_restored_server_shows_nothing_until_it_is_open() {
     listen(&home, &sandbox, 3000).await;
     let preview = Preview::open(&home.riley, &sandbox, 3000).await;
     assert_eq!(preview.get("/", &[]).await.status(), StatusCode::OK);
+    // Riley may have stopped sharing it after the backup.
+    leads_nowhere(&home.alex, &secret).await;
 }
 
 #[tokio::test]

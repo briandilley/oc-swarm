@@ -29,13 +29,16 @@ use url::Url;
 use uuid::Uuid;
 
 use super::{
-    App, Problem,
+    Address, App, Problem,
     request::{Body, Cookies, Ids},
 };
 use crate::{
     identity::SignedIn,
     opened::NoConnection,
-    previews::{Asked, Now, OPEN, Previews, Second, Target, Within, address_of_preview},
+    previews::{Asked, Now, OPEN, Previews, Second, Target, Wanted, Within, address_of_preview},
+    sandboxes::Denied,
+    shared_previews::{Invitation, Shared},
+    token::Token,
 };
 
 const ENTER: &str = "/.swarm-preview/enter/";
@@ -63,6 +66,10 @@ pub fn router() -> Router<App> {
         .route("/previews/web-socket", get(web_socket))
         .route("/previews/{id}", delete(close))
         .route("/previews/{id}/inside", delete(close_inside))
+        .route("/sandboxes/{id}/shared-previews", post(share))
+        .route("/shared-previews", get(shared))
+        .route("/shared-previews/{id}", delete(stop_sharing))
+        .route("/preview-links/{link}", get(look).post(open_shared))
 }
 
 async fn now(State(previews): State<Previews>, by: SignedIn) -> Json<Now> {
@@ -92,18 +99,94 @@ async fn open(
     uri: Uri,
     Body(open): Body<Open>,
 ) -> Result<Json<Value>, Problem> {
-    let host = super::host(&headers, &uri).unwrap_or_default();
-    let asked = Asked {
-        host,
-        origin: page_that_asks(&headers, host, previews.addresses.secure),
-        within: if open.embedded {
-            Within::Swarm
-        } else {
-            Within::Tab
-        },
+    let within = if open.embedded {
+        Within::Swarm
+    } else {
+        Within::Tab
     };
     let port = open.port.get();
-    let preview = previews.open(&by, sandbox, port, asked).await??;
+    let wanted = Wanted::Own { sandbox, port };
+    show(&previews, &by, wanted, within, (&headers, &uri)).await
+}
+
+/// Only in a tab, because the swarm's page shows nothing of someone else inside it.
+async fn open_shared(
+    State(previews): State<Previews>,
+    by: SignedIn,
+    Path(link): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, Problem> {
+    let link = Token::received(&link);
+    let wanted = Wanted::Shared(&link);
+    show(&previews, &by, wanted, Within::Tab, (&headers, &uri)).await
+}
+
+/// What a link of someone else leads to. It opens nothing, because only a person should do that.
+async fn look(
+    State(previews): State<Previews>,
+    by: SignedIn,
+    Path(link): Path<String>,
+) -> Result<Json<Invitation>, Problem> {
+    let found = previews.shared.look(&by, &Token::received(&link)).await?;
+    found.map(Json).ok_or(Problem::NOT_FOUND)
+}
+
+#[derive(Deserialize)]
+struct Share {
+    port: std::num::NonZeroU16,
+}
+
+async fn share(
+    State(previews): State<Previews>,
+    State(address): State<Address>,
+    by: SignedIn,
+    Ids(sandbox): Ids<Uuid>,
+    Body(share): Body<Share>,
+) -> Result<Json<Value>, Problem> {
+    if previews.addresses.ports.is_empty() {
+        let none = Denied::Unavailable("This server can't show previews.".into());
+        return Err(none.into());
+    }
+    let link = previews.shared.share(&by, sandbox, share.port.get());
+    let link = link.await??;
+    let link = format!("{}shared-previews/{}", address.url, link.reveal());
+    Ok(Json(json!({ "link": link })))
+}
+
+async fn shared(
+    State(previews): State<Previews>,
+    by: SignedIn,
+) -> Result<Json<Vec<Shared>>, Problem> {
+    Ok(Json(previews.shared.of(&by).await?))
+}
+
+async fn stop_sharing(
+    State(previews): State<Previews>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    if previews.shared.stop(&by, id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Problem::NOT_FOUND)
+    }
+}
+
+async fn show(
+    previews: &Previews,
+    by: &SignedIn,
+    wanted: Wanted<'_>,
+    within: Within,
+    (headers, uri): (&HeaderMap, &Uri),
+) -> Result<Json<Value>, Problem> {
+    let host = super::host(headers, uri).unwrap_or_default();
+    let asked = Asked {
+        host,
+        origin: page_that_asks(headers, host, previews.addresses.secure),
+        within,
+    };
+    let preview = previews.open(by, wanted, asked).await??;
     Ok(Json(
         json!({ "id": preview.id, "url": preview.url.as_str() }),
     ))
@@ -654,9 +737,9 @@ fn from_the_preview(request: &Request, origin: &str, web_socket: bool, within: W
 }
 
 const LINK_USED: &str = "This link doesn't work any more. Open the preview again on the page of the \
-    session or its sandbox.";
+    session or its sandbox, or with the link that someone shared with you.";
 const CLOSED: &str = "This preview is closed, or it isn't open in this tab. Open it again on the page of the session \
-    or its sandbox.";
+    or its sandbox, or with the link that someone shared with you.";
 const ONLY_IN_A_TAB: &str = "Your browser can't show the preview here. Choose \"Open in tab\" on the page of \
     the session.";
 /// What our own small pages may do.

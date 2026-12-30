@@ -30,6 +30,7 @@ import type {
 } from "../src/api.ts"
 import type { Listening, Opened, Previews } from "../src/pages/ports.tsx"
 import { agentText, preview } from "./agent-text.ts"
+import type { Shared } from "../src/pages/shared-previews.tsx"
 
 /** When all pictures are taken. */
 export const NOW = "2026-12-28T14:20:00Z"
@@ -564,6 +565,7 @@ const both = {
   [`GET /sandboxes/${SANDBOX.tower}/ports`]: { ports: [], more: false } satisfies Listening,
   [`GET /sandboxes/${SANDBOX.vms}/ports`]: { ports: [{ number: 5173, command: "node" }], more: false } satisfies Listening,
   [`POST /sandboxes/${SANDBOX.vms}/previews`]: { id: PREVIEW, url: SITE } satisfies Opened,
+  "GET /shared-previews": [] satisfies Shared[],
   "GET /delegations": [],
   [`GET /delegations/${PLAN}`]: plan,
   "GET /model-servers": modelServers,

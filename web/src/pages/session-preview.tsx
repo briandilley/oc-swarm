@@ -8,6 +8,7 @@ import { flushSync } from "react-dom"
 import { type OpenSession, Problem, request, useApi, useChange } from "../api"
 import { browserKeepsKeyboard, guardKeyboard } from "../keyboard"
 import { type Listening, type Opened, otherShown, PATIENCE, type Previews, TabTrouble, tellShown, useShownElsewhere, useTabs, Warning } from "./ports"
+import { ShareButton, useSharing } from "./shared-previews"
 
 type Side = "chat" | "preview"
 /** A port that the person chose, and whether for a tab. */
@@ -74,7 +75,7 @@ export function usePreview(session: OpenSession) {
   }
   const [asks, setAsks] = useState<Choice>()
   const elsewhere = useShownElsewhere()
-  const tabs = useTabs(sandbox ?? "", () => setAsks(undefined))
+  const tabs = useTabs({ path: `/sandboxes/${sandbox}/previews`, sandbox: sandbox ?? "" }, () => setAsks(undefined))
 
   const open = previews.data?.open ?? []
   const listed = (!ports.error && ports.data?.ports) || []
@@ -250,6 +251,7 @@ export function BesidePreview(props: { preview: Preview; session: OpenSession; i
 function Panel({ preview, session }: { preview: Preview; session: OpenSession }) {
   const { available, isClosed, listed, ports, show, choose, tabs, wide, view, setView } = preview
   const frame = isClosed ? undefined : preview.frame
+  const sharing = useSharing(preview.sandbox)
   const isListed = listed.some(({ number }) => number === frame?.port)
   const all = [
     ...listed.map(({ number, command }) => ({ value: `${number}`, label: command ? `${number} · ${command}` : `${number}` })),
@@ -293,12 +295,14 @@ function Panel({ preview, session }: { preview: Preview; session: OpenSession })
             >
               Open in tab
             </Button>
+            <ShareButton size="compact-sm" sharing={sharing} port={frame.port} />
           </>
         )}
         <Icon name="Close preview" onClick={preview.close}>
           <IconX size={18} />
         </Icon>
       </Group>
+      {sharing.dialog}
       <TabTrouble tabs={tabs} previews={preview} m="xs" />
       {frame ? (
         <>

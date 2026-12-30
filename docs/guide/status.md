@@ -39,6 +39,7 @@ stand-ins for services that need someone's own account. This page says which is 
 - Previews and phones behind Caddy and nginx
 - A preview next to a session's conversation in Chromium on Linux: a plain HTML page, a new React project with Vite, and a new Expo
   project's web version. Changes of the code appeared by themselves in the last two
+- Sharing a preview with someone else through its link, in Chromium on Linux
 - Requests to a small model in a real Ollama through the server, with tools, but not yet a whole agent's work
 
 ## Tested, but only with a stand-in

@@ -240,6 +240,8 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
         "DELETE FROM sign_ins",
         "DELETE FROM setup_links",
         "DELETE FROM host_codes",
+        // Their owners may have stopped sharing them since.
+        "DELETE FROM shared_previews",
         // Their pages are gone, and nobody can add them to a prompt any more.
         "DELETE FROM prompt_files WHERE prompt_id IS NULL",
         // The server may have used up these logins since. Using one again could end the current one.
