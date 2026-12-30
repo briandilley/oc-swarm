@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::types::Json;
@@ -16,6 +17,7 @@ use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 use crate::{
+    agents::Unwilling,
     hosts::lock_host,
     identity::SignedIn,
     limits::Capacity,
@@ -38,6 +40,8 @@ const LONGEST_LINK: usize = 4000;
 const LONGEST_WHOSE: usize = 100;
 /// How long another daemon may take to say whose account it has. Without that, the person says it.
 const WHOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the person waits for an agent daemon that only starts now, to hear that from it.
+const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long to wait until the daemon knows the models of a new account.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long two agent daemons may take to start and to compare their accounts.
@@ -507,7 +511,8 @@ impl Plans {
             .iter()
             .filter(|one| one.plan_id == this.plan_id && one.login_id != login && one.can_vouch());
         let others: Vec<&Own> = others.collect();
-        let (whose, there) = self.whose(&others).await.unzip();
+        let whose = self.ask_soon(&others, START_TIMEOUT, Whose::read).await?;
+        let (whose, there) = whose.unzip();
         let body = json!({ "address": address, "whose": whose });
         let told: Told = match self.ask_chatgpt(agent, login, "finish", &body).await {
             Ok(told) => serde_json::from_value(told)?,
@@ -602,7 +607,7 @@ impl Plans {
         let compare = async {
             loop {
                 for (from, to) in [(&ones, &others), (&others, &ones)] {
-                    if let Some((whose, _)) = self.whose(from).await
+                    if let Ok((whose, _)) = self.ask_each(from, Whose::read).await
                         && let Some(same) = self.is_for(to, &whose).await
                     {
                         return same;
@@ -651,16 +656,54 @@ impl Plans {
         Ok(unsure.unwrap_or_default())
     }
 
-    /// Whose account these logins of one plan are for, as the first daemon says that can, and which
-    /// one that is. Older ones can't, and one that is offline isn't asked.
-    async fn whose<'a>(&self, logins: &[&'a Own]) -> Option<(Whose, &'a Own)> {
+    /// What the first daemon says that can, of those with these logins of one plan, and which login
+    /// that is. Otherwise the daemons that are silent. One that is offline isn't asked.
+    async fn ask_each<'a, T>(
+        &self,
+        logins: &[&'a Own],
+        read: fn(&Value) -> Option<T>,
+    ) -> Result<(T, &'a Own), Vec<Uuid>> {
+        let mut silent = Vec::new();
         for one in logins {
-            let told = self.ask_about(one, "whose", &Value::Null).await;
-            if let Some(whose) = told.as_ref().and_then(Whose::read) {
-                return Some((whose, one));
+            if !self.hosts.is_online(one.host_id) {
+                continue;
+            }
+            match self.ask_about(one, "whose", &Value::Null).await {
+                Some(told) => {
+                    if let Some(told) = read(&told) {
+                        return Ok((told, one));
+                    }
+                }
+                None => silent.push(one.agent_id),
             }
         }
-        None
+        Err(silent)
+    }
+
+    /// The same, but also waits for one that was woken and only starts now.
+    async fn ask_soon<'a, T>(
+        &self,
+        logins: &[&'a Own],
+        limit: Duration,
+        read: fn(&Value) -> Option<T>,
+    ) -> sqlx::Result<Option<(T, &'a Own)>> {
+        let ask = async {
+            loop {
+                let silent = match self.ask_each(logins, read).await {
+                    Ok(told) => return Ok(Some(told)),
+                    Err(silent) => silent,
+                };
+                // Without room on its host, it wasn't woken.
+                let query = "SELECT EXISTS (SELECT 1 FROM active_agents WHERE id = ANY($1))";
+                let query = sqlx::query_scalar(query).bind(silent);
+                let starts: bool = query.fetch_one(&self.pool).await?;
+                if !starts {
+                    return Ok(None);
+                }
+                sleep(Duration::from_secs(1)).await;
+            }
+        };
+        timeout(limit, ask).await.unwrap_or(Ok(None))
     }
 
     /// Whether these logins of one plan are for this account, as the first daemon says that can.
@@ -675,8 +718,8 @@ impl Plans {
         None
     }
 
-    /// Asks the agent daemon of a login something about its account, or returns nothing if it
-    /// can't say that.
+    /// Asks the agent daemon of a login something about its account. Returns null if it can't say
+    /// that, such as an older one, and nothing if it doesn't answer.
     async fn ask_about(&self, one: &Own, what: &str, body: &Value) -> Option<Value> {
         if !self.hosts.is_online(one.host_id) {
             return None;
@@ -685,11 +728,13 @@ impl Plans {
         let asked = self.agents.sign_in(one.agent_id, &path, body);
         let error = match timeout(WHOSE_TIMEOUT, asked).await {
             Ok(Ok(told)) => return Some(told),
-            Ok(Err(error)) => format!("{error:#}"),
-            Err(_) => "it takes too long".into(),
+            Ok(Err(error)) => error,
+            Err(_) => anyhow!("it takes too long"),
         };
+        let is_silent = !error.is::<Unwilling>();
+        let error = format!("{error:#}");
         tracing::info!(agent = %one.agent_id, error, "can't ask whose ChatGPT account this is");
-        None
+        (!is_silent).then_some(Value::Null)
     }
 
     /// Waits until the daemon has said that a login works, or it is gone.

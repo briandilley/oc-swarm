@@ -4,6 +4,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     convert::Infallible,
+    fmt,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -475,7 +476,7 @@ impl Agents {
             let answer = self.0.send(&agent, path, body).await?;
             let status = answer.status();
             if status != StatusCode::OK {
-                bail!("it answered with {status}");
+                bail!(Unwilling(status));
             }
             read(answer, LONGEST_LINE).await
         };
@@ -554,6 +555,18 @@ impl Agents {
         self.0.folders.look(host).await
     }
 }
+
+/// A daemon that runs, but doesn't do what it was asked, such as an older one.
+#[derive(Debug)]
+pub struct Unwilling(StatusCode);
+
+impl fmt::Display for Unwilling {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        write!(out, "it answered with {}", self.0)
+    }
+}
+
+impl std::error::Error for Unwilling {}
 
 /// Instead of the reason, which can quote the answer.
 fn damaged() -> anyhow::Error {
