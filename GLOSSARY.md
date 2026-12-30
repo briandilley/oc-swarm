@@ -93,7 +93,7 @@ _Avoid_: Quota
 
 **Sandbox backend**: An operator-configured way for a **Host worker** to create, run, and stop **Sandboxes**.
 
-**Directly on the host**: How **Sandboxes** of a **Machine** can run without a container or virtual machine. Each has an account of the computer that is made only for it, and shares Linux and the network with everything there. It protects least, so an **Administrator** has to confirm it for each **Host**.
+**Directly on the host**: How **Sandboxes** of a **Machine** can run without a container or virtual machine. Each has an account of the computer to itself, and shares Linux or macOS and the network with everything there. It protects least, so an **Administrator** has to confirm it for each **Host**.
 _Avoid_: Native, bare metal, local
 
 **Image**: The files a new **Sandbox** starts with, such as a Linux system with tools. Containers download theirs. For virtual machines, an **Administrator** prepares them on the **Host**.

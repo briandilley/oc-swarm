@@ -83,7 +83,7 @@ flowchart LR
   end
 ```
 
-Each sandbox has an account of the computer that is made only for it. An administrator installs the
+On Linux, each sandbox has an account of the computer that is made only for it. An administrator installs the
 small program once, and it takes requests only from the worker. As with virtual machines, everything in
 a sandbox ends when its connection closes. The files stay.
 
@@ -92,6 +92,10 @@ shares Linux and the network with the whole computer. It reaches everything ther
 `127.0.0.1`, and everything there reaches it. So the page of the host asks an administrator to confirm that
 first. [ADR 0054](adr/0054-sandboxes-directly-on-a-host-have-an-account-each.md) says what is kept apart
 and what isn't.
+
+On a Mac, launchd starts the program for each connection. An account there is only ever used again for the same
+person, because macOS lets no program delete it, and nothing limits its memory or processors.
+[ADR 0067](adr/0067-accounts-on-a-mac-stay-with-one-person.md) says more.
 
 Agents work the same way with all three kinds of sandboxes, and so do the pages and OpenCode. The agent
 daemon itself always runs in a container next to them, so a host needs Docker for agents. All sandboxes
@@ -906,8 +910,8 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Changes are compared with a copy in the daemon](adr/0018-compare-changes-with-a-copy-in-the-daemon.md)
 - [Virtual machines are small and have one connection](adr/0019-small-virtual-machines-with-one-connection.md)
 - [Sandboxes directly on a host have an account each](adr/0054-sandboxes-directly-on-a-host-have-an-account-each.md)
-- [Accounts on a Mac stay with one person](adr/0067-accounts-on-a-mac-stay-with-one-person.md), which no Mac offers yet
-- [An agent on a Mac runs under a profile of macOS](adr/0068-an-agent-on-a-mac-runs-under-a-profile-of-macos.md), the same
+- [Accounts on a Mac stay with one person](adr/0067-accounts-on-a-mac-stay-with-one-person.md)
+- [An agent on a Mac runs under a profile of macOS](adr/0068-an-agent-on-a-mac-runs-under-a-profile-of-macos.md), which no Mac offers yet
 - [The plugin comes from npm too](adr/0070-the-plugin-comes-from-npm-too.md), published by the same workflow as everything else
 - [Repositories only give agents text](adr/0020-repositories-only-give-agents-text.md)
 - [Interrupted work waits for its owner](adr/0021-interrupted-work-waits-for-its-owner.md)

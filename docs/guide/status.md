@@ -53,6 +53,9 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 ## Not tried yet
 
+- [Sandboxes directly on a Mac](mac.md#sandboxes-directly-on-the-mac) as `oc-swarm host --macos-sandboxes` sets them up, and an agent that builds
+  an iPhone app in one. Their parts were tried on one Mac with Xcode 26.3: building, testing and tapping through a small app in such an account, and a
+  copy of the program that makes the accounts. Signing with a certificate from Apple and a real iPhone weren't
 - Installing a stable version, or updating to one. None is out yet
 - Linux computers with an ARM processor, as a server or a host. Each version has downloads for them. Of those, the
   server has only run on a Mac, and the program was only installed with Homebrew
@@ -64,7 +67,8 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 ## Planned
 
-- [Mac tools for building iPhone apps](https://github.com/briandilley/oc-swarm/issues/51)
+- [Agents directly on a Mac](https://github.com/briandilley/oc-swarm/issues/51), without Docker, and
+  [virtual machines with macOS](https://github.com/briandilley/oc-swarm/issues/107)
 - [Windows computers as hosts](https://github.com/briandilley/oc-swarm/issues/52) and
   [Windows virtual machines](https://github.com/briandilley/oc-swarm/issues/58)
 - [Sandboxes that connect to each other](https://github.com/briandilley/oc-swarm/issues/62)

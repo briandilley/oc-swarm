@@ -44,6 +44,7 @@ service `swarm-worker`. It also gets the image `swarm-tools`, which sandboxes ca
 | `--ca-file /path/to/authority.pem` | Instead of `--fingerprint`, for a server with a certificate from your own authority |
 | `--no-tools` | Doesn't get the image `swarm-tools` |
 | `--join-again` | Joins with a new code, although the computer is a host already. The page adds this after **Create a new code** |
+| `--macos-sandboxes` | Only on a Mac: also gets what [sandboxes directly on it](mac.md#sandboxes-directly-on-the-mac) need, such as for Xcode |
 
 **From a copy of the source,** such as to [build everything yourself](from-source.md#build-it-yourself) or for a host
 [without the internet](from-source.md#without-the-internet), the page has other commands under **From a copy of the source**.

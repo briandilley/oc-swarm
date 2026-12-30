@@ -93,7 +93,8 @@ a Linux computer like any other. We haven't tried this on Windows.
 
 ### Mac
 
-A Mac with Apple silicon can be a host for Linux containers. **Agents can't use Xcode there yet.**
+A Mac with Apple silicon can be a host for Linux containers. For Xcode, it can also have
+[sandboxes directly on the Mac](mac.md#sandboxes-directly-on-the-mac).
 
 1. Install Docker there, and see that the Mac doesn't go to sleep. [Use a Mac as a host](mac.md#before-you-start) says how.
 2. Then follow the steps for Linux above. The page shows the same commands for a Mac. Run them **without `sudo`**, as the user who runs

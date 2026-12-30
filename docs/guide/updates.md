@@ -83,8 +83,8 @@ those that are here keep theirs. An image of your own [stays as it is](hosts.md#
 
 To let work finish first, press **Start draining** on the host's page, and **Stop draining** after the update.
 
-This doesn't update the program for sandboxes directly on the host. [Sandboxes directly on a host](directly-on-a-host.md) says how to do
-that. It doesn't change images for virtual machines either. To make a newer one, run the command in
+On Linux, this doesn't update the program for sandboxes directly on the host. [Sandboxes directly on a host](directly-on-a-host.md) says how to
+do that. On a Mac, it does. It doesn't change images for virtual machines either. To make a newer one, run the command in
 [Virtual machines](virtual-machines.md) again.
 
 ## The plugin

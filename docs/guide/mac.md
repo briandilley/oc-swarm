@@ -1,8 +1,8 @@
 # Use a Mac as a host
 
-A Mac with Apple silicon and Docker can be a host too. Its sandboxes are Linux containers, as on any other host. **They
-can't use Xcode, so agents can't build iPhone apps there yet.** [Virtual machines](virtual-machines.md)
-and sandboxes [directly on the host](directly-on-a-host.md) also need a Linux host.
+A Mac with Apple silicon and Docker can be a host too. Its sandboxes are Linux containers, as on any other host. **For Xcode and
+iPhone apps, it can also have [sandboxes directly on the Mac](#sandboxes-directly-on-the-mac)**, once you set that up.
+[Virtual machines](virtual-machines.md) still need a Linux host.
 
 ## Before you start
 
@@ -36,14 +36,14 @@ and sandboxes [directly on the host](directly-on-a-host.md) also need a Linux ho
    about 175 MB. The host's page says **Online**.
 4. macOS may say that a background item was added. Leave that on, or the worker won't start any more.
 
-**If it says "macOS finds no way to the server",** macOS may keep the app that you typed the command in out of your network. Open System Settings,
-**Privacy & Security**, **Local Network**, and turn that app on, such as Terminal. Then run the same command again. The code wasn't used, so it
-still works until its hour is over.
+**If it says "macOS finds no way to the server",** check the address first. If you didn't type the command in Terminal, but in another app such as
+iTerm, macOS may keep that app out of your network. Open System Settings, **Privacy & Security**, **Local Network**, and turn it on. Then run the
+same command again. The code wasn't used, so it still works until its hour is over.
 
 Then [add a machine](hosts.md#add-a-machine), with the image `swarm-tools`.
 
 If something is missing, it says what before it changes anything. If anything ends it in the middle, run it again.
-[Its options](hosts.md#add-a-host) are the same as on Linux.
+[All its options](hosts.md#add-a-host) are in the guide for hosts.
 
 **What it does:** it puts the worker into `/usr/local/lib/swarm-worker`, and what the host knows into `/var/lib/swarm-worker`, which only you
 can read. macOS starts the worker with the Mac, as the service `swarm-worker`, and again whenever it ends.
@@ -66,7 +66,8 @@ commands that put the old service away. Run them, and then `oc-swarm host`. It s
   oc-swarm update
   ```
 
-  Containers go on meanwhile. Agents that are at work stop, and wait for their owner's next prompt. If the new worker doesn't reach the server
+  Containers go on meanwhile. Agents that are at work stop, and wait for their owner's next prompt. Sandboxes directly on the Mac start
+  again: their files stay, but what ran in them ends. If the new worker doesn't reach the server
   within 30 seconds, the one from before comes back.
 - **To stop it** until the Mac starts again: `sudo launchctl bootout system/swarm-worker`. To start it earlier:
 
@@ -83,7 +84,9 @@ commands that put the old service away. Run them, and then `oc-swarm host`. It s
 oc-swarm host --remove
 ```
 
-It shows what stays, such as the image `swarm-tools`, and how to delete that too.
+It shows what stays, such as the image `swarm-tools`, and how to delete that too. Accounts of sandboxes directly on the Mac
+stay as well, because macOS lets no program delete them. If it says that the worker still deletes sandboxes, wait some minutes and run it again.
+Otherwise, their files stay too.
 
 ## What we tried
 
@@ -99,33 +102,83 @@ a Mac with it yet.**
 **To build the worker yourself,** run `./deploy/host` in a copy of the source instead, with `--build`. That needs Apple's command line tools
 (`xcode-select --install`), Rust with `rustup`, and Node 24 or newer. We haven't tried that whole way yet.
 
-## Sandboxes and agents directly on a Mac
+## Sandboxes directly on the Mac
 
-Agents that work directly on a Mac are [planned](https://github.com/briandilley/oc-swarm/issues/51). Before you let those of several people share
-one, check for yourself whether [Apple's license for macOS](https://www.apple.com/legal/sla/docs/macOSSequoia.pdf) allows that. It says that "only one user may
-use the Apple Software at a time", with exceptions.
+In these, agents use the Mac's own tools. They can build iPhone apps with Xcode, and test them in a simulator. Each sandbox gets an account of
+its own on that Mac. The agent itself stays in its container, so the Mac still needs Docker.
 
-**When they come,** each sandbox gets an account of its own on that Mac. macOS doesn't let a program delete accounts, so
-one is emptied after its sandbox, and only the same person gets it again. This is what an administrator then has to know:
+**This keeps less apart than containers do, so only use it for people and projects you trust.** It is off until you set it up and
+turn it on.
 
+Before you let agents of several people share a Mac, check for yourself whether
+[Apple's license for macOS](https://www.apple.com/legal/sla/docs/macOSSequoia.pdf) allows that. It says that "only one user may use
+the Apple Software at a time", with exceptions.
+
+### Set it up
+
+1. Install Xcode, open it once, and let it install what it asks for. Under **Xcode > Settings > Components**, get the simulator for iOS that
+   it offers. Sandboxes can't download that themselves. Without it, Xcode refuses to build for iPhones at all.
+2. Run this as the user who runs Docker, **without `sudo`** before it. The host and its server need 0.1.0-beta.13 or newer:
+
+   ```sh
+   oc-swarm host --macos-sandboxes
+   ```
+
+   It installs a small program that makes the accounts, and asks for your password for that.
+   [Its own page](../../crates/accounts/README.md) says what it can do and what it never does.
+3. On the host's page, press **Turn on** at **Sandboxes directly on this host**, after you read what it means.
+4. Press **Add machine**, and choose **macOS** as its system. On its page, choose **Directly on the host** for its sandboxes, and the normal
+   network.
+
+**How much they get:** there can be 20 of these sandboxes. Those that run get half of the Mac's memory together, without what Docker may use, and
+half of its cores. The command shows these numbers. To change them, use `sudo nano /etc/swarm-accounts.conf`. That counts at once, and updates
+never change it.
+
+**Updates** of the host also bring this program. If you go back to 0.1.0-beta.12 after that, the host still offers these
+sandboxes, but never agents.
+
+**To stop it,** press **Turn off** on the host's page. The files of the sandboxes stay until their owners delete them.
+
+### What agents can do there
+
+| | |
+| --- | --- |
+| Build an app for a simulator, or for an iPhone without signing it | Works |
+| Unit tests, and tests that tap through the app, in a simulator | Works |
+| Sign with a certificate that you made yourself | Works, but the keychain has to be unlocked after each start of the sandbox, with `security unlock-keychain` |
+| Sign with a certificate from Apple, or install on a real iPhone | Not tried |
+
+We tried that on one Mac with macOS 15.6 and Xcode 26.3, with one small app, in accounts like those of the sandboxes. **Nobody has done it
+through the swarm yet.**
+
+### What to know before you turn it on
+
+- **macOS doesn't limit the memory or the processor time of these sandboxes.** The size of a machine only counts when the swarm decides
+  whether another sandbox may start. A single one can slow down the whole Mac, and nothing ends it by itself. Stop it on the page then.
+- **Builds in several sandboxes at once slow the whole Mac down.** They have a lower priority, so that whoever works on the Mac comes first.
+  Simulators don't have that, because macOS starts them.
+- **They reach every folder that is open to everybody,** such as `/Users/Shared`, folders on other disks, and home folders that somebody has
+  opened. What everybody may change there, they can change too.
+- **They always have the normal network.** So they reach the internet, your home network, and services that only listen on the Mac's `127.0.0.1`.
+- **If the Mac gets its users from a directory service,** such as LDAP, make sure that nobody there has a number from 70000 to 99999.
+  They could open the files of sandboxes.
+
+macOS doesn't let a program delete accounts. So one is emptied after its sandbox, and only the same person gets it again:
+
+- **Something can get from one project of a person into another one of theirs.** A few folders of macOS stay in the account, and nobody can check
+  that they are empty.
 - **Running a Mac app with Apple's App Sandbox uses the account up.** macOS makes a folder for each such app, and
   nobody can delete it or check what is in it. So once that sandbox is deleted, nobody gets its account again. All apps
   from Apple's App Store for Macs have the App Sandbox, and Xcode turns it on for new Mac apps. We tried this with such a
-  folder, but not with a real app.
-- **Apps for iPhones in a simulator don't do that.** We tried it with one small app in a simulator with iOS 18.0.
+  folder, but not with a real app. Apps for iPhones in a simulator don't do that.
 - **Somebody else can use it up too,** if a sandbox opens a folder in `/tmp`, `/var/tmp` or `/Users/Shared` for everybody. What
   other people put in there isn't deleted, and then nobody gets the account again.
 - **So can a locked link.** If an agent or a program in the sandbox locks a link with `chflags -h uchg`, nobody gets the account
   again. Other locked files are fine. We don't know of a tool that does this by itself.
-- **macOS doesn't limit the memory or the processor time of these sandboxes.** The size of a machine only counts when the swarm decides
-  whether another sandbox may start. A single one can slow down the whole Mac, and nothing ends it by itself. Stop it on the page then.
-- **An agent takes an account too,** if the Mac has no Docker. It counts towards what this Mac's settings allow, like a sandbox. It
-  only reaches the AI services that its owner connected, and sandboxes can't read its files, also not those of the same person. Where
-  Docker works, a new agent gets a container instead.
-- **Claude Code can take as much memory as it wants there.** For an agent directly on a Mac, the size on the host's page only limits
-  the part of OpenCode.
-- **It depends on a tool that Apple calls deprecated.** macOS keeps an agent to those services with `sandbox-exec`. If an update of macOS changes
-  that, agents don't start on this Mac, and their owners read why.
-- **Used-up accounts count towards the most that this Mac's settings allow.** The page of the host says how many there are, and how
+- **Empty accounts count towards the most that this Mac's settings allow.** If Alex once had 20 of these sandboxes and deleted them all,
+  Riley can't make one. The page doesn't warn about that.
+- **Used-up accounts count too.** The page of the host says how many there are, and how
   many more can be made, as soon as one is used up.
 - **Only a person can remove them,** in Terminal on the Mac itself. We haven't tried that yet, so the commands aren't here.
+
+**Agents can't run directly on a Mac yet,** without Docker. That's [planned](https://github.com/briandilley/oc-swarm/issues/51).
