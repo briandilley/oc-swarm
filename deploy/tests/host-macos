@@ -147,7 +147,12 @@ rm "$here/daemons/other.plist"
 mkdir "$here/own"; cp "$here/worker/swarm-worker" "$here/own/"
 "$here/own/swarm-worker" run 2>/dev/null & own=$!
 mkdir "$state"
-sleep 1
+# macOS looks at a new program before it runs, which can take longer than a second.
+tries=0
+until ps -axww -o pid=,args= | grep -qE "^ *$own [^ ]*/swarm-worker run"; do
+  [ $tries -lt 60 ] || { echo "WRONG: the worker didn't start"; exit 1; }
+  sleep 0.5; tries=$((tries + 1))
+done
 fails "A worker runs here that this script didn't start: process $own" '' $server
 kill $own; wait $own 2>/dev/null || :
 rm -r "$state"
