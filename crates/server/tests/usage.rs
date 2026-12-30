@@ -119,6 +119,7 @@ async fn administrators_and_their_owner_see_the_same_totals() {
     let mut line = rest(json!(1.0), true, [212, 47, 10, 14, 6]);
     line["id"] = riley_path.rsplit('/').next().unwrap().into();
     line["username"] = "riley".into();
+    line["bot"] = false.into();
     assert_eq!(total(&alex, "riley").await, line);
 
     // Choosing another time zone shows no day that isn't over in the old one.
