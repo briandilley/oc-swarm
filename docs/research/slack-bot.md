@@ -25,7 +25,7 @@ thread how far it is, and ends with a pull request. "Swarm Tag" is only a workin
 | Code | One GitHub repository for each channel |
 | What it may do there | **Read only**, **Pull requests** (default) or **Merge too** |
 | Commands | **Always ask**, **Ask outside a list** (default, and the list starts empty) or **Never ask** |
-| Who can allow a command | People and groups that an administrator names |
+| Who can allow a command | People in Slack that an administrator names |
 | What people see | One message that changes as it goes, then a summary and the link |
 | Sandbox | One for each thread, deleted after 7 days without use, with a warning in the thread before |
 | Cost | A daily limit of tokens for each channel, and a limit of threads at work at once |
@@ -88,13 +88,11 @@ People in Slack need no account in the swarm. The server knows them by their ID 
 
 | | Default | An administrator can change it to |
 | --- | --- | --- |
-| Give it work, steer it, stop it | Everyone in the channel | Certain people and groups |
-| Allow a command | Nobody, until someone is named | Certain people and groups, or everyone in the channel |
+| Give it work, steer it, stop it | Everyone in the channel | Certain people |
+| Allow a command | Nobody, until someone is named | Certain people, or everyone in the channel |
 
-**Groups are Slack's own user groups**, such as `@backend-team`. They need a [paid plan at Slack](https://docs.slack.dev/reference/methods/usergroups.list).
-Without one, the page says so, and an administrator names single people. The swarm's groups contain people with an account in
-the swarm, and nothing says who they are in Slack. The server asks Slack who is in a group when somebody clicks. If Slack
-doesn't answer, the click doesn't count.
+An administrator picks single people from the workspace. There are no groups: the swarm's own contain people with an account
+in the swarm, and nothing says who they are in Slack.
 
 The server looks for guests and shared channels before each task, not only when a channel is turned on. Slack marks
 [guests](https://docs.slack.dev/reference/objects/user-object) with `is_restricted`, and
@@ -148,7 +146,7 @@ Each needs an ADR before the code.
 | Today | For the bot |
 | --- | --- |
 | Only its owner sees and steers a session ([0005](../adr/0005-copy-session-history-to-the-server.md)) | Everyone in the channel, through Slack. Still nobody on the web page, also no administrator |
-| Only the owner allows commands ([0016](../adr/0016-agents-ask-before-they-run-commands.md)) | People and groups who are named. An administrator can turn asking off |
+| Only the owner allows commands ([0016](../adr/0016-agents-ask-before-they-run-commands.md)) | People who are named. An administrator can turn asking off |
 | The server never keeps the private key of a GitHub App ([0031](../adr/0031-each-person-has-their-own-github-app.md)) | It keeps this one, encrypted. Whoever takes over the server can change every repository of the bot |
 | Usage limits nothing, because people control their daemons ([0028](../adr/0028-count-usage-from-opencodes-log.md)) | Nobody controls the bot's daemon, so its numbers can count. They arrive after each answer, so a task can go a little over |
 | Only personal sandboxes sleep ([0045](../adr/0045-unused-sandboxes-sleep.md)) | The bot's sleep too, and are deleted after 7 days |
@@ -164,7 +162,7 @@ Each needs an ADR before the code.
 ## In which order
 
 1. The bot as a user, its settings page, and answers in Slack without a repository
-2. Questions about commands, with people and groups
+2. Questions about commands, and who may answer them
 3. The GitHub App, clones, pushes through the server, and pull requests
 4. Limits, sleeping and deleting
 5. Merging
