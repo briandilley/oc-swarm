@@ -63,16 +63,21 @@ any other.
 
 ## How a mention travels
 
-1. Slack sends the event through a WebSocket that the server opened (Slack's "Socket Mode"). So the server needs no
-   public address.
+1. Slack sends the event through a WebSocket that the server opened
+   ([Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode)). So the server needs no public address. Slack ends each
+   connection every few hours, and the server opens the next one before that.
 2. The server saves the event with its ID, and only then confirms it to Slack, which expects that within
    3 seconds. An event that arrives twice counts once.
 3. It checks the workspace, the channel, the person, and the limits. If something forbids it, it says so in the thread.
 4. For a new thread, it creates a session with a new sandbox and a clone of the channel's repository. A reply in a
    thread with a session is a prompt for it, without another mention.
-5. The agent works as in any session. The server changes one message in the thread, not more often than Slack allows.
+5. The agent works as in any session. The server changes one message in the thread. Slack allows
+   [about 50 changes a minute](https://docs.slack.dev/reference/methods/chat.update) for the whole workspace, so all threads
+   share them, and each changes every few seconds at most.
 
-What Slack sends while the server is off may be lost. Riley then has to write again.
+If nobody confirms an event, Slack [tries again](https://docs.slack.dev/apis/events-api#retries) at once, after 1 minute and after
+5 more. An app can also ask for hourly tries for a day ("Delayed Events"), which ours should. After a longer outage, Riley has to
+write again.
 
 Whatever goes to Slack first passes through `redact.rs`, as the history does. Slack keeps its own copy, which the
 swarm can't delete. The settings page says so.
@@ -86,11 +91,15 @@ People in Slack need no account in the swarm. The server knows them by their ID 
 | Give it work, steer it, stop it | Everyone in the channel | Certain people and groups |
 | Allow a command | Nobody, until someone is named | Certain people and groups, or everyone in the channel |
 
-**Groups are Slack's own user groups**, such as `@backend-team`. The swarm's groups contain people with an account in
+**Groups are Slack's own user groups**, such as `@backend-team`. They need a [paid plan at Slack](https://docs.slack.dev/reference/methods/usergroups.list).
+Without one, the page says so, and an administrator names single people. The swarm's groups contain people with an account in
 the swarm, and nothing says who they are in Slack. The server asks Slack who is in a group when somebody clicks. If Slack
 doesn't answer, the click doesn't count.
 
-The server looks for guests and shared channels before each task, not only when a channel is turned on.
+The server looks for guests and shared channels before each task, not only when a channel is turned on. Slack marks
+[guests](https://docs.slack.dev/reference/objects/user-object) with `is_restricted`, and
+[channels shared with others](https://docs.slack.dev/reference/objects/conversation-object) with `is_ext_shared` or
+`is_pending_ext_shared`.
 
 ## Commands
 
@@ -98,7 +107,8 @@ A command is what the agent types into a terminal, such as `npm install`. Today 
 ([ADR 0016](../adr/0016-agents-ask-before-they-run-commands.md)).
 
 The thread shows the whole command with **Allow once**, **Allow for this thread** and **Refuse**. One that is too long
-to show is refused, as today. The first valid click counts, and the message then says whose it was.
+to show is refused, as today. A block of text at Slack has at most
+[3,000 characters](https://docs.slack.dev/reference/block-kit/blocks/section-block). The first valid click counts, and the message then says whose it was.
 
 The list saves clicks, and isn't a border: `npm test` runs whatever the repository says. The borders are:
 
@@ -108,22 +118,27 @@ The list saves clicks, and isn't a border: `npm test` runs whatever the reposito
 
 ## GitHub
 
-An administrator makes one GitHub App for the bot and chooses its repositories at GitHub. Pull requests come from the app,
+An administrator makes one GitHub App for the bot, in their own account or
+[in an organization](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest), and chooses its
+repositories at GitHub. Pull requests come from the app,
 so Riley needs no access to GitHub.
 
 At GitHub, pushing a branch and merging need the same permission, "Contents: write"
 ([GitHub's list](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)). So a sandbox that
 could push could also merge, whatever our settings say. Therefore:
 
-- The sandbox only gets a login that can read the channel's repository.
+- The sandbox only gets a login that can read the channel's repository. GitHub makes such logins for
+  [certain repositories and permissions](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app),
+  and they end after an hour.
 - `git push` goes through the worker to the server. It reads which branches the push changes, and passes it on only if all are the
   thread's own, such as `swarm/fix-login-3f2a`. It never passes on tags or deletions.
 - The agent asks for a pull request, or a merge, with a tool of the daemon. The server looks at the setting each time, and
   then does it itself. Even with **Merge too**, only the thread's own pull request can be merged, and GitHub's rules
   for the branch still count.
 
-Pushing a branch can start GitHub Actions, which may have secrets of the repository. The agent could have changed
-what they run. The app doesn't get the permission to change workflows, but a workflow that runs `npm test` runs the agent's code.
+Pushing a branch can start GitHub Actions, which may have secrets of the repository. For an app, that happens
+[without anyone approving it](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+The agent could have changed what they run. The app doesn't get the permission to change workflows, but a workflow that runs `npm test` runs the agent's code.
 The page has to warn about this.
 
 ## What this changes in earlier decisions
@@ -157,12 +172,9 @@ Each needs an ADR before the code.
 Each comes with its tests, guide and ADR. Slack and GitHub are stand-ins in tests, so `docs/guide/status.md` says "only with a
 stand-in" until someone tries it for real.
 
-## Still to check
+## Still to try
 
-Slack's and GitHub's documentation wasn't fully readable while this was written.
+The rest comes from Slack's and GitHub's documentation, read on 30 December 2026. Nothing was tried.
 
-- How often Slack lets an app change a message
-- Whether Slack's user groups need a paid plan there. Without them, an administrator can only name people
-- What exactly tells guests and people of other companies apart
-- Whether the form that fills in a new GitHub App also works for an organization
+- Whether Slack's later tries also count for a server that wasn't connected at all. Its page describes them for ordinary web addresses
 - Whether a push can be passed on while it arrives, without keeping it on the server
