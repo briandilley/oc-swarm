@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::{io, time::Duration};
+use std::{fs, io, os::unix::fs::MetadataExt, time::Duration};
 
 use axum::body::Bytes;
 use futures_util::{StreamExt, stream};
@@ -12,13 +12,16 @@ use hyper::body::Frame;
 use reqwest::{Body, StatusCode, header};
 use serde_json::{Value, json};
 use support::{
-    Server,
+    PATIENCE, Server,
     browser::{Browser, audit, done, person, refused, send_file, sent_file, set_access},
     command,
     home::{Home, id},
 };
 use tempfile::NamedTempFile;
-use tokio::{sync::oneshot, time::sleep};
+use tokio::{
+    sync::oneshot,
+    time::{sleep, timeout},
+};
 use uuid::Uuid;
 
 const KEY: &str = "sk-planted-0123456789";
@@ -55,14 +58,20 @@ async fn home() -> Home {
     home
 }
 
-async fn waiting(home: &Home) -> (String, String) {
-    let database = &home.database;
-    let files = database.count("prompt_files").await;
-    (files, database.count("prompt_file_parts").await)
-}
-
-fn count(files: &str, parts: &str) -> (String, String) {
-    (files.into(), parts.into())
+/// Waits until the server has so many files, and the contents of so many.
+async fn has(home: &Home, files: usize, contents: usize) {
+    let folder = home.database.waiting_files();
+    let mut found = (String::new(), 0);
+    let expected = (files.to_string(), contents);
+    let settled = async {
+        while found != expected {
+            sleep(Duration::from_millis(20)).await;
+            let files = home.database.count("prompt_files").await;
+            found = (files, fs::read_dir(&folder).unwrap().count());
+        }
+    };
+    let settled = timeout(PATIENCE, settled).await.is_ok();
+    assert!(settled, "{found:?} instead of {expected:?}");
 }
 
 #[tokio::test]
@@ -75,26 +84,38 @@ async fn files_wait_encrypted_and_go_with_their_prompt() {
         sent_file(riley, "planted name.log", contents.clone()).await,
         sent_file(riley, "empty", "").await,
     ];
-    assert_eq!(waiting(&home).await, count("2", "3"));
-    let readable = "SELECT count(*)::text FROM prompt_file_parts
-         WHERE position('planted '::bytea IN contents) > 0";
-    assert_eq!(home.database.text(readable).await, "0");
+    has(&home, 2, 2).await;
+    // Only the folder has them, and nobody can read them there.
+    let mut sizes = Vec::new();
+    for file in fs::read_dir(home.database.waiting_files()).unwrap() {
+        let path = file.unwrap().path();
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        let kept = fs::read(&path).unwrap();
+        assert!(!kept.windows(8).any(|part| part == b"planted "));
+        sizes.push(kept.len());
+    }
+    sizes.sort();
+    // Three parts, which each get a little longer.
+    assert_eq!(sizes, [0, contents.len() + 3 * 29]);
+    assert_eq!(home.database.count("prompt_file_parts").await, "0");
 
     let added = done(riley.post("/sessions", with(&new, &files)).await).await;
     let session = format!("/sessions/{}", added["id"].as_str().unwrap());
     let kept = "SELECT string_agg(name, ', ' ORDER BY position) FROM prompt_files
          WHERE prompt_id IS NOT NULL";
     assert_eq!(home.database.text(kept).await, "planted name.log, empty");
-    // Taking back the prompt also takes back its files.
+    // Taking back the prompt also takes back its files. Their contents are gone before the next one.
     done(riley.post(&format!("{session}/stop"), json!({})).await).await;
-    assert_eq!(waiting(&home).await, count("0", "0"));
+    assert_eq!(home.database.count("prompt_files").await, "0");
 
     let file = sent_file(riley, "planted name.log", contents).await;
+    has(&home, 1, 1).await;
     let prompt = json!({ "text": "And this", "files": [file] });
     done(riley.post(&format!("{session}/prompts"), prompt).await).await;
-    assert_eq!(waiting(&home).await, count("1", "3"));
     done(riley.delete(&session).await).await;
-    assert_eq!(waiting(&home).await, count("0", "0"));
+    assert_eq!(home.database.count("prompt_files").await, "0");
+    sent_file(riley, "planted", "").await;
+    has(&home, 1, 1).await;
     let events = format!("{:?}", audit(&home.alex).await);
     assert!(!events.contains("planted") && !home.server.log().contains("planted"));
 }
@@ -117,6 +138,8 @@ async fn a_prompt_arrives_with_all_of_its_files_or_not_at_all() {
         .header(header::CONTENT_LENGTH, 2 * MB)
         .body(in_parts(parts));
     assert!(cut_off.send().await.is_err());
+    // What arrived of it goes at once.
+    has(&home, 1, 1).await;
 
     let mut prompt = with(&new, &[whole, lost]);
     prompt["promptId"] = json!(Uuid::new_v4());
@@ -142,7 +165,7 @@ async fn a_prompt_arrives_with_all_of_its_files_or_not_at_all() {
     assert!(started.0 == started.1 && started.1 == started.2);
     assert_eq!(create().await, started.0);
     assert_eq!(riley.json("/sessions").await.as_array().unwrap().len(), 1);
-    assert_eq!(waiting(&home).await, count("2", "3"));
+    has(&home, 2, 2).await;
 
     // Only the last attempt counts, even if one from before still goes on.
     let (file, (go_on, wait)) = (Uuid::new_v4(), oneshot::channel::<()>());
@@ -236,11 +259,54 @@ async fn files_have_limits() {
     let full = send_file(riley, Uuid::new_v4(), "more", half).await;
     let reason = refused(full, StatusCode::CONFLICT).await;
     assert!(reason.starts_with("Up to 100 MB"), "{reason}");
-    // Those that no prompt came for make room after an hour.
-    let earlier = "UPDATE prompt_files SET created_at = now() - interval '61 minutes'";
-    home.database.run(earlier).await;
+    // Those that no prompt came for make room after an hour. The others stay as long as their prompt.
+    let later = "UPDATE prompt_files SET waits_until = waits_until - interval '1 hour'";
+    home.database.run(later).await;
     sent_file(riley, "more", "x").await;
-    assert_eq!(waiting(&home).await, count("11", "11"));
+    has(&home, 11, 11).await;
+}
+
+/// How often a session says that a prompt was taken back, and whether it still waits for a place.
+async fn taken_back(home: &Home, session: &str) -> String {
+    let asked = format!(
+        "SELECT (SELECT count(*) FROM session_entries WHERE session_id = s.id
+                 AND entry->>'type' = 'dropped') || ' ' || (waits_since IS NOT NULL)
+         FROM sessions s WHERE id = '{session}'"
+    );
+    home.database.text(&asked).await
+}
+
+/// Prompts that wait for a place go on after a restore. A backup has no files, except one from
+/// when they were in the database.
+#[tokio::test]
+async fn a_restore_takes_back_prompts_whose_files_are_gone() {
+    let mut home = home().await;
+    let riley = &home.riley;
+    let new = new_session(&home, riley).await;
+    let mut sessions = Vec::new();
+    for files in [&["gone"][..], &["inside"], &["empty"], &[]] {
+        let mut sent = Vec::new();
+        for name in files {
+            let contents = if *name == "empty" { "" } else { "x" };
+            sent.push(sent_file(riley, name, contents).await);
+        }
+        let added = done(riley.post("/sessions", with(&new, &sent)).await).await;
+        sessions.push(added["id"].as_str().unwrap().to_owned());
+    }
+    home.server.process.kill().await.unwrap();
+    let wait = "UPDATE sessions SET waits_since = now(), waits_for = 'draining'";
+    home.database.run(wait).await;
+    home.database.keep_files_inside().await;
+    let gone =
+        "DELETE FROM prompt_file_parts USING prompt_files WHERE id = file_id AND name = 'gone'";
+    home.database.run(gone).await;
+    home.database.finish_restore().await;
+    for (session, expected) in sessions
+        .iter()
+        .zip(["1 false", "0 true", "0 true", "0 true"])
+    {
+        assert_eq!(taken_back(&home, session).await, expected);
+    }
 }
 
 /// Without the key, nobody can read them any more, and a prompt says little without its files.
@@ -279,7 +345,7 @@ async fn a_new_encryption_key_drops_prompts_with_files() {
     home.server = Server::run(again).await;
     home.server.wait_for_ready(200).await;
 
-    assert_eq!(waiting(&home).await, count("0", "0"));
+    has(&home, 0, 0).await;
     let shown = home.riley.json(&session).await;
     let texts: Vec<_> = shown["waiting"].as_array().unwrap().iter().collect();
     assert!(

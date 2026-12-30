@@ -16,7 +16,17 @@ the model can do. Pictures are also shown to the AI, which is the only way for i
   that is sent again after a lost connection counts once, and never with half of its files.
 - Files wait with their prompt while the host is away or the sandbox starts. The server encrypts
   them in parts of 1 MB, like other secrets, and deletes the contents once they are in the
-  sandbox or the prompt is taken back. A file that no prompt names goes after an hour.
+  sandbox, or within a minute after the prompt is taken back. A file that no prompt names goes an
+  hour after it arrived.
+- **They wait in a volume that only the server has, and not in the database.** There, each byte
+  would also be in the database's log and in every backup that is made meanwhile. The database
+  only knows the names, sizes and prompts. In the volume, each attempt to send a file has a random
+  name. The server never has more than a few parts of a file in memory.
+- Once a minute, the server deletes whatever in the volume belongs to no file in the database.
+  So nothing that deletes a prompt, a session or a person has to think of the volume.
+- Servers before this kept the contents in the database. When the server starts, it moves them. Each
+  goes from the database only once it is on the disk, so this can be interrupted and run again.
+  Prompts with files wait until it is done.
 - The sandbox helper writes them to `.swarm-files/<prompt>/<name>` in the session's folder. The
   prompt goes to the agent only after that. The folder has a `.gitignore` for all of it, so Git
   and the session's changes don't show it. If the project has something of that name, the folder
@@ -67,8 +77,10 @@ the model can do. Pictures are also shown to the AI, which is the only way for i
 - A prompt can have 10 files and 20 MB. Larger files go through the file explorer. Up to 100 MB
   of a person's files can wait. An upload that stands still for 30 seconds ends, and it starts
   over when it is sent again.
-- Files that wait are also in backups of the database. They are encrypted there, and the 100 MB
-  for each person keep that small.
+- Backups don't have the files that wait. So a restore takes back the prompts that wait with files,
+  also those that would otherwise keep their place in line, and says to add the files again.
+- An upgrade that fails goes back to the database from before, which nothing was moved out of. If
+  the new version had sent a file to its sandbox by then, its prompt is taken back with a reason.
 - A file that arrives in the sandbox just as its prompt is taken back stays there until the
   session is deleted.
 - Deleting a session deletes its files, with its folder.

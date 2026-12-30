@@ -12,7 +12,8 @@ use std::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use support::{
-    browser::{Browser, PASSWORD, add, choice, done},
+    browser::{Browser, PASSWORD, add, choice, done, sent_file},
+    files_inside,
     home::docker,
     installation::{Container, Ended, Installation},
     keeper::Keeper,
@@ -473,6 +474,70 @@ async fn a_failed_upgrade_goes_back_to_the_version_from_before() {
     let upgraded = home.run("upgrade", &["backups"]).await;
     assert!(upgraded.worked, "{}", upgraded.text);
     assert_eq!(home.names_of_hosts(&alex).await, ["Tower"]);
+}
+
+/// Servers from before kept files that wait in the database. Moving them must lose none, also if the
+/// new version only fails after that.
+#[tokio::test]
+async fn an_upgrade_moves_files_that_wait_and_going_back_loses_none() {
+    let (home, alex) = Installation::with_alex().await;
+    sent_file(&alex, "notes", vec![7; 3000]).await;
+    let folder = home.path("stand-in/waiting-files");
+    let all = || {
+        let files = fs::read_dir(&folder)
+            .unwrap()
+            .map(|file| file.unwrap().path());
+        let files = files.map(|path| (fs::read(&path).unwrap(), path));
+        files.collect::<Vec<_>>()
+    };
+    let kept = all();
+    assert_eq!(kept.len(), 1);
+    let inside = async || {
+        for sql in files_inside(&folder) {
+            home.sql("swarm", &sql).await;
+        }
+    };
+
+    // This one moves the file, loses it and ends. Nobody finds it at the right port.
+    inside().await;
+    let server = env!("CARGO_BIN_EXE_swarm-server");
+    let ends = format!(
+        "#!/bin/sh\n[ $# = 0 ] || exec {server} \"$@\"\nSWARM_LISTEN=127.0.0.1:0 {server} &\n\
+         until {} -c 'SELECT count(*) FROM prompt_file_parts' |\n\
+         grep -qx 0; do sleep 0.1; done\nkill -9 $!\nrm \"$SWARM_WAITING_FILES\"/*-*\ntouch {}\nexit 1\n",
+        home.psql(),
+        home.path("moved").display(),
+    );
+    home.write("ends", &ends);
+    let executable = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(home.path("ends"), executable).unwrap();
+    home.write("stand-in/next", home.path("ends").to_str().unwrap());
+    let failed = home.run("upgrade", &["backups"]).await;
+    assert!(
+        !failed.worked && failed.text.contains("version from before runs again"),
+        "{}",
+        failed.text
+    );
+    assert!(home.path("moved").exists(), "{}", failed.text);
+    assert!(all() == kept);
+
+    inside().await;
+    home.next_version("");
+    sleep(Duration::from_millis(1100)).await;
+    let upgraded = home.run("upgrade", &["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
+    assert!(all() == kept);
+    let left = "SELECT count(*) FROM prompt_file_parts";
+    assert_eq!(home.sql("swarm", left).await, "0");
+
+    // From now on, a backup doesn't grow with them, and says so.
+    sent_file(&alex, "large", vec![7; 5 << 20]).await;
+    sleep(Duration::from_millis(1100)).await;
+    let made = home.run("backup", &["backups"]).await;
+    let wait = "files of prompts that still wait";
+    assert!(made.worked && made.text.contains(wait), "{}", made.text);
+    let size = fs::metadata(home.backups().last().unwrap()).unwrap().len();
+    assert!(size < 2 << 20, "{size}");
 }
 
 /// It changes the database, does everything else that a script asks for, and ends whenever it should run.

@@ -2,7 +2,8 @@
 //! the agent. Nothing in here ever logs a name.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    io::ErrorKind,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -15,7 +16,10 @@ use swarm_protocol::{
     v1::{HelperRequest, PromptFile, helper_reply::Body, helper_request::Body as Request},
 };
 use tokio::{
-    sync::Notify,
+    fs::File,
+    io::{AsyncReadExt, AsyncWriteExt},
+    runtime::Handle,
+    sync::{Notify, SetOnce},
     time::{sleep, timeout},
 };
 use uuid::Uuid;
@@ -27,7 +31,8 @@ use crate::{
     identity::SignedIn,
     redact::Keys,
     sandboxes::Denied,
-    vault::Vault,
+    vault::{LONGER, Vault},
+    waiting_files::Folder,
     zip::Names,
 };
 
@@ -46,7 +51,7 @@ const PART: usize = 1 << 20;
 const SENT_AGAIN: &str = "This file was sent again.";
 const UNREADABLE: &str = "The server can't read its files any more.";
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(5);
-const LOOK_EVERY: Duration = Duration::from_secs(10 * 60);
+const LOOK_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct PromptFiles(Arc<Inner>);
@@ -54,6 +59,9 @@ pub struct PromptFiles(Arc<Inner>);
 struct Inner {
     pool: PgPool,
     vault: Arc<Vault>,
+    folder: Folder,
+    /// Once everything is in the folder that was in the database before.
+    moved: SetOnce<()>,
     /// How many uploads each person has right now.
     busy: Mutex<HashMap<Uuid, usize>>,
     /// The prompts whose files go to a sandbox right now, or why they couldn't.
@@ -126,8 +134,18 @@ pub struct NewFile {
 struct Begun {
     /// Not the one that its page or device chose, which someone else's may have chosen too.
     id: Uuid,
-    /// Differs each time it is sent.
+    /// Differs each time it is sent. Its contents have this name in the folder.
     attempt: Uuid,
+}
+
+/// A file that its sandbox may not have yet.
+#[derive(sqlx::FromRow)]
+struct Waiting {
+    id: Uuid,
+    attempt: Uuid,
+    name: String,
+    bytes: i32,
+    saved: bool,
 }
 
 /// Says what a part belongs to, so that it can't be used anywhere else.
@@ -136,23 +154,95 @@ fn part_of(file: Uuid, owner: Uuid, number: i32) -> String {
 }
 
 impl PromptFiles {
-    /// Also deletes what nobody sent, as long as the server runs.
-    pub fn new(pool: PgPool, vault: Arc<Vault>) -> Self {
-        let cleaned = pool.clone();
-        tokio::spawn(async move {
-            loop {
-                sleep(LOOK_EVERY).await;
-                if let Err(error) = delete_unsent(&cleaned).await {
-                    tracing::warn!(%error, "can't delete files that were never sent");
-                }
-            }
-        });
+    pub fn new(pool: PgPool, vault: Arc<Vault>, folder: Folder) -> Self {
         Self(Arc::new(Inner {
             pool,
             vault,
+            folder,
+            moved: SetOnce::new(),
             busy: Mutex::default(),
             going: Mutex::default(),
         }))
+    }
+
+    /// Moves files from the database to the folder, where servers before this one kept them.
+    /// Prompts with files wait for this. If something ends it in between, it can run again.
+    pub async fn move_here(&self) -> anyhow::Result<()> {
+        // Nobody goes on with an upload to the server from before.
+        sqlx::query(
+            "DELETE FROM prompt_file_parts USING prompt_files WHERE id = file_id AND NOT complete",
+        )
+        .execute(&self.0.pool)
+        .await?;
+        let files: Vec<Uuid> =
+            sqlx::query_scalar("SELECT DISTINCT file_id FROM prompt_file_parts ORDER BY 1")
+                .fetch_all(&self.0.pool)
+                .await?;
+        for file in files {
+            let mut change = self.0.pool.begin().await?;
+            // Someone may send it again or take it back right now.
+            let attempt: Option<Uuid> =
+                sqlx::query_scalar("SELECT attempt FROM prompt_files WHERE id = $1 FOR UPDATE")
+                    .bind(file)
+                    .fetch_optional(&mut *change)
+                    .await?;
+            let Some(attempt) = attempt else { continue };
+            let mut contents = self.0.folder.write(attempt).await?;
+            for number in 0.. {
+                let part: Option<Vec<u8>> = sqlx::query_scalar(
+                    "SELECT contents FROM prompt_file_parts WHERE file_id = $1 AND number = $2",
+                )
+                .bind(file)
+                .bind(number)
+                .fetch_optional(&mut *change)
+                .await?;
+                let Some(part) = part else { break };
+                // As it is, because it is encrypted for the same file.
+                contents.write_all(&part).await?;
+            }
+            // Before it goes from the database.
+            self.0.folder.finish(contents).await?;
+            sqlx::query("DELETE FROM prompt_file_parts WHERE file_id = $1")
+                .bind(file)
+                .execute(&mut *change)
+                .await?;
+            change.commit().await?;
+        }
+        let _ = self.0.moved.set(());
+        Ok(())
+    }
+
+    /// Deletes what nobody needs any more, as long as the server runs.
+    pub async fn look_after(self) {
+        loop {
+            if let Err(error) = self.clean().await {
+                let error = format!("{error:#}");
+                tracing::warn!(error, "can't delete files that nobody needs");
+            }
+            sleep(LOOK_EVERY).await;
+        }
+    }
+
+    /// Deletes files that nobody sent, and contents that belong to no file any more, such as after
+    /// their prompt was taken back.
+    async fn clean(&self) -> anyhow::Result<()> {
+        // Before the question below, because a file is in the database before it is in here.
+        let names = self.0.folder.names().await?;
+        sqlx::query("DELETE FROM prompt_files WHERE prompt_id IS NULL AND waits_until < now()")
+            .execute(&self.0.pool)
+            .await?;
+        let needed: HashSet<Uuid> = sqlx::query_scalar(
+            "SELECT attempt FROM prompt_files WHERE saved_as IS NULL AND attempt = ANY($1)",
+        )
+        .bind(&names)
+        .fetch_all(&self.0.pool)
+        .await?
+        .into_iter()
+        .collect();
+        for name in names.iter().filter(|name| !needed.contains(name)) {
+            self.0.folder.remove(*name).await?;
+        }
+        Ok(())
     }
 
     /// Those of a prompt that are all in its sandbox.
@@ -206,15 +296,9 @@ impl PromptFiles {
     }
 
     async fn put_all(&self, hosts: &Hosts, ready: &Ready) -> Result<(), Failed> {
-        #[derive(sqlx::FromRow)]
-        struct Row {
-            id: Uuid,
-            name: String,
-            bytes: i32,
-            saved: bool,
-        }
-        let files: Vec<Row> = sqlx::query_as(
-            "SELECT id, name, bytes, saved_as IS NOT NULL AS saved FROM prompt_files
+        self.0.moved.wait().await;
+        let files: Vec<Waiting> = sqlx::query_as(
+            "SELECT id, attempt, name, bytes, saved_as IS NOT NULL AS saved FROM prompt_files
              WHERE prompt_id = $1 ORDER BY position",
         )
         .bind(&ready.prompt)
@@ -238,7 +322,7 @@ impl PromptFiles {
             streams::write(&mut stream, &request).await?;
             let mut unreadable = None;
             let answer = {
-                let parts = self.read(file.id, ready.owner);
+                let parts = self.read(file, ready.owner);
                 let mut parts = Box::pin(parts.map_err(|failed| unreadable = Some(failed)));
                 fill(stream, &mut parts).await
             };
@@ -246,45 +330,66 @@ impl PromptFiles {
                 return Err(failed);
             }
             let path = place(answer, file.bytes as u64, &ready.prompt, &name)?;
-            let mut change = self.0.pool.begin().await?;
             sqlx::query("UPDATE prompt_files SET saved_as = $2 WHERE id = $1")
                 .bind(file.id)
                 .bind(path)
-                .execute(&mut *change)
+                .execute(&self.0.pool)
                 .await?;
-            sqlx::query("DELETE FROM prompt_file_parts WHERE file_id = $1")
-                .bind(file.id)
-                .execute(&mut *change)
-                .await?;
-            change.commit().await?;
+            self.0.folder.remove(file.attempt).await?;
         }
         Ok(())
     }
 
     /// The contents of a file, one part after the other.
-    fn read(&self, file: Uuid, owner: Uuid) -> impl Stream<Item = Result<Bytes, Failed>> {
-        let part = async move |number: i32| -> Result<Option<Bytes>, Failed> {
-            let (exists, part): (bool, Option<Vec<u8>>) = sqlx::query_as(
-                "SELECT EXISTS (SELECT 1 FROM prompt_files WHERE id = $1),
-                     (SELECT contents FROM prompt_file_parts WHERE file_id = $1 AND number = $2)",
-            )
-            .bind(file)
-            .bind(number)
-            .fetch_one(&self.0.pool)
-            .await?;
-            let Some(part) = part else {
-                return if exists { Ok(None) } else { Err(Failed::Gone) };
-            };
-            let of = part_of(file, owner, number);
-            match self.0.vault.decrypt_bytes(&part, &of) {
-                Ok(part) => Ok(Some(part.into())),
-                Err(_) => Err(Failed::Refused(UNREADABLE.into())),
-            }
-        };
-        try_unfold((0, part), async |(number, part)| {
-            let next = part(number).await?;
-            Ok(next.map(|contents| (contents, (number + 1, part))))
+    fn read(&self, file: &Waiting, owner: Uuid) -> impl Stream<Item = Result<Bytes, Failed>> {
+        try_unfold((0, None), move |(number, mut contents)| async move {
+            let part = self.read_part(file, owner, number, &mut contents).await?;
+            Ok(part.map(|part| (part, (number + 1, contents))))
         })
+    }
+
+    async fn read_part(
+        &self,
+        file: &Waiting,
+        owner: Uuid,
+        number: i32,
+        contents: &mut Option<File>,
+    ) -> Result<Option<Bytes>, Failed> {
+        // Its prompt can be taken back while this goes on.
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM prompt_files WHERE id = $1)")
+                .bind(file.id)
+                .fetch_one(&self.0.pool)
+                .await?;
+        if !exists {
+            return Err(Failed::Gone);
+        }
+        let left = (file.bytes as usize).saturating_sub(number as usize * PART);
+        if left == 0 {
+            return Ok(None);
+        }
+        let mut part = vec![0; left.min(PART) + LONGER];
+        let read = async {
+            let contents = match contents {
+                Some(contents) => contents,
+                None => contents.insert(self.0.folder.read(file.attempt).await?),
+            };
+            contents.read_exact(&mut part).await
+        };
+        let unreadable = || Err(Failed::Refused(UNREADABLE.into()));
+        match read.await {
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::UnexpectedEof) =>
+            {
+                return unreadable();
+            }
+            read => read?,
+        };
+        let of = part_of(file.id, owner, number);
+        match self.0.vault.decrypt_bytes(&part, &of) {
+            Ok(part) => Ok(Some(part.into())),
+            Err(_) => unreadable(),
+        }
     }
 
     fn going(&self) -> MutexGuard<'_, HashMap<String, Option<String>>> {
@@ -298,14 +403,17 @@ impl PromptFiles {
         new: NewFile,
         mut parts: impl Stream<Item = Result<Bytes, axum::Error>> + Unpin,
     ) -> anyhow::Result<Result<(), Denied>> {
-        let _place = match self.take_place(by.user_id) {
+        let mut place = match self.take_place(by.user_id) {
             Ok(place) => place,
             Err(denied) => return Ok(Err(denied)),
         };
+        self.clean().await?;
         let file = match self.begin(by, &new).await? {
             Ok(file) => file,
             Err(denied) => return Ok(Err(denied)),
         };
+        place.begun = Some(file);
+        let mut contents = self.0.folder.write(file.attempt).await?;
         let mut part = Vec::new();
         let (mut number, mut total) = (0, 0);
         loop {
@@ -325,7 +433,7 @@ impl PromptFiles {
                 let (now, later) = rest.split_at(PART - part.len());
                 part.extend(now);
                 rest = later;
-                if !self.keep(by, file, number, &part).await? {
+                if !self.keep(by, file, number, &part, &mut contents).await? {
                     return Ok(Denied::unavailable(SENT_AGAIN));
                 }
                 part.clear();
@@ -336,24 +444,28 @@ impl PromptFiles {
         if total != new.bytes {
             return Ok(Denied::unavailable("This file changed while it was sent."));
         }
-        if !part.is_empty() && !self.keep(by, file, number, &part).await? {
+        if !part.is_empty() && !self.keep(by, file, number, &part, &mut contents).await? {
             return Ok(Denied::unavailable(SENT_AGAIN));
         }
-        let complete =
-            sqlx::query("UPDATE prompt_files SET complete = true WHERE id = $1 AND attempt = $2")
-                .bind(file.id)
-                .bind(file.attempt)
-                .execute(&self.0.pool)
-                .await?;
+        self.0.folder.finish(contents).await?;
+        // Its hour starts now.
+        let complete = sqlx::query(
+            "UPDATE prompt_files SET complete = true, waits_until = now() + interval '1 hour'
+             WHERE id = $1 AND attempt = $2",
+        )
+        .bind(file.id)
+        .bind(file.attempt)
+        .execute(&self.0.pool)
+        .await?;
         if complete.rows_affected() == 0 {
             return Ok(Denied::unavailable(SENT_AGAIN));
         }
+        place.begun = None;
         Ok(Ok(()))
     }
 
     /// Makes room for a file, and forgets what arrived of it before.
     async fn begin(&self, by: &SignedIn, new: &NewFile) -> sqlx::Result<Result<Begun, Denied>> {
-        delete_unsent(&self.0.pool).await?;
         let mut change = self.0.pool.begin().await?;
         // Unlike most changes, two of the same person's have to wait for each other here, or
         // both would get the last room.
@@ -380,7 +492,7 @@ impl PromptFiles {
             "INSERT INTO prompt_files (id, chosen_id, owner_id, name, bytes, attempt)
              VALUES (gen_random_uuid(), $1, $2, $3, $4, $5)
              ON CONFLICT (owner_id, chosen_id) DO UPDATE SET name = $3, bytes = $4, attempt = $5,
-                 complete = false, created_at = now()
+                 complete = false, waits_until = now() + interval '1 hour'
              WHERE prompt_files.prompt_id IS NULL
              RETURNING id",
         )
@@ -394,6 +506,7 @@ impl PromptFiles {
         let Some(id) = begun else {
             return Ok(Denied::unavailable("This file was sent already."));
         };
+        // While the server starts, there may still be contents of an attempt from before.
         sqlx::query("DELETE FROM prompt_file_parts WHERE file_id = $1")
             .bind(id)
             .execute(&mut *change)
@@ -409,20 +522,34 @@ impl PromptFiles {
         file: Begun,
         number: i32,
         part: &[u8],
+        contents: &mut File,
     ) -> anyhow::Result<bool> {
-        let of = part_of(file.id, by.user_id, number);
-        // The lock keeps a new attempt from starting in between.
-        let kept = sqlx::query(
-            "INSERT INTO prompt_file_parts (file_id, number, contents)
-             SELECT id, $3, $4 FROM prompt_files WHERE id = $1 AND attempt = $2 FOR SHARE",
+        // It may be slow, and nothing deletes it while it goes on.
+        let latest = sqlx::query(
+            "UPDATE prompt_files SET waits_until = now() + interval '1 hour'
+             WHERE id = $1 AND attempt = $2",
         )
         .bind(file.id)
         .bind(file.attempt)
-        .bind(number)
-        .bind(self.0.vault.encrypt_bytes(part, &of)?)
         .execute(&self.0.pool)
         .await?;
-        Ok(kept.rows_affected() == 1)
+        if latest.rows_affected() == 0 {
+            return Ok(false);
+        }
+        let of = part_of(file.id, by.user_id, number);
+        let part = self.0.vault.encrypt_bytes(part, &of)?;
+        contents.write_all(&part).await?;
+        Ok(true)
+    }
+
+    /// Forgets what arrived of a file that never will as a whole.
+    async fn discard(&self, file: Begun) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM prompt_files WHERE id = $1 AND attempt = $2 AND NOT complete")
+            .bind(file.id)
+            .bind(file.attempt)
+            .execute(&self.0.pool)
+            .await?;
+        self.clean().await
     }
 
     fn take_place(&self, person: Uuid) -> Result<Place, Denied> {
@@ -434,7 +561,11 @@ impl PromptFiles {
             )));
         }
         *count += 1;
-        Ok(Place(self.clone(), person))
+        Ok(Place {
+            files: self.clone(),
+            person,
+            begun: None,
+        })
     }
 
     fn busy(&self) -> MutexGuard<'_, HashMap<Uuid, usize>> {
@@ -443,16 +574,31 @@ impl PromptFiles {
 }
 
 /// One of the uploads that a person can have at once.
-struct Place(PromptFiles, Uuid);
+struct Place {
+    files: PromptFiles,
+    person: Uuid,
+    /// What it sends, until all of it is here.
+    begun: Option<Begun>,
+}
 
 impl Drop for Place {
     fn drop(&mut self) {
-        let mut busy = self.0.busy();
-        if let Some(count) = busy.get_mut(&self.1) {
+        let mut busy = self.files.busy();
+        if let Some(count) = busy.get_mut(&self.person) {
             *count -= 1;
             if *count == 0 {
-                busy.remove(&self.1);
+                busy.remove(&self.person);
             }
+        }
+        // Also if the connection is gone, which ends this without an answer.
+        if let (Some(begun), Ok(runtime)) = (self.begun, Handle::try_current()) {
+            let files = self.files.clone();
+            runtime.spawn(async move {
+                if let Err(error) = files.discard(begun).await {
+                    let error = format!("{error:#}");
+                    tracing::warn!(error, "can't delete what arrived of a file");
+                }
+            });
         }
     }
 }
@@ -513,16 +659,6 @@ fn names<'a>(all: impl Iterator<Item = &'a str>) -> Vec<String> {
     all.map(name).collect()
 }
 
-async fn delete_unsent(pool: &PgPool) -> sqlx::Result<()> {
-    sqlx::query(
-        "DELETE FROM prompt_files
-         WHERE prompt_id IS NULL AND created_at < now() - interval '1 hour'",
-    )
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 /// Gives files to a new prompt of the same person. Otherwise says why not. Then roll back.
 pub async fn claim(
     change: &mut PgConnection,
@@ -566,7 +702,8 @@ pub async fn claim(
 pub async fn lose_all(change: &mut PgConnection) -> sqlx::Result<()> {
     let prompts: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT DISTINCT session_id, p.id FROM session_prompts p
-             JOIN prompt_files f ON prompt_id = p.id JOIN prompt_file_parts ON file_id = f.id
+             JOIN prompt_files f ON prompt_id = p.id
+         WHERE saved_as IS NULL AND bytes > 0
          ORDER BY 1, 2",
     )
     .fetch_all(&mut *change)

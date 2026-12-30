@@ -98,6 +98,11 @@ pub struct Settings {
     #[arg(long, env = "SWARM_BUILDER")]
     pub builder: Option<PathBuf>,
 
+    /// Folder where files of prompts wait until they are in their sandbox, encrypted. It is only for
+    /// that, and backups don't have it
+    #[arg(long, env = "SWARM_WAITING_FILES")]
+    pub waiting_files: Option<PathBuf>,
+
     #[command(subcommand)]
     pub task: Option<Task>,
 

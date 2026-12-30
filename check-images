@@ -64,6 +64,15 @@ for image in "$SWARM_IMAGE" "$SWARM_BUILDER_IMAGE"; do
   docker volume rm "$name" >/dev/null
 done
 
+# Nor may it matter for files that wait. Going back after an upgrade starts an image without that folder, and
+# then the volume belongs to root until the server's own comes again.
+for image in "$SWARM_BUILDER_IMAGE" "$SWARM_IMAGE"; do
+  docker create --name "$name" -v "$name:/run/waiting-files" "$image" >/dev/null
+  docker rm "$name" >/dev/null
+done
+docker run --rm --network none -v "$name:/run/waiting-files" "$SWARM_BUILDER_IMAGE" touch /run/waiting-files/file
+docker volume rm "$name" >/dev/null
+
 if [ "$(uname)" != Linux ]; then
   echo "SKIPPED: building another version of OpenCode, because a container can't use a socket of a Mac."
   exit

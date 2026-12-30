@@ -31,6 +31,7 @@ program() {
     DATABASE_URL="$(echo "$url" | sed "s|@[^/]*/|@$database/|")" \
     DATABASE_PASSWORD_FILE=secrets/database-password \
     SWARM_ENCRYPTION_KEY_FILE="$key" SWARM_CERTIFICATE_KEY_FILE=secrets/certificate-key \
+    SWARM_WAITING_FILES="$STAND_IN/waiting-files" \
     "$(cat "$images/$image")" "$@"
 }
 url=postgres://swarm@socket/swarm

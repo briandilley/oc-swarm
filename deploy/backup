@@ -100,8 +100,8 @@ echo
 echo "Restoring needs encryption key $number, which isn't in there. Keep that somewhere else,"
 echo "such as in a password manager. To see it: $do_backup --show-key"
 echo
-echo "Also not in there: the files in sandboxes and people's logins for Claude and ChatGPT, which"
-echo "are on their hosts$([ -z "$(setting SWARM_TLS_CERT)" ] || echo ", and your own certificate with its key")."
+echo "Also not in there: files of prompts that still wait for their agent, and the files in sandboxes"
+echo "and people's logins for Claude and ChatGPT, which are on their hosts$([ -z "$(setting SWARM_TLS_CERT)" ] || echo ", and your own certificate with its key")."
 if [ -n "$usual" ]; then
   echo
   # ./restore has a number here that keeps all of them.

@@ -1,6 +1,6 @@
 //! What agents get of the files that people add to prompts.
 
-use std::{collections::HashSet, io::Write};
+use std::{collections::HashSet, fs, io::Write};
 
 use super::*;
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -28,8 +28,22 @@ impl Place {
     }
 
     /// Whether the server still has something of a file.
-    async fn waits(&self) -> bool {
-        self.home.database.count("prompt_file_parts").await != "0"
+    fn waits(&self) -> bool {
+        let folder = self.home.database.waiting_files();
+        fs::read_dir(folder).unwrap().count() != 0
+    }
+
+    /// Changes the only file that waits.
+    fn damage(&self, contents: Option<&[u8]>) {
+        let folder = self.home.database.waiting_files();
+        let [file] = &fs::read_dir(folder).unwrap().collect::<Vec<_>>()[..] else {
+            panic!("there isn't one file");
+        };
+        let path = file.as_ref().unwrap().path();
+        match contents {
+            Some(contents) => fs::write(path, contents).unwrap(),
+            None => fs::remove_file(path).unwrap(),
+        }
     }
 }
 
@@ -55,7 +69,7 @@ async fn an_agent_gets_the_files_of_a_prompt() {
     for expected in ["planted line", "3145728 my notes (1).log", "3 ..__up_"] {
         assert!(read.contains(expected), "{expected}: {read}");
     }
-    assert!(!place.waits().await);
+    assert!(!place.waits());
 
     // The prompt says where they are, and the history only what Riley wrote.
     let text = of(&first, "prompt")[0]["text"].as_str().unwrap();
@@ -197,7 +211,60 @@ async fn files_arrive_whole_after_an_interruption() {
     let at = contents.len() - 1_000_001;
     let expected: Vec<_> = contents[at..at + 3].iter().map(u8::to_string).collect();
     assert_eq!(sample.split_whitespace().collect::<Vec<_>>(), expected);
-    assert!(!place.waits().await);
+    assert!(!place.waits());
+}
+
+/// The server is updated before a sandbox was ready for them. Until then, files of prompts were in
+/// the database.
+#[tokio::test]
+async fn files_that_waited_in_the_database_reach_their_agent() {
+    let mut place = Place::new().await;
+    let contents: Vec<u8> = (0..3 * MB + 1).map(|n| (n % 251) as u8).collect();
+    let files = [
+        sent_file(&place.home.riley, "large.bin", contents.clone()).await,
+        sent_file(&place.home.riley, "small", "small").await,
+        sent_file(&place.home.riley, "empty", "").await,
+    ];
+    let prompt = "shell: cd .swarm-files/*/ && cat small && wc -c * && od -An -tx1 -j3145720 large.bin\nsay: Read";
+    let session = place.start_with(prompt, &files, json!({})).await;
+    place.home.kill_worker().await;
+    place.home.server.process.kill().await.unwrap();
+
+    let database = &place.home.database;
+    let waiting = "prompt_files WHERE saved_as IS NULL AND prompt_id IS NOT NULL";
+    assert_eq!(database.count(waiting).await, "3");
+    database.keep_files_inside().await;
+    // As if the first try had ended in the middle of a file, and just after another one.
+    let attempts = "SELECT string_agg(attempt::text, ' ' ORDER BY position) FROM prompt_files";
+    let attempts = database.text(attempts).await;
+    for attempt in attempts.split(' ').take(2) {
+        let half = vec![7; MB / 2];
+        fs::write(database.waiting_files().join(attempt), half).unwrap();
+    }
+    // The host is there before the files are where they belong, and has to wait.
+    let held = database
+        .hold("LOCK TABLE prompt_file_parts IN ACCESS EXCLUSIVE MODE")
+        .await;
+    let home = &mut place.home;
+    (home.worker, home.worker_files.log) = home.worker_files.run_logged();
+    let release = async {
+        sleep(Duration::from_secs(8)).await;
+        drop(held);
+    };
+    tokio::join!(place.home.start_server_again(), release);
+
+    let entries = allowed_turn(&place, &session, 0).await;
+    assert_eq!(of(&entries, "prompt").len(), 1);
+    let read = of(&entries, "result")[0]["text"].as_str().unwrap();
+    let last = contents[3_145_720..]
+        .iter()
+        .map(|byte| format!("{byte:02x}"));
+    let last = last.collect::<Vec<_>>().join(" ");
+    for expected in ["small", "3145729 large.bin", "0 empty", &last] {
+        assert!(read.contains(expected), "{expected}: {read}");
+    }
+    assert!(!place.waits());
+    assert_eq!(place.home.database.count("prompt_file_parts").await, "0");
 }
 
 #[tokio::test]
@@ -224,18 +291,9 @@ async fn a_prompt_whose_files_dont_fit_says_so() {
     // Nor does it wait for what can't be read any more.
     place.home.inside(&sandbox, "chmod 755 /workspace").await;
     let mut after = last_number(&entries);
-    for (damage, problem) in [
-        (
-            "UPDATE prompt_file_parts SET contents = 'x'",
-            "can't read its files any more",
-        ),
-        (
-            "DELETE FROM prompt_file_parts",
-            "photo.png didn't arrive whole",
-        ),
-    ] {
+    for damage in [Some(&[1; 30][..]), Some(&b"short"[..]), None] {
         let file = sent_file(riley, "photo.png", "x").await;
-        place.home.database.run(damage).await;
+        place.damage(damage);
         place
             .prompt_with(&session, "say: Never said", &[file])
             .await;
@@ -244,7 +302,7 @@ async fn a_prompt_whose_files_dont_fit_says_so() {
         })
         .await;
         let reason = of(&entries, "dropped")[0]["problem"].as_str().unwrap();
-        assert!(reason.contains(problem), "{reason}");
+        assert_eq!(reason, "The server can't read its files any more.");
         after = last_number(&entries);
     }
     // The session goes on.

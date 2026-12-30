@@ -3268,9 +3268,7 @@ async fn a_restore_ends_all_work_and_takes_back_what_no_agent_read() {
     assert_eq!(prompt["files"][0]["name"], "notes.txt");
     let why = of(&entries, "dropped")[0]["problem"].as_str().unwrap();
     assert!(why.contains("add its files again"), "{why}");
-    for table in ["prompt_files", "prompt_file_parts"] {
-        assert_eq!(place.home.database.count(table).await, "0", "{table}");
-    }
+    assert_eq!(place.home.database.count("prompt_files").await, "0");
     sleep(Duration::from_secs(3)).await;
     assert_eq!(place.asked.all().len(), asked);
     for session in [&waiting, &working] {

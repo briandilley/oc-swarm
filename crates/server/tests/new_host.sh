@@ -90,6 +90,7 @@ After=postgresql.service
 Environment=DATABASE_URL=postgres://postgres:test@127.0.0.1:5432/postgres
 Environment=SWARM_LISTEN=0.0.0.0:8080 SWARM_URL=https://127.0.0.1:8080 SWARM_CERTIFICATE_NAMES=localhost,127.0.0.1
 Environment=SWARM_ENCRYPTION_KEY_FILE=/etc/swarm/encryption SWARM_CERTIFICATE_KEY_FILE=/etc/swarm/certificate
+Environment=SWARM_WAITING_FILES=/var/lib/swarm-waiting-files
 ExecStart=/tests/swarm-server
 Restart=always
 [Install]

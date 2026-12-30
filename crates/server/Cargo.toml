@@ -42,7 +42,7 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 swarm-phones = { version = "0.0.0", path = "../phones" }
 swarm-protocol = { version = "0.0.0", path = "../protocol" }
 time = { version = "0.3.55", features = ["formatting", "macros", "serde"] }
-tokio = { version = "1.55.0", features = ["io-util", "macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
+tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
 tokio-rustls = { version = "0.26", default-features = false }
 tokio-util = "0.7"
 tracing = "0.1.45"
