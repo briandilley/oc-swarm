@@ -69,6 +69,11 @@ pub struct Settings {
     #[arg(long, env = "SWARM_PHONES_PORT", requires = "certificate_names")]
     pub phones_port: Option<u16>,
 
+    /// Which of these names that are addresses a phone gets with its code. The app tries all of them at
+    /// once and uses whichever answers first. Without this, it gets all
+    #[arg(long, env = "SWARM_PHONES_ADDRESSES", value_delimiter = ',')]
+    pub phones_addresses: Vec<String>,
+
     /// File containing the key that protects saved secrets, as 64 hexadecimal digits
     #[arg(long, env = "SWARM_ENCRYPTION_KEY_FILE")]
     pub encryption_key_file: Option<PathBuf>,

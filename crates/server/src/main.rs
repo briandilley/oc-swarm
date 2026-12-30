@@ -236,7 +236,12 @@ async fn main() -> anyhow::Result<()> {
         Some(port) if settings.phones.is_some() && fingerprint.is_some() => {
             let listener = listen_on((settings.listen.ip(), port).into())?;
             let port = listener.local_addr()?.port();
-            let own = OwnPort::new(port, &settings.certificate_names, &settings.url)?;
+            let own = OwnPort::new(
+                port,
+                &settings.certificate_names,
+                &settings.phones_addresses,
+                &settings.url,
+            )?;
             tracing::info!(port, "phones");
             Some((listener, own))
         }

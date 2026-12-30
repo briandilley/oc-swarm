@@ -106,6 +106,21 @@ others() {
     }'
 }
 
+# Where phones look for the server. The app sends each code to all of these at once, and later uses whichever answers
+# first. So if someone chose an address, it gets no other. Otherwise it gets the usual one, and the first of each other
+# network card, such as that of a VPN. A card can have dozens, and more of the same one lead nowhere else.
+phones_addresses() {
+  if [ -n "$chosen" ]; then
+    echo "$chosen"
+  else
+    cards | awk -v usual="$usual" '{ card[NR] = $1; address[NR] = $2; if ($2 == usual) seen[$1] = 1 }
+      END {
+        print usual
+        for (i = 1; i <= NR && count < 3; i++) if (!seen[card[i]]++) { print address[i]; count++ }
+      }'
+  fi | paste -sd, -
+}
+
 # Home networks, providers' shared addresses and VPNs use these.
 is_private() {
   case $1 in
@@ -194,7 +209,8 @@ choose_phones_port() {
       fi ;;
   esac
   if [ -z "$wrong" ]; then
-    export SWARM_PHONES_PORT
+    SWARM_PHONES_ADDRESSES=$(phones_addresses)
+    export SWARM_PHONES_PORT SWARM_PHONES_ADDRESSES
     files="$files -f phones-port.yaml"
   elif [ -n "$phones_optional" ]; then
     without_phones "$reason. $another_port"

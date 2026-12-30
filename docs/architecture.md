@@ -160,7 +160,8 @@ starts on a computer with a public address. Eight more ports only show [previews
 Unless `SWARM_PHONES=off`, one more port is only for phones. It has a certificate of its own, from an authority that people
 install and whose key the server deleted. See
 [ADR 0061](adr/0061-phones-trust-an-authority-that-can-sign-nothing-more.md). An administrator can also allow phones
-without encryption there. Their sign-ins work nowhere else.
+without encryption there. Their sign-ins work nowhere else. The certificate is for all addresses of the server. A phone only gets some
+of them, in `SWARM_PHONES_ADDRESSES`, because the app tries all at once and keeps any.
 With `SWARM_URL`, a proxy or your own certificate
 takes the place of ours, and nobody needs a fingerprint. Previews then need
 [a second domain](adr/0047-previews-with-a-domain-need-a-second-one.md).

@@ -260,6 +260,7 @@ mod tests {
             "SWARM_FOLDER",
             "SWARM_HAS_ROOT",
             "SWARM_HOST_IS_NEXT",
+            "SWARM_PHONES_ADDRESSES",
             "SWARM_PHONES_IMAGE",
             "SWARM_PHONES_TRIED",
             "SWARM_PREVIEW_PORTS",

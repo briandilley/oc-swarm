@@ -736,6 +736,36 @@ fn settings_that_leave_phones_no_way_stop_nothing_if_nobody_chose_them() {
     }
 }
 
+/// The app sends a code to all of its addresses at once, and keeps whichever it gets in with.
+#[test]
+fn a_code_for_phones_has_one_address_of_each_network_card() {
+    let many: Vec<_> = (30..49).map(|n| format!("192.168.1.{n}")).collect();
+    let mut cards: Vec<_> = many.iter().map(|one| ("eth0", one.as_str())).collect();
+    // The usual one isn't always the first of its card.
+    cards.insert(0, ("eth0", "192.168.1.20"));
+    cards.extend([
+        ("swarmf1ac5366bd", "172.20.0.1"),
+        ("br-1a2b3c", "172.18.0.1"),
+        ("tailscale0", "100.101.102.103"),
+        ("eth1", "10.0.0.5"),
+        ("eth1", "10.0.0.6"),
+        ("wg0", "10.8.0.2"),
+        ("wg1", "10.9.0.2"),
+    ]);
+    let home = Computer::with(&cards);
+    let started = home.start(&[]);
+    let addresses = "SWARM_PHONES_ADDRESSES";
+    started.has(addresses, "192.168.1.20,100.101.102.103,10.0.0.5,10.8.0.2");
+    // The certificate is for all, so that choosing another one later needs no new one.
+    let names = started.settings.lines();
+    let names = names.filter(|one| one.starts_with("SWARM_CERTIFICATE_NAMES="));
+    let names: String = names.collect();
+    assert!(names.contains("192.168.1.48") && names.contains("10.9.0.2"));
+    assert!(!names.contains("172."), "{names}");
+    home.start(&[("SWARM_ADDRESS", "10.0.0.6")])
+        .has(addresses, "10.0.0.6");
+}
+
 /// `docker` as usual, and with these cases of a shell script before.
 fn docker_with(home: &Computer, cases: &str) {
     let script = format!(
@@ -945,6 +975,8 @@ fn phones_have_a_port_of_their_own_without_a_domain() {
     // Docker is asked before the server that runs stops.
     let tried = |one: &String| one.starts_with("run ") && one.contains("0.0.0.0:28088:28088");
     assert!(asked.iter().any(tried), "{asked:#?}");
+    let addresses = "SWARM_PHONES_ADDRESSES";
+    started.has(addresses, "192.168.1.20");
     home.start(&[PHONES, ("SWARM_PHONES_PORT", "30000")])
         .has("SWARM_PHONES_PORT", "30000");
     for wrong in ["80", "65536", "no", "8080", "28083"] {

@@ -67,8 +67,10 @@ pub struct OwnPort(Arc<Inner>);
 
 struct Inner {
     port: u16,
-    /// Where phones can find the server, the usual one first.
+    /// Where phones can find the server, the usual one first. The certificate is for all of them.
     names: Vec<String>,
+    /// Those of them that a phone gets with its code.
+    offered: Vec<String>,
     /// Missing until the database is there.
     made: SetOnce<Made>,
     arrivals: Mutex<Arrivals>,
@@ -94,7 +96,7 @@ pub struct Authority {
 
 struct Made {
     authority: Authority,
-    /// The addresses that it vouches for and the server still has.
+    /// What phones get, as long as it vouches for that. It may be from when the server had others.
     names: Vec<String>,
     certificates: Vec<Arc<CertifiedKey>>,
 }
@@ -109,17 +111,35 @@ struct Parts {
 }
 
 impl OwnPort {
-    /// `names` are all that this server has, and `url` is the one that people usually open.
-    pub fn new(port: u16, names: &[String], url: &Url) -> anyhow::Result<Self> {
-        let names = for_phones(names, url.host_str().unwrap_or_default());
+    /// `names` are all that this server has, and `url` is the one that people usually open. Of the names
+    /// that are addresses, phones only get that one and `addresses`, or all if there are none.
+    pub fn new(
+        port: u16,
+        names: &[String],
+        addresses: &[String],
+        url: &Url,
+    ) -> anyhow::Result<Self> {
+        let usual = url.host_str().unwrap_or_default();
+        let names = for_phones(names, usual);
         if names.is_empty() {
             return Err(anyhow!(
                 "SWARM_PHONES_PORT needs an address of this server in SWARM_CERTIFICATE_NAMES"
             ));
         }
+        let addresses = addresses.iter().map(|one| one.trim());
+        // An empty setting has one empty name.
+        let addresses: Vec<_> = addresses.filter(|one| !one.is_empty()).collect();
+        let offers = |name: &&String| {
+            addresses.is_empty()
+                || name.as_str() == usual
+                || !is_address(name)
+                || addresses.contains(&name.as_str())
+        };
+        let offered = names.iter().filter(offers).cloned().collect();
         Ok(Self(Arc::new(Inner {
             port,
             names,
+            offered,
             made: SetOnce::new(),
             arrivals: Mutex::default(),
         })))
@@ -190,7 +210,7 @@ impl OwnPort {
             }
         };
         change.commit().await?;
-        parts.ready(&self.0.names)
+        parts.ready(&self.0.offered)
     }
 
     /// What people install. Nothing while the server still starts.
@@ -214,7 +234,7 @@ impl OwnPort {
     /// The same for phones without encryption. Only addresses of private networks, and no names, because
     /// those can lead anywhere.
     pub fn unencrypted_urls(&self) -> Vec<String> {
-        let names = self.0.names.iter();
+        let names = self.0.offered.iter();
         let private =
             names.filter(|name| name.parse().is_ok_and(|one| is_private(IpAddr::V4(one))));
         let port = self.0.port;
@@ -297,7 +317,6 @@ fn for_phones(names: &[String], usual: &str) -> Vec<String> {
             all.push(name);
         }
     }
-    let is_address = |name: &String| name.parse::<Ipv4Addr>().is_ok();
     let only_here = |name: &String| name.parse().is_ok_and(|one: Ipv4Addr| one.is_loopback());
     // Only tests have no other.
     if all.iter().any(|name| is_address(name) && !only_here(name)) {
@@ -306,6 +325,10 @@ fn for_phones(names: &[String], usual: &str) -> Vec<String> {
     // Addresses work on every phone. Names such as `home-server.local` don't on all of them.
     all.sort_by_key(|name| (name != usual, !is_address(name)));
     all
+}
+
+fn is_address(name: &str) -> bool {
+    name.parse::<Ipv4Addr>().is_ok()
 }
 
 impl Parts {
@@ -391,7 +414,8 @@ impl Parts {
         (-EARLIER_DAYS..self.certificates.len() as i64 * PERIOD_DAYS).contains(&days)
     }
 
-    fn ready(self, has: &[String]) -> anyhow::Result<Made> {
+    /// Of `offered`, phones only get what this certificate is for.
+    fn ready(self, offered: &[String]) -> anyhow::Result<Made> {
         let key = Key::from_bytes(&self.key).context("the certificate for phones has no key")?;
         let key = key.secret.to_pkcs8_der();
         let key = key.map_err(|_| anyhow!("can't use the key of the certificate for phones"))?;
@@ -400,7 +424,7 @@ impl Parts {
         let certificates = self.certificates.into_iter();
         let certificates =
             certificates.map(|one| Arc::new(CertifiedKey::new(vec![one.into()], key.clone())));
-        let names = has.iter().filter(|name| self.names.contains(name));
+        let names = offered.iter().filter(|name| self.names.contains(name));
         Ok(Made {
             certificates: certificates.collect(),
             names: names.cloned().collect(),
@@ -502,7 +526,52 @@ mod tests {
     fn port(names: &[&str]) -> OwnPort {
         let names: Vec<_> = names.iter().map(|name| name.to_string()).collect();
         let url = Url::parse("https://192.168.1.20:8080").unwrap();
-        OwnPort::new(28088, &names, &url).unwrap()
+        OwnPort::new(28088, &names, &[], &url).unwrap()
+    }
+
+    /// Like one that `deploy/start` tells what phones get.
+    fn port_offering(names: &[&str], addresses: &[&str]) -> OwnPort {
+        let all = |some: &[&str]| -> Vec<_> { some.iter().map(|one| one.to_string()).collect() };
+        let url = Url::parse("https://192.168.1.20:8080").unwrap();
+        OwnPort::new(28088, &all(names), &all(addresses), &url).unwrap()
+    }
+
+    #[test]
+    fn a_code_only_has_the_addresses_that_phones_should_try() {
+        let network = [
+            "192.168.1.20",
+            "192.168.1.21",
+            "10.0.0.5",
+            "home-server.local",
+        ];
+        let port = port_offering(&network, &["192.168.1.20", "10.0.0.5"]);
+        assert_eq!(port.0.names.len(), 4, "the certificate is for all");
+        let expected = ["192.168.1.20", "10.0.0.5", "home-server.local"];
+        assert_eq!(port.0.offered, expected);
+        assert_eq!(
+            port.unencrypted_urls(),
+            ["http://192.168.1.20:28088", "http://10.0.0.5:28088"]
+        );
+        // Someone chose one. The usual one is always there.
+        let port = port_offering(&network, &["192.168.1.20"]);
+        assert_eq!(port.0.offered, ["192.168.1.20", "home-server.local"]);
+        let port = port_offering(&network, &["172.20.0.1"]);
+        assert_eq!(port.0.offered, ["192.168.1.20", "home-server.local"]);
+        // An older `start` says nothing about it.
+        assert_eq!(port_offering(&network, &[""]).0.offered.len(), 4);
+    }
+
+    /// Earlier ones also had the addresses of sandboxes. Nobody has to install another one for that.
+    #[test]
+    fn a_certificate_from_before_brings_no_old_address_back() {
+        let old = ["192.168.1.20", "172.20.0.1", "home-server.local"].map(str::to_owned);
+        let parts = Parts::make(&old, OffsetDateTime::now_utc()).unwrap();
+        let installed = parts.authority.clone();
+        let port = port(&["192.168.1.20", "10.0.0.5", "home-server.local"]);
+        assert!(parts.names.contains(&port.0.names[0]), "it still counts");
+        let made = parts.ready(&port.0.offered).unwrap();
+        assert_eq!(made.names, ["192.168.1.20", "home-server.local"]);
+        assert_eq!(made.authority.certificate, installed);
     }
 
     #[test]
@@ -515,7 +584,7 @@ mod tests {
         assert_eq!(here.page(), "http://192.168.1.20:28088/");
         assert_eq!(port(&all).0.names, ["127.0.0.1", "home-server.local"]);
         let url = Url::parse("https://192.168.1.20").unwrap();
-        assert!(OwnPort::new(1, &["localhost".into()], &url).is_err());
+        assert!(OwnPort::new(1, &["localhost".into()], &[], &url).is_err());
     }
 
     #[test]
