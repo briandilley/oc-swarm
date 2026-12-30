@@ -910,7 +910,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
           </>
         )}
         <Text size="sm" c="dimmed">
-          {chosen?.containers ? "New sandboxes wait until the image is ready. Existing ones keep their settings." : "Existing sandboxes keep their settings."}
+          {chosen?.containers ? "New sandboxes wait until the image is ready. Existing ones keep their image and settings until someone resets them." : "Existing sandboxes keep their settings."}
         </Text>
         <Group justify="flex-end">
           <Button type="submit" loading={save.isPending} disabled={!canChoose}>
