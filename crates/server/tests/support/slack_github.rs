@@ -70,6 +70,10 @@ impl Shared {
 }
 
 impl Known {
+    pub fn forget_last(&mut self) {
+        self.repositories.pop();
+    }
+
     fn may(&self, login: &str, repository: &str, what: &str, how: &str) -> bool {
         let known = self
             .repositories
@@ -133,6 +137,12 @@ impl SlackGitHub {
         let id = 100 + known.repositories.len() as i64;
         known.repositories.push((id, repository.into()));
         id
+    }
+
+    pub fn rename(&self, id: i64, name: &str) {
+        let mut known = self.lock();
+        let found = known.repositories.iter_mut().find(|(one, _)| *one == id);
+        found.unwrap().1 = name.into();
     }
 
     pub fn install(&self, installed: bool) {

@@ -240,3 +240,56 @@ async fn a_thread_only_reaches_what_an_administrator_allows() {
     let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
     assert!(reason.contains("Connect GitHub first"), "{reason}");
 }
+
+#[tokio::test]
+async fn what_changes_meanwhile_counts() {
+    let (bot, github, shop, notes) = with_github().await;
+    github.install(true);
+    bot.use_repositories(&[shop, notes]).await;
+    let thread = bot.asks(&format!("\n{OPEN}\nsay: Opened"));
+    bot.answers(&thread, 1).await;
+
+    // A push that says what it changes only after an administrator changed something.
+    let line =
+        r#"$(git rev-parse HEAD) $(git rev-parse HEAD) refs/heads/$(git branch --show-current)"#;
+    let push = format!(
+        r#"cd shop && line="{line}" && {{ printf 'POST /git/{SHOP}/git-receive-pack HTTP/1.0\r\nContent-Length: 1000\r\n\r\n'; sleep 6; printf '%04x%s\0quiet0000' $((${{#line}} + 10)) "$line"; sleep 3; }} | nc 127.0.0.1 3129; true"#
+    );
+    bot.slack.write(
+        ALEX,
+        GENERAL,
+        Some(&thread),
+        &format!("shell: {push}\nsay: Held"),
+    );
+    sleep(Duration::from_secs(3)).await;
+    bot.code("read").await;
+    bot.answers(&thread, 2).await;
+    let heard = bot.place.last_question();
+    assert!(
+        heard.contains("only lets the bot read repositories"),
+        "{heard}"
+    );
+    bot.code("pull_requests").await;
+
+    // Someone gives the repository another name.
+    let renamed = "greenhouse-team/store";
+    github.add(renamed, &[("README.md", "Store\n")]).await;
+    github.lock().forget_last();
+    github.rename(shop, renamed);
+    let change =
+        "cd shop && git remote -v && git pull -q --rebase --allow-unrelated-histories 2>&1; true";
+    let open = OPEN.replace("Fix the total", "Again");
+    let steps = format!("{open}\nshell: {change}\nsay: Renamed");
+    bot.slack.write(ALEX, GENERAL, Some(&thread), &steps);
+    bot.answers(&thread, 3).await;
+    let heard = bot.place.last_question();
+    assert!(heard.contains(&format!("git/{renamed}")), "{heard}");
+    assert!(!heard.contains("hasn't opened such"), "{heard}");
+
+    // Taking some away needs nothing of GitHub.
+    github.install(false);
+    bot.use_repositories(&[notes]).await;
+    let path = format!("channels/{GENERAL}/repositories");
+    let answer = bot.put(&path, json!({ "repositories": [shop] })).await;
+    refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+}

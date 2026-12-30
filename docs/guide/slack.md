@@ -110,9 +110,9 @@ Under **What agents may do**, you choose between:
 | **Open pull requests** | Each thread can push one branch of its own in each repository, such as `swarm/fix-the-total-3f2a1c`. It can't push to others, delete any, add tags or merge. The bot starts out like this |
 | **Only read** | Agents can look at the code, and change only their copy |
 
-Both count at once, also for threads that are at work.
+Both count at once, also for threads that are at work. Only a push that is already on its way to GitHub still gets there.
 
-- **Pull requests** come from the app and begin as drafts, with a link to the thread. On GitHub's free plans, private repositories have no drafts, so there they are
+- **Pull requests** come from the app and begin as drafts, with a link to the thread. In a public repository they only say that they came from Slack, because the link has the name of your workspace. On GitHub's free plans, private repositories have no drafts, so there they are
   ordinary ones. If someone writes in the thread again, the agent goes on with the same branch and pull request, also after its sandbox was deleted.
   What it didn't push is gone then.
 - **A pushed branch can start GitHub Actions,** with what your workflows are allowed to do. The app can't change the workflows themselves, but one that runs `npm test`
@@ -189,7 +189,7 @@ If you [lose the encryption key](backups.md#if-you-lose-the-encryption-key), pre
 again, because the key of its app is lost too.
 
 After a [restore](backups.md), the bot stays away until you open the server. Until then, you can turn off channels that shouldn't be on any more, and
-choose again under **Commands** whether it asks and under **GitHub** what agents may do. Repositories that you took from a channel since are back too. Look at **People** too. If someone is back there who was taken off since, turn off the channels first,
+choose again under **Commands** whether it asks and under **GitHub** what agents may do. Repositories that you took from a channel since are back too. Take them away again with **Choose repositories**, which works before you open the server. So does **Disconnect GitHub**. Look at **People** too. If someone is back there who was taken off since, turn off the channels first,
 and change that after you open the server.
 
 To remove the bot, press **Remove**. That deletes its sandboxes, keys and tokens in the swarm. What it wrote in Slack stays, and so does

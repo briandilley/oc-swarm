@@ -455,7 +455,10 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         // A channel where it was turned off since is on again. Slack hears nothing of this.
         ["linked-account"] | ["slack-bot", "channels", _] => method == Method::DELETE,
         // Agents may ask less often again than since the backup, or do more in repositories.
-        ["slack-bot", "commands" | "code"] => true,
+        ["slack-bot", "commands" | "code"]
+        // Until then, these can only be taken away.
+        | ["slack-bot", "channels", _, "repositories"] => true,
+        ["slack-bot", "github"] => method == Method::DELETE,
         _ => false,
     }
 }

@@ -36,7 +36,13 @@ if [ ! -d "$2/.git" ]; then
       safely checkout --quiet --no-track -b "$3"
     fi
   ) || exit
-  mv -- "$part/new" "$2" || exit
+  # Two may do this at once. The second one then ends up in the folder of the first.
+  own=$(basename "$part")
+  mv -- "$part/new" "$part/$own" && mv -- "$part/$own" "$2" || exit
+  rm -rf -- "${2:?}/$own"
+else
+  # It may have another name at GitHub by now.
+  git -C "$2" remote set-url origin "$1" || exit
 fi
 
 cd -- "$2" || exit

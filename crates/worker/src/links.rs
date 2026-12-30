@@ -36,9 +36,9 @@ const NO_SERVER: &str =
 
 const NO_PROXY_HERE: &str = "This sandbox connects by itself, without a proxy.";
 
-const TOO_MANY_HERE: &str = "Too many programs in this sandbox use shared models at once. Wait \
+const TOO_MANY_HERE: &str = "Too many programs in this sandbox use the server at once. Wait \
     until some are done.";
-const TOO_MANY: &str = "Too many programs on this machine use shared models at once. Try again \
+const TOO_MANY: &str = "Too many programs on this machine use the server at once. Try again \
     shortly.";
 
 const TOO_MANY_AGENTS: &str = "Too many agents on this machine use shared models at once. Send your \

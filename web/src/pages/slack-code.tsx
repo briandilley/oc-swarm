@@ -1,10 +1,10 @@
-import { Alert, Anchor, Button, Checkbox, Group, Radio, ScrollArea, Stack, Text, TextInput } from "@mantine/core"
+import { Alert, Anchor, Button, Center, Checkbox, Group, Loader, Radio, ScrollArea, Stack, Text, TextInput } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { useState } from "react"
 import { useNavigate, useSearchParams } from "react-router"
 
 import { request, type SlackBot, type SlackReach, type SlackRepository, useApi, useChange } from "../api"
-import { confirm, Empty, Loaded, openForm, Section, Setting } from "../parts"
+import { confirm, Empty, openForm, Section, Setting } from "../parts"
 import { send } from "./git"
 
 /** Why an administrator who comes back from GitHub hasn't connected it. The address only has the name. */
@@ -179,7 +179,8 @@ function Choose({ channel, before }: { channel: string; before: SlackRepository[
   const found = useApi<SlackReach>("/slack-bot/github/repositories")
   const [search, setSearch] = useState("")
   const [draft, setDraft] = useState(() => new Set(before.map(({ id }) => id)))
-  const all = found.data?.repositories
+  // Without the list, for example while GitHub is away, they can still be taken away.
+  const all = found.data?.repositories ?? (found.error ? before : undefined)
   // Those that the app doesn't reach any more go when this is saved.
   const chosen = all ? all.filter(({ id }) => draft.has(id)) : before
   const save = useChange(
@@ -187,6 +188,7 @@ function Choose({ channel, before }: { channel: string; before: SlackRepository[
     { quiet: true, done: () => modals.closeAll() },
   )
   const words = search.trim().toLowerCase()
+  const more = found.data?.more ?? 0
   const shown = (all ?? []).filter(({ name }) => name.toLowerCase().includes(words))
   const change = (some: SlackRepository[], on: boolean) => {
     const next = new Set(draft)
@@ -207,41 +209,47 @@ function Choose({ channel, before }: { channel: string; before: SlackRepository[
     >
       <Stack>
         <Text size="sm">Everyone in the channel can have agents read these, also people who can't see them at GitHub.</Text>
-        <Loaded query={found}>
-          {({ repositories, more }) =>
-            repositories.length === 0 ? (
-              <Empty>The app reaches no repositories yet. Change its access at GitHub first.</Empty>
-            ) : (
-              <Stack gap="xs">
-                <TextInput aria-label="Search" placeholder="Search" value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
-                <Checkbox
-                  label={words ? `Select all ${shown.length} found` : `Select all ${shown.length}`}
-                  checked={shown.length > 0 && count === shown.length}
-                  indeterminate={count > 0 && count < shown.length}
-                  disabled={shown.length === 0}
-                  onChange={(event) => change(shown, event.currentTarget.checked)}
-                />
-                <ScrollArea.Autosize mah={320} type="auto" offsetScrollbars>
-                  <Stack gap="xs" pl="md">
-                    {shown.map((one) => (
-                      <Checkbox
-                        key={one.id}
-                        label={one.private ? one.name : `${one.name} (public)`}
-                        checked={draft.has(one.id)}
-                        onChange={(event) => change([one], event.currentTarget.checked)}
-                        styles={{ label: { overflowWrap: "anywhere" } }}
-                      />
-                    ))}
-                  </Stack>
-                </ScrollArea.Autosize>
-                <Text size="xs" c="dimmed">
-                  This selects those that are there now. Ones that you create later have to be added here.
-                  {more > 0 && ` There are ${more} more, which is too many to show. Give the app access to fewer at GitHub.`}
-                </Text>
+        {found.error && (
+          <Alert color="yellow" role="alert" title="The list isn't here right now">
+            {found.error.message}
+            {before.length > 0 && " You can still take repositories away."}
+          </Alert>
+        )}
+        {!all ? (
+          <Center py="xl">
+            <Loader aria-label="Loading" />
+          </Center>
+        ) : all.length === 0 ? (
+          !found.error && <Empty>The app reaches no repositories yet. Change its access at GitHub first.</Empty>
+        ) : (
+          <Stack gap="xs">
+            <TextInput aria-label="Search" placeholder="Search" value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
+            <Checkbox
+              label={words ? `Select all ${shown.length} found` : `Select all ${shown.length}`}
+              checked={shown.length > 0 && count === shown.length}
+              indeterminate={count > 0 && count < shown.length}
+              disabled={shown.length === 0}
+              onChange={(event) => change(shown, event.currentTarget.checked)}
+            />
+            <ScrollArea.Autosize mah={320} type="auto" offsetScrollbars>
+              <Stack gap="xs" pl="md">
+                {shown.map((one) => (
+                  <Checkbox
+                    key={one.id}
+                    label={one.private ? one.name : `${one.name} (public)`}
+                    checked={draft.has(one.id)}
+                    onChange={(event) => change([one], event.currentTarget.checked)}
+                    styles={{ label: { overflowWrap: "anywhere" } }}
+                  />
+                ))}
               </Stack>
-            )
-          }
-        </Loaded>
+            </ScrollArea.Autosize>
+            <Text size="xs" c="dimmed">
+              This selects those that are there now. Ones that you create later have to be added here.
+              {more > 0 && ` There are ${more} more, which is too many to show. Give the app access to fewer at GitHub.`}
+            </Text>
+          </Stack>
+        )}
         {isMixed && (
           <Alert color="yellow" title="Private and public together">
             Someone could trick an agent into copying private code into a public repository. Better use a channel for each.
@@ -253,7 +261,7 @@ function Choose({ channel, before }: { channel: string; before: SlackRepository[
           </Alert>
         )}
         <Group justify="flex-end">
-          <Button type="submit" loading={save.isPending} disabled={!all}>
+          <Button type="submit" loading={save.isPending} disabled={!all || (!!found.error && before.length === 0)}>
             Save repositories
           </Button>
         </Group>

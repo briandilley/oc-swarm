@@ -56,7 +56,8 @@ impl BotRepository {
         let name = value["full_name"].as_str()?;
         // It becomes a part of addresses, and of what agents read.
         let (owner, own) = name.split_once('/')?;
-        (is_plain(owner) && is_plain(own)).then_some(())?;
+        let is_name = is_plain(own.strip_prefix('.').unwrap_or(own)) && own != ".git";
+        (is_plain(owner) && is_name).then_some(())?;
         Some(Self {
             id: value["id"].as_i64()?,
             name: name.into(),

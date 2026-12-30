@@ -124,7 +124,6 @@ pub fn in_words(text: &str, people: &HashMap<String, Person>, bot: &str) -> Stri
     words.replace("&amp;", "&").trim().to_owned()
 }
 
-/// What an agent reads when a session begins.
 /// What an agent hears about repositories, or nothing. `before` are those that the thread worked on
 /// already.
 pub fn repositories(names: &str, before: &str) -> String {
@@ -143,6 +142,7 @@ pub fn repositories(names: &str, before: &str) -> String {
     text
 }
 
+/// What an agent reads when a session begins.
 pub fn introduction(channel: &str, starts_again: bool, repositories: &str) -> String {
     let again = if starts_again {
         " You worked in this thread before, but your files from then are deleted."

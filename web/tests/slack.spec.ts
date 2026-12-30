@@ -147,6 +147,13 @@ test("Alex connects the bot, chooses what it uses and turns on a channel", async
   await expect(channels.getByLabel("#greenhouse", { exact: true })).toBeChecked()
   await expect(model.getByRole("combobox", { name: "Model" })).toHaveValue("some-model")
   await pictures(page, "connected")
+  // Taking one away works without GitHub.
+  github.isAway = true
+  await press(page, "Choose repositories for #greenhouse")
+  await expect(chooser.getByText("You can still take repositories away.")).toBeVisible()
+  await chooser.getByLabel("greenhouse-team/notes").click()
+  await press(page, "Save repositories")
+  await expect(channels.getByText("greenhouse-team/shop")).toBeVisible()
   await press(page, "Disconnect GitHub")
   await press(page, "Disconnect")
   await expect(page.getByRole("link", { name: "delete the app at GitHub" })).toHaveAttribute("href", /swarm-bot-abc/)

@@ -55,6 +55,11 @@ const MOST_KEPT: usize = 64 * 1024;
 const LOGIN_KEPT_FOR: Duration = Duration::from_secs(25 * 60);
 /// What a push says before its files. Each branch is one line.
 const LONGEST_COMMANDS: usize = 64 * 1024;
+/// How soon a push has to say what it changes. It does that before all else, so a slow line is enough.
+const COMMANDS_WITHIN: Duration = Duration::from_secs(30);
+/// GitHub may refuse for another reason than the login. One that is as new as this isn't asked for
+/// again, or a sandbox could use up what the bot may ask of GitHub.
+const LOGIN_IS_NEW: Duration = Duration::from_secs(10);
 /// How long the server goes on listening to a push that it refuses, so that `git` hears why.
 const LISTEN_FOR: Duration = Duration::from_secs(60);
 const LONGEST_TITLE: usize = 200;
@@ -320,6 +325,18 @@ impl SlackBot {
         self.logins().clear();
     }
 
+    /// After GitHub refused one, for example because someone installed the app anew.
+    fn forget_login(&self, repository: i64, may: May) {
+        let mut logins = self.logins();
+        let key = (repository, may);
+        if logins
+            .get(&key)
+            .is_some_and(|(_, since)| since.elapsed() > LOGIN_IS_NEW)
+        {
+            logins.remove(&key);
+        }
+    }
+
     fn logins(&self) -> std::sync::MutexGuard<'_, Logins> {
         self.logins
             .lock()
@@ -377,23 +394,51 @@ impl SlackBot {
                 "A channel can have {MOST_REPOSITORIES} repositories at most."
             )));
         }
-        // Taking them all away works without GitHub.
-        let found = if ids.is_empty() {
-            Vec::new()
+        let app = self.app_row().await?.map(|app| app.client_id);
+        let before: Vec<Chosen> = sqlx::query_as(
+            "SELECT channel, id, name, private FROM slack_repositories WHERE channel = $1",
+        )
+        .bind(channel)
+        .fetch_all(&self.pool)
+        .await?;
+        let only_fewer = ids.iter().all(|id| before.iter().any(|one| one.id == *id));
+        // Taking some away works without GitHub, and also before a restored server is open.
+        let found = if only_fewer {
+            before
+        } else if self.hosts().are_closed().await? {
+            return Ok(Saved::Refused(
+                "Until the server is open again, you can only take repositories away.".into(),
+            ));
         } else {
             match self.reach().await? {
-                Ok(reach) => reach.repositories,
+                Ok(reach) => (reach.repositories.into_iter())
+                    .map(|one| Chosen {
+                        channel: channel.into(),
+                        id: one.id,
+                        name: one.name,
+                        private: one.private,
+                    })
+                    .collect(),
                 Err(problem) => return Ok(Saved::Refused(problem)),
             }
         };
-        let chosen: Vec<&BotRepository> =
-            found.iter().filter(|one| ids.contains(&one.id)).collect();
+        let chosen: Vec<&Chosen> = found.iter().filter(|one| ids.contains(&one.id)).collect();
         if ids.iter().any(|id| chosen.iter().all(|one| one.id != *id)) {
             return Ok(Saved::Refused(
                 "The app doesn't reach one of these any more. Look at the list again.".into(),
             ));
         }
         let mut change = self.pool.begin().await?;
+        // Someone may have disconnected this app since, or connected another one.
+        let app_now: Option<String> =
+            sqlx::query_scalar("SELECT client_id FROM slack_github FOR SHARE")
+                .fetch_optional(&mut *change)
+                .await?;
+        if app_now != app {
+            return Ok(Saved::Refused(
+                "Someone just changed the connection to GitHub. Look at this page again.".into(),
+            ));
+        }
         let name: Option<String> =
             sqlx::query_scalar("SELECT name FROM slack_channels WHERE id = $1 FOR UPDATE")
                 .bind(channel)
@@ -588,7 +633,7 @@ impl SlackBot {
         let found = match self.git.github().bot_repository(&login, id).await {
             Ok(found) => found,
             Err(failure) => {
-                self.forget_logins();
+                self.forget_login(id, May::Read);
                 return Ok(Err(why_not(&failure)));
             }
         };
@@ -685,12 +730,23 @@ impl SlackBot {
         let own = found.name.split_once('/').map_or("", |(_, own)| own);
         // Two owners can have one with the same name.
         let longer = found.name.replace('/', "-");
-        Ok(sqlx::query_as(
+        // Nothing else can have this one.
+        let longest = format!("{longer}-{}", found.id);
+        let mut change = self.pool.begin().await?;
+        // Two could take the same folder at once.
+        sqlx::query("SELECT 1 FROM slack_threads WHERE channel = $1 AND thread = $2 FOR UPDATE")
+            .bind(&place.channel)
+            .bind(&place.thread)
+            .execute(&mut *change)
+            .await?;
+        let work = sqlx::query_as(
             "INSERT INTO slack_work (channel, thread, repository, name, folder, branch, base)
-             SELECT $1, $2, $3, $4, CASE WHEN EXISTS (
-                     SELECT 1 FROM slack_work WHERE channel = $1 AND thread = $2
-                         AND repository <> $3 AND lower(folder) = lower($5))
-                 THEN $6 ELSE $5 END, $7, $8
+             SELECT $1, $2, $3, $4, folder, $6, $7
+             FROM unnest($5::text[]) WITH ORDINALITY AS free (folder, position)
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM slack_work w WHERE channel = $1 AND thread = $2
+                     AND repository <> $3 AND lower(w.folder) = lower(free.folder))
+             ORDER BY position LIMIT 1
              ON CONFLICT (channel, thread, repository)
                  DO UPDATE SET name = excluded.name, base = excluded.base
              RETURNING repository, name, folder, branch, base",
@@ -699,12 +755,13 @@ impl SlackBot {
         .bind(&place.thread)
         .bind(found.id)
         .bind(&found.name)
-        .bind(own)
-        .bind(longer)
+        .bind([own, &longer, &longest])
         .bind(branch)
         .bind(&found.base)
-        .fetch_one(&self.pool)
-        .await?)
+        .fetch_one(&mut *change)
+        .await?;
+        change.commit().await?;
+        Ok(work)
     }
 
     /// Who commits are from.
@@ -773,14 +830,22 @@ impl SlackBot {
             Ok(login) => login,
             Err(failure) => return Ok(Err(why_not(&failure))),
         };
+        // It may have another name or main branch by now.
+        let found = match self.git.github().bot_repository(&login, id).await {
+            Ok(found) => found,
+            Err(failure) => {
+                self.forget_login(id, May::PullRequests);
+                return Ok(Err(why_not(&failure)));
+            }
+        };
         // Whoever looks at it at GitHub finds out who wanted it. The link only works for people in the
-        // workspace.
+        // workspace, but has its name, so a public repository doesn't get it.
         let link = match self.bot().await? {
-            Some(bot) => {
+            Some(bot) if found.private => {
                 let link = self.slack.link(&bot.token, &place.channel, &place.thread);
                 link.await.ok()
             }
-            None => None,
+            _ => None,
         };
         let thread = match link {
             Some(link) => format!("[a thread in Slack]({link})"),
@@ -788,9 +853,9 @@ impl SlackBot {
         };
         let text = format!("{text}\n\n---\nMade by an agent of OpenCode Swarm, for {thread}.");
         let proposal = Proposal {
-            repository: &work.name,
+            repository: &found.name,
             branch: &work.branch,
-            base: &work.base,
+            base: &found.base,
             title: &title,
             text: &text,
         };
@@ -840,7 +905,8 @@ impl SlackBot {
         &self,
         (channel, thread): &super::Place,
     ) -> sqlx::Result<String> {
-        if self.app_row().await?.is_none() {
+        // Without its key, agents don't have the tools either.
+        if (self.app_row().await?).is_none_or(|app| app.private_key.is_none()) {
             return Ok(String::new());
         }
         let names: Vec<String> = sqlx::query_scalar(
@@ -883,6 +949,43 @@ impl SlackBot {
         })
     }
 
+    /// What `git` in a sandbox may use right now, or why not.
+    async fn look_at(&self, git: &Git<'_>) -> anyhow::Result<Result<Open, &'static str>> {
+        if self.hosts().are_closed().await? {
+            return Ok(Err("The swarm's server is closed right now."));
+        }
+        let name = git
+            .repository
+            .strip_suffix(".git")
+            .unwrap_or(git.repository);
+        let found: Option<(i64, String, String, Code)> = sqlx::query_as(
+            "SELECT w.repository, w.name, w.branch, b.code
+             FROM sandboxes x JOIN machines m ON m.id = machine_id
+                 JOIN slack_bot b ON b.user_id = x.owner_id
+                 JOIN sessions s ON s.sandbox_id = x.id
+                 JOIN slack_threads t ON t.session_id = s.id
+                 JOIN slack_channels c ON c.id = t.channel
+                 JOIN slack_work w ON w.channel = t.channel AND w.thread = t.thread
+                 JOIN slack_repositories r ON r.channel = t.channel AND r.id = w.repository
+             WHERE x.id = $1 AND m.host_id = $2 AND lower(w.name) = lower($3)
+                 AND wanted = 'running' AND c.problem IS NULL",
+        )
+        .bind(git.sandbox)
+        .bind(git.host)
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((id, name, branch, code)) = found else {
+            return Ok(Err(
+                "This thread hasn't opened such a repository. Use the tool open_repository first.",
+            ));
+        };
+        if git.pushes && code == Code::Read {
+            return Ok(Err("An administrator only lets the bot read repositories."));
+        }
+        Ok(Ok(Open { id, name, branch }))
+    }
+
     async fn pass_on(
         &self,
         host: Uuid,
@@ -899,39 +1002,17 @@ impl SlackBot {
             (&Method::POST, "git-receive-pack", None) => Asks::Push(false),
             _ => return Ok(say(StatusCode::NOT_FOUND, "Only git can use this address.")),
         };
-        if self.hosts().are_closed().await? {
-            return forbidden("The swarm's server is closed right now.");
-        }
-        let name = repository.strip_suffix(".git").unwrap_or(repository);
-        let found: Option<(i64, String, String, Code)> = sqlx::query_as(
-            "SELECT w.repository, w.name, w.branch, b.code
-             FROM sandboxes x JOIN machines m ON m.id = machine_id
-                 JOIN slack_bot b ON b.user_id = x.owner_id
-                 JOIN sessions s ON s.sandbox_id = x.id
-                 JOIN slack_threads t ON t.session_id = s.id
-                 JOIN slack_channels c ON c.id = t.channel
-                 JOIN slack_work w ON w.channel = t.channel AND w.thread = t.thread
-                 JOIN slack_repositories r ON r.channel = t.channel AND r.id = w.repository
-             WHERE x.id = $1 AND m.host_id = $2 AND lower(w.name) = lower($3)
-                 AND wanted = 'running' AND c.problem IS NULL",
-        )
-        .bind(sandbox)
-        .bind(host)
-        .bind(name)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((id, name, branch, code)) = found else {
-            return forbidden(
-                "This thread hasn't opened such a repository. Use the tool open_repository first.",
-            );
+        let git = Git {
+            host,
+            sandbox,
+            repository,
+            pushes: matches!(asks, Asks::Push(_)),
         };
-        let may = match asks {
-            Asks::Read(_) => May::Read,
-            Asks::Push(_) if code == Code::Read => {
-                return forbidden("An administrator only lets the bot read repositories.");
-            }
-            Asks::Push(_) => May::Push,
+        let Open { id, name, branch } = match self.look_at(&git).await? {
+            Ok(open) => open,
+            Err(why) => return forbidden(why),
         };
+        let may = if git.pushes { May::Push } else { May::Read };
         let headers = passed_on(request.headers());
         let mut parts = request.into_body().into_data_stream();
         let mut begun = Bytes::new();
@@ -940,7 +1021,8 @@ impl SlackBot {
             if headers.iter().any(|(name, _)| *name == "content-encoding") {
                 return forbidden("Send this without compression.");
             }
-            match read_commands(&mut parts).await {
+            let commands = timeout(COMMANDS_WITHIN, read_commands(&mut parts)).await;
+            match commands.unwrap_or(Err("This push took too long to begin.")) {
                 Ok((start, push)) => {
                     let allowed = format!("refs/heads/{branch}");
                     let is_allowed = |one: &Change| one.name == allowed.as_bytes() && !one.deletes;
@@ -953,6 +1035,10 @@ impl SlackBot {
                     begun = start;
                 }
                 Err(why) => return forbidden(why),
+            }
+            // An administrator may have changed something while it arrived.
+            if let Err(why) = self.look_at(&git).await? {
+                return forbidden(why);
             }
         }
         let login = match self.login(id, may).await? {
@@ -973,10 +1059,11 @@ impl SlackBot {
             Err(_) => return Ok(say(StatusCode::BAD_GATEWAY, GITHUB_PROBLEM)),
         };
         if !given.status().is_success() {
-            // It may have ended early, for example because someone installed the app anew. What
-            // GitHub says to a login is nothing for the sandbox.
-            self.forget_logins();
             let status = given.status();
+            if matches!(status.as_u16(), 401 | 403 | 404) {
+                self.forget_login(id, may);
+            }
+            // What GitHub says to a login is nothing for the sandbox.
             tracing::info!(%status, "GitHub refused what git in a sandbox asked");
             return Ok(say(
                 StatusCode::BAD_GATEWAY,
@@ -999,6 +1086,21 @@ impl SlackBot {
         );
         Ok(answer)
     }
+}
+
+/// A request of `git` in a sandbox.
+struct Git<'a> {
+    host: Uuid,
+    sandbox: Uuid,
+    repository: &'a str,
+    pushes: bool,
+}
+
+/// A repository that a thread has open, and the branch that it may push.
+struct Open {
+    id: i64,
+    name: String,
+    branch: String,
 }
 
 /// Whether only what there is, before anything is sent.
@@ -1062,6 +1164,8 @@ struct Push {
     in_bands: bool,
 }
 
+/// What `git` says about itself in a push.
+const SAYS: [&[u8]; 3] = [b"agent=", b"object-format=", b"session-id="];
 const DAMAGED: &str = "This isn't a push that the server understands.";
 
 impl Push {
@@ -1084,11 +1188,19 @@ impl Push {
             if !self.changes.is_empty() {
                 return Err(DAMAGED);
             }
-            let mut can = can.split(|byte| *byte == b' ');
-            can.by_ref().for_each(|one| {
-                self.reports |= one == b"report-status" || one == b"report-status-v2";
-                self.in_bands |= one == b"side-band-64k";
-            });
+            // Others, such as push options, let more follow that nobody here reads.
+            for one in can
+                .split(|byte| *byte == b' ')
+                .filter(|one| !one.is_empty())
+            {
+                match one {
+                    b"report-status" | b"report-status-v2" => self.reports = true,
+                    b"side-band-64k" => self.in_bands = true,
+                    b"ofs-delta" | b"atomic" | b"quiet" => {}
+                    _ if SAYS.iter().any(|says| one.starts_with(says)) => {}
+                    _ => return Err("Push without options. The server doesn't pass them on."),
+                }
+            }
         }
         let mut parts = command.splitn(3, |byte| *byte == b' ');
         let (Some(old), Some(new), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
@@ -1266,8 +1378,10 @@ mod tests {
     async fn nothing_can_hide_in_a_push() {
         let one = |line: &str| packet(line.as_bytes());
         let good = one(&format!("{OLD} {NEW} refs/heads/a\0report-status"));
+        let options = format!("{OLD} {NEW} refs/heads/a\0report-status push-options");
         for wrong in [
             one("push-cert\0"),
+            one(&options),
             one(&format!("{OLD} {NEW}")),
             one(&format!("{OLD} +{} refs/heads/a", &NEW[1..])),
             b"+00f".to_vec(),
@@ -1276,7 +1390,11 @@ mod tests {
             b"0004".to_vec(),
             // It ends before its files.
             Vec::new(),
-            [good.clone(), one(&format!("{OLD} {NEW} refs/heads/b\0x"))].concat(),
+            [
+                good.clone(),
+                one(&format!("{OLD} {NEW} refs/heads/b\0quiet")),
+            ]
+            .concat(),
             [good.clone(), one(&format!("shallow {OLD}"))].concat(),
         ] {
             let shown = String::from_utf8_lossy(&wrong).into_owned();

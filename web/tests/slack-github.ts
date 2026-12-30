@@ -6,6 +6,8 @@ import type { AddressInfo } from "node:net"
 export class SlackGitHub {
   private server?: Server
   address = ""
+  /** Whether it answers what the server asks. */
+  isAway = false
 
   static async start() {
     const github = new SlackGitHub()
@@ -43,7 +45,7 @@ export class SlackGitHub {
         return go(`${manifest.redirect_url}?code=once&state=${url.searchParams.get("state")}`)
       }
       if (url.pathname === "/apps/swarm-bot-abc/installations/new") return go(home)
-      const answer = answers[url.pathname]
+      const answer = github.isAway ? undefined : answers[url.pathname]
       response.writeHead(answer ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(answer ?? {}))
     })
     await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening))
