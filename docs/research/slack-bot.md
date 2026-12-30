@@ -1,0 +1,168 @@
+# A bot in Slack
+
+30 December 2026 · **Draft for review. Nothing of this is built.** · [Requirements](../requirements.md) ·
+[Architecture](../architecture.md)
+
+Riley writes `@swarm fix the login bug` in a Slack channel. An agent works on it in a sandbox of its own, says in the
+thread how far it is, and ends with a pull request. "Swarm Tag" is only a working title.
+
+**In short**
+
+- The bot is a user of its own that can't sign in. Nobody's personal AI or GitHub credentials are ever used.
+- A thread is one session, and belongs to everyone in its channel.
+- An administrator decides which channels, models, repositories and commands it may use, and who allows the rest.
+- The agent never gets a login that can change anything at GitHub. The server pushes, opens pull requests and, only
+  if an administrator allows it, merges.
+
+## What was decided
+
+| Question | Answer |
+| --- | --- |
+| Who owns a session | The bot. Everyone in the thread can steer and stop it |
+| Where it answers | Only in channels that an administrator turned on, and in none with guests or other companies |
+| What it reads | The thread where it was mentioned, not the rest of the channel |
+| Models | API keys that an administrator adds for the bot, and the shared models they choose. One is the default |
+| Code | One GitHub repository for each channel |
+| What it may do there | **Read only**, **Pull requests** (default) or **Merge too** |
+| Commands | **Always ask**, **Ask outside a list** (default, and the list starts empty) or **Never ask** |
+| Who can allow a command | People and groups that an administrator names |
+| What people see | One message that changes as it goes, then a summary and the link |
+| Sandbox | One for each thread, deleted after 7 days without use, with a warning in the thread before |
+| Cost | A daily limit of tokens for each channel, and a limit of threads at work at once |
+
+The settings count for the whole bot, and a channel can have its own. The first version has one bot, one Slack
+workspace and only GitHub.
+
+## Parts
+
+```mermaid
+flowchart LR
+  riley["Riley in Slack"] <--> slack["Slack"]
+  subgraph server["Central server"]
+    bot["Slack part<br/>(new)"] --> sessions["Sessions,<br/>owned by the bot"]
+    push["GitHub part of the bot<br/>(new)"]
+  end
+  bot -->|"outbound WebSocket"| slack
+  sessions --> daemon["The bot's agent daemon"]
+  daemon --> sandbox["Sandbox of the thread"]
+  sandbox -->|"git push, through the worker"| push
+  push -->|"only the bot's branches"| github["GitHub"]
+```
+
+| Part | What changes |
+| --- | --- |
+| Slack part of the server | New. Keeps the connection, knows which thread is which session, posts, and takes clicks on buttons |
+| GitHub part of the server | New. Has the key of the bot's app, checks each push, opens and merges pull requests |
+| Users | A user can be a bot. It has no password, passkey, device or personal sandbox, and is never an administrator |
+| Sessions | Prompts and answers can come from someone in Slack. The history says who |
+| Agent daemon | Takes the rules for commands of a session, and has a tool for pull requests |
+| Web page | A new page for administrators, **Slack bot** |
+
+Machines, limits, AI connections and sessions already belong to a user. So most of the server treats the bot like
+any other.
+
+## How a mention travels
+
+1. Slack sends the event through a WebSocket that the server opened (Slack's "Socket Mode"). So the server needs no
+   public address.
+2. The server saves the event with its ID, and only then confirms it to Slack, which expects that within
+   3 seconds. An event that arrives twice counts once.
+3. It checks the workspace, the channel, the person, and the limits. If something forbids it, it says so in the thread.
+4. For a new thread, it creates a session with a new sandbox and a clone of the channel's repository. A reply in a
+   thread with a session is a prompt for it, without another mention.
+5. The agent works as in any session. The server changes one message in the thread, not more often than Slack allows.
+
+What Slack sends while the server is off may be lost. Riley then has to write again.
+
+Whatever goes to Slack first passes through `redact.rs`, as the history does. Slack keeps its own copy, which the
+swarm can't delete. The settings page says so.
+
+## Who may do what
+
+People in Slack need no account in the swarm. The server knows them by their ID in Slack, never by name or email.
+
+| | Default | An administrator can change it to |
+| --- | --- | --- |
+| Give it work, steer it, stop it | Everyone in the channel | Certain people and groups |
+| Allow a command | Nobody, until someone is named | Certain people and groups, or everyone in the channel |
+
+**Groups are Slack's own user groups**, such as `@backend-team`. The swarm's groups contain people with an account in
+the swarm, and nothing says who they are in Slack. The server asks Slack who is in a group when somebody clicks. If Slack
+doesn't answer, the click doesn't count.
+
+The server looks for guests and shared channels before each task, not only when a channel is turned on.
+
+## Commands
+
+A command is what the agent types into a terminal, such as `npm install`. Today each asks its owner
+([ADR 0016](../adr/0016-agents-ask-before-they-run-commands.md)).
+
+The thread shows the whole command with **Allow once**, **Allow for this thread** and **Refuse**. One that is too long
+to show is refused, as today. The first valid click counts, and the message then says whose it was.
+
+The list saves clicks, and isn't a border: `npm test` runs whatever the repository says. The borders are:
+
+- a new sandbox for each thread, never a personal one
+- a machine that uses the proxy with approved sites. The page refuses one with the normal network or directly on a host
+- a login at GitHub that can only read one repository
+
+## GitHub
+
+An administrator makes one GitHub App for the bot and chooses its repositories at GitHub. Pull requests come from the app,
+so Riley needs no access to GitHub.
+
+At GitHub, pushing a branch and merging need the same permission, "Contents: write"
+([GitHub's list](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)). So a sandbox that
+could push could also merge, whatever our settings say. Therefore:
+
+- The sandbox only gets a login that can read the channel's repository.
+- `git push` goes through the worker to the server. It reads which branches the push changes, and passes it on only if all are the
+  thread's own, such as `swarm/fix-login-3f2a`. It never passes on tags or deletions.
+- The agent asks for a pull request, or a merge, with a tool of the daemon. The server looks at the setting each time, and
+  then does it itself. Even with **Merge too**, only the thread's own pull request can be merged, and GitHub's rules
+  for the branch still count.
+
+Pushing a branch can start GitHub Actions, which may have secrets of the repository. The agent could have changed
+what they run. The app doesn't get the permission to change workflows, but a workflow that runs `npm test` runs the agent's code.
+The page has to warn about this.
+
+## What this changes in earlier decisions
+
+Each needs an ADR before the code.
+
+| Today | For the bot |
+| --- | --- |
+| Only its owner sees and steers a session ([0005](../adr/0005-copy-session-history-to-the-server.md)) | Everyone in the channel, through Slack. Still nobody on the web page, also no administrator |
+| Only the owner allows commands ([0016](../adr/0016-agents-ask-before-they-run-commands.md)) | People and groups who are named. An administrator can turn asking off |
+| The server never keeps the private key of a GitHub App ([0031](../adr/0031-each-person-has-their-own-github-app.md)) | It keeps this one, encrypted. Whoever takes over the server can change every repository of the bot |
+| Usage limits nothing, because people control their daemons ([0028](../adr/0028-count-usage-from-opencodes-log.md)) | Nobody controls the bot's daemon, so its numbers can count. They arrive after each answer, so a task can go a little over |
+| Only personal sandboxes sleep ([0045](../adr/0045-unused-sandboxes-sleep.md)) | The bot's sleep too, and are deleted after 7 days |
+| Everyone starts with two sandboxes, one running ([0036](../adr/0036-give-each-person-a-share-of-a-machine.md)) | The bot needs a share of its own for each machine. Threads beyond it wait |
+
+## What can still go wrong
+
+- Someone in the channel, or text in the repository, can have the agent do something unwanted. It can then use up the
+  channel's tokens, push to its own branch, and send code to any approved site.
+- With **Never ask** and **Merge too** together, one message can change the main branch. The page warns about that.
+- Whoever is root on a host can read the bot's AI keys that are in use there, as with everyone's.
+
+## In which order
+
+1. The bot as a user, its settings page, and answers in Slack without a repository
+2. Questions about commands, with people and groups
+3. The GitHub App, clones, pushes through the server, and pull requests
+4. Limits, sleeping and deleting
+5. Merging
+
+Each comes with its tests, guide and ADR. Slack and GitHub are stand-ins in tests, so `docs/guide/status.md` says "only with a
+stand-in" until someone tries it for real.
+
+## Still to check
+
+Slack's and GitHub's documentation wasn't fully readable while this was written.
+
+- How often Slack lets an app change a message
+- Whether Slack's user groups need a paid plan there. Without them, an administrator can only name people
+- What exactly tells guests and people of other companies apart
+- Whether the form that fills in a new GitHub App also works for an organization
+- Whether a push can be passed on while it arrives, without keeping it on the server
