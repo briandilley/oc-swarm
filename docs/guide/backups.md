@@ -71,7 +71,7 @@ first.
    first, and remove whoever shouldn't be there or be an administrator any more. Then look under
    "Hosts" how the sandboxes of each machine connect, because one may have the
    [normal network](hosts.md#choose-how-sandboxes-connect) again although you took it away. Agents may also
-   [install system packages](hosts.md#let-agents-install-system-packages) again where you turned that off. Each host's page
+   [install system packages](hosts.md#let-agents-install-system-packages) or [work without asking](hosts.md#whether-agents-may-work-without-asking) again where you turned that off. Each host's page
    also shows which [model servers it reaches](shared-models.md#share-models-that-run-on-a-host), and an address that
    you removed is back too.
 6. Whoever changed their password, removed a passkey or unlinked an account since the backup should get

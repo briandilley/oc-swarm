@@ -418,3 +418,32 @@ async fn new_sessions_begin_as_their_owner_wants() {
     assert!(want(false, json!([])).await.is_empty());
     assert_eq!(riley.json(path).await["withoutAsking"], false);
 }
+
+#[tokio::test]
+async fn an_agent_asks_again_once_its_machine_gets_the_normal_network() {
+    let place = Place::with("", &[("SWARM_TEST_NETWORK_CHECK", "on")]).await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let session = place.start("say: Ready").await;
+    turn(&place, &session, 0).await;
+    let unread = choose(&place, &session, true, json!([])).await;
+    assert_eq!(parts(&unread), ["general"]);
+    choose(&place, &session, true, as_read(&unread)).await;
+
+    place.home.choose_normal_network().await;
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["withoutAsking"], false, "{shown}");
+    let why = shown["asksBecause"].as_str().unwrap();
+    assert!(why.contains("haven't read yet"), "{why}");
+    let unread = choose(&place, &session, true, json!([])).await;
+    assert_eq!(parts(&unread), ["network"]);
+    assert!(
+        choose(&place, &session, true, as_read(&unread))
+            .await
+            .is_empty()
+    );
+
+    // Going back to less is nothing new to read.
+    let proxy = json!({ "network": { "network": "proxy" } });
+    done(alex.patch(&place.home.settings, proxy).await).await;
+    assert_eq!(riley.json(&session).await["withoutAsking"], true);
+}

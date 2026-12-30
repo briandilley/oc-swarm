@@ -1,5 +1,5 @@
 import { usePlugin } from "@opencode/plugin/tui"
-import { createSignal, For, onCleanup, Show } from "solid-js"
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js"
 
 import { Keys, Lost, Notice, Readable, reasonOf, useClick, useCurrent, useQuiet, useTone } from "./parts.tsx"
 import { askToEnd, count, nameOf, stateOfPlan, stateOfTask, waits } from "./planned.ts"
@@ -141,12 +141,15 @@ function Decide(props: Shown & { changed: boolean }) {
     })
     const task = await choice
     if (!task) return
-    const before = warnings()
     setChosen((now) => new Map(now).set(task.id, !now.get(task.id)))
     setProblem()
-    // What is new there has to be on the screen too.
-    if (warnings().some(({ part }) => !before.some((one) => one.part === part))) setRead(false)
   }
+  // What is new there has to be on the screen too, also if a machine got another network meanwhile.
+  createEffect((before: Set<string>) => {
+    const now = new Set(warnings().map(({ part, version }) => `${part} ${version}`))
+    if ([...now].some((one) => !before.has(one))) setRead(false)
+    return now
+  }, new Set<string>())
   const open = () => quiet.ready() && noticed() && !sending()
   const approve = () => {
     if (!open() || lost()) return

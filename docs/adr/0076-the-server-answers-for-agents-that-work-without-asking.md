@@ -34,6 +34,8 @@ that says the agent asks first, the device sends that along, so that a change in
 
 - **An older device can change single sessions,** because it can allow each command already ([ADR 0017](0017-devices-sign-in-with-a-code.md)).
   The default for new sessions outlives a device, and counts for sessions that start elsewhere. So a device needs an approval that names it.
+- **An older plugin's question before a local agent starts a session doesn't say how it works.** The session still follows the default, which
+  its owner chose after they read what it means. Only an updated plugin says it there.
 - **OpenCode Mobile can't turn it on.** It has no button to turn it off again. The conversation there says that it's on, with a link to the
   web page.
 - **Administrators can turn it off for a machine.** Then all agents there ask, also those at work. If they allow it again, nothing

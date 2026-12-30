@@ -167,13 +167,13 @@ from its next command on, and what runs already goes on.
 **The first time, OpenCode says what this means.** The agent can use everything that its sandbox reaches. That is also your home or office
 network, unless the machine is limited to what the proxy allows. It can change or delete all files in the sandbox, also those of your other
 sessions there, and push with your GitHub account if you connected that. You read this once, and again only if something is new, such as on
-a machine that runs agents directly on the computer.
+a machine that runs agents directly on the computer. Only a [plan for several agents](#plans-for-several-agents) shows it each time.
 
 **It still asks** before it uses [tools that you share](#share-your-tools). And [the sandbox](how-it-works.md#what-is-kept-apart) keeps it from
 your computer and from other people's work, as before.
 
-**You always see which agents don't ask.** The line above the prompt says **Works without asking**, and so do `/swarm-list` and
-`/swarm-details`. The session's page in your browser has every command that ran that way, also those of subagents.
+**You always see which agents don't ask.** The line above the prompt says **Works without asking**, `/swarm-list` says **without asking**,
+and `/swarm-details` says **Runs them without asking**. The session's page in your browser has every command that ran that way, also those of subagents.
 
 **An agent that asks can work next to one that doesn't.** All your sessions share one sandbox on a machine, unless you start one with a
 new sandbox. So the one that doesn't ask can change a file that the other one runs.

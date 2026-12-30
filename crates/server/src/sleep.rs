@@ -316,7 +316,8 @@ impl Sandboxes {
         sqlx::query(
             "UPDATE sessions s SET stopped_because = $2
              WHERE sandbox_id = $1 AND stopped_because = $3
-                 AND EXISTS (SELECT 1 FROM session_questions q WHERE q.session_id = s.id)",
+                 AND EXISTS (SELECT 1 FROM session_questions q
+                     WHERE q.session_id = s.id AND q.answer IS NULL)",
         )
         .bind(id)
         .bind(Because::Unanswered)

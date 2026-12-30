@@ -1134,6 +1134,8 @@ export class Swarm {
         left = !isSignedOut(error)
       }
       await forget(account)
+      // This device would only have been approved for more.
+      this.waiting = undefined
       this.leave()
       this.forgetAll(account)
       if (!left) return this.context.ui.toast.show({ message: "Signed out of the swarm.", variant: "success" })
@@ -1486,9 +1488,11 @@ export class Swarm {
         await pace.rest(worked, signal)
         signal.throwIfAborted()
         const answer = await progress(waiting, waiting.secret).catch((error) => {
-          if (error instanceof Problem && error.passes) return undefined
+          if ((error instanceof Problem && error.passes) || this.waiting !== waiting) return undefined
           throw error
         })
+        // They signed out meanwhile, so nobody needs this code any more.
+        if (this.waiting !== waiting) return
         worked = answer !== undefined
         if (!answer) continue
         if (answer.state === "waiting") continue

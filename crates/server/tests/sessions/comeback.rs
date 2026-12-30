@@ -778,3 +778,43 @@ async fn sessions_with_shared_models_come_back_with_what_their_owner_may_use() {
         assert_eq!(last.1, "real-coder");
     }
 }
+
+/// The server knows nothing of what its owner chose for a session that is newer than the backup.
+#[tokio::test]
+async fn only_sessions_in_the_backup_go_on_without_asking() {
+    let mut place = Place::new().await;
+    let chooses = async |place: &Place, session: &str| {
+        let read = json!([{ "part": "general", "version": 1 }]);
+        let on = json!({ "withoutAsking": true, "read": read });
+        let path = format!("{session}/without-asking");
+        let told = done(place.home.riley.post(&path, on).await).await;
+        assert_eq!(told["unread"], json!([]));
+    };
+    let old = place.start("say: Before").await;
+    turn(&place, &old, 0).await;
+    chooses(&place, &old).await;
+    let backup = place.back_up().await;
+    place.home.start_server_again().await;
+    let Home { alex, host, .. } = &place.home;
+    alex.wait_until_online(host, true).await;
+    let new = place.start("say: Since").await;
+    turn(&place, &new, 0).await;
+    chooses(&place, &new).await;
+
+    place.restore(backup).await;
+    place.home.open().await;
+    let riley = &place.home.riley;
+    let both = |all: &Value| all.as_array().is_some_and(|all| all.len() == 2);
+    riley.wait_within(90, "/sessions", both).await;
+    place.all_is_back().await;
+    assert_eq!(riley.json(&old).await["withoutAsking"], true);
+    assert_eq!(riley.json(&new).await["withoutAsking"], false);
+
+    let after = last_number(&so_far(&place, &old).await);
+    place.prompt(&old, "shell: touch a\nsay: Done").await;
+    let next = turn(&place, &old, after).await;
+    assert_eq!(of(&next, "settled")[0]["bySetting"], true, "{next:?}");
+    let after = last_number(&so_far(&place, &new).await);
+    place.prompt(&new, "shell: touch b\nsay: Done").await;
+    asks(&place, &new, after).await;
+}

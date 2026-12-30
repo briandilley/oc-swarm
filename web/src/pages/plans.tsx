@@ -104,12 +104,14 @@ export function AgentPlanPage() {
 function Plan({ plan, machines }: { plan: OpenAgentPlan; machines: Machine[] }) {
   // What the person has had time to read. The first one was there when they came.
   const [first] = useState(plan.version)
-  const [noticed, setNoticed] = useState(plan.version)
+  // What working without asking means there can change too, such as with the network of a machine.
+  const now = JSON.stringify([plan.version, plan.tasks.map(({ offer }) => asRead(offer?.warnings ?? []))])
+  const [noticed, setNoticed] = useState(now)
   useEffect(() => {
-    if (noticed === plan.version) return
-    const timer = setTimeout(() => setNoticed(plan.version), TIME_TO_NOTICE)
+    if (noticed === now) return
+    const timer = setTimeout(() => setNoticed(now), TIME_TO_NOTICE)
     return () => clearTimeout(timer)
-  }, [noticed, plan.version])
+  }, [noticed, now])
   return (
     <Page
       title={planName(plan)}
@@ -131,7 +133,7 @@ function Plan({ plan, machines }: { plan: OpenAgentPlan; machines: Machine[] }) 
         </Alert>
       )}
       {waitsForApproval(plan) ? (
-        <Waiting key={plan.version} plan={plan} machines={machines} ready={noticed === plan.version} />
+        <Waiting key={plan.version} plan={plan} machines={machines} ready={noticed === now} />
       ) : (
         <>
           <Tasks plan={plan} machines={machines} />

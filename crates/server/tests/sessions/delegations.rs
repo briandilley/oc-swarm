@@ -1173,7 +1173,16 @@ async fn an_approval_says_which_agents_work_without_asking() {
         assert!(reason.contains(why), "{reason}");
     }
     assert_eq!(riley.json(&plan).await["approvedAt"], Value::Null);
-    done(riley.post(&path, approval(&task["id"], read.clone())).await).await;
+    // It may arrive twice, but a second one can't seem to change what the first one chose.
+    for _ in 0..2 {
+        done(riley.post(&path, approval(&task["id"], read.clone())).await).await;
+    }
+    for other in [json!([]), json!([shown["tasks"][1]["id"]])] {
+        let mut second = approval(&task["id"], read.clone());
+        second["withoutAsking"] = other;
+        let reason = refused(riley.post(&path, second).await, StatusCode::CONFLICT).await;
+        assert!(reason.contains("another choice"), "{reason}");
+    }
     let sessions = place.started(&plan, 2).await;
     let entries = turn(&place, &sessions[0], 0).await;
     assert_eq!(entries[0]["type"], "without-asking", "{entries:?}");
@@ -1214,4 +1223,35 @@ async fn an_approval_says_which_agents_work_without_asking() {
     let answer = riley.post(&path, approval(&task["id"], json!([]))).await;
     let reason = refused(answer, StatusCode::CONFLICT).await;
     assert!(reason.contains(why), "{reason}");
+}
+
+/// Its owner isn't there any more when it starts, so they can't decide anything else.
+#[tokio::test]
+async fn an_agent_of_a_plan_asks_if_its_machine_stopped_allowing_the_choice() {
+    let place = Place::new().await;
+    let mut second = Second::new(&place).await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    second.go_offline(&place).await;
+    let there = json!({ "machineId": id(&second.machine) });
+    let task = with(place.task("There", "shell: touch a\nsay: Done"), there);
+    let plan = place.propose(&laptop, json!([task])).await;
+    let task = &riley.json(&plan).await["tasks"][0];
+    let warnings = task["offer"]["warnings"].as_array().unwrap().iter();
+    let read: Value = warnings
+        .map(|one| json!({ "part": one["part"], "version": one["version"] }))
+        .collect();
+    let approval = json!({
+        "version": 1, "hours": 4, "messages": 30, "withoutAsking": [task["id"]], "read": read
+    });
+    done(riley.post(&format!("{plan}/approve"), approval).await).await;
+    let off = json!({ "mayWorkWithoutAsking": false });
+    done(alex.patch(&second.settings, off).await).await;
+    second.come_back(&place).await;
+    let session = place.started(&plan, 1).await.remove(0);
+    asks(&place, &session, 0).await;
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["withoutAsking"], false, "{shown}");
+    let why = shown["asksBecause"].as_str().unwrap();
+    assert!(why.contains("An administrator turned off"), "{why}");
 }

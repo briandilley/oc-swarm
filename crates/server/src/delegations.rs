@@ -58,6 +58,8 @@ const NOT_CLONED: &str = "The plan ended before the repository was cloned.";
 const NOT_READ: &str = "The plan ended before the agent read this.";
 const CHANGED: &str = "This plan was changed in the meantime. Read it again, then approve it.";
 const NOT_WAITING: &str = "This plan doesn't wait for your approval any more.";
+const APPROVED_OTHERWISE: &str = "This plan was approved already, with another choice of which agents \
+    ask first. You can change that in the session of each agent.";
 const NO_MACHINE: &str = "You can't use this machine any more.";
 const NO_CONNECTION: &str = "This AI connection was disconnected.";
 const NO_MODEL: &str = "You can't use this shared model any more.";
@@ -593,11 +595,26 @@ impl Delegations {
             return Ok(Denied::unavailable(NOT_WAITING));
         }
         if let Some(approved) = plan.approved {
+            if approved != approval.version {
+                return Ok(Denied::unavailable(NOT_WAITING));
+            }
             // Its answer got lost, or it arrived twice.
-            return Ok(if approved == approval.version {
+            let mut asked = approval.without_asking.clone();
+            asked.sort_unstable();
+            asked.dedup();
+            let chosen: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM delegation_tasks WHERE without_asking AND version_id =
+                     (SELECT id FROM delegation_versions WHERE delegation_id = $1 AND version = $2)
+                 ORDER BY id",
+            )
+            .bind(id)
+            .bind(approved)
+            .fetch_all(&mut *change)
+            .await?;
+            return Ok(if chosen == asked {
                 Ok(())
             } else {
-                Denied::unavailable(NOT_WAITING)
+                Denied::unavailable(APPROVED_OTHERWISE)
             });
         }
         if plan.newest != approval.version {

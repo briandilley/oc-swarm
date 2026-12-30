@@ -329,13 +329,16 @@ pub async fn offer(
     machine: Option<Uuid>,
     sandbox: Option<Uuid>,
 ) -> sqlx::Result<Offer> {
-    let place = Place::before(change, machine, sandbox).await?;
+    let found = Place::before(change, machine, sandbox).await?;
+    // Without a machine, the plan says that it's gone.
+    let turned_off = found.is_some_and(|place| !place.allowed);
+    let place = found.unwrap_or_default();
     let wants = wants(change, user).await?;
     Ok(Offer {
         usual: wants.without_asking && wants.why_not(place).is_none(),
         means: place.in_short(),
         warnings: place.warnings().collect(),
-        impossible: (!place.allowed).then_some(TURNED_OFF),
+        impossible: turned_off.then_some(TURNED_OFF),
     })
 }
 
@@ -349,6 +352,7 @@ pub async fn approve(
     read: &[Read],
 ) -> sqlx::Result<Option<&'static str>> {
     let place = Place::before(change, machine, sandbox).await?;
+    let place = place.unwrap_or_default();
     if !place.allowed {
         return Ok(Some(TURNED_OFF));
     }
@@ -406,8 +410,8 @@ impl Place {
         change: &mut PgConnection,
         machine: Option<Uuid>,
         sandbox: Option<Uuid>,
-    ) -> sqlx::Result<Self> {
-        let place = sqlx::query_as(
+    ) -> sqlx::Result<Option<Self>> {
+        sqlx::query_as(
             "SELECT may_work_without_asking AS allowed,
                  coalesce(b.backend, m.backend) IS NOT DISTINCT FROM $3 AS direct,
                  coalesce(b.backend, m.backend) IS NOT DISTINCT FROM $3
@@ -420,8 +424,7 @@ impl Place {
         .bind(sandbox)
         .bind(ACCOUNTS)
         .fetch_optional(change)
-        .await?;
-        Ok(place.unwrap_or_default())
+        .await
     }
 
     fn warnings(self) -> impl Iterator<Item = Warning> {

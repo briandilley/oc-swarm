@@ -89,8 +89,6 @@ const A_WHILE = 20_000
 const A_MOMENT = 6_000
 /** How long a question waits to know whether its agent may work without asking, in milliseconds. */
 const LONGEST_LOOK = 2_000
-/** How long the session may take to say that a question was allowed that way, in milliseconds. */
-const SETTLES_WITHIN = 15_000
 /** Above a question that comes back. */
 const LOST_ANSWER = "Your answer didn't arrive, so the agent still waits."
 /** How often to look whether there are other models to choose from. */
@@ -1739,6 +1737,8 @@ async function answerIn(context: Context, local: string, remote: string, questio
   const refuse = { value: "refuse", label: "Refuse" }
   // Shared tools ask either way. An app on a phone has no button to turn it off again, so its form doesn't turn it on.
   const now = question.shared || question.unknown || forPhones ? undefined : await lookSoon(remote)
+  // The setting may have answered it, together with one before, and a refusal here would come too late.
+  if (now?.withoutAsking && !(await stillAsks(remote, question.id, over).catch(() => true))) return
   // One with a line break in it would look like two.
   const similar = question.similar.map(inLine)
   const allowed = [
@@ -1797,9 +1797,10 @@ async function answerIn(context: Context, local: string, remote: string, questio
           return how?.how === "without"
         }
         const done = await allowAll(remote, confirm)
+        // The server allows this question together with that. Shown again, it would offer a refusal that comes too late.
+        if (done === true && !(await stillAsks(remote, question.id, over).catch(() => false))) return
         why = done === true ? "" : done
-        // The session itself ends this question then. Otherwise, it comes back.
-        await sleep(done === true ? SETTLES_WITHIN : BETWEEN, undefined, { signal: over })
+        await sleep(BETWEEN, undefined, { signal: over })
         continue
       }
       const { answer: chosen = "refuse", reason = "" } = given as { answer?: Answer; reason?: string }
@@ -1818,6 +1819,10 @@ async function answerIn(context: Context, local: string, remote: string, questio
 /** Without waiting for long, because the agent waits for an answer. */
 const lookSoon = (remote: string) =>
   Promise.race([ask((access) => sessionOf(access, remote)).catch(() => undefined), sleep(LONGEST_LOOK, undefined)])
+
+/** Whether the server still waits for an answer to this. It doesn't list all questions if there are very many. */
+const stillAsks = async (remote: string, question: string, over: AbortSignal) =>
+  (await ask((access) => questions(access, over))).some(({ id, sessionId }) => sessionId === remote && id === question)
 
 const toConfirm = (text: string) => ({
   key: "how",
@@ -1862,9 +1867,8 @@ async function answered(remote: string, question: string, chosen: Answer, reason
     await pace.rest(false, over)
     over.throwIfAborted()
     try {
-      const waiting = await ask((access) => questions(access, over))
-      // The server doesn't list all of them if there are very many. If it arrived, the session itself ends this.
-      if (waiting.some(({ id, sessionId }) => sessionId === remote && id === question)) return false
+      // If it arrived, the session itself ends this.
+      if (await stillAsks(remote, question, over)) return false
     } catch (error) {
       if (!(error instanceof Problem) || !error.passes) throw error
     }
