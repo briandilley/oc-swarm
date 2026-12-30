@@ -251,10 +251,14 @@ get_server() {
   fi
   [ "$#$extra" != 0 ] || return 1
   name="the server" Name="The server"
-  [ $# != 0 ] || name="the part for phones" Name="The part for phones"
+  case "$*" in "" | phones) name="the part for phones" Name="The part for phones" ;; esac
   say_source "$name" "$@" $extra
   if [ -n "$why" ]; then
-    [ $# = 0 ] || compose ${phones:+-f phones.yaml} build "$@" || fail "The server can't be built."
+    # Without its file if it comes by itself, because a mistake in there would stop the others.
+    with=
+    case " $* " in *" phones "*) with="-f phones.yaml" ;; esac
+    # shellcheck disable=SC2086 # Two words on purpose.
+    [ $# = 0 ] || compose $with build "$@" || fail "The server can't be built."
     [ -z "$extra" ] || compose -f phones.yaml build phones || go_without_phones
   else
     [ -n "$carried" ] || fetch oc-swarm-downloads.txt /dev/null "$Name" -sS
@@ -268,6 +272,8 @@ go_without_phones() {
   echo "Going on without the part for phones. Everything else works without it." >&2
 }
 get_whole_server() {
+  # One from an upgrade that failed would get the server's name together with these.
+  [ -n "$phones" ] || docker image rm "$SWARM_PHONES_IMAGE" >/dev/null 2>&1 || :
   get_server server builder ${phones:+phones}
 }
 
@@ -275,11 +281,22 @@ has_image() {
   docker image inspect "$1" >/dev/null 2>&1
 }
 
+# Whether the part for phones is here, and from the same version as the server, which refuses any other. One can keep the
+# server's name after an upgrade that failed. Whoever chose phones only gets another one if it would fit.
+phones_fit() {
+  has_image "$SWARM_PHONES_IMAGE" || return 1
+  theirs=$(label_of revision "$SWARM_PHONES_IMAGE")
+  servers=$(label_of revision "$(image_of server)")
+  [ -z "$theirs" ] || [ -z "$servers" ] || [ "$theirs" = "$servers" ] ||
+    { [ -z "$phones_optional" ] && [ "$servers" != "$SWARM_COMMIT" ]; }
+}
+
 # Those that aren't there yet.
 missing_parts() {
-  for each in server builder ${phones:+phones}; do
+  for each in server builder; do
     has_image "$(image_of "$each")" || echo "$each"
   done
+  [ -z "$phones" ] || phones_fit || echo phones
 }
 
 # Gets a file of the release into $2, and only leaves it there if it is the right one.

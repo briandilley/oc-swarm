@@ -91,9 +91,9 @@ then, it costs a download of about 135 MB, a container without a network, and a 
 sign-in learns anything but the certificate. `SWARM_PHONES=off` takes all of that away, and no update brings it
 back.
 
-**`deploy/start` knows whether somebody chose.** Whoever set `on` wants phones, so a wrong setting, a taken port
-or a failed download is an error for them. If nobody chose, no problem with phones may ever keep a server from
-starting or an update from going through. Then the server runs without them, and one line says why and what to
+**`deploy/start` knows whether somebody chose.** Whoever set `on` wants phones, so a wrong setting or a taken port
+is an error for them, and a failed download stops a new server or an update. If nobody chose, no problem with
+phones may ever keep a server from starting or an update from going through. Then the server runs without them, and one line says why and what to
 do. So their part is downloaded after the others and may be missing, their port is tried by itself, and if
 the server doesn't start with them, it starts without. The image is only fetched for the version that the server
 really has. An update that goes back brings no phones to a server that had none.
@@ -110,7 +110,8 @@ it asks the server whether the container answers. If not, it says so and still s
 would go back only because of phones.
 
 **Both images change together,** also when an upgrade goes back or a backup is restored, because the
-container refuses a server that speaks another version. Turning phones off deletes the container and
+container refuses a server that speaks another version. If one of another version is left under the server's
+name, `deploy/start` gets the right one or goes on without it. Turning phones off deletes the container and
 the copies in it.
 
 ## The container isn't trusted

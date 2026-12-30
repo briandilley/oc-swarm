@@ -764,6 +764,11 @@ fn a_code_for_phones_has_one_address_of_each_network_card() {
     assert!(!names.contains("172."), "{names}");
     home.start(&[("SWARM_ADDRESS", "10.0.0.6")])
         .has(addresses, "10.0.0.6");
+    // A name may not work on all phones, and one without a dot never does.
+    for name in ["Tower.example", "tower"] {
+        home.start(&[("SWARM_ADDRESS", name)])
+            .has(addresses, "192.168.1.20,100.101.102.103,10.0.0.5,10.8.0.2");
+    }
 }
 
 /// `docker` as usual, and with these cases of a shell script before.
@@ -799,7 +804,7 @@ fn a_taken_port_for_phones_stops_nothing_if_nobody_chose_them() {
     // For whatever other reason.
     docker_with(&home, "run*:28088:28088*) echo no >&2; exit 125 ;;");
     let started = home.start(&[]);
-    started.runs_without_phones(&home, "Docker can't open port 28088", "29088");
+    started.runs_without_phones(&home, "Docker can't open port 28088 (no).", "29088");
 }
 
 #[test]
@@ -903,8 +908,25 @@ fn a_download_for_phones_that_fails_stops_nothing_if_nobody_chose_them() {
     assert!(started.text.contains("has no part for phones"));
     started.runs_without_phones(&home, missing, next);
 
+    // One of another version is left, such as from an upgrade that failed. The server would refuse it.
+    let phones = home.path("images/oc-swarm-server-phones_local");
+    release(&all);
+    fs::write(&phones, "another").unwrap();
+    docker("exit 1");
+    let started = home.start(&[ours]);
+    started.runs_without_phones(&home, missing, next);
+    fs::write(&phones, "another").unwrap();
+    docker(r#"echo 0123abcd > "$image""#);
+    for settings in [&[ours][..], &[ours, PHONES]] {
+        fs::write(&phones, "another").unwrap();
+        let started = home.start(settings);
+        assert!(started.text.contains(says) && started.text.contains("/phones/add"));
+        assert_eq!(fs::read_to_string(&phones).unwrap().trim(), "0123abcd");
+    }
+
     // Whoever chose them gets all or nothing, as with any part of the server.
     new();
+    release(&all[..2]);
     let chosen = home.start(&[ours, PHONES]);
     assert!(!chosen.worked && chosen.text.contains("Nothing was started."));
 }

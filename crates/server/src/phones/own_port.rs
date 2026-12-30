@@ -557,6 +557,19 @@ mod tests {
         assert_eq!(port.0.offered, ["192.168.1.20", "home-server.local"]);
         let port = port_offering(&network, &["172.20.0.1"]);
         assert_eq!(port.0.offered, ["192.168.1.20", "home-server.local"]);
+        // Someone chose a name, so `start` lists the usual ones. One without a dot leads phones nowhere.
+        for (chosen, first) in [
+            ("tower.example", "tower.example"),
+            ("tower", "192.168.1.20"),
+        ] {
+            let names = [&[chosen][..], &network].concat();
+            let names: Vec<_> = names.into_iter().map(str::to_owned).collect();
+            let url = Url::parse(&format!("https://{chosen}:8080")).unwrap();
+            let addresses = ["192.168.1.20".to_owned(), "10.0.0.5".to_owned()];
+            let port = OwnPort::new(28088, &names, &addresses, &url).unwrap();
+            assert_eq!(port.0.offered[0], first);
+            assert_eq!(port.unencrypted_urls().len(), 2, "{chosen}");
+        }
         // An older `start` says nothing about it.
         assert_eq!(port_offering(&network, &[""]).0.offered.len(), 4);
     }

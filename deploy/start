@@ -108,9 +108,10 @@ others() {
 
 # Where phones look for the server. The app sends each code to all of these at once, and later uses whichever answers
 # first. So if someone chose an address, it gets no other. Otherwise it gets the usual one, and the first of each other
-# network card, such as that of a VPN. A card can have dozens, and more of the same one lead nowhere else.
+# network card, such as that of a VPN. A card can have dozens, and more of the same one lead nowhere else. A chosen name
+# doesn't replace them, because names don't work on all phones. The server adds it by itself.
 phones_addresses() {
-  if [ -n "$chosen" ]; then
+  if [ -n "$chosen" ] && [ -z "$(echo "$chosen" | tr -d 0-9.)" ]; then
     echo "$chosen"
   else
     cards | awk -v usual="$usual" '{ card[NR] = $1; address[NR] = $2; if ($2 == usual) seen[$1] = 1 }
@@ -292,7 +293,7 @@ get_missing() {
   [ -z "$missing" ] || (get_server $missing) || case $missing in
     server*) fail "Nothing was started." ;;
   esac
-  [ -z "$phones" ] || [ -z "$phones_optional" ] || has_image "$SWARM_PHONES_IMAGE" ||
+  [ -z "$phones" ] || [ -z "$phones_optional" ] || phones_fit ||
     without_phones "the part for them isn't here. Everything else works. This tries to get it again: $do_start"
 }
 
@@ -345,12 +346,15 @@ check_ports() {
   case $files in *phones-port.yaml*) for_phones=$SWARM_PHONES_PORT ;; esac
   if [ -n "$for_phones" ] && [ -n "$phones_optional" ]; then
     # By itself, because the server can do without this one.
-    echo "$server" | grep -qx ":$for_phones" || open_ports -p "$SWARM_PUBLISH:$for_phones:$for_phones" ||
-      without_phones "$(if port_is_taken; then
-        echo "port $for_phones is taken by another program."
+    if ! echo "$server" | grep -qx ":$for_phones" && ! open_ports -p "$SWARM_PUBLISH:$for_phones:$for_phones"; then
+      if port_is_taken; then
+        without_phones "port $for_phones is taken by another program. $another_port"
       else
-        echo "Docker can't open port $for_phones."
-      fi) $another_port"
+        # Its last words, without the advice about --help.
+        said=$(echo "$problem" | grep -v -e --help -e '^ *$' | tail -n 1)
+        without_phones "Docker can't open port $for_phones ($said). $another_port"
+      fi
+    fi
     for_phones=
   fi
   all="$port $for_phones"

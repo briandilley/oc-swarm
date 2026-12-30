@@ -21,7 +21,7 @@ doesn't need for the swarm, and scan again. A code works for five minutes, as lo
 
 **If the server has several addresses,** the app tries all that are in the code at once, and later uses whichever answers first. The code has
 the usual one, one for each other network card, up to three, and the server's name. If you chose one with `SWARM_ADDRESS`, it
-only has that one and the name.
+only has that one and the name. If you chose a name there, it has all of these.
 
 The certificate only vouches for the addresses of your server, and the server deleted the key that made it. So nobody
 can use it to look into your other connections. It works for ten years. If the server's address changes, run
@@ -56,7 +56,8 @@ no network. It is about 135 MB of what the server downloads. It keeps nothing th
 **No problem with phones stops the server or an update.** If their port is taken, their part can't be downloaded or their container doesn't
 start, everything else works as before. `oc-swarm server` then says why, and what to do. The same goes if only the server's own computer
 can open it, or at an `http://` address, because the app needs HTTPS. If you chose `SWARM_PHONES=on` yourself, you
-want phones for sure. Then a wrong setting, a taken port or a failed download is an error, and nothing changes.
+want phones for sure. Then a wrong setting or a taken port is an error, and so is a failed download for a new
+server or an update. Nothing changes then.
 
 **A proxy** needs nothing more than for the swarm itself. The settings under
 [Previews with a domain](domain.md#previews-with-a-domain) work for phones too, and our tests run that. Without previews, leave
@@ -94,4 +95,5 @@ This removes the container with all it has, and closes its port. The pages for p
 after updates, which then don't download that part. Phones that people added stay listed until they sign them out, and work
 again if you turn it back on within 30 days. For that, use `oc-swarm settings SWARM_PHONES=` and `oc-swarm server`.
 
-Versions up to `0.1.0-beta.13` had phones only with `SWARM_PHONES=on`. If you go back to one with a copy of the source, set that to keep them.
+In older versions, phones were off without a setting. If you go back to one of those with a copy of the source, set `SWARM_PHONES=on` to
+keep them.
