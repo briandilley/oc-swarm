@@ -1120,6 +1120,14 @@ test("Alex has an image set up with a script", async () => {
     await fill(alex, "Script", script, "Save", "textbox")
     await expect(dialog(alex)).toHaveCount(0)
   }
+  const onPhone = async (page: Page, name: string) => {
+    const size = page.viewportSize()
+    await page.setViewportSize({ width: 375, height: 700 })
+    await page.waitForTimeout(400)
+    await page.screenshot({ path: `test-results/${name}-phone.png`, fullPage: true })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+    if (size) await page.setViewportSize(size)
+  }
   await change("echo of-the-script; echo made > /made")
   await expect(settings.getByText("The host sets it up once you choose a network.")).toBeVisible()
   await press(alex, "Choose network")
@@ -1155,8 +1163,14 @@ test("Alex has an image set up with a script", async () => {
   await expect(failed).toContainText("New sandboxes get the last image that worked, with the tools from before your change.")
   await expect(failed.getByRole("region", { name: "The end of what the script said" })).toContainText("no package <b>foo</b>")
   await alex.screenshot({ path: "test-results/image-failed.png", fullPage: true })
+  await onPhone(alex, "image-failed")
+  await press(alex, "Set up sandboxes")
+  await onPhone(alex, "image-setup")
+  await alex.keyboard.press("Escape")
+  await expect(dialog(alex)).toHaveCount(0)
   await inside("After", /^alpine:3\.20, with earlier tools\. .* a reset gives you the new ones\.$/)
   await riley.screenshot({ path: "test-results/sandbox-earlier-tools.png", fullPage: true })
+  await onPhone(riley, "sandbox-earlier-tools")
   await expect(riley.getByText("of-the-script")).toHaveCount(0)
 
   // Run again helps if only something outside was broken.
@@ -1182,6 +1196,7 @@ test("Alex has an image set up with a script", async () => {
   await expect(changed.getByRole("region", { name: "The difference" })).toHaveText("  set -e\n  apt-get update\n- apt-get install -y git\n+ apt-get install -y git jq")
   await alex.waitForTimeout(400)
   await alex.screenshot({ path: "test-results/image-standard-changed.png", fullPage: true })
+  await onPhone(alex, "image-standard-changed")
   // The page asks again all the time.
   await alex.unrouteAll({ behavior: "ignoreErrors" })
 
