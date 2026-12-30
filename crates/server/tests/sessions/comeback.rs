@@ -813,7 +813,8 @@ async fn only_sessions_in_the_backup_go_on_without_asking() {
     let after = last_number(&so_far(&place, &old).await);
     place.prompt(&old, "shell: touch a\nsay: Done").await;
     let next = turn(&place, &old, after).await;
-    assert_eq!(of(&next, "settled")[0]["bySetting"], true, "{next:?}");
+    assert_eq!(of(&next, "unasked").len(), 1, "{next:?}");
+    assert!(of(&next, "asks").is_empty(), "{next:?}");
     let after = last_number(&so_far(&place, &new).await);
     place.prompt(&new, "shell: touch b\nsay: Done").await;
     asks(&place, &new, after).await;

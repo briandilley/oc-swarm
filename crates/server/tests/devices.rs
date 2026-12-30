@@ -1068,16 +1068,17 @@ async fn the_server_and_devices_say_which_version_they_speak() {
         Some("5"),
         Some("6"),
         Some("7"),
+        Some("8"),
         Some("999"),
     ] {
         let answer = ask(Method::GET, "/machines", version).await;
         assert_eq!(answer.status(), StatusCode::OK, "{version:?}");
-        assert_eq!(answer.headers()["swarm-device-version"], "8");
+        assert_eq!(answer.headers()["swarm-device-version"], "9");
     }
     for version in ["0", "", "-1", "two", "99999999999"] {
         for path in ["/machines", "/sessions", "/questions"] {
             let answer = ask(Method::GET, path, Some(version)).await;
-            assert_eq!(answer.headers()["swarm-device-version"], "8");
+            assert_eq!(answer.headers()["swarm-device-version"], "9");
             let reason = refused(answer, StatusCode::UPGRADE_REQUIRED).await;
             assert!(reason.contains("Update the plugin"), "{reason}");
         }
