@@ -11,6 +11,7 @@ use std::{
 use anyhow::Context;
 use bollard::{
     body_full,
+    errors::Error,
     models::{
         ContainerConfig, ContainerCreateBody, ContainerSummary, ImageConfig, Mount, MountType,
     },
@@ -52,13 +53,19 @@ const SECONDS: &str = "swarm.setup.seconds";
 const MISSING: &str = "swarm.setup.missing";
 /// What it added to the image.
 const ADDED: &str = "swarm.setup.added";
+/// When it was made, in seconds since 1970.
+const MADE: &str = "swarm.setup.made";
 
 /// In the volume, like our helper.
 const SCRIPT: &str = "/.swarm/setup";
 /// Without what our helper adds for commands in sandboxes, so that the script finds what the image has and
 /// changes the image's own settings. A script without a `#!` line runs with `sh`.
 const RUN: &str = "unset GIT_CONFIG_SYSTEM GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
-PATH=${PATH#/.swarm/bin:}; exec /.swarm/setup";
+exec /.swarm/setup";
+/// What Docker gives containers whose image says nothing about it.
+const USUAL_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/// Docker needs a moment to notice that a container has ended.
+const NOTICE_WITHIN: Duration = Duration::from_secs(5);
 /// What sessions need. The places are those of Debian, Fedora, openSUSE and Alpine.
 const LOOK: &str = "command -v git >/dev/null 2>&1 || echo git
 for file in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt \\
@@ -81,6 +88,31 @@ pub struct Limits {
     pub disk_bytes: u64,
     /// What has to stay free on the host.
     pub free_bytes: u64,
+}
+
+impl Limits {
+    fn too_large(&self) -> Broken {
+        let most = self.disk_bytes >> 30;
+        Broken(format!(
+            "The script needed more than {most} GB of disk space, so it was stopped."
+        ))
+    }
+
+    /// Docker copies everything that a script added.
+    fn can_save(&self, added: u64, free: Option<u64>) -> Result<(), Broken> {
+        if added > self.disk_bytes {
+            return Err(self.too_large());
+        }
+        let needed = added.saturating_add(self.free_bytes);
+        if free.is_some_and(|free| free < needed) {
+            let needed = needed.div_ceil(1 << 30);
+            return Err(Broken(format!(
+                "The script is done, but saving the result needs {needed} GB of free disk space on this \
+                 host. Make room there and run it again."
+            )));
+        }
+        Ok(())
+    }
 }
 
 impl Default for Limits {
@@ -110,7 +142,16 @@ impl Tail {
 }
 
 /// A script that didn't work, which is no fault of this host.
+#[derive(Debug)]
 struct Broken(String);
+
+/// Why a command has no exit code.
+enum Stopped {
+    /// It couldn't start.
+    Problem(String),
+    /// Whoever ran it is gone.
+    Lost,
+}
 
 impl Docker {
     pub(super) async fn run_setup(
@@ -141,7 +182,7 @@ impl Docker {
             }
         });
         let container = made.await?.map_err(explain)?.id;
-        let done = self.run_in(&container, order, network, tell).await;
+        let done = self.run_in(&container, order, &config, network, tell).await;
         let done = match done {
             Ok(Ok(missing)) if order.script.is_empty() => {
                 let made = Prepared {
@@ -250,6 +291,7 @@ impl Docker {
         &self,
         container: &str,
         order: &Order,
+        image: &ImageConfig,
         network: &Arc<Network>,
         tell: &(dyn Fn(Stage) + Send + Sync),
     ) -> Result<Result<Vec<String>, (Broken, String)>, Failure> {
@@ -287,17 +329,24 @@ impl Docker {
         if !order.script.is_empty() {
             tell(Stage::Running);
             let limits = self.setup_limits;
-            let script = async {
-                let ran = run(&helper, &["sh", "-c", RUN], &mut said).await;
-                ran.and_then(|code| works(code, order.memory_mb))
-            };
+            // Our helper would put its own folder first.
+            let mut variables = image.env.iter().flatten();
+            let path = variables
+                .find_map(|one| one.strip_prefix("PATH="))
+                .unwrap_or(USUAL_PATH);
+            let script = run_in_folders(&helper, &["sh", "-c", RUN], Some(path), &mut said);
             let ended = tokio::select! {
-                ended = timeout(limits.time, script) => ended.unwrap_or_else(|_| {
-                    let minutes = limits.time.as_secs().div_ceil(60);
-                    Err(Broken(format!(
-                        "The script took longer than {minutes} minutes, so it was stopped."
-                    )))
-                }),
+                ended = timeout(limits.time, script) => match ended {
+                    Ok(Ok(code)) => works(code, order.memory_mb),
+                    Ok(Err(Stopped::Problem(problem))) => Err(Broken(problem)),
+                    Ok(Err(Stopped::Lost)) => Err(self.why_lost(container, order.memory_mb).await?),
+                    Err(_) => {
+                        let minutes = limits.time.as_secs().div_ceil(60);
+                        Err(Broken(format!(
+                            "The script took longer than {minutes} minutes, so it was stopped."
+                        )))
+                    }
+                },
                 full = self.watch_space(container, &helper) => Err(full),
             };
             if let Err(broken) = ended {
@@ -305,18 +354,31 @@ impl Docker {
             }
         }
         let mut missing = Tail::default();
-        // Without a shell, nothing can tell what is there, and agents couldn't work either.
         let looked = timeout(
-            ANSWER_TIMEOUT,
+            HELPER_TIMEOUT,
             run(&helper, &["sh", "-c", LOOK], &mut missing),
         );
-        Ok(match looked.await {
-            Ok(Ok(0)) => Ok(missing.text().lines().map(String::from).collect()),
-            _ => Err((
-                Broken("This image has no shell (sh), so nothing can run in it.".into()),
-                said.text(),
-            )),
-        })
+        match looked.await.map_err(stuck)? {
+            Ok(0) => {}
+            Err(Stopped::Lost) => {
+                let broken = self.why_lost(container, order.memory_mb).await?;
+                return Ok(Err((broken, said.text())));
+            }
+            // Without a shell, nothing can tell what is there, and agents couldn't work either.
+            Ok(_) | Err(Stopped::Problem(_)) => {
+                let broken = "This image has no shell (sh) that works, so nothing can run in it.";
+                return Ok(Err((Broken(broken.into()), said.text())));
+            }
+        }
+        // The last look may have been a while ago, and Docker is about to copy all of it.
+        if !order.script.is_empty() {
+            let added = self.added_by(container).await?;
+            let free = free_space(&helper).await;
+            if let Err(broken) = self.setup_limits.can_save(added, free) {
+                return Ok(Err((broken, said.text())));
+            }
+        }
+        Ok(Ok(missing.text().lines().map(String::from).collect()))
     }
 
     /// Connects to our helper in there, which offers the proxy if the script should use that.
@@ -368,6 +430,31 @@ impl Docker {
         Ok((opener, allowed))
     }
 
+    /// Why nobody answers in there any more. Fails if that has nothing to do with the script, such as while
+    /// Docker starts again.
+    async fn why_lost(&self, container: &str, memory_mb: u32) -> Result<Broken, Failure> {
+        let api = self.api().await?;
+        let since = Instant::now();
+        loop {
+            let found = api.inspect_container(container, None::<InspectContainerOptions>);
+            let state = found.await.map_err(explain)?.state.unwrap_or_default();
+            if state.oom_killed == Some(true) {
+                return Ok(Broken(no_memory(memory_mb)));
+            }
+            if state.running != Some(true) {
+                break;
+            }
+            // It goes on without our helper, which only root in there can have ended.
+            if since.elapsed() > NOTICE_WITHIN {
+                return Ok(Broken(ENDED.into()));
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+        Err(Failure::Explained(
+            "The container of the script stopped, and the script didn't do that.".into(),
+        ))
+    }
+
     /// Ends once the script uses too much space.
     async fn watch_space(&self, container: &str, helper: &Opener) -> Broken {
         let limits = self.setup_limits;
@@ -380,10 +467,7 @@ impl Docker {
             }
             let added = self.added_by(container).await;
             if added.is_ok_and(|added| added > limits.disk_bytes) {
-                let most = limits.disk_bytes >> 30;
-                return Broken(format!(
-                    "The script needed more than {most} GB of disk space, so it was stopped."
-                ));
+                return limits.too_large();
             }
             sleep(LOOK_AT_SPACE_EVERY.min(limits.time / 4)).await;
         }
@@ -450,11 +534,12 @@ impl Docker {
             (SECONDS, made.seconds.to_string()),
             (MISSING, made.missing.join(" ")),
             (ADDED, made.added_bytes.to_string()),
+            (MADE, made.made_at.to_string()),
         ];
         let options = CommitContainerOptions {
             container: Some(container.into()),
-            repo: Some(format!("swarm-setup-{}", self.host.to_lowercase())),
-            tag: Some(order.name.clone()),
+            repo: Some(self.results_name()),
+            tag: Some(tag_of(&made)),
             ..Default::default()
         };
         let config = ContainerConfig {
@@ -477,7 +562,12 @@ impl Docker {
         Ok(made)
     }
 
-    /// All results that this host made and still has.
+    fn results_name(&self) -> String {
+        format!("swarm-setup-{}", self.host.to_lowercase())
+    }
+
+    /// All results that this host made and still has. Images that somebody made from one have its labels
+    /// too, so only the name tells which are ours.
     pub(super) async fn list_results(&self) -> Result<Vec<Prepared>, Failure> {
         let api = self.api().await?;
         self.tidied.call_once(|| self.network.clean_up(api));
@@ -504,11 +594,10 @@ impl Docker {
         let describe = |image: bollard::models::ImageSummary| {
             let label = |key: &str| image.labels.get(key).map(String::as_str);
             let number = |key: &str| label(key).and_then(|value| value.parse().ok());
-            let name = label(SETUP).filter(|name| !name.is_empty())?;
-            Some(Prepared {
-                name: name.into(),
-                asked: number(ASKED).unwrap_or_default(),
-                made_at: image.created,
+            let found = Prepared {
+                name: label(SETUP)?.into(),
+                asked: number(ASKED)?,
+                made_at: number(MADE)?,
                 seconds: number(SECONDS)
                     .and_then(|one: i64| one.try_into().ok())
                     .unwrap_or_default(),
@@ -521,13 +610,17 @@ impl Docker {
                     .collect(),
                 in_use: used.contains(&image.id),
                 id: image.id,
-            })
+            };
+            let ours = format!("{}:{}", self.results_name(), tag_of(&found));
+            image.repo_tags.contains(&ours).then_some(found)
         };
         Ok(images.into_iter().filter_map(describe).collect())
     }
 
-    /// Docker keeps it if a container was made from it meanwhile.
-    pub(super) async fn remove_image(&self, id: &str) -> Result<(), Failure> {
+    /// Only takes our name away if it has others, or if somebody made an image from it. Docker keeps it if
+    /// a container was made from it meanwhile.
+    pub(super) async fn remove_image(&self, result: &Prepared) -> Result<(), Failure> {
+        let ours = format!("{}:{}", self.results_name(), tag_of(result));
         let options = RemoveImageOptions {
             // The image below it may be somebody else's.
             noprune: true,
@@ -536,14 +629,33 @@ impl Docker {
         match self
             .api()
             .await?
-            .remove_image(id, Some(options), None)
+            .remove_image(&ours, Some(options), None)
             .await
         {
             Ok(_) => Ok(()),
             Err(error) if is_missing(&error) => Ok(()),
+            // Something uses it. The next look finds out whether that is still so.
+            Err(Error::DockerResponseServerError {
+                status_code: 409, ..
+            }) => Ok(()),
             Err(error) => Err(explain(error)),
         }
     }
+}
+
+/// No two have the same, so none ever loses its name to a later one.
+fn tag_of(result: &Prepared) -> String {
+    let Prepared {
+        name,
+        asked,
+        made_at,
+        ..
+    } = result;
+    format!("{name}-{asked}-{made_at}")
+}
+
+fn no_memory(memory_mb: u32) -> String {
+    format!("Something ended the script. Usually it needed more than its {memory_mb} MB of memory.")
 }
 
 fn seconds_of(time: SystemTime) -> i64 {
@@ -561,34 +673,48 @@ pub fn setting_up(container: &ContainerSummary) -> Option<&String> {
 fn works(code: i32, memory_mb: u32) -> Result<(), Broken> {
     match code {
         0 => Ok(()),
-        137 => Err(Broken(format!(
-            "Something ended the script. Usually it needed more than its {memory_mb} MB of memory."
-        ))),
+        137 => Err(Broken(no_memory(memory_mb))),
         code => Err(Broken(format!("The script ended with exit code {code}."))),
     }
 }
 
 /// Runs a command as root in there, and returns its exit code.
-async fn run(helper: &Opener, command: &[&str], said: &mut Tail) -> Result<i32, Broken> {
-    let ended = |_| Broken(ENDED.into());
+async fn run(helper: &Opener, command: &[&str], said: &mut Tail) -> Result<i32, Stopped> {
+    run_in_folders(helper, command, None, said).await
+}
+
+/// The same, but it finds programs in these folders.
+async fn run_in_folders(
+    helper: &Opener,
+    command: &[&str],
+    path: Option<&str>,
+    said: &mut Tail,
+) -> Result<i32, Stopped> {
+    let variables = [("HOME", Some("/root")), ("PATH", path)];
+    let variables = variables
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())));
     let run = Run {
         command: command.iter().copied().map(String::from).collect(),
         folder: "/".into(),
-        environment: [("HOME".to_owned(), "/root".to_owned())].into(),
+        environment: variables.collect(),
         ..Default::default()
     };
-    let mut stream = helper.open().await.map_err(|_| Broken(ENDED.into()))?;
+    let mut stream = helper.open().await.map_err(|_| Stopped::Lost)?;
     let request = HelperRequest {
         body: Some(helper_request::Body::Run(run)),
     };
-    streams::write(&mut stream, &request).await.map_err(ended)?;
+    let sent = streams::write(&mut stream, &request).await;
+    sent.map_err(|_| Stopped::Lost)?;
     loop {
-        let reply: HelperReply = streams::read(&mut stream).await.map_err(ended)?;
+        let reply: HelperReply = streams::read(&mut stream)
+            .await
+            .map_err(|_| Stopped::Lost)?;
         match reply.body {
             Some(Body::Stdout(bytes) | Body::Stderr(bytes)) => said.add(&bytes),
             Some(Body::Exit(code)) => return Ok(code),
-            Some(Body::Problem(problem)) => return Err(Broken(problem)),
-            _ => return Err(Broken(ENDED.into())),
+            Some(Body::Problem(problem)) => return Err(Stopped::Problem(problem)),
+            _ => return Err(Stopped::Lost),
         }
     }
 }
@@ -609,6 +735,20 @@ async fn free_space(helper: &Opener) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_result_is_only_saved_if_there_is_room_for_it() {
+        let limits = Limits::default();
+        let gigabytes = |count: u64| count << 30;
+        assert!(limits.can_save(gigabytes(9), Some(gigabytes(12))).is_ok());
+        assert!(limits.can_save(gigabytes(9), None).is_ok());
+        let Broken(problem) = limits
+            .can_save(gigabytes(9), Some(gigabytes(4)))
+            .unwrap_err();
+        assert!(problem.contains("needs 12 GB of free"), "{problem}");
+        let Broken(problem) = limits.can_save(gigabytes(11), None).unwrap_err();
+        assert!(problem.contains("more than 10 GB"), "{problem}");
+    }
 
     #[test]
     fn only_the_end_of_a_long_output_is_kept() {

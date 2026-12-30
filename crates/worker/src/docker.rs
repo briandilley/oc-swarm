@@ -847,8 +847,8 @@ impl Backend for Docker {
         self.list_results().await
     }
 
-    async fn remove_result(&self, id: &str) -> Result<(), Failure> {
-        self.remove_image(id).await
+    async fn remove_result(&self, result: &Prepared) -> Result<(), Failure> {
+        self.remove_image(result).await
     }
 
     async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {

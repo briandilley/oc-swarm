@@ -38,6 +38,10 @@ pub const NO_ROOM: &str =
 pub const NO_CONTAINERS: &str = "This host can't run containers right now, which this needs.";
 const NOT_YET: &str = "This host is setting up the image for new sandboxes here, which can take several \
      minutes. This one starts right after that.";
+const NOT_NOW: &str = "This host can't set up the image for new sandboxes here right now, such as because \
+     other sandboxes use all its room. This one starts once that is done.";
+const GONE: &str = "An administrator changed how this machine makes sandboxes before this one was ready. \
+     Reset it, or delete it and create another.";
 const FAILED: &str = "This host couldn't set up the image for new sandboxes here. An administrator can \
      see why on the machine's page.";
 
@@ -123,13 +127,13 @@ impl One {
         if self.wanted.only_keep || matches!(self.step, Step::Working(_)) {
             return false;
         }
+        let again = LOOK_AT_IMAGES_EVERY;
+        let is_old = self.looked_at.is_none_or(|at| at.elapsed() >= again);
         let is_over = |(since, pause): (Instant, Duration)| since.elapsed() >= pause;
         if self.step == Step::Failed && self.asked == self.wanted.asked {
             // A script that failed would fail again.
-            return self.pause.is_some_and(is_over);
+            return self.pause.map_or(self.is_plain() && is_old, is_over);
         }
-        let again = LOOK_AT_IMAGES_EVERY;
-        let is_old = self.looked_at.is_none_or(|at| at.elapsed() >= again);
         self.result
             .as_ref()
             .is_none_or(|result| result.asked < self.wanted.asked)
@@ -250,14 +254,18 @@ impl Setups {
     /// What a new sandbox of this machine does.
     pub fn next_for(&self, machine: &str, setup: &[u8]) -> Next {
         let known = self.known.borrow();
-        let Some(one) = known.find(setup).filter(|_| known.looked) else {
+        if !known.told || !known.looked {
             return Next::Wait(NOT_YET);
+        }
+        let Some(one) = known.find(setup) else {
+            return Next::Fail(GONE);
         };
         if let Some(result) = &one.result {
             return Next::Make(result.id.clone(), MadeFrom::Setup);
         }
         if one.step != Step::Failed {
-            return Next::Wait(NOT_YET);
+            let has_to_wait = one.step == Step::Waiting && !one.problem.is_empty();
+            return Next::Wait(if has_to_wait { NOT_NOW } else { NOT_YET });
         }
         let earlier = known.earlier.get(machine).and_then(|sum| known.find(sum));
         match earlier {
@@ -493,8 +501,13 @@ impl Setups {
                 setup = result.name,
                 "deleting an image that no machine needs"
             );
-            backend.remove_result(&result.id).await?;
-            freed += result.added_bytes;
+            // One that can't go is no reason to keep the others.
+            let removed = backend.remove_result(&result).await;
+            self.problems
+                .note(format!("deleting the image {}", result.id), &removed);
+            if removed.is_ok() {
+                freed += result.added_bytes;
+            }
         }
         if freed > 0 {
             self.known

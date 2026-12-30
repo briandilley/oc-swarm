@@ -223,6 +223,28 @@ async fn a_script_that_does_not_work_leaves_nothing_but_the_end_of_what_it_said(
         "{problem}"
     );
 
+    // As when Docker ends all containers to start again. The script did nothing wrong.
+    let slow = order("sleep 60\n");
+    let network = Arc::new(Network::new(100));
+    let runs = tokio::sync::Notify::new();
+    let tell = |stage| {
+        if stage == Stage::Running {
+            runs.notify_one();
+        }
+    };
+    let end = async {
+        runs.notified().await;
+        docker(&["kill", &until_one_runs(&test.host).await]).await;
+    };
+    let work = timeout(PATIENCE, test.backend.set_up(&slow, &network, &tell));
+    let (done, ()) = tokio::join!(work, end);
+    match done.unwrap() {
+        Err(Failure::Explained(problem)) => {
+            assert!(problem.contains("didn't do that"), "{problem}");
+        }
+        other => panic!("{other:?}"),
+    }
+
     // Files in volumes would get around the limits.
     let file = format!(
         "FROM {IMAGE}\nVOLUME /data\nLABEL swarm.host={}\n",
@@ -332,6 +354,31 @@ async fn with_the_proxy_a_script_reaches_the_internet_and_never_the_home_network
     );
 }
 
+/// They have all its labels, and people do that to add what they need.
+#[tokio::test]
+async fn images_that_somebody_made_from_a_result_are_theirs() {
+    let test = TestDocker::new();
+    let result = made(&test.backend, &order("echo one > /made\n")).await;
+    let theirs = format!("swarm-theirs-{}", test.host);
+    let renamed = format!("swarm-renamed-{}", test.host);
+    let first_name = "{{index .RepoTags 0}}";
+    let ours = docker(&["image", "inspect", "-f", first_name, &result.id]).await;
+    let build =
+        format!("printf 'FROM {ours}\\nRUN echo two > /made' | docker build -q -t {theirs} -");
+    let build = Command::new("sh").args(["-c", &build]).output().await;
+    let build = build.unwrap();
+    assert!(build.status.success(), "{build:?}");
+    docker(&["tag", &result.id, &renamed]).await;
+
+    let found = test.backend.results().await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, result.id);
+    test.backend.remove_result(&found[0]).await.unwrap();
+    assert_eq!(test.backend.results().await.unwrap(), []);
+    assert_eq!(in_image(&theirs, "cat /made").await, "two");
+    assert_eq!(in_image(&renamed, "cat /made").await, "one");
+}
+
 #[tokio::test]
 async fn an_image_without_a_script_is_only_looked_at() {
     let test = TestDocker::new();
@@ -372,7 +419,8 @@ async fn a_sandbox_starts_whatever_a_script_did_to_the_files_that_docker_reads()
     let found = test.backend.results().await.unwrap();
     assert!(found[0].in_use);
     // Docker keeps it.
-    assert!(test.backend.remove_result(&result.id).await.is_err());
+    test.backend.remove_result(&found[0]).await.unwrap();
+    assert_eq!(test.backend.results().await.unwrap(), found);
 }
 
 /// What the server would send.
@@ -651,6 +699,16 @@ async fn new_sandboxes_fall_back_to_the_last_image_that_worked() {
         report.problem
     );
     assert!(!report.problem.contains("secret-word"));
+
+    // One whose machine makes others by now would wait forever.
+    let mut wants = Wants::new(&[&good]);
+    let id = wants.sandbox(&bad);
+    host.keeper.want(wants.list());
+    let report = host
+        .sandbox(&id, |one| one.status() == Status::Failed)
+        .await;
+    let advice = "Reset it, or delete it";
+    assert!(report.problem.contains(advice), "{}", report.problem);
 
     // Once someone wants another try, the old result stays until there is a new one.
     let slow = setup("sleep 3; date +%s%N > /made\n");

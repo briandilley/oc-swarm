@@ -1164,7 +1164,7 @@ pub async fn clear_out(backends: Backends, delete: bool) {
                 match backend.results().await {
                     Ok(results) => {
                         for result in results {
-                            check(backend.remove_result(&result.id).await);
+                            check(backend.remove_result(&result).await);
                         }
                     }
                     Err(failure) => check(Err(failure)),

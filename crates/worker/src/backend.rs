@@ -106,8 +106,8 @@ pub trait Backend: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// Never removes one that a sandbox was made from.
-    async fn remove_result(&self, _id: &str) -> Result<(), Failure> {
+    /// Never removes one that a sandbox was made from, and nothing that somebody else made from it.
+    async fn remove_result(&self, _result: &Prepared) -> Result<(), Failure> {
         Ok(())
     }
 

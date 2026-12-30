@@ -174,7 +174,9 @@ export function ImageSetup({ machine, path }: { machine: MachineSettings; path: 
                 ? "New sandboxes get the last image that worked, with the tools from before your change."
                 : progress.madeAt
                   ? "New sandboxes get the one from before."
-                  : "Nobody can make a new sandbox here until it works."}
+                  : setup.script
+                    ? "Nobody can make a new sandbox here until it works."
+                    : "New sandboxes will most likely fail too."}
             </Text>
             {progress.output && <Output label="The end of what the script said">{progress.output}</Output>}
             {useStandard && <Group>{useStandard}</Group>}
