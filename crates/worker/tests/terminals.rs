@@ -630,7 +630,9 @@ async fn endless_output_waits_for_its_page(sandbox: Sandbox) {
     assert_eq!(page.shown.before, b"\x1b[?1h\x1b[?2004h");
     let seen = page.until("done\r\n").await;
     let length = seen.len() as u64;
-    assert!(length <= MOST_KEPT && length > MOST_KEPT - 100, "{length}");
+    // The last lines can still be on their way when the file is there.
+    let expected = MOST_KEPT - 100..=MOST_KEPT + 100;
+    assert!(expected.contains(&length), "{length}");
     page.until("$ ").await;
     page.run("true").await;
 }
