@@ -5,8 +5,8 @@ An **AI connection** is your own way to an AI service. Only you can use yours. Y
 | | Good for | Where to add it |
 | --- | --- | --- |
 | [API key](#api-keys) | Any model, paid by use | **AI connections** in the menu under your name |
-| [Claude plan](#your-claude-plan) | Pro or Max, which you already pay for | **AI connections**, then **Sign in to Claude** |
-| [ChatGPT plan](#your-chatgpt-plan) | The same at OpenAI | `/swarm-chatgpt` in OpenCode |
+| [Claude plan](#your-claude-plan) | Pro or Max, which you already pay for | `/swarm-claude` in OpenCode, or **Sign in to Claude** under **AI connections** |
+| [ChatGPT plan](#your-chatgpt-plan) | The same at OpenAI | `/swarm-chatgpt` in OpenCode, or **Sign in to ChatGPT** under **AI connections** |
 | [Shared local models](#shared-local-models) | Models on your team's own hardware, without a key | Nothing to add. Someone shares them with you |
 
 ## Change it in the middle of a session
@@ -43,31 +43,35 @@ If it was a real key, revoke it at the service first, because the server then st
 ## Your Claude plan
 
 You can use your own Claude plan, such as Pro or Max, on every machine
-that you may use. Nobody has to allow that. Open **AI connections**, then **Sign in to Claude**.
-Claude Code itself asks you there, also on a phone: you open its link, approve, and paste the code
-that you get. You can leave the page and come back, and have 15 minutes each time. Before you sign
-in, know that:
+that you may use. Nobody has to allow that. Run `/swarm-claude` in [OpenCode](opencode.md). It shows your plans and where you
+are signed in. To add one, give it a name, and the page for signing in opens. On the web page, press **Sign in to Claude** under
+**AI connections**. If you have machines on several computers, both ask which one you mean.
+
+Claude Code itself asks you on that page, also on a phone: you open its link, approve, and paste the code
+that you get. You can leave the page and come back, and have 15 minutes each time. OpenCode says when it worked, also if you went on
+with something else. Before you sign in, know that:
 
 - The plan has to be your own, and only you may use it.
 - Everything that an agent reads for its work goes to Anthropic.
-- You sign in once for each host. Your login stays in your own container there.
+- You sign in once for each computer. It counts for all your machines and sandboxes there, also later ones.
+  Your login stays in your own container on that computer.
 
 If you have several plans, such as a private one and one from work, sign in to each, also on the
-same host. You name them, and choose one for each session.
+same computer. You name them, and choose one for each session.
 
-The first time someone does this on a host, it downloads Claude Code from Anthropic. That takes
-about 260 MB on the host's disk, and as much again for each person who uses a plan there. Claude
+The first time someone does this on a computer, it downloads Claude Code from Anthropic. That takes
+about 260 MB on its disk, and as much again for each person who uses a plan there. Claude
 Code isn't part of this project.
 
-**At a limit,** you can choose an API key or a ChatGPT plan, but no other Claude plan. **AI connections** shows where you are
-signed in, and lets you sign out. This stops your agents that use the plan there, and deletes its
+**At a limit,** you can choose an API key or a ChatGPT plan, but no other Claude plan. `/swarm-claude` and **AI connections** show where you are
+signed in, and let you sign out. This stops your agents that use the plan there, and deletes its
 login with everything that Claude Code kept. Your other plans stay signed in.
 
 ## Your ChatGPT plan
 
 You can use your own ChatGPT plan too, on every machine that you may use. Run `/swarm-chatgpt` in
-[OpenCode](opencode.md). It asks for a machine, shows OpenAI's rules, asks for
-a name for the account, and opens OpenAI's page in your browser. Before you sign in, know that:
+[OpenCode](opencode.md). It shows OpenAI's rules, asks for a name for the account, and opens OpenAI's page in your browser. If you
+have machines on several computers, it first asks which one you mean. Before you sign in, know that:
 
 - The account has to be your own, and only you may use it.
 - OpenAI's [terms](https://openai.com/policies/sign-in-with-chatgpt-terms) only allow this on your
@@ -78,15 +82,23 @@ a name for the account, and opens OpenAI's page in your browser. Before you sign
   bypassing usage limits". You can add several accounts that you have anyway, but don't use one to
   get around the limit of another.
 - Everything that an agent reads for its work goes to OpenAI.
-- You sign in once for each host. Your login stays in your own container there.
+- You sign in once for each computer. It counts for all your machines and sandboxes there, also later ones.
+  Your login stays in your own container on that computer.
 
-**No browser on this computer,** for example over SSH? Open the link on any device and sign in there. The last page can't
-open then, which is fine: copy its address, which starts with `http://127.0.0.1`, and paste it
-into OpenCode. You have 15 minutes.
+**On the web page,** also on a phone, press **Sign in to ChatGPT** under **AI connections**. Then **Continue with ChatGPT** opens
+OpenAI's page. **The last page won't open, and that's how it should be.** Your browser says that it can't reach 127.0.0.1. Copy the
+whole address of that page, go back, and paste it under **Address of the page that didn't open**. Phones only show the start of
+the address, but copy all of it. If something is missing, the page says what, and you can try again. You have 15 minutes, and can leave
+the page and come back.
+
+![Signing in to ChatGPT on the web page](../pictures/chatgpt-sign-in.png)
+
+**No browser on the computer with OpenCode,** for example over SSH? Open the link on any device and sign in there. Then copy the address
+of the last page in the same way, and paste it into OpenCode.
 
 **At a limit,** the session says so and waits. OpenAI doesn't say until when, so send your prompt again
 later. **AI connections** shows your accounts, and lets you rename them and sign out. That stops
-your agents that use the account, ends the login at OpenAI and deletes it on the host. If OpenAI
+your agents that use the account, ends the login at OpenAI and deletes it on that computer. If OpenAI
 doesn't confirm it, the page says where to end the login in ChatGPT. Signing a computer out of the swarm doesn't end it.
 
 ## Shared local models

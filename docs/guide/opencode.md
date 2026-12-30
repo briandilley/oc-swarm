@@ -156,7 +156,8 @@ there. It also asks if you changed the model in another way than with these two 
 answer, nothing is sent. If the agent is still working, it finishes with the model from before. Its subagents use the same model as it does.
 
 To add an account, see [AI connections](ai.md). `/swarm-add-account` copies an API key that you saved in OpenCode to the server, which keeps it encrypted until
-you disconnect it there. Your account in OpenCode stays as it is. Sign-ins to plans can't be copied, and `/swarm-chatgpt` signs in to your ChatGPT plan.
+you disconnect it there. Your account in OpenCode stays as it is. Sign-ins to plans can't be copied. `/swarm-claude` and `/swarm-chatgpt` show
+your own Claude and ChatGPT plans, and sign you in to another one.
 
 ## Let an agent work without asking
 
@@ -331,6 +332,7 @@ choose another model.
 | `/swarm-github` | Connect your accounts at GitHub, or disconnect them |
 | `/swarm-ports` | Use a port of your sandbox on this computer |
 | `/swarm-add-account` | Copy an API key to the swarm |
+| `/swarm-claude` | Your Claude plans: see where you are signed in, add one, sign in again or sign out |
 | `/swarm-chatgpt` | Sign in to your ChatGPT plan for remote agents |
 | `/swarm-sign-out` | Disconnect this computer |
 | `/models`, `/diff`, `/new` | OpenCode's own. The first two also work for remote sessions |

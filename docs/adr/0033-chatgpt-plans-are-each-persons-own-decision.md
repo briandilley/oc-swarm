@@ -61,13 +61,14 @@ otherwise bypassing usage limits". So accounts only keep different work apart:
 The daemon makes the link for signing in and keeps the secret that belongs to it. The server,
 the worker and the browser only pass on the link and the answer, which nobody else can use.
 OpenCode checks that the link leads to OpenAI's own page, asks for exactly what agents need,
-and comes back to the person's own computer.
+and comes back to the person's own computer. The web page checks it in the same way.
 
 That doesn't protect anyone from a malicious server. It could send a link that it made itself,
 with a secret that it knows. That link looks the same, and the server would get the login
 with the answer. Nobody can see that, because only the server says which daemon is theirs. A
 server like that could also change what agents do. So people have to trust whoever runs it, as
-with [API keys](0009-send-ai-credentials-to-the-agent-daemon.md).
+with [API keys](0009-send-ai-credentials-to-the-agent-daemon.md). On the web page, the check itself comes from that server
+too, so there it only finds mistakes.
 
 ## Privacy notice
 

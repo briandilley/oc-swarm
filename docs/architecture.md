@@ -494,7 +494,8 @@ flowchart LR
   claude -->|through the proxy| anthropic["Anthropic"]
 ```
 
-1. Riley chooses a machine and a name for the plan, and `POST /api/claude-plans` adds it. Riley's
+1. Riley chooses a name for the plan, and a computer if their machines are on several. `POST /api/claude-plans` adds it,
+   from the web page or for `/swarm-claude`, which then opens the page of that plan and waits. Riley's
    daemon starts. If the host doesn't have them yet, its worker downloads fixed versions of Claude Code
    and Anthropic's package for it, and checks both. It copies them into the daemons of people
    who use a plan there. `GET /api/claude-plans` says how much has arrived, what went wrong, and
@@ -540,14 +541,16 @@ flowchart LR
   ours -->|through the proxy| openai["OpenAI"]
 ```
 
-1. Riley runs `/swarm-chatgpt` in OpenCode, chooses a machine, reads OpenAI's rules and names
-   the account. Riley's daemon starts there if it doesn't run yet.
+1. Riley runs `/swarm-chatgpt` in OpenCode, reads OpenAI's rules and names the account. They choose a
+   computer if their machines are on several. The web page does the same. Riley's daemon starts there if it doesn't run yet.
 2. OpenCode waits for the browser on a free port of Riley's computer, only at `127.0.0.1`. The
    daemon makes a link that leads back there, and keeps the secret for it. OpenCode checks the
    link and opens it.
 3. Riley signs in at OpenAI. The browser comes back with an answer that works once. OpenCode
    passes it to the daemon, which gets the login for it. If the browser is on another device,
-   Riley copies the address from there and pastes it into OpenCode.
+   Riley copies the address from there and pastes it into OpenCode. On the web page, that is the only
+   way, because no program waits there. `plugin/src/pasted.ts` finds the address in what Riley pasted, or says what is wrong
+   with it. OpenCode, the page and the daemon all use it. Only an address with all its parts uses up the attempt.
 4. The daemon saves the login in a file for that account, and tells the server only its models
    and how it is. The account then appears next to the AI connections.
 5. A prompt goes to the daemon as with any AI connection. Our plugin takes each request from

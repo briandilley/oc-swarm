@@ -12,8 +12,8 @@ You need the current version of the server and the worker, and a machine that is
 ## On a computer
 
 1. Open **AI connections** in the menu with your name, then **Sign in to Claude**.
-   *You see "Before you sign in" and your machines.*
-2. Choose a machine, keep or change the name, and press **Continue**.
+   *You see "Before you sign in". If your machines are on several computers, you see those too.*
+2. Choose a computer if it asks, keep or change the name, and press **Continue**.
    *The first time on a computer, you see how much of Claude Code has arrived. How long that
    takes depends on its connection. Then it says "Claude Code is ready".*
 3. Open **Other ways**, choose the Console account, and cancel the question.
@@ -51,7 +51,7 @@ This needs two Claude plans, such as a private one and one from work. Only real 
 this, because the stand-in has no server at Anthropic.
 
 1. Sign in to the first plan as above and call it "Private".
-2. Press **Sign in to Claude** again. Choose the same machine, call this one "Work", and sign in with
+2. Press **Sign in to Claude** again. Choose the same computer if it asks, call this one "Work", and sign in with
    the other account.
    *Your browser may still be signed in to the first account at Anthropic. Look at the account on its
    page before you approve.*

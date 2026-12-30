@@ -17,6 +17,8 @@ messages have none of them.
 | --- | --- | --- |
 | Sign in with a browser on the same computer | OpenAI's page names "OpenCode Swarm" and asks to use the plan. The browser then says to go back to OpenCode, which shows the account. | OpenAI's page shows an error, or OpenCode says "OpenAI didn't accept this sign-in". |
 | Sign in over SSH, with the link opened on a phone | The phone can't open the last page. Its address starts with `http://127.0.0.1`, and pasting that works. | The phone hides or shortens the address, or searches for it. |
+| Sign in on the web page, with an iPhone and with an Android phone | The page shows how to copy the address there, and pasting it works. | The words don't fit what the phone shows. They are in `web/src/pages/copying.ts`. |
+| Leave out the end of the address when pasting | It says that OpenAI didn't accept it, and works with a new address. | The next try fails too. |
 | Sign in, but don't allow to use the plan | It says so, and OpenAI asks again the next time. | It counts as signed in, or OpenAI never asks again. |
 | Sign out of the swarm and in again with the same account | It works. Look whether **Login connections** in ChatGPT then has one "OpenCode Swarm" or two. | Old entries stay there, and people can't tell them apart. |
 | Add the same account twice, under two names | OpenCode says that you already have it, and keeps one. | Both stay, because OpenAI issued another client ID. One may then end the other. |

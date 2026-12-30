@@ -353,7 +353,7 @@ the [research with the design](research/shared-models.md).
 - Leave the login under Claude Code's control. Never collect, copy, synchronize or proxy it.
   Keep it out of sandboxes, the server, history, logs and agent context. Whatever shows
   Claude Code's sign-in must not record it.
-- Let people sign in on a web page, also on a phone, and come back to it later. Show them Claude
+- Let people sign in on a web page, also on a phone, and come back to it later. OpenCode leads them there and says when it worked. Show them Claude
   Code's own questions. Never offer a shell next to an agent daemon.
 - Everyone can use their plan on every host where they have a machine, without an
   administrator. Before they sign in, explain that the plan has to be their own, that only
@@ -384,7 +384,7 @@ See [ADR 0023](adr/0023-claude-plans-stay-in-the-agent-daemon.md),
   uses exactly the one that its owner chose, and so do its subagents.
 - Never choose or change an account automatically. At a limit, the session says so and waits,
   without mentioning another account or connection. It never keeps its owner from trying again.
-- Let people sign in from OpenCode, also without a browser on the same computer. Check that the
+- Let people sign in from OpenCode, also without a browser on the same computer, and on the web page, also on a phone. Check that the
   link leads to OpenAI and nowhere else before it is opened.
 - Signing out ends the login at OpenAI and deletes it on the host. If OpenAI doesn't confirm that,
   delete it anyway, say so at once, and say where to end it in ChatGPT.
