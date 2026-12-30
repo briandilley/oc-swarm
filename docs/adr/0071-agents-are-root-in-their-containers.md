@@ -67,7 +67,7 @@ any more: root can end it, or put another program in its place, and use the devi
 **That gives it no other site.** The other end of the device leads only to whoever holds it, and from there each connection still has to be asked of
 the worker, by name. A test takes the device as root and tries. What it does give is a way to send packets of any kind into the network
 code of the host's Linux. Before, that took a mistake in our helper first. If the helper is gone, the sandbox goes on with only the proxy, and the
-worker makes a new device after a pause that grows to a minute.
+worker makes a new device after a pause that grows to a minute. The pause also counts if root ends the worker's whole connection, and only a start of the sandbox ends it.
 
 A second container that holds the device would prevent this. It would double the containers on each host, and it protects only from
 mistakes in Linux, for which there are virtual machines.
@@ -81,7 +81,7 @@ known mistakes of Docker. **So the worker doesn't let Docker look at anything th
 | --- | --- | --- |
 | Looks up a program's user in `/etc/passwd` and `/etc/group` | Give it a huge file, which fills the host's memory (CVE-2026-61801), or a pipe, on which it waits for good | Name no user. Docker then starts programs as root without looking |
 | The same at each start of a container | The same | Nothing runs in it then. The worker looks first, and replaces what isn't a small ordinary file |
-| Puts our files into a container that runs, after an update of the worker | Swap folders for links, and have Docker write on the host (CVE-2026-41568, CVE-2026-42306) | All programs in it stand still for that, usually for a tenth of a second. |
+| Puts our files into a container that runs, after an update of the worker | Swap folders for links, and have Docker write on the host (CVE-2026-41568, CVE-2026-42306) | All programs in it stand still for that, usually for a tenth of a second |
 | `runc` before 1.3 also reads `/etc/passwd` for each program, but inside the container | The same, but only for itself: what it takes counts for the container's own memory, and stopping the container ends the wait | Nothing. No new program starts in that sandbox then, and its next start repairs the file. We tried it with a folder and with pipes in place of the files, with Docker 28.1.1 and 29.10.2 |
 | Goes to a program's folder | Make it a link to a folder of the host (CVE-2024-21626) | Start everything in `/`. The helper then goes to the right folder by itself |
 | Opens the program | Make that a link to a program of the host, and then replace it (the same CVE) | **Root needs runc 1.1.12 or newer,** which came with Docker in February 2024 |

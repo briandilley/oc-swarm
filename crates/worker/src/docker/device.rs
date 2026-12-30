@@ -55,6 +55,8 @@ const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// even last for `RETRY_AFTER`, because root in the sandbox can end it, and each new device takes
 /// another container on the host.
 const REPLACE_AFTER: Duration = Duration::from_secs(1);
+/// Longer than making a device and `RETRY_AFTER` together, after which the pauses start over anyway.
+const FORGET_AFTER: Duration = Duration::from_secs(600);
 /// What Linux says if the file for it is there, but nothing behind it.
 const NO_SUCH_DEVICE: &str = "(os error 19)";
 /// For what the helper says before programs can connect.
@@ -92,6 +94,9 @@ pub struct Devices {
     places: Semaphore,
     /// Why containers don't have one right now.
     problems: Mutex<HashMap<String, &'static str>>,
+    /// By container and not by connection, because root in there can also end that one, and the next
+    /// would start over.
+    pauses: Mutex<HashMap<String, Pauses>>,
 }
 
 impl Devices {
@@ -103,11 +108,41 @@ impl Devices {
             image: RwLock::default(),
             places: Semaphore::new(AT_ONCE),
             problems: Mutex::default(),
+            pauses: Mutex::default(),
         }
     }
 
     fn problems(&self) -> MutexGuard<'_, HashMap<String, &'static str>> {
         self.problems.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn pauses(&self) -> MutexGuard<'_, HashMap<String, Pauses>> {
+        self.pauses.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A container that starts gets its device at once, whatever was before. Also once it is gone.
+    pub fn forget_pauses(&self, container: &str) {
+        self.pauses().remove(container);
+    }
+
+    fn pause(&self, container: &str, set: impl FnOnce(&mut Pauses)) {
+        let mut pauses = self.pauses();
+        // Those of containers that are gone, whose connection only ended after that.
+        pauses.retain(|_, pauses| {
+            pauses
+                .until
+                .is_some_and(|until| until.elapsed() < FORGET_AFTER)
+        });
+        set(pauses.entry(container.into()).or_default());
+    }
+
+    /// How long a container still has to wait for its next device.
+    fn left(&self, container: &str) -> Duration {
+        let pauses = self.pauses();
+        let until = pauses.get(container).and_then(|pauses| pauses.until);
+        until.map_or(Duration::ZERO, |until| {
+            until.saturating_duration_since(Instant::now())
+        })
     }
 
     /// What an administrator should know, if any container has to do without.
@@ -170,8 +205,20 @@ impl Devices {
         programs: mpsc::Sender<Stream>,
         mut tried: Option<oneshot::Sender<bool>>,
     ) {
-        let mut pauses = Pauses(REPLACE_AFTER);
-        while !programs.is_closed() {
+        loop {
+            let left = self.left(&container);
+            if left >= START_TIMEOUT
+                && let Some(tried) = tried.take()
+            {
+                let _ = tried.send(false);
+            }
+            tokio::select! {
+                () = sleep(left) => {}
+                () = programs.closed() => {}
+            }
+            if programs.is_closed() {
+                break;
+            }
             let place = self.places.acquire().await;
             if programs.is_closed() {
                 break;
@@ -179,14 +226,21 @@ impl Devices {
             // To the end, so that nothing is left if nobody waits any more.
             let mut is_clear = false;
             let made = self.make(&api, &container, inside, &mut is_clear);
-            let made = timeout(MAKE_TIMEOUT, made).await;
-            let made = made.unwrap_or_else(|_| Err(anyhow!("it took too long").into()));
+            let made = match timeout(MAKE_TIMEOUT, made).await {
+                Ok(made) => made,
+                Err(_) => {
+                    // Docker may have made it by now. If that only happens later, the next try removes it, or
+                    // whoever deletes the sandbox.
+                    let _ = timeout(ANSWER_TIMEOUT, remove(&api, &container)).await;
+                    Err(anyhow!("it took too long").into())
+                }
+            };
             drop(place);
             self.note(&container, made.as_ref().err());
             if let Some(tried) = tried.take() {
                 let _ = tried.send(is_clear);
             }
-            let pause = if let Ok(helper) = made {
+            if let Ok(helper) = made {
                 let since = Instant::now();
                 let to = programs.clone();
                 let end = End::Near(0, PROGRAM_CONNECTIONS);
@@ -198,18 +252,15 @@ impl Devices {
                     }
                 });
                 tokio::select! {
-                    () = work => pauses.after(since.elapsed()),
-                    () = programs.closed() => break,
+                    () = work => {}
+                    () = programs.closed() => {}
                 }
+                self.pause(&container, |pauses| pauses.after(since.elapsed()));
             } else {
-                RETRY_AFTER
-            };
+                self.pause(&container, |pauses| pauses.wait(RETRY_AFTER));
+            }
             if inside == Inside::Script {
                 break;
-            }
-            tokio::select! {
-                () = sleep(pause) => {}
-                () = programs.closed() => {}
             }
         }
         self.problems().remove(&container);
@@ -371,17 +422,33 @@ impl Devices {
     }
 }
 
-/// How long to wait until a container gets another device, starting with this.
-struct Pauses(Duration);
+/// When a container may get another device.
+struct Pauses {
+    /// How long it has to wait after this one has ended.
+    next: Duration,
+    until: Option<Instant>,
+}
+
+impl Default for Pauses {
+    fn default() -> Self {
+        Self {
+            next: REPLACE_AFTER,
+            until: None,
+        }
+    }
+}
 
 impl Pauses {
-    fn after(&mut self, lasted: Duration) -> Duration {
+    fn wait(&mut self, pause: Duration) {
+        self.until = Some(Instant::now() + pause);
+    }
+
+    fn after(&mut self, lasted: Duration) {
         if lasted >= RETRY_AFTER {
-            self.0 = REPLACE_AFTER;
+            self.next = REPLACE_AFTER;
         }
-        let pause = self.0;
-        self.0 = (2 * pause).min(RETRY_AFTER);
-        pause
+        self.wait(self.next);
+        self.next = (2 * self.next).min(RETRY_AFTER);
     }
 }
 
@@ -465,13 +532,23 @@ mod tests {
 
     #[test]
     fn a_device_that_never_lasts_comes_back_later_each_time() {
-        let mut pauses = Pauses(REPLACE_AFTER);
+        let devices = Devices::new("test", Programs(Vec::new()));
+        // Each could be of another connection.
+        let after = |lasted| {
+            devices.pause("one", |pauses| pauses.after(lasted));
+            devices.left("one").as_secs_f64().ceil()
+        };
         let short = Duration::from_secs(59);
-        let seconds: Vec<_> = (0..8).map(|_| pauses.after(short).as_secs()).collect();
-        assert_eq!(seconds, [1, 2, 4, 8, 16, 32, 60, 60]);
+        for expected in [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0] {
+            assert_eq!(after(short), expected);
+        }
+        assert_eq!(devices.left("other"), Duration::ZERO);
         // The next one worked for a while.
-        assert_eq!(pauses.after(RETRY_AFTER).as_secs(), 1);
-        assert_eq!(pauses.after(short).as_secs(), 2);
+        assert_eq!(after(RETRY_AFTER), 1.0);
+        assert_eq!(after(short), 2.0);
+        devices.forget_pauses("one");
+        assert_eq!(devices.left("one"), Duration::ZERO);
+        assert_eq!(after(short), 1.0);
     }
 
     #[test]

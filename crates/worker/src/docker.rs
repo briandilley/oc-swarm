@@ -288,6 +288,7 @@ impl Docker {
         let api = self.api().await?;
         self.all_filled().remove(container);
         self.hidden.forget(container);
+        self.devices.forget_pauses(container);
         device::remove(api, container).await;
         // Its programs may stand still for a moment, and Docker 28 can lose track of one that is killed
         // then.
@@ -354,6 +355,7 @@ impl Docker {
         self.fill(container, None).await?;
         let _ = self.filled(container).set(());
         self.set_network(container, network).await?;
+        self.devices.forget_pauses(container);
         let started = api.start_container(container, None).await;
         started.map(|_| true).map_err(explain)
     }
