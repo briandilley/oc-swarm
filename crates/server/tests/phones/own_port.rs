@@ -574,8 +574,9 @@ async fn a_code_has_fewer_addresses_after_an_update_with_the_same_certificate() 
     ] {
         let server = home.start_offering(names, addresses).await;
         let alex = sign_in(&server).await;
-        assert_eq!(urls(&alex).await, ["127.0.0.1", "home-server.local"]);
+        // There are no codes before the certificate is there again.
         let same = certificate(&alex).await;
+        assert_eq!(urls(&alex).await, ["127.0.0.1", "home-server.local"]);
         assert_eq!(same["fingerprint"], first["fingerprint"]);
         assert_eq!(same["isNew"], false);
         server.stop().await;
