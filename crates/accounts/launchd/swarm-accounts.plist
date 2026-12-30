@@ -31,6 +31,11 @@
 		</dict>
 	</dict>
 
+	<!-- Each connection gets a security session of its own, and so does each sandbox. In the one of root, codesign doesn't
+	     find the keys of the sandbox's account. -->
+	<key>SessionCreate</key>
+	<true/>
+
 	<!-- Otherwise macOS slows down its processor and disk use, and that of the sandboxes. -->
 	<key>ProcessType</key>
 	<string>Interactive</string>

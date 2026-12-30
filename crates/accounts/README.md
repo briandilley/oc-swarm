@@ -60,7 +60,9 @@ Outside of that folder, only files of the account's number in the folders of `cr
 
 ## Accounts that stay
 
-**Neither sandboxes nor agents can run directly on a Mac yet,** so `check each` says no to both there. `check` only says yes once both can, because older workers then offer both. A copy with other paths and two fixed accounts made, started, stopped and emptied them on one with root rights, also for our worker. Nobody in the
+**On a Mac, only sandboxes can run directly, and agents can't yet.** So `check each` says no to agents there, and `make` and `start` refuse them
+too. `check` says no as well, because a worker that only knows that one would offer both. A copy with other paths and two fixed accounts
+made, started, stopped and emptied them on one with root rights, also for our worker. Nobody in the
 background can delete an account on a Mac, not even root. So there, they are emptied and used again.
 [ADR 0067](../../docs/adr/0067-accounts-on-a-mac-stay-with-one-person.md) has the reasons.
 
@@ -92,7 +94,8 @@ many are spent, so that the page can tell an administrator before the limit is r
 macOS, `check` and `make` delete its record. Its number isn't given out again.
 
 On a Mac, launchd listens instead of systemd, with [`launchd/swarm-accounts.plist`](launchd/swarm-accounts.plist). While a sandbox runs,
-the program stays its parent and waits.
+the program stays its parent and waits. Each connection gets a security session of its own there, because `codesign` finds no keys of an account
+in the session of root.
 
 ## If it's interrupted
 
