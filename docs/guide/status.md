@@ -82,5 +82,6 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 ## Known limits
 
-- **There is no limit on disk space for a sandbox.** The pages show how much each uses.
+- **There is no real limit on disk space for a sandbox in a container.** It can fill the host's disk. The pages show how much each uses, and a storage
+  limit only stops new ones.
 - The web pages list your 200 newest sessions.

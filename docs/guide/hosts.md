@@ -66,6 +66,10 @@ People can then set up a sandbox of their own on it. Each one has none of the ho
 there together, and those of the host count its agents too. An empty field means no limit. With 0, no sandbox can start there, or
 nobody can make a new one, and the form says which.
 
+**A container can fill the host's disk.** The storage limit only stops new sandboxes, and the worker measures once a minute. Those that exist can
+grow past it, until nothing on that disk can write any more. So keep an eye on the disk on the host's page, or give Docker a disk of its own.
+[Virtual machines](virtual-machines.md) have a real limit: each stores at most 20 GB, or what you set with `--disk-gb` when you make their image.
+
 **Before maintenance,** press **Start draining**. The host or machine then takes no new work, and running work can finish.
 
 ## The image and its script

@@ -150,8 +150,8 @@ sandbox that runs still has the third problem with a Docker before 29.5.1. The g
 
 - **A mistake in Linux or Docker leads further.** Whoever breaks out of the container is root on the host, with only those eight rights at first, and
   not user 1000. Docker with user namespaces makes that an ordinary user again, but it's a setting for the whole host, so we only recommend it.
-- **Some limits of Linux count for each user, not for each container.** Root in all containers and root on the host share 128 watchers for
-  files (`fs.inotify.max_user_instances`), and before, all sandboxes shared those of user 1000. One sandbox can use them up. It can also become any other user, and
+- **Some limits of Linux count for each user, not for each container.** That isn't new: all sandboxes shared the 128 watchers for
+  files (`fs.inotify.max_user_instances`) of user 1000, and one could use them up for the others. Now root in all containers shares them with root on the host. One sandbox can also become any other user, and
   use up the watchers of that one, such as those of all agent daemons on the host (user 61000) or of a service there. Then these get none until it stops. The guide says how to raise the
   limit, which only makes this harder.
 - **Our helper in the sandbox can be replaced.** Nothing ever trusted it, and each start puts the right one back. What it says about the network
