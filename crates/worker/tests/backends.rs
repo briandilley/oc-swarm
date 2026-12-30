@@ -15,8 +15,9 @@ use swarm_protocol::{
     v1::{self, AskFolders, NetworkKind, helper_reply::Body, helper_request::Body as Request},
 };
 use swarm_worker::{
-    backend::{Backend, Condition, Failure, Folders, Found, Spec},
+    backend::{Backend, Condition, Failure, Folders, Found, Order, Outcome, Spec},
     docker::Docker,
+    network::Network,
     qemu::image,
 };
 use tokio::{
@@ -852,6 +853,8 @@ struct Seen {
     refuse: Option<&'static str>,
     /// What it says about itself, as if someone had replaced it: its own version and that of runc.
     versions: Option<(&'static str, &'static str)>,
+    /// Where the worker wanted to start a program in a container.
+    started: Vec<String>,
     /// How many other requests Docker still has to answer.
     unanswered: usize,
 }
@@ -892,6 +895,11 @@ impl SlowDocker {
                         if held && !seen.borrow().cut { continue } else { break }
                     };
                     let request = &request[..length];
+                    if request.starts_with(b"POST ") && is_for(request, "/exec") {
+                        let address = String::from_utf8_lossy(request);
+                        let address = address.split(' ').nth(1).unwrap().to_owned();
+                        seen.send_modify(|seen| seen.started.push(address));
+                    }
                     let refuse = seen.borrow().refuse;
                     if refuse.is_some_and(|path| is_for(request, path)) {
                         seen.send_modify(|seen| seen.refuse = None);
@@ -994,13 +1002,27 @@ fn is_for(request: &[u8], path: &str) -> bool {
         .ends_with(path)
 }
 
-async fn is_paused(id: &str) -> bool {
-    let state = Command::new("docker")
-        .args(["inspect", "-f", "{{.State.Paused}}", &format!("swarm-{id}")])
+impl Seen {
+    /// How many programs the worker wanted to start in this container. It also does so in others, such
+    /// as to see whether sandboxes are kept apart.
+    fn started_in(&self, container: &str) -> usize {
+        let started = self.started.iter();
+        started.filter(|one| one.contains(container)).count()
+    }
+}
+
+/// What Docker says about the container of a sandbox.
+async fn look(id: &str, format: &str) -> String {
+    let said = Command::new("docker")
+        .args(["inspect", "-f", format, &format!("swarm-{id}")])
         .output()
         .await
         .unwrap();
-    String::from_utf8_lossy(&state.stdout).trim() == "true"
+    String::from_utf8_lossy(&said.stdout).trim().to_owned()
+}
+
+async fn is_paused(id: &str) -> bool {
+    look(id, "{{.State.Paused}}").await == "true"
 }
 
 /// Without any, it doesn't say them, as while it starts.
@@ -1079,6 +1101,86 @@ async fn root_depends_on_the_docker_that_is_there_right_now() {
     assert!(worker.start(id, PROXY).await.is_err());
     assert_eq!(condition(&test.backend, id).await, Some(Condition::Stopped));
 }
+
+/// Docker does its part in the container of a script before anything of the image runs there.
+#[tokio::test]
+async fn a_script_still_runs_where_docker_is_too_old_for_root_in_sandboxes() {
+    let (test, other) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(other.api(120).await);
+    let sandbox = with_root(spec(IMAGE));
+    worker.create(&sandbox).await.unwrap();
+    let versions = Some(("20.10.8", "1.1.11"));
+    other.seen.send_modify(|seen| seen.versions = versions);
+    assert!(worker.connect(&sandbox.id).await.is_err());
+
+    let order = Order {
+        name: "old".into(),
+        image: IMAGE.into(),
+        // It also gets its network device.
+        script: "set -e; id -u; grep net0 /proc/net/route".into(),
+        network: PROXY,
+        asked: 0,
+        newest: false,
+        known: None,
+        cpu_millis: 1000,
+        memory_mb: 256,
+    };
+    let network = Arc::new(Network::new(100));
+    let done = worker.set_up(&order, &network, &|_| {});
+    let done = timeout(Duration::from_secs(90), done).await.unwrap();
+    assert!(matches!(done, Ok(Outcome::Ready(_))), "{done:?}");
+}
+
+/// Root can end the helper that holds the network device, and the worker then starts another.
+#[tokio::test]
+async fn no_new_device_after_docker_got_too_old_for_root() {
+    let (test, other) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(other.api(120).await);
+    let is = |runc| {
+        let versions = Some(("29.10.1", runc));
+        other.seen.send_modify(|seen| seen.versions = versions);
+    };
+    is("1.5.3");
+    let sandbox = with_root(spec(IMAGE));
+    let id = &sandbox.id;
+    patiently(async || {
+        test.backend.delete(id).await?;
+        test.backend.create(&sandbox).await
+    })
+    .await;
+    let container = &look(id, "{{.Id}}").await;
+    let _connections = worker.connections(id).await.unwrap();
+    assert_eq!(other.seen.borrow().started_in(container), 1);
+    assert_eq!(test.inside(id, HAS_DEVICE).await, "yes");
+    let end = "for p in /proc/[0-9]*; do
+            tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q '^/.swarm/helper network' \
+                && kill -9 ${p#/proc/} && echo ended
+        done";
+
+    // One that is new enough gets another.
+    assert_eq!(test.inside(id, end).await, "ended");
+    let mut seen = other.seen.subscribe();
+    let again = seen.wait_for(|seen| seen.started_in(container) == 2);
+    drop(timeout(Duration::from_secs(60), again).await.unwrap());
+    let has_device = async {
+        while test.inside(id, HAS_DEVICE).await != "yes" {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), has_device).await.unwrap();
+
+    is("1.1.11");
+    assert_eq!(test.inside(id, end).await, "ended");
+    let gave_up = async {
+        while worker.readiness().await.device_problem.is_none() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), gave_up).await.unwrap();
+    assert_eq!(other.seen.borrow().started_in(container), 2);
+}
+
+const HAS_DEVICE: &str = "grep -q net0 /proc/net/route && echo yes || echo no";
 
 /// Docker could still begin to copy when nobody waits for that any more. Root could then lead it to
 /// files of the host, if anything went on in there.

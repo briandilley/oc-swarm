@@ -110,6 +110,11 @@ version below, a sandbox with such an image has no root, and its page says why. 
 
 The worker asks Docker again right before it makes a container with root, starts one or runs something new in it, because someone may have put
 an older one there since. A sandbox that has root already then doesn't start on a version of the last kind, and says why.
+
+**Connections from before stay open, and that is safe.** Our helper then only starts programs from inside the container, without Docker. If Docker itself was
+replaced, they are gone anyway, because they belong to its process, also with `live-restore`. If only `runc` was, they go on, but its holes are in starting something
+new, and Docker asks it for its version each time we ask Docker. We read this in the source of 28.1.1 and 29.10.1.
+
 [Scripts that set up an image](0072-each-host-sets-up-the-image-for-its-sandboxes.md) may still run there, because Docker does nothing in their container while they run.
 
 The worker has the numbers in one place, at the top of `crates/worker/src/docker/root.rs`. On 2026-12-29, we read:

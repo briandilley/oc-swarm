@@ -314,7 +314,7 @@ impl Devices {
             cmd: Some(vec![HELPER.into(), "network".into(), place.clone()]),
             ..Default::default()
         };
-        let mut helper = attach(api, container, wait).await?;
+        let mut helper = attach(api, container, inside, wait).await?;
         let said = line(&mut helper).await?;
         *is_clear = true;
         expect(&said, WAITING, as_root)?;

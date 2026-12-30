@@ -146,13 +146,24 @@ pub fn problem_with_user(docker: &SystemVersion) -> Option<String> {
 }
 
 /// Why a container that has root already must not start here, or run anything new.
-pub fn refusal(docker: &SystemVersion, names_user: bool) -> Option<String> {
+fn refusal(docker: &SystemVersion, names_user: bool) -> Option<String> {
     let with_user = || problem_with_user(docker).filter(|_| names_user);
     let problem = problem(docker).or_else(with_user)?;
     Some(format!(
         "{problem} This sandbox was made with root, so it only works again after that. A reset also \
          helps, but deletes everything in it."
     ))
+}
+
+/// Fails if this Docker is too old for a container that has root already. Asks each time, because someone
+/// may have put an older one there while containers go on.
+pub async fn check(api: &Api, container: &str) -> Result<(), Failure> {
+    let docker = api.version().await.map_err(explain)?;
+    let found = api.inspect_container(container, None::<InspectContainerOptions>);
+    let config = found.await.map_err(explain)?.config.unwrap_or_default();
+    let names_user = config.user.is_some_and(|user| !user.is_empty());
+    let refusal = refusal(&docker, names_user);
+    refusal.map_or(Ok(()), |problem| Err(Failure::Explained(problem)))
 }
 
 fn written([major, minor, patch]: [u32; 3]) -> String {

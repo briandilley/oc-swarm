@@ -47,6 +47,7 @@ use tokio::{
 };
 use tokio_util::io::StreamReader;
 
+use self::device::Inside;
 use crate::backend::{
     About, Activity, Backend, Condition, Failure, Found, HOME, Io, MadeFrom, NormalNetwork, Order,
     Outcome, Prepared, Problems, Programs, Readiness, Spec, Stage, System, Tried, proxy_variables,
@@ -352,7 +353,7 @@ impl Docker {
         let config = found.config.unwrap_or_default();
         let mut _alone = None;
         if root::is_marked(config.labels.as_ref()) {
-            self.check_root(config.user.as_deref()).await?;
+            root::check(api, container).await?;
             // Docker may still copy something into it from before it stopped, see `fill_running`. Until
             // it has started, nothing else begins to.
             let alone = timeout(ANSWER_TIMEOUT, self.naming_lock(container).lock_owned());
@@ -483,15 +484,6 @@ impl Docker {
         self.version.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Fails if this Docker is too old for a container that has root already. `user` is the one that
-    /// it names.
-    async fn check_root(&self, user: Option<&str>) -> Result<(), Failure> {
-        let docker = self.version_now().await?;
-        let names_user = user.is_some_and(|user| !user.is_empty());
-        let refusal = root::refusal(&docker, names_user);
-        refusal.map_or(Ok(()), |problem| Err(Failure::Explained(problem)))
-    }
-
     /// Docker doesn't count volumes as part of a container, so they would get around
     /// the storage limit. Returns whether the image names a user.
     async fn refuse_volumes(&self, image: &str) -> Result<bool, Failure> {
@@ -521,8 +513,9 @@ impl Docker {
             };
             return filled.get_or_try_init(fill).await.copied();
         }
-        self.wait_for_first_program(container).await?;
         let api = self.api().await?.clone();
+        root::check(&api, container).await?;
+        self.wait_for_first_program(container).await?;
         let archive = archive(&self.programs, processor(&api).await?, None)?;
         let (alone, container) = (self.naming_lock(container), container.to_owned());
         // Goes on by itself if nobody waits any more. It also notes itself that it is done, so whoever comes
@@ -877,13 +870,6 @@ impl Backend for Docker {
         if normal {
             (self.guard)();
         }
-        if as_root {
-            // Docker can also be replaced while containers go on.
-            let api = self.api().await?;
-            let found = api.inspect_container(&container, None::<InspectContainerOptions>);
-            let config = found.await.map_err(explain)?.config.unwrap_or_default();
-            self.check_root(config.user.as_deref()).await?;
-        }
         self.fill_running(&container, as_root).await?;
         let variables = proxy_variables().into_iter().map(|(name, value)| {
             if normal {
@@ -900,7 +886,7 @@ impl Backend for Docker {
             env: Some(variables.collect()),
             ..Default::default()
         };
-        attach(self.api().await?, &container, serve).await
+        attach(self.api().await?, &container, inside_of(as_root), serve).await
     }
 
     async fn connections(&self, id: &str) -> Result<Option<mpsc::Receiver<Stream>>, Failure> {
@@ -910,13 +896,9 @@ impl Backend for Docker {
         let container = found.id.unwrap_or_default();
         // Not while its programs stand still for that.
         self.fill_running(&container, as_root).await?;
-        let inside = match as_root {
-            true => device::Inside::Root,
-            false => device::Inside::User,
-        };
-        let connections = self
-            .devices
-            .connections(self.api().await?, container, inside);
+        let connections =
+            self.devices
+                .connections(self.api().await?, container, inside_of(as_root));
         Ok(Some(connections.await))
     }
 
@@ -1105,12 +1087,27 @@ fn put_first_what_counts(containers: &mut [ContainerSummary]) {
     });
 }
 
+fn inside_of(as_root: bool) -> Inside {
+    match as_root {
+        true => Inside::Root,
+        false => Inside::User,
+    }
+}
+
 /// Runs our helper in a container, and connects to its input and output.
 async fn attach(
     api: &Api,
     container: &str,
+    inside: Inside,
     run: CreateExecOptions<String>,
 ) -> Result<Box<dyn Io>, Failure> {
+    match inside {
+        Inside::Root => root::check(api, container).await?,
+        Inside::User => {}
+        // It also works with an older Docker, because nothing of the image or the script runs yet. See
+        // `docs/adr/0072`.
+        Inside::Script => {}
+    }
     let run = CreateExecOptions {
         attach_stdin: Some(true),
         attach_stdout: Some(true),

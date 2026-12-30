@@ -35,8 +35,8 @@ use tokio::{
 };
 
 use super::{
-    ANSWER_TIMEOUT, Docker, HELPER, HOST, SANDBOX, add, attach, confined, explain, is_missing,
-    root, with_tag,
+    ANSWER_TIMEOUT, Docker, HELPER, HOST, SANDBOX, add, attach, confined, device::Inside, explain,
+    is_missing, root, with_tag,
 };
 use crate::{
     backend::{Failure, Order, Outcome, Prepared, Stage, proxy_variables},
@@ -419,7 +419,7 @@ impl Docker {
             working_dir: Some("/".into()),
             ..Default::default()
         };
-        let io = attach(api, container, serve).await?;
+        let io = attach(api, container, Inside::Script, serve).await?;
         let id: Arc<str> = format!("setup {}", order.name).into();
         // Without this, nothing is allowed, whatever the script finds.
         let allowed = proxy.then(|| network.allow_setup(&id));
