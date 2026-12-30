@@ -947,6 +947,7 @@ impl Work {
                     .as_ref()
                     .and_then(|(_, why_not)| why_not.clone())
                     .unwrap_or_default(),
+                earlier_setup: false,
             }
         };
         SandboxReports {

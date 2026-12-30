@@ -403,6 +403,7 @@ impl Backend for Qemu {
                 .collect(),
             input: true,
             group: String::new(),
+            finds_own_programs: false,
         };
         streams::write(&mut stream, &serve).await?;
         Ok(Box::new(stream))

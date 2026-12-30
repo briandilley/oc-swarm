@@ -80,6 +80,10 @@ message Run {
   bool input = 4;
   // To end this command later, along with everything it left running. May be empty.
   string group = 5;
+  // An agent or a person wants this, so it also finds programs that were installed in the home folder.
+  // The server's and the worker's own commands never set it, because whatever runs in the sandbox could
+  // put another `git` or `sh` there. Older helpers skip it.
+  bool finds_own_programs = 6;
 }
 
 // Ends every command in these groups, and everything that those commands started,

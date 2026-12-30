@@ -957,6 +957,7 @@ impl Sandboxes {
             wanted_number: Some(row.wanted_number),
             // Someone may have turned it off while there was no room to make this one.
             root: row.root && row.machine_gives_root,
+            setup: None,
         };
         let query = format!("{MACHINE} WHERE host_id = $1");
         let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -981,6 +982,7 @@ impl Sandboxes {
                 })
                 .collect(),
             network: Some(machine.network.into()),
+            earlier_setup: None,
         };
         let kept: Vec<Uuid> = self.hosts.kept(host).iter().map(|kept| kept.id).collect();
         let removed_ids =
@@ -994,6 +996,7 @@ impl Sandboxes {
             machines: machines.into_iter().map(machine).collect(),
             limits: limits.map(v1::Limits::from),
             programs: self.programs.wanted_on(host).await?,
+            setups: None,
         };
         if closed {
             // It may be the wrong backup, and another one could still know what this one doesn't.
