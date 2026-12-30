@@ -14,6 +14,7 @@ use support::{
 };
 use tokio::process::Command;
 
+const LOOK: &str = include_str!("../src/agent_text/look.sh");
 /// What agents do by themselves, and how the next command shows that it worked.
 const TOOLS: [(&str, &str, &str); 5] = [
     (
@@ -155,20 +156,38 @@ async fn everything_works_with(image: &str) {
         assert!(!has(&all) && !has(&left), "{ours} is in {left}");
     }
 
-    for root in [true, false] {
-        println!("== with root: {root}");
+    let host = home.alex.json(&home.host).await;
+    let mut backends = host["backends"].as_array().unwrap().iter();
+    let docker = backends.find(|one| one["name"] == "docker").unwrap();
+    let is_fine = |what: &str| docker[what] == "";
+    let choices = [
+        ("auto", is_fine("rootProblem") && is_fine("rootWarning")),
+        ("on", is_fine("rootProblem")),
+        ("off", false),
+    ];
+    for (choice, gives_root) in choices {
+        println!("== with root: {choice}");
         done(
             home.alex
-                .patch(&home.settings, json!({ "root": root }))
+                .patch(&home.settings, json!({ "root": choice }))
                 .await,
         )
         .await;
-        let sandbox = home.create(if root { "Root" } else { "User" }).await;
+        let sandbox = home.create(choice).await;
         home.wait_until(&sandbox, "running").await;
-        // Hosts with an older Docker give nobody root, whatever the machine wants.
         let known = |one: &Value| !one["root"].is_null();
         let has_root = home.riley.wait_for(&sandbox, known).await["root"] == true;
-        println!("== it has root: {has_root}");
+        assert_eq!(has_root, gives_root, "{choice}");
+        // As agents hear it, see `agent_text`.
+        let looked = run(&home, &sandbox, LOOK).await;
+        for tool in ["apt-get", "mise", "uv", "ffmpeg"] {
+            assert!(looked.contains(&format!("tool {tool}")), "{looked}");
+        }
+        assert!(
+            looked.contains("system Debian GNU/Linux 13\n")
+                || looked.contains("system Ubuntu 26.04\n")
+        );
+        assert!(looked.contains(if has_root { "user 0\n" } else { "user 1000\n" }));
         let who = run(&home, &sandbox, "id -u; echo $LANG").await;
         assert_eq!(
             who,
@@ -187,6 +206,8 @@ async fn everything_works_with(image: &str) {
             )
             .await;
         }
+        // Leaves its place to the next one.
+        done(home.riley.delete(&sandbox).await).await;
     }
 }
 

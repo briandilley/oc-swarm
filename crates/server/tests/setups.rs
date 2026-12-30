@@ -55,6 +55,11 @@ impl Place {
     }
 
     async fn connect(&self, version: u32, code: &str) -> FakeWorker {
+        self.connect_with(version, code, "").await
+    }
+
+    /// As if the host's Docker had known holes.
+    async fn connect_with(&self, version: u32, code: &str, root_warning: &str) -> FakeWorker {
         let mut worker = FakeWorker::connect(&self.server).await;
         let mut hello = worker.hello(&self.key, code);
         hello.protocol_version = version;
@@ -64,6 +69,7 @@ impl Place {
             systems: vec!["linux".into()],
             containers: true,
             networks: vec![NetworkKind::Normal.into(), NetworkKind::Proxy.into()],
+            root_warning: root_warning.into(),
             ..Default::default()
         }];
         assert_eq!(worker.introduce(hello).await, Ok(()));
@@ -386,6 +392,38 @@ async fn machines_share_what_is_the_same_with_the_stricter_network() {
     // Nothing is left of a machine that is gone.
     done(place.alex.delete(&one).await).await;
     assert_eq!(place.database.count("host_setups").await, "0");
+}
+
+/// The script is root there anyway, and what it adds has to work without root too.
+#[tokio::test]
+async fn an_older_docker_prepares_images_although_agents_are_not_root() {
+    let (place, _) = Place::new(PROTOCOL_VERSION).await;
+    let warning = "This host has Docker 28.1.1, which has known security holes.";
+    let mut worker = place.connect_with(PROTOCOL_VERSION, "", warning).await;
+    let machine = place.machine("Workshop", "normal", "true").await;
+    let settings = place.alex.json(&machine).await;
+    assert_eq!(settings["root"], "auto");
+    let setup = setup_with(&mut worker, "true").await;
+    let list = format!(
+        "/machines/{}/sandboxes",
+        machine.rsplit('/').next().unwrap()
+    );
+    done(place.riley.post(&list, json!({ "name": "One" })).await).await;
+    let has_one = |list: &Sandboxes| !list.sandboxes.is_empty();
+    let first = list_with(&mut worker, has_one).await.sandboxes.remove(0);
+    assert_eq!(
+        (first.root, first.setup),
+        (false, Some(setup.sha256.clone()))
+    );
+
+    // Only if an administrator wants that.
+    done(place.alex.patch(&machine, json!({ "root": "on" })).await).await;
+    done(place.riley.post(&list, json!({ "name": "Two" })).await).await;
+    let of_two = |one: &Sandbox| one.id != first.id;
+    let has_two = |list: &Sandboxes| list.sandboxes.iter().any(of_two);
+    let list = list_with(&mut worker, has_two).await;
+    let second = list.sandboxes.into_iter().find(of_two).unwrap();
+    assert_eq!((second.root, second.setup), (true, Some(setup.sha256)));
 }
 
 #[tokio::test]
