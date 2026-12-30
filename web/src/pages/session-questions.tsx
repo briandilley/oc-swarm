@@ -5,6 +5,7 @@ import { REFUSING, wanted } from "../../../plugin/src/conversation"
 import { inLine } from "../../../plugin/src/text"
 import { type Answer, request, type Session, useChange } from "../api"
 import type { Question } from "../conversation"
+import { useHowToWork } from "../without-asking"
 import { Output, Inputs } from "./session-items"
 
 const LONGEST_REASON = 2_000
@@ -21,6 +22,8 @@ export function QuestionCard(props: { question: Question; session: Session; answ
       request("POST", `/sessions/${session.id}/questions/${encodeURIComponent(question.id)}`, answer),
     { quiet: true },
   )
+  // That answers this question too.
+  const everythingAfter = useHowToWork(session)
   const { title, about, command, inputs, session: everything } = wanted(question)
   return (
     <Paper
@@ -115,6 +118,19 @@ export function QuestionCard(props: { question: Question; session: Session; answ
                 Refuse
               </Button>
             </Group>
+            {/* Shared tools ask either way. */}
+            {!question.shared && session.mayWorkWithoutAsking && (
+              <Button
+                size="compact-xs"
+                variant="subtle"
+                style={{ alignSelf: "flex-start" }}
+                disabled={answer.isPending}
+                loading={everythingAfter.isPending}
+                onClick={() => everythingAfter.mutate(true)}
+              >
+                Allow this and everything after it
+              </Button>
+            )}
             {everything && (
               <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
                 {everything}{" "}

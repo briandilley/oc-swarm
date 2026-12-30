@@ -36,6 +36,7 @@ import {
   type Session,
   useApi,
   useChange,
+  type Warning,
 } from "../api"
 import { inLineAt, isTold, missed, type PromptFile, wordsOf } from "../../../plugin/src/conversation"
 import { inLine } from "../../../plugin/src/text"
@@ -45,6 +46,7 @@ import { filesPage } from "../files"
 import { describeNetwork, DIRECTLY } from "../network"
 import { confirm, Empty, List, Loaded, Page, When } from "../parts"
 import { usePromptFiles } from "../prompt-files"
+import { ASKS, HowToWork, onceRead } from "../without-asking"
 import { WasTold } from "./agent-text"
 import { AddFiles, FileList, pasteFiles } from "./prompt-files"
 import { ChangesButton } from "./session-changes"
@@ -66,6 +68,18 @@ const STATES: Record<Session["state"], { label: string; color: string }> = {
   working: { label: "Working", color: "blue" },
   asking: { label: "Needs your answer", color: "yellow" },
   idle: { label: "Ready", color: "green" },
+}
+
+/** Shows it in lists too, because its owner may have forgotten which ones do. */
+function WithoutAsking({ session }: { session: Session }) {
+  return (
+    session.withoutAsking &&
+    !session.endedBecause && (
+      <Badge variant="outline" color="yellow">
+        Works without asking
+      </Badge>
+    )
+  )
 }
 
 export function SessionState({ session }: { session: Session }) {
@@ -161,7 +175,10 @@ export function Sessions() {
                     </Text>
                   </Table.Td>
                   <Table.Td>
-                    <SessionState session={session} />
+                    <Stack gap={4} align="flex-start">
+                      <SessionState session={session} />
+                      <WithoutAsking session={session} />
+                    </Stack>
                   </Table.Td>
                   <Table.Td>{session.machineName}</Table.Td>
                   <Table.Td>
@@ -260,6 +277,7 @@ type Again = {
   files: string[]
 }
 
+const OFF_HERE = "An administrator turned this off for this machine. Your default doesn't count here."
 /** Stands for a sandbox that doesn't exist yet. */
 const NEW = "new"
 
@@ -282,6 +300,7 @@ function StartForm(props: {
   const [branch, setBranch] = useState(again?.branch ?? "")
   const [text, setText] = useState(again?.text ?? "")
   const [withGit, setWithGit] = useState(false)
+  const [chosenHow, setHow] = useState<"ask" | "without">()
   const git = useApi<GitConnection[]>("/git-connections", 30).data?.find(({ account }) => account)
   const reach = useApi<GitReach>(git?.signedIn ? `/git-connections/${git.id}/repositories` : undefined, 60)
   const suggested = reach.data?.repositories.map(({ address }) => address) ?? []
@@ -309,10 +328,12 @@ function StartForm(props: {
   const connections = choicesOn(machine, props.connections, plans)
   const connection = pick(connections, chosenConnection, earlier[0]?.aiConnectionId)?.id
   const model = chosenModel ?? lastModel(earlier, connection)
+  const usual = chosen?.startsWithoutAsking ? "without" : "ask"
+  const how = chosen?.mayWorkWithoutAsking ? (chosenHow ?? usual) : "ask"
 
   const start = useChange(
     (files: string[]) =>
-      request<{ id: string }>("POST", "/sessions", {
+      onceRead("Let this agent work without asking?", (read) => request<{ id: string } | { unread: Warning[] }>("POST", "/sessions", {
         machineId: machine,
         sandboxId: place === NEW ? null : place,
         gitConnectionId: place === NEW && withGit && git ? git.id : null,
@@ -322,8 +343,10 @@ function StartForm(props: {
         branch,
         text,
         files,
-      }),
-    { quiet: true, done: ({ id }) => navigate(`/sessions/${id}`) },
+        // Without this, the server does what the person wants for all new ones, or asks first if that changed.
+        ...((chosenHow || how === "ask") && { withoutAsking: how === "without", read }),
+      })),
+    { quiet: true, done: (started) => started && navigate(`/sessions/${started.id}`) },
   )
   const ready = Boolean(machine && place && connection && model.trim() && text.trim() && files.ready)
   const send = () => {
@@ -406,6 +429,22 @@ function StartForm(props: {
                 }
               />
             ))}
+          </Stack>
+        </Radio.Group>
+        <Radio.Group label="Commands" value={how} onChange={(value) => setHow(value as "ask" | "without")}>
+          <Stack gap="xs" mt={4}>
+            <Radio value="ask" label="Ask first" description={ASKS} />
+            <Radio
+              value="without"
+              label="Work without asking"
+              description={chosen?.mayWorkWithoutAsking ? chosen.withoutAskingMeans : OFF_HERE}
+              disabled={!chosen?.mayWorkWithoutAsking}
+            />
+            {chosen?.asksBecause && chosen.mayWorkWithoutAsking && how === "ask" && !chosenHow && (
+              <Text size="xs" c="dimmed">
+                Your default doesn't count here yet. {chosen.asksBecause}
+              </Text>
+            )}
           </Stack>
         </Radio.Group>
         {git && place === NEW && (
@@ -652,6 +691,7 @@ function Talk({ session }: { session: OpenSession }) {
         action={
           <Group gap="xs">
             <SessionState session={session} />
+            <WithoutAsking session={session} />
             {!session.endedBecause && !["cloning", "notCloned"].includes(session.state) && (
               <>
                 {session.sandboxId && (
@@ -967,7 +1007,7 @@ function Reconnect({ session }: { session: Session }) {
 }
 
 /** Something may be left to stop although the agent isn't busy, such as a command in the background. */
-function Composer({ session, busy, canStop }: { session: Session; busy: boolean; canStop: boolean }) {
+function Composer({ session, busy, canStop }: { session: OpenSession; busy: boolean; canStop: boolean }) {
   const [text, setText] = useState("")
   const files = usePromptFiles()
   const prompt = useChange(
@@ -1024,6 +1064,7 @@ function Composer({ session, busy, canStop }: { session: Session; busy: boolean;
           Send
         </Button>
       </Group>
+      <HowToWork session={session} />
       {prompt.error && (
         <Text c="red" size="sm" role="alert" px="xs" pt={4}>
           {prompt.error.message}

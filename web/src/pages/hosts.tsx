@@ -10,6 +10,7 @@ import {
   SegmentedControl,
   Select,
   Stack,
+  Switch,
   Table,
   Text,
   Textarea,
@@ -1207,7 +1208,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
   const people = useApi<Person[]>("/people")
   const groups = useApi<PeopleGroup[]>("/groups")
   const text = useApi<AgentText>(`${path}/agent-text`)
-  const change = useChange((draining: boolean) => request("PATCH", path, { draining }))
+  const change = useChange((change: { draining?: boolean; mayWorkWithoutAsking?: boolean }) => request("PATCH", path, change))
   const remove = useChange(() => request("DELETE", path), { done: () => navigate(`/hosts/${host.id}`) })
   const choices = [
     ...(people.data ?? []).map(({ id, username }) => ({ holder: `person-${id}`, name: username })),
@@ -1259,6 +1260,18 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
         </Button>
       </Setting>
       <Divider />
+      <Setting
+        title="Let agents work without asking"
+        about="People decide this for their own sessions. If you turn it off, all agents here ask before each command, also those at work."
+      >
+        <Switch
+          aria-label="Let agents work without asking"
+          checked={machine.mayWorkWithoutAsking}
+          disabled={change.isPending}
+          onChange={(event) => change.mutate({ mayWorkWithoutAsking: event.currentTarget.checked })}
+        />
+      </Setting>
+      <Divider />
       <Setting title="Name and system" about={`${machine.name}, ${systemLabel(machine.system)}`}>
         <Button
           size="xs"
@@ -1286,7 +1299,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
             ? "Its whole host is draining, so it already takes no new work."
             : "Prepare for maintenance. It takes no new work, and running work can finish."
         }
-        change={(draining) => change.mutate(draining)}
+        change={(draining) => change.mutate({ draining })}
       />
       <Divider />
       <Setting title="Remove" about="Nobody will be able to use this machine.">

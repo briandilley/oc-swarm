@@ -42,8 +42,8 @@ function EnterCode({ done }: { done: (asked: Asked) => void }) {
   const status = useApi<Status>("/status", 60)
   const fingerprint = status.data?.fingerprint
   const find = useChange(
-    (code: string) => request<{ name: string }>("POST", "/device-requests/find", { code }),
-    { quiet: true, done: ({ name }) => done({ code, name }) },
+    (code: string) => request<Omit<Asked, "code">>("POST", "/device-requests/find", { code }),
+    { quiet: true, done: (found) => done({ ...found, code }) },
   )
   return (
     <Section title="Enter the code" about="OpenCode shows it after you run /swarm there. It works once, for ten minutes.">

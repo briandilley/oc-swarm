@@ -2018,7 +2018,7 @@ test("Riley works with an agent", async () => {
   await riley.setViewportSize({ width: 360, height: 700 })
   // As wide as the letters of phones. Some computers without a screen only have much wider ones.
   await riley.evaluate(() => document.documentElement.style.setProperty("--mantine-font-family", "Arial, sans-serif"))
-  const answers = asked.getByRole("button", { name: /^(Allow|Refuse)/ })
+  const answers = asked.getByRole("button", { name: /^(Allow once|Allow for this session|Refuse)$/ })
   await expect(answers).toHaveCount(3)
   // All at once, because the page may still scroll.
   const rows = () => answers.evaluateAll((all) => new Set(all.map((one) => Math.round(one.getBoundingClientRect().y))).size)
@@ -2616,6 +2616,101 @@ test("Riley's agent uses a tool of their laptop", async () => {
   await heading(riley, "Sessions")
 })
 
+test("Riley lets agents work without asking", async () => {
+  const means = "It then runs any command in its sandbox by itself, also those of its subagents."
+  // Reading it and changing their mind changes nothing.
+  await press(riley, "Account: riley")
+  await riley.getByRole("menuitem", { name: "How your new sessions work" }).click()
+  await heading(riley, "How your new sessions work")
+  const usual = (name: string) => riley.getByRole("radiogroup", { name: "Commands" }).getByRole("radio", { name })
+  await expect(usual("Ask first")).toBeChecked()
+  await usual("Work without asking").click()
+  await expect(dialog(riley)).toContainText(means)
+  await expect(dialog(riley).getByRole("button", { name: "Keep asking me" })).toBeFocused()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/without-asking-means.png" })
+  await choose(dialog(riley), "Keep asking me")
+  await expect(dialog(riley)).toHaveCount(0)
+  await expect(usual("Ask first")).toBeChecked()
+
+  await go(riley, "Sessions")
+  await riley.getByRole("link", { name: "Start session" }).click()
+  await riley.getByRole("combobox", { name: "Git repository" }).fill("")
+  await expect(usual("Ask first")).toBeChecked()
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("$ echo one\n$ echo two\nBoth ran.")
+  await press(riley, "Start")
+  const talk = riley.getByRole("log", { name: "Conversation" })
+  const asked = talk.getByRole("region", { name: "The agent asks" })
+  const replies = talk.getByRole("article", { name: "Reply" })
+  await expect(asked).toContainText("echo one", { timeout: 60_000 })
+  await choose(asked, "Allow this and everything after it")
+  await expect(dialog(riley)).toContainText(means)
+  await choose(dialog(riley), "Work without asking")
+  await expect(replies).toHaveText("Both ran.", { timeout: 60_000 })
+  await expect(asked).toHaveCount(0)
+  const how = riley.getByRole("button", { name: /^How this agent works/ })
+  await expect(how).toHaveText("Works without asking")
+  const { pathname } = new URL(riley.url())
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-without-asking.png" })
+  await go(riley, "Sessions")
+  await expect(riley.locator(`tr:has(a[href="${pathname}"])`)).toContainText("Works without asking")
+  await riley.goto(pathname)
+
+  // Back to asking, and on again without the long text.
+  await how.click()
+  await riley.getByRole("menuitem", { name: /^Ask first/ }).click()
+  await expect(how).toHaveText("Asks first")
+  await how.click()
+  await riley.getByRole("menuitem", { name: /^Work without asking/ }).click()
+  await expect(how).toHaveText("Works without asking")
+  await expect(dialog(riley)).toHaveCount(0)
+
+  // Now they want it for all new ones.
+  await how.click()
+  await riley.getByRole("menuitem", { name: "Change your default" }).click()
+  await usual("Work without asking").click()
+  await expect(usual("Work without asking")).toBeChecked()
+  await riley.goto("/sessions/new")
+  await expect(usual("Work without asking")).toBeChecked()
+  await riley.screenshot({ path: "test-results/new-session-without-asking.png", fullPage: true })
+
+  // Alex turns it off for the machine, which counts for everyone at once.
+  await alex.goto("/hosts")
+  await alex.getByRole("link", { name: "Home server", exact: true }).click()
+  await alex.getByRole("link", { name: "Linux containers", exact: true }).click()
+  const allowed = alex.getByRole("switch", { name: "Let agents work without asking" })
+  await expect(allowed).toBeChecked()
+  await allowed.click()
+  await expect(allowed).not.toBeChecked()
+  await riley.goto(pathname)
+  const off = "An administrator turned off working without asking on this machine."
+  await expect(how).toHaveText("Asks first")
+  await expect(riley.getByRole("note").filter({ hasText: off })).toBeVisible()
+  await how.click()
+  await expect(riley.getByRole("menuitem", { name: /^Work without asking/ })).toBeDisabled()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-may-not.png" })
+  await riley.goto("/sessions/new")
+  await expect(usual("Work without asking")).toBeDisabled()
+  await expect(usual("Ask first")).toBeChecked()
+
+  // Allowed again, it still asks until Riley says otherwise.
+  await allowed.click()
+  await expect(allowed).toBeChecked()
+  await riley.goto(pathname)
+  await expect(how).toHaveText("Asks first")
+
+  // Later tests start as before.
+  await riley.goto("/new-sessions")
+  await usual("Ask first").click()
+  await expect(usual("Ask first")).toBeChecked()
+  await riley.goto(pathname)
+  await press(riley, "Delete")
+  await dialog(riley).getByRole("button", { name: "Delete" }).click()
+  await heading(riley, "Sessions")
+})
+
 test("Riley approves a plan for two agents, and ends it", async () => {
   const token = await connectDevice("Riley's laptop")
   const mine = async (path: string, name: string) => {
@@ -2658,6 +2753,18 @@ test("Riley approves a plan for two agents, and ends it", async () => {
   expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
   await riley.setViewportSize({ width: 1280, height: 720 })
 
+  // Riley chooses for each agent whether it asks, and reads what that means before they approve.
+  const decide = riley.getByRole("region", { name: "Approve this plan?" })
+  await expect(decide).toContainText("They still ask you before they run commands.")
+  const asks = riley.getByRole("combobox", { name: "Commands of Fix the parser" })
+  await expect(asks).toHaveValue("Asks first")
+  await asks.click()
+  await riley.getByRole("option", { name: "Runs them without asking" }).click()
+  await expect(decide.getByRole("alert")).toContainText("Without asking: “Fix the parser”")
+  await expect(decide.getByRole("alert")).toContainText("It then runs any command in its sandbox by itself")
+  await expect(decide).not.toContainText("They still ask you")
+  await riley.screenshot({ path: "test-results/plan-without-asking.png", fullPage: true })
+
   await riley.getByRole("textbox", { name: "Hours" }).fill("2")
   await approve.click()
   const runs = riley.getByRole("region", { name: "This plan runs" })
@@ -2665,6 +2772,8 @@ test("Riley approves a plan for two agents, and ends it", async () => {
   await expect(runs).toContainText("0 of 30 sent")
   const tests = riley.getByRole("region", { name: "Write the tests" })
   await expect(tests.getByText("Needs your answer")).toBeVisible({ timeout: 60_000 })
+  await expect(parser.getByRole("row", { name: "Commands Runs them without asking" })).toBeVisible()
+  await expect(tests.getByRole("row", { name: "Commands Asks first" })).toBeVisible()
   await riley.screenshot({ path: "test-results/plan-runs.png", fullPage: true })
   // One that has to wait says why.
   await riley.route("**/api/delegations/*", async (route) => {
@@ -3712,6 +3821,20 @@ test("Riley connects a device", async () => {
   const key = { id: crypto.randomUUID(), name: "From the laptop", provider: "openai", key: "sk-secret" }
   expect((await device("/ai-connections", key, token)).status).toBe(200)
 
+  // Signed in already, it can ask for what is new. Its sign-in stays the same.
+  await press(riley, "Connect another device")
+  const { answer: more } = await device("/start", { name: "Riley's laptop" }, token)
+  await code.fill(more.code)
+  await press(riley, "Continue")
+  const grows = riley.getByRole("region", { name: "Let this device do more?" })
+  await expect(grows).toContainText("It's signed in as you already.")
+  await expect(grows.getByRole("listitem").filter({ hasText: "Let your agents work without asking" })).toContainText("New")
+  await riley.screenshot({ path: "test-results/device-renew.png", fullPage: true })
+  await press(riley, "Allow")
+  await expect(riley.getByRole("status")).toContainText("Allowed")
+  expect((await device("/token", { secret: more.secret })).answer).toEqual({ state: "renewed" })
+  expect((await device("/machines", undefined, token)).status).toBe(200)
+
   await press(riley, "Connect another device")
   const { answer: stranger } = await device("/start", { name: "Not mine" })
   await code.fill(stranger.code)
@@ -4004,7 +4127,7 @@ test("everyone can read what happens with their data, also before they sign in",
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/usage", "/hosts", "/hosts/opencode", "/hosts/agent-text", "/shared-models", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
+  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/new-sessions", "/usage", "/hosts", "/hosts/opencode", "/hosts/agent-text", "/shared-models", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
   let on = "/hosts"
   for (const name of ["Home server", "Tower", "Coder"]) {
     if (name === "Tower") on = "/shared-models"

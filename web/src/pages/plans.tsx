@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Button, Code, Group, NumberInput, Stack, Table, Text } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Code, Group, NumberInput, Select, Stack, Table, Text } from "@mantine/core"
 import { type ReactNode, useEffect, useState } from "react"
 import { Link, useParams } from "react-router"
 
@@ -6,6 +6,7 @@ import { inLine, visible } from "../../../plugin/src/text"
 import { type AgentPlan, type Machine, type OpenAgentPlan, type PlanTask, request, useApi, useChange } from "../api"
 import { describeNetwork, DIRECTLY } from "../network"
 import { confirm, Empty, Facts, List, Loaded, Page, Section, When } from "../parts"
+import { asRead, Warnings } from "../without-asking"
 import { SessionNote, SessionState } from "./sessions"
 
 /** How long a changed plan has to be on the screen before someone can approve it. */
@@ -128,20 +129,72 @@ function Plan({ plan, machines }: { plan: OpenAgentPlan; machines: Machine[] }) 
           Read it again before you approve it. This is version {plan.version}.
         </Alert>
       )}
-      {plan.tasks.map((task) => (
-        <Task key={task.id} plan={plan} task={task} machine={machines.find(({ id }) => id === task.machineId)} />
-      ))}
       {waitsForApproval(plan) ? (
-        <Decide key={plan.version} plan={plan} ready={noticed === plan.version} />
+        <Waiting key={plan.version} plan={plan} machines={machines} ready={noticed === plan.version} />
       ) : (
-        <Progress plan={plan} />
+        <>
+          <Tasks plan={plan} machines={machines} />
+          <Progress plan={plan} />
+        </>
       )}
     </Page>
   )
 }
 
+type HowTo = { of: (task: PlanTask) => boolean; change: (task: PlanTask, on: boolean) => void }
+
+/** Every version is another plan, so nothing that someone chose for one counts for the next. */
+function Waiting({ plan, machines, ready }: { plan: OpenAgentPlan; machines: Machine[]; ready: boolean }) {
+  // Only once, so that nothing changes by itself while someone reads it.
+  const [chosen, setChosen] = useState(() => new Map(plan.tasks.map(({ id, offer }) => [id, Boolean(offer?.usual)])))
+  const how: HowTo = {
+    of: ({ id, offer }) => !offer?.impossible && Boolean(chosen.get(id)),
+    change: ({ id }, on) => setChosen((chosen) => new Map(chosen).set(id, on)),
+  }
+  return (
+    <>
+      <Tasks plan={plan} machines={machines} how={how} />
+      <Decide plan={plan} ready={ready} how={how} />
+    </>
+  )
+}
+
+const Tasks = ({ plan, machines, how }: { plan: AgentPlan; machines: Machine[]; how?: HowTo }) =>
+  plan.tasks.map((task) => (
+    <Task key={task.id} plan={plan} task={task} machine={machines.find(({ id }) => id === task.machineId)} how={how} />
+  ))
+
+const commands = (withoutAsking: boolean) => (withoutAsking ? "Runs them without asking" : "Asks first")
+
+/** What an agent does about commands. The person chooses it, until they have approved the plan. */
+function Commands({ task, how }: { task: PlanTask; how: HowTo | undefined }) {
+  if (!how || !task.offer) return commands(task.session?.withoutAsking ?? task.withoutAsking)
+  const { impossible, means } = task.offer
+  const on = how.of(task)
+  return (
+    <>
+      <Select
+        size="xs"
+        maw={220}
+        aria-label={`Commands of ${inLine(task.title)}`}
+        data={[false, true].map((on) => ({ value: String(on), label: commands(on), disabled: on && Boolean(impossible) }))}
+        value={String(on)}
+        onChange={(value) => how.change(task, value === "true")}
+        allowDeselect={false}
+      />
+      {(impossible || on) && (
+        <Text size="xs" c="dimmed" mt={4}>
+          {impossible ?? means}
+        </Text>
+      )}
+    </>
+  )
+}
+
+type TaskProps = { plan: AgentPlan; task: PlanTask; machine: Machine | undefined; how: HowTo | undefined }
+
 /** Everything that one agent gets, exactly as the server has it. */
-function Task({ plan, task, machine }: { plan: AgentPlan; task: PlanTask; machine: Machine | undefined }) {
+function Task({ plan, task, machine, how }: TaskProps) {
   const { session } = task
   // A session that waits for a place says so itself.
   const problem = task.problem || (session && !session.offline && !session.endedBecause && session.problem)
@@ -167,6 +220,7 @@ function Task({ plan, task, machine }: { plan: AgentPlan; task: PlanTask; machin
     ["Model", model],
     ["Repository", task.repository ? inLine(task.repository.replace("https://", "")) : "None, it starts with an empty folder"],
     ...(task.repository ? [["Branch", task.branch ? inLine(task.branch) : "The repository's usual one"] as [string, string]] : []),
+    ["Commands", <Commands task={task} how={how} />],
     ["GitHub", task.git ? "It can use your GitHub connection" : "It can't use your GitHub connection"],
     [
       "Shared tools",
@@ -214,11 +268,22 @@ function Task({ plan, task, machine }: { plan: AgentPlan; task: PlanTask; machin
   )
 }
 
-function Decide({ plan, ready }: { plan: OpenAgentPlan; ready: boolean }) {
+function Decide({ plan, ready, how }: { plan: OpenAgentPlan; ready: boolean; how: HowTo }) {
   const [hours, setHours] = useState<number | string>(plan.hours)
   const [messages, setMessages] = useState<number | string>(plan.messages)
+  const alone = plan.tasks.filter(how.of)
+  // Each part once, for all of their machines together.
+  const all = new Map(alone.flatMap(({ offer }) => offer?.warnings ?? []).map((one) => [one.part, one]))
+  const warnings = [...all.values()]
   const approve = useChange(
-    () => request("POST", `/delegations/${plan.id}/approve`, { version: plan.version, hours, messages }),
+    () =>
+      request("POST", `/delegations/${plan.id}/approve`, {
+        version: plan.version,
+        hours,
+        messages,
+        withoutAsking: alone.map(({ id }) => id),
+        read: asRead(warnings),
+      }),
     { quiet: true },
   )
   const refuse = useChange(() => request("POST", `/delegations/${plan.id}/end`, {}))
@@ -227,9 +292,27 @@ function Decide({ plan, ready }: { plan: OpenAgentPlan; ready: boolean }) {
   return (
     <Section
       title="Approve this plan?"
-      about="The server then starts these agents by itself, with exactly what you see here. They still ask you before they run commands."
+      about={`The server then starts these agents by itself, with exactly what you see here.${alone.length === 0 ? " They still ask you before they run commands." : ""}`}
     >
       <Stack>
+        {alone.length > 0 && (
+          <Alert
+            color="yellow"
+            title={
+              alone.length === plan.tasks.length
+                ? "They work without asking"
+                : `Without asking: ${alone.map(({ title }) => `“${inLine(title)}”`).join(", ")}`
+            }
+          >
+            <Warnings all={warnings} />
+            {alone.length < plan.tasks.length && (
+              <Text size="sm" mt="xs">
+                All others ask you before they run commands. Even so, they can send messages to agents that don't ask, and
+                may share a sandbox with them.
+              </Text>
+            )}
+          </Alert>
+        )}
         <Group align="flex-start">
           <NumberInput
             label="Hours"

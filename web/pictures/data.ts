@@ -27,6 +27,7 @@ import type {
   Session,
   SharedModel,
   Status,
+  Warning,
 } from "../src/api.ts"
 import type { Listening, Opened, Previews } from "../src/pages/ports.tsx"
 import { agentText, preview } from "./agent-text.ts"
@@ -300,6 +301,12 @@ ${" "}
   ignored: 0,
 }
 
+/** As in `without_asking.rs`. */
+const general: Warning = {
+  part: "general",
+  version: 1,
+  text: "It then runs any command in its sandbox by itself, also those of its subagents. It can use everything that the sandbox reaches, change or delete all files there, also those of your other sessions in it, and push with your GitHub account if that is connected. It still asks before it uses tools that you share from your devices.",
+}
 const task = (number: number, more: Pick<PlanTask, "title" | "brief" | "machineId" | "connectionName" | "model"> & Partial<PlanTask>): PlanTask => ({
   id: id(number),
   machineName: machines.find(({ id }) => id === more.machineId)!.name,
@@ -311,6 +318,8 @@ const task = (number: number, more: Pick<PlanTask, "title" | "brief" | "machineI
   tools: [],
   state: "waiting",
   problem: "",
+  withoutAsking: false,
+  offer: { usual: false, means: "It runs every command by itself", warnings: [general], impossible: null },
   replacedBy: null,
   replacedModel: null,
   session: null,
@@ -407,6 +416,7 @@ export const machineOn = (hostId: string, id: string, name: string, backend: str
   system: "linux",
   draining: false,
   hostDraining: false,
+  mayWorkWithoutAsking: true,
   usage: null,
   taken: nothing,
   stillNormal: 0,
@@ -566,6 +576,9 @@ const both = {
   "GET /sandboxes": [],
   "GET /sessions": sessions,
   "GET /sessions/missing": [],
+  "GET /new-sessions": { withoutAsking: false },
+  "POST /new-sessions": { unread: [general] },
+  [`POST /sessions/${SESSION}/without-asking`]: { unread: [general] },
   [`GET /sessions/${SESSION}`]: open,
   [`POST /sessions/${SESSION}/changes`]: changes,
   [`GET /sessions/${CHART}`]: openChart,

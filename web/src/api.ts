@@ -17,6 +17,9 @@ export const SYSTEMS: { value: System; label: string }[] = [
 
 export const systemLabel = (system: System) => SYSTEMS.find((one) => one.value === system)?.label ?? system
 
+/** One part of what working without asking means. The server has the texts, and knows who has read which. */
+export type Warning = { part: string; version: number; text: string }
+
 export type Status = {
   setUp: boolean
   /** What to recognize the server by. Missing if browsers know its certificate. */
@@ -218,6 +221,8 @@ export type MachineSetup = {
   stillNormal: number
   /** How many may have any network, because their host can't say or hasn't yet. */
   unknownNetworks: number
+  /** Whether people can have their agents work without asking there. */
+  mayWorkWithoutAsking: boolean
   /** Whether agents are root in its new containers. Virtual machines and accounts never do that. */
   root: RootChoice
   /** How many sandboxes still have root, although new ones wouldn't. */
@@ -723,6 +728,17 @@ export type PlanTask = {
   state: "waiting" | "started" | "failed"
   /** Why it waits, failed or can't be approved. */
   problem: string
+  /** Whether the person approved that it works without asking. Its session says how it works now. */
+  withoutAsking: boolean
+  /** What they can choose about that, while the plan waits for them. */
+  offer?: {
+    /** Whether they want it like that for new sessions. */
+    usual: boolean
+    means: string
+    warnings: Warning[]
+    /** Why they can't choose it, if so. */
+    impossible: string | null
+  }
   /** What the person chose after its AI connection or its shared model was gone. */
   replacedBy: string | null
   replacedModel: string | null

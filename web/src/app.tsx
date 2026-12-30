@@ -49,6 +49,7 @@ import { HostPage, Hosts, MachineSettingsPage } from "./pages/hosts"
 import { LoginPage } from "./pages/logins"
 import { MachinePage, Machines } from "./pages/machines"
 import { ModelServerPage, ModelServers, SharedModelPage } from "./pages/models"
+import { NewSessions } from "./pages/new-sessions"
 import { GroupPage, People, PersonPage } from "./pages/people"
 import { AgentPlanPage, AgentPlans } from "./pages/plans"
 import { AddPhone, PhoneLink } from "./pages/phones"
@@ -105,6 +106,7 @@ export function App() {
         <Route path="/sessions" element={<Sessions />} />
         <Route path="/sessions/new" element={<NewSession />} />
         <Route path="/sessions/:id" element={<SessionPage />} />
+        <Route path="/new-sessions" element={<NewSessions />} />
         <Route path="/plans" element={<AgentPlans />} />
         <Route path="/plans/:id" element={<AgentPlanPage />} />
         <Route path="/usage" element={<Usage />} />
@@ -187,7 +189,8 @@ function Closed({ backupMadeAt }: { backupMadeAt: string | null }) {
         <Text size="sm">
           A machine may have the normal network again although it was taken away since. Look under{" "}
           <Anchor component={Link} to="/hosts" size="sm">Hosts</Anchor> how the sandboxes of each machine connect. Agents may
-          also install system packages again in containers where that was turned off. Access
+          also install system packages again in containers where that was turned off, or be allowed to work without asking
+          where you had turned that off. Access
           to models and removed model servers are back too, under{" "}
           <Anchor component={Link} to="/shared-models" size="sm">Shared models</Anchor>.
         </Text>
@@ -246,7 +249,7 @@ function Shell({ user, version, children }: { user: NonNullable<Status["user"]>;
               OpenCode Swarm
             </Anchor>
           </Group>
-          <Menu position="bottom-end" width={200}>
+          <Menu position="bottom-end" width={240}>
             <Menu.Target>
               <UnstyledButton aria-label={`Account: ${user.username}`}>
                 <Group gap={6} wrap="nowrap">
@@ -264,6 +267,9 @@ function Shell({ user, version, children }: { user: NonNullable<Status["user"]>;
               </Menu.Item>
               <Menu.Item component={Link} to="/shared-tools" leftSection={<IconPlugConnected size={16} />}>
                 Tools you share
+              </Menu.Item>
+              <Menu.Item component={Link} to="/new-sessions" leftSection={<IconMessages size={16} />}>
+                How your new sessions work
               </Menu.Item>
               <Menu.Item component={Link} to="/ways-to-sign-in" leftSection={<IconFingerprint size={16} />}>
                 How you sign in
