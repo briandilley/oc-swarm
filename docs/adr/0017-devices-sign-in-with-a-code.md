@@ -24,6 +24,8 @@ own AI plans on a host or out of them, and sharing MCP servers. Those run on the
 agents that use them act there and not in their sandbox. People approve all four at once, so
 that they do it only one more time.
 
+Connecting accounts at GitHub came later, see [ADR 0084](0084-githubs-own-gh-connects-accounts.md).
+
 So a program that reads the token can do everything with those sessions that Alex can do in
 OpenCode. It can read them, start agents that spend Alex's money, and allow any command that
 an agent asks to run. Asking first therefore protects Alex from agents, but not from other

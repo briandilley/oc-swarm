@@ -1,5 +1,7 @@
 # Each person has their own GitHub App
 
+**[ADR 0084](0084-githubs-own-gh-connects-accounts.md) has taken the place of this.** It still says how connections from before work.
+
 People connect GitHub once on the web page, and `git` and `gh` work in the sandboxes they
 choose. For that, each person makes a GitHub App of their own, with GitHub's own form, which the
 page fills in. It belongs to them, serves only this connection, and they choose the

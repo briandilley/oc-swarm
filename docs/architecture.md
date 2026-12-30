@@ -453,7 +453,9 @@ them. Only the host's administrator could read that.
 1. The server checks the address and branch and saves them with the session. Only `https://`
    addresses without a password work, and not those of private networks. For a private repository
    at GitHub, the sandbox [asks for a login](#how-git-gets-a-login). One without the connection
-   gets a login that can only read this repository, which ends once Git has.
+   never gets it. Git there asks the server, at `http://127.0.0.1:3129/git/` and a name that counts for one attempt, and
+   the server gets the files (`git/cloning.rs`). Older connections, which have an app, give it a login that can only
+   read this repository, and that ends once Git has.
 2. Once the sandbox runs, the server runs Git in there, with the same network as everything
    else in it. Prompts wait meanwhile.
 3. Only the server decides whether it is done. If the connection to the host or the server
@@ -575,19 +577,22 @@ flowchart LR
     git["git, gh"] -->|asks each time| helper["Sandbox helper"]
   end
   helper --> worker["Host worker"] --> server["Central server"]
-  server -->|renews| github["GitHub"]
+  server -->|"renews, through gh"| github["GitHub"]
   git -->|"through the proxy, or directly<br/>with the normal network"| github
 ```
 
-1. Riley connects GitHub once on the web page, and chooses which sandboxes get it.
+1. Riley connects one or more accounts at GitHub [with a code](#how-githubs-gh-runs-beside-the-server), in OpenCode or on the web page, and
+   chooses which sandboxes get each.
 2. When `git` or `gh` needs a login for `github.com`, the helper asks the worker, which adds the
    sandbox's ID. The server checks that this host has the sandbox and that Riley chose it.
    `gh` talks to `api.github.com`, which a machine that uses the proxy has to allow besides
    `github.com`.
-3. The answer is a login that ends by itself. No program of ours writes it to a file. It
+3. If several accounts are on there, the server picks one (`git/choosing.rs`). For that, the helper also says which repository and
+   which session's folder it is about, as far as it can tell. Workers from before protocol 48 don't, and get the session's or the usual account.
+4. The answer is a login that ends by itself. No program of ours writes it to a file. It
    doesn't matter which network the machine has: with the normal one, the worker answers these
    questions too, and refuses everything else that a helper would ask the proxy.
-4. If Riley takes it away, the server gets a new login for the others. That ends the old one,
+5. If Riley takes it away, the server gets a new login for the others. That ends the old one,
    also where someone copied it.
 
 ## How models are shared
@@ -922,7 +927,8 @@ a bad version could still do, is in
 ## How GitHub's `gh` runs beside the server
 
 GitHub's own program, `gh`, can sign people in to GitHub without an app of the swarm. A container beside the server, `github`,
-has it, unchanged, and a small program of ours that runs it, the keeper. No part of the swarm uses it yet.
+has it, unchanged, and a small program of ours that runs it, the keeper. Why it is there is in
+[ADR 0084](adr/0084-githubs-own-gh-connects-accounts.md).
 
 ```mermaid
 sequenceDiagram
@@ -1047,7 +1053,8 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [ChatGPT plans on a host are each person's own decision](adr/0033-chatgpt-plans-are-each-persons-own-decision.md)
 - [Devices can add AI keys, but only when their owner confirms it](adr/0034-devices-can-add-ai-keys.md)
 - [Requests to shared models go through the server](adr/0039-model-requests-go-through-the-server.md)
-- [Each person has their own GitHub App](adr/0031-each-person-has-their-own-github-app.md)
+- [GitHub's own `gh` connects accounts, with a short code](adr/0084-githubs-own-gh-connects-accounts.md)
+- [Each person has their own GitHub App](adr/0031-each-person-has-their-own-github-app.md), for connections from before
 - [Files of a prompt wait on the server, and agents get them as files](adr/0032-files-of-a-prompt-wait-on-the-server.md)
 - [Devices share tools with agents, and the server asks about them](adr/0035-devices-share-tools-with-agents.md)
 - [Shared MCP servers at a web address have their own sign-in](adr/0048-shared-mcp-servers-at-a-web-address-have-their-own-sign-in.md)
