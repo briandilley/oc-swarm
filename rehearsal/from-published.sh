@@ -108,12 +108,16 @@ runs "$after"
 made_from "$after" "$image"
 # Agents are root in new ones by themselves, but only with a Docker that is new enough.
 as_root home "docker version --format '{{.Server.Version}}'"
-user=1000:1000
-[ "$({ cat "$said"; echo 29.10.1; } | sort -V | head -n 1)" != 29.10.1 ] || user=0:0
-as_root home "docker inspect -f '{{.Config.User}}' \$(docker ps -q --filter label=swarm.sandbox=$after)"
-[ "$(cat "$said")" = "$user" ] || wrong "programs in the new sandbox don't run as $user"
-as_root home "docker inspect -f '{{.Config.User}}' \$(docker ps -q --filter label=swarm.sandbox=$before)"
-[ "$(cat "$said")" = 1000:1000 ] || wrong "the sandbox from before has another user now"
+user=1000 root=false
+[ "$({ cat "$said"; echo 29.10.1; } | sort -V | head -n 1)" != 29.10.1 ] || user=0 root=true
+# is_user <sandbox> <user> <true | false>: what its programs run as, and whether its page says that they are root.
+is_user() {
+  as_root home "docker exec \$(docker ps -q --filter label=swarm.sandbox=$1) id -u" || wrong "nothing can run in the sandbox"
+  [ "$(cat "$said")" = "$2" ] || wrong "programs in the sandbox don't run as $2"
+  wait_for "the page says whether programs are root" "try_to_ask home GET /sandboxes/$1 && [ \"\$(field .root)\" = $3 ]"
+}
+is_user "$after" "$user" "$root"
+is_user "$before" 1000 false
 
 works home 'oc-swarm update'
 says "The server has version $B already."
