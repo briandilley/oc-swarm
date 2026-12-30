@@ -11,7 +11,8 @@
 #
 # Each step is a file in rehearsal/steps, which this reads. It uses what comes below, under "For the steps". To look
 # around in a machine after something went wrong, set KEEP=yes. This then waits, and says how. On a computer that has other
-# things to do, CHECK_CPUS=8 lets the builds use only so many processors.
+# things to do, CHECK_CPUS=8 lets the builds use only so many processors. The machines have Debian's Docker. With
+# MACHINE_DOCKER=29.10.2, they have that version instead.
 set -eu
 cd "$(dirname "$0")"
 source=$PWD
@@ -146,6 +147,11 @@ done
 echo "Making a new computer."
 mkdir "$folder/image" "$folder/disks"
 cp rehearsal/machine.Dockerfile "$folder/image/Dockerfile"
+case ${MACHINE_DOCKER-} in
+  "") ;;
+  *[!0-9.]*) echo "Set MACHINE_DOCKER to a version, such as 29.10.2." >&2; exit 1 ;;
+  *) sed "s/VERSION/$MACHINE_DOCKER/" rehearsal/newer-docker.Dockerfile >> "$folder/image/Dockerfile" ;;
+esac
 cp rehearsal/obey.sh rehearsal/typing.sh "$folder/ca.crt" "$folder/image/"
 docker build -q -t "$name" "$folder/image" > "$said" 2>&1 || wrong "the computer can't be made"
 # Only root can give files to other users.

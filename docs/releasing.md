@@ -218,6 +218,7 @@ gets `0.1.0-beta.5` from the real GitHub, once.
 
 `./check-install --from 0.1.0-beta.12` updates from a version that is really out to this source, on a computer with a server, a host, a sandbox
 and a phone. It gets that version from GitHub and npm. Run it before a version that changes the database, the scripts or the parts of a version.
+`MACHINE_DOCKER=29.10.2 ./check-install …` gives the computers that version of Docker instead of Debian's older one.
 
 ## Where the number is
 

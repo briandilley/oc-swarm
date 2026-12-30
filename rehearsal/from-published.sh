@@ -79,6 +79,7 @@ look "$folder/before"
 cat "$folder/before"
 
 publish "$B"
+forget_asked
 works home 'oc-swarm update'
 cat "$said"
 says "This program has version $B now. Before, it was $A."
@@ -94,12 +95,25 @@ as_root home "docker ps --filter label=com.docker.compose.service=phones --forma
   wrong "Docker doesn't answer"
 [ "$(cat "$said")" = "$B" ] || wrong "the part for phones has another version"
 
+# made_from <sandbox> <image>: containers only say its checksum.
+made_from() {
+  as_root home "[ \"\$(docker inspect -f '{{.Image}}' \$(docker ps -q --filter label=swarm.sandbox=$1))\" = \"\$(docker image inspect -f '{{.Id}}' $2)\" ]" ||
+    wrong "the sandbox isn't from $2"
+}
 # The machine still has its image, which no version brings any more, so new sandboxes start too.
+! asked "/oc-swarm/tools/" || wrong "it still asks for the image swarm-tools"
 ask home POST "/machines/$containers/sandboxes" '{"name":"After"}'
 after=$(field .id)
 runs "$after"
-as_root home "docker inspect -f '{{.Config.Image}}' \$(docker ps -q --filter label=swarm.sandbox=$after)" || wrong "the new sandbox doesn't run"
-says "$image"
+made_from "$after" "$image"
+# Agents are root in new ones by themselves, but only with a Docker that is new enough.
+as_root home "docker version --format '{{.Server.Version}}'"
+user=1000:1000
+[ "$({ cat "$said"; echo 29.10.1; } | sort -V | head -n 1)" != 29.10.1 ] || user=0:0
+as_root home "docker inspect -f '{{.Config.User}}' \$(docker ps -q --filter label=swarm.sandbox=$after)"
+[ "$(cat "$said")" = "$user" ] || wrong "programs in the new sandbox don't run as $user"
+as_root home "docker inspect -f '{{.Config.User}}' \$(docker ps -q --filter label=swarm.sandbox=$before)"
+[ "$(cat "$said")" = 1000:1000 ] || wrong "the sandbox from before has another user now"
 
 works home 'oc-swarm update'
 says "The server has version $B already."
@@ -121,13 +135,12 @@ forget_asked
 works home 'docker load -i team-tools.tar'
 says "Loaded image: team-tools"
 ask home PATCH "/hosts/$home/machines/$containers" "{\"network\":{\"network\":\"normal\"},
-  \"sandboxes\":{\"backend\":\"docker\",\"image\":\"team-tools\",\"cpuMillis\":500,\"memoryMb\":256}}"
+  \"sandboxes\":{\"backend\":\"docker\",\"image\":\"team-tools\",\"script\":\"\",\"cpuMillis\":500,\"memoryMb\":256}}"
 ask home POST "/machines/$containers/sandboxes" '{"name":"Alone"}'
 alone=$(field .id)
 runs "$alone"
-as_root home "id=\$(docker ps -q --filter label=swarm.sandbox=$alone) && docker inspect -f '{{.Config.Image}}' \$id && docker exec \$id node --version" ||
-  wrong "the sandbox doesn't run without the internet"
-says "team-tools"
+made_from "$alone" team-tools
+as_root home "docker exec \$(docker ps -q --filter label=swarm.sandbox=$alone) node --version" || wrong "the sandbox doesn't run without the internet"
 # The worker also starts again without it.
 as_root home "systemctl restart swarm-worker" || wrong "the worker doesn't restart"
 wait_for "the host is online without the internet" 'is_online home "$home" && [ "$(version_of_worker home)" = "$B" ]'
