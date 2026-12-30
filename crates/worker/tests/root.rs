@@ -6,7 +6,7 @@ use std::{
     collections::HashMap,
     net::Ipv4Addr,
     process::Stdio,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use support::{Helper, IMAGE, OWN, PROXY, TestDocker, What, helpers, no_agents, reply, spec};
@@ -553,6 +553,57 @@ async fn docker_only_reads_small_ordinary_files_of_root() {
     assert_eq!(test.inside(id, look).await, "/srv /home/riley");
     let running = docker(&["inspect", "-f", "{{.State.Running}}", &name]).await;
     assert_eq!(running, "true");
+}
+
+/// Whoever opens one waits until something writes to it. Run it in a virtual machine with:
+/// cargo test -p swarm-worker --test root -- --ignored --nocapture
+#[tokio::test]
+#[ignore = "needs a Docker of its own, because it could block one that others share"]
+async fn a_pipe_in_place_of_the_users_only_holds_up_its_own_sandbox() {
+    async fn soon<T>(what: &str, work: impl Future<Output = T>) -> T {
+        let since = Instant::now();
+        let done = timeout(Duration::from_secs(30), work).await;
+        println!("{what}: {:?}", since.elapsed());
+        done.unwrap_or_else(|_| panic!("{what} waits for good"))
+    }
+
+    let test = TestDocker::new();
+    let (sandbox, other) = (root(IMAGE), root(IMAGE));
+    let id = &sandbox.id;
+    for one in [&sandbox, &other] {
+        test.backend.create(one).await.unwrap();
+    }
+    for path in ["/etc/passwd", "/etc/group"] {
+        let helper = Helper::connect(&test.backend, id).await;
+        let replace = format!("rm {path} && mkfifo {path}");
+        assert_eq!(helper.shell(&replace).await.2, 0);
+        println!("a pipe at {path}");
+        // Older versions of runc wait in the container now. That's only for what starts in there.
+        let connected = soon("connect", test.backend.connect(id)).await;
+        let device = soon("device", test.backend.connections(id)).await;
+        soon("list", test.backend.list()).await.unwrap();
+        soon("activity", test.backend.activity()).await.unwrap();
+        soon("disk", test.backend.disk_use()).await.unwrap();
+        // This one has to put its own helper in first.
+        let next = Docker::new(&test.host, helpers());
+        drop(soon("next worker", next.connect(id)).await.unwrap());
+        soon("other sandbox", stop_and_start(&test, &other.id, PROXY)).await;
+        assert_eq!(test.inside(&other.id, "id -u").await, "0");
+
+        soon("stop", test.backend.stop(id)).await.unwrap();
+        drop((helper, connected, device));
+        soon("start", test.backend.start(id, PROXY)).await.unwrap();
+        let look = format!("stat -c %F {path}; id -un");
+        let seen = soon("inside", test.inside(id, &look)).await;
+        assert_eq!(seen, "regular file\nroot");
+        let helper = soon("helper", Helper::connect(&test.backend, id)).await;
+        assert_eq!(helper.shell("id -u").await.0, "0\n");
+    }
+    // Also if someone deletes it like that.
+    let helper = Helper::connect(&test.backend, id).await;
+    helper.shell("rm /etc/passwd && mkfifo /etc/passwd").await;
+    drop(soon("connect", test.backend.connect(id)).await);
+    soon("delete", test.backend.delete(id)).await.unwrap();
 }
 
 /// The next worker puts its helper in while programs run, and root could swap folders for links then.

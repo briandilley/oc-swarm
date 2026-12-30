@@ -82,7 +82,7 @@ known mistakes of Docker. **So the worker doesn't let Docker look at anything th
 | Looks up a program's user in `/etc/passwd` and `/etc/group` | Give it a huge file, which fills the host's memory (CVE-2026-61801), or a pipe, on which it waits for good | Name no user. Docker then starts programs as root without looking |
 | The same at each start of a container | The same | Nothing runs in it then. The worker looks first, and replaces what isn't a small ordinary file |
 | Puts our files into a container that runs, after an update of the worker | Swap folders for links, and have Docker write on the host (CVE-2026-41568, CVE-2026-42306) | All programs in it stand still for that, usually for a tenth of a second |
-| `runc` before 1.3 also reads `/etc/passwd` for each program, but inside the container | The same, but only for itself: what it takes counts for the container's own memory, and stopping the container ends the wait | Nothing. No new program starts in that sandbox then, and its next start repairs the file. We read this in the source, and tried it with a folder in place of the file |
+| `runc` before 1.3 also reads `/etc/passwd` for each program, but inside the container | The same, but only for itself: what it takes counts for the container's own memory, and stopping the container ends the wait | Nothing. No new program starts in that sandbox then, and its next start repairs the file. We tried it with a folder and with pipes in place of the files, with Docker 28.1.1 and 29.10.2 |
 | Goes to a program's folder | Make it a link to a folder of the host (CVE-2024-21626) | Start everything in `/`. The helper then goes to the right folder by itself |
 | Opens the program | Make that a link to a program of the host, and then replace it (the same CVE) | **Root needs runc 1.1.12 or newer,** which came with Docker in February 2024 |
 
@@ -135,7 +135,7 @@ With root, a person controls all files of their container when it starts again a
 
 `docs/releasing.md` says when to look again.
 
-**What stays possible:** we didn't try these attacks for real, only that the worker does what the table says. Someone with root on the host who runs `docker cp` with a
+**What stays possible:** we didn't try these attacks for real, except for the pipes in place of the two files. For the others, we tried that the worker does what the table says. Someone with root on the host who runs `docker cp` with a
 sandbox that runs still has the third problem with a Docker before 29.5.1. The guide says to use the page instead.
 
 ## What else gets weaker
