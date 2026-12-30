@@ -272,10 +272,16 @@ async fn read_code() -> anyhow::Result<String> {
 }
 
 fn not_reached(error: anyhow::Error) -> anyhow::Error {
-    let unknown = format!("{error:#}").contains("invalid peer certificate");
-    error.context(if unknown {
+    let said = format!("{error:#}");
+    error.context(if said.contains("invalid peer certificate") {
         "can't trust the server's certificate. Run the whole command from the host's page \
          in web settings, which says how to recognize the server"
+    // Only macOS has this number for it. It says the same if it keeps a program out of the local network.
+    } else if said.contains("(os error 65)") {
+        "macOS finds no way to the server. Either nothing answers at that address, or macOS doesn't \
+         let this app into your network. Open System Settings, \"Privacy & Security\", \"Local \
+         Network\", and turn on the app that you typed this in, such as Terminal. Then run the same \
+         command again. The code wasn't used, so it still works until its hour is over"
     } else {
         "can't reach the server"
     })
@@ -636,6 +642,18 @@ mod tests {
         // Then it offers neither, because it takes the problem for one of both.
         assert_eq!(on_a_mac(Some("Not yet."), Some("")), (false, true));
         assert_eq!(on_a_mac(Some("No answer."), None), (false, false));
+    }
+
+    #[test]
+    fn says_what_to_do_if_macos_keeps_it_out_of_the_network() {
+        let say = |number| {
+            let error = std::io::Error::from_raw_os_error(number);
+            not_reached(anyhow::Error::from(error).context("can't connect")).to_string()
+        };
+        let kept_out = say(65);
+        assert!(kept_out.contains("Local Network"), "{kept_out}");
+        assert!(kept_out.contains("still works"), "{kept_out}");
+        assert_eq!(say(61), "can't reach the server");
     }
 
     /// As after an update, when a link leads to the version that runs.

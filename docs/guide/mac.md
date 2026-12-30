@@ -36,6 +36,10 @@ and sandboxes [directly on the host](directly-on-a-host.md) also need a Linux ho
    about 175 MB. The host's page says **Online**.
 4. macOS may say that a background item was added. Leave that on, or the worker won't start any more.
 
+**If it says "macOS finds no way to the server",** macOS may keep the app that you typed the command in out of your network. Open System Settings,
+**Privacy & Security**, **Local Network**, and turn that app on, such as Terminal. Then run the same command again. The code wasn't used, so it
+still works until its hour is over.
+
 Then [add a machine](hosts.md#add-a-machine), with the image `swarm-tools`.
 
 If something is missing, it says what before it changes anything. If anything ends it in the middle, run it again.
