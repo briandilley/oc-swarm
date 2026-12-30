@@ -485,20 +485,7 @@ impl SlackBot {
         let Some((Some(session), question)) = found else {
             return self.whisper(channel, thread, by, text::OVER).await;
         };
-        if !may(rules.allow_for.as_deref(), by) {
-            let why = "Only people whom an administrator of the swarm chose can answer this.";
-            return self.whisper(channel, thread, by, why).await;
-        }
-        // Whoever only looks at a public channel may see the buttons too, and a guest may just have
-        // joined.
-        let why_not = match self.slack.why_not_by(&bot.token, channel, by).await {
-            Ok(why_not) => why_not,
-            Err(failure) => {
-                note(&failure, "look who clicked");
-                Some("Slack doesn't say who is in this channel right now. Try again shortly.")
-            }
-        };
-        if let Some(why) = why_not {
+        if let Some(why) = self.why_not_answer(&bot, &rules, channel, by).await {
             return self.whisper(channel, thread, by, why).await;
         }
         let reason = match answer {
@@ -524,6 +511,28 @@ impl SlackBot {
         drop(noting);
         self.happened.notify_one();
         Ok(())
+    }
+
+    /// Why someone can't answer what the bot asks in a channel, if they can't.
+    pub(super) async fn why_not_answer(
+        &self,
+        bot: &Bot,
+        rules: &Rules,
+        channel: &str,
+        by: &str,
+    ) -> Option<&'static str> {
+        if !may(rules.allow_for.as_deref(), by) {
+            return Some("Only people whom an administrator of the swarm chose can answer this.");
+        }
+        // Whoever only looks at a public channel may see the buttons too, and a guest may just have
+        // joined.
+        match self.slack.why_not_by(&bot.token, channel, by).await {
+            Ok(why_not) => why_not,
+            Err(failure) => {
+                note(&failure, "look who clicked");
+                Some("Slack doesn't say who is in this channel right now. Try again shortly.")
+            }
+        }
     }
 
     /// Says something that only one person sees.

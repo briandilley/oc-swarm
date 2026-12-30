@@ -146,10 +146,10 @@ function Settings({ bot, channel, chosen }: { bot: SlackBot; channel: string; ch
           <>
             <TokensField label="Tokens in a day" value={draft.dailyTokens} change={(dailyTokens) => change({ dailyTokens })} />
             <WhoField label="Give it work and stop it" who={draft.workFor} change={(workFor) => change({ workFor })} people={people.data} />
-            <WhoField label="Allow commands, if it asks" who={draft.allowFor} change={(allowFor) => change({ allowFor })} people={people.data} />
+            <WhoField label="Allow commands and merges, if it asks" who={draft.allowFor} change={(allowFor) => change({ allowFor })} people={people.data} />
             <CommandsField label="Commands" commands={draft.commands} change={(commands) => change({ commands })} list={list} changeList={setList} />
             {bot.github && (
-              <CodeField code={draft.code} change={(code) => change({ code })} commands={draft.commands} />
+              <CodeField code={draft.code} change={(code) => change({ code })} />
             )}
           </>
         )}

@@ -116,7 +116,7 @@ Under **What agents may do**, you choose between:
 
 | | |
 | --- | --- |
-| **Merge too** | The same as below, and agents can also [merge](#let-it-merge) their own pull request |
+| **Merge too** | The same as below, and agents can also ask the thread to [merge](#let-it-merge) their own pull request |
 | **Open pull requests** | Each thread can push one branch of its own in each repository, such as `swarm/fix-the-total-3f2a1c`. It can't push to others, delete any, add tags or merge. The bot starts out like this |
 | **Only read** | Agents can look at the code, and change only their copy |
 
@@ -137,30 +137,33 @@ To end all of that, press **Disconnect GitHub**, and then follow the link to del
 
 ### Let it merge
 
-With **Merge too**, someone in the thread can write "merge it", and the agent does. It starts out off.
+With **Merge too**, someone in the thread can write "merge it". The bot then asks the thread, and merges only once someone presses **Merge**. It starts out off.
 
 ```mermaid
 flowchart TD
-  asks["Someone in the thread asks<br/>the agent to merge"] --> may{"Is Merge too chosen<br/>for this channel?"}
-  may -->|"no"| refused["Refused, and the agent<br/>hears why"]
-  may -->|"yes"| own{"Is it the thread's<br/>own pull request?"}
-  own -->|"no"| refused
-  own -->|"yes"| draft["The server ends its draft"]
-  draft --> rules{"Do GitHub's rules for<br/>the branch allow it?"}
-  rules -->|"no"| refused
+  asks["Someone in the thread asks<br/>the agent to merge"] --> may{"Is Merge too chosen, and is it<br/>the thread's own pull request?"}
+  may -->|"no"| refused["The agent hears why not"]
+  may -->|"yes"| question["The thread shows the pull request<br/>and its last commit, with two buttons"]
+  question -->|"Don't merge"| not["Nothing is merged"]
+  question -->|"Merge"| same{"Is that still<br/>the last commit?"}
+  same -->|"no"| again["Nothing is merged.<br/>Someone has to ask again"]
+  same -->|"yes"| rules{"Do GitHub's rules for<br/>the branch allow it?"}
+  rules -->|"no"| why["Nothing is merged,<br/>and the thread hears why"]
   rules -->|"yes"| merged["Merged"]
 ```
 
-- **Nobody is asked before a merge.** The agent is told to merge only when someone in the thread wants that, but it could be tricked by what it reads. If you also choose
-  **Never ask** under **Commands**, one message can change your main branch, and the page warns you.
-- **So have GitHub look too.** Protect the branch there: require a review, choose "Dismiss stale pull request approvals when new commits are pushed", and don't let the bot's
-  app bypass that. Otherwise, an agent could push something else after the review. Passing checks are good to require too, but alone they don't stop a tricked agent, because it can
+- **It asks before each merge,** also with **Never ask** under **Commands**, and also if someone just wrote "merge it". So what an agent reads can't trick it into a merge.
+- **A yes counts for one commit.** If something is pushed after the question, someone has to ask for the merge again.
+- **Whoever can allow commands can also press Merge,** also without access at GitHub. That is everyone in the channel, unless you choose **Certain people** for
+  **Allow commands and merges, if it asks** under **People**. The message then says who it was.
+- **Have GitHub look too.** Protect the branch there, so that someone has to look at the code: require a review, choose "Dismiss stale pull request approvals when new commits are pushed",
+  and don't let the bot's app bypass that. Passing checks are good to require too, but alone they don't stop a tricked agent, because it can
   change the tests. Without any rule, GitHub also merges while checks run or after they failed.
-- **Private repositories on GitHub's free plans can't have such rules.** Don't choose **Merge too** for those.
+- **Private repositories on GitHub's free plans can't have such rules.** There, whoever presses **Merge** is the only one who looks.
 - It only merges into the repository's main branch, in the first of these ways that the repository and its rulesets allow: a merge commit, squash, or rebase. If an older branch protection
   requires a linear history, turn off merge commits in the repository's settings.
 - It can't use a merge queue.
-- **Stop** also ends a merge, unless it is already on its way to GitHub.
+- The agent doesn't hear what someone pressed. Write in the thread if it should go on.
 - If GitHub refuses after the draft has ended, the pull request stays open for review.
 
 To allow it in one channel only, choose it in that [channel's own settings](#give-a-channel-its-own-settings).
@@ -186,7 +189,7 @@ flowchart TD
 ```
 
 The first click counts, and the message then says whose it was. Everyone in the channel can answer, unless you choose **Certain people** for
-**Allow commands, if it asks** under **People**. The question then mentions the first five of them.
+**Allow commands and merges, if it asks** under **People**. The question then mentions the first five of them.
 Whoever answers has to be in the channel.
 
 - **On the list,** enter how commands begin, one on each line. `npm test` also covers `npm test -- --watch`, but not `npm test; ls`, because that is

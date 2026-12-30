@@ -233,6 +233,7 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
         "DELETE FROM found_accounts",
         // Someone may have got an answer since the backup.
         "DELETE FROM slack_messages",
+        "DELETE FROM slack_merges",
         "UPDATE slack_threads SET status = NULL, note = NULL",
         // Also ends what people allowed for the tools of a device, which they may have taken back.
         "DELETE FROM sign_ins",

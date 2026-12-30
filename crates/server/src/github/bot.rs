@@ -138,11 +138,13 @@ impl From<Failure> for NoPullRequest {
 /// A pull request on its way to be merged.
 pub struct Mergeable {
     pub is_merged: bool,
+    /// As whoever changed it last wrote it.
+    pub title: String,
     was_draft: bool,
     /// GitHub's other ID, which is needed to end a draft.
     node: String,
     /// The commit that is looked at here. Only this one gets merged.
-    commit: String,
+    pub commit: String,
     way: &'static str,
     /// Whether GitHub still has to look at it, and refuses until it has.
     is_new: bool,
@@ -405,8 +407,7 @@ impl GitHub {
         }
         if !is_merged && found["mergeable"] == false {
             return no(
-                "It has conflicts with the branch that it is for. Fetch that, merge it into yours, \
-                 push, and try again.",
+                "It has conflicts with the main branch. The agent has to solve and push those first.",
             );
         }
         if !is_merged && found["base"]["ref"] != *repository.base {
@@ -422,6 +423,7 @@ impl GitHub {
         let text = |value: &Value| value.as_str().map(str::to_owned);
         Ok(Mergeable {
             is_merged,
+            title: text(&found["title"]).unwrap_or_default(),
             was_draft: found["draft"] == true,
             is_new: found["draft"] == true || found["mergeable"].is_null(),
             way,

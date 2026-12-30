@@ -704,6 +704,7 @@ the tables:
 - `threads.rs` follows the history and posts answers.
 - `questions.rs` decides which commands someone has to allow, asks the thread, and answers with the first click. `slack_questions` has the messages of what waits.
 - `code.rs` has the bot's app at GitHub, the tools `open_repository`, `pull_request` and `merge_pull_request`, and what `git` in the bot's sandboxes may do.
+- `merging.rs` asks a thread before each merge, and merges after the click. `slack_merges` has what waits, each for one commit.
 - `limits.rs` has the daily limits and the settings of single channels. `slack_settings` has those, also of channels that are off. The view `slack_rules` says what counts in each channel, and `slack_today` what it used. `slack_spent` keeps the
   tokens of deleted sessions and which warnings a channel heard.
 - `files.rs` fetches what people attach, and gives it to the next prompt like any [file of a prompt](adr/0032-files-of-a-prompt-wait-on-the-server.md).
@@ -732,6 +733,9 @@ sequenceDiagram
   V->>H: only if all are the thread's own
   A->>V: pull_request
   V->>H: opens it, or changes the one that is there
+  A->>V: merge_pull_request
+  V->>V: asks the thread, and notes the commit in slack_merges
+  V->>H: merges that commit, once someone pressed Merge
 ```
 
 The way of `git` is the one of [shared models](#how-models-are-shared), so workers needed no change. The worker says which sandbox asks, and a host can only do that for its own.

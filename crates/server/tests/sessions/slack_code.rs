@@ -5,7 +5,7 @@ use super::{
     slack::{BOT, Bot},
     support::{
         git,
-        slack::{ALEX, GENERAL, OTHERS},
+        slack::{ALEX, GENERAL, OTHERS, RILEY},
         slack_github::{APP, SlackGitHub},
     },
     *,
@@ -296,28 +296,43 @@ async fn what_changes_meanwhile_counts() {
     refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
 }
 
-#[tokio::test]
-async fn an_agent_only_merges_its_own_pull_request_and_if_it_may() {
-    let (bot, github, shop, _) = with_github().await;
-    github.install(true);
-    bot.use_repositories(&[shop]).await;
-    let is_merged = || github.lock().pull_requests[0]["merged"] == true;
-    let mut count = 1;
-    let mut tell = async |thread: &str, steps: &str| {
-        count += 1;
-        bot.slack
-            .write(ALEX, GENERAL, Some(thread), &format!("{steps}\nsay: Tried"));
-        bot.answers(thread, count).await;
-        bot.place.last_question()
-    };
+const CHANGE: &str = "echo fixed > total.txt && git add . && git commit -qm Fix && git push 2>&1";
+const MERGED: &str =
+    "Merged <https://github.com/greenhouse-team/shop/pull/1|greenhouse-team/shop#1>.";
 
-    // It can't at first, and hasn't even the tool.
-    let change = "echo fixed > total.txt && git add . && git commit -qm Fix && git push 2>&1";
-    let steps = format!("\n{OPEN}\nshell: cd shop && {change}\n{PROPOSE}\nsay: Fixed");
+/// Someone lets the agent of a thread do something, and hears what became of it.
+async fn tell(bot: &Bot, thread: &str, steps: &str) -> String {
+    let count = bot.slack.answers(GENERAL, thread).len();
+    let steps = format!("{steps}\nsay: Tried");
+    bot.slack.write(ALEX, GENERAL, Some(thread), &steps);
+    bot.answers(thread, count + 1).await;
+    bot.place.last_question()
+}
+
+/// A thread with a pull request.
+async fn with_pull_request(bot: &Bot, shop: i64) -> String {
+    bot.use_repositories(&[shop]).await;
+    let steps = format!("\n{OPEN}\nshell: cd shop && {CHANGE}\n{PROPOSE}\nsay: Fixed");
     let thread = bot.asks(&steps);
     bot.answers(&thread, 1).await;
-    tell(&thread, MERGE).await;
-    assert!(!is_merged());
+    thread
+}
+
+/// Has the agent ask, and answers in the thread.
+async fn press(bot: &Bot, thread: &str, label: &str) {
+    let heard = tell(bot, thread, MERGE).await;
+    assert!(heard.contains("now has a button to merge"), "{heard}");
+    let question = bot.slack.wait_for_state(GENERAL, thread, "Merge <").await;
+    bot.slack.choose(ALEX, GENERAL, &question, label);
+}
+
+#[tokio::test]
+async fn an_agent_only_asks_for_its_own_pull_request_and_if_it_may() {
+    let (bot, github, shop, _) = with_github().await;
+    github.install(true);
+    // It can't at first, and hasn't even the tool.
+    let thread = with_pull_request(&bot, shop).await;
+    tell(&bot, &thread, MERGE).await;
 
     // Another channel's setting doesn't count here, although all have one daemon with one list of tools.
     bot.turn_on(OTHERS).await;
@@ -327,93 +342,157 @@ async fn an_agent_only_merges_its_own_pull_request_and_if_it_may() {
     }, "model": null });
     done(bot.put(&format!("channels/{OTHERS}/settings"), own).await).await;
     sleep(Duration::from_secs(3)).await;
-    let heard = tell(&thread, MERGE).await;
-    assert!(
-        heard.contains("doesn't let the bot merge in this channel"),
-        "{heard}"
-    );
+    let heard = tell(&bot, &thread, MERGE).await;
+    let why = "doesn't let the bot merge in this channel";
+    assert!(heard.contains(why), "{heard}");
 
     bot.code("merge").await;
-    // The rules of GitHub count, and it isn't tried again if that can't help.
-    github.lock().refusals = vec![(StatusCode::CONFLICT, "Head branch was modified")];
-    let heard = tell(&thread, MERGE).await;
-    assert!(heard.contains("Head branch was modified"), "{heard}");
-    assert!(!is_merged());
-    // Someone pointed it at another branch.
-    let before = github.lock().pull_requests[0]["head"]["ref"].take();
-    github.lock().pull_requests[0]["head"]["ref"] = "someone-elses".into();
-    let heard = tell(&thread, MERGE).await;
-    assert!(heard.contains("isn't from this thread's branch"), "{heard}");
-    github.lock().pull_requests[0]["head"]["ref"] = before;
-
-    // Into another branch.
-    github.lock().pull_requests[0]["base"]["ref"] = "production".into();
-    let heard = tell(&thread, MERGE).await;
-    assert!(
-        heard.contains("at another branch than the main one"),
-        "{heard}"
-    );
-    github.lock().pull_requests[0]["base"]["ref"] = "main".into();
+    // Someone changed it at GitHub.
+    let one = github.lock().pull_requests[0].clone();
+    for (what, value, why) in [
+        ("head", "someone-elses", "isn't from this thread's branch"),
+        ("base", "production", "at another branch than the main one"),
+    ] {
+        github.lock().pull_requests[0][what]["ref"] = value.into();
+        let heard = tell(&bot, &thread, MERGE).await;
+        assert!(heard.contains(why), "{heard}");
+        github.lock().pull_requests[0] = one.clone();
+    }
     github.lock().rules = vec![json!({ "type": "merge_queue" })];
-    let heard = tell(&thread, MERGE).await;
+    let heard = tell(&bot, &thread, MERGE).await;
     assert!(heard.contains("merges with a queue"), "{heard}");
-
-    // The repository allows more ways than the branch.
-    github.lock().rules = vec![json!({ "type": "required_linear_history" })];
-    // GitHub needs a moment after the draft has ended.
-    github.lock().pull_requests[0]["draft"] = true.into();
-    github.lock().refusals = vec![(StatusCode::METHOD_NOT_ALLOWED, "Not mergeable yet")];
-    let heard = tell(&thread, MERGE).await;
-    assert!(
-        heard.contains("Merged https://github.com/greenhouse-team/shop/pull/1"),
-        "{heard}"
-    );
-    assert!(!heard.contains("ghs_SECRET"), "{heard}");
-    assert!(is_merged());
-    let heard = tell(&thread, MERGE).await;
-    assert!(heard.contains("is merged already"), "{heard}");
+    assert!(!bot.slack.has("Merge <"));
+    assert_eq!(github.lock().pull_requests[0]["draft"], true);
 }
 
 #[tokio::test]
-async fn an_administrator_can_take_merging_back_until_the_last_moment() {
+async fn nothing_is_merged_before_someone_presses_the_button() {
     let (bot, github, shop, _) = with_github().await;
     github.install(true);
-    bot.use_repositories(&[shop]).await;
-    bot.code("merge").await;
-    let change = "echo fixed > total.txt && git add . && git commit -qm Fix && git push 2>&1";
-    // GitHub refuses again and again, so there is time.
-    let not_yet = (StatusCode::METHOD_NOT_ALLOWED, "Not mergeable yet");
-    github.lock().refusals = vec![not_yet; 3];
-    let steps = format!("\n{OPEN}\nshell: cd shop && {change}\n{PROPOSE}\n{MERGE}\nsay: Tried");
-    let thread = bot.asks(&steps);
-    while github.lock().refusals.len() == 3 {
-        sleep(Duration::from_millis(50)).await;
-    }
-    bot.code("pull_requests").await;
-    bot.answers(&thread, 1).await;
-    let heard = bot.place.last_question();
-    assert!(
-        heard.contains("let the bot merge in this channel"),
-        "{heard}"
-    );
-    assert_eq!(github.lock().pull_requests[0]["merged"], false);
-
-    // So can everyone in the thread, by stopping it.
+    let thread = with_pull_request(&bot, shop).await;
     bot.code("merge").await;
     sleep(Duration::from_secs(3)).await;
+    let is_merged = || github.lock().pull_requests[0]["merged"] == true;
+
+    // Also if nobody is asked about commands. If the agent asks again, only the last one has buttons.
+    let heard = tell(&bot, &thread, &format!("{MERGE}\n{MERGE}")).await;
+    assert!(heard.contains("now has a button to merge"), "{heard}");
+    let first = bot.slack.wait_for_state(GENERAL, &thread, "Merge <").await;
+    for part in [
+        "greenhouse-team/shop#1",
+        "/commit/abc123|abc123>",
+        "Fix the total",
+    ] {
+        assert!(first.to_string().contains(part), "{part}: {first}");
+    }
+    let states = bot.slack.states(GENERAL, &thread);
+    let asked = states.iter().filter(|text| text.contains("Merge <"));
+    assert_eq!(asked.count(), 1, "{states:?}");
+    sleep(Duration::from_secs(3)).await;
+    assert!(!is_merged());
+
+    // Only those who can allow commands.
+    let people = |allow: Value| json!({ "workFor": null, "allowFor": allow });
+    done(bot.put("people", people(json!([RILEY]))).await).await;
+    bot.slack.choose(ALEX, GENERAL, &first, "Merge");
+    let why = "Only people whom an administrator of the swarm chose";
+    bot.slack.wait_for_whisper(ALEX, why).await;
+    done(bot.put("people", people(Value::Null)).await).await;
+    // And not while an administrator doesn't allow it.
+    bot.code("pull_requests").await;
+    bot.slack.choose(ALEX, GENERAL, &first, "Merge");
+    bot.slack
+        .wait_for_whisper(ALEX, "doesn't let the bot merge")
+        .await;
+    bot.code("merge").await;
+
+    // Nor from another channel, and a moment without GitHub takes nothing away.
+    bot.slack.choose(ALEX, OTHERS, &first, "Merge");
+    github.lock().is_away = true;
+    bot.slack.choose(ALEX, GENERAL, &first, "Merge");
+    let why = "GitHub isn't answering right now";
+    bot.slack.wait_for_whisper(ALEX, why).await;
+    github.lock().is_away = false;
+    assert!(!is_merged());
+
+    // A yes isn't for what is pushed after the question.
+    github.lock().pull_requests[0]["head"]["sha"] = "def456".into();
+    bot.slack.choose(ALEX, GENERAL, &first, "Merge");
+    let state = "Something else was pushed since the question";
+    let state = bot.slack.wait_for_state(GENERAL, &thread, state).await;
+    assert_eq!(state["blocks"].as_array().unwrap().len(), 1);
+    bot.slack.choose(ALEX, GENERAL, &first, "Merge");
+    bot.slack
+        .wait_for_whisper(ALEX, "doesn't wait for an answer")
+        .await;
+
+    // The newest question replaces the one before.
+    tell(&bot, &thread, MERGE).await;
+    let second = bot.slack.wait_for_state(GENERAL, &thread, "def456").await;
+    github.lock().pull_requests[0]["head"]["sha"] = "fed789".into();
+    tell(&bot, &thread, MERGE).await;
+    assert!(bot.slack.has("There is a newer question"));
+    bot.slack.choose(ALEX, GENERAL, &second, "Merge");
+    let third = bot.slack.wait_for_state(GENERAL, &thread, "fed789").await;
+    bot.slack.choose(ALEX, GENERAL, &third, "Don't merge");
+    let refused = "Not merged. <@UALEX> decided that.";
+    bot.slack.wait_for_state(GENERAL, &thread, refused).await;
+    assert!(!is_merged());
+    // Until then, nothing changed at GitHub.
+    assert_eq!(github.lock().pull_requests[0]["draft"], true);
+}
+
+#[tokio::test]
+async fn a_yes_merges_if_github_and_the_administrator_still_allow_it() {
+    let (bot, github, shop, _) = with_github().await;
+    github.install(true);
+    let thread = with_pull_request(&bot, shop).await;
+    bot.code("merge").await;
+    sleep(Duration::from_secs(3)).await;
+    let is_merged = || github.lock().pull_requests[0]["merged"] == true;
+
+    // The rules of GitHub count, and it isn't tried again if that can't help.
+    github.lock().refusals = vec![(StatusCode::CONFLICT, "Head branch was modified")];
+    press(&bot, &thread, "Merge").await;
+    let why = "Head branch was modified";
+    bot.slack.wait_for_state(GENERAL, &thread, why).await;
+    assert!(!is_merged());
+
+    // GitHub refuses again and again, so there is time to take it back.
+    let not_yet = (StatusCode::METHOD_NOT_ALLOWED, "Not mergeable yet");
     github.lock().pull_requests[0]["draft"] = true.into();
     github.lock().refusals = vec![not_yet; 3];
-    let steps = format!("{MERGE}\nsay: Never");
-    bot.slack.write(ALEX, GENERAL, Some(&thread), &steps);
+    press(&bot, &thread, "Merge").await;
     while github.lock().refusals.len() == 3 {
         sleep(Duration::from_millis(50)).await;
     }
-    let status = bot.slack.wait_for_state(GENERAL, &thread, "Working").await;
-    bot.slack.choose(ALEX, GENERAL, &status, "Stop");
+    // Only the first click counts.
+    let question = bot.slack.wait_for_state(GENERAL, &thread, "Merge <").await;
+    bot.slack.choose(ALEX, GENERAL, &question, "Don't merge");
     bot.slack
-        .wait_for_state(GENERAL, &thread, "Stopped by")
+        .wait_for_whisper(ALEX, "Someone just answered")
         .await;
-    // It would have worked by then.
-    sleep(Duration::from_secs(10)).await;
-    assert_eq!(github.lock().pull_requests[0]["merged"], false);
+    bot.code("pull_requests").await;
+    let why = "doesn't let the bot merge in this channel";
+    bot.slack.wait_for_state(GENERAL, &thread, why).await;
+    assert!(!is_merged());
+    bot.code("merge").await;
+
+    // Without an answer, nobody knows.
+    github.lock().refusals = vec![(StatusCode::BAD_GATEWAY, "")];
+    press(&bot, &thread, "Merge").await;
+    let why = "but GitHub didn't answer. Look there whether it is merged.";
+    bot.slack.wait_for_state(GENERAL, &thread, why).await;
+
+    // The repository allows more ways than the branch, and GitHub needs a moment after a draft.
+    github.lock().rules = vec![json!({ "type": "required_linear_history" })];
+    github.lock().pull_requests[0]["draft"] = true.into();
+    github.lock().refusals = vec![not_yet];
+    press(&bot, &thread, "Merge").await;
+    let by = format!("{MERGED} <@UALEX> allowed it.");
+    bot.slack.wait_for_state(GENERAL, &thread, &by).await;
+    assert!(is_merged());
+    let heard = tell(&bot, &thread, MERGE).await;
+    assert!(heard.contains("is merged already"), "{heard}");
+    assert!(!heard.contains("ghs_SECRET"), "{heard}");
 }

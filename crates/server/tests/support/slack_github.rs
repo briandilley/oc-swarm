@@ -57,6 +57,8 @@ pub struct Known {
     pub rules: Vec<Value>,
     /// What it says to the next tries to merge, instead of doing it.
     pub refusals: Vec<(StatusCode, &'static str)>,
+    /// Whether it can't show any pull request.
+    pub is_away: bool,
 }
 
 impl Shared {
@@ -335,6 +337,9 @@ async fn pull(
     headers: HeaderMap,
 ) -> Response {
     let known = shared.lock();
+    if known.is_away {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     if !may_propose(&known, &headers, &format!("{owner}/{name}")) {
         return StatusCode::FORBIDDEN.into_response();
     }

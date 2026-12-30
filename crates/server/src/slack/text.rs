@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use super::{
-    client::{ALLOW, ALLOW_ALL, REFUSE, STATUS, STOP},
+    client::{ALLOW, ALLOW_ALL, DONT_MERGE, MERGE, REFUSE, STATUS, STOP},
     files::Attached,
 };
 use crate::sessions::Answer;
@@ -312,17 +312,9 @@ impl Asked {
         } else {
             "The agent wants to do this:"
         });
-        // So that they hear of it.
-        for one in only.unwrap_or_default().iter().take(MOST_CALLED) {
-            words.push_str(&format!(" <@{one}>"));
-        }
+        call(&mut words, only);
         let mut blocks = vec![section(&words), Self::shown(&self.what)];
-        let button = |action: &str, label: &str| {
-            json!({
-                "type": "button", "action_id": action, "value": id.to_string(),
-                "text": { "type": "plain_text", "text": label },
-            })
-        };
+        let button = |action: &str, label: &str| button(action, label, id);
         let mut buttons = vec![button(ALLOW, "Allow once")];
         if !self.similar.is_empty() {
             blocks.push(json!({
@@ -339,6 +331,41 @@ impl Asked {
         blocks.push(json!({ "type": "actions", "elements": buttons }));
         (words, json!(blocks))
     }
+}
+
+/// Adds the people who can answer, so that they hear of it.
+fn call(words: &mut String, only: Option<&[String]>) {
+    for one in only.unwrap_or_default().iter().take(MOST_CALLED) {
+        words.push_str(&format!(" <@{one}>"));
+    }
+}
+
+fn button(action: &str, label: &str, about: uuid::Uuid) -> Value {
+    json!({
+        "type": "button", "action_id": action, "value": about.to_string(),
+        "text": { "type": "plain_text", "text": label },
+    })
+}
+
+/// Asks whether to merge. `what` is in Slack's own form, and `title` as someone wrote it.
+pub fn merge_question(
+    what: &str,
+    title: &str,
+    id: uuid::Uuid,
+    only: Option<&[String]>,
+) -> (String, Value) {
+    let mut words = format!("Merge {what}?");
+    call(&mut words, only);
+    let title: String = visible(title).chars().take(LONGEST_STATUS).collect();
+    let mut blocks = vec![section(&words)];
+    if !title.is_empty() {
+        blocks.push(Asked::shown(&title));
+    }
+    blocks.push(json!({
+        "type": "actions",
+        "elements": [button(MERGE, "Merge", id), button(DONT_MERGE, "Don't merge", id)],
+    }));
+    (words, json!(blocks))
 }
 
 pub const OVER: &str = "This doesn't wait for an answer any more.";

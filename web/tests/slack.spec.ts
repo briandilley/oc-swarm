@@ -112,7 +112,7 @@ test("Alex connects the bot, chooses what it uses and turns on a channel", async
   await expect(code.getByText("Its app at GitHub is called swarm-bot-abc.")).toBeVisible()
   await expect(code.getByLabel("Open pull requests")).toBeChecked()
   await code.getByLabel("Merge too").click()
-  await expect(code.getByText("One message can change your main branch")).toBeVisible()
+  await expect(code.getByText("One click can change your main branch")).toBeVisible()
   await pictures(page, "merge")
   await code.getByLabel("Only read").click()
   await expect(code.getByLabel("Only read")).toBeChecked()

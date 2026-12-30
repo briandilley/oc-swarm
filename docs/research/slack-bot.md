@@ -15,7 +15,7 @@ thread how far it is, and ends with a pull request. "Swarm Tag" is only a workin
 - A thread is one session, and belongs to everyone in its channel.
 - An administrator decides which channels, models, repositories and commands it may use, and who allows the rest.
 - The agent never gets a login at GitHub. The server passes on what it reads, pushes, opens pull requests and, only
-  if an administrator allows it, merges.
+  if an administrator allows it and someone in the thread says yes, merges.
 
 ## What was decided
 
@@ -26,9 +26,9 @@ thread how far it is, and ends with a pull request. "Swarm Tag" is only a workin
 | What it reads | The thread where it was mentioned, not the rest of the channel |
 | Models | API keys that an administrator adds for the bot, and the shared models they choose. One is the default |
 | Code | Any number of GitHub repositories for each channel, also all of an organization |
-| What it may do there | **Read only**, **Pull requests** (default) or **Merge too** |
+| What it may do there | **Read only**, **Pull requests** (default) or **Merge too**, which asks the thread before each merge |
 | Commands | **Always ask**, **Ask outside a list** or **Never ask** (default) |
-| Who can allow a command | If it asks: everyone in the channel (default), or only people in Slack that an administrator names |
+| Who can allow a command or a merge | If it asks: everyone in the channel (default), or only people in Slack that an administrator names |
 | What people see | One message that changes as it goes, with a **Stop** button, then a summary and the link. Each answer names its model |
 | Sandbox | One for each thread, deleted after 7 days without use, with a warning in the thread before |
 | Cost | A daily limit of tokens for each channel, with a warning there at 75% and 90%, and a limit of threads at work at once. At first that is 5, and there is no limit of tokens until an administrator enters one, which the page asks for |
@@ -182,7 +182,7 @@ could push could also merge, whatever our settings say. Therefore:
   `swarm/fix-login-3f2a`. It never passes on tags or deletions.
 - `gh` doesn't work in these sandboxes, because it needs a login.
 - The agent asks for a pull request, or a merge, with a tool of the daemon. The server looks at the setting each time, and
-  then does it itself. Pull requests begin as drafts, with a link to the thread in Slack. GitHub has
+  then does it itself. Before a merge, someone in the thread has to press a button. Pull requests begin as drafts, with a link to the thread in Slack. GitHub has
   [no drafts in private repositories](https://docs.github.com/en/rest/pulls/pulls) on its free plans, so there they are ordinary ones. A merge first ends the
   draft. Even with **Merge too**, only the thread's own pull request can be merged, and GitHub's rules
   for the branch still count.
@@ -230,7 +230,7 @@ Each needs an ADR before the code.
 - The usual approved sites include GitHub and other Git hosts. A tricked agent could send code there with a login that somebody else gave
   it. So the page suggests a machine only for the bot, whose list has no Git hosts, because the bot's own `git` doesn't need them.
   Package registries stay a smaller gap, because one can publish there too.
-- With **Never ask** and **Merge too** together, one message can change the main branch. The page warns about that.
+- With **Merge too**, one click in the thread can change the main branch, also by someone without access at GitHub. The page warns about that.
 - Whoever is root on a host can read the bot's AI keys that are in use there, as with everyone's.
 
 ## In which order
@@ -242,7 +242,7 @@ Each needs an ADR before the code.
    agent what `AGENTS.md` says
 4. Limits for tokens, and settings for each channel. **Built,** with files and pictures from the thread. A channel has all of its own settings or none, and can have
    a model of its own next to that
-5. Merging. **Built.** Nobody is asked before a merge, so the page tells administrators to protect the branch at GitHub
+5. Merging. **Built.** The thread is asked before each merge, and a yes is for one commit. The page tells administrators to protect the branch at GitHub too
 
 Each comes with its tests, guide and ADR. Slack and GitHub are stand-ins in tests, so `docs/guide/status.md` says "only with a
 stand-in" until someone tries it for real.

@@ -455,7 +455,7 @@ function People({ bot }: { bot: SlackBot }) {
       >
         <Stack maw={560}>
           <WhoField label="Give it work and stop it" who={workFor} change={setWorkFor} people={people.data} />
-          <WhoField label="Allow commands, if it asks" who={allowFor} change={setAllowFor} people={people.data} />
+          <WhoField label="Allow commands and merges, if it asks" who={allowFor} change={setAllowFor} people={people.data} />
           {(people.error ?? save.error) && (
             <Alert color="red" role="alert">
               {(people.error ?? save.error)?.message}
