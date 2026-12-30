@@ -22,15 +22,16 @@ thread how far it is, and ends with a pull request. "Swarm Tag" is only a workin
 | Where it answers | Only in channels that an administrator turned on, and in none with guests or other companies |
 | What it reads | The thread where it was mentioned, not the rest of the channel |
 | Models | API keys that an administrator adds for the bot, and the shared models they choose. One is the default |
-| Code | One GitHub repository for each channel |
+| Code | Any number of GitHub repositories for each channel, also all of an organization |
 | What it may do there | **Read only**, **Pull requests** (default) or **Merge too** |
-| Commands | **Always ask**, **Ask outside a list** (default, and the list starts empty) or **Never ask** |
-| Who can allow a command | People in Slack that an administrator names |
+| Commands | **Always ask**, **Ask outside a list** or **Never ask** (default) |
+| Who can allow a command | If it asks: everyone in the channel (default), or only people in Slack that an administrator names |
 | What people see | One message that changes as it goes, then a summary and the link |
 | Sandbox | One for each thread, deleted after 7 days without use, with a warning in the thread before |
 | Cost | A daily limit of tokens for each channel, and a limit of threads at work at once |
 
-The settings count for the whole bot, and a channel can have its own. The first version has one bot, one Slack
+The bot starts out permissive, and an administrator can tighten each of these. Merging is the exception: it starts turned off,
+because it can't be taken back as easily. The settings count for the whole bot, and a channel can have its own. The first version has one bot, one Slack
 workspace and only GitHub.
 
 ## Parts
@@ -69,7 +70,8 @@ any other.
 2. The server saves the event with its ID, and only then confirms it to Slack, which expects that within
    3 seconds. An event that arrives twice counts once.
 3. It checks the workspace, the channel, the person, and the limits. If something forbids it, it says so in the thread.
-4. For a new thread, it creates a session with a new sandbox and a clone of the channel's repository. A reply in a
+4. For a new thread, it creates a session with a new sandbox. The agent knows the names of the
+   channel's repositories, and clones the ones that the task needs. A reply in a
    thread with a session is a prompt for it, without another mention.
 5. The agent works as in any session. The server changes one message in the thread. Slack allows
    [about 50 changes a minute](https://docs.slack.dev/reference/methods/chat.update) for the whole workspace, so all threads
@@ -89,7 +91,7 @@ People in Slack need no account in the swarm. The server knows them by their ID 
 | | Default | An administrator can change it to |
 | --- | --- | --- |
 | Give it work, steer it, stop it | Everyone in the channel | Certain people |
-| Allow a command | Nobody, until someone is named | Certain people, or everyone in the channel |
+| Allow a command | Everyone in the channel, if the bot asks at all | Certain people |
 
 An administrator picks single people from the workspace. There are no groups: the swarm's own contain people with an account
 in the swarm, and nothing says who they are in Slack.
@@ -102,9 +104,10 @@ The server looks for guests and shared channels before each task, not only when 
 ## Commands
 
 A command is what the agent types into a terminal, such as `npm install`. Today each asks its owner
-([ADR 0016](../adr/0016-agents-ask-before-they-run-commands.md)).
+([ADR 0016](../adr/0016-agents-ask-before-they-run-commands.md)). The bot's agents don't, unless an administrator chooses
+**Always ask** or **Ask outside a list**.
 
-The thread shows the whole command with **Allow once**, **Allow for this thread** and **Refuse**. One that is too long
+Then the thread shows the whole command with **Allow once**, **Allow for this thread** and **Refuse**. One that is too long
 to show is refused, as today. A block of text at Slack has at most
 [3,000 characters](https://docs.slack.dev/reference/block-kit/blocks/section-block). The first valid click counts, and the message then says whose it was.
 
@@ -112,7 +115,7 @@ The list saves clicks, and isn't a border: `npm test` runs whatever the reposito
 
 - a new sandbox for each thread, never a personal one
 - a machine that uses the proxy with approved sites. The page refuses one with the normal network or directly on a host
-- a login at GitHub that can only read one repository
+- a login at GitHub that can only read the channel's repositories
 
 ## GitHub
 
@@ -125,14 +128,28 @@ At GitHub, pushing a branch and merging need the same permission, "Contents: wri
 ([GitHub's list](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)). So a sandbox that
 could push could also merge, whatever our settings say. Therefore:
 
-- The sandbox only gets a login that can read the channel's repository. GitHub makes such logins for
+- The sandbox only gets a login that can read the channel's repositories. GitHub makes such logins for
   [certain repositories and permissions](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app),
   and they end after an hour.
-- `git push` goes through the worker to the server. It reads which branches the push changes, and passes it on only if all are the
+- `git push` goes through the worker to the server. It checks that the repository belongs to the channel, reads which branches the push changes, and passes it on only if all are the
   thread's own, such as `swarm/fix-login-3f2a`. It never passes on tags or deletions.
 - The agent asks for a pull request, or a merge, with a tool of the daemon. The server looks at the setting each time, and
   then does it itself. Even with **Merge too**, only the thread's own pull request can be merged, and GitHub's rules
   for the branch still count.
+
+### Repositories of a channel
+
+The page lists all repositories that the app reaches, with a search and **Select all** for each organization. That ticks the ones
+that exist now. A repository that is created later has to be added, so that nobody opens it to a channel by accident.
+
+**Everyone in a channel can read all of its repositories through the bot,** also without access at GitHub. The page says so next
+to the list. With private and public repositories in one channel, private code could also end up in a public pull request, so the
+page warns about that mix.
+
+An app that isn't public can [only be installed on the account that owns it](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private).
+So the first version works with one organization, or one person's account.
+
+### GitHub Actions
 
 Pushing a branch can start GitHub Actions, which may have secrets of the repository. For an app, that happens
 [without anyone approving it](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
@@ -146,7 +163,7 @@ Each needs an ADR before the code.
 | Today | For the bot |
 | --- | --- |
 | Only its owner sees and steers a session ([0005](../adr/0005-copy-session-history-to-the-server.md)) | Everyone in the channel, through Slack. Still nobody on the web page, also no administrator |
-| Only the owner allows commands ([0016](../adr/0016-agents-ask-before-they-run-commands.md)) | People who are named. An administrator can turn asking off |
+| Only the owner allows commands ([0016](../adr/0016-agents-ask-before-they-run-commands.md)) | Agents don't ask, unless an administrator turns it on. Then everyone in the channel can answer, or only named people |
 | The server never keeps the private key of a GitHub App ([0031](../adr/0031-each-person-has-their-own-github-app.md)) | It keeps this one, encrypted. Whoever takes over the server can change every repository of the bot |
 | Usage limits nothing, because people control their daemons ([0028](../adr/0028-count-usage-from-opencodes-log.md)) | Nobody controls the bot's daemon, so its numbers can count. They arrive after each answer, so a task can go a little over |
 | Only personal sandboxes sleep ([0045](../adr/0045-unused-sandboxes-sleep.md)) | The bot's sleep too, and are deleted after 7 days |
@@ -154,8 +171,8 @@ Each needs an ADR before the code.
 
 ## What can still go wrong
 
-- Someone in the channel, or text in the repository, can have the agent do something unwanted. It can then use up the
-  channel's tokens, push to its own branch, and send code to any approved site.
+- Someone in the channel, or text in a repository, can have the agent do something unwanted, and by default nobody is asked first. It can then use up the
+  channel's tokens, push to its own branches, and send code of any of the channel's repositories to any approved site.
 - With **Never ask** and **Merge too** together, one message can change the main branch. The page warns about that.
 - Whoever is root on a host can read the bot's AI keys that are in use there, as with everyone's.
 
