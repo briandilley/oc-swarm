@@ -11,7 +11,7 @@ thread how far it is, and ends with a pull request. "Swarm Tag" is only a workin
 - The bot is a user of its own that can't sign in. Nobody's personal AI or GitHub credentials are ever used.
 - A thread is one session, and belongs to everyone in its channel.
 - An administrator decides which channels, models, repositories and commands it may use, and who allows the rest.
-- The agent never gets a login that can change anything at GitHub. The server pushes, opens pull requests and, only
+- The agent never gets a login at GitHub. The server passes on what it reads, pushes, opens pull requests and, only
   if an administrator allows it, merges.
 
 ## What was decided
@@ -26,9 +26,9 @@ thread how far it is, and ends with a pull request. "Swarm Tag" is only a workin
 | What it may do there | **Read only**, **Pull requests** (default) or **Merge too** |
 | Commands | **Always ask**, **Ask outside a list** or **Never ask** (default) |
 | Who can allow a command | If it asks: everyone in the channel (default), or only people in Slack that an administrator names |
-| What people see | One message that changes as it goes, then a summary and the link |
+| What people see | One message that changes as it goes, with a **Stop** button, then a summary and the link. Each answer names its model |
 | Sandbox | One for each thread, deleted after 7 days without use, with a warning in the thread before |
-| Cost | A daily limit of tokens for each channel, and a limit of threads at work at once |
+| Cost | A daily limit of tokens for each channel, with a warning there at 75% and 90%, and a limit of threads at work at once |
 
 The bot starts out permissive, and an administrator can tighten each of these. Merging is the exception: it starts turned off,
 because it can't be taken back as easily. The settings count for the whole bot, and a channel can have its own. The first version has one bot, one Slack
@@ -46,14 +46,14 @@ flowchart LR
   bot -->|"outbound WebSocket"| slack
   sessions --> daemon["The bot's agent daemon"]
   daemon --> sandbox["Sandbox of the thread"]
-  sandbox -->|"git push, through the worker"| push
-  push -->|"only the bot's branches"| github["GitHub"]
+  sandbox <-->|"git clone and git push,<br/>through the worker"| push
+  push <-->|"pushes only<br/>the bot's branches"| github["GitHub"]
 ```
 
 | Part | What changes |
 | --- | --- |
 | Slack part of the server | New. Keeps the connection, knows which thread is which session, posts, and takes clicks on buttons |
-| GitHub part of the server | New. Has the key of the bot's app, checks each push, opens and merges pull requests |
+| GitHub part of the server | New. Has the key of the bot's app, passes on clones and checked pushes, opens and merges pull requests |
 | Users | A user can be a bot. It has no password, passkey, device or personal sandbox, and is never an administrator |
 | Sessions | Prompts and answers can come from someone in Slack. The history says who |
 | Agent daemon | Takes the rules for commands of a session, and has a tool for pull requests |
@@ -76,6 +76,8 @@ any other.
 5. The agent works as in any session. The server changes one message in the thread. Slack allows
    [about 50 changes a minute](https://docs.slack.dev/reference/methods/chat.update) for the whole workspace, so all threads
    share them, and each changes every few seconds at most.
+6. Everyone who can give the bot work can press **Stop** on that message. It ends the work as in any session, and the message says
+   who pressed it. The next reply in the thread goes on from there.
 
 If nobody confirms an event, Slack [tries again](https://docs.slack.dev/apis/events-api#retries) at once, after 1 minute and after
 5 more. An app can also ask for hourly tries for a day ("Delayed Events"), which ours should. After a longer outage, Riley has to
@@ -115,7 +117,7 @@ The list saves clicks, and isn't a border: `npm test` runs whatever the reposito
 
 - a new sandbox for each thread, never a personal one
 - a machine that uses the proxy with approved sites. The page refuses one with the normal network or directly on a host
-- a login at GitHub that can only read the channel's repositories
+- no login at GitHub in the sandbox. The server only passes on the channel's repositories
 
 ## GitHub
 
@@ -128,13 +130,18 @@ At GitHub, pushing a branch and merging need the same permission, "Contents: wri
 ([GitHub's list](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)). So a sandbox that
 could push could also merge, whatever our settings say. Therefore:
 
-- The sandbox only gets a login that can read the channel's repositories. GitHub makes such logins for
+- **The sandbox gets no login**, so nothing in it can leak one. `git` there uses an address inside the sandbox, as programs do for
+  shared models. The worker adds which sandbox asks, and the server asks GitHub with a login of its own. Such a login only counts for
   [certain repositories and permissions](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app),
-  and they end after an hour.
-- `git push` goes through the worker to the server. It checks that the repository belongs to the channel, reads which branches the push changes, and passes it on only if all are the
-  thread's own, such as `swarm/fix-login-3f2a`. It never passes on tags or deletions.
+  and for an hour.
+- For each request, the server checks that the repository belongs to the channel.
+- For a push, it also reads which branches change, and passes it on only if all are the thread's own, such as
+  `swarm/fix-login-3f2a`. It never passes on tags or deletions.
+- `gh` doesn't work in these sandboxes, because it needs a login.
 - The agent asks for a pull request, or a merge, with a tool of the daemon. The server looks at the setting each time, and
-  then does it itself. Even with **Merge too**, only the thread's own pull request can be merged, and GitHub's rules
+  then does it itself. Pull requests begin as drafts, with a link to the thread in Slack. GitHub has
+  [no drafts in private repositories](https://docs.github.com/en/rest/pulls/pulls) on its free plans, so there they are ordinary ones. A merge first ends the
+  draft. Even with **Merge too**, only the thread's own pull request can be merged, and GitHub's rules
   for the branch still count.
 
 ### Repositories of a channel
@@ -165,7 +172,7 @@ Each needs an ADR before the code.
 | Only its owner sees and steers a session ([0005](../adr/0005-copy-session-history-to-the-server.md)) | Everyone in the channel, through Slack. Still nobody on the web page, also no administrator |
 | Only the owner allows commands ([0016](../adr/0016-agents-ask-before-they-run-commands.md)) | Agents don't ask, unless an administrator turns it on. Then everyone in the channel can answer, or only named people |
 | The server never keeps the private key of a GitHub App ([0031](../adr/0031-each-person-has-their-own-github-app.md)) | It keeps this one, encrypted. Whoever takes over the server can change every repository of the bot |
-| Usage limits nothing, because people control their daemons ([0028](../adr/0028-count-usage-from-opencodes-log.md)) | Nobody controls the bot's daemon, so its numbers can count. They arrive after each answer, so a task can go a little over |
+| Usage limits nothing, because people control their daemons ([0028](../adr/0028-count-usage-from-opencodes-log.md)) | Nobody controls the bot's daemon, so its numbers can count. They arrive after each answer, so a task can go a little over. Each warning comes once a day |
 | Only personal sandboxes sleep ([0045](../adr/0045-unused-sandboxes-sleep.md)) | The bot's sleep too, and are deleted after 7 days |
 | Everyone starts with two sandboxes, one running ([0036](../adr/0036-give-each-person-a-share-of-a-machine.md)) | The bot needs a share of its own for each machine. Threads beyond it wait |
 
@@ -192,4 +199,4 @@ stand-in" until someone tries it for real.
 The rest comes from Slack's and GitHub's documentation, read on 30 December 2026. Nothing was tried.
 
 - Whether Slack's later tries also count for a server that wasn't connected at all. Its page describes them for ordinary web addresses
-- Whether a push can be passed on while it arrives, without keeping it on the server
+- Whether clones and pushes can be passed on while they arrive, without keeping them on the server, and how much large repositories slow it down
