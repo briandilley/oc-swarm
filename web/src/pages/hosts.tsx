@@ -265,11 +265,16 @@ export function HostPage() {
 }
 
 function MachineForm(props: {
+  host: Host
   initial?: { name: string; system: System }
   button: string
   save: (machine: { name: string; system: System }) => Promise<unknown>
 }) {
-  const [system, setSystem] = useState<System>(props.initial?.system ?? "linux")
+  const { backends } = props.host
+  const runs = backends.length > 0 ? backends.flatMap(({ systems }) => systems) : ["linux"]
+  // What a machine has already can stay.
+  const offered = SYSTEMS.filter(({ value }) => runs.includes(value) || value === props.initial?.system)
+  const [system, setSystem] = useState<System>(props.initial?.system ?? offered[0]?.value ?? "linux")
   return (
     <NameForm
       label="Name"
@@ -280,7 +285,12 @@ function MachineForm(props: {
     >
       <Select
         label="System"
-        data={SYSTEMS}
+        description={
+          backends.length === 0
+            ? "More may show here once this host has connected"
+            : offered.length === 1 && "The only one that this host can run"
+        }
+        data={offered}
         value={system}
         onChange={(value) => setSystem(value as System)}
         allowDeselect={false}
@@ -528,7 +538,7 @@ function HostDetails({ host }: { host: HostWithDetails }) {
             onClick={() =>
               openForm(
                 "Add a machine",
-                <MachineForm button="Add machine" save={(machine) => request("POST", `${path}/machines`, machine)} />,
+                <MachineForm host={host} button="Add machine" save={(machine) => request("POST", `${path}/machines`, machine)} />,
               )
             }
           >
@@ -1180,6 +1190,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
             openForm(
               "Change machine",
               <MachineForm
+                host={host}
                 initial={machine}
                 button="Save"
                 save={(description) => request("PATCH", path, { description })}

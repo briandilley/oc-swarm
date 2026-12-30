@@ -177,11 +177,12 @@ test("Alex joins a host and adds machines", async () => {
   await press(alex, "Add machine")
   await fill(alex, "Name", "linux containers", "Add machine")
   await expect(dialog(alex).getByText("There is already a machine called linux containers.")).toBeVisible()
-  await dialog(alex).getByLabel("Name").fill("Windows VMs")
+  // Only what this host can run.
   await dialog(alex).getByRole("combobox", { name: "System" }).click()
-  await alex.getByRole("option", { name: "Windows" }).click()
-  await dialog(alex).getByRole("button", { name: "Add machine" }).click()
-  await expect(alex.getByRole("row", { name: /Windows VMs Windows/ })).toBeVisible()
+  await expect(alex.getByRole("option")).toHaveText(process.platform === "darwin" ? ["Linux", "macOS"] : ["Linux"])
+  await alex.getByRole("option", { name: "Linux" }).click()
+  await alex.keyboard.press("Escape")
+  await expect(dialog(alex)).toHaveCount(0)
 
   await press(alex, "Change")
   await fill(alex, "Seconds", "5", "Save")
