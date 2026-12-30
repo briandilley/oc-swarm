@@ -182,6 +182,9 @@ install command on, in new virtual machines. These have no internet. Stand-ins i
 It needs Linux with Docker, QEMU, KVM, Node and OpenSSL. It keeps what it built in `target/install`. Delete that folder after a change of the source. For the step that takes over a copy of the source, it
 gets `0.1.0-beta.5` from the real GitHub, once.
 
+`./check-install --from 0.1.0-beta.12` updates from a version that is really out to this source, on a computer with a server, a host, a sandbox
+and a phone. It gets that version from GitHub and npm. Run it before a version that changes the database, the scripts or the parts of a version.
+
 ## Where the number is
 
 Only in Git's tags, and in the plugin's package at npm. No file here has it, so please don't add one. `./version` says what a copy is:

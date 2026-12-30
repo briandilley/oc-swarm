@@ -1,0 +1,107 @@
+# Alex has a version that is really out, with everything on one computer: the server, a host, a sandbox from before, and a
+# phone. Then this source comes out as the next version. Nothing of theirs may get lost. For ./check-install --from.
+machine home
+server=https://$(address_of home):8080
+works home "curl -fsSL https://ocswarm.com/install.sh | sh -s -- $A"
+works home "oc-swarm settings SWARM_ADDRESS=$(address_of home) && oc-swarm settings SWARM_PHONES=on"
+works home 'oc-swarm server'
+says "/phones/add"
+create_alex home
+ask home GET /people
+alex=$(field '[0].id')
+add_host home Home
+home=$host
+typing home "$join_code\n" "$command" || wrong "the host can't be added"
+wait_for "the host is online" 'is_online home "$home"'
+
+# A machine with the image that hosts had then, or any other if that version had none.
+image=node:24-alpine
+! grep -q '^download tools ' "$state/releases/$A/oc-swarm-downloads.txt" || image=swarm-tools
+ask home POST "/hosts/$home/machines" '{"name":"Linux containers","system":"linux"}'
+ask home GET "/hosts/$home"
+containers=$(field '.machines[0].id')
+ask home PUT "/hosts/$home/machines/$containers/access/person-$alex"
+wait_for "the host offers Docker" 'try_to_ask home PATCH "/hosts/$home/machines/$containers" "{\"network\":{\"network\":\"normal\"},
+  \"sandboxes\":{\"backend\":\"docker\",\"image\":\"$image\",\"cpuMillis\":500,\"memoryMb\":256}}"'
+runs() {
+  wait_for "the sandbox runs" "try_to_ask home GET /sandboxes/$1 && [ \"\$(field .state)\" = running ]"
+}
+ask home POST "/machines/$containers/sandboxes" '{"name":"Before"}'
+before=$(field .id)
+runs "$before"
+in_before="docker exec \$(docker ps -q --filter label=swarm.sandbox=$before)"
+as_root home "$in_before sh -c 'echo kept > /workspace/note'" || wrong "nothing can be written in the sandbox"
+
+# As OpenCode Mobile does it: it trusts the certificate, and gets its access with a code.
+phone=$(address_of home):28088
+works home "curl -fsS http://$phone/opencode-swarm.crt | base64 > ~/body &&
+  { echo '-----BEGIN CERTIFICATE-----'; cat ~/body; echo '-----END CERTIFICATE-----'; } > ~/phone.pem"
+app="curl -sS -m 90 --cacert ~/phone.pem -A 'OpenCode/1 CFNetwork/3860 Darwin/25.6.0' -H 'accept: application/json'"
+ask home POST /phones/code '{"onThisPhone":true}'
+code=$(field .code)
+works home "$app -f https://$phone/auth/connect/$code"
+token=$(field .token)
+phone_works() {
+  wait_for "the phone sees its sessions" 'on home "$app -f -u opencode:$token https://$phone/api/session"'
+}
+phone_works
+
+# look <file>: what may never change.
+look() {
+  wait_for "the host is online" 'is_online home "$home"'
+  runs "$before"
+  {
+    as_root home "docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.Image}}' \$(docker ps -q --filter label=swarm.sandbox=$before)
+      $in_before cat /workspace/note" || wrong "the sandbox is gone"
+    cat "$said"
+    ask home GET /people
+    field '.map((one) => [one.id, one.username, one.administrator, one.active]).join("\n")'
+    ask home GET /status
+    field .fingerprint
+    ask home GET "/hosts/$home"
+    field '.machines.map((one) => [one.id, one.name, one.network, one.backend, one.image, one.cpuMillis, one.memoryMb]).join("\n")'
+    ask home GET /sign-ins
+    field '.filter((one) => one.phone).map((one) => [one.id, one.device]).join("\n")'
+    as_root home 'cd /home/alex/.local/share/oc-swarm && cat .env && sha256sum secrets/*-key secrets/*-password' || wrong "the settings are gone"
+    cat "$said"
+  } > "$1"
+}
+has() {
+  works home 'oc-swarm status'
+  says "oc-swarm $1 "
+  says "Server: runs, version $1 "
+  says "Host: its worker runs, version $1 "
+}
+has "$A"
+look "$folder/before"
+cat "$folder/before"
+
+publish "$B"
+works home 'oc-swarm update'
+cat "$said"
+says "This program has version $B now. Before, it was $A."
+says "The server has version $B now."
+says "This host is online."
+has "$B"
+look "$folder/after"
+diff "$folder/before" "$folder/after" > "$said" || wrong "this isn't as before"
+
+# The phone goes on without a new code, and with the part of the new version.
+phone_works
+as_root home "docker ps --filter label=com.docker.compose.service=phones --format '{{.Label \"org.opencontainers.image.version\"}}'" ||
+  wrong "Docker doesn't answer"
+[ "$(cat "$said")" = "$B" ] || wrong "the part for phones has another version"
+
+# The machine still has its image, which no version brings any more, so new sandboxes start too.
+ask home POST "/machines/$containers/sandboxes" '{"name":"After"}'
+after=$(field .id)
+runs "$after"
+as_root home "docker inspect -f '{{.Config.Image}}' \$(docker ps -q --filter label=swarm.sandbox=$after)" || wrong "the new sandbox doesn't run"
+says "$image"
+
+works home 'oc-swarm update'
+says "The server has version $B already."
+says "The worker is up to date, so it wasn't restarted."
+look "$folder/after"
+diff "$folder/before" "$folder/after" > "$said" || wrong "a second update changed something"
+turn_off home
