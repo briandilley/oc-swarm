@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::{App, Problem, passkeys::EXPIRED};
 use crate::{
     identity::{Kind, SignedIn, passkeys::ANSWER_WITHIN_MINUTES},
+    plans::{OnComputer, one_each},
     sign_in_provider::accounts,
     token::Token,
 };
@@ -251,6 +252,25 @@ pub struct Ids<T>(pub T);
 #[serde(rename_all = "camelCase")]
 pub struct At {
     pub machine_id: Option<Uuid>,
+}
+
+/// How to list plans. Pages and devices from before they could have a login on several computers
+/// don't ask for this, and get one entry for each plan.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listed {
+    #[serde(default)]
+    by_computer: bool,
+}
+
+impl Listed {
+    pub fn of<T: OnComputer>(&self, logins: Vec<T>) -> Vec<T> {
+        if self.by_computer {
+            logins
+        } else {
+            one_each(logins)
+        }
+    }
 }
 
 impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for Ids<T> {

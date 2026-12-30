@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::{
     App, Problem,
-    request::{At, Body, Ids},
+    request::{At, Body, Ids, Listed},
 };
 use crate::{
     chatgpt::{Finished, Plan, Unconfirmed},
@@ -25,14 +25,19 @@ pub fn router() -> Router<App> {
         .route("/chatgpt-plans", get(list).post(add))
         .route("/chatgpt-plans/{id}", delete(sign_out))
         .route("/chatgpt-plans/{id}/start", post(start))
+        .route("/chatgpt-plans/{id}/own", post(make_own))
         .route("/chatgpt-plans/{id}/link", post(link))
         .route("/chatgpt-plans/{id}/finish", post(finish))
         .route("/chatgpt-sign-outs", get(unconfirmed))
         .route("/chatgpt-sign-outs/{id}", delete(settle))
 }
 
-pub async fn list(State(plans): State<Plans>, by: SignedIn) -> Result<Json<Vec<Plan>>, Problem> {
-    Ok(Json(plans.chatgpt(&by).await?))
+pub async fn list(
+    State(plans): State<Plans>,
+    by: SignedIn,
+    Query(listed): Query<Listed>,
+) -> Result<Json<Vec<Plan>>, Problem> {
+    Ok(Json(listed.of(plans.chatgpt(&by).await?)))
 }
 
 #[derive(Deserialize)]
@@ -54,6 +59,27 @@ pub async fn add(
 ) -> Result<Json<Added>, Problem> {
     let name = Name::parse(&new.name).map_err(Problem::mistake)?;
     match plans.add_chatgpt(&by, new.machine_id, &name).await?? {
+        Some(id) => Ok(Json(Added { id })),
+        None => Err(Problem::name_taken("connection", name.as_str())),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Named {
+    name: String,
+}
+
+/// For a login that is for another account than the others of its plan.
+pub async fn make_own(
+    State(plans): State<Plans>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+    Query(At { machine_id }): Query<At>,
+    Body(new): Body<Named>,
+) -> Result<Json<Added>, Problem> {
+    let name = Name::parse(&new.name).map_err(Problem::mistake)?;
+    let login = plans.login_of(&by, CHATGPT, id, machine_id).await??;
+    match plans.make_own(&by, CHATGPT, login, &name).await?? {
         Some(id) => Ok(Json(Added { id })),
         None => Err(Problem::name_taken("connection", name.as_str())),
     }

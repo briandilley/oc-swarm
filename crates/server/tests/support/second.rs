@@ -17,7 +17,7 @@ pub struct Second {
     pub host: String,
     settings: String,
     pub machine: String,
-    files: TestHost,
+    pub files: TestHost,
     worker: Child,
 }
 
@@ -93,7 +93,7 @@ impl Drop for Second {
 
 /// How each login of the person's plans looks, by the machine that it is for.
 pub async fn logins(home: &Home, plans: &str) -> Vec<(String, Value)> {
-    let all = home.riley.json(plans).await;
+    let all = home.riley.json(&format!("{plans}?byComputer=true")).await;
     let all = all.as_array().unwrap().iter();
     all.map(|login| {
         let machine = login["machines"][0]["name"].as_str().unwrap_or_default();

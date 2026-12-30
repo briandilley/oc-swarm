@@ -13,6 +13,10 @@ use crate::support::{
 
 const IMAGE: &str = "alpine:3.20";
 const PLANS: &str = "/chatgpt-plans";
+/// With an entry for each computer.
+const LOGINS: &str = "/chatgpt-plans?byComputer=true";
+const HERE: &str = "Linux containers";
+const THERE: &str = "Attic containers";
 
 impl Place {
     /// Riley signs in on the second computer, under a name of its own.
@@ -59,11 +63,67 @@ impl Place {
             let all = all.as_array().unwrap().iter();
             all.filter(|one| one["id"] == plan).count() == 1
         };
-        self.home.riley.wait_within(PATIENCE, PLANS, left).await;
+        self.home.riley.wait_within(PATIENCE, LOGINS, left).await;
         let logins = logins(&self.home, PLANS).await;
         let mut logins = logins.iter().filter(|(_, login)| login["id"] == plan);
-        assert_eq!(logins.next().unwrap().0, "Attic containers");
+        assert_eq!(logins.next().unwrap().0, THERE);
     }
+
+    /// Waits for something about one login of a plan.
+    async fn login_on(&self, machine: &str, plan: &str, what: &str) {
+        let is = |all: &Value| {
+            let mut all = all.as_array().unwrap().iter();
+            all.any(|one| {
+                one["id"] == *plan && one["machines"][0]["name"] == *machine && one[what] == true
+            })
+        };
+        self.home.riley.wait_within(PATIENCE, LOGINS, is).await;
+    }
+
+    /// Riley signs in to a plan that they have on another computer, on a machine with this name.
+    async fn sign_in_too(
+        &self,
+        (name, machine): (&str, &str),
+        plan: &str,
+        sub: &str,
+    ) -> reqwest::Response {
+        let riley = &self.home.riley;
+        let on = json!({ "machineId": id(machine) });
+        done(riley.post(&format!("{PLANS}/{plan}/start"), on).await).await;
+        self.login_on(name, plan, "canSignIn").await;
+        let at = format!("?machineId={}", id(machine));
+        let path = format!("{PLANS}/{plan}/link{at}");
+        let link = done(riley.post(&path, json!({})).await).await;
+        let link = link["address"].as_str().unwrap();
+        let address = json!({ "address": self.agree(link, sub, json!({})).await });
+        let path = format!("{PLANS}/{plan}/finish{at}");
+        riley.post(&path, address).await
+    }
+}
+
+/// The codes of all accounts and the number in each agent daemon on these hosts.
+async fn codes(hosts: &[&str]) -> Vec<String> {
+    let script = "cd ~/.swarm-daemon/chatgpt && cat *.json | grep -o '\"account\":\"[^\"]*' \
+                      | cut -d '\"' -f 4; cat host; echo";
+    let mut codes = Vec::new();
+    for host in hosts {
+        let host = format!("label=swarm.host={}", id(host));
+        let daemon = [
+            "ps",
+            "-q",
+            "--filter",
+            &host,
+            "--filter",
+            "ancestor=node:24-alpine",
+        ];
+        let daemon = docker(&daemon).await;
+        let found = docker(&["exec", daemon.trim(), "sh", "-c", script]).await;
+        let found: Vec<_> = found.lines().map(str::to_owned).collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|code| code.len() > 40), "{found:?}");
+        codes.extend(found);
+    }
+    codes
 }
 
 #[tokio::test]
@@ -242,7 +302,7 @@ async fn a_task_needs_the_login_on_its_own_computer() {
 #[tokio::test]
 async fn a_restore_ends_a_newer_login_only_where_it_is() {
     let mut place = Place::new().await;
-    let second = Second::new(&place.home, IMAGE).await;
+    let mut second = Second::new(&place.home, IMAGE).await;
     let work = place.on_both(&second).await;
     let riley = &place.home.riley;
     let here = place.start(riley, &work, "On Tower").await;
@@ -273,13 +333,13 @@ async fn a_restore_ends_a_newer_login_only_where_it_is() {
     home.open().await;
     home.alex.wait_until_online(&second.host, true).await;
     place.openai.wait_for("open", json!(["riley-attic"])).await;
-    place.names(riley, &["Work", "Work"]).await;
+    place.names(riley, &["Work"]).await;
     // The one on Tower ended after the backup, and the other one still works.
     let ended = |all: &Value| {
         let mut all = all.as_array().unwrap().iter();
-        all.any(|one| one["signedIn"] == false && one["machines"][0]["name"] == "Linux containers")
+        all.any(|one| one["signedIn"] == false && one["machines"][0]["name"] == HERE)
     };
-    riley.wait_within(PATIENCE, PLANS, ended).await;
+    riley.wait_within(PATIENCE, LOGINS, ended).await;
     place.prompt(riley, &there, "After the restore").await;
     place
         .hears(riley, &there, "riley-attic heard: After the restore")
@@ -291,24 +351,159 @@ async fn a_restore_ends_a_newer_login_only_where_it_is() {
     assert!(reason.contains(expected), "{reason}");
 
     // Riley signs in again only there, and keeps the plan.
-    let machine = json!({ "machineId": id(&home.machine) });
-    done(riley.post(&format!("{path}/start"), machine).await).await;
-    let ready = |all: &Value| {
-        let mut all = all.as_array().unwrap().iter();
-        all.any(|one| one["canSignIn"] == true)
-    };
-    riley.wait_within(PATIENCE, PLANS, ready).await;
-    let at = format!("?machineId={}", id(&home.machine));
-    let link = riley.post(&format!("{path}/link{at}"), json!({})).await;
-    let link = done(link).await["address"].as_str().unwrap().to_owned();
-    let address = place.agree(&link, "riley-tower", json!({})).await;
-    let finish = json!({ "address": address });
-    let finished = done(riley.post(&format!("{path}/finish{at}"), finish).await).await;
+    // The one in the attic is for another account, which only this test would do. So it is away.
+    second.go_offline(home).await;
+    let here_again = place.sign_in_too((HERE, &home.machine), &work, "riley-tower");
+    let finished = done(here_again.await).await;
     assert_eq!(finished["id"], *work);
     assert_eq!(finished["same"], Value::Null);
     place.prompt(riley, &here, "Signed in again").await;
     place
         .hears(riley, &here, "riley-tower heard: Signed in again")
+        .await;
+}
+
+/// The two agent daemons find out together whose account it is. Nobody else learns how.
+#[tokio::test]
+async fn a_plan_has_the_same_account_on_each_computer() {
+    let place = Place::new().await;
+    let (home, openai) = (&place.home, &place.openai);
+    let riley = &home.riley;
+    let second = Second::new(home, IMAGE).await;
+    let (work, _) = place.sign_in(riley, "Work", "riley").await;
+
+    // OpenCode offers it on the other computer too, if it can show where to sign in.
+    let device = Browser::new(&home.server, "");
+    let new = json!({ "name": "Laptop" });
+    let started = done(device.post("/device/start", new).await).await;
+    let approve = json!({ "code": started["code"], "approve": true });
+    done(riley.post("/device-requests/answer", approve).await).await;
+    let secret = json!({ "secret": started["secret"] });
+    let told = done(device.post("/device/token", secret).await).await;
+    let offered = async |with: &str| {
+        let url = format!("{}/api/device/ai-connections{with}", device.url);
+        let ask = device.client.get(url);
+        let ask = ask.bearer_auth(told["token"].as_str().unwrap());
+        done(ask.send().await.unwrap()).await
+    };
+    let (here, there) = (id(&home.machine), id(&second.machine));
+    let usable = |machines: &[&str]| json!({ "id": work, "name": "Work", "machines": machines });
+    let mut elsewhere = usable(&[there]);
+    elsewhere["signInAt"] = format!("/ai/chatgpt/{work}").into();
+    for older in ["", "?withSignIns=true"] {
+        assert_eq!(offered(older).await, json!([usable(&[here])]));
+    }
+    let with = "?withSignIns=true&withChatgptSignIns=true";
+    assert_eq!(offered(with).await, json!([usable(&[here]), elsewhere]));
+
+    // Another account isn't taken, and its login at OpenAI ends at once.
+    let on_second = (THERE, &*second.machine);
+    let answer = place.sign_in_too(on_second, &work, "stranger").await;
+    let reason = refused(answer, StatusCode::CONFLICT).await;
+    let expected = "That is another ChatGPT account than on Linux containers, so nothing was saved";
+    assert!(reason.starts_with(expected), "{reason}");
+    openai.wait_for("open", json!(["riley"])).await;
+    let mut early = place.new_session(&work, "Too early");
+    early["machineId"] = there.into();
+    let reason = refused(riley.post("/sessions", early).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("aren't signed in"), "{reason}");
+    // Who can't tell computers apart still sees one plan, which works.
+    let all = riley.json(PLANS).await;
+    assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+    assert_eq!(all[0]["usable"], true, "{all}");
+
+    // Riley tries again with the right one, and nobody has to ask them about it.
+    let finished = done(place.sign_in_too(on_second, &work, "riley").await).await;
+    assert_eq!(finished["id"], *work);
+    assert_eq!(finished["hint"], "r…@example.com");
+    assert_eq!(finished["unsure"], false, "{finished}");
+    place.login_on(THERE, &work, "usable").await;
+    openai.wait_for("open", json!(["riley", "riley"])).await;
+    let mut both = offered(with).await;
+    assert_eq!(both.as_array().unwrap().len(), 1, "{both}");
+    let mut machines: Vec<String> = serde_json::from_value(both[0]["machines"].take()).unwrap();
+    machines.sort();
+    let mut expected = [here, there];
+    expected.sort_unstable();
+    assert_eq!(machines, expected);
+    let session = place.start_at(&second.machine, &work, "In the attic").await;
+    place
+        .hears(riley, &session, "riley heard: In the attic")
+        .await;
+
+    // Nothing keeps or says what the daemons compared.
+    let codes = codes(&[&home.host, &second.host]).await;
+    let mut kept = place.everywhere().await;
+    kept.push(("the second worker's log", second.files.log.text()));
+    for (place, text) in kept {
+        assert!(!text.is_empty(), "{place} is empty");
+        for code in &codes {
+            assert!(!text.contains(code), "{place} has a code of an account");
+        }
+    }
+}
+
+/// While nobody can tell whose account it is, only the person can.
+#[tokio::test]
+async fn an_account_that_was_taken_for_another_gets_a_plan_of_its_own() {
+    let place = Place::new().await;
+    let home = &place.home;
+    let riley = &home.riley;
+    let mut second = Second::new(home, IMAGE).await;
+    let work = place.sign_in_at(&second, "Work", "riley").await;
+    second.go_offline(home).await;
+    let on_first = (HERE, &*home.machine);
+    let finished = done(place.sign_in_too(on_first, &work, "riley-at-home").await).await;
+    assert_eq!(finished["unsure"], true, "{finished}");
+    place.login_on(HERE, &work, "usable").await;
+    let session = place.start(riley, &work, "On Tower").await;
+    let heard = place.hears(riley, &session, "riley-at-home heard: On Tower");
+    heard.await;
+    let connection = |session: Value| session["aiConnectionId"].clone();
+    assert_eq!(connection(riley.json(&session).await), *work);
+
+    // It is another one, so Riley says that.
+    let path = format!("{PLANS}/{work}/own?machineId={}", id(&home.machine));
+    let name = |name: &str| json!({ "name": name });
+    let answer = home.alex.post(&path, name("Alex's")).await;
+    refused(answer, StatusCode::NOT_FOUND).await;
+    let reason = refused(
+        riley.post(&path, name("work")).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    assert!(reason.await.contains("already"));
+    let moved = done(riley.post(&path, name("Home")).await).await;
+    let private = moved["id"].as_str().unwrap();
+    assert_ne!(private, work);
+    place.names(riley, &["Home", "Work"]).await;
+    let on = async |machine: &str| {
+        let logins = logins(home, PLANS).await;
+        let login = logins.into_iter().find(|(name, _)| name == machine);
+        login.unwrap().1["id"].clone()
+    };
+    assert_eq!(
+        (on(HERE).await, on(THERE).await),
+        (json!(private), json!(work))
+    );
+    let path = format!("{PLANS}/{private}/own");
+    let reason = refused(riley.post(&path, name("Again")).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("the only computer"), "{reason}");
+
+    // Its session goes on with it, and neither has anything to do with the other any more.
+    assert_eq!(connection(riley.json(&session).await), *private);
+    place.prompt(riley, &session, "Go on").await;
+    place
+        .hears(riley, &session, "riley-at-home heard: Go on")
+        .await;
+    let of_others = format!("SELECT count(*)::text FROM usage WHERE connection_id = '{work}'");
+    assert_eq!(home.database.text(&of_others).await, "0");
+    second.come_back(home).await;
+    done(riley.delete(&format!("{PLANS}/{private}")).await).await;
+    place.names(riley, &["Work"]).await;
+    place.openai.wait_for("open", json!(["riley"])).await;
+    let there = place.start_at(&second.machine, &work, "In the attic").await;
+    place
+        .hears(riley, &there, "riley heard: In the attic")
         .await;
 }
 

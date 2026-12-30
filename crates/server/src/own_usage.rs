@@ -28,9 +28,9 @@ const MINE: &str = "
     ), mine AS (
         SELECT parts.*, coalesce(parts.provider, 'unknown') AS service, c.name AS connection,
             coalesce(s.id::text, 'deleted') AS session, title, repository,
-            coalesce(m.name, machine_name) AS machine, h.name AS host
+            coalesce(m.name, machine_name) AS machine
         FROM installation, parts LEFT JOIN sessions s ON s.id = session_id
-            LEFT JOIN machines m ON m.id = machine_id LEFT JOIN hosts h ON h.id = m.host_id
+            LEFT JOIN machines m ON m.id = machine_id
             LEFT JOIN ai_connections c ON c.id = connection_id
         WHERE day BETWEEN (now() AT TIME ZONE time_zone)::date - $2 + 1
             AND (now() AT TIME ZONE time_zone)::date
@@ -96,7 +96,7 @@ struct Row {
     /// deleted sessions, and `removed` for all removed connections of an AI service.
     id: Option<String>,
     name: Option<String>,
-    /// The AI service of a connection, or the host of a machine.
+    /// The AI service of a connection.
     of: Option<String>,
     #[serde(flatten)]
     #[sqlx(flatten)]
@@ -146,7 +146,8 @@ enum Fact {
     /// A Claude plan can't be used until then.
     Limit {
         plan: String,
-        host: String,
+        /// The person's own machines on that computer. They don't know its host.
+        machines: Vec<String>,
         #[serde(with = "time::serde::rfc3339")]
         until: OffsetDateTime,
     },
@@ -233,25 +234,32 @@ pub async fn read(pool: &PgPool, person: Uuid, days: i32) -> sqlx::Result<OwnUsa
     let id = "CASE WHEN connection_id IS NOT NULL AND connection IS NULL THEN 'removed'
          ELSE connection_id::text END";
     let connection = Table::new(id, "connection", "service").of_answers();
-    let machine = Table::new("nullif(session, session_id::text)", "machine", "host");
+    let machine = Table::new("nullif(session, session_id::text)", "machine", "NULL");
     let repository = Table::new("nullif(session, session_id::text)", "repository", "NULL");
     let session = Table::new("session", "title", "NULL");
     let mut days_read = day.read(&mut change, person, days).await?;
     days_read.sort_by(|one, other| other.name.cmp(&one.name));
     let sessions = session.read(&mut change, person, days).await?;
-    let limits: Vec<(String, String, OffsetDateTime)> = sqlx::query_as(
-        "SELECT plan_name, h.name, limited_until FROM usable_plans p JOIN hosts h ON h.id = host_id
+    let limits: Vec<(String, Vec<String>, OffsetDateTime)> = sqlx::query_as(
+        "SELECT plan_name, ARRAY(
+             SELECT m.name FROM machines m JOIN runners r ON r.machine_id = m.id
+             WHERE m.host_id = p.host_id AND r.user_id = p.owner_id ORDER BY lower(m.name)),
+             limited_until FROM usable_plans p
          WHERE owner_id = $1 AND limited_until IS NOT NULL ORDER BY limited_until DESC LIMIT 1",
     )
     .bind(person)
     .fetch_all(&mut *change)
     .await?;
     let mut stands_out = facts(&total, &days_read, &sessions);
-    stands_out.extend(limits.into_iter().map(|(plan, host, until)| Fact::Limit {
-        plan,
-        host,
-        until,
-    }));
+    stands_out.extend(
+        limits
+            .into_iter()
+            .map(|(plan, machines, until)| Fact::Limit {
+                plan,
+                machines,
+                until,
+            }),
+    );
     Ok(OwnUsage {
         from,
         to,
@@ -350,7 +358,7 @@ pub async fn export(pool: &PgPool, person: Uuid, days: i32) -> sqlx::Result<Stri
     }
     let sql = format!(
         "{MINE} SELECT ARRAY[day::text, CASE session WHEN 'deleted' THEN 'Deleted sessions'
-                 ELSE title END, repository, machine, host,
+                 ELSE title END, repository, machine,
                  CASE WHEN answered THEN service END, connection, model] AS names,
              ARRAY[answers, unfinished, input, output, reasoning, cache_read, cache_write,
                  worked / 1000, waited / 1000, tools_ran, tools_failed, tools_refused]::text[]
@@ -365,7 +373,7 @@ pub async fn export(pool: &PgPool, person: Uuid, days: i32) -> sqlx::Result<Stri
         .fetch_all(pool)
         .await?;
     let mut text = String::from(
-        "Day,Session,Repository,Machine,Host,AI service,AI connection,Model,Answers,\
+        "Day,Session,Repository,Machine,AI service,AI connection,Model,Answers,\
          Answers that ended early,Input tokens,Output tokens,Reasoning tokens,\
          Tokens read from cache,Tokens written to cache,Seconds worked,Seconds waited,\
          Tools that ran,Tools that failed,Tools refused,Estimated cost in US dollars,\

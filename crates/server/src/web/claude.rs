@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::{
     App, Problem,
-    request::{At, Body, Ids},
+    request::{At, Body, Ids, Listed},
     terminals::{Show, Size, show_until},
 };
 use crate::{
@@ -31,6 +31,7 @@ pub fn router() -> Router<App> {
         .route("/claude-plans", get(list).post(add))
         .route("/claude-plans/{id}", delete(sign_out))
         .route("/claude-plans/{id}/start", post(start))
+        .route("/claude-plans/{id}/own", post(make_own))
         .route(
             "/claude-plans/{id}/sign-in",
             get(is_running).post(sign_in).delete(cancel),
@@ -38,8 +39,12 @@ pub fn router() -> Router<App> {
         .route("/claude-plans/{id}/sign-in/show", post(show))
 }
 
-pub async fn list(State(plans): State<Plans>, by: SignedIn) -> Result<Json<Vec<Plan>>, Problem> {
-    Ok(Json(plans.claude(&by).await?))
+pub async fn list(
+    State(plans): State<Plans>,
+    by: SignedIn,
+    Query(listed): Query<Listed>,
+) -> Result<Json<Vec<Plan>>, Problem> {
+    Ok(Json(listed.of(plans.claude(&by).await?)))
 }
 
 #[derive(Deserialize)]
@@ -61,6 +66,27 @@ pub async fn add(
 ) -> Result<Json<Added>, Problem> {
     let name = Name::parse(&new.name).map_err(Problem::mistake)?;
     match plans.add_claude(&by, new.machine_id, &name).await?? {
+        Some(id) => Ok(Json(Added { id })),
+        None => Err(Problem::name_taken("connection", name.as_str())),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Named {
+    name: String,
+}
+
+/// For a login that is for another account than the others of its plan.
+pub async fn make_own(
+    State(plans): State<Plans>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+    Query(At { machine_id }): Query<At>,
+    Body(new): Body<Named>,
+) -> Result<Json<Added>, Problem> {
+    let name = Name::parse(&new.name).map_err(Problem::mistake)?;
+    let login = plans.login_of(&by, CLAUDE, id, machine_id).await??;
+    match plans.make_own(&by, CLAUDE, login, &name).await?? {
         Some(id) => Ok(Json(Added { id })),
         None => Err(Problem::name_taken("connection", name.as_str())),
     }

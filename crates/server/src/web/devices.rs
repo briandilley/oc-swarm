@@ -26,7 +26,7 @@ use crate::{
     hosts::Hosts,
     identity::{Identity, SignedIn},
     models::Models,
-    plans::Plans,
+    plans::{OnComputer, Plans},
     providers::{Provider, Service},
     sandboxes::Sandboxes,
     settings,
@@ -130,12 +130,14 @@ pub fn device_router() -> Router<App> {
         .route("/chatgpt-plans", get(chatgpt::list).post(chatgpt::add))
         .route("/chatgpt-plans/{id}", delete(chatgpt::sign_out))
         .route("/chatgpt-plans/{id}/start", post(chatgpt::start))
+        .route("/chatgpt-plans/{id}/own", post(chatgpt::make_own))
         .route("/chatgpt-plans/{id}/link", post(chatgpt::link))
         .route("/chatgpt-plans/{id}/finish", post(chatgpt::finish))
         // Signing in itself needs a browser, so the terminal for that isn't here. See ADR 0037.
         .route("/claude-plans", get(claude::list).post(claude::add))
         .route("/claude-plans/{id}", delete(claude::sign_out))
         .route("/claude-plans/{id}/start", post(claude::start))
+        .route("/claude-plans/{id}/own", post(claude::make_own))
         .merge(git::device_router())
         .merge(sessions)
         // Approving a plan only starts sessions, which a device can do anyway.
@@ -324,37 +326,64 @@ struct Choice {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Wanted {
-    /// Also lists plans that need a sign-in. Older devices would offer them like any other.
+    /// Also lists Claude plans that need a sign-in. Older devices would offer them like any other.
     #[serde(default)]
     with_sign_ins: bool,
+    /// The same for ChatGPT accounts. Devices that only know the one above would open the page for
+    /// Claude.
+    #[serde(default)]
+    with_chatgpt_sign_ins: bool,
+}
+
+/// The person's plans of a service: each where it can be used, and again for all other machines of
+/// theirs, where they have to sign in to it first. Nobody can do that while it is still being
+/// signed out there.
+fn offered<T: OnComputer>(logins: &[T], mine: &[Uuid], sign_in_at: Option<&str>) -> Vec<Choice> {
+    let mut choices = Vec::new();
+    // Those of one plan come right after each other.
+    for logins in logins.chunk_by(|one, other| one.plan() == other.plan()) {
+        let (id, name) = (logins[0].plan(), logins[0].name());
+        let on = |which: &dyn Fn(&T) -> bool| -> Vec<Uuid> {
+            let logins = logins.iter().filter(|login| which(login));
+            let machines = logins.flat_map(|login| login.machines());
+            machines.map(|machine| machine.id).collect()
+        };
+        let choice = |machines: Vec<Uuid>, sign_in_at| Choice {
+            id,
+            name: name.to_owned(),
+            machines: Some(machines),
+            sign_in_at,
+            outdated: Vec::new(),
+            chosen_id: None,
+        };
+        let usable = on(&T::is_usable);
+        let taken = on(&|login| login.is_usable() || !login.needs_sign_in());
+        if !usable.is_empty() {
+            choices.push(choice(usable, None));
+        }
+        let others = mine.iter().filter(|machine| !taken.contains(machine));
+        let others: Vec<Uuid> = others.copied().collect();
+        if let Some(page) = sign_in_at.filter(|_| !others.is_empty()) {
+            choices.push(choice(others, Some(format!("{page}/{id}"))));
+        }
+    }
+    choices
 }
 
 async fn ai_connections(
     State(connections): State<AiConnections>,
     State(plans): State<Plans>,
     State(models): State<Models>,
+    State(access): State<Access>,
     by: SignedIn,
     Query(wanted): Query<Wanted>,
 ) -> Result<Json<Vec<Choice>>, Problem> {
-    let claude = plans.claude(&by).await?.into_iter();
-    let claude = claude.filter(|plan| plan.usable || wanted.with_sign_ins && plan.needs_sign_in());
-    let claude = claude.map(|plan| Choice {
-        id: plan.id,
-        machines: Some(plan.machine_ids()),
-        sign_in_at: (!plan.usable).then(|| format!("/ai/claude/{}", plan.id)),
-        name: plan.name,
-        outdated: Vec::new(),
-        chosen_id: None,
-    });
-    let chatgpt = plans.chatgpt(&by).await?.into_iter();
-    let chatgpt = chatgpt.filter(|plan| plan.usable).map(|plan| Choice {
-        id: plan.id,
-        name: plan.name,
-        machines: Some(plan.machines.iter().map(|machine| machine.id).collect()),
-        sign_in_at: None,
-        outdated: Vec::new(),
-        chosen_id: None,
-    });
+    let mine = access.machines(by.user_id).await?;
+    let mine: Vec<Uuid> = mine.iter().map(|machine| machine.id).collect();
+    let page = wanted.with_sign_ins.then_some("/ai/claude");
+    let claude = offered(&plans.claude(&by).await?, &mine, page);
+    let page = wanted.with_chatgpt_sign_ins.then_some("/ai/chatgpt");
+    let chatgpt = offered(&plans.chatgpt(&by).await?, &mine, page);
     let all = connections.list(&by).await?.into_iter();
     let choices = all.map(|one| Choice {
         id: one.id,

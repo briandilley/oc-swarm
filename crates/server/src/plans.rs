@@ -23,6 +23,7 @@ use crate::{
     identity::SignedIn,
     limits::Capacity,
     live::Update,
+    name::{Name, name_taken},
     next_model,
     people::lock_owner,
     providers::Model,
@@ -34,8 +35,11 @@ use crate::{
 
 /// How long the agent daemon runs for someone who signs in.
 pub const SIGN_IN_MINUTES: i32 = 15;
+const LEAVING: &str = "You are being signed out of it on this computer. Try again shortly.";
 const SEVERAL: &str = "You are signed in to this on several computers. Choose one of them on the \
     swarm's web page.";
+const ONLY_HERE: &str = "This is the only computer where you have it, so it is a plan of its own \
+    already. You can rename it.";
 const MOST_MODELS: usize = 100;
 /// How many unknown logins of one agent daemon end at the same time.
 const MOST_LOGINS: usize = 100;
@@ -195,10 +199,39 @@ impl Usable {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct PlanMachine {
     pub id: Uuid,
     pub name: String,
+}
+
+/// What people see of one login of a plan.
+pub trait OnComputer {
+    /// The ID of its plan, which others can share.
+    fn plan(&self) -> Uuid;
+    fn name(&self) -> &str;
+    /// Whether sessions can start with it.
+    fn is_usable(&self) -> bool;
+    /// Whether signing in is all that it lacks.
+    fn needs_sign_in(&self) -> bool;
+    /// The person's machines on its host.
+    fn machines(&self) -> &[PlanMachine];
+    fn add_machines(&mut self, more: &[PlanMachine]);
+}
+
+/// One entry for each plan, with all machines where it can be used. For pages and devices from
+/// before a plan could have several logins, which would take a second one for another plan.
+pub fn one_each<T: OnComputer>(logins: Vec<T>) -> Vec<T> {
+    let mut all: Vec<T> = Vec::new();
+    for login in logins {
+        match all.iter_mut().find(|one| one.plan() == login.plan()) {
+            None => all.push(login),
+            Some(_) if !login.is_usable() => {}
+            Some(one) if one.is_usable() => one.add_machines(login.machines()),
+            Some(one) => *one = login,
+        }
+    }
+    all
 }
 
 impl Plans {
@@ -254,6 +287,68 @@ impl Plans {
             [login] => Ok(login),
             _ => Denied::unavailable(SEVERAL),
         })
+    }
+
+    /// Makes a plan of its own out of one of the person's logins, if that turns out to be another
+    /// account. What uses it on its host goes on with it, and what they used there counts for the
+    /// new one. The agent daemon knows only the login, so it notices nothing. Returns the ID of the
+    /// new plan, or nothing if they already use the name.
+    pub async fn make_own(
+        &self,
+        by: &SignedIn,
+        provider: &str,
+        login: Uuid,
+        name: &Name,
+    ) -> sqlx::Result<Result<Option<Uuid>, Denied>> {
+        let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, by.user_id).await?;
+        let found: Option<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT agent_id, plan_id FROM plan_logins l
+                 JOIN ai_connections c ON c.id = plan_id JOIN agents a ON a.id = agent_id
+                 JOIN hosts h ON h.id = host_id
+             WHERE l.id = $1 AND c.owner_id = $2 AND provider = $3 FOR SHARE OF h",
+        )
+        .bind(login)
+        .bind(by.user_id)
+        .bind(provider)
+        .fetch_optional(&mut *change)
+        .await?;
+        let Some((agent, old)) = found else {
+            return Ok(Err(Denied::Missing));
+        };
+        // Nothing starts with it in the meantime, and no login of it goes.
+        if !lock_own(&mut change, by, provider, old).await? {
+            return Ok(Err(Denied::Missing));
+        }
+        let others: Option<bool> = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM plan_logins WHERE plan_id = $1 AND id <> $2)
+             FROM plan_logins WHERE id = $2 AND plan_id = $1 AND NOT signing_out",
+        )
+        .bind(old)
+        .bind(login)
+        .fetch_optional(&mut *change)
+        .await?;
+        match others {
+            None => return Ok(Denied::unavailable(LEAVING)),
+            Some(false) => return Ok(Denied::unavailable(ONLY_HERE)),
+            Some(true) => {}
+        }
+        let new = Uuid::new_v4();
+        let added = sqlx::query(
+            "INSERT INTO ai_connections (id, owner_id, name, provider) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(new)
+        .bind(by.user_id)
+        .bind(name.as_str())
+        .bind(provider)
+        .execute(&mut *change)
+        .await;
+        if name_taken(added)? {
+            return Ok(Ok(None));
+        }
+        move_login(&mut change, login, agent, old, new).await?;
+        change.commit().await?;
+        Ok(Ok(Some(new)))
     }
 
     /// Begins to sign someone in on a machine's host. Makes sure that their agent daemon will be
@@ -346,6 +441,71 @@ impl Plans {
         self.agents.look(host).await?;
         Ok(true)
     }
+}
+
+/// Has a login belong to another plan of the same person and service, with all that uses it on its
+/// host. Both plans have to be locked.
+async fn move_login(
+    change: &mut PgConnection,
+    login: Uuid,
+    agent: Uuid,
+    old: Uuid,
+    new: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT 1 FROM sessions WHERE agent_id = $2 AND (ai_connection_id = $1
+             OR id IN (SELECT session_id FROM next_models WHERE ai_connection_id = $1))
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(old)
+    .bind(agent)
+    .execute(&mut *change)
+    .await?;
+    sqlx::query("UPDATE plan_logins SET plan_id = $2 WHERE id = $1")
+        .bind(login)
+        .bind(new)
+        .execute(&mut *change)
+        .await?;
+    for sql in [
+        "UPDATE next_models n SET ai_connection_id = $2 FROM sessions s
+         WHERE s.id = session_id AND n.ai_connection_id = $1 AND agent_id = $3",
+        "UPDATE sessions SET ai_connection_id = $2 WHERE ai_connection_id = $1 AND agent_id = $3",
+        // Those that wait have to find it, and none should look as if someone chose another one.
+        "UPDATE delegation_tasks SET ai_connection_id = $2,
+             connection_name = (SELECT name FROM ai_connections WHERE id = $2)
+         WHERE ai_connection_id = $1 AND machine_id IN (
+             SELECT m.id FROM machines m JOIN agents a ON a.host_id = m.host_id WHERE a.id = $3)",
+        "UPDATE usage SET connection_id = $2 WHERE connection_id = $1
+             AND session_id IN (SELECT id FROM sessions WHERE agent_id = $3)",
+    ] {
+        sqlx::query(sql)
+            .bind(old)
+            .bind(new)
+            .bind(agent)
+            .execute(&mut *change)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Locks one of the person's own plans, before it gets another login or loses one. Returns whether
+/// it is there.
+pub async fn lock_own(
+    change: &mut PgConnection,
+    by: &SignedIn,
+    provider: &str,
+    plan: Uuid,
+) -> sqlx::Result<bool> {
+    let found = sqlx::query(
+        "SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 AND provider = $3
+         FOR NO KEY UPDATE",
+    )
+    .bind(plan)
+    .bind(by.user_id)
+    .bind(provider)
+    .fetch_optional(change)
+    .await?;
+    Ok(found.is_some())
 }
 
 /// Decides who may sign in to their own plans on a machine's host: everyone who may use that
@@ -691,6 +851,58 @@ mod tests {
         };
         change(&mut plan);
         plan
+    }
+
+    struct Shown(Uuid, bool, Vec<PlanMachine>);
+
+    impl OnComputer for Shown {
+        fn plan(&self) -> Uuid {
+            self.0
+        }
+        fn name(&self) -> &str {
+            "Work"
+        }
+        fn is_usable(&self) -> bool {
+            self.1
+        }
+        fn needs_sign_in(&self) -> bool {
+            !self.1
+        }
+        fn machines(&self) -> &[PlanMachine] {
+            &self.2
+        }
+        fn add_machines(&mut self, more: &[PlanMachine]) {
+            self.2.extend_from_slice(more);
+        }
+    }
+
+    #[test]
+    fn who_knows_only_one_login_sees_where_a_plan_works() {
+        let [work, home, away] = [1, 2, 3].map(Uuid::from_u128);
+        let on = |plan, usable, name: &str| {
+            let (id, name) = (Uuid::new_v4(), name.to_owned());
+            Shown(plan, usable, vec![PlanMachine { id, name }])
+        };
+        let all = one_each(vec![
+            on(work, false, "Tower"),
+            on(work, true, "Attic"),
+            on(work, true, "Office"),
+            on(work, false, "Cellar"),
+            on(home, true, "Tower"),
+            on(home, false, "Attic"),
+            on(away, false, "Tower"),
+            on(away, false, "Attic"),
+        ]);
+        let shown = all.iter().map(|one| {
+            let names: Vec<_> = one.2.iter().map(|machine| machine.name.as_str()).collect();
+            (one.0, one.1, names.join(", "))
+        });
+        let expected = [
+            (work, true, "Attic, Office".into()),
+            (home, true, "Tower".into()),
+            (away, false, "Tower".into()),
+        ];
+        assert_eq!(shown.collect::<Vec<_>>(), expected);
     }
 
     #[test]

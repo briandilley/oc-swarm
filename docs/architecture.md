@@ -582,6 +582,14 @@ needs both. The view `usable_plans` has a row for each login, with `login_id` an
 Whatever goes to a daemon or comes from it has the login's ID, and whatever people see has the plan's. Only logins from before this was
 possible have the same ID as their plan.
 
+Beginning to sign in on a computer where the plan has no login adds one. For ChatGPT, the server asks a daemon that has the plan already what
+recognizes its account, and passes that on when the person finishes. The other daemon then saves no other account. If no daemon can tell,
+such as while the first computer is offline, the answer says `unsure`, and the person has to say it. For Claude, only the person can. If it is
+another account, `own` moves the login to a new plan, with everything in that daemon that uses it. The daemon notices nothing of that.
+
+`/chatgpt-plans` and `/claude-plans` have an entry for each login only with `?byComputer=true`. Otherwise they have one for each plan, because
+older plugins would take a second one for another plan.
+
 Signing out ends one login, with the work in that daemon. The trigger `leave_plan` then takes the plan along if it was the last one, also when a
 host is removed. `former_logins` keeps which plan a login had, for usage that the daemon tells later. See
 [ADR 0075](adr/0075-a-plan-has-a-login-on-each-computer.md).

@@ -11,7 +11,10 @@ use crate::{
     claude_sign_in::Daemon,
     identity::SignedIn,
     name::{Name, name_taken},
-    plans::{LONGEST_PROBLEM, PlanMachine, Plans, SIGN_IN_MINUTES, Usable, shorten},
+    plans::{
+        CLAUDE, LONGEST_PROBLEM, OnComputer, PlanMachine, Plans, SIGN_IN_MINUTES, Usable, lock_own,
+        shorten,
+    },
     sandboxes::Denied,
 };
 
@@ -31,13 +34,14 @@ const TOO_OLD_FOR_ANOTHER: &str =
 const TOO_OLD_FOR_THIS: &str =
     "This host is too old for this Claude plan. Ask an administrator to update it.";
 
-/// A person's plan, as they see it.
+/// A person's plan on one computer, as they see it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
-    pub id: Uuid,
+    /// The same for each computer where they have a login of it.
+    id: Uuid,
     /// The person chose it, to tell their plans apart.
-    pub name: String,
+    name: String,
     /// The person's machines where it works.
     machines: Vec<PlanMachine>,
     signed_in: bool,
@@ -51,21 +55,36 @@ pub struct Plan {
     /// Whether Claude Code waits for them to sign in.
     can_sign_in: bool,
     /// Whether sessions can start with it.
-    pub usable: bool,
+    usable: bool,
     /// Why it can't be used right now, and what to do.
     problem: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     limited_until: Option<OffsetDateTime>,
 }
 
-impl Plan {
-    /// Whether signing in is all that it lacks.
-    pub const fn needs_sign_in(&self) -> bool {
+impl OnComputer for Plan {
+    fn plan(&self) -> Uuid {
+        self.id
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn is_usable(&self) -> bool {
+        self.usable
+    }
+
+    fn needs_sign_in(&self) -> bool {
         !self.signed_in && !self.signing_out
     }
 
-    pub fn machine_ids(&self) -> Vec<Uuid> {
-        self.machines.iter().map(|machine| machine.id).collect()
+    fn machines(&self) -> &[PlanMachine] {
+        &self.machines
+    }
+
+    fn add_machines(&mut self, more: &[PlanMachine]) {
+        self.machines.extend_from_slice(more);
     }
 }
 
@@ -152,7 +171,7 @@ impl PlanRow {
 }
 
 impl Plans {
-    /// The person's own.
+    /// The person's own, with an entry for each computer where they have a login.
     pub async fn claude(&self, of: &SignedIn) -> sqlx::Result<Vec<Plan>> {
         let rows: Vec<PlanRow> = sqlx::query_as(
             "SELECT p.*, coalesce((
@@ -161,7 +180,7 @@ impl Plans {
                  FROM machines m JOIN runners r ON r.machine_id = m.id
                  WHERE m.host_id = p.host_id AND r.user_id = p.owner_id), '[]') AS machines
              FROM usable_plans p WHERE owner_id = $1 AND provider = 'claude-plan'
-             ORDER BY lower(plan_name)",
+             ORDER BY lower(plan_name), login_id",
         )
         .bind(of.user_id)
         .fetch_all(&self.pool)
@@ -190,6 +209,41 @@ impl Plans {
             Ok(ready) => ready,
             Err(denied) => return Ok(Err(denied)),
         };
+        let id = Uuid::new_v4();
+        let added = sqlx::query(
+            "INSERT INTO ai_connections (id, owner_id, name, provider)
+             VALUES ($1, $2, $3, 'claude-plan')",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .bind(name.as_str())
+        .execute(&mut *change)
+        .await;
+        if name_taken(added)? {
+            return Ok(Ok(None));
+        }
+        let login = match self
+            .add_claude_login(&mut change, by, id, (host, agent))
+            .await?
+        {
+            Ok(login) => login,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        let_sign_in(&mut change, login, host).await?;
+        change.commit().await?;
+        self.hosts.sync(host);
+        self.agents.look(host).await?;
+        Ok(Ok(Some(id)))
+    }
+
+    /// Adds a login of a plan on a host where it has none.
+    async fn add_claude_login(
+        &self,
+        change: &mut PgConnection,
+        by: &SignedIn,
+        plan: Uuid,
+        (host, agent): (Uuid, Uuid),
+    ) -> sqlx::Result<Result<Uuid, Denied>> {
         let too_old = self
             .hosts
             .is_too_old_for_claude_plans(&mut *change, host, by.user_id);
@@ -209,38 +263,22 @@ impl Plans {
                 }));
             }
         }
-        let (id, login) = (Uuid::new_v4(), Uuid::new_v4());
-        let added = sqlx::query(
-            "INSERT INTO ai_connections (id, owner_id, name, provider)
-             VALUES ($1, $2, $3, 'claude-plan')",
-        )
-        .bind(id)
-        .bind(by.user_id)
-        .bind(name.as_str())
-        .execute(&mut *change)
-        .await;
-        if name_taken(added)? {
-            return Ok(Ok(None));
-        }
+        let login = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO plan_logins (id, plan_id, agent_id, own_folder) VALUES ($1, $2, $3, $4)",
         )
         .bind(login)
-        .bind(id)
+        .bind(plan)
         .bind(agent)
         .bind(own_folder)
-        .execute(&mut *change)
+        .execute(change)
         .await?;
-        let_sign_in(&mut change, login, host).await?;
-        change.commit().await?;
-        self.hosts.sync(host);
-        self.agents.look(host).await?;
-        Ok(Ok(Some(id)))
+        Ok(Ok(login))
     }
 
-    /// Gets ready for signing in to one of the person's own plans again, tries again after a
-    /// problem, or gives them more time. They choose one of their machines on a host where it has
-    /// a login.
+    /// Gets ready for signing in to one of the person's own plans, tries again after a problem, or
+    /// gives them more time. They choose one of their machines. If the plan has no login on its
+    /// host yet, it gets another one there.
     pub async fn start_claude(
         &self,
         by: &SignedIn,
@@ -252,14 +290,14 @@ impl Plans {
             Ok(ready) => ready,
             Err(denied) => return Ok(Err(denied)),
         };
+        if !lock_own(&mut change, by, CLAUDE, id).await? {
+            return Ok(Err(Denied::Missing));
+        }
         let found: Option<(Uuid, bool, bool)> = sqlx::query_as(
-            "SELECT l.id, signing_out, own_folder
-             FROM ai_connections c JOIN plan_logins l ON plan_id = c.id
-             WHERE c.id = $1 AND owner_id = $2 AND agent_id = $3 AND provider = 'claude-plan'
-             FOR UPDATE OF l",
+            "SELECT id, signing_out, own_folder FROM plan_logins
+             WHERE plan_id = $1 AND agent_id = $2 FOR UPDATE",
         )
         .bind(id)
-        .bind(by.user_id)
         .bind(agent)
         .fetch_optional(&mut *change)
         .await?;
@@ -268,7 +306,13 @@ impl Plans {
             .is_too_old_for_claude_plans(&mut *change, host, by.user_id);
         let too_old = too_old.await?;
         let login = match found {
-            None => return Ok(Err(Denied::Missing)),
+            None => match self
+                .add_claude_login(&mut change, by, id, (host, agent))
+                .await?
+            {
+                Ok(login) => login,
+                Err(denied) => return Ok(Err(denied)),
+            },
             Some((_, true, _)) => return Ok(Denied::unavailable(LEAVING)),
             Some((.., true)) if too_old => {
                 return Ok(Denied::unavailable(TOO_OLD_FOR_THIS));

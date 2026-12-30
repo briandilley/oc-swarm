@@ -5,6 +5,8 @@ use super::*;
 use crate::support::second::{Second, logins, sign_out};
 
 const PLANS: &str = "/claude-plans";
+/// With an entry for each computer.
+const LOGINS: &str = "/claude-plans?byComputer=true";
 
 impl Place {
     /// Riley signs in on the second computer, under a name of its own.
@@ -13,10 +15,26 @@ impl Place {
         let new = json!({ "machineId": id(&second.machine), "name": name });
         let added = done(riley.post(PLANS, new).await).await;
         let plan = added["id"].as_str().unwrap();
-        self.plan_with(plan, |plan| plan["canSignIn"] == true).await;
-        self.type_code_at(second, plan, account).await;
-        self.plan_with(plan, |plan| plan["usable"] == true).await;
+        self.sign_in_there(second, plan, account).await;
         plan.into()
+    }
+
+    /// Riley signs in to a plan on the second computer, once Claude Code waits for that there.
+    async fn sign_in_there(&self, second: &Second, plan: &str, account: &str) {
+        let is = |what: &'static str| {
+            move |all: &Value| {
+                let mut all = all.as_array().unwrap().iter();
+                all.any(|one| {
+                    one["id"] == *plan
+                        && one["machines"][0]["name"] == "Attic containers"
+                        && one[what] == true
+                })
+            }
+        };
+        let riley = &self.home.riley;
+        riley.wait_within(PATIENCE, LOGINS, is("canSignIn")).await;
+        self.type_code_at(second, plan, account).await;
+        riley.wait_within(PATIENCE, LOGINS, is("usable")).await;
     }
 
     async fn open_sign_in_at(&self, second: &Second, plan: &str) -> Page {
@@ -52,9 +70,24 @@ async fn each_computer_has_a_login_and_a_limit_of_its_own() {
     let second = Second::new(home, "alpine:3.20").await;
     let work = place.sign_in_as("Work", "tower").await;
     let private = place.sign_in_as("Home", "home").await;
-    let copy = place.sign_in_at(&second, "Copy", "attic").await;
     let extra = place.sign_in_at(&second, "Extra", "extra").await;
-    Second::join(home, &work, &copy).await;
+    let there = json!({ "machineId": id(&second.machine) });
+    done(riley.post(&format!("{PLANS}/{work}/start"), there).await).await;
+    place.sign_in_there(&second, &work, "attic").await;
+    // Who can't tell computers apart sees one plan with all machines where it works.
+    let all = riley.json(PLANS).await;
+    let all: Vec<_> = all.as_array().unwrap().iter().collect();
+    let names: Vec<_> = all
+        .iter()
+        .map(|one| one["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Extra", "Home", "Work"]);
+    assert_eq!(
+        all[2]["machines"].as_array().unwrap().len(),
+        2,
+        "{}",
+        all[2]
+    );
     let here = place.start_with(&work, "Penguins").await;
     let there = place.start_at(&second, &work, "Seals").await;
     let who = "claude: WHO";
@@ -103,7 +136,7 @@ async fn each_computer_has_a_login_and_a_limit_of_its_own() {
         let all = all.as_array().unwrap().iter();
         all.filter(|one| one["id"] == *work).count() == 1
     };
-    riley.wait_within(PATIENCE, PLANS, gone).await;
+    riley.wait_within(PATIENCE, LOGINS, gone).await;
     let reason = place.stopped_because(&here).await;
     assert!(reason.contains("Choose another"), "{reason}");
     // Now it is clear which one is meant.
@@ -112,4 +145,7 @@ async fn each_computer_has_a_login_and_a_limit_of_its_own() {
     assert_eq!(page.end().await, Some(json!({ "exit": 0 })));
     place.prompt(&there, who).await;
     place.hears(&there, "again heard").await;
+    let alone = riley.post(&format!("{path}/own"), json!({ "name": "Mine" }));
+    let reason = refused(alone.await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("the only computer"), "{reason}");
 }

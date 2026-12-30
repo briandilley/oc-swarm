@@ -418,7 +418,7 @@ async fn people_see_all_of_their_own_usage() {
     );
     assert!(rows("connections").contains(&json!([connection, "Work", "compatible", 300, 0])));
     let machines = json!([
-        [null, "Linux containers", "Tower", 600, 61000],
+        [null, "Linux containers", null, 600, 61000],
         ["deleted", null, null, 400, 0]
     ]);
     assert_eq!(json!(rows("machines")), machines);
@@ -441,11 +441,11 @@ async fn people_see_all_of_their_own_usage() {
     let lines: Vec<_> = file.lines().collect();
     assert_eq!(lines.len(), 6, "{file}");
     let oldest = format!(
-        "\"{}\",\"Deleted sessions\",\"\",\"\",\"\",\"openai\",\"\",\"gpt\",2,0,400,5,4,3,2,0,0,0,0,0,0.5,",
+        "\"{}\",\"Deleted sessions\",\"\",\"\",\"openai\",\"\",\"gpt\",2,0,400,5,4,3,2,0,0,0,0,0,0.5,",
         day(6).await
     );
     assert_eq!(lines[1], oldest);
-    let title = "\"'=1+1 \"\"quoted\"\", title\",\"\",\"Linux containers\",\"Tower\"";
+    let title = "\"'=1+1 \"\"quoted\"\", title\",\"\",\"Linux containers\"";
     let answers = format!(
         "\"{}\",{title},\"compatible\",\"Work\",\"own-model\",2,1,100,5,4,3,2,0,0,0,0,0,,yes",
         day(0).await

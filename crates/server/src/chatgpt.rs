@@ -17,7 +17,10 @@ use uuid::Uuid;
 use crate::{
     identity::SignedIn,
     name::{Name, name_taken},
-    plans::{self, LONGEST_PROBLEM, PlanMachine, Plans, SIGN_IN_MINUTES, Usable, shorten},
+    plans::{
+        self, CHATGPT, LONGEST_PROBLEM, OnComputer, PlanMachine, Plans, SIGN_IN_MINUTES, Usable,
+        lock_own, shorten,
+    },
     redact::Keys,
     sandboxes::Denied,
 };
@@ -27,6 +30,9 @@ pub const DESTINATIONS: [&str; 2] = ["api.openai.com", "auth.openai.com"];
 
 const LONGEST_HINT: usize = 100;
 const LONGEST_LINK: usize = 4000;
+const LONGEST_WHOSE: usize = 100;
+/// How long another daemon may take to say whose account it has. Without that, the person says it.
+const WHOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long to wait until the daemon knows the models of a new account.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -37,15 +43,16 @@ const NO_ANSWER: &str =
 const LEAVING: &str =
     "You are still being signed out of this account on this machine. Try again shortly.";
 
-/// A person's plan, as they see it.
+/// A person's plan on one computer, as they see it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
-    pub id: Uuid,
+    /// The same for each computer where they have a login of it.
+    id: Uuid,
     /// The person chose it, to tell their accounts apart.
-    pub name: String,
+    name: String,
     /// The person's machines where it works.
-    pub machines: Vec<PlanMachine>,
+    machines: Vec<PlanMachine>,
     signed_in: bool,
     /// Whether there is any login, as far as this knows. Also one that can't be used.
     login: bool,
@@ -57,12 +64,38 @@ pub struct Plan {
     /// Whether they can get a link to sign in now.
     can_sign_in: bool,
     /// Whether sessions can start with it.
-    pub usable: bool,
+    usable: bool,
     /// It reached a limit and hasn't answered since. It still can be asked, and only that shows
     /// when the limit is over.
     limited: bool,
     /// Why it can't be used right now, and what to do.
     problem: Option<String>,
+}
+
+impl OnComputer for Plan {
+    fn plan(&self) -> Uuid {
+        self.id
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn is_usable(&self) -> bool {
+        self.usable
+    }
+
+    fn needs_sign_in(&self) -> bool {
+        !self.signed_in && !self.signing_out
+    }
+
+    fn machines(&self) -> &[PlanMachine] {
+        &self.machines
+    }
+
+    fn add_machines(&mut self, more: &[PlanMachine]) {
+        self.machines.extend_from_slice(more);
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -145,6 +178,47 @@ pub struct Finished {
     same: Option<String>,
     /// The names of others for the same person at OpenAI, maybe in another workspace.
     alike: Vec<String>,
+    /// The plan has a login on another computer too, and nobody could tell whether this is the same
+    /// account. Only the person knows.
+    unsure: bool,
+}
+
+/// What recognizes an account without naming it: a code, and the number of the agent daemon that
+/// made it. It only passes through here, from one daemon of a person to another one of theirs.
+/// Nothing may save, log or show it, so it can't be printed either. See ADR 0075.
+#[derive(Deserialize, Serialize)]
+struct Whose {
+    host: String,
+    account: String,
+}
+
+impl Whose {
+    /// Or nothing if a daemon says something else. An error would repeat what that was.
+    fn read(told: &Value) -> Option<Self> {
+        let text = |name: &str| {
+            let text = told["whose"][name].as_str()?;
+            (!text.is_empty() && text.len() <= LONGEST_WHOSE).then(|| text.to_owned())
+        };
+        Some(Self {
+            host: text("host")?,
+            account: text("account")?,
+        })
+    }
+}
+
+/// One of the person's own logins.
+#[derive(sqlx::FromRow)]
+struct Own {
+    login_id: Uuid,
+    plan_id: Uuid,
+    plan_name: String,
+    host_id: Uuid,
+    agent_id: Uuid,
+    signing_out: bool,
+    /// Someone signed in to it before, maybe without a login now.
+    known: bool,
+    /// The person's machines there.
+    machines: Vec<String>,
 }
 
 /// What a daemon says about that.
@@ -155,10 +229,29 @@ struct Told {
     same: Option<Uuid>,
     #[serde(default)]
     alike: Vec<Uuid>,
+    /// It isn't the account that it had to be, so nothing is saved there.
+    #[serde(default)]
+    another: bool,
+    /// It is certainly the account that it had to be. Older daemons don't look, and don't say this.
+    #[serde(default)]
+    compared: bool,
+}
+
+/// What the person hears who signed in to another account than on these machines of theirs.
+fn another_account(machines: &[String]) -> String {
+    let there: String = match machines {
+        [] => "your other computer".into(),
+        [one] => one.clone(),
+        [all @ .., last] => format!("{} and {last}", all.join(", ")),
+    };
+    format!(
+        "That is another ChatGPT account than on {there}, so nothing was saved here. Sign in again \
+         with the same one, or add this one as an account of its own."
+    )
 }
 
 impl Plans {
-    /// The person's own.
+    /// The person's own, with an entry for each computer where they have a login.
     pub async fn chatgpt(&self, of: &SignedIn) -> sqlx::Result<Vec<Plan>> {
         let rows: Vec<PlanRow> = sqlx::query_as(
             "SELECT p.*, coalesce((
@@ -167,7 +260,7 @@ impl Plans {
                  FROM machines m JOIN runners r ON r.machine_id = m.id
                  WHERE m.host_id = p.host_id AND r.user_id = p.owner_id), '[]') AS machines
              FROM usable_plans p WHERE owner_id = $1 AND provider = 'chatgpt-plan'
-             ORDER BY lower(plan_name)",
+             ORDER BY lower(plan_name), login_id",
         )
         .bind(of.user_id)
         .fetch_all(&self.pool)
@@ -221,8 +314,9 @@ impl Plans {
         Ok(Ok(Some(id)))
     }
 
-    /// Gets ready for signing in to one of the person's own plans again, or gives them more
-    /// time. They choose one of their machines on a host where it has a login.
+    /// Gets ready for signing in to one of the person's own plans, or gives them more time. They
+    /// choose one of their machines. If the plan has no login on its host yet, it gets another
+    /// one there.
     pub async fn start_chatgpt(
         &self,
         by: &SignedIn,
@@ -234,23 +328,26 @@ impl Plans {
             Ok(ready) => ready,
             Err(denied) => return Ok(Err(denied)),
         };
-        let leaving: Option<bool> = sqlx::query_scalar(
-            "UPDATE plan_logins SET signing_in_until = CASE WHEN signing_out THEN signing_in_until
-                 ELSE now() + make_interval(mins => $4) END
-             FROM ai_connections c WHERE c.id = plan_id AND c.id = $1 AND owner_id = $2
-                 AND agent_id = $3 AND provider = 'chatgpt-plan' RETURNING signing_out",
+        if !lock_own(&mut change, by, CHATGPT, id).await? {
+            return Ok(Err(Denied::Missing));
+        }
+        let leaving: bool = sqlx::query_scalar(
+            "INSERT INTO plan_logins AS l (id, plan_id, agent_id, signing_in_until)
+             VALUES ($1, $2, $3, now() + make_interval(mins => $4))
+             ON CONFLICT (plan_id, agent_id) DO UPDATE SET signing_in_until =
+                 CASE WHEN l.signing_out THEN l.signing_in_until ELSE excluded.signing_in_until END
+             RETURNING signing_out",
         )
+        .bind(Uuid::new_v4())
         .bind(id)
-        .bind(by.user_id)
         .bind(agent)
         .bind(SIGN_IN_MINUTES)
-        .fetch_optional(&mut *change)
+        .fetch_one(&mut *change)
         .await?;
-        match leaving {
-            None => return Ok(Err(Denied::Missing)),
-            Some(true) => return Ok(Denied::unavailable(LEAVING)),
-            Some(false) => change.commit().await?,
+        if leaving {
+            return Ok(Denied::unavailable(LEAVING));
         }
+        change.commit().await?;
         self.hosts.sync(host);
         self.agents.look(host).await?;
         Ok(Ok(()))
@@ -304,24 +401,22 @@ impl Plans {
     }
 
     /// Passes on the address where OpenAI sent the person's browser, which only the daemon can
-    /// use. If they already had this account, that one gets the new login instead.
+    /// use. If they already had this account there, that one gets the new login instead. If the plan
+    /// has a login on another computer, the daemon takes no other account, as far as it can tell.
     pub async fn finish_chatgpt(
         &self,
         by: &SignedIn,
         login: Uuid,
         address: &str,
     ) -> anyhow::Result<Result<Finished, Denied>> {
-        #[derive(sqlx::FromRow)]
-        struct Own {
-            login_id: Uuid,
-            plan_id: Uuid,
-            plan_name: String,
-            agent_id: Uuid,
-            signing_out: bool,
-        }
         let own: Vec<Own> = sqlx::query_as(
-            "SELECT login_id, plan_id, plan_name, agent_id, signing_out FROM usable_plans
-             WHERE owner_id = $1 AND provider = 'chatgpt-plan'",
+            "SELECT login_id, p.plan_id, plan_name, host_id, p.agent_id, p.signing_out,
+                 models <> '[]' AS known, ARRAY(
+                     SELECT m.name FROM machines m JOIN runners r ON r.machine_id = m.id
+                     WHERE m.host_id = p.host_id AND r.user_id = p.owner_id ORDER BY lower(m.name))
+                     AS machines
+             FROM usable_plans p JOIN plan_logins l ON l.id = login_id
+             WHERE owner_id = $1 AND provider = 'chatgpt-plan' ORDER BY login_id",
         )
         .bind(by.user_id)
         .fetch_all(&self.pool)
@@ -332,11 +427,19 @@ impl Plans {
             Some(this) => this,
         };
         let agent = this.agent_id;
-        let body = json!({ "address": address });
+        let others = own.iter().filter(|one| {
+            one.plan_id == this.plan_id && one.login_id != login && one.known && !one.signing_out
+        });
+        let others: Vec<&Own> = others.collect();
+        let (whose, there) = self.whose(&others).await.unzip();
+        let body = json!({ "address": address, "whose": whose });
         let told: Told = match self.ask_chatgpt(agent, login, "finish", &body).await {
             Ok(told) => serde_json::from_value(told)?,
             Err(denied) => return Ok(Err(denied)),
         };
+        if let Some(there) = there.filter(|_| told.another) {
+            return Ok(Err(Denied::Unavailable(another_account(&there.machines))));
+        }
         if let Some(problem) = told.problem {
             return Ok(Err(Denied::Unavailable(shorten(&problem, LONGEST_PROBLEM))));
         }
@@ -350,6 +453,7 @@ impl Plans {
             // Nobody could choose it for a session yet, so there is nothing to show.
             plans::forget(&self.pool, agent, login, true, &Keys::default()).await?;
         }
+        let unsure = same.is_none() && !others.is_empty() && !told.compared;
         let now = same.unwrap_or(this);
         // Otherwise the list could still say "Not signed in" to someone who was just told that
         // agents can use it. If it takes longer, the login is there anyway.
@@ -366,7 +470,35 @@ impl Plans {
                 .filter_map(find)
                 .map(|one| one.plan_name.clone())
                 .collect(),
+            unsure,
         }))
+    }
+
+    /// Whose account these logins of one plan are for, as the first daemon says that can, and which
+    /// one that is. Older ones can't, and one that is offline isn't asked.
+    async fn whose<'a>(&self, logins: &[&'a Own]) -> Option<(Whose, &'a Own)> {
+        for one in logins {
+            if !self.hosts.is_online(one.host_id) {
+                continue;
+            }
+            let path = format!("chatgpt/{}/whose", one.login_id);
+            let asked = self.agents.sign_in(one.agent_id, &path, &Value::Null);
+            match timeout(WHOSE_TIMEOUT, asked).await {
+                Ok(Ok(told)) => {
+                    if let Some(whose) = Whose::read(&told) {
+                        return Some((whose, one));
+                    }
+                }
+                Ok(Err(error)) => {
+                    let (agent, error) = (one.agent_id, format!("{error:#}"));
+                    tracing::info!(%agent, error, "can't ask whose ChatGPT account this is");
+                }
+                Err(_) => {
+                    tracing::info!(agent = %one.agent_id, "it doesn't say whose ChatGPT account this is");
+                }
+            }
+        }
+        None
     }
 
     /// Waits until the daemon has said that a login works, or it is gone.

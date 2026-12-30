@@ -266,6 +266,7 @@ pub const THEIRS: &[(&str, &str)] = &[
         r#"{"machineId":"{machine}"}"#,
     ),
     ("POST /api/chatgpt-plans/{chatgpt}/link", "{}"),
+    ("POST /api/chatgpt-plans/{chatgpt}/own", TITLE),
     (
         "POST /api/chatgpt-plans/{chatgpt}/finish",
         r#"{"address":"http://localhost/?code=1"}"#,
@@ -280,6 +281,7 @@ pub const THEIRS: &[(&str, &str)] = &[
     // One with a folder of its own, next to the one from before.
     ("DELETE /api/claude-plans/{folder}", ""),
     ("POST /api/claude-plans/{folder}/start", ON_MACHINE),
+    ("POST /api/claude-plans/{folder}/own", TITLE),
     ("GET /api/claude-plans/{folder}/sign-in", ""),
     ("GET /api/claude-plans/{claude}/sign-in", ""),
     (
@@ -289,6 +291,14 @@ pub const THEIRS: &[(&str, &str)] = &[
     ("DELETE /api/claude-plans/{canceled}/sign-in", ""),
     ("POST /api/claude-plans/{claude}/sign-in/show", SHOW),
     // With the computer of the login that is meant.
+    (
+        "POST /api/chatgpt-plans/{chatgpt}/own?machineId={machine}",
+        TITLE,
+    ),
+    (
+        "POST /api/claude-plans/{claude}/own?machineId={machine}",
+        TITLE,
+    ),
     (
         "DELETE /api/chatgpt-plans/{chatgpt}?machineId={machine}",
         "",
@@ -459,6 +469,7 @@ pub const THEIRS: &[(&str, &str)] = &[
         r#"{"machineId":"{machine}"}"#,
     ),
     ("POST /api/device/chatgpt-plans/{chatgpt}/link", "{}"),
+    ("POST /api/device/chatgpt-plans/{chatgpt}/own", TITLE),
     (
         "POST /api/device/chatgpt-plans/{chatgpt}/finish",
         r#"{"address":"http://localhost/?code=1"}"#,
@@ -469,6 +480,7 @@ pub const THEIRS: &[(&str, &str)] = &[
     ),
     ("DELETE /api/device/claude-plans/{claude}", ""),
     ("POST /api/device/claude-plans/{claude}/start", ON_MACHINE),
+    ("POST /api/device/claude-plans/{claude}/own", TITLE),
     ("GET /api/device/forwards/{forward}", ""),
     ("DELETE /api/device/forwards/{forward}", ""),
     ("GET /api/device/forwards/{forward}/connection", ""),
