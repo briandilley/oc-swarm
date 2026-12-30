@@ -1135,8 +1135,8 @@ test("Alex has an image set up with a script", async () => {
   await dialog(alex).getByRole("button", { name: "Save" }).click()
   await expect(settings.getByText(/^Ready since .*\. That took \d+ s, and it has \d+/)).toBeVisible({ timeout: 90_000 })
   // Alpine has no Git, which most sessions need.
-  await expect(settings.getByRole("alert")).toContainText("This image has no git")
-  await expect(settings.getByRole("alert")).toContainText("Sessions can't clone repositories or show changes without git.")
+  const noGit = settings.getByRole("alert").filter({ hasText: "This image has no git" })
+  await expect(noGit).toContainText("Sessions can't clone repositories or show changes without git.")
   await alex.screenshot({ path: "test-results/image-ready.png", fullPage: true })
 
   // The script counts for new sandboxes, and a failed one leaves the last image that worked.

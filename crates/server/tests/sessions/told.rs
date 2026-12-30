@@ -53,10 +53,12 @@ async fn agents_know_where_they_work() {
         }
         _ => "You aren't root here, so install into your home folder. Look first",
     };
+    let kind = match on_qemu() {
+        true => "a virtual machine with Alpine 3.20, ",
+        false => "an Alpine 3.20 container with ",
+    };
     for expected in [
-        &format!(
-            "on the machine {name}. Your commands run in a sandbox: an Alpine 3.20 container with "
-        ),
+        &format!("on the machine {name}. Your commands run in a sandbox: {kind}"),
         "**Your folder** is /workspace",
         installs,
         "What you install stays for this session only.",
