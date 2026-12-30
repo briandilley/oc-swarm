@@ -693,7 +693,7 @@ flowchart LR
    its own, which only works there. See [ADR 0075](adr/0075-only-the-swarms-page-shows-a-preview-inside-it.md).
 5. As soon as Riley closes it, signs out or loses the sandbox, every connection breaks.
 6. Riley can share one port with others who have an account. They get a preview of their own through a link that Riley sends
-   them, and nothing else of the sandbox. See [ADR 0074](adr/0074-people-share-a-preview-with-a-link.md).
+   them, and nothing else of the sandbox. See [ADR 0076](adr/0076-people-share-a-preview-with-a-link.md).
 
 If the swarm has a domain, previews are at a name under another one, `SWARM_PREVIEW_NAME`. The server refuses names
 that browsers count as the same site, and each browser confirms that before a preview opens. Behind a proxy, all
@@ -920,7 +920,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Previews have an address of their own](adr/0038-previews-have-an-address-of-their-own.md)
 - [Previews with a domain need a second one](adr/0047-previews-with-a-domain-need-a-second-one.md)
 - [Only the swarm's page shows a preview inside it](adr/0075-only-the-swarms-page-shows-a-preview-inside-it.md)
-- [People share a preview with a link](adr/0074-people-share-a-preview-with-a-link.md)
+- [People share a preview with a link](adr/0076-people-share-a-preview-with-a-link.md)
 - [Each Claude plan has a folder of its own](adr/0049-each-claude-plan-has-a-folder-of-its-own.md)
 - [Devices forward ports as raw bytes](adr/0046-devices-forward-ports-as-raw-bytes.md)
 - [Phones only reach a list of an OpenCode's routes](adr/0056-phones-only-reach-a-list-of-an-opencodes-routes.md)
