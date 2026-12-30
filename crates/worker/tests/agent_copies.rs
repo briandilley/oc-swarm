@@ -9,7 +9,7 @@ use swarm_worker::{
     agents::{self, copy},
     backend::{Backend, Spec},
     docker::Docker,
-    links::{Links, Running},
+    links::{Authors, Links, Running},
     network::Network,
 };
 use tempfile::NamedTempFile;
@@ -75,7 +75,7 @@ impl Daemon {
             owner: daemon.owner,
             backend: Arc::new(Docker::new(&docker.host, helpers())),
             agent: true,
-            author: None,
+            authors: Authors::default(),
             network: PROXY,
             ending: false,
         };

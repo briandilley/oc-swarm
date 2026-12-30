@@ -71,6 +71,11 @@ pub fn is_system(file: &Path) -> bool {
     folders.iter().any(|folder| file.starts_with(folder))
 }
 
+/// Who started it, unless that has ended.
+pub fn parent(process: Pid) -> Option<Pid> {
+    Pid::from_raw(About::read(process)?.parent)
+}
+
 /// The first letters of its file's name.
 pub fn name(process: Pid) -> Option<String> {
     let about = About::read(process)?;

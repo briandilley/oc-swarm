@@ -69,6 +69,11 @@ struct Known {
     allowed: HashMap<String, Allowed>,
     logins: Vec<Login>,
     repositories: Vec<String>,
+    /// What single accounts may do with a repository: `None` for nothing, or whether they may push. All
+    /// others may push everywhere.
+    rights: HashMap<(String, String), Option<bool>>,
+    /// Which repositories someone asked about.
+    looked: Vec<String>,
     /// From which branch, and with which title.
     pull_requests: Vec<(String, String)>,
     down: bool,
@@ -171,6 +176,7 @@ impl GitHub {
             .route("/api/applications/{client}/token/scoped", post(narrow))
             .route("/api/user", get(user))
             .route("/api/user/repos", get(all_repositories))
+            .route("/api/repos/{owner}/{name}", get(repository))
             .route("/api/user/installations", get(installations))
             .route("/api/user/installations/7/repositories", get(repositories))
             .route("/login/oauth/access_token", post(login))
@@ -281,6 +287,17 @@ impl GitHub {
     /// Has it accept logins that `gh` got elsewhere, too.
     pub fn also_accept(&self, whose: impl Fn(&str) -> Option<String> + Send + Sync + 'static) {
         self.shared.lock().others = Some(Arc::new(whose));
+    }
+
+    /// What an account may do with a repository: nothing, or whether it may push.
+    pub fn set_rights(&self, account: &str, repository: &str, rights: Option<bool>) {
+        let key = (account.into(), repository.into());
+        self.shared.lock().rights.insert(key, rights);
+    }
+
+    /// Which repositories someone has asked about since the last time.
+    pub fn looked(&self) -> Vec<String> {
+        std::mem::take(&mut self.shared.lock().looked)
     }
 
     /// Adds repositories that can only be listed.
@@ -493,6 +510,24 @@ async fn user(State(shared): State<Shared>, headers: HeaderMap) -> Result<String
     };
     let name = if id == 583 { NAMES.1 } else { "Someone" };
     Ok(json!({ "id": id, "login": who, "name": name }).to_string())
+}
+
+async fn repository(
+    State(shared): State<Shared>,
+    Path((owner, name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<String, StatusCode> {
+    let mut known = shared.lock();
+    let who = may_ask(&known, &headers)?;
+    let name = format!("{owner}/{name}");
+    known.looked.push(name.clone());
+    let rights = known.rights.get(&(who, name.clone()));
+    // GitHub never says that there is one which someone may not see.
+    let push = rights.copied().unwrap_or(Some(true));
+    let push = push.filter(|_| known.repositories.contains(&name));
+    let push = push.ok_or(StatusCode::NOT_FOUND)?;
+    let permissions = json!({ "admin": false, "push": push, "pull": true });
+    Ok(json!({ "full_name": name, "private": true, "permissions": permissions }).to_string())
 }
 
 /// Everything that an account reaches, a page at a time.

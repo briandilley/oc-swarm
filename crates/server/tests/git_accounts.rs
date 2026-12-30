@@ -56,7 +56,7 @@ impl Place {
             &[
                 ("SWARM_TEST_GITHUB", &github.address),
                 ("SWARM_TEST_GITHUB_FOR_GH", &address),
-                ("SWARM_GITHUB", gh.socket().to_str().unwrap()),
+                ("SWARM_GITHUB_SOCKET", gh.socket().to_str().unwrap()),
             ],
         )
         .await;
@@ -279,6 +279,91 @@ async fn the_same_account_again_takes_the_place_of_the_old_one() {
     let login = place.login(&sandbox).await.unwrap();
     assert!(place.gh.github.accepts(&login));
     place.working(1).await;
+}
+
+/// The login that `git` gets for a repository, asked as the program that Git runs for it.
+fn fill_for(repository: &str) -> String {
+    // Git starts this program with the address, and it asks for the login.
+    format!(
+        "GIT_TERMINAL_PROMPT=0 GIT_TRACE_CURL=1 GIT_TRACE_REDACT=0 \
+         git ls-remote https://github.com/{repository} 2>&1 |
+         sed -n 's/.*Authorization: Basic //Ip' | tail -1 | base64 -d | cut -d: -f2"
+    )
+}
+
+#[tokio::test]
+async fn each_repository_gets_the_account_that_fits() {
+    let place = Place::new().await;
+    let Home { riley, .. } = &place.home;
+    let sandbox = place.personal().await;
+    let mut accounts = Vec::new();
+    for who in ["riley-example", "riley-work"] {
+        let new = place.connect(who).await;
+        let change = json!({ "personal": true, "confirmed": true });
+        done(riley.patch(&path(&new), change).await).await;
+        accounts.push(new);
+    }
+    let whose = |login: &str| place.gh.github.now().works.get(login).cloned();
+    let work = "work/shop";
+    place.github.add(work, &[("shop.txt", "open\n")]).await;
+    place.github.set_rights("riley-example", work, None);
+    place.github.set_rights("riley-work", HIDDEN, Some(false));
+    place.github.looked();
+
+    let login = place.home.inside(&sandbox, &fill_for(work)).await;
+    assert_eq!(whose(login.trim()).as_deref(), Some("riley-work"));
+    let login = place.home.inside(&sandbox, &fill_for(HIDDEN)).await;
+    assert_eq!(whose(login.trim()).as_deref(), Some("riley-example"));
+    // It asked once for each account, and never went through a list.
+    assert_eq!(place.github.looked().len(), 4);
+    place.home.inside(&sandbox, &fill_for(work)).await;
+    assert_eq!(place.github.looked(), Vec::<String>::new());
+    // Without a repository, it is the usual one.
+    let login = place.login(&sandbox).await.unwrap();
+    assert_eq!(whose(&login).as_deref(), Some("riley-example"));
+
+    // Someone chooses by hand.
+    let by_hand = |who: &str| format!("export SWARM_GITHUB={who}; {FILL}");
+    let said = place.home.inside(&sandbox, &by_hand("Riley-Work")).await;
+    let login = said.lines().find_map(|line| line.strip_prefix("password="));
+    assert_eq!(whose(login.unwrap()).as_deref(), Some("riley-work"));
+
+    // One that is off here is never used, and nothing tells the sandbox that there is one.
+    let choice = format!("{}/sandboxes/{}", path(&accounts[1]), id(&sandbox));
+    done(riley.delete(&choice).await).await;
+    let off = place.home.inside(&sandbox, &by_hand("riley-work")).await;
+    let never_there = place.home.inside(&sandbox, &by_hand("nobody-here")).await;
+    assert_eq!(off, never_there);
+    assert!(
+        off.contains("may not use a GitHub account with that name"),
+        "{off}"
+    );
+    let login = place.home.inside(&sandbox, &fill_for(work)).await;
+    assert_eq!(whose(login.trim()).as_deref(), Some("riley-example"));
+
+    // Before a session begins, the page asks which ones fit.
+    let ask = async |repository: &str, more: &str| {
+        let address = format!("https://github.com/{repository}");
+        riley
+            .json(&format!("{LIST}/for?repository={address}{more}"))
+            .await
+    };
+    let fits = ask(work, "").await;
+    assert_eq!(fits["chosen"], accounts[1]["id"], "{fits}");
+    place
+        .github
+        .add("both/shop", &[("shop.txt", "open\n")])
+        .await;
+    let fits = ask("both/shop", "").await;
+    assert_eq!(fits["chosen"], Value::Null, "{fits}");
+    assert_eq!(fits["accounts"].as_array().unwrap().len(), 2, "{fits}");
+    // In the personal sandbox, only one of them counts.
+    let fits = ask("both/shop", &format!("&sandbox={}", id(&sandbox))).await;
+    assert_eq!(fits["chosen"], accounts[0]["id"], "{fits}");
+    // Someone else has none.
+    let address = format!("{LIST}/for?repository=https://github.com/{work}");
+    let fits = place.home.alex.json(&address).await;
+    assert_eq!(fits, json!({ "chosen": null, "accounts": [] }));
 }
 
 #[tokio::test]

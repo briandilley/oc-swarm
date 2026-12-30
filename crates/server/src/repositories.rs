@@ -182,6 +182,10 @@ impl Clones {
         }))
     }
 
+    pub fn git(&self) -> &GitConnections {
+        &self.0.git
+    }
+
     /// Starts on everything whose sandbox runs on this host by now.
     pub async fn look(&self, host: Uuid) -> sqlx::Result<()> {
         let jobs: Vec<Job> = sqlx::query_as(

@@ -2029,6 +2029,7 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
             program_asked: row.program_asked,
         }),
         author: None,
+        folder_authors: Vec::new(),
         replaces: false,
         wanted_number: None,
         root: false,

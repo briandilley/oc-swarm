@@ -14,7 +14,7 @@ use swarm_protocol::{
     PROGRAM_CONNECTIONS, SANDBOX_CONNECTIONS, SANDBOX_MODEL_REQUESTS, SANDBOX_QUESTIONS,
     SANDBOX_REQUESTS,
     streams::{self, CantOpen, End, Opener, Stream},
-    v1::{Author, FromSandbox, NetworkKind},
+    v1::{Author, FolderAuthor, FromSandbox, NetworkKind},
 };
 use tokio::{
     sync::{self, Semaphore, mpsc, watch},
@@ -60,9 +60,17 @@ pub struct Links {
     /// The same for all agent daemons.
     agent_models: Arc<Semaphore>,
     /// Whose name each sandbox got for commits.
-    authors: Mutex<HashMap<String, Option<Author>>>,
+    authors: Mutex<HashMap<String, Authors>>,
     /// Which network each sandbox should have.
     chosen: Mutex<HashMap<String, NetworkKind>>,
+}
+
+/// Whose name is in commits that are made in a sandbox.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Authors {
+    pub usual: Option<Author>,
+    /// In the folders of single sessions.
+    pub folders: Vec<FolderAuthor>,
 }
 
 /// A running sandbox as its backend describes it, whatever the server says.
@@ -73,7 +81,7 @@ pub struct Running {
     /// Whether it holds an agent daemon.
     pub agent: bool,
     /// For commits in there.
-    pub author: Option<Author>,
+    pub authors: Authors,
     /// What it really has, which can still be another one than it should have.
     pub network: NetworkKind,
     /// Whether it is a daemon that saves its logins right now, and stops after that.
@@ -165,25 +173,53 @@ impl Links {
     }
 
     /// Whether a sandbox has this name for commits already.
-    pub fn has_author(&self, id: &str, author: &Option<Author>) -> bool {
+    pub fn has_authors(&self, id: &str, wanted: &Authors) -> bool {
         let authors = self.authors.lock().unwrap_or_else(PoisonError::into_inner);
-        authors.get(id) == Some(author)
+        authors.get(id) == Some(wanted)
     }
 
     /// Saves in a sandbox whose name is in commits that are made there.
-    pub async fn write_author(self: &Arc<Self>, id: &str, author: Option<Author>) {
+    pub async fn write_authors(self: &Arc<Self>, id: &str, wanted: Authors) {
         let authors = || self.authors.lock().unwrap_or_else(PoisonError::into_inner);
         // First, so that a slow sandbox isn't asked again meanwhile.
-        authors().insert(id.into(), author.clone());
+        let before = authors().insert(id.into(), wanted.clone());
         let write = async {
             let sandbox = self.running(id).context(NOT_RUNNING)?;
-            let path = format!("{}/{GIT_AUTHOR}", sandbox.backend.folders(id).home);
-            match &author {
-                Some(author) => {
-                    agents::write(self, id, &path, git_settings(author).as_bytes()).await
-                }
-                None => agents::remove(self, id, &path).await,
+            let folders = sandbox.backend.folders(id);
+            let path = folders.at_home(GIT_AUTHOR);
+            // Git can only take what counts for one folder from a file of its own.
+            let (mut all, mut others) = (String::new(), Vec::new());
+            if let Some(author) = &wanted.usual {
+                all = git_settings(author);
             }
+            for one in &wanted.folders {
+                let (Some(author), true) = (&one.author, is_folder(&one.folder)) else {
+                    continue;
+                };
+                let settings = git_settings(author);
+                let known = others.iter().position(|other| *other == settings);
+                let number = known.unwrap_or_else(|| {
+                    others.push(settings);
+                    others.len() - 1
+                });
+                let (workspace, folder) = (&folders.workspace, &one.folder);
+                all += &format!(
+                    "[includeIf \"gitdir:{workspace}/{folder}/\"]\n\tpath = {path}-{number}\n"
+                );
+            }
+            for (number, settings) in others.iter().enumerate() {
+                let path = format!("{path}-{number}");
+                agents::write(self, id, &path, settings.as_bytes()).await?;
+            }
+            match all.is_empty() {
+                true => agents::remove(self, id, &path).await?,
+                false => agents::write(self, id, &path, all.as_bytes()).await?,
+            }
+            // At most one for each folder that there was.
+            for number in others.len()..before.map_or(0, |before| before.folders.len()) {
+                agents::remove(self, id, &format!("{path}-{number}")).await?;
+            }
+            Ok(())
         };
         let done: anyhow::Result<()> = write.await;
         // The disk may be full, for example.
@@ -410,6 +446,14 @@ pub(crate) async fn serve_programs(
     }
 }
 
+/// Whether the name can only be one, also in Git's settings.
+fn is_folder(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|one| one.is_ascii_alphanumeric() || one == b'-')
+}
+
 /// In the form that Git reads.
 fn git_settings(Author { name, email }: &Author) -> String {
     let quote = |text: &str| {
@@ -496,7 +540,7 @@ mod tests {
             owner: "riley".into(),
             backend: Arc::new(Hostile(Mutex::new(Some(theirs)))),
             agent,
-            author: None,
+            authors: Authors::default(),
             network: kind,
             ending: false,
         };

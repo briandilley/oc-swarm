@@ -966,6 +966,7 @@ impl Delegations {
             machine,
             sandbox: task.sandbox_id,
             git_connection: None,
+            git_account: None,
             ai_connection,
             model: task.model,
             prompt: NewPrompt {

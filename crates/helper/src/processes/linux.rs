@@ -141,6 +141,11 @@ fn descendants(of: Pid) -> Vec<Pid> {
     found
 }
 
+/// Who started it, unless that has ended.
+pub fn parent(process: Pid) -> Option<Pid> {
+    Pid::from_raw(parent_and_group(process)?.0)
+}
+
 fn parent_and_group(process: Pid) -> Option<(i32, i32)> {
     // The name comes first, in parentheses, and may itself contain anything.
     let status = fs::read(format!("/proc/{}/stat", number(process))).ok()?;

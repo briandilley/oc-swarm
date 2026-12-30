@@ -8,7 +8,7 @@ mod system;
 #[path = "processes/macos.rs"]
 mod system;
 
-pub use system::{Family, all, arguments, file, is_ours, is_system, name, own_file};
+pub use system::{Family, all, arguments, file, is_ours, is_system, name, own_file, parent};
 
 use rustix::process::{Signal, kill_process};
 

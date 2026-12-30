@@ -126,6 +126,8 @@ pub struct New {
     sandbox_id: Option<Uuid>,
     /// Lets a new sandbox use the person's own Git connection. Only for browsers.
     git_connection_id: Option<Uuid>,
+    /// Which of their accounts at GitHub it works with. This opens no sandbox to it.
+    git_account_id: Option<Uuid>,
     ai_connection_id: Uuid,
     model: String,
     text: String,
@@ -188,6 +190,7 @@ pub async fn create(
         machine: new.machine_id,
         sandbox: new.sandbox_id,
         git_connection: new.git_connection_id,
+        git_account: new.git_account_id,
         ai_connection: new.ai_connection_id,
         model: model(&new.model)?,
         prompt: NewPrompt {

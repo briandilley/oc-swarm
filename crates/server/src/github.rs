@@ -11,7 +11,7 @@ use time::OffsetDateTime;
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use reqwest::{
     Client, Method, RequestBuilder, Response, StatusCode,
-    header::{HeaderMap, LINK},
+    header::{HeaderMap, LINK, LOCATION},
     redirect,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::{providers::public_tls, token::Token, vault::Secret};
+use crate::{git::Rights, providers::public_tls, token::Token, vault::Secret};
 
 /// The only place where `git` and `gh` may send a login.
 pub const HOST: &str = "github.com";
@@ -361,6 +361,52 @@ impl GitHub {
 
     pub async fn account(&self, access: &Secret) -> Answer<Account> {
         read(self.api(Method::GET, "user")?.bearer_auth(access.reveal())).await
+    }
+
+    /// What the owner of a login may do with a repository, such as `alex/shop`.
+    pub async fn rights(&self, access: &Secret, name: &str) -> Answer<Rights> {
+        #[derive(Deserialize)]
+        struct Found {
+            private: bool,
+            #[serde(default)]
+            permissions: Permissions,
+        }
+        #[derive(Default, Deserialize)]
+        struct Permissions {
+            #[serde(default)]
+            push: bool,
+        }
+        let mut address = self.api.join(&format!("repos/{name}"));
+        // Once, because GitHub leads to the new name of one that was renamed.
+        for _ in 0..2 {
+            let at = address.map_err(|_| Failure::Unclear)?;
+            let request = self.api(Method::GET, at.as_str())?;
+            let answer = request.bearer_auth(access.reveal()).send().await;
+            let mut answer = answer.map_err(unclear)?;
+            if answer.status().is_redirection() {
+                let to = answer.headers().get(LOCATION);
+                let to = to.and_then(|to| at.join(to.to_str().ok()?).ok());
+                // The login is only for GitHub.
+                let to = to.filter(|to| to.origin() == self.api.origin());
+                address = Ok(to.ok_or(Failure::Unclear)?);
+                continue;
+            }
+            // Such as an organization that wants people to sign in there first.
+            if answer.status() == StatusCode::FORBIDDEN {
+                return Ok(Rights::None);
+            }
+            let found: Found = match body(&mut answer).await {
+                Ok(body) => parse(&body)?,
+                Err(Failure::Refused) => return Ok(Rights::None),
+                Err(failure) => return Err(failure),
+            };
+            return Ok(match found {
+                Found { permissions, .. } if permissions.push => Rights::Push,
+                Found { private: true, .. } => Rights::Read,
+                Found { private: false, .. } => Rights::Public,
+            });
+        }
+        Err(Failure::Unclear)
     }
 
     /// What the login of an account reaches, which is all that the account does. The newest changes

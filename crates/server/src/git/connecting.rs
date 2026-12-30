@@ -269,6 +269,11 @@ impl Inner {
             .bind(old.id)
             .execute(&mut *change)
             .await?;
+            sqlx::query("UPDATE sessions SET git_connection_id = $1 WHERE git_connection_id = $2")
+                .bind(id)
+                .bind(old.id)
+                .execute(&mut *change)
+                .await?;
             leave(&mut change, owner, Some(old.id)).await?;
             sqlx::query("DELETE FROM git_connections WHERE id = $1")
                 .bind(old.id)

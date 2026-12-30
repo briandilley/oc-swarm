@@ -943,9 +943,11 @@ impl Sandboxes {
             .map(|row| (row.machine_id, row.owner_id))
             .collect();
         let mut authors = git::authors_on(&self.pool, host).await?;
+        let mut folder_authors = git::folder_authors_on(&self.pool, host).await?;
         let waiting = waiting_for_update(&self.pool, host).await?;
         let describe = |row: Row| v1::Sandbox {
             author: authors.remove(&row.id),
+            folder_authors: folder_authors.remove(&row.id).unwrap_or_default(),
             id: row.id.to_string(),
             owner_id: row.owner_id.to_string(),
             machine_id: row.machine_id.to_string(),

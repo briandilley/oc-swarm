@@ -326,6 +326,14 @@ message Sandbox {
   // Missing if it uses `image` as it is, and for agent daemons. Older workers skip this and use
   // `image`, so the server never lets them make such a sandbox.
   optional bytes setup = 16;
+  // For commits in the folders of single sessions, where it is another one than above.
+  repeated FolderAuthor folder_authors = 17;
+}
+
+message FolderAuthor {
+  // In the workspace, without a slash.
+  string folder = 1;
+  Author author = 2;
 }
 
 message Author {

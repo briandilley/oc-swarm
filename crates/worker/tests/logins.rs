@@ -18,7 +18,7 @@ use swarm_protocol::{
     address::is_public,
     streams::{self, End, Stream},
     v1::{
-        self, Author, FromSandbox, Login, LoginRequest, Machine, Sandbox, Sandboxes,
+        self, Author, FolderAuthor, FromSandbox, Login, LoginRequest, Machine, Sandbox, Sandboxes,
         sandbox::Wanted,
     },
 };
@@ -61,6 +61,8 @@ struct Home {
     sandbox: Spec,
     login: Arc<Mutex<Login>>,
     asked: Asked,
+    /// Which repository, folder and account each of them named.
+    wanted: Asked,
     server: JoinSet<()>,
 }
 
@@ -105,6 +107,7 @@ impl Home {
             sandbox,
             login: Arc::default(),
             asked: Arc::default(),
+            wanted: Arc::default(),
             server: JoinSet::new(),
         };
         home.connect();
@@ -120,8 +123,9 @@ impl Home {
     fn connect(&mut self) {
         let (server, worker) = tokio::io::duplex(64 * 1024);
         let (login, asked) = (self.login.clone(), self.asked.clone());
+        let wanted = self.wanted.clone();
         let answer = move |mut stream: Stream| {
-            let (login, asked) = (login.clone(), asked.clone());
+            let (login, asked, wanted) = (login.clone(), asked.clone(), wanted.clone());
             async move {
                 let from: FromSandbox = streams::read(&mut stream).await.unwrap();
                 if from.models {
@@ -130,6 +134,8 @@ impl Home {
                 let request: LoginRequest = streams::read(&mut stream).await.unwrap();
                 let one = (from.sandbox_id, request.host, request.clone);
                 asked.lock().unwrap().push(one);
+                let one = (request.repository, request.folder, request.account);
+                wanted.lock().unwrap().push(one);
                 let login = login.lock().unwrap().clone();
                 streams::write(&mut stream, &login).await.unwrap();
             }
@@ -155,6 +161,19 @@ impl Home {
     }
 
     fn want_with(&self, author: Option<Author>, destinations: &[&str]) {
+        self.want_all(author, &[], destinations);
+    }
+
+    fn want_all(
+        &self,
+        author: Option<Author>,
+        folder_authors: &[(&str, Author)],
+        destinations: &[&str],
+    ) {
+        let one = |(folder, author): &(&str, Author)| FolderAuthor {
+            folder: (*folder).into(),
+            author: Some(author.clone()),
+        };
         let sandbox = Sandbox {
             id: self.sandbox.id.clone(),
             owner_id: self.sandbox.owner.clone(),
@@ -166,6 +185,7 @@ impl Home {
             cpu_millis: self.sandbox.cpu_millis,
             memory_mb: self.sandbox.memory_mb,
             author,
+            folder_authors: folder_authors.iter().map(one).collect(),
             ..Default::default()
         };
         self.keeper.want(Sandboxes {
@@ -459,6 +479,73 @@ async fn commits_have_the_chosen_name() {
     wait_for("Own\nalex@swarm.test\n").await;
     home.want(None);
     wait_for("Own\n").await;
+}
+
+#[tokio::test]
+async fn sessions_can_have_other_names_and_say_what_they_want_a_login_for() {
+    let home = Home::new().await;
+    let author = |name: &str| Author {
+        name: name.into(),
+        email: "alex@swarm.test".into(),
+    };
+    let (one, two) = (
+        "3f0c0000-0000-4000-8000-000000000001",
+        "3f0c0000-0000-4000-8000-000000000002",
+    );
+    // The last one can't get anything else into Git's settings.
+    let folders = [
+        (one, author("Work")),
+        (two, author("Play")),
+        ("x\"]\n[core]", author("Bad")),
+    ];
+    home.want_all(Some(author("Alex")), &folders, &[]);
+    let workspace = home.folders().workspace;
+    home.run(&format!(
+        "cd {workspace} && git init -q {one} && git init -q {two} && git init -q three"
+    ))
+    .await;
+    let name_in = async |folder: &str, expected: &str| {
+        let show = format!("git -C {workspace}/{folder} config user.name");
+        for _ in 0..100 {
+            if home.run(&show).await == format!("{expected}\n") {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{folder} should have {expected}");
+    };
+    name_in(one, "Work").await;
+    name_in(two, "Play").await;
+    name_in("three", "Alex").await;
+    home.want_all(Some(author("Alex")), &folders[..1], &[]);
+    name_in(two, "Alex").await;
+    name_in(one, "Work").await;
+    let left = home.run("ls -A ~ | grep swarm-git").await;
+    assert_eq!(left, ".swarm-git\n.swarm-git-0\n");
+
+    // The server hears the repository and the folder, whatever Git itself says.
+    home.give("ghu_first");
+    home.wanted.lock().unwrap().clear();
+    home.run(&format!(
+        "cd {workspace}/{one} && git remote add origin git@github.com:alex/shop.git &&
+         printf 'protocol=https\\nhost=github.com\\n\\n' | SWARM_GITHUB=work git credential fill"
+    ))
+    .await;
+    home.install_gh().await;
+    home.run(&format!(
+        "cd {workspace}/{one} && gh pr list; gh pr list -R alex/other"
+    ))
+    .await;
+    let wanted = home.wanted.lock().unwrap().clone();
+    let expected = [
+        ("", one, "work"),
+        ("alex/shop", one, ""),
+        ("alex/other", one, ""),
+    ];
+    let expected = expected.map(|(repository, folder, account)| {
+        (repository.to_owned(), folder.to_owned(), account.to_owned())
+    });
+    assert_eq!(wanted, expected);
 }
 
 /// It looks up its user before anything else.

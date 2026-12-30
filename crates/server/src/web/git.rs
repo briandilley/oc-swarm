@@ -17,7 +17,7 @@ use super::{
     request::{Body, Ids},
 };
 use crate::{
-    git::{Change, Connection, GitConnections, Now, Trouble},
+    git::{Change, Choices, Connection, GitConnections, Now, Trouble},
     github::{Form, Reach},
     identity::SignedIn,
     token::Token,
@@ -29,6 +29,7 @@ const PAGE: &str = "/git";
 pub fn router() -> Router<App> {
     Router::new()
         .route("/git-connections", get(list).post(begin))
+        .route("/git-connections/for", get(choices))
         .route(
             "/git-connections/new",
             get(connecting).post(connect).delete(stop_connecting),
@@ -57,6 +58,23 @@ async fn list(
     by: SignedIn,
 ) -> Result<Json<Vec<Connection>>, Problem> {
     Ok(Json(git.list(&by).await?))
+}
+
+#[derive(Deserialize)]
+struct Wanted {
+    repository: String,
+    /// A personal one, if the session begins there.
+    sandbox: Option<Uuid>,
+}
+
+/// Which accounts fit a repository, before a session begins with it.
+async fn choices(
+    State(git): State<GitConnections>,
+    by: SignedIn,
+    Query(wanted): Query<Wanted>,
+) -> Result<Json<Choices>, Problem> {
+    let choices = git.choices(&by, &wanted.repository, wanted.sandbox).await?;
+    Ok(Json(choices))
 }
 
 /// How far the person is with connecting an account, or `null`.

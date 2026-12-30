@@ -17,7 +17,7 @@ use std::net::Ipv4Addr;
 /// server and agent daemons say to each other. Daemons and helpers come with the worker, so this
 /// one number says what all of them know. Which worker a daemon needs at least is in
 /// `agent/label.mjs`, and doesn't rise with this.
-pub const PROTOCOL_VERSION: u32 = 47;
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// In place of that number, from a worker that only asks for the server's version before it joins. No server
 /// ever lets it in, so older ones refuse it too.

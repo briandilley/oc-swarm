@@ -4,7 +4,7 @@
 
 use std::{
     convert::Infallible,
-    env::{join_paths, split_paths, var, var_os},
+    env::{current_dir, join_paths, split_paths, var, var_os},
     ffi::{OsStr, OsString},
     fs::{self, Permissions},
     io,
@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use rustix::process::geteuid;
+use rustix::process::{geteuid, getpid};
 use swarm_protocol::{
     LOGINS, NOT_APPROVED, PROXY_PORT,
     streams::{read, write},
@@ -26,7 +26,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::{Around, around, own_programs, programs};
+use crate::{Around, around, own_programs, processes, programs, workspace};
 
 pub const GIT: &str = "git-login";
 pub const GH: &str = "gh";
@@ -49,6 +49,10 @@ const PAUSE: Duration = Duration::from_millis(250);
 /// It only explains why something won't work, so nobody waits long for that.
 const LOOK_TIME_LIMIT: Duration = Duration::from_secs(5);
 const LONGEST_HEAD: usize = 4096;
+/// Someone chooses one of several accounts with this, in the sandbox.
+const ACCOUNT: &str = "SWARM_GITHUB";
+/// A shell and `git` are between us and the program that knows the address.
+const MOST_PARENTS: usize = 5;
 
 pub const NO_HELPER: &str =
     "This sandbox isn't connected to OpenCode Swarm right now. Try again shortly.";
@@ -190,7 +194,7 @@ pub async fn git(action: Option<OsString>) -> io::Result<()> {
     if protocol != "https" {
         return Ok(());
     }
-    match ask(&host).await {
+    match ask(&host, repository_of_git()).await {
         Ok(login) if !login.password.is_empty() => {
             let (name, password, until) = (login.username, login.password, login.expires_at);
             println!("username={name}\npassword={password}\npassword_expiry_utc={until}");
@@ -219,7 +223,8 @@ pub async fn gh(arguments: Vec<OsString>) -> io::Result<Infallible> {
         eprintln!("OpenCode Swarm: {NO_API}");
     }
     if needs_login(&arguments) && !has_own(&real) {
-        match ask(GITHUB).await {
+        let repository = repository_in(&arguments).or_else(repository_here);
+        match ask(GITHUB, repository).await {
             Ok(login) if !login.password.is_empty() => {
                 command.env("GH_TOKEN", login.password);
             }
@@ -282,14 +287,136 @@ fn has_own(gh: &Path) -> bool {
     given.iter().any(|one| !one.is_empty()) || find.status().is_ok_and(|status| status.success())
 }
 
+/// What `git` needs the login for. Git only says the host, unless its settings are changed, and then it
+/// wouldn't find logins any more that people saved themselves. But one of the programs that lead here was
+/// started with the whole address.
+fn repository_of_git() -> Option<String> {
+    let mut process = getpid();
+    for _ in 0..MOST_PARENTS {
+        process = processes::parent(process)?;
+        let words = processes::arguments(process);
+        let mut words = words.iter().map(|word| String::from_utf8_lossy(word));
+        if let Some(found) = words.find_map(|word| repository_at(&word)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// What someone told `gh` to work with, in one of the ways that it knows.
+fn repository_in(arguments: &[OsString]) -> Option<String> {
+    let words: Vec<_> = arguments.iter().filter_map(|one| one.to_str()).collect();
+    let mut chosen = words.iter().enumerate().filter_map(|(at, word)| {
+        if ["-R", "--repo"].contains(word) {
+            return words.get(at + 1).copied();
+        }
+        word.strip_prefix("--repo=")
+            .or_else(|| word.strip_prefix("-R"))
+    });
+    let given = var("GH_REPO").ok().filter(|one| !one.is_empty());
+    if let Some(chosen) = chosen.next().or(given.as_deref()) {
+        return repository_named(chosen);
+    }
+    if let Some(found) = words.iter().find_map(|word| repository_at(word)) {
+        return Some(found);
+    }
+    match words.as_slice() {
+        // Such as `gh api repos/alex/shop/issues`.
+        ["api", rest @ ..] => rest.iter().find_map(|word| {
+            let word = word.strip_prefix('/').unwrap_or(word);
+            first_two(word.strip_prefix("repos/")?)
+        }),
+        // Such as `gh repo clone alex/shop`.
+        ["repo", _, rest @ ..] => {
+            let mut rest = rest.iter().filter(|word| !word.starts_with('-'));
+            rest.find_map(|word| repository_named(word))
+        }
+        _ => None,
+    }
+}
+
+/// The one that this folder is a copy of.
+fn repository_here() -> Option<String> {
+    let mut git = Command::new("git");
+    git.args(["config", "--get-regexp", r"^remote\..*\.url$"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    let said = git.output().ok()?.stdout;
+    let said = String::from_utf8_lossy(&said);
+    let all: Vec<_> = said
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter_map(|(name, address)| Some((name, repository_at(address)?)))
+        .collect();
+    // Someone's own copy comes first, because that is where they push.
+    let first = ["remote.origin.url", "remote.upstream.url"];
+    let mut first = first
+        .iter()
+        .filter_map(|name| all.iter().find(|one| one.0 == *name));
+    first.next().or(all.first()).map(|(_, found)| found.clone())
+}
+
+/// In an address at GitHub, also one for SSH.
+fn repository_at(address: &str) -> Option<String> {
+    let rest = match address.split_once("://") {
+        Some(("https" | "http" | "ssh" | "git", rest)) => rest,
+        Some(_) => return None,
+        // Such as `git@github.com:alex/shop.git`.
+        None => address.strip_prefix("git@")?,
+    };
+    let (host, path) = rest.split_once(['/', ':'])?;
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    host.eq_ignore_ascii_case(GITHUB).then(|| first_two(path))?
+}
+
+/// In what `gh` takes as the name of a repository.
+fn repository_named(name: &str) -> Option<String> {
+    if let Some(found) = repository_at(name) {
+        return Some(found);
+    }
+    match name.split('/').collect::<Vec<_>>().as_slice() {
+        [_, _] => first_two(name),
+        [host, owner, name] if host.eq_ignore_ascii_case(GITHUB) => {
+            first_two(&format!("{owner}/{name}"))
+        }
+        _ => None,
+    }
+}
+
+fn first_two(path: &str) -> Option<String> {
+    let mut parts = path.split(['/', '?', '#']);
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let is_name = |part: &str| {
+        let fits = |one: u8| one.is_ascii_alphanumeric() || b"-_.".contains(&one);
+        !part.is_empty() && part.len() <= 100 && part.bytes().all(fits)
+    };
+    (is_name(owner) && is_name(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// The one that a session has in a workspace that it shares with others.
+fn folder() -> Option<String> {
+    let here = current_dir().ok()?;
+    let real = fs::canonicalize(workspace());
+    let real = real.as_deref().unwrap_or(workspace());
+    let inside = here
+        .strip_prefix(workspace())
+        .or_else(|_| here.strip_prefix(real));
+    let first = inside.ok()?.components().next()?;
+    Some(first.as_os_str().to_str()?.to_owned())
+}
+
 /// Asks the server, through the helper that serves this sandbox and the worker.
-async fn ask(host: &str) -> io::Result<Login> {
+async fn ask(host: &str, repository: Option<String>) -> io::Result<Login> {
     let answer = timeout(TIME_LIMIT, async {
         let mut stream = connect().await?;
         reach(&mut stream, LOGINS).await?;
         let request = LoginRequest {
             host: host.into(),
             clone: var("SWARM_CLONE").unwrap_or_default(),
+            repository: repository.unwrap_or_default(),
+            folder: folder().unwrap_or_default(),
+            account: var(ACCOUNT).unwrap_or_default(),
         };
         write(&mut stream, &request).await?;
         read::<Login>(&mut stream).await
@@ -357,6 +484,43 @@ async fn connect() -> io::Result<UnixStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_repository_is_found_in_what_people_write() {
+        for (line, expected) in [
+            ("pr list -R alex/shop", Some("alex/shop")),
+            ("pr list --repo=github.com/alex/shop", Some("alex/shop")),
+            (
+                "pr view https://github.com/alex/shop/pull/3",
+                Some("alex/shop"),
+            ),
+            ("api repos/alex/shop/issues?state=all", Some("alex/shop")),
+            ("api -X POST /repos/alex/shop/issues", Some("alex/shop")),
+            ("api repos/{owner}/{repo}/issues", None),
+            ("api user", None),
+            ("repo clone alex/shop there", Some("alex/shop")),
+            ("repo view", None),
+            ("pr checkout alex/new-cart", None),
+            ("pr list -R git.example/alex/shop", None),
+        ] {
+            let words: Vec<_> = line.split_whitespace().map(OsString::from).collect();
+            assert_eq!(repository_in(&words).as_deref(), expected, "{line}");
+        }
+        for (address, expected) in [
+            ("https://github.com/alex/shop", Some("alex/shop")),
+            ("https://alex@GitHub.com/alex/shop.git", Some("alex/shop")),
+            ("git@github.com:alex/shop.git", Some("alex/shop")),
+            ("ssh://git@github.com/alex/shop.git", Some("alex/shop")),
+            ("https://github.com.example/alex/shop", None),
+            ("https://github.com/alex", None),
+            ("https://github.com/alex/shop%0a", None),
+            ("file:///github.com/alex/shop", None),
+            ("origin", None),
+            ("", None),
+        ] {
+            assert_eq!(repository_at(address).as_deref(), expected, "{address}");
+        }
+    }
 
     #[test]
     fn gh_only_asks_when_it_may_need_a_login() {

@@ -70,6 +70,8 @@ pub struct NewSession {
     pub sandbox: Option<Uuid>,
     /// A Git connection that the new sandbox may use.
     pub git_connection: Option<Uuid>,
+    /// The account at GitHub that it works with, if its owner chose one.
+    pub git_account: Option<Uuid>,
     pub ai_connection: Uuid,
     pub model: String,
     pub prompt: NewPrompt,
@@ -311,6 +313,10 @@ impl Sessions {
         if let Some(session) = self.with_prompt(by, new.prompt.id).await? {
             return Ok(Ok(session));
         }
+        let account = match self.account_for(by, new).await? {
+            Ok(account) => account,
+            Err(denied) => return Ok(Err(denied)),
+        };
         let mut change = self.pool.begin().await?;
         if new.task.is_some() {
             delegations::wait_briefly(&mut change).await?;
@@ -385,12 +391,14 @@ impl Sessions {
                  RETURNING id)
              INSERT INTO sessions (id, owner_id, agent_id, machine_id, machine_name, sandbox_id,
                  folder, ai_connection_id, model, repository, branch, clone, waits_for,
-                 waits_since, title, app_session)
+                 waits_since, title, app_session, git_connection_id)
              SELECT $11, $2, id, $4, $5, $6, $12, $7, $8, $9, $10,
                  CASE WHEN $9 IS NOT NULL THEN 'waiting' END, $13,
                  CASE WHEN $13 IS NOT NULL THEN now() END,
                  -- Its owner knows it by that. All others get one from the AI later.
-                 coalesce((SELECT title FROM delegation_tasks WHERE id = $14), ''), $15
+                 coalesce((SELECT title FROM delegation_tasks WHERE id = $14), ''), $15,
+                 -- It may have been disconnected just now.
+                 (SELECT id FROM git_connections WHERE id = $16 AND owner_id = $2 FOR KEY SHARE)
              FROM agent",
         )
         .bind(host)
@@ -408,6 +416,7 @@ impl Sessions {
         .bind(waits)
         .bind(new.task)
         .bind(&new.app_session)
+        .bind(account)
         .execute(&mut *change)
         .await?;
         // The change holds its host, so nobody changes the machine meanwhile.
@@ -439,6 +448,40 @@ impl Sessions {
         change.commit().await?;
         self.sandboxes.hosts.sync(host);
         Ok(Ok(id))
+    }
+
+    /// Which account at GitHub a new session works with. Nothing if it makes no difference.
+    async fn account_for(
+        &self,
+        by: &SignedIn,
+        new: &NewSession,
+    ) -> sqlx::Result<Result<Option<Uuid>, Denied>> {
+        let git = self.clones.git();
+        if let Some(chosen) = new.git_account.or(new.git_connection) {
+            let has = git.has(by, chosen).await?;
+            return Ok(has.then_some(Some(chosen)).ok_or(Denied::Missing));
+        }
+        let Some(repository) = &new.repository else {
+            return Ok(Ok(None));
+        };
+        let choices = git.choices(by, &repository.address, new.sandbox).await?;
+        if !choices.is_unclear() {
+            return Ok(Ok(choices.chosen));
+        }
+        // The app for phones can't ask, and an agent hears no names.
+        if new.app_session.is_some() {
+            return Ok(Ok(choices.first()));
+        }
+        if new.task.is_some() {
+            return Ok(Denied::unavailable(
+                "Several of your owner's GitHub accounts reach this repository. They have to choose one.",
+            ));
+        }
+        let names: Vec<_> = choices.accounts.iter().map(|one| &*one.account).collect();
+        Ok(Err(Denied::Unavailable(format!(
+            "Several of your GitHub accounts reach this repository: {}. Choose the one that this session works with.",
+            names.join(", ")
+        ))))
     }
 
     /// Continues one of the person's own sessions. It starts its sandbox if needed. Does

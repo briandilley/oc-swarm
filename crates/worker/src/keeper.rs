@@ -29,7 +29,7 @@ use crate::{
     backend::{Backend, Condition, Failure, Found, MadeFrom, Problems, Spec},
     budget::{Budget, Place},
     claude::Claude,
-    links::{Links, NOT_RUNNING, Running, has_to_close},
+    links::{Authors, Links, NOT_RUNNING, Running, has_to_close},
     meter::Meter,
     network::Network,
     programs::{self, AgentPrograms, Sum},
@@ -486,7 +486,7 @@ impl Work {
         let running = self.running.borrow().clone();
         self.links.keep_only(&running.keys().cloned().collect());
         self.daemons.retain(|id, _| running.contains_key(id));
-        for (id, Running { agent, author, .. }) in running {
+        for (id, Running { agent, authors, .. }) in running {
             if agent {
                 // It would start again just before its container stops.
                 if self.is_ending(&id) {
@@ -498,12 +498,12 @@ impl Work {
                     work.spawn(agents::keep_running(links, id.clone(), daemon));
                     work
                 });
-            } else if !self.links.is_connected(&id) || !self.links.has_author(&id, &author) {
+            } else if !self.links.is_connected(&id) || !self.links.has_authors(&id, &authors) {
                 let links = self.links.clone();
                 // They log what goes wrong, and the next look tries again.
                 self.connecting.spawn(async move {
                     if links.connect(&id).await.is_ok() {
-                        links.write_author(&id, author).await;
+                        links.write_authors(&id, authors).await;
                     }
                 });
             }
@@ -736,7 +736,10 @@ impl Work {
                     owner: owner.clone(),
                     backend: backend.clone(),
                     agent: sandbox.agent.is_some(),
-                    author: sandbox.author.clone(),
+                    authors: Authors {
+                        usual: sandbox.author.clone(),
+                        folders: sandbox.folder_authors.clone(),
+                    },
                     network: has,
                     ending: false,
                 };

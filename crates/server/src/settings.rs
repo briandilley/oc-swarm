@@ -105,7 +105,7 @@ pub struct Settings {
 
     /// Socket of the container that has GitHub's own `gh`. Without it, nobody can connect GitHub with a
     /// code, and logins from there can't be renewed
-    #[arg(long, env = "SWARM_GITHUB")]
+    #[arg(long, env = "SWARM_GITHUB_SOCKET")]
     pub github: Option<PathBuf>,
 
     #[command(subcommand)]

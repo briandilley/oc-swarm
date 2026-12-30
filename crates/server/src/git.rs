@@ -8,6 +8,7 @@
 //! People connect an account with a short code, and `gh` beside the server gets its logins. Those who
 //! connected before that have an app of their own at GitHub, which goes on until they connect again.
 
+mod choosing;
 mod connecting;
 
 use std::{
@@ -29,6 +30,7 @@ use tokio::{
 use url::Url;
 use uuid::Uuid;
 
+pub use choosing::{Choices, Rights};
 pub use connecting::Now;
 
 use connecting::Connecting;
@@ -75,6 +77,7 @@ struct Inner {
     keeper: Keeper,
     /// Who is at GitHub with a code, or was. One for each person.
     connecting: Mutex<HashMap<Uuid, Connecting>>,
+    known: Mutex<choosing::Known>,
     /// Where people may open this server, the main address first.
     addresses: Vec<Url>,
     /// Whoever uses or changes the login of a connection takes a turn. Each of them can get a
@@ -226,6 +229,7 @@ impl GitConnections {
             github: GitHub::new()?,
             keeper,
             connecting: Mutex::default(),
+            known: Mutex::default(),
             addresses,
             turns: Mutex::default(),
             cloning: Mutex::default(),
@@ -579,16 +583,14 @@ impl GitConnections {
         if !request.host.eq_ignore_ascii_case(github::HOST) {
             return Ok(nothing);
         }
-        let connection: Option<Uuid> = sqlx::query_scalar(
-            "SELECT c.id FROM git_access a JOIN git_connections c ON c.id = connection_id
-             WHERE sandbox_id = $1 AND host_id = $2 AND provider = $3 AND account IS NOT NULL
-             ORDER BY usual DESC, created_at LIMIT 1",
-        )
-        .bind(sandbox)
-        .bind(host)
-        .bind(GITHUB)
-        .fetch_optional(&self.0.pool)
-        .await?;
+        let problem = |problem: &str| v1::Login {
+            problem: problem.into(),
+            ..Default::default()
+        };
+        let connection = match self.pick(host, sandbox, request).await? {
+            Ok(connection) => connection,
+            Err(why) => return Ok(problem(why)),
+        };
         let current = if let Some(connection) = connection {
             self.0.clone().current(connection, Some(sandbox)).await?
         } else if self.0.what_clones(sandbox, &request.clone).is_some() {
@@ -606,10 +608,6 @@ impl GitConnections {
             login.await?
         } else {
             return Ok(nothing);
-        };
-        let problem = |problem: &str| v1::Login {
-            problem: problem.into(),
-            ..Default::default()
         };
         Ok(match current {
             Some(Current::Login(login, ends_at)) => v1::Login {
@@ -1538,7 +1536,8 @@ pub async fn allow_in(
 ) -> sqlx::Result<bool> {
     let allowed = sqlx::query(
         "INSERT INTO git_choices (connection_id, sandbox_id, allowed)
-         SELECT id, $2, true FROM git_connections WHERE id = $1 AND owner_id = $3",
+         SELECT id, $2, true FROM git_connections
+         WHERE id = $1 AND owner_id = $3 AND confirmed",
     )
     .bind(connection)
     .bind(sandbox)
@@ -1551,16 +1550,41 @@ pub async fn allow_in(
 /// Whose name is in commits that are made in the sandboxes on a host.
 pub async fn authors_on(pool: &PgPool, host: Uuid) -> sqlx::Result<HashMap<Uuid, v1::Author>> {
     let found: Vec<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT sandbox_id, author_name, author_email
-         FROM git_access JOIN git_connections c ON c.id = connection_id
-         WHERE host_id = $1 AND account IS NOT NULL ORDER BY usual, created_at DESC",
+        "SELECT a.sandbox_id, author_name, author_email
+         FROM git_access a JOIN git_connections c ON c.id = connection_id
+         WHERE host_id = $1 AND account IS NOT NULL
+         ORDER BY EXISTS (SELECT 1 FROM sessions s WHERE s.sandbox_id = a.sandbox_id
+             AND folder IS NULL AND git_connection_id = c.id), usual, created_at DESC",
     )
     .bind(host)
     .fetch_all(pool)
     .await?;
-    // The last one of each sandbox counts, which is the usual one, or else the oldest.
+    // The last one of each sandbox counts: that of its only session, the usual one, or else the oldest.
     let author = |(sandbox, name, email)| (sandbox, v1::Author { name, email });
     Ok(found.into_iter().map(author).collect())
+}
+
+/// The same for the folders of sessions that share a sandbox, if they have an account of their own.
+pub async fn folder_authors_on(
+    pool: &PgPool,
+    host: Uuid,
+) -> sqlx::Result<HashMap<Uuid, Vec<v1::FolderAuthor>>> {
+    let found: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT a.sandbox_id, folder, author_name, author_email
+         FROM git_access a JOIN git_connections c ON c.id = connection_id
+             JOIN sessions s ON s.sandbox_id = a.sandbox_id AND s.git_connection_id = c.id
+         WHERE host_id = $1 AND account IS NOT NULL AND folder IS NOT NULL ORDER BY s.id",
+    )
+    .bind(host)
+    .fetch_all(pool)
+    .await?;
+    let mut all: HashMap<Uuid, Vec<v1::FolderAuthor>> = HashMap::new();
+    for (sandbox, folder, name, email) in found {
+        let author = Some(v1::Author { name, email });
+        let one = v1::FolderAuthor { folder, author };
+        all.entry(sandbox).or_default().push(one);
+    }
+    Ok(all)
 }
 
 /// Its owner has to sign in at the Git host again.

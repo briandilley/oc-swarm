@@ -905,9 +905,9 @@ const BEFORE: &str = "
     DROP TABLE left_folders;
     DROP INDEX sessions_sandbox;
     ALTER TABLE deleted_sessions DROP COLUMN folder;
-    ALTER TABLE sessions DROP COLUMN folder;
+    ALTER TABLE sessions DROP COLUMN folder, DROP COLUMN git_connection_id;
     ALTER TABLE sandboxes DROP COLUMN personal;
-    DELETE FROM _sqlx_migrations WHERE version IN (27, 35)";
+    DELETE FROM _sqlx_migrations WHERE version IN (27, 35, 98, 99)";
 
 #[tokio::test]
 async fn sessions_from_before_keep_their_own_sandboxes() {

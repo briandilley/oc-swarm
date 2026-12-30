@@ -57,6 +57,12 @@ pub const OWN: &[&str] = &[
     "POST /api/device-requests/find",
     "GET /api/git-connections",
     "POST /api/git-connections",
+    // Only their own code, and an account of their own.
+    "GET /api/git-connections/new",
+    "POST /api/git-connections/new",
+    "DELETE /api/git-connections/new",
+    // Only looks among their own accounts, also if they name someone else's sandbox.
+    "GET /api/git-connections/for",
     // Which account someone came back with goes by a cookie, see `accounts.rs`.
     "GET /api/linked-account",
     "POST /api/linked-account",
