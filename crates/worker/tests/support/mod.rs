@@ -508,6 +508,17 @@ impl Helper {
         Self::finish(self.0.open().await.unwrap(), script).await
     }
 
+    /// Like [`Self::shell`], as an agent or a person runs it.
+    pub async fn shell_for_people(&self, script: &str) -> (String, String, i32) {
+        let mut stream = self.0.open().await.unwrap();
+        let run = Run {
+            finds_own_programs: true,
+            ..run_shell(script)
+        };
+        send(&mut stream, helper_request::Body::Run(run)).await;
+        Self::rest(stream).await
+    }
+
     /// Like [`Self::shell`], for a script that uses up all memory.
     pub async fn use_up_memory(&self, script: &str) -> (String, String, i32) {
         Self::rest_within(self.start(script).await, OUT_OF_MEMORY_TIMEOUT).await
@@ -555,10 +566,14 @@ async fn send(stream: &mut Stream, request: helper_request::Body) {
 }
 
 fn shell(script: &str) -> helper_request::Body {
-    helper_request::Body::Run(Run {
+    helper_request::Body::Run(run_shell(script))
+}
+
+fn run_shell(script: &str) -> Run {
+    Run {
         command: ["sh", "-c", script].map(String::from).into(),
         ..Default::default()
-    })
+    }
 }
 
 /// Returns nothing if the stream was cut off.

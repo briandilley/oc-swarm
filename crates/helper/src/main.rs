@@ -223,12 +223,7 @@ fn environment(for_people: bool) -> Vec<(OsString, OsString)> {
     let models = (around() != Around::Others).then(models::address);
     let daemon = DAEMON_SOCKET.get();
     let daemon = daemon.map(|socket| (AGENT_SOCKET.into(), socket.into()));
-    let own = if for_people {
-        own_programs::folders()
-    } else {
-        Vec::new()
-    };
-    let all = logins::environment(own).into_iter();
+    let all = logins::environment(for_people).into_iter();
     let all = all.chain(own_programs::language().filter(|_| for_people));
     #[cfg(target_os = "macos")]
     let all = all.chain(confined::environment());

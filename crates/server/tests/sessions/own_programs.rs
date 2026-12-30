@@ -28,7 +28,7 @@ async fn only_commands_of_agents_and_people_find_programs_in_the_home_folder() {
     let (_, mut page) = Page::new(riley, &sandbox).await;
     let shown = page.run(riley, "hello").await;
     assert!(shown.contains("hello from home"), "{shown}");
-    let after = place.stored(&session).await;
+    let after = place.stored(id(&session)).await;
     place.prompt(&session, "shell: hello").await;
     let entries = allowed_turn(&place, &session, after).await;
     let entries = json!(entries).to_string();
@@ -55,7 +55,7 @@ async fn only_commands_of_agents_and_people_find_programs_in_the_home_folder() {
         .await
         .ended()
         .await;
-    assert_eq!(place.home.inside(&sandbox, planted).await, "status\n");
+    assert_eq!(place.home.inside(&sandbox, planted).await, "status");
 }
 
 /// Images that say nothing about a language would show letters as question marks.
@@ -73,5 +73,5 @@ async fn commands_know_a_language_if_the_image_has_one() {
             "[ -e /usr/lib/locale/C.utf8 ] && echo C.UTF-8 || echo none",
         )
         .await;
-    assert_eq!(said.output().await, expected);
+    assert_eq!(said.output().await.trim(), expected);
 }
