@@ -206,22 +206,21 @@ test("Riley sees their site next to a session", async () => {
   await expect(panel.getByText("The agent has your prompt.")).toBeVisible()
   expect(prompts).toEqual([expect.stringContaining("Start this project's development server")])
   await expect(chat.getByRole("article", { name: "Your prompt" })).toHaveCount(2)
-  // Led here before anything runs, it still asks later, although Riley has read the warning.
-  await page.goto(`${swarm.url}${session}?preview`)
-  await expect(panel.getByText("Nothing is running yet.")).toBeVisible({ timeout: 15_000 })
-  await riley.serves(garden)
-  await press("Show port 3000")
-  await dialog.getByRole("button", { name: "Open preview" }).click({ timeout: 15_000 })
-  await expect(works).toBeVisible({ timeout: 15_000 })
-  await press("Close preview")
-  await riley.runs(garden, "pkill nc")
-  await press("Show preview")
-  await expect(panel.getByText("Nothing is running yet.")).toBeVisible({ timeout: 15_000 })
   // It runs again, and still nothing opens by itself.
   await riley.serves(garden)
   await expect(panel.getByRole("button", { name: "Show port 3000" })).toBeVisible({ timeout: 15_000 })
   await expect(page.locator("iframe")).toHaveCount(0)
   await press("Show port 3000")
+  await expect(works).toBeVisible({ timeout: 15_000 })
+
+  // Led here before anything runs, it still asks later, although Riley has read the warning.
+  await riley.runs(garden, "pkill nc")
+  await expect(panel.getByText("Nothing answers on port 3000 now")).toBeVisible({ timeout: 15_000 })
+  await page.goto(`${swarm.url}${session}?preview`)
+  await expect(panel.getByText("Nothing is running yet.")).toBeVisible({ timeout: 15_000 })
+  await riley.serves(garden)
+  await press("Show port 3000")
+  await dialog.getByRole("button", { name: "Open preview" }).click({ timeout: 15_000 })
   await expect(works).toBeVisible({ timeout: 15_000 })
 
   await page.close()

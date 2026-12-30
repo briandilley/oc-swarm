@@ -12,7 +12,7 @@ test("it says what is missing, and nothing if the page can show the site", () =>
   const now = { endedBecause: null, state: "idle" } as const
   assert.equal(whyNoPreview(now, true), undefined)
   assert.match(whyNoPreview(now, undefined)![1], /too old.*\/swarm-ports/)
-  assert.match(whyNoPreview(now, false)![1], /has a domain.*\/swarm-ports/)
+  assert.match(whyNoPreview(now, false)![1], /can't show previews yet.*\/swarm-ports/)
   assert.deepEqual(whyNoPreview({ ...now, endedBecause: "The sandbox was deleted." }, true), ["No preview", "The sandbox was deleted."])
   for (const state of ["cloning", "notCloned"] as const) assert.match(whyNoPreview({ ...now, state }, true)![1], /no repository yet/)
 })

@@ -11,6 +11,6 @@ export function whyNoPreview(now: Pick<OpenSession, "endedBecause" | "state">, s
   const why =
     shows === undefined
       ? "This server is too old for that. Its administrator has to update it."
-      : "This server has a domain, and previews need another one. An administrator has to set that up."
+      : "This server can't show previews yet. If it has a domain, they need another one, which an administrator has to set up."
   return ["No previews yet", `${why} To use a port on this computer instead, run /swarm-ports.`]
 }

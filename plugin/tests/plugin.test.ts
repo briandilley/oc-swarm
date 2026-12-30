@@ -2878,6 +2878,8 @@ test("Alex uses ports of a sandbox on the laptop, and only until they close", as
 })
 
 test("Alex gets from a remote session to its site, and sees the address too", async () => {
+  // Otherwise it has no ports for previews.
+  await swarm.restart({ SWARM_URL: swarm.url, SWARM_PREVIEW_PORTS: "0,0,0,0" })
   swarm.title = "A site"
   const session = await startSession(await work(), "Done")
   await until(session, ({ title }) => title === "A site")
@@ -2887,7 +2889,7 @@ test("Alex gets from a remote session to its site, and sees the address too", as
   await signIn(terminal)
   await terminal.escape()
   await terminal.command("/swarm-preview")
-  await terminal.shows("This shows the site of a remote session, once its agent has a prompt.")
+  await terminal.shows("This shows the site of a remote session")
   await openSession(terminal, "A site")
   const page = `/sessions/${session}?preview`
   await terminal.command("/swarm-preview")
@@ -2918,6 +2920,13 @@ test("Alex gets from a remote session to its site, and sees the address too", as
   await terminal.escape()
   const { state } = await alex("GET", `/sessions/${session}`)
   assert.equal(state, "idle")
+
+  // The same server without them says so instead.
+  await swarm.restart({ SWARM_URL: swarm.url })
+  await openSession(terminal, "A site")
+  await terminal.command("/swarm-preview")
+  await terminal.shows("No previews yet")
+  await terminal.shows("This server can't show previews yet.")
   await terminal.close()
 })
 

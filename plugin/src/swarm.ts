@@ -82,6 +82,8 @@ export const AGENTS = "oc-swarm.agents"
 /** The command that shows what an agent asks. */
 export const ANSWER = "oc-swarm.answer"
 
+/** How long an address can be in a dialog of the usual width. */
+const FITS = 50
 const SYSTEMS = { linux: "Linux", windows: "Windows", macos: "macOS" }
 const NETWORKS = { normal: "Normal network", proxy: "Through the proxy" }
 const STATES = { online: "Online", draining: "Draining, no new work", offline: "Offline" }
@@ -1142,13 +1144,19 @@ export class Swarm {
   /** Offers a page of the server for what OpenCode can't do. */
   private async openPage(path: string, say: { title: string; why: string; what: string; then: string }) {
     const page = this.server + path
-    const open = await this.context.ui.dialog.confirm({
+    const { dialog } = this.context.ui
+    // Addresses only work in one piece, and some people copy them to another computer.
+    const widen = () => page.length > FITS && dialog.set({ size: "xlarge" })
+    const asked = dialog.confirm({
       title: say.title,
       message: [say.why, page, say.then].filter(Boolean).join("\n\n"),
       label: { confirm: "Open in browser", cancel: "Cancel" },
     })
-    if (open && !(await openInBrowser(page)))
-      await this.tell("The browser didn't open", `Open ${page} yourself, and ${say.what}. ${say.then}`.trim())
+    widen()
+    if (!(await asked) || (await openInBrowser(page))) return
+    const told = this.tell("The browser didn't open", `Open ${page} yourself, and ${say.what}. ${say.then}`.trim())
+    widen()
+    await told
   }
 
   private async chooseConnection(
