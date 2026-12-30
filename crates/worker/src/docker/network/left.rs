@@ -21,7 +21,10 @@ use futures_util::future::join_all;
 use tokio::{runtime::Handle, sync::Notify, task::JoinSet, time::timeout};
 
 use super::{
-    super::{ANSWER_TIMEOUT, SANDBOX, is_missing, setup::setting_up},
+    super::{
+        ANSWER_TIMEOUT, SANDBOX, device, is_missing,
+        setup::{SETUP, left_unfinished, setting_up},
+    },
     CHECK, HOST, Network, image,
 };
 
@@ -113,6 +116,8 @@ impl Network {
             return self.remove_if_unused(api).await.into_iter().collect();
         }
         let removed = containers.into_iter().map(|id| async move {
+            // Only a script has one, left if the worker ended before that could start.
+            device::remove(api, &id).await;
             let options = RemoveContainerOptions {
                 force: true,
                 v: true,
@@ -124,7 +129,12 @@ impl Network {
         let mut left = join_all(removed).await;
         // Without force, so Docker keeps an image that a container uses.
         let removed = images.into_iter().map(|id| async move {
-            let removed = api.remove_image(&id, None::<RemoveImageOptions>, None);
+            let options = RemoveImageOptions {
+                // The image below it may be somebody else's.
+                noprune: true,
+                ..Default::default()
+            };
+            let removed = api.remove_image(&id, Some(options), None);
             try_to(format!("image {id}"), removed).await
         });
         left.extend(join_all(removed).await);
@@ -133,7 +143,7 @@ impl Network {
         left
     }
 
-    /// The IDs of containers and images.
+    /// The IDs of containers, and the IDs or names of images.
     async fn find_left(&self, api: &Api) -> Result<(Vec<String>, Vec<String>), Error> {
         let labels = vec![format!("{HOST}={}", self.host), CHECK.into()];
         let labels = HashMap::from([("label".to_owned(), labels)]);
@@ -170,6 +180,16 @@ impl Network {
                     images.push(image.id);
                 }
             }
+        }
+        // What Docker saved of a script after nobody waited for it any more.
+        let of_scripts = vec![format!("{HOST}={}", self.host), SETUP.into()];
+        let options = ListImagesOptions {
+            filters: Some(HashMap::from([("label".to_owned(), of_scripts)])),
+            ..Default::default()
+        };
+        for image in api.list_images(Some(options)).await? {
+            // By that name, so that it only loses this one if it has others.
+            images.extend(left_unfinished(&self.host, &image.repo_tags, &running).cloned());
         }
         Ok((containers.filter_map(|one| one.id).collect(), images))
     }

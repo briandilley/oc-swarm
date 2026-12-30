@@ -114,13 +114,41 @@ impl Devices {
     }
 
     /// What programs in a container that runs connect to, until this is dropped. The device comes
-    /// back if it gets lost, but see [`Inside::Script`].
+    /// back if it gets lost.
     pub async fn connections(
         self: &Arc<Self>,
         api: &Api,
         container: String,
         inside: Inside,
     ) -> mpsc::Receiver<Stream> {
+        let (connections, first) = self.begin(api, container, inside);
+        let _ = timeout(START_TIMEOUT, first).await;
+        connections
+    }
+
+    /// The same before a script starts, but its device doesn't come back. Fails if Docker may still be
+    /// starting our helper in there, because nothing may start next to the script.
+    pub async fn connections_of_script(
+        self: &Arc<Self>,
+        api: &Api,
+        container: String,
+    ) -> Result<mpsc::Receiver<Stream>, Failure> {
+        let (connections, first) = self.begin(api, container, Inside::Script);
+        // Whoever waits for this has a limit.
+        if first.await == Ok(true) {
+            Ok(connections)
+        } else {
+            Err(Failure::Explained("Docker isn't answering.".into()))
+        }
+    }
+
+    /// Also returns whether our helper surely started, once the first device was tried.
+    fn begin(
+        self: &Arc<Self>,
+        api: &Api,
+        container: String,
+        inside: Inside,
+    ) -> (mpsc::Receiver<Stream>, oneshot::Receiver<bool>) {
         let (programs, connections) = mpsc::channel(PROGRAM_CONNECTIONS);
         let (tried, first) = oneshot::channel();
         let container = (container, inside);
@@ -128,13 +156,7 @@ impl Devices {
             self.clone()
                 .keep(api.clone(), container, programs, Some(tried)),
         );
-        if inside == Inside::Script {
-            // Whoever waits for this has a limit.
-            let _ = first.await;
-        } else {
-            let _ = timeout(START_TIMEOUT, first).await;
-        }
-        connections
+        (connections, first)
     }
 
     async fn keep(
@@ -142,7 +164,7 @@ impl Devices {
         api: Api,
         (container, inside): (String, Inside),
         programs: mpsc::Sender<Stream>,
-        mut tried: Option<oneshot::Sender<()>>,
+        mut tried: Option<oneshot::Sender<bool>>,
     ) {
         let mut pauses = Pauses(REPLACE_AFTER);
         while !programs.is_closed() {
@@ -151,12 +173,14 @@ impl Devices {
                 break;
             }
             // To the end, so that nothing is left if nobody waits any more.
-            let made = timeout(MAKE_TIMEOUT, self.make(&api, &container, inside)).await;
+            let mut started = false;
+            let made = self.make(&api, &container, inside, &mut started);
+            let made = timeout(MAKE_TIMEOUT, made).await;
             let made = made.unwrap_or_else(|_| Err(anyhow!("it took too long").into()));
             drop(place);
             self.note(&container, made.as_ref().err());
             if let Some(tried) = tried.take() {
-                let _ = tried.send(());
+                let _ = tried.send(started);
             }
             let pause = if let Ok(helper) = made {
                 let since = Instant::now();
@@ -210,12 +234,14 @@ impl Devices {
         }
     }
 
-    /// Returns a connection to the helper that holds the device.
+    /// Returns a connection to the helper that holds the device. Sets `started` once that has said
+    /// something, whatever comes then.
     async fn make(
         &self,
         api: &Api,
         container: &str,
         inside: Inside,
+        started: &mut bool,
     ) -> Result<Box<dyn Io>, Failure> {
         let as_root = inside != Inside::User;
         // Programs in the sandbox can see this, but only once the helper has the place already. One
@@ -234,7 +260,9 @@ impl Devices {
             ..Default::default()
         };
         let mut helper = attach(api, container, wait).await?;
-        expect(&mut helper, WAITING, as_root).await?;
+        let said = line(&mut helper).await?;
+        *started = true;
+        expect(&said, WAITING, as_root)?;
         let image = self.image(api).await?;
         let _stays = self.image.read().await;
         let maker = self.maker(container, image, place);
@@ -249,7 +277,7 @@ impl Devices {
         let handed_over = async {
             let started = api.start_container(&maker, None).await;
             started.map_err(explain)?;
-            expect(&mut helper, READY, as_root).await
+            expect(&line(&mut helper).await?, READY, as_root)
         };
         if let Err(failure) = handed_over.await {
             remove(api, container).await;
@@ -372,8 +400,8 @@ pub fn is_maker(container: &ContainerSummary) -> bool {
     labels.is_some_and(|labels| labels.contains_key(DEVICE) && !labels.contains_key(SANDBOX))
 }
 
-/// Fails with whatever else the helper says.
-async fn expect(helper: &mut Box<dyn Io>, what: &str, as_root: bool) -> Result<(), Failure> {
+/// What the helper says next.
+async fn line(helper: &mut Box<dyn Io>) -> Result<String, Failure> {
     let mut line = Vec::new();
     let read = async {
         while line.len() <= LONGEST_LINE {
@@ -387,7 +415,11 @@ async fn expect(helper: &mut Box<dyn Io>, what: &str, as_root: bool) -> Result<(
     let read = timeout(ANSWER_TIMEOUT, read).await;
     let read = read.context("the helper for the device took too long")?;
     read.context("the helper for the device ended")?;
-    let line = String::from_utf8_lossy(&line);
+    Ok(String::from_utf8_lossy(&line).into_owned())
+}
+
+/// Fails with whatever else the helper said.
+fn expect(line: &str, what: &str, as_root: bool) -> Result<(), Failure> {
     if line == what {
         Ok(())
     } else if as_root {

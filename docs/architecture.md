@@ -131,7 +131,7 @@ sequenceDiagram
   S->>W: Image, script, network and asked, under one checksum
   W->>C: Starts the image, and runs the script as root through the helper
   W->>S: Waiting, downloading, running, saving
-  W->>W: Saves the container as an image with that checksum as its tag
+  W->>W: Saves the container as an image with that checksum in its tag
   W->>S: Ready, with time, size and what is missing
   Note over S,W: Sandboxes name the checksum and wait until it is there
 ```
@@ -144,7 +144,8 @@ sequenceDiagram
   uses the one it has until then.
 - **`Machine.earlier_setup` names the last one that worked.** The server keeps it until the new one is ready. If that fails, the worker makes new
   sandboxes from the earlier one and says so in `SandboxReport.earlier_setup`.
-- **Results are named `swarm-setup-<host>:<checksum>`,** because several hosts can share one Docker. The worker deletes those that neither the server's list nor a container
+- **Results are named `swarm-setup-<host>:<checksum>-<asked>-<made at>`,** because several hosts can share one Docker. While Docker saves one, its tag begins with `unfinished-`. So
+  one that Docker never finished doesn't count, and the worker deletes it. The worker deletes those that neither the server's list nor a container
   needs, and only those with its own label.
 - **Workers before protocol 47 don't know scripts.** They would make a sandbox from the image alone, so the server gives them no new one on a machine with a script, and says that
   the host needs an update.

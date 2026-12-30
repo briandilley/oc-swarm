@@ -15,6 +15,11 @@ start with `debian:13` and one standard script. We publish neither an image nor 
   that prepares nothing again. If one of them uses the proxy, the script does too.
 - **The script runs in a container of its own,** as root with the eight rights of [ADR 0071](0071-agents-are-root-in-their-containers.md), never privileged and with nothing of the host. It
   has limits for time, memory, processors and disk, and only one runs at a time.
+- **It is root there also where agents may not be,** because the host's Docker or `runc` is too old for that. Those holes need Docker to start or copy
+  something in a container while root is in it. Here, Docker does its part before the script starts, and saves the files once nothing runs any more. If Docker gives no clear answer before
+  that, the container is thrown away. So nobody may ever add one of these while the script runs: another `exec`, a health check, copying files in, a second network device.
+  One thing stays: before Docker 20.10.9, a link that the script left can have Docker change the rights of the host's files when it makes a sandbox from
+  the result. Any image could do that there, and this script is the administrator's own.
 - **With the proxy, the script may use the whole public internet,** but nothing in the home network. An administrator wrote it, and its result is what
   everyone gets, so a list of sites would only cost them time. The page says so.
 - **The result has nothing of ours:** no address of the proxy, no settings, no logs. Our helper and the script are in a volume, which Docker leaves out when it saves the container. The

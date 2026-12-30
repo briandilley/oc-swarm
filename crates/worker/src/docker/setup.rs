@@ -3,7 +3,7 @@
 //! ADR 0072. What the swarm needs for that is in a volume, which Docker leaves out of the result.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -19,7 +19,7 @@ use bollard::{
     query_parameters::{
         CommitContainerOptions, CreateContainerOptions, InspectContainerOptions,
         InspectImageOptions, ListContainersOptions, ListImagesOptions, RemoveContainerOptions,
-        RemoveImageOptions, StopContainerOptions, UploadToContainerOptions,
+        RemoveImageOptions, StopContainerOptions, TagImageOptions, UploadToContainerOptions,
     },
 };
 use futures_util::TryFutureExt;
@@ -35,8 +35,8 @@ use tokio::{
 };
 
 use super::{
-    ANSWER_TIMEOUT, Docker, HELPER, HOST, SANDBOX, add, attach, confined, device::Inside, explain,
-    is_missing, root, with_tag,
+    ANSWER_TIMEOUT, Docker, HELPER, HOST, SANDBOX, add, attach, confined, explain, is_missing,
+    root, with_tag,
 };
 use crate::{
     backend::{Failure, Order, Outcome, Prepared, Stage, proxy_variables},
@@ -48,7 +48,7 @@ use crate::{
 /// it, so those get an empty one.
 pub const SETTING_UP: &str = "swarm.setting-up";
 /// On a result, which setup it is from.
-const SETUP: &str = "swarm.setup";
+pub const SETUP: &str = "swarm.setup";
 const ASKED: &str = "swarm.setup.asked";
 const SECONDS: &str = "swarm.setup.seconds";
 const MISSING: &str = "swarm.setup.missing";
@@ -56,6 +56,8 @@ const MISSING: &str = "swarm.setup.missing";
 const ADDED: &str = "swarm.setup.added";
 /// When it was made, in seconds since 1970.
 const MADE: &str = "swarm.setup.made";
+/// How a tag begins until all of an image is there. Those of results begin with a checksum.
+const UNFINISHED: &str = "unfinished-";
 
 /// In the volume, like our helper.
 const SCRIPT: &str = "/.swarm/setup";
@@ -196,7 +198,9 @@ impl Docker {
             Ok(Ok(missing)) => {
                 tell(Stage::Saving);
                 let made = self.made(order, since, missing);
-                let saved = self.save(&container, order, &config, made).await;
+                let saved = self
+                    .save(&container, &running.label, order, &config, made)
+                    .await;
                 saved.map(Outcome::Ready)
             }
             Ok(Err((Broken(problem), output))) => Ok(Outcome::Failed { problem, output }),
@@ -436,10 +440,8 @@ impl Docker {
         let (opener, connection) = streams::connect(io, end, serve);
         work.spawn(connection);
         if proxy {
-            let connections = self
-                .devices
-                .connections(api, container.into(), Inside::Script);
-            let connections = connections.await;
+            let connections = self.devices.connections_of_script(api, container.into());
+            let connections = connections.await?;
             work.spawn(links::serve_programs(network.clone(), id, connections));
         }
         Ok((opener, allowed))
@@ -526,6 +528,7 @@ impl Docker {
     async fn save(
         &self,
         container: &str,
+        running: &str,
         order: &Order,
         before: &ImageConfig,
         mut made: Prepared,
@@ -539,6 +542,14 @@ impl Docker {
         api.stop_container(container, Some(now))
             .await
             .map_err(explain)?;
+        // Docker reads its files on the host now, so nothing in there may change them meanwhile.
+        let found = api.inspect_container(container, None::<InspectContainerOptions>);
+        let state = found.await.map_err(explain)?.state;
+        if state.and_then(|state| state.running) != Some(false) {
+            return Err(Failure::Explained(
+                "Docker can't stop the container of the script.".into(),
+            ));
+        }
         made.added_bytes = self.added_by(container).await?;
         let labels = [
             (HOST, self.host.clone()),
@@ -551,10 +562,14 @@ impl Docker {
             (ADDED, made.added_bytes.to_string()),
             (MADE, made.made_at.to_string()),
         ];
+        // If Docker answers too late, the container goes while it may still copy that. So this only becomes
+        // a result once Docker said that all of it is there. Until then, it goes along with `running`.
+        let repo = results_name(&self.host);
+        let unfinished = unfinished(running);
         let options = CommitContainerOptions {
             container: Some(container.into()),
-            repo: Some(self.results_name()),
-            tag: Some(tag_of(&made)),
+            repo: Some(repo.clone()),
+            tag: Some(unfinished.clone()),
             ..Default::default()
         };
         let config = ContainerConfig {
@@ -568,21 +583,23 @@ impl Docker {
             labels: Some(labels.map(|(key, value)| (key.into(), value)).into()),
             ..Default::default()
         };
-        // Whatever Docker finishes after this has the labels, so the next look finds it.
         let api = api.clone().with_timeout(SAVE_TIMEOUT);
         made.id = api
             .commit_container(options, config)
             .await
             .map_err(explain)?
             .id;
+        let name = TagImageOptions {
+            repo: Some(repo.clone()),
+            tag: Some(tag_of(&made)),
+        };
+        let named = api.tag_image(&made.id, Some(name));
+        named.await.map_err(explain)?;
+        self.remove_name(&format!("{repo}:{unfinished}")).await?;
         made.size_bytes = self.size_of(&made.id).await?;
         let seconds = u32::try_from(since.elapsed().as_secs()).unwrap_or(u32::MAX);
         made.seconds = made.seconds.saturating_add(seconds);
         Ok(made)
-    }
-
-    fn results_name(&self) -> String {
-        format!("swarm-setup-{}", self.host.to_lowercase())
     }
 
     /// All results that this host made and still has. Images that somebody made from one have its labels
@@ -630,7 +647,7 @@ impl Docker {
                 in_use: used.contains(&image.id),
                 id: image.id,
             };
-            let ours = format!("{}:{}", self.results_name(), tag_of(&found));
+            let ours = format!("{}:{}", results_name(&self.host), tag_of(&found));
             image.repo_tags.contains(&ours).then_some(found)
         };
         Ok(images.into_iter().filter_map(describe).collect())
@@ -639,7 +656,11 @@ impl Docker {
     /// Only takes our name away if it has others, or if somebody made an image from it. Docker keeps it if
     /// a container was made from it meanwhile.
     pub(super) async fn remove_image(&self, result: &Prepared) -> Result<(), Failure> {
-        let ours = format!("{}:{}", self.results_name(), tag_of(result));
+        let ours = format!("{}:{}", results_name(&self.host), tag_of(result));
+        self.remove_name(&ours).await
+    }
+
+    async fn remove_name(&self, ours: &str) -> Result<(), Failure> {
         let options = RemoveImageOptions {
             // The image below it may be somebody else's.
             noprune: true,
@@ -648,7 +669,7 @@ impl Docker {
         match self
             .api()
             .await?
-            .remove_image(&ours, Some(options), None)
+            .remove_image(ours, Some(options), None)
             .await
         {
             Ok(_) => Ok(()),
@@ -684,6 +705,32 @@ async fn make(api: &Api, mut body: ContainerCreateBody) -> Result<String, Error>
     body.host_config.get_or_insert_default().masked_paths = Some(paths);
     let made = api.create_container(None::<CreateContainerOptions>, body);
     Ok(made.await?.id)
+}
+
+/// What the images of all results of a host are called, before their tags.
+fn results_name(host: &str) -> String {
+    format!("swarm-setup-{}", host.to_lowercase())
+}
+
+/// The tag of what Docker still saves, or never finished. Goes by the label of its container.
+fn unfinished(running: &str) -> String {
+    let secret = running.rsplit(' ').next().unwrap_or(running);
+    format!("{UNFINISHED}{secret}")
+}
+
+/// Which name of an image says that it was never finished, if only these scripts still run.
+pub fn left_unfinished<'a>(
+    host: &str,
+    names: &'a [String],
+    running: &HashSet<String>,
+) -> Option<&'a String> {
+    let ours = format!("{}:", results_name(host));
+    names.iter().find(|name| {
+        let tag = name.strip_prefix(&ours);
+        tag.is_some_and(|tag| {
+            tag.starts_with(UNFINISHED) && !running.iter().any(|one| unfinished(one) == tag)
+        })
+    })
 }
 
 /// No two have the same, so none ever loses its name to a later one.
@@ -791,6 +838,34 @@ mod tests {
         assert!(problem.contains("needs 12 GB of free"), "{problem}");
         let Broken(problem) = limits.can_save(gigabytes(11), None).unwrap_err();
         assert!(problem.contains("more than 10 GB"), "{problem}");
+    }
+
+    #[test]
+    fn only_what_no_script_saves_any_more_is_unfinished() {
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|one| (*one).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let running = HashSet::from([format!("{SETTING_UP} one"), "swarm.check two".into()]);
+        let left = |all: &[&str]| left_unfinished("Host", &names(all), &running).cloned();
+        let old = "swarm-setup-host:unfinished-old";
+        assert_eq!(left(&[old]).as_deref(), Some(old));
+        // Its result was named already, and only this name was left.
+        assert_eq!(
+            left(&["swarm-setup-host:ab-1-2", old]).as_deref(),
+            Some(old)
+        );
+        for other in [
+            "swarm-setup-host:unfinished-one",
+            "swarm-setup-host:ab-1-2",
+            "swarm-setup-other:unfinished-old",
+            "unfinished-old:latest",
+            "<none>:<none>",
+        ] {
+            assert_eq!(left(&[other]), None, "{other}");
+        }
     }
 
     #[test]
