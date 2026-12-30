@@ -93,7 +93,7 @@ impl Failure {
         let why = match self {
             Self::Unclear => {
                 return "The server can't reach Slack. Try again later, and check that it may \
-                        connect to slack.com."
+                        connect to slack.com and its subdomains."
                     .into();
             }
             Self::Token(_) => {

@@ -1,5 +1,5 @@
 //! What agents used, as their daemons report it. A person controls their own daemon, so these
-//! numbers may be wrong, and nobody is limited by them. They must not harm anyone else.
+//! numbers may be wrong, and no person is limited by them. Only the bot in Slack is, whose daemons belong to nobody. They must not harm anyone else.
 
 use std::collections::{HashMap, HashSet};
 

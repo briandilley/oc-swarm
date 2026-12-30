@@ -1,8 +1,11 @@
 //! Files that people attach in a thread. Agents get them like the files of any prompt.
 
+use std::time::Duration;
+
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::{
@@ -14,6 +17,7 @@ use super::{
 use crate::prompt_files::{LARGEST, MOST_FILES, NewFile};
 
 const LONGEST_NAME: usize = 200;
+const TRY_AGAIN_AFTER: Duration = Duration::from_secs(3);
 
 /// A file in a message.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -33,7 +37,8 @@ impl Attached {
         let address = file["url_private_download"].as_str();
         let address = address.or(file["url_private"].as_str());
         Self {
-            name: visible(&name.replace('/', "_")),
+            // Macs put a narrow space into the names of screenshots.
+            name: visible(&name.replace('/', "_").replace(['\u{202f}', '\n'], " ")),
             bytes: file["size"].as_i64().unwrap_or_default().max(0),
             address: address.filter(|_| is_here).map(str::to_owned),
         }
@@ -43,9 +48,20 @@ impl Attached {
 impl SlackBot {
     /// Fetches the files of messages, the newest first. Returns what to give the next prompt, and
     /// notes in the messages what the agent doesn't get.
-    pub(super) async fn files_of(&self, bot: &Bot, said: &mut [Said]) -> anyhow::Result<Vec<Uuid>> {
-        let (mut given, mut total) = (Vec::new(), 0);
+    ///
+    /// They get the same IDs if this is done again for the same `prompt`, so a file never waits twice.
+    pub(super) async fn files_of(
+        &self,
+        bot: &Bot,
+        prompt: Uuid,
+        said: &mut [Said],
+    ) -> anyhow::Result<Vec<Uuid>> {
+        let (mut given, mut total, mut place) = (Vec::new(), 0, 0);
+        // Once Slack didn't answer twice, the thread doesn't wait as long for the others.
+        let mut tries = 2;
         for one in said.iter_mut().rev() {
+            // In the order in which people sent them.
+            let mut first = 0;
             for file in std::mem::take(&mut one.files) {
                 let is_too_much = given.len() >= MOST_FILES || total + file.bytes > LARGEST;
                 let why_not = match &file.address {
@@ -54,10 +70,12 @@ impl SlackBot {
                         Some("only 10 files with 20 MB together fit into a message")
                     }
                     Some(address) => {
-                        let id = Uuid::new_v4();
-                        let why_not = self.fetch(bot, id, &file, address).await?;
+                        place += 1;
+                        let id = Uuid::from_u128(prompt.as_u128().wrapping_add(place));
+                        let why_not = self.fetch(bot, id, &file, address, &mut tries).await?;
                         if why_not.is_none() {
-                            given.push(id);
+                            given.insert(first, id);
+                            first += 1;
                             total += file.bytes;
                         }
                         why_not
@@ -66,8 +84,6 @@ impl SlackBot {
                 one.shown.push((file.name, why_not));
             }
         }
-        // In the order in which people sent them.
-        given.reverse();
         Ok(given)
     }
 
@@ -78,13 +94,22 @@ impl SlackBot {
         id: Uuid,
         file: &Attached,
         address: &str,
+        tries: &mut usize,
     ) -> anyhow::Result<Option<&'static str>> {
         let refused = "Slack didn't give it to the bot";
         let _place = self.fetching.acquire().await?;
-        let answer = match self.slack.file(&bot.token, address).await {
+        let mut answer = self.slack.file(&bot.token, address).await;
+        if matches!(answer, Err(Failure::Unclear)) && *tries > 1 {
+            sleep(TRY_AGAIN_AFTER).await;
+            answer = self.slack.file(&bot.token, address).await;
+        }
+        let answer = match answer {
             Ok(answer) => answer,
-            Err(Failure::Unclear) => return Err(Failure::Unclear.into()),
             Err(failure) => {
+                if matches!(failure, Failure::Unclear) {
+                    *tries = 1;
+                }
+                // The agent hears it. Waiting would hold up the whole thread for one file.
                 note(&failure, "fetch a file");
                 return Ok(Some(refused));
             }

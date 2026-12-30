@@ -32,7 +32,7 @@ flowchart TD
 ```
 
 The server connects to Slack, and Slack never connects to the server. So your server can stay in a private network, without an open
-port. It only has to reach `slack.com`.
+port. It only has to reach `slack.com` and its subdomains, such as `files.slack.com`.
 
 ## Set it up
 
@@ -182,8 +182,8 @@ flowchart TD
 ```
 
 - **All tokens count,** also those that the AI service reads from its cache, and those of titles and summaries. The [page **Usage**](people.md) adds them up in the same way.
-- **It can go a little over.** The AI service only says after an answer what that used, and several agents can be at it at once. So set a limit
-  at your AI service too.
+- **It can go over.** The AI service only says after an answer what that used, and several agents can be at it at once. It never says what an answer used that
+  ended early, such as when someone presses **Stop**, so those don't count. So set a limit at your AI service too.
 - **A day** begins at midnight in the time zone of your server.
 - Deleting a thread's sandbox gives nothing back. Another limit counts at once.
 
@@ -193,11 +193,12 @@ Below each channel that is on, the page shows what it has used today.
 
 Press **Settings** below a channel:
 
-- **Another model** counts only there, for example a cheaper one for a channel with simple questions.
+- **Another model** counts only there, for example a cheaper one for a channel with simple questions. If you disconnect its AI connection, the bot doesn't work there until
+  you choose again. It never takes the bot's model by itself, because that could be at a service that this channel shouldn't use.
 - **Its own settings** are its own limit, people, commands and what agents may do at GitHub. They begin as what counts now. From then on, the bot's
   don't count there any more, also when you change them. Turn it off again, and the bot's count at once.
 
-The machine is the same for all channels.
+A channel that you turn off keeps both for later. The machine is the same for all channels.
 
 ## Limits
 
@@ -234,8 +235,8 @@ If you [lose the encryption key](backups.md#if-you-lose-the-encryption-key), pre
 again, because the key of its app is lost too.
 
 After a [restore](backups.md), the bot stays away until you open the server. Until then, you can turn off channels that shouldn't be on any more, and
-choose again under **Commands** whether it asks and under **GitHub** what agents may do. Repositories that you took from a channel since are back too. Take them away again with **Choose repositories**, which works before you open the server. So does **Disconnect GitHub**. Look at **People** and the **Settings** of each channel too. If something is back there that was changed since, turn off the channels first,
-and change that after you open the server.
+choose again under **Commands** whether it asks and under **GitHub** what agents may do. Repositories that you took from a channel since are back too. Take them away again with **Choose repositories**, which works before you open the server. So does **Disconnect GitHub**. The same goes for **Daily limit**
+and the **Settings** of each channel. Look at **People** too. If someone is back there who was taken off since, turn off the channels first, and change that after you open the server.
 
 To remove the bot, press **Remove**. That deletes its sandboxes, keys and tokens in the swarm. What it wrote in Slack stays, and so does
 the app, until you delete it there.

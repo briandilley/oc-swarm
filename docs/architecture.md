@@ -704,7 +704,7 @@ the tables:
 - `threads.rs` follows the history and posts answers.
 - `questions.rs` decides which commands someone has to allow, asks the thread, and answers with the first click. `slack_questions` has the messages of what waits.
 - `code.rs` has the bot's app at GitHub, the tools `open_repository` and `pull_request`, and what `git` in the bot's sandboxes may do.
-- `limits.rs` has the daily limits and the settings of single channels. The view `slack_rules` says what counts in each channel, and `slack_today` what it used. `slack_spent` keeps the
+- `limits.rs` has the daily limits and the settings of single channels. `slack_settings` has those, also of channels that are off. The view `slack_rules` says what counts in each channel, and `slack_today` what it used. `slack_spent` keeps the
   tokens of deleted sessions and which warnings a channel heard.
 - `files.rs` fetches what people attach, and gives it to the next prompt like any [file of a prompt](adr/0032-files-of-a-prompt-wait-on-the-server.md).
 - `watch.rs` ends work in channels that are off, have a guest or used up their tokens, and allows what needs nobody. That asks nothing of Slack, so it goes on while Slack is slow.

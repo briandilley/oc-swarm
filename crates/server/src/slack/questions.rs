@@ -275,6 +275,13 @@ impl SlackBot {
         if new.is_empty() {
             return Ok(Ok(()));
         }
+        if self.hosts().are_closed().await? {
+            return Ok(Err(
+                "Slack isn't asked before you open the server. Until then, you can only choose people \
+                 who were chosen before."
+                    .into(),
+            ));
+        }
         let Some(bot) = self.bot().await? else {
             return Ok(Err(NOT_CONNECTED.into()));
         };

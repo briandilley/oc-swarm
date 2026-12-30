@@ -373,6 +373,9 @@ async fn file(
     if headers["authorization"] != format!("Bearer {BOT_TOKEN}") {
         return Err(StatusCode::FORBIDDEN);
     }
+    if name.starts_with("broken") {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
     let kept = kept.lock().unwrap();
     kept.files.get(&name).cloned().ok_or(StatusCode::NOT_FOUND)
 }

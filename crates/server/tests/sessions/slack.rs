@@ -258,6 +258,7 @@ async fn an_administrator_sets_it_up_and_removes_it() {
         "slack_threads",
         "slack_messages",
         "slack_channels",
+        "slack_settings",
     ] {
         assert_eq!(home.database.count(table).await, "0", "{table}");
     }

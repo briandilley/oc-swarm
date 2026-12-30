@@ -309,7 +309,9 @@ impl SlackBot {
         }
         let given = match session {
             Some(session) if self.can_go_on(bot, session, machine).await? => {
-                let (text, files) = self.words(bot, channel, &mut [one.said()]).await?;
+                let (text, files) = self
+                    .words(bot, channel, one.prompt_id, &mut [one.said()])
+                    .await?;
                 let prompt = prompt(one.prompt_id, text, files);
                 let sessions = &self.sessions;
                 let given = match self
@@ -337,7 +339,7 @@ impl SlackBot {
                     said = before.chain(said).collect();
                 }
                 let again = said.iter().any(|one| one.author == bot.slack_id);
-                let (words, files) = self.words(bot, channel, &mut said).await?;
+                let (words, files) = self.words(bot, channel, one.prompt_id, &mut said).await?;
                 let code = self.about_code(place).await?;
                 let text = text::introduction(&name, again, &code) + &words;
                 let new = NewSession {
@@ -435,9 +437,10 @@ impl SlackBot {
         &self,
         bot: &Bot,
         channel: &str,
+        prompt: Uuid,
         said: &mut [Said],
     ) -> anyhow::Result<(String, Vec<Uuid>)> {
-        let files = self.files_of(bot, said).await?;
+        let files = self.files_of(bot, prompt, said).await?;
         let mut ids: Vec<String> = said.iter().map(|one| one.author.clone()).collect();
         ids.extend(said.iter().flat_map(|one| text::mentioned(&one.text)));
         ids.sort();

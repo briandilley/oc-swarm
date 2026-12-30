@@ -458,7 +458,9 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         // Agents may ask less often again than since the backup, or do more in repositories.
         ["slack-bot", "commands" | "code" | "limit"]
         // Until then, these can only be taken away.
-        | ["slack-bot", "channels", _, "repositories"] => true,
+        | ["slack-bot", "channels", _, "repositories"]
+        // The same goes for a single channel. This doesn't ask Slack either.
+        | ["slack-bot", "channels", _, "settings"] => true,
         ["slack-bot", "github"] => method == Method::DELETE,
         _ => false,
     }
@@ -672,6 +674,10 @@ mod tests {
             (Method::GET, "/model-servers/1/found", false),
             (Method::GET, "/git-connections", true),
             (Method::GET, "/sessions/1/entries", true),
+            (Method::PUT, "/slack-bot/limit", true),
+            (Method::PUT, "/slack-bot/channels/1/settings", true),
+            // Turns it on.
+            (Method::PUT, "/slack-bot/channels/1", false),
             // Whatever comes later has to be allowed first.
             (Method::POST, "/something-new", false),
         ] {

@@ -136,6 +136,14 @@ async fn a_channel_can_have_settings_of_its_own() {
         .await;
     bot.slack.choose(RILEY, GENERAL, &question, "Allow once");
     bot.slack.wait_for_whisper(RILEY, "Only people whom").await;
+    // They stay while the channel is off.
+    let path = format!("{BOT}/channels/{OTHERS}");
+    let kept = json!({ "settings": own, "model": null });
+    done(bot.settings(OTHERS, kept).await).await;
+    done(bot.alex().delete(&path).await).await;
+    bot.turn_on(OTHERS).await;
+    let page = bot.alex().json(BOT).await;
+    assert_eq!(page["bot"]["channels"][1]["chosen"]["settings"], own);
     // The bot's own settings count again, and there it needs nobody.
     let nothing = json!({ "settings": null, "model": null });
     done(bot.settings(GENERAL, nothing).await).await;
@@ -164,6 +172,15 @@ async fn a_channel_can_have_settings_of_its_own() {
         let why = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
         assert!(why.contains(reason), "{why}");
     }
+    // Without its own connection it doesn't take the bot's model, which could be anywhere.
+    let database = &bot.place.home.database;
+    let gone = json!({ "settings": null, "model": { "aiConnectionId": bots, "model": "own" } });
+    done(bot.settings(OTHERS, gone).await).await;
+    let lost = "UPDATE slack_settings SET ai_connection_id = NULL WHERE model = 'own'";
+    database.run(lost).await;
+    let asks = bot.slack.write(RILEY, OTHERS, None, "<@UBOT> say: Hi");
+    let says = "not set up yet";
+    bot.slack.wait_for_state(OTHERS, &asks, says).await;
     // Not with someone else's key.
     let model = json!({ "aiConnectionId": bot.place.connection, "model": "test-model" });
     let answer = bot
@@ -196,7 +213,9 @@ async fn an_agent_gets_the_files_of_its_thread() {
         log["url_private_download"].as_str().unwrap()
     ));
     let text = "<@UBOT> shell: cat .swarm-files/*/*\nsay: Read";
-    let files = [log, elsewhere, linked, gone];
+    let broken = bot.slack.upload("broken.txt", "never arrives");
+    let second = bot.slack.upload("second.txt", "the second one");
+    let files = [log, elsewhere, linked, gone, broken, second];
     bot.slack
         .attach(RILEY, GENERAL, Some(&thread), text, &files);
     assert_eq!(bot.answers(&thread, 1).await, ["Read"]);
@@ -206,12 +225,18 @@ async fn an_agent_gets_the_files_of_its_thread() {
         "before the bot",
         "With the file early.txt.",
         "With the file error.log.",
+        "broken.txt, which you don't get: Slack didn't give it",
         "elsewhere.txt, which you don't get: Slack didn't give it",
         "gone.txt, which you don't get: Slack didn't give it",
         "linked.txt, which you don't get: it isn't in Slack itself",
     ] {
         assert!(heard.contains(part), "{part}: {heard}");
     }
+
+    // In the order of the thread, and then of the message.
+    let places = ["early.txt", "error.log", "second.txt"]
+        .map(|name| heard.find(&format!("/{name}\\n")).expect(name));
+    assert!(places.is_sorted(), "{places:?} {heard}");
 
     let more = bot.slack.upload("more.txt", "SECOND");
     let text = "shell: cat .swarm-files/*/more.txt\nsay: More";

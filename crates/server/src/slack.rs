@@ -496,6 +496,7 @@ impl SlackBot {
             "DELETE FROM slack_questions",
             "DELETE FROM slack_threads",
             "DELETE FROM slack_channels",
+            "DELETE FROM slack_settings",
             "DELETE FROM slack_spent",
         ] {
             sqlx::query(query).execute(&mut *change).await?;

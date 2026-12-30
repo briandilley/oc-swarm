@@ -3,31 +3,38 @@ ALTER TABLE slack_bot
     -- For each channel. Missing if there is no limit.
     ADD COLUMN daily_tokens bigint CHECK (daily_tokens > 0);
 
-ALTER TABLE slack_channels
+-- Those of single channels. They stay when a channel is turned off, so that it doesn't come back with
+-- looser ones.
+CREATE TABLE slack_settings (
+    channel text PRIMARY KEY,
     -- Whether these count, and not the bot's. All or none, so that nobody has to guess.
-    ADD COLUMN own boolean NOT NULL DEFAULT false,
-    ADD COLUMN commands text NOT NULL DEFAULT 'always'
+    own boolean NOT NULL,
+    commands text NOT NULL DEFAULT 'always'
         CHECK (commands IN ('always', 'listed', 'never')),
-    ADD COLUMN allowed_commands text[] NOT NULL DEFAULT '{}',
-    ADD COLUMN work_for text[],
-    ADD COLUMN allow_for text[],
-    ADD COLUMN code text NOT NULL DEFAULT 'read' CHECK (code IN ('read', 'pull_requests')),
-    ADD COLUMN daily_tokens bigint CHECK (daily_tokens > 0),
-    -- Its own model, whether or not it has own settings. The bot's if this is missing.
-    ADD COLUMN ai_connection_id uuid REFERENCES ai_connections ON DELETE SET NULL,
-    ADD COLUMN model text NOT NULL DEFAULT '';
+    allowed_commands text[] NOT NULL DEFAULT '{}',
+    work_for text[],
+    allow_for text[],
+    code text NOT NULL DEFAULT 'read' CHECK (code IN ('read', 'pull_requests')),
+    daily_tokens bigint CHECK (daily_tokens > 0),
+    -- Its own model, whether or not it has own settings. The bot's if there is no name. A name without
+    -- a connection is one that was disconnected. The bot's could be of a service that the channel
+    -- shouldn't use, so someone has to choose again.
+    ai_connection_id uuid REFERENCES ai_connections ON DELETE SET NULL,
+    model text NOT NULL DEFAULT ''
+);
 
 -- What counts in each channel.
 CREATE VIEW slack_rules AS
 SELECT c.id AS channel, r.*,
-    coalesce(c.ai_connection_id, b.ai_connection_id) AS ai_connection_id,
-    CASE WHEN c.ai_connection_id IS NULL THEN b.model ELSE c.model END AS model
-FROM slack_channels c CROSS JOIN slack_bot b CROSS JOIN LATERAL (
-    SELECT c.commands, c.allowed_commands, c.work_for, c.allow_for, c.code, c.daily_tokens
-    WHERE own
+    CASE WHEN s.model <> '' THEN s.ai_connection_id ELSE b.ai_connection_id END AS ai_connection_id,
+    CASE WHEN s.model <> '' THEN s.model ELSE b.model END AS model
+FROM slack_channels c CROSS JOIN slack_bot b LEFT JOIN slack_settings s ON s.channel = c.id
+CROSS JOIN LATERAL (
+    SELECT s.commands, s.allowed_commands, s.work_for, s.allow_for, s.code, s.daily_tokens
+    WHERE s.own
     UNION ALL
     SELECT b.commands, b.allowed_commands, b.work_for, b.allow_for, b.code, b.daily_tokens
-    WHERE NOT own) r;
+    WHERE s.own IS NOT TRUE) r;
 
 -- What the usage of a channel's sessions doesn't say.
 CREATE TABLE slack_spent (

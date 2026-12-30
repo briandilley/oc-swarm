@@ -358,7 +358,7 @@ function Connection({ connection }: { connection: AiConnection }) {
             onClick={() =>
               confirm({
                 title: `Disconnect ${name}?`,
-                text: "Agents of the bot that use it stop. This deletes the key here. It keeps working elsewhere until you also revoke it at its service.",
+                text: "Agents of the bot that use it stop. Channels that have it as their own model wait until you choose another. This deletes the key here. It keeps working elsewhere until you also revoke it at its service.",
                 action: "Disconnect",
                 run: () => disconnect.mutate(),
               })
@@ -414,7 +414,7 @@ function Channel({ channel, bot }: { channel: SlackChannel; bot: SlackBot }) {
       ? change.mutate(true)
       : confirm({
           title: `Turn the bot off in #${name}?`,
-          text: "Agents that work for a thread there stop.",
+          text: "Agents that work for a thread there stop. The channel keeps its own settings, but not its repositories.",
           action: "Turn off",
           run: () => change.mutate(false),
         })

@@ -428,7 +428,7 @@ export type SlackSettings = {
   /** For each channel. Null is no limit. */
   dailyTokens: number | null
 }
-/** What a channel has of its own, and what it used today. */
+/** What a channel has of its own, and what it used today. A model without a connection is one that was disconnected. */
 export type SlackChosen = { settings: SlackSettings | null; aiConnectionId: string | null; model: string; tokens: number }
 export type SlackChannelOn = { id: string; name: string; repositories: SlackRepository[]; chosen: SlackChosen | null }
 /** The bot in Slack, for administrators. The server never sends its tokens back. */

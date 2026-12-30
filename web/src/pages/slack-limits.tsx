@@ -69,7 +69,7 @@ export function Limit({ bot }: { bot: SlackBot }) {
 export function Own({ bot, channel, chosen }: { bot: SlackBot; channel: SlackChannelOn; chosen: SlackChosen }) {
   const { dailyTokens } = chosen.settings ?? bot
   const used = amount(chosen.tokens)
-  const own = [chosen.settings && "its own settings", chosen.aiConnectionId && "its own model"].filter(Boolean)
+  const own = [chosen.settings && "its own settings", chosen.model && "its own model"].filter(Boolean)
   return (
     <Group gap="xs">
       <Text size="sm" c={dailyTokens !== null && chosen.tokens >= dailyTokens ? "red" : "dimmed"}>
@@ -84,6 +84,11 @@ export function Own({ bot, channel, chosen }: { bot: SlackBot; channel: SlackCha
       >
         Settings
       </Button>
+      {chosen.model && !chosen.aiConnectionId && (
+        <Text size="sm" c="red">
+          The AI connection of its model is gone, so the bot doesn't work here. Choose again under Settings.
+        </Text>
+      )}
     </Group>
   )
 }
@@ -96,7 +101,7 @@ function Settings({ bot, channel, chosen }: { bot: SlackBot; channel: string; ch
     return { commands, allowedCommands, workFor, allowFor, code, dailyTokens }
   })
   const [list, setList] = useState(draft.allowedCommands.join("\n"))
-  const [hasModel, setHasModel] = useState(chosen.aiConnectionId !== null)
+  const [hasModel, setHasModel] = useState(chosen.model !== "")
   const [model, setModel] = useState<Partial<Choice>>(chosen.aiConnectionId ? { id: chosen.aiConnectionId, model: chosen.model } : {})
   const models = useModels()
   const needsNames = isOwn && (draft.workFor !== null || draft.allowFor !== null)

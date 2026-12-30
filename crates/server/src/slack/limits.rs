@@ -43,8 +43,9 @@ pub struct Chosen {
     /// If it has any of its own.
     #[sqlx(skip)]
     settings: Option<Settings>,
-    /// Missing if it uses the bot's.
+    /// Missing if its own was disconnected.
     ai_connection_id: Option<Uuid>,
+    /// Empty if it uses the bot's.
     model: String,
     /// What it used today.
     tokens: i64,
@@ -79,8 +80,8 @@ impl SlackBot {
     /// How a channel is set up.
     pub(super) async fn chosen_in(&self, channel: &str) -> sqlx::Result<Option<Chosen>> {
         let chosen: Option<Chosen> = sqlx::query_as(
-            "SELECT ai_connection_id, model, tokens FROM slack_channels c
-                 JOIN slack_today t ON t.channel = c.id WHERE id = $1",
+            "SELECT ai_connection_id, coalesce(model, '') AS model, tokens
+             FROM slack_today LEFT JOIN slack_settings USING (channel) WHERE channel = $1",
         )
         .bind(channel)
         .fetch_optional(&self.pool)
@@ -90,7 +91,7 @@ impl SlackBot {
         };
         chosen.settings = sqlx::query_as(
             "SELECT commands, allowed_commands, work_for, allow_for, code, daily_tokens
-             FROM slack_channels WHERE id = $1 AND own",
+             FROM slack_settings WHERE channel = $1 AND own",
         )
         .bind(channel)
         .fetch_optional(&self.pool)
@@ -108,15 +109,14 @@ impl SlackBot {
             return Ok(Saved::Refused(why));
         }
         let detail = format!("For each channel: {}", limit_in_words(daily_tokens));
-        let query = sqlx::query("UPDATE slack_bot SET daily_tokens = $1").bind(daily_tokens);
-        let saved = self.choose(by, query, &detail).await?;
         // Another limit has its own warnings, and may already be used up.
-        sqlx::query(
-            "UPDATE slack_spent SET warned = 0
-             WHERE channel IN (SELECT id FROM slack_channels WHERE NOT own)",
+        let query = sqlx::query(
+            "WITH warned AS (UPDATE slack_spent SET warned = 0 WHERE channel NOT IN (
+                 SELECT channel FROM slack_settings WHERE own))
+             UPDATE slack_bot SET daily_tokens = $1",
         )
-        .execute(&self.pool)
-        .await?;
+        .bind(daily_tokens);
+        let saved = self.choose(by, query, &detail).await?;
         self.closed.notify_one();
         Ok(saved)
     }
@@ -171,19 +171,25 @@ impl SlackBot {
                 return Ok(Saved::Refused("Choose a model of the bot.".into()));
             }
         }
-        let name: Option<String> = sqlx::query_scalar(
-            "UPDATE slack_channels SET own = $2, ai_connection_id = $3, model = $4
-             WHERE id = $1 RETURNING name",
+        let name: Option<String> =
+            sqlx::query_scalar("SELECT name FROM slack_channels WHERE id = $1 FOR UPDATE")
+                .bind(channel)
+                .fetch_optional(&mut *change)
+                .await?;
+        let Some(name) = name else {
+            return Ok(Saved::Missing);
+        };
+        sqlx::query(
+            "INSERT INTO slack_settings (channel, own, ai_connection_id, model)
+             VALUES ($1, $2, $3, $4) ON CONFLICT (channel) DO UPDATE
+             SET own = $2, ai_connection_id = $3, model = $4",
         )
         .bind(channel)
         .bind(settings.is_some())
         .bind(model.map(|(connection, _)| connection))
         .bind(model.map_or("", |(_, name)| name))
-        .fetch_optional(&mut *change)
+        .execute(&mut *change)
         .await?;
-        let Some(name) = name else {
-            return Ok(Saved::Missing);
-        };
         let mut detail = match &settings {
             None => "The bot's settings".to_owned(),
             Some(Settings {
@@ -192,8 +198,8 @@ impl SlackBot {
                 daily_tokens,
             }) => {
                 sqlx::query(
-                    "UPDATE slack_channels SET commands = $2, allowed_commands = $3, work_for = $4,
-                         allow_for = $5, code = $6, daily_tokens = $7 WHERE id = $1",
+                    "UPDATE slack_settings SET commands = $2, allowed_commands = $3, work_for = $4,
+                         allow_for = $5, code = $6, daily_tokens = $7 WHERE channel = $1",
                 )
                 .bind(channel)
                 .bind(rules.commands)
