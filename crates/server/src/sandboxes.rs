@@ -875,6 +875,7 @@ impl Sandboxes {
             agent: None,
             replaces: row.replaces,
             wanted_number: Some(row.wanted_number),
+            root: false,
         };
         let query = format!("{MACHINE} WHERE host_id = $1");
         let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))

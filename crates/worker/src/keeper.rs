@@ -927,6 +927,7 @@ impl Work {
                     .map(|one| one.backend.folders(id).workspace)
                     .unwrap_or_default(),
                 program: self.daemon.sent.told(id),
+                root: None,
             }
         };
         SandboxReports {

@@ -276,6 +276,9 @@ message Sandbox {
   bool replaces = 12;
   // Another number each time `wanted` changes, for the report about it. Agent daemons have none.
   optional int64 wanted_number = 13;
+  // Programs in it run as root, with only the rights that package managers need. Only counts when it
+  // is made, and only for containers with project code. Older workers make it without root.
+  bool root = 14;
 }
 
 message Author {
@@ -396,6 +399,9 @@ message SandboxReport {
   // Only for agent daemons. Missing until the worker knows it, and from older workers, whose
   // daemons always run the program that came with them.
   DaemonProgram program = 11;
+  // Whether programs in it run as root, which never changes while it exists. Missing if there is no
+  // such sandbox yet, and from older workers.
+  optional bool root = 12;
 }
 
 message DaemonProgram {

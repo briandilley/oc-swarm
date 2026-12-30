@@ -1977,6 +1977,7 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
         author: None,
         replaces: false,
         wanted_number: None,
+        root: false,
     };
     let mut describe = describe;
     Ok(rows.into_iter().map(&mut describe).collect())

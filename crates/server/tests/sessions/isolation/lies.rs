@@ -965,6 +965,7 @@ fn report(id: &str, status: Status, problem: &str) -> SandboxReport {
         wanted_number: None,
         workspace: "/lie".into(),
         program: None,
+        root: Some(true),
     }
 }
 
