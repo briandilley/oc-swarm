@@ -30,6 +30,13 @@ wait_for() {
     sleep 1
   done
 }
+# Whoever isn't root has to read the service and enter the folders, or the next update takes the service for somebody else's.
+rights_are_right() {
+  one=$(find $place /etc/systemd/system/swarm-worker.service ! -type l \( ! -perm -444 -o -type d ! -perm -111 \))
+  [ -z "$one" ] || wrong "not everyone may read $one"
+  one=$(find $state -perm /077)
+  [ -z "$one" ] || wrong "others may read $one"
+}
 is_online() { [ "$(ask GET "/hosts/$1" | jq .online)" = true ]; }
 process() { systemctl show -p MainPID --value swarm-worker; }
 version() { readlink $place/swarm-worker; }
@@ -300,13 +307,16 @@ first_half() {
   shown=$(ask POST "/hosts/$host/code")
   code=$(echo "$shown" | jq -r .code)
   command=$(echo "$shown" | jq -r .fromSource)
+  # As strict as some people have it for themselves, and some computers for sudo.
+  echo 'Defaults umask=0077' > /etc/sudoers.d/strict
   fails "didn't join" 'a-wrong-code
-' "$command"
+' "umask 077; $command"
   [ -z "$(ls $place)" ] && [ ! -e /etc/systemd/system/swarm-worker.service ] || wrong "something is there already"
   works "$code
-" "$command"
+" "umask 077; $command"
   cat "$said"
   says "This host is online."
+  rights_are_right
   ! grep -q "stays as it is" "$said" || wrong "there was no image before"
   is_online "$host" || wrong "it isn't online"
   # Docker builds with the version of this copy, and the page shows what the program says. `./check-images`
@@ -370,6 +380,14 @@ first_half() {
   [ "$(process)" != "$before" ] || wrong "the old one still runs"
   [ "$(find $place -mindepth 1 -maxdepth 1 | wc -l)" = 2 ] || wrong "older versions are left"
   goes_on
+  rights_are_right
+  rm /etc/sudoers.d/strict
+  before=$(process)
+  new_worker root
+  works '' 'umask 077; sudo ./deploy/host'
+  [ "$(process)" != "$before" ] || wrong "the old one still runs"
+  goes_on
+  rights_are_right
 
   step "an update that can't be built"
   before=$(process) installed=$(version)

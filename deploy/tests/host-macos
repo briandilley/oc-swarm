@@ -9,7 +9,7 @@ tests=$(cd "$(dirname "$0")" && pwd)
 here=$(cd "$(mktemp -d)" && pwd -P)
 lib=$here/lib/swarm-worker state=$here/state unit=$here/daemons/swarm-worker.plist
 log=$state/worker.log said=$here/said server=https://192.168.1.20:8080
-mkdir "$here/bin" "$here/lib" "$here/daemons" "$here/launchd" "$here/tmp" "$here/images" "$here/containers" "$here/folder" "$here/home"
+mkdir "$here/bin" "$here/daemons" "$here/launchd" "$here/tmp" "$here/images" "$here/containers" "$here/folder" "$here/home"
 echo "unix://$here/docker.sock" > "$here/context"
 echo 0123456789012345678901234567890123456789 > "$here/commit"
 finish() {
@@ -36,12 +36,15 @@ instead() { printf '#!/bin/sh\n%s\n' "$2" > "$here/bin/$1" && chmod +x "$here/bi
 as_usual() { for name; do rm "$here/bin/$name"; done; }
 
 cp "$tests/launchctl" "$tests/docker" "$here/bin/"
-# Notes what runs as root, and can't really give files to anyone.
-instead sudo "echo \"\$*\" >> '$here/as-root'
+# Notes what runs as root, and can't really give files to anyone. Its umask is as strict as some computers have it for sudo.
+instead sudo "umask 077
+run='exec \"\$@\"'
+[ \"\$1 \$2\" != 'sh -c' ] || { run=\$3; shift 4; }
+echo \"\$*\" >> '$here/as-root'
 if [ \"\$1\" = install ]; then
   shift; [ \"\$1 \$2 \$3 \$4 \$5 \$6\" != '-m 644 -o root -g wheel' ] || { shift 6; set -- -m 644 \"\$@\"; }; set -- install \"\$@\"
 fi
-AS_ROOT=yes exec \"\$@\""
+AS_ROOT=yes exec sh -c \"\$run\" sh \"\$@\""
 server_answers() {
   instead curl "case \"\$*\" in *$server/api/status*) exit 0 ;; *https://*) exit 7 ;; esac; exec /usr/bin/curl \"\$@\""
 }
@@ -81,8 +84,8 @@ version() {
 # What someone types, and then the arguments of `oc-swarm host`.
 host() {
   typed=$1 && shift
-  printf '%s' "$typed" | env HOME="$here/home" PATH="$here/bin:$PATH" SWARM_FOLDER="$here/folder" \
-    SWARM_FILES_FROM="file://$here/release" SWARM_PROGRAM="$here/bin/oc-swarm" "$here/versions/$now/deploy/host" "$@" > "$said" 2>&1
+  printf '%s' "$typed" | (umask "${mask:-022}" && exec env HOME="$here/home" PATH="$here/bin:$PATH" SWARM_FOLDER="$here/folder" \
+    SWARM_FILES_FROM="file://$here/release" SWARM_PROGRAM="$here/bin/oc-swarm" "$here/versions/$now/deploy/host" "$@") > "$said" 2>&1
 }
 works() { host "$@" || wrong "failed: host $*"; }
 fails() {
@@ -101,6 +104,10 @@ is_at() {
   is "service" "$(cmp "$unit" "$lib/$(dirname "$(readlink "$lib/swarm-worker")")/service.plist" && echo same)" same
   is "versions that are here" "$(ls "$lib" | grep -c '^20')" 1
   [ "$(runs)" != nothing ] || wrong "no worker runs"
+  # On a Mac, a link has rights too. The worker finds its files through this one, and isn't root.
+  is "what not everyone may read" "$(find "${lib%/*}" "$unit" ! -perm -444)" ''
+  is "folders that not everyone may enter" "$(find "${lib%/*}" -type d ! -perm -111)" ''
+  is "what others may read in the worker's folder" "$(find "$state" ! -name '*.plist' -perm +077)" ''
 }
 nothing_here() {
   [ ! -e "$lib" ] && [ ! -e "$state" ] && [ ! -e "$unit" ] && [ ! -e "$here/as-root" ] || wrong "something was changed already"
@@ -167,6 +174,8 @@ is "how often it asked for the password" "$(grep -c x "$here/declined")" 1
 is "folders with a download" "$(folders)" "$before"
 mv "$here/sudo" "$here/bin/sudo"
 nothing_here
+# As some people have it for themselves.
+mask=077
 fails "This computer didn't join, and nothing runs here yet" 'wrong
 ' $server --no-tools
 is "service" "$(runs)" nothing
@@ -181,6 +190,8 @@ is "its folder" "$(stat -f '%Su %Lp' "$state")" "$(id -un) 700"
 is "its log" "$(stat -f '%Su %Lp' "$log")" "$(id -un) 600"
 is "the service's file" "$(stat -f %Lp "$unit")" 644
 [ -e "$here/images/swarm-tools" ] || wrong "there is no image swarm-tools"
+
+mask=
 
 step "again, without anything new"
 before=$(runs)

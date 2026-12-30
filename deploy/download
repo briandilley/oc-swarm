@@ -6,6 +6,8 @@
 # Then copy the whole folder of this repository there. ./deploy/start, ./deploy/upgrade and ./deploy/host find
 # the files in deploy/downloads by themselves.
 set -eu
+# Another user may start the server with these.
+umask 022
 cd "$(dirname "$0")"
 . ./common.sh
 

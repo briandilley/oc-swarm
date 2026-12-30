@@ -9,6 +9,9 @@
 #   ./deploy/host --help
 # This has the steps, and host-linux.sh or host-macos.sh has what each system does in its own way.
 set -eu
+# The worker's user has to read what this installs, also for people with a stricter umask. What nobody else may read has
+# rights of its own: the temporary folder here, and the worker's key and folder.
+umask 022
 from=$PWD
 cd "$(dirname "$0")"
 . ./common.sh
@@ -71,7 +74,9 @@ case $(uname -s) in
 esac
 
 as_root() {
-  if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
+  # Some computers give sudo a stricter umask of its own.
+  # shellcheck disable=SC2016 # The other shell reads these.
+  if [ "$(id -u)" = 0 ]; then "$@"; else sudo sh -c 'umask 022; exec "$@"' sh "$@"; fi
 }
 
 check_docker() {
