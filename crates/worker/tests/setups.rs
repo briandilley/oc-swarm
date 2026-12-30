@@ -4,7 +4,11 @@ mod support;
 
 use std::{net::IpAddr, process::Stdio, sync::Arc, time::Duration};
 
-use support::{Helper, IMAGE, NORMAL, PROXY, TestDocker, helpers, no_agents, spec};
+use support::{
+    Helper, IMAGE, NORMAL, PROXY, TestDocker, helpers, no_agents,
+    odd_docker::{OddDocker, Then},
+    spec,
+};
 use swarm_protocol::v1::{
     HostSetups, Machine, Network as Policy, Sandbox, SandboxReport, Sandboxes, Setup, SetupState,
     WantedSetups, sandbox::Wanted, sandbox_report::Status, setup_state::State,
@@ -375,6 +379,101 @@ async fn with_the_proxy_a_script_reaches_the_internet_and_never_the_home_network
         in_image(&made.id, "cat /proxy /direct").await,
         "reachedreached"
     );
+}
+
+/// Docker may still start what makes the network device, and nothing may start next to a script.
+#[tokio::test]
+async fn no_script_starts_before_docker_is_done_with_the_network_device() {
+    let (test, odd) = (TestDocker::new(), OddDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(odd.api());
+    let mut is_made = false;
+    odd.follow(move |request| {
+        is_made |= request.contains("/containers/create") && request.contains("=swarm-device-");
+        match is_made && request.contains("/containers/") && request.contains("/start") {
+            true => Then::NeverAnswer,
+            false => Then::PassOn,
+        }
+    });
+    let order = order("echo one > /made\n");
+    match set_up(&worker, &order).await {
+        Err(Failure::Explained(problem)) => assert_eq!(problem, "Docker isn't answering."),
+        other => panic!("{other:?}"),
+    }
+    wait_until_none_is_left(&test.host).await;
+    assert!(!all_of(&test.host).await.contains("swarm-device-"));
+    assert_eq!(test.backend.results().await.unwrap(), []);
+
+    // A clear answer is enough, even if there is no device then.
+    odd.follow(|_| Then::PassOn);
+    let without = Docker::new(&test.host, helpers()).making_devices_with("/dev/not-there");
+    made(&without, &order).await;
+}
+
+/// The names of all containers of a host.
+async fn all_of(host: &str) -> String {
+    let host = format!("label=swarm.host={host}");
+    docker(&["ps", "-a", "--filter", &host, "--format", "{{.Names}}"]).await
+}
+
+/// Docker can finish something after the worker has given up on it, or has ended.
+#[tokio::test]
+async fn what_docker_finished_too_late_goes_and_nothing_else() {
+    let test = TestDocker::new();
+    let host = format!("swarm.host={}", test.host);
+    let ours = format!("swarm-setup-{}", test.host);
+    let unfinished = |which: &str| format!("{ours}:unfinished-{which}");
+    let kept = format!("swarm-kept-{}", test.host);
+    let names = [
+        unfinished("one"),
+        unfinished("two"),
+        format!("swarm-setup-other-{}:unfinished-one", test.host),
+    ];
+    for name in &names {
+        let build = format!(
+            "printf 'FROM {IMAGE}\nLABEL {host} swarm.setup={name}' | docker build -q -t {name} -"
+        );
+        let build = Command::new("sh").args(["-c", &build]).output().await;
+        let build = build.unwrap();
+        assert!(build.status.success(), "{build:?}");
+    }
+    docker(&["tag", &names[1], &kept]).await;
+
+    let make = async |name: &str, label: &str| {
+        let create = ["create", "--network=none", "--name", name, "--label", &host];
+        docker(&[&create[..], &["--label", label, IMAGE, "true"]].concat()).await
+    };
+    let sandbox = format!("swarm-{}", test.host);
+    let id = make(&sandbox, &format!("swarm.sandbox={}", test.host)).await;
+    let of_sandbox = format!("swarm-device-{id}");
+    make(&of_sandbox, "swarm.device=network").await;
+    let of_none = format!("swarm-device-{}", Uuid::new_v4().simple());
+    make(&of_none, "swarm.device=network").await;
+
+    // A worker cleans up when it looks for its results first.
+    assert_eq!(test.backend.results().await.unwrap(), []);
+    let images = async || {
+        let format = ["--format", "{{.Repository}}:{{.Tag}}"];
+        let filter = format!("label={host}");
+        let all = docker(&[&["images", "--filter", &filter][..], &format].concat()).await;
+        let mut all: Vec<_> = all.lines().map(String::from).collect();
+        all.sort();
+        all
+    };
+    let mut expected = [format!("{kept}:latest"), names[2].clone()];
+    expected.sort();
+    for _ in 0..200 {
+        if images().await == expected && !all_of(&test.host).await.contains(&of_none) {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(images().await, expected);
+    let containers = all_of(&test.host).await;
+    let mut containers: Vec<_> = containers.lines().collect();
+    containers.sort_unstable();
+    let mut expected = [&sandbox[..], &of_sandbox];
+    expected.sort_unstable();
+    assert_eq!(containers, expected);
 }
 
 /// They have all its labels, and people do that to add what they need.

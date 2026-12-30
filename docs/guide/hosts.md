@@ -11,7 +11,8 @@ It needs Linux with systemd, on a 64-bit processor from Intel, AMD or ARM. A Mac
 [has a guide of its own](mac.md). On Linux, it also needs:
 
 - [Docker](https://docs.docker.com/engine/install/). Docker Desktop, Docker without root and Podman don't work for this.
-- `curl`, and 3 GB of free space where Docker keeps its files.
+- `curl`, and 8 GB of free space where Docker keeps its files. Most of that is only needed while the host sets up
+  [the image](#the-image-and-its-script) for its sandboxes. With an image of your own and no script, 3 GB are enough.
 
 1. In the web page, open **Hosts** and press **Add host**. Give it a name, and press **Create a code** on its page. The code works once,
    for one hour.

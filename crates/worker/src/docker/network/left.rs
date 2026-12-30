@@ -116,7 +116,7 @@ impl Network {
             return self.remove_if_unused(api).await.into_iter().collect();
         }
         let removed = containers.into_iter().map(|id| async move {
-            // Only a script has one, left if the worker ended before that could start.
+            // Only a script has one that makes its device, left if the worker ended before that could start.
             device::remove(api, &id).await;
             let options = RemoveContainerOptions {
                 force: true,
@@ -156,7 +156,12 @@ impl Network {
         let containers = api.list_containers(Some(options)).await?;
         // Asked after Docker, so one that began meanwhile isn't on the list.
         let running = self.cleaning.running().clone();
+        let exist: HashSet<_> = containers.iter().filter_map(|one| one.id.clone()).collect();
         let is_left = |one: &ContainerSummary| {
+            // Docker made it so late that nobody waited any more, and what it is for has gone since.
+            if device::made_for(one).is_some_and(|other| !exist.contains(other)) {
+                return true;
+            }
             let labels = one.labels.as_ref();
             let check = labels.and_then(|labels| labels.get(CHECK));
             let check = check.filter(|_| is_check(one));
@@ -187,7 +192,10 @@ impl Network {
             filters: Some(HashMap::from([("label".to_owned(), of_scripts)])),
             ..Default::default()
         };
-        for image in api.list_images(Some(options)).await? {
+        let saved = api.list_images(Some(options)).await?;
+        // Again after Docker, like above.
+        let running = self.cleaning.running().clone();
+        for image in saved {
             // By that name, so that it only loses this one if it has others.
             images.extend(left_unfinished(&self.host, &image.repo_tags, &running).cloned());
         }

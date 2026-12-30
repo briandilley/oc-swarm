@@ -2,6 +2,7 @@
 #![allow(dead_code, reason = "each test program uses only a part")]
 
 pub mod left;
+pub mod odd_docker;
 pub mod stand_in;
 pub mod tools;
 

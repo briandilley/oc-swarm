@@ -589,14 +589,17 @@ impl Docker {
             .await
             .map_err(explain)?
             .id;
+        // Nothing may fail once it has its name, because sandboxes use it from then on.
+        made.size_bytes = self.size_of(&made.id).await?;
         let name = TagImageOptions {
             repo: Some(repo.clone()),
             tag: Some(tag_of(&made)),
         };
         let named = api.tag_image(&made.id, Some(name));
         named.await.map_err(explain)?;
-        self.remove_name(&format!("{repo}:{unfinished}")).await?;
-        made.size_bytes = self.size_of(&made.id).await?;
+        if let Err(error) = self.remove_name(&format!("{repo}:{unfinished}")).await {
+            tracing::debug!(?error, "an image keeps a name until the next cleaning");
+        }
         let seconds = u32::try_from(since.elapsed().as_secs()).unwrap_or(u32::MAX);
         made.seconds = made.seconds.saturating_add(seconds);
         Ok(made)

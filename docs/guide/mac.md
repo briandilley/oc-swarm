@@ -19,7 +19,8 @@ iPhone apps, it can also have [sandboxes directly on the Mac](#sandboxes-directl
 - **FileVault.** With it, nothing starts after a restart until somebody enters a password at the Mac. With
   Apple silicon and macOS 26 or newer, that also works over SSH, if "Remote Login" is on. Without FileVault,
   the worker starts by itself, but no password protects the Mac's disk.
-- **4 GB of free space** on the Mac's disk.
+- **8 GB of free space** on the Mac's disk, and as much in Docker. Most of that is only needed while the host sets up
+  [the image](hosts.md#the-image-and-its-script) for its sandboxes. With an image of your own and no script, 4 GB are enough.
 
 ## Add the Mac
 

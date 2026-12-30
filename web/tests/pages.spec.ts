@@ -1164,8 +1164,16 @@ test("Alex has an image set up with a script", async () => {
   await expect(failed.getByRole("region", { name: "The end of what the script said" })).toContainText("no package <b>foo</b>")
   await alex.screenshot({ path: "test-results/image-failed.png", fullPage: true })
   await onPhone(alex, "image-failed")
+  const wide = alex.viewportSize()!
   await press(alex, "Set up sandboxes")
+  await alex.setViewportSize({ width: 375, height: 700 })
   await onPhone(alex, "image-setup")
+  // A dialog lies above the page, so it doesn't make that one wider.
+  const box = await dialog(alex).evaluate((all) => ({ left: all.getBoundingClientRect().left, right: all.getBoundingClientRect().right, hidden: all.scrollWidth - all.clientWidth }))
+  expect(box.left).toBeGreaterThanOrEqual(0)
+  expect(box.right).toBeLessThanOrEqual(375)
+  expect(box.hidden).toBeLessThanOrEqual(0)
+  await alex.setViewportSize(wide)
   await alex.keyboard.press("Escape")
   await expect(dialog(alex)).toHaveCount(0)
   await inside("After", /^alpine:3\.20, with earlier tools\. .* a reset gives you the new ones\.$/)

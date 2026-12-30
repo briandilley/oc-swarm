@@ -13,6 +13,7 @@ use std::{
 use anyhow::{Context, anyhow};
 use bollard::{
     Docker as Api,
+    errors::Error,
     exec::CreateExecOptions,
     models::{ContainerCreateBody, ContainerSummary, DeviceMapping, HostConfig},
     query_parameters::{
@@ -36,6 +37,8 @@ use crate::backend::{Failure, Io, Programs, System};
 
 /// On the containers that only make a device, and on their image.
 const DEVICE: &str = "swarm.device";
+/// What those containers are called, before the ID of the one that gets the device.
+const NAMED: &str = "swarm-device-";
 /// Where Linux makes them.
 pub const TUN: &str = "/dev/net/tun";
 const MEMORY_MB: u32 = 32;
@@ -127,7 +130,7 @@ impl Devices {
     }
 
     /// The same before a script starts, but its device doesn't come back. Fails if Docker may still be
-    /// starting our helper in there, because nothing may start next to the script.
+    /// starting something for it, because nothing may start next to the script.
     pub async fn connections_of_script(
         self: &Arc<Self>,
         api: &Api,
@@ -142,7 +145,8 @@ impl Devices {
         }
     }
 
-    /// Also returns whether our helper surely started, once the first device was tried.
+    /// Also returns whether Docker has surely started all that it was asked to, once the first device was
+    /// tried.
     fn begin(
         self: &Arc<Self>,
         api: &Api,
@@ -173,14 +177,14 @@ impl Devices {
                 break;
             }
             // To the end, so that nothing is left if nobody waits any more.
-            let mut started = false;
-            let made = self.make(&api, &container, inside, &mut started);
+            let mut is_clear = false;
+            let made = self.make(&api, &container, inside, &mut is_clear);
             let made = timeout(MAKE_TIMEOUT, made).await;
             let made = made.unwrap_or_else(|_| Err(anyhow!("it took too long").into()));
             drop(place);
             self.note(&container, made.as_ref().err());
             if let Some(tried) = tried.take() {
-                let _ = tried.send(started);
+                let _ = tried.send(is_clear);
             }
             let pause = if let Ok(helper) = made {
                 let since = Instant::now();
@@ -234,14 +238,14 @@ impl Devices {
         }
     }
 
-    /// Returns a connection to the helper that holds the device. Sets `started` once that has said
-    /// something, whatever comes then.
+    /// Returns a connection to the helper that holds the device. `is_clear` is only true while Docker isn't
+    /// starting anything for it, also if this fails or nobody waits for it any more.
     async fn make(
         &self,
         api: &Api,
         container: &str,
         inside: Inside,
-        started: &mut bool,
+        is_clear: &mut bool,
     ) -> Result<Box<dyn Io>, Failure> {
         let as_root = inside != Inside::User;
         // Programs in the sandbox can see this, but only once the helper has the place already. One
@@ -261,7 +265,7 @@ impl Devices {
         };
         let mut helper = attach(api, container, wait).await?;
         let said = line(&mut helper).await?;
-        *started = true;
+        *is_clear = true;
         expect(&said, WAITING, as_root)?;
         let image = self.image(api).await?;
         let _stays = self.image.read().await;
@@ -275,7 +279,12 @@ impl Devices {
         let made = api.create_container(Some(options), maker);
         let maker = made.await.map_err(explain)?.id;
         let handed_over = async {
+            *is_clear = false;
             let started = api.start_container(&maker, None).await;
+            *is_clear = matches!(
+                started,
+                Ok(()) | Err(Error::DockerResponseServerError { .. })
+            );
             started.map_err(explain)?;
             expect(&line(&mut helper).await?, READY, as_root)
         };
@@ -378,7 +387,7 @@ impl Pauses {
 
 /// What the container that makes the device of another one is called.
 fn name(container: &str) -> String {
-    format!("swarm-device-{container}")
+    format!("{NAMED}{container}")
 }
 
 /// Removes the one that made a container's device, if it's still there.
@@ -398,6 +407,13 @@ pub async fn remove(api: &Api, container: &str) {
 pub fn is_maker(container: &ContainerSummary) -> bool {
     let labels = container.labels.as_ref();
     labels.is_some_and(|labels| labels.contains_key(DEVICE) && !labels.contains_key(SANDBOX))
+}
+
+/// The container whose device this one makes.
+pub fn made_for(container: &ContainerSummary) -> Option<&str> {
+    let names = container.names.as_ref().filter(|_| is_maker(container))?;
+    let mut names = names.iter().map(|name| name.trim_start_matches('/'));
+    names.find_map(|name| name.strip_prefix(NAMED))
 }
 
 /// What the helper says next.
