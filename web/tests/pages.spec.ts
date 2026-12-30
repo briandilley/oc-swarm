@@ -1138,6 +1138,7 @@ test("Alex has an image set up with a script", async () => {
     await press(riley, "Create sandbox")
     await fill(riley, "Name", name, "Create sandbox")
     await riley.getByRole("link", { name, exact: true }).click()
+    await heading(riley, name)
     await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 60_000 })
     await expect(riley.getByText(state)).toBeVisible()
     await riley.getByRole("textbox", { name: "Command" }).fill("cat /made")
@@ -1145,6 +1146,9 @@ test("Alex has an image set up with a script", async () => {
     await expect(riley.getByRole("article", { name: "cat /made" }).getByText("made", { exact: true })).toBeVisible()
   }
   await inside("Before", /^alpine:3\.20$/)
+  // Each person only has room for one there.
+  await riley.getByRole("button", { name: /^Stop/ }).click()
+  await expect(riley.getByText("Stopped", { exact: true })).toBeVisible({ timeout: 30_000 })
   await change("echo of-the-script; echo 'no package <b>foo</b>' >&2; exit 4")
   const failed = settings.getByRole("alert").filter({ hasText: "The image couldn't be set up" })
   await expect(failed).toBeVisible({ timeout: 90_000 })
