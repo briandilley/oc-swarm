@@ -77,11 +77,15 @@ the session's files with how they were when it started.
 ## Files
 
 **Add files** sends files along with a prompt, such as a screenshot or a log. You can also drop
-them anywhere on the page or paste them. A prompt can have up to 10 files with 20 MB together.
+them anywhere on the page or paste them. A prompt can have up to 10 files with 200 MB together.
 The agent finds them in the `.swarm-files` folder of its session, which Git and **Show changes**
 leave out. The AI also sees PNG, JPEG, GIF and WebP pictures, if its model can. The conversation
 says whether it did. On an iPhone, choose **Pictures** for photos, because **Any files** gives the
 agent a format that the AI can't see. The server keeps files encrypted until the agent has them, and then deletes them.
+
+If the host's connection is slow, a large file needs its time: 200 MB take about 14 minutes with 2 Mbit/s. The prompt waits
+for it. If the connection breaks, the file that was on its way starts over. Up to 400 MB of your files can wait at once. If the
+server's disk has less than 2 GB free, it takes none until an administrator makes room. Prompts without files still work.
 
 **Files** on the page of a sandbox or a session shows what is in it. You can read text and look
 at pictures there, download files and folders, and upload files of up to 1 GB. A folder arrives

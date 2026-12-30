@@ -30,7 +30,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -40,6 +40,7 @@ use tempfile::{NamedTempFile, TempDir};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::{Child, Command},
+    task::AbortHandle,
     time::{sleep, timeout},
 };
 
@@ -249,6 +250,37 @@ impl Output {
     /// Forgets what was printed, to wait for something to be printed again.
     pub fn clear(&self) {
         self.0.lock().unwrap().clear();
+    }
+}
+
+/// The most memory that a program had since this began, in bytes.
+pub struct Peak(Arc<AtomicU64>, AbortHandle);
+
+impl Peak {
+    pub fn of(process: &Child) -> Self {
+        let id = process.id().unwrap().to_string();
+        let most = Arc::new(AtomicU64::new(0));
+        let seen = most.clone();
+        let looks = tokio::spawn(async move {
+            loop {
+                let asked = Command::new("ps").args(["-o", "rss=", "-p", &id]).output();
+                let said = String::from_utf8(asked.await.unwrap().stdout).unwrap();
+                let now = said.trim().parse::<u64>().unwrap_or(0) * 1024;
+                seen.fetch_max(now, Ordering::Relaxed);
+                sleep(Duration::from_millis(50)).await;
+            }
+        });
+        Self(most, looks.abort_handle())
+    }
+
+    pub fn so_far(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Peak {
+    fn drop(&mut self) {
+        self.1.abort();
     }
 }
 

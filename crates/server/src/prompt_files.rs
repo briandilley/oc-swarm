@@ -37,18 +37,20 @@ use crate::{
 };
 
 /// For one prompt, together.
-pub const LARGEST: i64 = 20 << 20;
-pub const TOO_LARGE: &str = "The files of a prompt can have up to 20 MB together. Put larger ones \
+pub const LARGEST: i64 = 200 << 20;
+pub const TOO_LARGE: &str = "The files of a prompt can have up to 200 MB together. Put larger ones \
      in the sandbox with its file explorer.";
 pub const MOST_FILES: usize = 10;
 /// For one person, together.
-const MOST_WAITING: i64 = 100 << 20;
+const MOST_WAITING: i64 = 400 << 20;
 const MOST_AT_ONCE: usize = 3;
 /// How long an upload may stand still.
 const STALLED: Duration = Duration::from_secs(30);
 /// Encrypted one by one, so that no file is in memory as a whole.
 const PART: usize = 1 << 20;
 const SENT_AGAIN: &str = "This file was sent again.";
+const NO_ROOM: &str = "The server's disk is nearly full, so it can't take files. An \
+     administrator has to make room there first.";
 const UNREADABLE: &str = "The server can't read its files any more.";
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_secs(60);
@@ -433,8 +435,9 @@ impl PromptFiles {
                 let (now, later) = rest.split_at(PART - part.len());
                 part.extend(now);
                 rest = later;
-                if !self.keep(by, file, number, &part, &mut contents).await? {
-                    return Ok(Denied::unavailable(SENT_AGAIN));
+                let kept = self.keep(by, file, number, &part, &mut contents);
+                if let Err(denied) = kept.await? {
+                    return Ok(Err(denied));
                 }
                 part.clear();
                 number += 1;
@@ -444,8 +447,11 @@ impl PromptFiles {
         if total != new.bytes {
             return Ok(Denied::unavailable("This file changed while it was sent."));
         }
-        if !part.is_empty() && !self.keep(by, file, number, &part, &mut contents).await? {
-            return Ok(Denied::unavailable(SENT_AGAIN));
+        if !part.is_empty() {
+            let kept = self.keep(by, file, number, &part, &mut contents);
+            if let Err(denied) = kept.await? {
+                return Ok(Err(denied));
+            }
         }
         self.0.folder.finish(contents).await?;
         // Its hour starts now.
@@ -475,7 +481,7 @@ impl PromptFiles {
             .await?;
         let waiting: i64 = sqlx::query_scalar(
             "SELECT coalesce(sum(bytes), 0) FROM prompt_files WHERE owner_id = $1
-                 AND chosen_id <> $2",
+                 AND chosen_id <> $2 AND saved_as IS NULL",
         )
         .bind(by.user_id)
         .bind(new.id)
@@ -483,9 +489,12 @@ impl PromptFiles {
         .await?;
         if waiting + new.bytes > MOST_WAITING {
             return Ok(Denied::unavailable(
-                "Up to 100 MB of your files can wait for agents. Send this once some of them \
+                "Up to 400 MB of your files can wait for agents. Send this once some of them \
                  have arrived.",
             ));
+        }
+        if !self.0.folder.has_room(new.bytes as u64)? {
+            return Ok(no_room());
         }
         let attempt = Uuid::new_v4();
         let begun: Option<Uuid> = sqlx::query_scalar(
@@ -515,7 +524,7 @@ impl PromptFiles {
         Ok(Ok(Begun { id, attempt }))
     }
 
-    /// Returns whether this is still the latest attempt.
+    /// Refuses this if there is a newer attempt, or no room any more.
     async fn keep(
         &self,
         by: &SignedIn,
@@ -523,7 +532,7 @@ impl PromptFiles {
         number: i32,
         part: &[u8],
         contents: &mut File,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<Result<(), Denied>> {
         // It may be slow, and nothing deletes it while it goes on.
         let latest = sqlx::query(
             "UPDATE prompt_files SET waits_until = now() + interval '1 hour'
@@ -534,12 +543,16 @@ impl PromptFiles {
         .execute(&self.0.pool)
         .await?;
         if latest.rows_affected() == 0 {
-            return Ok(false);
+            return Ok(Denied::unavailable(SENT_AGAIN));
+        }
+        // Each time, because others fill the disk too.
+        if !self.0.folder.has_room(part.len() as u64)? {
+            return Ok(no_room());
         }
         let of = part_of(file.id, by.user_id, number);
         let part = self.0.vault.encrypt_bytes(part, &of)?;
         contents.write_all(&part).await?;
-        Ok(true)
+        Ok(Ok(()))
     }
 
     /// Forgets what arrived of a file that never will as a whole.
@@ -571,6 +584,12 @@ impl PromptFiles {
     fn busy(&self) -> MutexGuard<'_, HashMap<Uuid, usize>> {
         self.0.busy.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Whoever runs the server only sees this in its log.
+fn no_room<T>() -> Result<T, Denied> {
+    tracing::warn!("the disk is nearly full, so people can't send files with their prompts");
+    Denied::unavailable(NO_ROOM)
 }
 
 /// One of the uploads that a person can have at once.

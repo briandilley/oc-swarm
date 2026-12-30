@@ -74,9 +74,17 @@ the model can do. Pictures are also shown to the AI, which is the only way for i
 
 ## Consequences
 
-- A prompt can have 10 files and 20 MB. Larger files go through the file explorer. Up to 100 MB
-  of a person's files can wait. An upload that stands still for 30 seconds ends, and it starts
-  over when it is sent again.
+- A prompt can have 10 files and 200 MB, so that a recording from a phone fits. Larger files go
+  through the file explorer. Up to 400 MB of a person's files can wait. An upload that stands still
+  for 30 seconds ends, and it starts over when it is sent again.
+- In OpenCode, it stays at 20 MB. The plugin reads a file when it is added, and keeps it in
+  OpenCode's memory until the prompt is sent.
+- The volume is usually on the same disk as the database, which stops once that is full. So the
+  server takes no file that would leave less than 2 GB free, and looks again before each part.
+- With a slow line to the host, a large file takes minutes. Other streams go on meanwhile, because
+  each has its own flow control. If the connection breaks, the file under way starts over. So a line
+  that always breaks sooner than one file takes never gets it through, until its owner takes the
+  prompt back. Going on in the middle would need another message between server and sandbox.
 - Backups don't have the files that wait. So a restore takes back the prompts that wait with files,
   also those that would otherwise keep their place in line, and says to add the files again.
 - An upgrade that fails goes back to the database from before, which nothing was moved out of. If

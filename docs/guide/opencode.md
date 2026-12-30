@@ -128,7 +128,7 @@ OpenCode can show one while you use another window. Turn that on for OpenCode an
 Drop a file on the prompt. `[File 1: error.log]` appears there, and the file goes with your prompt. Delete that
 to leave it out, or drop the file again if you meant its path. You can also paste a picture that you copied. A prompt takes up
 to 10 files, 20 MB together, and no folders. If a file can't be sent, your prompt isn't sent either. It stays in the session with
-the reason, and the up arrow gets it back. For larger files, use **Files** on the [web page](sessions.md#files).
+the reason, and the up arrow gets it back. On the [web page](sessions.md#files), a prompt can have 200 MB.
 
 If a name often belongs to secrets, such as `.env` or `id_ed25519`, OpenCode asks before anything leaves your computer. It keeps no copy
 of the files in such a session, except that its terminal keeps pictures you paste from the clipboard as long as your prompt is in its history. It

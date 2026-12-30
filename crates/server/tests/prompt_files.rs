@@ -9,10 +9,10 @@ use axum::body::Bytes;
 use futures_util::{StreamExt, stream};
 use http_body_util::StreamBody;
 use hyper::body::Frame;
-use reqwest::{Body, StatusCode, header};
+use reqwest::{Body, Response, StatusCode, header};
 use serde_json::{Value, json};
 use support::{
-    PATIENCE, Server,
+    PATIENCE, Peak, Server,
     browser::{Browser, audit, done, person, refused, send_file, sent_file, set_access},
     command,
     home::{Home, id},
@@ -31,6 +31,24 @@ const MB: usize = 1 << 20;
 fn in_parts<const N: usize>(parts: [io::Result<Bytes>; N]) -> Body {
     let parts = parts.map(|part| part.map(Frame::data));
     Body::wrap(StreamBody::new(stream::iter(parts)))
+}
+
+/// So many zeros, which are never in memory together.
+fn zeros(bytes: usize) -> Body {
+    let part = Bytes::from(vec![0; MB]);
+    let parts = (0..bytes.div_ceil(MB)).map(move |number| {
+        let left = bytes - number * MB;
+        io::Result::Ok(Frame::data(part.slice(..left.min(MB))))
+    });
+    Body::wrap(StreamBody::new(stream::iter(parts)))
+}
+
+async fn send_zeros(by: &Browser, name: &str, bytes: usize) -> (Uuid, Response) {
+    let file = Uuid::new_v4();
+    let url = format!("{}/api/prompt-files/{file}?name={name}", by.url);
+    let request = by.client.put(url).header("sec-fetch-site", "same-origin");
+    let request = request.header(header::CONTENT_LENGTH, bytes);
+    (file, request.body(zeros(bytes)).send().await.unwrap())
 }
 
 /// What a session in Riley's machine starts with. Its agent never gets it here, because the
@@ -225,9 +243,9 @@ async fn files_have_limits() {
     let home = home().await;
     let riley = &home.riley;
     let new = new_session(&home, riley).await;
-    let large = send_file(riley, Uuid::new_v4(), "large", vec![0; 20 * MB + 1]).await;
+    let (_, large) = send_zeros(riley, "large", 200 * MB + 1).await;
     let reason = refused(large, StatusCode::PAYLOAD_TOO_LARGE).await;
-    assert!(reason.contains("20 MB together"), "{reason}");
+    assert!(reason.contains("200 MB together"), "{reason}");
     for name in ["", "nul\0", &"x".repeat(256)] {
         let wrong = send_file(riley, Uuid::new_v4(), name, "x").await;
         refused(wrong, StatusCode::UNPROCESSABLE_ENTITY).await;
@@ -237,33 +255,103 @@ async fn files_have_limits() {
     refused(unknown, StatusCode::UNPROCESSABLE_ENTITY).await;
 
     // Each fits, but not both.
-    let half = vec![0; 10 * MB + 1];
-    let two = [
-        sent_file(riley, "one", half.clone()).await,
-        sent_file(riley, "two", half.clone()).await,
-    ];
+    let half = 100 * MB + 1;
+    let mut two = Vec::new();
+    for name in ["one", "two"] {
+        let (file, sent) = send_zeros(riley, name, half).await;
+        done(sent).await;
+        two.push(file);
+    }
     let mut many = Vec::new();
     for number in 0..11 {
         many.push(sent_file(riley, &number.to_string(), "x").await);
     }
-    for (files, limit) in [(&two[..], "20 MB together"), (&many, "up to 10 files")] {
+    for (files, limit) in [(&two[..], "200 MB together"), (&many, "up to 10 files")] {
         let refusal = riley.post("/sessions", with(&new, files)).await;
         let reason = refused(refusal, StatusCode::CONFLICT).await;
         assert!(reason.contains(limit), "{reason}");
     }
     done(riley.post("/sessions", with(&new, &many[1..])).await).await;
 
-    for number in 0..7 {
-        sent_file(riley, &number.to_string(), half.clone()).await;
-    }
-    let full = send_file(riley, Uuid::new_v4(), "more", half).await;
+    done(send_zeros(riley, "three", half).await.1).await;
+    let (_, full) = send_zeros(riley, "more", half).await;
     let reason = refused(full, StatusCode::CONFLICT).await;
-    assert!(reason.starts_with("Up to 100 MB"), "{reason}");
+    assert!(reason.starts_with("Up to 400 MB"), "{reason}");
     // Those that no prompt came for make room after an hour. The others stay as long as their prompt.
     let later = "UPDATE prompt_files SET waits_until = waits_until - interval '1 hour'";
     home.database.run(later).await;
     sent_file(riley, "more", "x").await;
     has(&home, 11, 11).await;
+}
+
+#[tokio::test]
+async fn a_large_file_is_never_in_memory_as_a_whole() {
+    let home = home().await;
+    let riley = &home.riley;
+    let new = new_session(&home, riley).await;
+    sent_file(riley, "small", vec![0; MB]).await;
+    let peak = Peak::of(&home.server.process);
+    sleep(Duration::from_millis(500)).await;
+    let before = peak.so_far();
+    let (file, sent) = send_zeros(riley, "clip.mov", 200 * MB).await;
+    done(sent).await;
+    let more = peak.so_far() - before;
+    assert!(
+        before > 0 && more < 60 * MB as u64,
+        "{before} and {more} more"
+    );
+    done(riley.post("/sessions", with(&new, &[file])).await).await;
+}
+
+/// The database is usually on the same disk, and would stop.
+#[tokio::test]
+async fn files_leave_room_on_the_disk() {
+    let space = NamedTempFile::new().unwrap();
+    let free = |bytes: usize| fs::write(space.path(), bytes.to_string()).unwrap();
+    free(2048 * MB + 10);
+    let server = [("SWARM_TEST_FREE_SPACE", space.path().to_str().unwrap())];
+    let home = Home::with_both(&[], &server).await;
+    home.use_image("alpine:3.20").await;
+    let riley = &home.riley;
+    let new = new_session(&home, riley).await;
+    let fits = sent_file(riley, "fits", vec![1; 10]).await;
+    let refusal = send_file(riley, Uuid::new_v4(), "too much", vec![1; 11]).await;
+    let reason = refused(refusal, StatusCode::CONFLICT).await;
+    assert!(
+        reason.starts_with("The server's disk is nearly full"),
+        "{reason}"
+    );
+
+    // Others can fill it while a file arrives.
+    free(4096 * MB);
+    let (go_on, wait) = oneshot::channel::<()>();
+    let first = stream::once(async { io::Result::Ok(Frame::data(Bytes::from(vec![1; MB]))) });
+    let rest = stream::once(async {
+        wait.await.unwrap();
+        io::Result::Ok(Frame::data(Bytes::from(vec![1; MB])))
+    });
+    let url = format!(
+        "{}/api/prompt-files/{}?name=slow",
+        riley.url,
+        Uuid::new_v4()
+    );
+    let slow = riley.client.put(url);
+    let slow = slow
+        .header("sec-fetch-site", "same-origin")
+        .header(header::CONTENT_LENGTH, 2 * MB)
+        .body(Body::wrap(StreamBody::new(Box::pin(first.chain(rest)))));
+    let slow = tokio::spawn(slow.send());
+    has(&home, 2, 2).await;
+    free(2048 * MB);
+    go_on.send(()).unwrap();
+    let reason = refused(slow.await.unwrap().unwrap(), StatusCode::CONFLICT).await;
+    assert!(
+        reason.starts_with("The server's disk is nearly full"),
+        "{reason}"
+    );
+    // Nothing is left of it, and prompts still work.
+    has(&home, 1, 1).await;
+    done(riley.post("/sessions", with(&new, &[fits])).await).await;
 }
 
 /// How often a session says that a prompt was taken back, and whether it still waits for a place.

@@ -9,11 +9,15 @@ use std::{
 };
 
 use anyhow::{Context, bail};
+use rustix::fs::statvfs;
 use tokio::{
     fs::{File, OpenOptions, read_dir, remove_file},
     io::AsyncWriteExt,
 };
 use uuid::Uuid;
+
+/// What always stays free. The database is usually on the same disk, and stops once that is full.
+const KEEP_FREE: u64 = 2 << 30;
 
 pub struct Folder(PathBuf);
 
@@ -36,6 +40,24 @@ impl Folder {
 
     fn at(&self, name: Uuid) -> PathBuf {
         self.0.join(name.to_string())
+    }
+
+    /// Whether so many bytes more leave enough for everything else.
+    pub fn has_room(&self, bytes: u64) -> io::Result<bool> {
+        Ok(self.free()? >= KEEP_FREE + bytes)
+    }
+
+    fn free(&self) -> io::Result<u64> {
+        // Tests can't fill a disk. They say in a file how much is free.
+        #[cfg(debug_assertions)]
+        if let Some(said) = std::env::var_os("SWARM_TEST_FREE_SPACE") {
+            return fs::read_to_string(said)?
+                .trim()
+                .parse()
+                .map_err(io::Error::other);
+        }
+        let space = statvfs(&self.0)?;
+        Ok(space.f_bavail * space.f_frsize)
     }
 
     /// Starts a file, also if there is something left of an earlier attempt.

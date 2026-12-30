@@ -5,7 +5,7 @@ use std::{collections::HashSet, fs, io::Write};
 use super::*;
 use base64::{Engine, prelude::BASE64_STANDARD};
 use flate2::{Compression, Crc, write::ZlibEncoder};
-use support::browser::sent_file;
+use support::{Peak, browser::sent_file};
 use uuid::Uuid;
 
 const MB: usize = 1 << 20;
@@ -171,7 +171,8 @@ async fn an_agent_gets_the_files_of_a_prompt() {
 #[tokio::test]
 async fn files_arrive_whole_after_an_interruption() {
     let mut place = Place::new().await;
-    let contents: Vec<u8> = (0..19 * MB).map(|n| (n % 251) as u8).collect();
+    // As a recording from a phone.
+    let contents: Vec<u8> = (0..199 * MB).map(|n| (n % 251) as u8).collect();
     let large = sent_file(&place.home.riley, "large.bin", contents.clone()).await;
     let small = sent_file(&place.home.riley, "small", "small").await;
     let prompt = "shell: cat .swarm-files/*/small; md5sum .swarm-files/*/large.bin\nsay: Read";
@@ -191,9 +192,12 @@ async fn files_arrive_whole_after_an_interruption() {
     );
     place.home.start_server_again().await;
     place.home.kill_worker().await;
+    let peak = Peak::of(&place.home.server.process);
     place.home.start_worker_again().await;
 
     let entries = allowed_turn(&place, &session, 0).await;
+    let most = peak.so_far();
+    assert!((1..150 * MB as u64).contains(&most), "{most}");
     assert_eq!(of(&entries, "prompt").len(), 1);
     let read = of(&entries, "result")[0]["text"].as_str().unwrap();
     let sandbox = place.sandbox(&session).await;

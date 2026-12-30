@@ -1990,7 +1990,7 @@ test("Riley adds files to prompts", async () => {
   )
   const file = (name: string, buffer: Buffer | string = pixel, mimeType = "image/png") => ({ name, mimeType, buffer: Buffer.from(buffer) })
   /** What the button gives the page, and what it asks the browser for. */
-  const add = async (what: "Pictures" | "Any files", files: ReturnType<typeof file>[]) => {
+  const add = async (what: "Pictures" | "Any files", files: ReturnType<typeof file>[] | string) => {
     await press(riley, "Add files")
     const [chooser] = await Promise.all([
       riley.waitForEvent("filechooser"),
@@ -2037,8 +2037,11 @@ test("Riley adds files to prompts", async () => {
   await expect(added).toHaveCount(3)
   await give("paste", "pasted.txt")
   await expect(added).toHaveCount(4)
-  await add("Any files", [file("large.iso", Buffer.alloc(20 * 1024 ** 2))])
-  await expect(riley.getByText("up to 20 MB together")).toBeVisible()
+  const large = test.info().outputPath("large.iso")
+  await writeFile(large, "")
+  await truncate(large, 200 * 1024 ** 2)
+  await add("Any files", large)
+  await expect(riley.getByText("up to 200 MB together")).toBeVisible()
   await expect(added).toHaveCount(4)
   await expect(start).toBeEnabled()
   await riley.screenshot({ path: "test-results/new-session-files.png", fullPage: true })
