@@ -695,7 +695,7 @@ test("Riley uses a sandbox", async () => {
   // Nobody can sign in to a plan before that, and the page says why.
   await riley.goto("/ai/claude")
   await expect(riley.getByText("An administrator has to set up this machine first.")).toBeVisible()
-  await expect(riley.getByRole("radio", { name: "Linux containers" })).toBeDisabled()
+  await expect(riley.getByRole("status", { name: "You can't sign in on Linux containers now" })).toBeVisible()
   await expect(riley.getByRole("button", { name: "Continue" })).toBeDisabled()
   await riley.screenshot({ path: "test-results/claude-sign-in-not-set-up.png" })
 
@@ -1715,7 +1715,7 @@ test("Riley adds an AI connection that nobody else sees", async () => {
   await riley.getByRole("menuitem", { name: "Disconnect" }).click()
   await dialog(riley).getByRole("button", { name: "Disconnect" }).click()
   await expect(riley.getByText("No connections yet.")).toBeVisible()
-  await expect(riley.getByText("You can also use your own ChatGPT plan. Run /swarm-chatgpt in OpenCode")).toBeVisible()
+  await expect(riley.getByText("You aren't signed in to ChatGPT anywhere.")).toBeVisible()
   await expect(dialog(riley)).toHaveCount(0)
   await riley.screenshot({ path: "test-results/ai-connections-empty.png", fullPage: true })
 })
@@ -3585,7 +3585,9 @@ test("Riley uses their own Claude plan", async () => {
   await expect(before).toContainText("The plan has to be your own, and only you may use it")
   await expect(before).toContainText("Everything that an agent reads for its work goes to Anthropic")
   await expect(before).toContainText("about 260 MB")
-  await riley.getByRole("radio", { name: "Linux containers" }).check()
+  // Riley has only one computer, so nothing asks for it.
+  await expect(riley.getByText("This counts for Linux containers. Also for every sandbox there")).toBeVisible()
+  await expect(riley.getByRole("radio")).toHaveCount(0)
   await expect(riley.getByRole("textbox", { name: "Name" })).toHaveValue("Your Claude plan")
   await riley.screenshot({ path: "test-results/claude-sign-in-new.png" })
   await press(riley, "Continue")
@@ -3659,8 +3661,7 @@ test("Riley uses their own Claude plan", async () => {
 
   // Another one on the same computer, which needs a name of its own.
   await plan.getByRole("link", { name: "Sign in to Claude" }).click()
-  await expect(riley.getByText("Already has Your Claude plan.")).toBeVisible()
-  await riley.getByRole("radio", { name: "Linux containers" }).check()
+  await expect(riley.getByText("You already have Your Claude plan there.")).toBeVisible()
   await expect(riley.getByRole("button", { name: "Continue" })).toBeDisabled()
   await riley.getByRole("textbox", { name: "Name" }).fill("your claude plan")
   await press(riley, "Continue")
@@ -3790,8 +3791,8 @@ test("Riley uses their own ChatGPT accounts", async () => {
   const machines: { id: string; name: string }[] = await ask("get", "/machines")
   const machineId = machines.find(({ name }) => name === "Linux containers")?.id
   const accounts = riley.getByRole("region", { name: "Your ChatGPT accounts" })
-  const before = accounts.getByRole("alert", { name: "Before you sign in" })
-  // OpenCode does this.
+  const before = riley.getByRole("alert", { name: "Before you sign in" })
+  // OpenCode does this too.
   const add = async (name: string) => {
     const { id } = await ask("post", "/chatgpt-plans", { machineId, name })
     const ready = async () => (await ask("get", "/chatgpt-plans")).find((one: { id: string }) => one.id === id).canSignIn
@@ -3803,13 +3804,10 @@ test("Riley uses their own ChatGPT accounts", async () => {
     const sent = await swarm.atOpenAi("sign-in", { address, account: { sub, email: `${sub}@example.com` } })
     await ask("post", `/chatgpt-plans/${id}/finish`, { address: sent.address })
   }
-  const work = await add("Work account")
   await riley.goto("/ai")
-  await expect(accounts).toBeVisible()
-  await expect(riley.getByText("You can also use your own ChatGPT plan")).toBeHidden()
-  const row = accounts.getByRole("row", { name: /^Work account/ })
-  await expect(row).toContainText("Not signed in")
-  await expect(row).toContainText("run /swarm-chatgpt in OpenCode")
+  await expect(accounts).toContainText("You aren't signed in to ChatGPT anywhere.")
+  await accounts.getByRole("link", { name: "Sign in to ChatGPT" }).click()
+  await heading(riley, "Sign in to ChatGPT")
   await expect(before).toContainText("“a remote runtime only that user controls”")
   await expect(before).toContainText("whoever has root there could read it")
   await expect(before).toContainText("“Creating multiple accounts, splitting usage, rotating accounts, or otherwise bypassing usage limits”")
@@ -3817,10 +3815,103 @@ test("Riley uses their own ChatGPT accounts", async () => {
   await expect(terms).toHaveAttribute("href", "https://openai.com/policies/sign-in-with-chatgpt-terms")
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/chatgpt-rules.png", fullPage: true })
-  await signIn(work, "riley-work")
+  await expect(riley.getByText("This counts for Linux containers. Also for every sandbox there")).toBeVisible()
+  const name = riley.getByRole("textbox", { name: "Name" })
+  await expect(name).toHaveValue("ChatGPT")
+
+  // Someone who changes their mind leaves nothing behind, also after a reload.
+  await press(riley, "Continue")
+  await expect(riley).toHaveURL(/\/ai\/chatgpt\/[0-9a-f-]{36}$/)
+  await riley.reload()
+  await press(riley, "Cancel")
+  await expect(accounts).toContainText("You aren't signed in to ChatGPT anywhere.")
+
+  await accounts.getByRole("link", { name: "Sign in to ChatGPT" }).click()
+  await name.fill("Work account")
+  await press(riley, "Continue")
+  const toOpenAI = riley.getByRole("link", { name: "Continue with ChatGPT" })
+  await expect(toOpenAI).toHaveAttribute("href", /^https:\/\/auth\.openai\.com\/api\/accounts\/authorize\?/, { timeout: 60_000 })
+  await expect(toOpenAI).toHaveAttribute("target", "_blank")
+  const link = (await toOpenAI.getAttribute("href"))!
+  await expect(riley.getByText("Click the address at the top, select all of it and copy it.")).toBeVisible()
+  await press(riley, "Another device")
+  await expect(riley.getByText("iPhone: Tap the address")).toBeVisible()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/chatgpt-sign-in.png", fullPage: true })
+
+  // What people get wrong says what to do, and doesn't end anything.
+  const { address } = await swarm.atOpenAi("sign-in", { address: link, account: { sub: "riley-work", email: "riley-work@example.com" } })
+  const sent: string[] = []
+  riley.on("request", (request) => request.url().includes("/finish") && sent.push(request.url()))
+  const field = riley.getByRole("textbox", { name: "Address of the page that didn't open" })
+  const paste = async (text: string) => {
+    await field.fill(text)
+    await press(riley, "Finish")
+  }
+  for (const [text, says] of [
+    ["", "Paste the address of the page that didn't open."],
+    ["127.0.0.1", "That's only the start of the address."],
+    [new URL("/ai", riley.url()).href, "That's the address of this page."],
+    [link, "That's OpenAI's page from before."],
+    [address.slice(0, 80), "The end of the address is missing."],
+  ] as const) {
+    await paste(text)
+    await expect(riley.getByRole("alert").filter({ hasText: says })).toBeVisible()
+  }
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/chatgpt-sign-in-mistake.png", fullPage: true })
+  expect(sent).toEqual([])
+  // Only the agent sees that this part is missing.
+  await paste(address.replace(/&client_id=.*/, ""))
+  await expect(riley.getByRole("alert").filter({ hasText: "Your sign-in is still open." })).toBeVisible()
+  await expect(field).toHaveValue("")
+  expect(sent).toHaveLength(1)
+
+  // Riley leaves, and the list leads back to where they were, on a phone too. The address still counts.
+  await riley.goto("/ai")
+  const row = accounts.getByRole("row", { name: /^Work account/ })
+  await expect(row).toContainText("Not finished")
+  await row.getByRole("link", { name: "Go on with Work account" }).click()
+  const size = riley.viewportSize()!
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await expect(toOpenAI).toHaveAttribute("href", /^https:/)
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/phone-chatgpt-sign-in.png", fullPage: true })
+  await paste(`"${address}"`)
+  const done = riley.getByRole("status", { name: "Signed in" })
+  await expect(done).toContainText("You signed in as r…@example.com. Your agents on Linux containers can use Work account now.", { timeout: 60_000 })
+  await expect(riley.getByRole("link", { name: "Manage usage" })).toHaveAttribute("href", "https://chatgpt.com/settings/usage")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/phone-chatgpt-signed-in.png", fullPage: true })
+  await riley.setViewportSize(size)
+  // Nothing of it is in an address, or in what the browser keeps.
+  const code = new URL(address).searchParams.get("code")!
+  expect(sent.join() + riley.url()).not.toContain(code)
+  expect(await riley.evaluate(() => JSON.stringify([localStorage, sessionStorage, history.state]))).not.toContain(code)
+  await riley.getByRole("link", { name: "Back to AI connections" }).click()
+
   await signIn(await add("Private"), "riley-private")
   await expect(accounts.getByText("Signed in", { exact: true })).toHaveCount(2, { timeout: 60_000 })
   await expect(before).toBeHidden()
+
+  // The same account again only renews the one that is there, and the page says so.
+  await accounts.getByRole("link", { name: "Sign in to ChatGPT" }).click()
+  await expect(riley.getByText("You already have Private and Work account there.")).toBeVisible()
+  await name.fill("Again")
+  await press(riley, "Continue")
+  await expect(toOpenAI).toHaveAttribute("href", /^https:/, { timeout: 60_000 })
+  await swarm.atOpenAi("set", { knowsClients: true })
+  const again = await swarm.atOpenAi("sign-in", {
+    address: await toOpenAI.getAttribute("href"),
+    account: { sub: "riley-private", email: "riley-private@example.com" },
+  })
+  await swarm.atOpenAi("set", { knowsClients: false })
+  await paste(again.address)
+  await expect(done).toContainText("already have here as Private, so Private got the new login, and Again wasn't added.", { timeout: 60_000 })
+  await riley.getByRole("link", { name: "Back to AI connections" }).click()
+  await expect(accounts.getByText("Signed in", { exact: true })).toHaveCount(2)
+  await expect(accounts).not.toContainText("Again")
   await riley.screenshot({ path: "test-results/chatgpt-accounts.png", fullPage: true })
 
   await riley.goto(`/sessions/new?machine=${machineId}`)
@@ -3885,7 +3976,7 @@ test("Riley uses their own ChatGPT accounts", async () => {
   await swarm.atOpenAi("set", { trouble: {} })
   await choose(accounts, "Sign out of Private")
   await dialog(riley).getByRole("button", { name: "Sign out" }).click()
-  await expect(accounts).toBeHidden({ timeout: 60_000 })
+  await expect(accounts).toContainText("You aren't signed in to ChatGPT anywhere.", { timeout: 60_000 })
   await expect(left).toHaveCount(0)
   await riley.goto(session)
   await expect(another).toBeVisible()
@@ -4251,7 +4342,7 @@ test("everyone can read what happens with their data, also before they sign in",
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/new-sessions", "/usage", "/hosts", "/hosts/opencode", "/hosts/agent-text", "/shared-models", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
+  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/new-sessions", "/usage", "/hosts", "/hosts/opencode", "/hosts/agent-text", "/shared-models", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/ai/chatgpt", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
   let on = "/hosts"
   for (const name of ["Home server", "Tower", "Coder"]) {
     if (name === "Tower") on = "/shared-models"

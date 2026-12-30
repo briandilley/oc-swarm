@@ -41,6 +41,7 @@ import { useWantedPage } from "./provider"
 import { MachineTextPage, SwarmTextPage } from "./pages/agent-text"
 import { AiConnections } from "./pages/ai"
 import { AuditLog } from "./pages/audit"
+import { ChatgptSignInPage, NewChatgptSignIn } from "./pages/chatgpt"
 import { ClaudeSignInPage, NewClaudeSignIn } from "./pages/claude"
 import { ConnectDevice } from "./pages/device"
 import { FilesPage } from "./pages/files"
@@ -113,6 +114,8 @@ export function App() {
         <Route path="/ai" element={<AiConnections />} />
         <Route path="/ai/claude" element={<NewClaudeSignIn />} />
         <Route path="/ai/claude/:id" element={<ClaudeSignInPage />} />
+        <Route path="/ai/chatgpt" element={<NewChatgptSignIn />} />
+        <Route path="/ai/chatgpt/:id" element={<ChatgptSignInPage />} />
         <Route path="/git" element={<GitConnections />} />
         <Route path="/shared-previews/:link" element={<SharedPreviewPage />} />
         <Route path="/shared-tools" element={<SharedTools />} />

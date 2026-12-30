@@ -1,83 +1,22 @@
-import { Alert, Button, Group, List, Loader, Menu, Progress, Radio, Stack, Text, TextInput } from "@mantine/core"
+import { Alert, Button, Group, List, Loader, Menu, Progress, Stack, Text } from "@mantine/core"
 import { type ReactNode, useEffect, useState } from "react"
-import { Link, useNavigate, useParams, useSearchParams } from "react-router"
+import { Link, useNavigate, useParams } from "react-router"
 
-import { type ClaudePlan, type Machine, request, useApi, useChange } from "../api"
-import { confirm, Empty, Loaded, Page } from "../parts"
+import { type ClaudePlan, request, useApi, useChange } from "../api"
+import { confirm, Loaded, Page } from "../parts"
 import { BeforeSigningIn, FIRST_NAME, machinesOf, SignOutOfClaude } from "./ai"
+import { ChooseComputer, useWayBack } from "./plan-sign-in"
 import { isAt, Shown } from "./terminals"
-
-/** Where the person came from, and goes back to. In the address, so that a reload keeps it. */
-function useWayBack() {
-  const [address] = useSearchParams()
-  return address.get("from") === "set-up"
-    ? { to: "/set-up", label: "Set up your machines", also: "?from=set-up" }
-    : { to: "/ai", label: "AI connections", also: "" }
-}
 
 /** The daemon looks at a new login within a second, and then asks Claude Code about it. */
 const LONGEST_CHECK = 15_000
 
-/** Where someone chooses the computer. Everything after that is known to the server. */
 export function NewClaudeSignIn() {
-  const machines = useApi<Machine[]>("/machines")
-  const plans = useApi<ClaudePlan[]>("/claude-plans")
   return (
     <Page title="Sign in to Claude" up={[useWayBack()]} about="So that your agents can use your own Claude plan.">
       <BeforeSigningIn />
-      <Loaded query={machines}>
-        {(machines) => <Loaded query={plans}>{(plans) => <Choose machines={machines} plans={plans} />}</Loaded>}
-      </Loaded>
+      <ChooseComputer path="/claude-plans" page="/ai/claude" firstName={FIRST_NAME} aboutName="To tell your plans apart. Only you see it." />
     </Page>
-  )
-}
-
-function Choose({ machines, plans }: { machines: Machine[]; plans: ClaudePlan[] }) {
-  const navigate = useNavigate()
-  const { also } = useWayBack()
-  const why = ({ state, noAgents }: Machine) =>
-    state === "offline" ? "Offline. You can sign in once it's back." : (noAgents ?? undefined)
-  /** People can have several plans on the same computer. */
-  const has = ({ id }: Machine) => {
-    const names = plans.filter((plan) => plan.machines.some((machine) => machine.id === id)).map(({ name }) => name)
-    return names.length ? `Already has ${names.join(", ")}.` : undefined
-  }
-  const [name, setName] = useState(plans.length ? "" : FIRST_NAME)
-  const [parameters] = useSearchParams()
-  const [picked, setPicked] = useState(parameters.get("machine"))
-  const possible = machines.filter((machine) => !why(machine))
-  const chosen = possible.find(({ id }) => id === picked) ?? (possible.length === 1 ? possible[0] : undefined)
-  const start = useChange(() => request<{ id: string }>("POST", "/claude-plans", { machineId: chosen?.id, name }), {
-    done: ({ id }) => navigate(`/ai/claude/${id}${also}`, { replace: true }),
-  })
-  if (machines.length === 0) return <Empty>You don't have access to any machines yet.</Empty>
-  return (
-    <Stack
-      align="flex-start"
-      component="form"
-      onSubmit={(event) => {
-        event.preventDefault()
-        start.mutate()
-      }}
-    >
-      <Radio.Group label="Where do you want to use it?" value={chosen?.id ?? null} onChange={setPicked}>
-        <Stack gap="xs" mt="xs">
-          {machines.map((machine) => (
-            <Radio key={machine.id} value={machine.id} label={machine.name} description={why(machine) ?? has(machine)} disabled={Boolean(why(machine))} />
-          ))}
-        </Stack>
-      </Radio.Group>
-      <TextInput
-        label="Name"
-        description="To tell your plans apart. Only you see it."
-        placeholder="Work"
-        value={name}
-        onChange={(event) => setName(event.currentTarget.value)}
-      />
-      <Button type="submit" disabled={!chosen || !name.trim()} loading={start.isPending}>
-        Continue
-      </Button>
-    </Stack>
   )
 }
 

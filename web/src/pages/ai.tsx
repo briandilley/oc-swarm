@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Button, Code, Group, List as MantineList, Loader, Menu, PasswordInput, Select, Stack, Switch, Table, Text, TextInput } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Group, List as MantineList, Loader, Menu, PasswordInput, Select, Stack, Switch, Table, Text, TextInput } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { IconDots } from "@tabler/icons-react"
 import { useMutation } from "@tanstack/react-query"
@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 
 import { DISCONNECT, PRIVACY, RULES, TERMS } from "../../../plugin/src/chatgpt"
+import { inList } from "../../../plugin/src/computers"
 import {
   type AiConnection,
   type ChatgptPlan,
@@ -98,22 +99,25 @@ export function AiConnections() {
           )}
         </Section>
       )}
-      {accounts.data?.length === 0 && (
-        <Text size="sm">
-          You can also use your own ChatGPT plan. Run <Code>/swarm-chatgpt</Code> in OpenCode to sign in.
-        </Text>
-      )}
-      {accounts.data && accounts.data.length > 0 && (
+      {accounts.data && (
         <Section
           title="Your ChatGPT accounts"
-          about="Where you use your own ChatGPT plans. Your logins stay on those computers, and only your agents there can use them. To add an account, run /swarm-chatgpt in OpenCode."
+          about="Where you use your own ChatGPT plans. Your logins stay on those computers, and only your agents there can use them. Each session uses only the account that you choose for it."
+          action={
+            <Button size="xs" variant="default" component={Link} to="/ai/chatgpt">
+              Sign in to ChatGPT
+            </Button>
+          }
         >
-          {accounts.data.some(({ signedIn, signingOut }) => !signedIn && !signingOut) && <BeforeChatgpt />}
-          <List head={["Name", "Machines", "Status", ""]} minWidth={560}>
-            {accounts.data.map((plan) => (
-              <Account key={plan.id} plan={plan} />
-            ))}
-          </List>
+          {accounts.data.length === 0 ? (
+            <Empty>You aren't signed in to ChatGPT anywhere.</Empty>
+          ) : (
+            <List head={["Name", "Machines", "Status", ""]} minWidth={560}>
+              {accounts.data.map((plan) => (
+                <Account key={plan.id} plan={plan} />
+              ))}
+            </List>
+          )}
         </Section>
       )}
     </Page>
@@ -163,17 +167,25 @@ function Unconfirmed({ one }: { one: UnconfirmedSignOut }) {
   )
 }
 
+/** Whether someone began to sign in and still can go on. */
+export const isUnfinished = ({ preparing, canSignIn }: ChatgptPlan) => preparing || canSignIn
+
+/** Where people see what they used, and set limits. */
+export const USAGE = "https://chatgpt.com/settings/usage"
+
 /** Whether a ChatGPT account can be used, and why not. */
 export function AccountState({ plan }: { plan: ChatgptPlan }) {
   const [label, color] = plan.signingOut
     ? ["Signing out", "gray"]
-    : !plan.signedIn
-      ? ["Not signed in", "gray"]
-      : plan.problem
-        ? ["Can't be used", "yellow"]
-        : plan.limited
-          ? ["Limit reached", "yellow"]
-          : ["Signed in", "green"]
+    : isUnfinished(plan)
+      ? ["Not finished", "blue"]
+      : !plan.signedIn
+        ? ["Not signed in", "gray"]
+        : plan.problem
+          ? ["Can't be used", "yellow"]
+          : plan.limited
+            ? ["Limit reached", "yellow"]
+            : ["Signed in", "green"]
   return (
     <>
       <Badge variant="light" color={color}>
@@ -182,14 +194,12 @@ export function AccountState({ plan }: { plan: ChatgptPlan }) {
       <Text size="sm" mt={4}>
         {plan.signingOut ? (
           `Your login is still on that computer. It is deleted as soon as the computer is online and has room to do that. If you can't wait: ${DISCONNECT}`
-        ) : !plan.signedIn ? (
-          `${plan.problem ? `${plan.problem} ` : ""}To sign in, run /swarm-chatgpt in OpenCode and choose it there.`
         ) : plan.problem ? (
           plan.problem
         ) : plan.limited ? (
           <>
             OpenAI doesn't say until when, but you can look at{" "}
-            <Anchor href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer" inherit>
+            <Anchor href={USAGE} target="_blank" rel="noreferrer" inherit>
               your usage in ChatGPT
             </Anchor>
             . You can still send prompts. Once an agent answers one, the limit is over.
@@ -202,17 +212,21 @@ export function AccountState({ plan }: { plan: ChatgptPlan }) {
 
 function Account({ plan }: { plan: ChatgptPlan }) {
   const { name } = plan
-  const where = plan.machines.map(({ name }) => name).join(", ")
   const signOut = useChange(() => request("DELETE", `/chatgpt-plans/${plan.id}`))
   return (
     <Table.Tr>
       <Table.Td style={{ overflowWrap: "anywhere" }}>{name}</Table.Td>
-      <Table.Td style={{ overflowWrap: "anywhere" }}>{where || "None that you can use"}</Table.Td>
+      <Table.Td style={{ overflowWrap: "anywhere" }}>{machinesOf(plan) || "None that you can use"}</Table.Td>
       <Table.Td maw={320}>
         <AccountState plan={plan} />
       </Table.Td>
       <Table.Td>
         <Group gap="xs" justify="flex-end" wrap="nowrap">
+          {!plan.signedIn && !plan.signingOut && (
+            <Button size="xs" component={Link} to={`/ai/chatgpt/${plan.id}`} aria-label={`${isUnfinished(plan) ? "Go on with" : "Sign in to"} ${name}`}>
+              {isUnfinished(plan) ? "Go on" : "Sign in"}
+            </Button>
+          )}
           <Button size="xs" variant="default" aria-label={`Rename ${name}`} onClick={() => rename(plan)}>
             Rename
           </Button>
@@ -346,7 +360,7 @@ function Plan({ plan }: { plan: ClaudePlan }) {
 
 /** What people see for a plan that they never named. */
 export const FIRST_NAME = "Your Claude plan"
-export const machinesOf = (plan: ClaudePlan) => plan.machines.map(({ name }) => name).join(", ")
+export const machinesOf = (plan: { machines: { name: string }[] }) => inList(plan.machines.map(({ name }) => name))
 
 /** Signs out, or gives up a sign-in that has no login yet. */
 export function SignOutOfClaude({ plan }: { plan: ClaudePlan }) {

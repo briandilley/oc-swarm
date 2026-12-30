@@ -11,7 +11,7 @@ const STATE = /^[\w-]{43}$/
 export const MISTAKES = {
   nothing: "Paste the address of the page that didn't open.",
   onlyStart:
-    "That's only the start of the address. Tap the address on that page, so that you see all of it, and copy it again.",
+    "That's only the start of the address. Tap or click the address on that page, so that you see all of it, and copy it again.",
   noEnd: "The end of the address is missing. Copy all of it again. Your sign-in is still open.",
   openAI:
     "That's OpenAI's page from before. Sign in there first. Then copy the address of the page that doesn't open.",

@@ -1,6 +1,8 @@
 // What the pictures show: Alex runs the swarm, and Riley's agents work on a greenhouse with sensors. All of it is made
 // up, but only with states and combinations that the real server has too.
 
+import { createHash } from "node:crypto"
+
 import type { Entry } from "../../plugin/src/conversation.ts"
 import type {
   AgentModels,
@@ -48,7 +50,7 @@ const TEST_VMS = id(11)
 const GARAGE = id(12)
 const SANDBOX = { tower: id(20), vms: id(21), garage: id(22), import: id(23) }
 const CLAUDE = id(30)
-const CHATGPT = id(31)
+export const CHATGPT = id(31)
 const WORK_KEY = id(32)
 const SHARED = id(33)
 const MISTRAL = id(34)
@@ -79,6 +81,8 @@ export const status = (username: string, administrator: boolean): Status => ({
 const machine = (id: string, name: string, share: [taken: number, sandboxes: number, running: number, atOnce: number], personal: Personal[]): Machine => ({
   id,
   name,
+  // All of them are on one, because the same login works on each.
+  computer: GARAGE,
   system: "linux",
   state: "online",
   unavailable: null,
@@ -600,4 +604,26 @@ const both = {
   "POST /agent-text/preview": preview,
 }
 export const riley: Record<string, unknown> = { ...both, "GET /status": status("riley", false) }
+
+/** Riley in the middle of signing in to ChatGPT. The link looks like a real one, and belongs to nothing. */
+const secret = (of: string) => createHash("sha256").update(`example of a ${of}`).digest("base64url")
+export const signingIn: Record<string, unknown> = {
+  ...riley,
+  "GET /chatgpt-plans": chatgptPlans.map((plan) => ({ ...plan, signedIn: false, canSignIn: true, usable: false })),
+  [`POST /chatgpt-plans/${CHATGPT}/link`]: {
+    address: `https://auth.openai.com/api/accounts/authorize?${new URLSearchParams({
+      client_id: "dynamic_agent_client",
+      agent_name_hint: "OpenCode Swarm",
+      ext_agent_host_id: `urn:uuid:${CHATGPT}`,
+      response_type: "code",
+      redirect_uri: "http://127.0.0.1:51234/auth/callback",
+      scope: "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+      resource: "https://api.openai.com/v1",
+      state: secret("state"),
+      nonce: secret("nonce"),
+      code_challenge_method: "S256",
+      code_challenge: secret("challenge"),
+    })}`,
+  },
+}
 export const alex: Record<string, unknown> = { ...both, "GET /status": status("alex", true) }

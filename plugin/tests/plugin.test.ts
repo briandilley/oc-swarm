@@ -1271,15 +1271,14 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   await signIn(terminal)
   await terminal.escape()
   const add = async (name: string) => {
-    await terminal.shows("Where should agents use this account?")
-    await terminal.command("Linux containers")
-    // Everyone reads this first.
+    // Everyone reads this first. Both machines are on one computer, so nothing asks where.
     await terminal.shows(/“a remote runtime only that user controls”.*whoever has root there.*“Creating multiple accounts/)
     await terminal.shows("https://openai.com/policies/sign-in-with-chatgpt-terms")
     await terminal.shows(`Your data here: ${swarm.url}/privacy/chatgpt`)
     await terminal.capture("chatgpt-rules")
     await terminal.enter()
     await terminal.shows("What should this account be called?")
+    await terminal.shows("It counts for all your agents on Linux containers and Not set up.")
     await terminal.command(name)
   }
 
@@ -1301,7 +1300,7 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   // Someone who changes their mind leaves nothing behind.
   await terminal.command("/swarm-chatgpt")
   // Both are on the same host.
-  await terminal.shows(/ChatGPT Linux containers, Not set up Signed in/)
+  await terminal.shows(/ChatGPT Linux containers and Not set up Signed in/)
   await terminal.capture("chatgpt-accounts")
   await terminal.command("Sign in to another")
   await add("chatgpt")
@@ -1326,6 +1325,8 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
     await terminal.capture("chatgpt-link")
     await terminal.command("http://127.0.0.1:1234/auth/callback?code=1&state=other")
     await terminal.shows("The end of the address is missing")
+    await terminal.command(`http://127.0.0.1:1234/auth/callback?code=1&state=${"s".repeat(43)}`)
+    await terminal.shows("This address is from an earlier sign-in.")
     const address = await agree(shown!.replaceAll(" ", ""), "alex-work")
     await terminal.command(address.replace("http://", ""))
     await terminal.shows("Agents can use Office now.", 60_000)

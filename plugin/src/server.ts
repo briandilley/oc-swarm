@@ -83,6 +83,10 @@ export type Machine = {
   /** The person's own sandboxes there, which all their sessions share. Empty until they set
    * the machine up. */
   personal: { id: string; name?: string; direct?: boolean; unavailable: string | null; full?: Full | null }[]
+  /** The same for all of the person's machines on one computer. Older servers don't say. */
+  computer?: string
+  /** Why no agent can work there, if so. Older servers don't say. */
+  noAgents?: string | null
   /** Whether the server has a page for setting up all machines. Older ones don't. */
   setUpPage?: boolean
   /** Whether the person's new sessions there work without asking. Older servers don't have that. */

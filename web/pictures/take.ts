@@ -16,7 +16,7 @@ import { type Browser, type BrowserContextOptions, chromium, type Locator, type 
 import react from "@vitejs/plugin-react"
 import { createServer } from "vite"
 
-import { alex, CHART, entries, NOW, PLAN, riley, SESSION, SITE } from "./data.ts"
+import { alex, CHART, CHATGPT, entries, NOW, PLAN, riley, SESSION, signingIn, SITE } from "./data.ts"
 import * as setup from "./setup.ts"
 import { site } from "./site.ts"
 import * as usage from "./usage.ts"
@@ -116,6 +116,15 @@ const PICTURES: Record<string, Picture> = {
   "usage-people": { as: { ...alex, ...usage.answers }, path: "/people/usage", shows: "riley" },
   "phone-session": { as: riley, path: `/sessions/${SESSION}`, shows: "Allow for this session", phone: true },
   "phone-sessions": { as: riley, path: "/sessions", shows: "Fix the flaky readings test", phone: true },
+
+  "chatgpt-sign-in": {
+    ...SMALL,
+    as: signingIn,
+    path: `/ai/chatgpt/${CHATGPT}`,
+    shows: "Before you go to OpenAI",
+    only: (page) => page.locator("main > div"),
+    around: 24,
+  },
 
   // The steps of setting up a swarm.
   "setup-first-account": {

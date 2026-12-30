@@ -1,4 +1,4 @@
-import { Alert, Button, Checkbox, Code, Divider, Group, Loader, Stack, Text } from "@mantine/core"
+import { Alert, Button, Checkbox, Divider, Group, Loader, Stack, Text } from "@mantine/core"
 import { type ReactNode, useEffect, useState } from "react"
 import { Link, useSearchParams } from "react-router"
 
@@ -253,29 +253,29 @@ function State({ title, about, sandbox, machine, children }: StateProps) {
   )
 }
 
-/** People can have several. They sign in from OpenCode, which first checks the link that comes
- * through the server. See ADR 0033. */
+/** People can have several, and add more under AI connections. */
 function Chatgpt({ accounts, machine }: { accounts: ChatgptPlan[]; machine: Machine }) {
   if (accounts.length === 0 && machine.noAgents) return null
   if (accounts.length === 0)
     return (
       <Setting
         title="ChatGPT plan"
-        about={
-          <>
-            Your own plan, such as Plus or Pro. To sign in, run <Code>/swarm-chatgpt</Code> in OpenCode and choose {machine.name}. You
-            do that once for each computer, for all your machines there. You can skip this and do it later.
-          </>
-        }
+        about="Your own plan, such as Plus or Pro. You sign in once for each computer, for all your machines there. You can skip this and do it later."
       >
-        <Text size="sm">Not signed in</Text>
+        <Group gap="sm">
+          <Text size="sm">Not signed in</Text>
+          <SignIn to={`/ai/chatgpt?machine=${machine.id}&from=set-up`} name="ChatGPT" machine={machine} />
+        </Group>
       </Setting>
     )
   return accounts.map((plan) => (
     <Setting key={plan.id} title={`ChatGPT plan: ${plan.name}`} about={onceFor(plan, machine)}>
-      <div style={{ maxWidth: 320, overflowWrap: "anywhere" }}>
-        <AccountState plan={plan} />
-      </div>
+      <Group gap="sm">
+        <div style={{ maxWidth: 320, overflowWrap: "anywhere" }}>
+          <AccountState plan={plan} />
+        </div>
+        {!plan.signedIn && !plan.signingOut && <SignIn to={`/ai/chatgpt/${plan.id}?from=set-up`} name={plan.name} machine={machine} />}
+      </Group>
     </Setting>
   ))
 }

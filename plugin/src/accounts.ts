@@ -1,44 +1,28 @@
 // Has the person sign in to their own ChatGPT accounts. Their agent daemon on a machine's host
 // makes the link and gets the login. This only opens the link, and passes on what comes back.
 
-import type { Context } from "@opencode/plugin/tui/context"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { waitForAnswer } from "./answer.ts"
 import { listen } from "./callback.ts"
 import { afterSignIn, callback, checkLink, RULES, TERMS } from "./chatgpt.ts"
+import { inList } from "./computers.ts"
 import { MISTAKES, readPasted } from "./pasted.ts"
 import {
-  type Access,
   addChatgpt,
   type ChatgptPlan,
   chatgptPlans,
   finishChatgpt,
   linkToChatgpt,
-  type Machine,
-  machines,
   Problem,
   removeChatgpt,
   startChatgpt,
 } from "./server.ts"
+import { chooseComputer, type Helpers, nameIt } from "./where.ts"
 
 /** How long the agent daemon may take to start, on a busy host too. */
 const LONGEST_START = 3 * 60_000
 const EVERY = 1_000
-
-/** What this needs from the rest of the plugin. */
-export type Helpers = {
-  context: Context
-  ask: <T>(request: (access: Access) => Promise<T>) => Promise<T>
-  patiently: <T>(answer: Promise<T>, message?: string) => Promise<T>
-  tell: (title: string, message: string) => Promise<void>
-  /** Where the person's AI connections are. */
-  page: () => string
-  /** What happens with their data. */
-  privacy: () => string
-  /** Ends with the plugin. */
-  signal: AbortSignal
-}
 
 /** Shows the person's accounts, and signs them in to one of those or another one. */
 export async function openAccounts(helpers: Helpers) {
@@ -70,51 +54,11 @@ export async function openAccounts(helpers: Helpers) {
 }
 
 async function addAccount(helpers: Helpers, known: ChatgptPlan[]) {
-  const { context, ask, patiently } = helpers
-  const machine = await chooseMachine(helpers)
-  if (!machine || !(await agrees(helpers))) return
-  let name: string | undefined = known.length ? "" : "ChatGPT"
-  let mistake = ""
-  for (;;) {
-    name = (
-      await context.ui.dialog.prompt({
-        title: "What should this account be called?",
-        description: `${mistake && `${mistake} `}You choose it by this name for your sessions, such as Work or Private.`,
-        value: name,
-      })
-    )?.trim()
-    if (!name) return
-    const wanted = name
-    try {
-      const { id } = await patiently(ask((access) => addChatgpt(access, machine.id, wanted)))
-      return await signIn(helpers, { id, name }, true)
-    } catch (error) {
-      // The server says so about names.
-      if (!(error instanceof Problem) || error.status !== 422) throw error
-      mistake = error.message
-    }
-  }
-}
-
-async function chooseMachine({ context, ask, patiently, tell }: Helpers): Promise<Machine | undefined> {
-  const all = await patiently(ask(machines))
-  if (!all.length) {
-    await tell("No machines yet", "You can't use any machine yet. Ask an administrator to add you to one.")
-    return
-  }
-  for (;;) {
-    const machine = await context.ui.dialog.select({
-      title: "Where should agents use this account?",
-      placeholder: "Search machines",
-      options: all.map((machine) => ({
-        title: machine.name,
-        value: machine,
-        ...(machine.unavailable ? { footer: "Can't be used" } : {}),
-      })),
-    })
-    if (!machine?.unavailable) return machine
-    await tell(`${machine.name} can't be used`, machine.unavailable)
-  }
+  const place = await chooseComputer(helpers, "Where should agents use this account?")
+  if (!place || !(await agrees(helpers))) return
+  const add = (name: string) => helpers.ask((access) => addChatgpt(access, place.machine.id, name))
+  const named = await nameIt(helpers, "What should this account be called?", place, known.length ? "" : "ChatGPT", add)
+  if (named) await signIn(helpers, { id: named.added.id, name: named.name }, true)
 }
 
 /** Shows OpenAI's rules first, every time. */
@@ -208,7 +152,7 @@ async function isReady({ context, ask, tell }: Helpers, id: string) {
   return false
 }
 
-const where = ({ machines }: ChatgptPlan) => machines.map(({ name }) => name).join(", ") || "no machine that you can use"
+const where = ({ machines }: ChatgptPlan) => inList(machines.map(({ name }) => name)) || "no machine that you can use"
 
 function stateOf({ signedIn, signingOut, problem, limited }: ChatgptPlan) {
   if (signingOut) return "Signing out"

@@ -96,11 +96,12 @@ export const callback = (port: number) => `http://127.0.0.1:${port}/auth/callbac
 /** What to say after signing in. */
 export type Finished = { id: string; hint: string | null; same: string | null; alike: string[] }
 
-export function afterSignIn(name: string, { hint, same, alike }: Finished) {
+/** `where` names the person's machines there, if that is known. */
+export function afterSignIn(name: string, { hint, same, alike }: Finished, where = "") {
   const as = hint ? ` as ${hint}` : ""
   if (same)
     return `You signed in${as}. That is the account that you already have here as ${same}, so ${same} got the new login, and ${name} wasn't added.`
   const others = alike.join(", ")
   const twice = others ? ` The same person at ChatGPT is also signed in here as ${others}. If that is the same workspace too, they share one plan and its limits.` : ""
-  return `You signed in${as}. Agents can use ${name} now.${twice}`
+  return `You signed in${as}. ${where ? `Your agents on ${where}` : "Agents"} can use ${name} now.${twice}`
 }
