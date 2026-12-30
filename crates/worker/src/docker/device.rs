@@ -283,7 +283,7 @@ impl Devices {
             let started = api.start_container(&maker, None).await;
             *is_clear = matches!(
                 started,
-                Ok(()) | Err(Error::DockerResponseServerError { .. })
+                Ok(_) | Err(Error::DockerResponseServerError { .. })
             );
             started.map_err(explain)?;
             expect(&line(&mut helper).await?, READY, as_root)

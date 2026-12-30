@@ -137,7 +137,7 @@ async fn a_sandbox_that_says_nothing_holds_up_no_session() {
     assert!(first.as_str().unwrap().contains("root here"), "{first}");
 
     // Someone can change any program in there.
-    let slow = "printf '#!/bin/sh\necho 0; exec sleep 600' > /usr/local/bin/id; chmod 755 /usr/local/bin/id";
+    let slow = "rm /usr/bin/id; printf '#!/bin/sh\necho 0; exec sleep 600' > /usr/bin/id; chmod 755 /usr/bin/id";
     let container = place.home.container(&sandbox).await;
     docker(&["exec", "-u", "0", &container, "sh", "-c", slow]).await;
     let session = place.start_in(&sandbox, "say: Hello", json!({})).await;
