@@ -45,6 +45,7 @@ import { filesPage } from "../files"
 import { describeNetwork, DIRECTLY } from "../network"
 import { confirm, Empty, List, Loaded, Page, When } from "../parts"
 import { usePromptFiles } from "../prompt-files"
+import { WasTold } from "./agent-text"
 import { AddFiles, FileList, pasteFiles } from "./prompt-files"
 import { ChangesButton } from "./session-changes"
 import { ItemView, Prompt } from "./session-items"
@@ -702,6 +703,9 @@ function Talk({ session }: { session: OpenSession }) {
             </div>
           )}
           {tokensOf(session.used) > 0 && <div>Used so far: {inWords(session.used)}.</div>}
+          <div>
+            <WasTold session={session} />
+          </div>
         </>
       }
     >

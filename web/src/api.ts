@@ -319,6 +319,20 @@ export type Usage = {
 export type HostWithMachines = Host & { machines: MachineSetup[]; taken: Taken }
 /** Also what it keeps although nobody here owns it. The mark is another one for any others. */
 export type HostDetails = HostWithMachines & { unowned: { count: number; diskBytes: number; mark: string } }
+/** What agents are told about where they work, for the swarm or for a machine. */
+export type AgentText = {
+  text: string
+  /** Whether someone wrote it for just this. */
+  own: boolean
+  /** Whether a newer version of the swarm brought another standard one since. */
+  standardChanged: boolean
+  standard: string
+  placeholders: { name: string; about: string }[]
+  /** Those with their own. Only there for the swarm. */
+  machines: { id: string; hostId: string; name: string }[]
+}
+/** What a session's agent was told, or why nothing. */
+export type Told = { told: string; why: null } | { told: null; why: string }
 export type MachineSettings = MachineSetup & { host: Host; access: { holder: string; name: string }[]; people: PersonOn[] }
 export type Person = {
   id: string

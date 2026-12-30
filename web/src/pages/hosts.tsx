@@ -21,6 +21,7 @@ import { type ReactNode, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 
 import {
+  type AgentText,
   type Backend,
   client,
   DIRECT,
@@ -65,6 +66,7 @@ import {
   withoutSlash,
 } from "../parts"
 import { WhoCanUse } from "./access"
+import { aboutText } from "./agent-text"
 import { DirectIsOff, DirectSandboxes, putsAgentsOnHost } from "./direct"
 import { AgentDaemons, Capacity, People } from "./limits"
 
@@ -142,6 +144,9 @@ export function Hosts() {
         <Group gap="xs">
           <Button component={Link} to="/hosts/opencode" variant="default">
             OpenCode
+          </Button>
+          <Button component={Link} to="/hosts/agent-text" variant="default">
+            What agents are told
           </Button>
           <Button onClick={add}>Add host</Button>
         </Group>
@@ -1227,6 +1232,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
   const navigate = useNavigate()
   const people = useApi<Person[]>("/people")
   const groups = useApi<PeopleGroup[]>("/groups")
+  const text = useApi<AgentText>(`${path}/agent-text`)
   const change = useChange((draining: boolean) => request("PATCH", path, { draining }))
   const remove = useChange(() => request("DELETE", path), { done: () => navigate(`/hosts/${host.id}`) })
   const choices = [
@@ -1271,6 +1277,12 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
       </Setting>
       <StillNormal machine={machine} />
       <UnknownNetworks machine={machine} />
+      <Divider />
+      <Setting title="What agents are told" about={aboutText(text.data)}>
+        <Button size="xs" variant="default" component={Link} to={`${path}/agent-text`} aria-label="Show what agents are told">
+          Show
+        </Button>
+      </Setting>
       <Divider />
       <Setting title="Name and system" about={`${machine.name}, ${systemLabel(machine.system)}`}>
         <Button

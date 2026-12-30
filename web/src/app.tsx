@@ -38,6 +38,7 @@ import { PRIVACY } from "../../plugin/src/chatgpt"
 import { client, request, type Status, useApi, useChange } from "./api"
 import { confirm, NotFound, Trouble, When } from "./parts"
 import { useWantedPage } from "./provider"
+import { MachineTextPage, SwarmTextPage } from "./pages/agent-text"
 import { AiConnections } from "./pages/ai"
 import { AuditLog } from "./pages/audit"
 import { ClaudeSignInPage, NewClaudeSignIn } from "./pages/claude"
@@ -126,8 +127,10 @@ export function App() {
           <>
             <Route path="/hosts" element={<Hosts />} />
             <Route path="/hosts/opencode" element={<Programs />} />
+            <Route path="/hosts/agent-text" element={<SwarmTextPage />} />
             <Route path="/hosts/:id" element={<HostPage />} />
             <Route path="/hosts/:host/machines/:id" element={<MachineSettingsPage />} />
+            <Route path="/hosts/:host/machines/:id/agent-text" element={<MachineTextPage />} />
             <Route path="/people" element={<People status={status.data} />} />
             <Route path="/people/usage" element={<UsageOfEveryone />} />
             <Route path="/people/sign-in-provider" element={<SignInProviderPage />} />

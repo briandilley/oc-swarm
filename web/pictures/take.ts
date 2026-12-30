@@ -87,6 +87,8 @@ const PICTURES: Record<string, Picture> = {
       await page.getByRole("combobox", { name: "Where to use it" }).blur()
     },
   },
+  // Down to the example.
+  "agent-text": { as: alex, path: "/hosts/agent-text", shows: "a Debian 13 container" },
   // Down to the bars. The tables below them are long.
   usage: { as: { ...alex, ...usage.answers }, path: "/usage", shows: "What stands out", height: 752 },
   "usage-people": { as: { ...alex, ...usage.answers }, path: "/people/usage", shows: "riley" },

@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto"
 
 import type { FoundModels, Group, HostDetails, MachineSettings, ModelServer, Person, PhonesState, Status, UsageTotals } from "../src/api.ts"
+import { agentText } from "./agent-text.ts"
 import { ago, host, id, machineOn, model, server, status } from "./data.ts"
 
 const URL = "https://192.168.1.20:8080"
@@ -138,6 +139,7 @@ export const alex: Record<string, unknown> = {
   [`GET /hosts/${HOST}/model-addresses`]: [],
   [`POST /hosts/${HOST}/code`]: { code: secret("code for a host"), install: "curl -fsSL https://ocswarm.com/install.sh | sh -s -- 0.1.0", command: `oc-swarm host ${join}`, fromSource: `./deploy/host ${join}`, byHand: `swarm-worker join ${join}` },
   [`GET /hosts/${HOST}/machines/${MACHINE}`]: machine,
+  [`GET /hosts/${HOST}/machines/${MACHINE}/agent-text`]: agentText,
   "GET /people": people,
   "GET /groups": groups,
   [`GET /people/${RILEY}`]: people[1],

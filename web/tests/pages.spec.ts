@@ -199,6 +199,84 @@ test("Alex joins a host and adds machines", async () => {
   await expect(alex.getByText("People can keep theirs running for up to 8 hours.")).toBeVisible()
 })
 
+test("Alex changes what agents are told", async () => {
+  await go(alex, "Hosts")
+  await alex.getByRole("link", { name: "What agents are told", exact: true }).click()
+  await heading(alex, "What agents are told")
+  const text = alex.getByRole("textbox", { name: "Text" })
+  const example = alex.getByRole("region", { name: "What an agent gets" })
+  await expect(text).toHaveValue(/^You're working in OpenCode Swarm, on the machine \{machine\}\./)
+  await expect(example).toContainText("on the machine Workshop. Your commands run in a sandbox: a Debian 13 container with 2 cores")
+  await expect(alex.getByText(/^About \d+ tokens, which go along/)).toBeVisible()
+  await expect(alex.getByRole("region", { name: "What the swarm fills in" }).getByText("{folder}")).toBeVisible()
+  await alex.screenshot({ path: "test-results/agent-text.png", fullPage: true })
+
+  // A mistake shows before anyone saves it.
+  await text.fill("Greet the penguins on {machin}.")
+  await expect(alex.getByText("The swarm doesn't know {machin}.")).toBeVisible()
+  await press(alex, "Save")
+  await expect(alex.getByText("The swarm doesn't know {machin}.")).toBeVisible()
+  await text.fill("Greet the penguins on {machine}.")
+  await expect(example).toContainText("Greet the penguins on Workshop.")
+  await press(alex, "Save")
+  await expect(alex.getByRole("button", { name: "Go back to the standard one" })).toBeVisible()
+
+  // A machine uses that until it gets its own, which starts as a copy.
+  await go(alex, "Hosts")
+  await alex.getByRole("link", { name: "Home server" }).click()
+  await alex.getByRole("link", { name: "Linux containers" }).click()
+  const settings = alex.getByRole("region", { name: "Settings" })
+  await expect(settings.getByText("The text of the swarm.")).toBeVisible()
+  await alex.getByRole("link", { name: "Show what agents are told" }).click()
+  await expect(alex.getByRole("region", { name: "The text of the swarm" })).toContainText("Greet the penguins on {machine}.")
+  await press(alex, "Write its own")
+  await expect(text).toHaveValue("Greet the penguins on {machine}.")
+  await expect(example).toContainText("Greet the penguins on Linux containers.")
+  await text.fill("Greet the bears.")
+  await press(alex, "Save")
+  await expect(alex.getByRole("button", { name: "Use the text of the swarm" })).toBeVisible()
+
+  // Another version of the swarm brings a new standard text, and changes neither of them.
+  swarm.database("UPDATE installation SET agent_text_standard = 'old'")
+  await go(alex, "Hosts")
+  await alex.getByRole("link", { name: "What agents are told", exact: true }).click()
+  await expect(alex.getByText("The standard text has changed since")).toBeVisible()
+  await expect(text).toHaveValue("Greet the penguins on {machine}.")
+  await press(alex, "Show the standard one")
+  await expect(alex.getByRole("alert").getByText("Your folder")).toBeVisible()
+  await alex.waitForTimeout(300)
+  await alex.screenshot({ path: "test-results/agent-text-newer.png", fullPage: true })
+  // What someone typed meanwhile stays, here and while the page saves.
+  await text.fill("Greet the whales.")
+  await press(alex, "Keep mine")
+  await expect(alex.getByText("The standard text has changed since")).toHaveCount(0)
+  await expect(text).toHaveValue("Greet the whales.")
+  await alex.route("**/api/agent-text", async (route) => {
+    if (route.request().method() === "PUT") await new Promise((resolve) => setTimeout(resolve, 500))
+    await route.continue()
+  })
+  await press(alex, "Save")
+  await text.fill("Greet the whales twice.")
+  await expect.poll(() => swarm.database("SELECT agent_text FROM installation").trim()).toBe("Greet the whales.")
+  await alex.waitForTimeout(1000)
+  await expect(text).toHaveValue("Greet the whales twice.")
+  await alex.unroute("**/api/agent-text")
+  await press(alex, "Save")
+  await expect(alex.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
+  await expect(text).toHaveValue("Greet the whales twice.")
+
+  // Both go back.
+  await press(alex, "Go back to the standard one")
+  await choose(dialog(alex), "Go back to the standard one")
+  await expect(text).toHaveValue(/^You're working in OpenCode Swarm/)
+  const machines = alex.getByRole("region", { name: "Machines with their own text" })
+  await machines.getByRole("link", { name: "Linux containers" }).click()
+  await expect(text).toHaveValue("Greet the bears.")
+  await press(alex, "Use the text of the swarm")
+  await choose(dialog(alex), "Use the text of the swarm")
+  await expect(alex.getByRole("region", { name: "The text of the swarm" })).toContainText("You're working in OpenCode Swarm")
+})
+
 test("Alex sees which OpenCode each host runs", async () => {
   await go(alex, "Hosts")
   await alex.getByRole("link", { name: "OpenCode", exact: true }).click()
@@ -1773,6 +1851,11 @@ test("Riley works with an agent", async () => {
   await riley.setViewportSize({ width: 1280, height: 720 })
   await choose(asked, "Allow for this session")
   await expect(replies).toHaveText("This is Linux, and I wrote", { timeout: 60_000 })
+  await press(riley, "What this agent was told")
+  await expect(dialog(riley)).toContainText("You're working in OpenCode Swarm, on the machine Linux containers.")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/agent-was-told.png" })
+  await riley.keyboard.press("Escape")
   await expect(talk.getByText("Working", { exact: true })).toBeVisible()
   await riley.screenshot({ path: "test-results/session-working.png", fullPage: true })
   swarm.finishReply()
@@ -3675,7 +3758,7 @@ test("everyone can read what happens with their data, also before they sign in",
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/usage", "/hosts", "/hosts/opencode", "/shared-models", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
+  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/usage", "/hosts", "/hosts/opencode", "/hosts/agent-text", "/shared-models", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
   let on = "/hosts"
   for (const name of ["Home server", "Tower", "Coder"]) {
     if (name === "Tower") on = "/shared-models"

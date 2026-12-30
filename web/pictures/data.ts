@@ -26,6 +26,7 @@ import type {
   SharedModel,
   Status,
 } from "../src/api.ts"
+import { agentText, preview } from "./agent-text.ts"
 
 /** When all pictures are taken. */
 export const NOW = "2026-12-28T14:20:00Z"
@@ -497,6 +498,8 @@ const both = {
   "GET /model-hosts": [],
   "GET /hosts": hosts,
   "GET /programs": programs,
+  "GET /agent-text": agentText,
+  "POST /agent-text/preview": preview,
 }
 export const riley: Record<string, unknown> = { ...both, "GET /status": status("riley", false) }
 export const alex: Record<string, unknown> = { ...both, "GET /status": status("alex", true) }
