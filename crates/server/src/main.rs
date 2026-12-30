@@ -21,6 +21,7 @@ mod files;
 mod folders;
 mod follower;
 mod forwards;
+mod gh;
 mod git;
 mod github;
 mod history;
@@ -112,6 +113,7 @@ use futures_util::{
     FutureExt,
     future::{BoxFuture, try_join_all},
 };
+use gh::Keeper as GhKeeper;
 use git::GitConnections;
 use hosts::Hosts;
 use identity::{Identity, parse_username, passkeys::Passkeys};
@@ -267,11 +269,13 @@ async fn main() -> anyhow::Result<()> {
 
     let ai = AiConnections::new(database.pool.clone(), vault.clone())?;
     let hosts = Hosts::new(database.pool.clone());
+    let gh = GhKeeper::new(settings.github);
     let git = GitConnections::new(
         database.pool.clone(),
         vault.clone(),
         hosts.clone(),
         addresses,
+        gh.clone(),
     )?;
     let builder = Builder::new(Registry::new()?);
     let prepare = prepare(
@@ -304,6 +308,7 @@ async fn main() -> anyhow::Result<()> {
     let (delegations, asked_by_agents) = (app.delegations, app.asked_by_agents);
     let phones = app.phones;
     let long_work = app.long_work;
+    let finish_gh = gh.clone();
     let prepared = tokio::spawn(async move {
         let own = prepare.await?;
         if let (Some(socket), Some(own)) = (settings.builder, own) {
@@ -314,6 +319,7 @@ async fn main() -> anyhow::Result<()> {
                 tracing::error!(error, "nobody can try other versions of OpenCode");
             });
         }
+        tokio::spawn(gh.serve());
         tokio::spawn(keep_up);
         tokio::spawn(delegations.clone().answer_agents(asked_by_agents));
         tokio::spawn(delegations.look_after());
@@ -350,6 +356,13 @@ async fn main() -> anyhow::Result<()> {
             stop.cancel();
         }
     });
+    let finishing = tokio::spawn({
+        let stop = stop.clone();
+        async move {
+            stop.cancelled().await;
+            finish_gh.finish().await;
+        }
+    });
     let failed = async {
         match prepared.await {
             Ok(Err(error)) => error,
@@ -360,6 +373,7 @@ async fn main() -> anyhow::Result<()> {
         served = serve => drop(served?),
         error = failed => return Err(error),
     }
+    finishing.await?;
     database.pool.close().await;
     tracing::info!("server stopped");
     Ok(())

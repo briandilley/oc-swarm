@@ -4,6 +4,11 @@
 //!
 //! A login works for a few hours, wherever someone may have copied it. So once a sandbox that
 //! got it may not have it any more, the server gets the next one, which ends it early.
+//!
+//! People connect an account with a short code, and `gh` beside the server gets its logins. Those who
+//! connected before that have an app of their own at GitHub, which goes on until they connect again.
+
+mod connecting;
 
 use std::{
     collections::HashMap,
@@ -24,8 +29,13 @@ use tokio::{
 use url::Url;
 use uuid::Uuid;
 
+pub use connecting::Now;
+
+use connecting::Connecting;
+
 use crate::{
-    github::{self, Credentials, Failure, Form, GitHub, Reach},
+    gh::{self, Held, Keeper},
+    github::{self, Credentials, Failure, Form, GitHub, Login, Reach},
     hosts::Hosts,
     identity::SignedIn,
     people::lock_owner,
@@ -62,6 +72,9 @@ struct Inner {
     vault: Arc<Vault>,
     hosts: Hosts,
     github: GitHub,
+    keeper: Keeper,
+    /// Who is at GitHub with a code, or was. One for each person.
+    connecting: Mutex<HashMap<Uuid, Connecting>>,
     /// Where people may open this server, the main address first.
     addresses: Vec<Url>,
     /// Whoever uses or changes the login of a connection takes a turn. Each of them can get a
@@ -88,9 +101,20 @@ pub struct Connection {
     #[serde(flatten)]
     saved: Saved,
     sandboxes: Vec<Choice>,
-    /// Where they choose its repositories, and where they delete its app.
-    choose_at: String,
-    delete_at: String,
+    /// Where they choose its repositories, and where they delete its app. Only if it has one.
+    choose_at: Option<String>,
+    delete_at: Option<String>,
+}
+
+/// Where its logins come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, sqlx::Type)]
+#[serde(rename_all = "camelCase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+enum Kind {
+    /// An app of its owner at GitHub. Nobody can add these any more once the page doesn't offer it.
+    App,
+    /// GitHub's own program.
+    Gh,
 }
 
 #[derive(sqlx::FromRow, serde::Serialize)]
@@ -98,12 +122,17 @@ pub struct Connection {
 struct Saved {
     id: Uuid,
     provider: String,
+    kind: Kind,
     name: String,
     #[serde(skip)]
-    app: String,
+    app: Option<String>,
     /// Missing until they have signed in once.
     account: Option<String>,
     signed_in: bool,
+    /// Whether they said that this account is theirs. No sandbox gets it before.
+    confirmed: bool,
+    /// Whether it is the one to take if nothing says which.
+    usual: bool,
     personal: bool,
     author_name: String,
     author_email: String,
@@ -128,6 +157,11 @@ struct Choice {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Change {
+    /// Only yes. Whoever sees another account than theirs disconnects it.
+    #[serde(default)]
+    confirmed: bool,
+    #[serde(default)]
+    usual: bool,
     personal: Option<bool>,
     author: Option<Author>,
 }
@@ -162,8 +196,9 @@ impl From<Failure> for Trouble {
 struct Tokens {
     id: Uuid,
     owner_id: Uuid,
-    client_id: String,
-    client_secret: Vec<u8>,
+    /// Only for an app.
+    client_id: Option<String>,
+    client_secret: Option<Vec<u8>>,
     access_token: Vec<u8>,
     access_ends_at: OffsetDateTime,
     renewal_token: Vec<u8>,
@@ -182,12 +217,15 @@ impl GitConnections {
         vault: Arc<Vault>,
         hosts: Hosts,
         addresses: Vec<Url>,
+        keeper: Keeper,
     ) -> anyhow::Result<Self> {
         Ok(Self(Arc::new(Inner {
             pool,
             vault,
             hosts,
             github: GitHub::new()?,
+            keeper,
+            connecting: Mutex::default(),
             addresses,
             turns: Mutex::default(),
             cloning: Mutex::default(),
@@ -207,7 +245,7 @@ impl GitConnections {
     pub async fn list(&self, of: &SignedIn) -> anyhow::Result<Vec<Connection>> {
         let saved: Vec<Saved> = sqlx::query_as(
             "SELECT *, access_token IS NOT NULL AS signed_in FROM git_connections
-             WHERE owner_id = $1 ORDER BY created_at",
+             WHERE owner_id = $1 ORDER BY usual DESC, created_at",
         )
         .bind(of.user_id)
         .fetch_all(&self.0.pool)
@@ -228,10 +266,13 @@ impl GitConnections {
             .bind(of.user_id)
             .fetch_all(&self.0.pool)
             .await?;
+            let github = &self.0.github;
+            let at = |address: anyhow::Result<Url>| address.map(String::from);
+            let app = saved.app.as_deref();
             all.push(Connection {
                 sandboxes,
-                choose_at: self.0.github.choose(&saved.app)?.into(),
-                delete_at: self.0.github.delete(&saved.app)?.into(),
+                choose_at: app.map(|app| at(github.choose(app))).transpose()?,
+                delete_at: app.map(|app| at(github.delete(app))).transpose()?,
                 saved,
             });
         }
@@ -306,7 +347,7 @@ impl GitConnections {
         origin: Option<&str>,
         id: Uuid,
     ) -> anyhow::Result<Result<Url, Denied>> {
-        let found: Option<(String, String, bool)> = sqlx::query_as(
+        let found: Option<(Option<String>, Option<String>, bool)> = sqlx::query_as(
             "SELECT client_id, server, access_token IS NOT NULL FROM git_connections
              WHERE id = $1 AND owner_id = $2",
         )
@@ -320,6 +361,11 @@ impl GitConnections {
         if signed_in {
             return Ok(Denied::unavailable("This connection works already."));
         }
+        let (Some(client), Some(server)) = (client, server) else {
+            return Ok(Denied::unavailable(
+                "This account has no app at GitHub. Connect it again with a code.",
+            ));
+        };
         let server = Url::parse(&server)?;
         if !self.0.addresses.contains(&server) {
             return Ok(Err(Denied::Unavailable(format!(
@@ -370,21 +416,26 @@ impl GitConnections {
         of: &SignedIn,
         id: Uuid,
     ) -> anyhow::Result<Option<Result<Reach, &'static str>>> {
-        let found = sqlx::query("SELECT 1 FROM git_connections WHERE id = $1 AND owner_id = $2")
-            .bind(id)
-            .bind(of.user_id)
-            .fetch_optional(&self.0.pool)
-            .await?;
-        if found.is_none() {
+        let kind: Option<Kind> =
+            sqlx::query_scalar("SELECT kind FROM git_connections WHERE id = $1 AND owner_id = $2")
+                .bind(id)
+                .bind(of.user_id)
+                .fetch_optional(&self.0.pool)
+                .await?;
+        let Some(kind) = kind else {
             return Ok(None);
-        }
+        };
         let login = match self.0.clone().current(id, None).await? {
             Some(Current::Login(login, _)) => login,
             Some(Current::SignedOut) => return Ok(Some(Err("Sign in to GitHub first."))),
             Some(Current::Unclear) => return Ok(Some(Err(UNKNOWN))),
             None => return Ok(None),
         };
-        Ok(Some(self.0.github.reach(&login).await.map_err(|_| UNKNOWN)))
+        let reach = match kind {
+            Kind::App => self.0.github.reach(&login).await,
+            Kind::Gh => self.0.github.reach_all(&login).await,
+        };
+        Ok(Some(reach.map_err(|_| UNKNOWN)))
     }
 
     /// Returns whether earlier logins have ended where they had to, or nothing if there is no
@@ -400,22 +451,32 @@ impl GitConnections {
             Err(problem) => return Ok(Err(problem)),
         };
         let (name, email) = author.unzip();
-        let changed = sqlx::query(
+        let mut work = self.0.pool.begin().await?;
+        lock_owner(&mut work, by.user_id).await?;
+        let confirmed: Option<bool> = sqlx::query_scalar(
             "UPDATE git_connections SET personal = coalesce($3, personal),
                  author_name = coalesce($4, author_name),
-                 author_email = coalesce($5, author_email)
-             WHERE id = $1 AND owner_id = $2",
+                 author_email = coalesce($5, author_email), confirmed = confirmed OR $6
+             WHERE id = $1 AND owner_id = $2 RETURNING confirmed AND account IS NOT NULL",
         )
         .bind(id)
         .bind(by.user_id)
         .bind(change.personal)
         .bind(name)
         .bind(email)
-        .execute(&self.0.pool)
+        .bind(change.confirmed)
+        .fetch_optional(&mut *work)
         .await?;
-        if changed.rows_affected() == 0 {
-            return Ok(Ok(None));
+        match confirmed {
+            None => return Ok(Ok(None)),
+            Some(true) if change.usual => use_usually(&mut work, by.user_id, id).await?,
+            Some(false) if change.usual => {
+                return Ok(Err("Say first that this account is yours."));
+            }
+            Some(_) => {}
         }
+        have_usual(&mut work, by.user_id).await?;
+        work.commit().await?;
         self.0.hosts.sync_all();
         Ok(Ok(Some(self.0.clone().take_back(id).await?)))
     }
@@ -479,6 +540,7 @@ impl GitConnections {
                 .bind(id)
                 .execute(&mut *change)
                 .await?;
+            have_usual(&mut change, owner).await?;
             change.commit().await?;
             inner.hosts.sync_all();
             let ended = !had_login || inner.end(id).await?;
@@ -519,7 +581,8 @@ impl GitConnections {
         }
         let connection: Option<Uuid> = sqlx::query_scalar(
             "SELECT c.id FROM git_access a JOIN git_connections c ON c.id = connection_id
-             WHERE sandbox_id = $1 AND host_id = $2 AND provider = $3 AND account IS NOT NULL",
+             WHERE sandbox_id = $1 AND host_id = $2 AND provider = $3 AND account IS NOT NULL
+             ORDER BY usual DESC, created_at LIMIT 1",
         )
         .bind(sandbox)
         .bind(host)
@@ -590,7 +653,8 @@ impl GitConnections {
             "SELECT s.personal, coalesce((SELECT allowed FROM git_choices
                      WHERE connection_id = c.id AND sandbox_id = s.id), NOT s.personal OR c.personal)
              FROM git_connections c JOIN sandboxes s ON s.owner_id = c.owner_id
-             WHERE c.owner_id = $1 AND s.id = $2 AND provider = $3 AND account IS NOT NULL",
+             WHERE c.owner_id = $1 AND s.id = $2 AND provider = $3 AND account IS NOT NULL
+                 AND confirmed ORDER BY 2 DESC LIMIT 1",
         )
         .bind(owner)
         .bind(sandbox)
@@ -732,8 +796,7 @@ impl Inner {
                 Current::Login(login, _) => login,
                 other => return Ok(Some(other)),
             };
-            let credentials = self.credentials_of(connection).await?;
-            let Some(credentials) = credentials else {
+            let Some(credentials) = self.credentials_of(connection).await? else {
                 return Ok(None);
             };
             let (owner, name) = &cloning.repository;
@@ -798,7 +861,8 @@ impl Inner {
 
     async fn credentials_of(&self, connection: Uuid) -> anyhow::Result<Option<Credentials>> {
         let found: Option<(Uuid, String, Vec<u8>)> = sqlx::query_as(
-            "SELECT owner_id, client_id, client_secret FROM git_connections WHERE id = $1",
+            "SELECT owner_id, client_id, client_secret FROM git_connections
+             WHERE id = $1 AND kind = 'app'",
         )
         .bind(connection)
         .fetch_optional(&self.pool)
@@ -915,9 +979,11 @@ impl Inner {
         let mut change = self.pool.begin().await?;
         lock_owner(&mut change, by.user_id).await?;
         let added = sqlx::query(
-            "INSERT INTO git_connections (id, owner_id, provider, name, app, server, client_id,
-                 client_secret, personal)
-             VALUES ($1, $2, $3, 'GitHub', $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
+            "INSERT INTO git_connections (id, owner_id, provider, kind, name, app, server,
+                 client_id, client_secret, personal)
+             SELECT $1, $2, $3, 'app', 'GitHub', $4, $5, $6, $7, $8
+             WHERE NOT EXISTS (SELECT 1 FROM git_connections WHERE owner_id = $2)
+             ON CONFLICT DO NOTHING",
         )
         .bind(id)
         .bind(by.user_id)
@@ -964,7 +1030,7 @@ impl Inner {
         let found: Option<Row> = sqlx::query_as(
             "SELECT app, server, client_id, client_secret, account IS NULL,
                  access_token IS NOT NULL
-             FROM git_connections WHERE id = $1 AND owner_id = $2",
+             FROM git_connections WHERE id = $1 AND owner_id = $2 AND kind = 'app'",
         )
         .bind(id)
         .bind(owner)
@@ -995,6 +1061,7 @@ impl Inner {
             }
         };
         let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, owner).await?;
         // First, because only a connection with an account can have a login.
         sqlx::query(
             "UPDATE git_connections SET account = $2,
@@ -1009,6 +1076,7 @@ impl Inner {
         .execute(&mut *change)
         .await?;
         let saved = self.save(&mut change, id, owner, &login).await?;
+        have_usual(&mut change, owner).await?;
         change.commit().await?;
         if !saved {
             // Disconnected in the meantime.
@@ -1075,26 +1143,24 @@ impl Inner {
             return Ok(Current::SignedOut);
         };
         let left = tokens.access_ends_at - OffsetDateTime::now_utc();
-        let credentials = self.credentials(&tokens)?;
         if !anyway && left > LEAST_LEFT {
             let access = self
                 .vault
                 .decrypt(&tokens.access_token, &access(id, tokens.owner_id))?;
             return Ok(Current::Login(access, tokens.access_ends_at));
         }
-        let renewed = self
-            .github
-            .renew(&credentials, &self.renewal(&tokens)?)
-            .await;
+        let renewal = self.renewal(&tokens)?;
+        let renewed = match self.credentials(&tokens)? {
+            Some(credentials) => self.github.renew(&credentials, &renewal).await,
+            None => self.keeper.renew(id, &renewal).await,
+        };
         match renewed {
-            Ok(login) => {
-                let ends_at = ends_at(&login);
-                Ok(if self.save_surely(id, tokens.owner_id, &login).await {
-                    Current::Login(login.access, ends_at)
-                } else {
-                    Current::SignedOut
-                })
-            }
+            Ok(login) => Ok(match self.save_surely(id, tokens.owner_id, &login).await {
+                Some(true) => Current::Login(login.access, login.ends_at),
+                Some(false) => Current::SignedOut,
+                // What `gh` got is still in its container.
+                None => Current::Unclear,
+            }),
             Err(Failure::Refused) => {
                 let mut change = self.pool.begin().await?;
                 sign_out(&mut change, id).await?;
@@ -1111,12 +1177,16 @@ impl Inner {
         }
     }
 
-    fn credentials(&self, tokens: &Tokens) -> anyhow::Result<Credentials> {
-        let secret = client_secret(tokens.id, tokens.owner_id);
-        Ok(Credentials {
-            id: tokens.client_id.clone(),
-            secret: self.vault.decrypt(&tokens.client_secret, &secret)?,
-        })
+    /// Nothing if it has no app, because `gh` got its login.
+    fn credentials(&self, tokens: &Tokens) -> anyhow::Result<Option<Credentials>> {
+        let (Some(id), Some(secret)) = (&tokens.client_id, &tokens.client_secret) else {
+            return Ok(None);
+        };
+        let of = client_secret(tokens.id, tokens.owner_id);
+        Ok(Some(Credentials {
+            id: id.clone(),
+            secret: self.vault.decrypt(secret, &of)?,
+        }))
     }
 
     fn renewal(&self, tokens: &Tokens) -> anyhow::Result<Secret> {
@@ -1131,7 +1201,7 @@ impl Inner {
         change: &mut PgConnection,
         id: Uuid,
         owner: Uuid,
-        login: &github::Login,
+        login: &Login,
     ) -> anyhow::Result<bool> {
         let saved = sqlx::query(
             "UPDATE git_connections SET access_token = $2, access_ends_at = $3,
@@ -1139,7 +1209,7 @@ impl Inner {
         )
         .bind(id)
         .bind(self.vault.encrypt(&login.access, &access(id, owner))?)
-        .bind(ends_at(login))
+        .bind(login.ends_at)
         .bind(self.vault.encrypt(&login.renewal, &renewal(id, owner))?)
         .execute(&mut *change)
         .await?;
@@ -1151,14 +1221,14 @@ impl Inner {
     }
 
     /// The same for a connection that has ended here, to end it at the Git host.
-    async fn save_ended(&self, id: Uuid, owner: Uuid, login: &github::Login) -> anyhow::Result<()> {
+    async fn save_ended(&self, id: Uuid, owner: Uuid, login: &Login) -> anyhow::Result<()> {
         sqlx::query(
             "UPDATE ended_git_connections SET access_token = $2, access_ends_at = $3,
                  renewal_token = $4 WHERE id = $1",
         )
         .bind(id)
         .bind(self.vault.encrypt(&login.access, &access(id, owner))?)
-        .bind(ends_at(login))
+        .bind(login.ends_at)
         .bind(self.vault.encrypt(&login.renewal, &renewal(id, owner))?)
         .execute(&self.pool)
         .await?;
@@ -1166,8 +1236,8 @@ impl Inner {
     }
 
     /// Nobody else has this login, so it is worth trying for a while. Returns whether there
-    /// still is such a connection.
-    async fn save_surely(&self, id: Uuid, owner: Uuid, login: &github::Login) -> bool {
+    /// still is such a connection, or nothing if it couldn't be saved.
+    async fn save_surely(&self, id: Uuid, owner: Uuid, login: &Login) -> Option<bool> {
         for _ in 0..SAVE_TRIES {
             let save = async {
                 let mut change = self.pool.begin().await?;
@@ -1180,7 +1250,11 @@ impl Inner {
                 anyhow::Ok(saved)
             };
             match save.await {
-                Ok(saved) => return saved,
+                Ok(saved) => {
+                    // Only `gh` got one that somebody holds.
+                    self.keeper.saved(id).await;
+                    return Some(saved);
+                }
                 Err(error) => {
                     let error = format!("{error:#}");
                     tracing::warn!(error, "can't save a new login, trying again");
@@ -1188,7 +1262,39 @@ impl Inner {
             }
             sleep(Duration::from_secs(1)).await;
         }
-        false
+        None
+    }
+
+    /// Takes logins that `gh` got while nobody could save them, such as when the server ended in
+    /// the middle.
+    async fn take_held(&self) -> anyhow::Result<()> {
+        for one in self.keeper.held().await {
+            let id = one.connection;
+            let _turn = self.turn(id).await;
+            // Whoever had the turn may have saved it, and may even have got the next one.
+            let held = self.keeper.held().await.into_iter();
+            let Some(Held { login, file, .. }) = held.into_iter().find(|one| one.connection == id)
+            else {
+                continue;
+            };
+            let owner: Option<Uuid> = sqlx::query_scalar(
+                "SELECT owner_id FROM git_connections WHERE id = $1 AND kind = 'gh'
+                 UNION ALL SELECT owner_id FROM ended_git_connections WHERE id = $1 AND kind = 'gh'",
+            )
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+            match (owner, login) {
+                (Some(owner), Some(login)) => _ = self.save_surely(id, owner, &login).await,
+                (Some(_), None) => {
+                    tracing::error!(connection = %id, "gh got a login that makes no sense");
+                }
+                // Someone signed in, and the server doesn't know any more who that was.
+                (None, _) if !self.is_connecting(id) => _ = self.keeper.end(id, &file).await,
+                (None, _) => {}
+            }
+        }
+        Ok(())
     }
 
     /// Ends the current login if a sandbox got it that may not have it any more. Returns whether
@@ -1218,6 +1324,7 @@ impl Inner {
         if self.hosts.are_closed().await? {
             return Ok(());
         }
+        self.take_held().await?;
         // One that nobody uses for half a year would end.
         let old: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM git_connections WHERE renewed_at < now() - interval '30 days'",
@@ -1293,8 +1400,20 @@ impl Inner {
             // Someone else just did it.
             return Ok(true);
         };
-        let credentials = self.credentials(&tokens)?;
         let owner = tokens.owner_id;
+        let Some(credentials) = self.credentials(&tokens)? else {
+            let ended = match self.keeper.end(id, &self.renewal(&tokens)?).await {
+                gh::End::Ended => true,
+                gh::End::Renewed(login) => {
+                    // That one has to end now.
+                    self.save_ended(id, owner, &login).await?;
+                    self.keeper.saved(id).await;
+                    false
+                }
+                gh::End::Unclear => false,
+            };
+            return self.has_ended(id, ended).await;
+        };
         // GitHub only takes one that still works.
         let working = if tokens.access_ends_at > OffsetDateTime::now_utc() {
             Ok(self
@@ -1314,7 +1433,13 @@ impl Inner {
             Ok(access) => self.github.end(&credentials, &access).await,
             Err(failure) => Err(failure),
         };
-        if matches!(ended, Err(Failure::Unclear)) {
+        let is_clear = !matches!(ended, Err(Failure::Unclear));
+        Ok(self.has_ended(id, is_clear).await? && ended.is_ok())
+    }
+
+    /// Notes whether GitHub has ended a connection, or tries again later. Returns the same.
+    async fn has_ended(&self, id: Uuid, ended: bool) -> anyhow::Result<bool> {
+        if !ended {
             // Its owner knows where to do it themselves. After half a year nothing works anyway.
             sqlx::query(
                 "WITH old AS (DELETE FROM ended_git_connections
@@ -1331,7 +1456,7 @@ impl Inner {
             .bind(id)
             .execute(&self.pool)
             .await?;
-        Ok(ended.is_ok())
+        Ok(true)
     }
 }
 
@@ -1347,7 +1472,7 @@ enum Task {
 const FOR_CLONE: &str = "SELECT c.id FROM sandboxes s JOIN machines m ON m.id = machine_id
         JOIN git_connections c ON c.owner_id = s.owner_id
     WHERE s.id = $1 AND host_id = $2 AND provider = $3 AND account IS NOT NULL
-        AND NOT s.personal AND NOT EXISTS (SELECT 1 FROM git_choices
+        AND kind = 'app' AND NOT s.personal AND NOT EXISTS (SELECT 1 FROM git_choices
             WHERE connection_id = c.id AND sandbox_id = s.id AND NOT allowed)";
 
 /// Whether a sandbox got the login of connection `c` that may not have it now.
@@ -1356,8 +1481,32 @@ const TOO_MANY: &str = "access_token IS NOT NULL AND EXISTS (
         SELECT 1 FROM git_access a
         WHERE a.connection_id = g.connection_id AND a.sandbox_id = g.sandbox_id))";
 
-fn ends_at(login: &github::Login) -> OffsetDateTime {
-    OffsetDateTime::now_utc() + time::Duration::seconds(login.expires_in)
+/// Makes a connection the one that is taken if nothing says which. In a change that has locked the
+/// person.
+async fn use_usually(change: &mut PgConnection, owner: Uuid, id: Uuid) -> sqlx::Result<()> {
+    // Never two at once, not even for a moment.
+    for query in [
+        "UPDATE git_connections SET usual = false WHERE owner_id = $1 AND id <> $2 AND usual",
+        "UPDATE git_connections SET usual = true WHERE owner_id = $1 AND id = $2",
+    ] {
+        let set = sqlx::query(query).bind(owner).bind(id);
+        set.execute(&mut *change).await?;
+    }
+    Ok(())
+}
+
+/// The oldest one that works becomes that if there is none. In a change that has locked the person.
+async fn have_usual(change: &mut PgConnection, owner: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE git_connections SET usual = true
+         WHERE id = (SELECT id FROM git_connections WHERE owner_id = $1
+                 AND confirmed AND account IS NOT NULL ORDER BY created_at LIMIT 1)
+             AND NOT EXISTS (SELECT 1 FROM git_connections WHERE owner_id = $1 AND usual)",
+    )
+    .bind(owner)
+    .execute(change)
+    .await?;
+    Ok(())
 }
 
 /// Has the server end a person's connections at their Git hosts too, all of them or only one.
@@ -1365,10 +1514,10 @@ fn ends_at(login: &github::Login) -> OffsetDateTime {
 pub async fn leave(change: &mut PgConnection, owner: Uuid, only: Option<Uuid>) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO ended_git_connections
-             (id, owner_id, provider, client_id, client_secret, access_token, access_ends_at,
-              renewal_token)
-         SELECT id, owner_id, provider, client_id, client_secret, access_token, access_ends_at,
-             renewal_token
+             (id, owner_id, provider, kind, client_id, client_secret, access_token,
+              access_ends_at, renewal_token)
+         SELECT id, owner_id, provider, kind, client_id, client_secret, access_token,
+             access_ends_at, renewal_token
          FROM git_connections
          WHERE owner_id = $1 AND id = coalesce($2, id) AND access_token IS NOT NULL",
     )
@@ -1404,11 +1553,12 @@ pub async fn authors_on(pool: &PgPool, host: Uuid) -> sqlx::Result<HashMap<Uuid,
     let found: Vec<(Uuid, String, String)> = sqlx::query_as(
         "SELECT sandbox_id, author_name, author_email
          FROM git_access JOIN git_connections c ON c.id = connection_id
-         WHERE host_id = $1 AND account IS NOT NULL ORDER BY created_at DESC",
+         WHERE host_id = $1 AND account IS NOT NULL ORDER BY usual, created_at DESC",
     )
     .bind(host)
     .fetch_all(pool)
     .await?;
+    // The last one of each sandbox counts, which is the usual one, or else the oldest.
     let author = |(sandbox, name, email)| (sandbox, v1::Author { name, email });
     Ok(found.into_iter().map(author).collect())
 }

@@ -4255,6 +4255,7 @@ dependencies = [
  "sha2",
  "socket2",
  "sqlx",
+ "swarm-github",
  "swarm-phones",
  "swarm-protocol",
  "tempfile",

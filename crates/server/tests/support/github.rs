@@ -9,7 +9,7 @@ use std::{
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -34,6 +34,8 @@ pub const NAME: &str = "github.com";
 pub const API: &str = "api.github.com";
 /// Like the one from `git`, with the real `gh`.
 pub const GH_IMAGE: &str = "swarm-test-gh";
+/// Whoever signs in with an app.
+const NAMES: (&str, &str) = ("riley-example", "Riley Example");
 const HOURS_8: i64 = 8 * 60 * 60;
 
 pub struct GitHub {
@@ -52,9 +54,14 @@ pub struct GitHub {
 #[derive(Clone, Default)]
 struct Shared(Arc<Mutex<Known>>);
 
+/// Whose login this is, if it works.
+type Whose = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 #[derive(Default)]
 struct Known {
     made: usize,
+    /// Logins that `gh` got elsewhere. They reach everything here.
+    others: Option<Whose>,
     /// By client ID, the newest last.
     apps: BTreeMap<String, App>,
     /// Each works once.
@@ -105,8 +112,15 @@ impl Known {
     }
 
     fn accepts(&self, access: &str) -> bool {
+        self.whose(access).is_some()
+    }
+
+    fn whose(&self, access: &str) -> Option<String> {
         let mut logins = self.logins.iter();
-        logins.any(|one| one.works && one.access == access)
+        if logins.any(|one| one.works && one.access == access) {
+            return Some(NAMES.0.into());
+        }
+        self.others.as_ref()?(access)
     }
 
     fn lets_in(&self, access: &str, repository: &str, change: bool) -> bool {
@@ -116,6 +130,7 @@ impl Known {
         };
         let mut logins = self.logins.iter();
         logins.any(|one| one.works && one.access == access && fits(one))
+            || self.others.as_ref().is_some_and(|of| of(access).is_some())
     }
 
     /// Only the app itself can say this.
@@ -155,6 +170,7 @@ impl GitHub {
             .route("/api/applications/{client}/token", delete(end_one))
             .route("/api/applications/{client}/token/scoped", post(narrow))
             .route("/api/user", get(user))
+            .route("/api/user/repos", get(all_repositories))
             .route("/api/user/installations", get(installations))
             .route("/api/user/installations/7/repositories", get(repositories))
             .route("/login/oauth/access_token", post(login))
@@ -260,6 +276,16 @@ impl GitHub {
     /// Ends all logins without telling anyone, as someone can on its pages.
     pub fn forget(&self) {
         self.shared.lock().logins.clear();
+    }
+
+    /// Has it accept logins that `gh` got elsewhere, too.
+    pub fn also_accept(&self, whose: impl Fn(&str) -> Option<String> + Send + Sync + 'static) {
+        self.shared.lock().others = Some(Arc::new(whose));
+    }
+
+    /// Adds repositories that can only be listed.
+    pub fn add_names(&self, names: impl Iterator<Item = String>) {
+        self.shared.lock().repositories.extend(names);
     }
 
     pub fn set_down(&self, down: bool) {
@@ -442,7 +468,8 @@ async fn narrow(
     answer(&mut known, StatusCode::OK, &given)
 }
 
-fn may_ask(known: &Known, headers: &HeaderMap) -> Result<(), StatusCode> {
+/// Returns whose login it is.
+fn may_ask(known: &Known, headers: &HeaderMap) -> Result<String, StatusCode> {
     // GitHub refuses programs that don't say what they are.
     assert_eq!(headers["user-agent"], "OpenCode-Swarm");
     let given = headers
@@ -450,17 +477,47 @@ fn may_ask(known: &Known, headers: &HeaderMap) -> Result<(), StatusCode> {
         .and_then(|one| one.to_str().ok());
     let given = given.and_then(|one| one.strip_prefix("Bearer "));
     if known.down {
-        Err(DOWN)
-    } else if given.is_some_and(|login| known.accepts(login)) {
-        Ok(())
-    } else {
-        Err(StatusCode::UNAUTHORIZED)
+        return Err(DOWN);
     }
+    given
+        .and_then(|login| known.whose(login))
+        .ok_or(StatusCode::UNAUTHORIZED)
 }
 
 async fn user(State(shared): State<Shared>, headers: HeaderMap) -> Result<String, StatusCode> {
-    may_ask(&shared.lock(), &headers)?;
-    Ok(json!({ "id": 583, "login": "riley-example", "name": "Riley Example" }).to_string())
+    let who = may_ask(&shared.lock(), &headers)?;
+    // Names of accounts can change, and their number can't.
+    let id: i64 = match &*who {
+        "riley-example" | "riley-renamed" => 583,
+        _ => 7,
+    };
+    let name = if id == 583 { NAMES.1 } else { "Someone" };
+    Ok(json!({ "id": id, "login": who, "name": name }).to_string())
+}
+
+/// Everything that an account reaches, a page at a time.
+async fn all_repositories(
+    State(shared): State<Shared>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let known = shared.lock();
+    may_ask(&known, &headers)?;
+    let number = |name: &str| query[name].parse::<usize>().unwrap();
+    let (page, size) = (number("page"), number("per_page"));
+    assert!(size <= 100, "GitHub gives no more at once");
+    let all = known.repositories.iter().skip((page - 1) * size).take(size);
+    let all: Vec<_> = all
+        .map(|name| json!({ "full_name": name, "private": true }))
+        .collect();
+    let last = known.repositories.len().div_ceil(size);
+    let at = |page: usize| format!("<https://{API}/user/repos?per_page={size}&page={page}>");
+    let mut links = HeaderMap::new();
+    if page < last {
+        let link = format!("{}; rel=\"next\", {}; rel=\"last\"", at(page + 1), at(last));
+        links.insert("link", link.parse().unwrap());
+    }
+    Ok((links, Json(all)).into_response())
 }
 
 type Refused = (StatusCode, Json<Value>);

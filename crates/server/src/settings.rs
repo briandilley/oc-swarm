@@ -103,6 +103,11 @@ pub struct Settings {
     #[arg(long, env = "SWARM_WAITING_FILES")]
     pub waiting_files: Option<PathBuf>,
 
+    /// Socket of the container that has GitHub's own `gh`. Without it, nobody can connect GitHub with a
+    /// code, and logins from there can't be renewed
+    #[arg(long, env = "SWARM_GITHUB")]
+    pub github: Option<PathBuf>,
+
     #[command(subcommand)]
     pub task: Option<Task>,
 

@@ -1,10 +1,19 @@
-//! Speaks to GitHub about people's own connections. Each has a GitHub App of its own, which
-//! belongs to that person, so nobody else ever holds anything that reaches their repositories.
+//! Speaks to GitHub about people's own connections, with the login that belongs to each.
+//!
+//! Older ones have a GitHub App of their own, which belongs to that person. Those also get their
+//! logins here. For all others, [`crate::gh`] does that.
 
 use std::{fmt::Write, time::Duration};
 
+use futures_util::{StreamExt, TryStreamExt, stream};
+use time::OffsetDateTime;
+
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
-use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, redirect};
+use reqwest::{
+    Client, Method, RequestBuilder, Response, StatusCode,
+    header::{HeaderMap, LINK},
+    redirect,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,6 +34,10 @@ const PAGE: usize = 100;
 /// In each account.
 const MOST_PAGES: usize = 3;
 const MOST_ACCOUNTS: usize = 20;
+/// Of everything that an account reaches. Several hundred repositories are normal.
+const MOST_PAGES_OF_ALL: usize = 20;
+/// GitHub asks programs not to send many requests at once.
+const PAGES_AT_ONCE: usize = 5;
 
 pub struct GitHub {
     client: Client,
@@ -47,19 +60,17 @@ pub struct Credentials {
     pub secret: Secret,
 }
 
-#[derive(Deserialize)]
 pub struct Login {
-    #[serde(rename = "access_token")]
     pub access: Secret,
-    /// In seconds.
-    pub expires_in: i64,
-    #[serde(rename = "refresh_token")]
+    pub ends_at: OffsetDateTime,
+    /// What gets the next one. For `gh`, this is its whole file.
     pub renewal: Secret,
 }
 
 #[derive(Deserialize)]
 pub struct Account {
-    id: u64,
+    /// Stays the same if the name changes.
+    pub id: i64,
     pub login: String,
     name: Option<String>,
 }
@@ -253,6 +264,13 @@ impl GitHub {
     }
 
     async fn login(&self, ask: Value) -> Answer<Login> {
+        #[derive(Deserialize)]
+        struct Given {
+            access_token: Secret,
+            /// In seconds.
+            expires_in: i64,
+            refresh_token: Secret,
+        }
         let address = self.web.join("login/oauth/access_token");
         let address = address.map_err(|_| Failure::Unclear)?;
         let request = self.client.post(address).body(ask.to_string());
@@ -266,9 +284,14 @@ impl GitHub {
             tracing::info!(error = known, "GitHub refused a login");
             return Err(Failure::Refused);
         }
-        serde_json::from_value(answer).map_err(|_| {
+        let given: Given = serde_json::from_value(answer).map_err(|_| {
             tracing::warn!("GitHub gave a login in a form that isn't known, or one without an end");
             Failure::Unclear
+        })?;
+        Ok(Login {
+            access: given.access_token,
+            ends_at: OffsetDateTime::now_utc() + time::Duration::seconds(given.expires_in),
+            renewal: given.refresh_token,
         })
     }
 
@@ -340,6 +363,51 @@ impl GitHub {
         read(self.api(Method::GET, "user")?.bearer_auth(access.reveal())).await
     }
 
+    /// What the login of an account reaches, which is all that the account does. The newest changes
+    /// come first.
+    pub async fn reach_all(&self, access: &Secret) -> Answer<Reach> {
+        #[derive(Deserialize)]
+        struct Listed {
+            full_name: String,
+            private: bool,
+        }
+        let page = async |number: usize| {
+            let path = format!("user/repos?sort=pushed&per_page={PAGE}&page={number}");
+            let request = self.api(Method::GET, &path)?.bearer_auth(access.reveal());
+            let mut answer = request.send().await.map_err(unclear)?;
+            let last = last_page(answer.headers()).unwrap_or(number);
+            let found: Vec<Listed> = parse(&body(&mut answer).await?)?;
+            Ok((found, last))
+        };
+        let (mut all, last) = page(1).await?;
+        let wanted = last.min(MOST_PAGES_OF_ALL);
+        // One after the other, several hundred would take seconds.
+        let rest = stream::iter(2..=wanted).map(async |number| Ok(page(number).await?.0));
+        let rest: Vec<Vec<Listed>> = rest.buffered(PAGES_AT_ONCE).try_collect().await?;
+        all.extend(rest.into_iter().flatten());
+        let mut reach = Reach {
+            more: (last - wanted) * PAGE,
+            ..Reach::default()
+        };
+        for one in all {
+            let owner = one.full_name.split('/').next().unwrap_or_default();
+            if !reach.accounts.iter().any(|known| known.name == owner) {
+                reach.accounts.push(Installed {
+                    name: owner.into(),
+                    all: true,
+                    workflows: true,
+                });
+            }
+            reach.repositories.push(Repository {
+                address: format!("https://{HOST}/{}", one.full_name),
+                name: one.full_name,
+                private: one.private,
+            });
+        }
+        Ok(reach)
+    }
+
+    /// What the app of an older connection reaches.
     pub async fn reach(&self, access: &Secret) -> Answer<Reach> {
         #[derive(Deserialize)]
         struct Installations {
@@ -439,6 +507,17 @@ fn stand_in() -> Option<String> {
 #[cfg(not(debug_assertions))]
 fn stand_in() -> Option<String> {
     None
+}
+
+/// How many pages there are, from a header such as `<https://…?page=2>; rel="next", <https://…?page=7>;
+/// rel="last"`. The last one has no such part.
+fn last_page(headers: &HeaderMap) -> Option<usize> {
+    let links = headers.get(LINK)?.to_str().ok()?;
+    let last = links.split(',').find(|one| one.contains("rel=\"last\""))?;
+    let address = last.trim().strip_prefix('<')?.split('>').next()?;
+    let address = Url::parse(address).ok()?;
+    let (_, page) = address.query_pairs().find(|(name, _)| name == "page")?;
+    page.parse().ok()
 }
 
 fn unclear(error: reqwest::Error) -> Failure {

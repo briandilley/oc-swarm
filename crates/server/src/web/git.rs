@@ -4,7 +4,7 @@
 use axum::{
     Json, Router,
     extract::{Query, State, rejection::QueryRejection},
-    http::{HeaderMap, header},
+    http::{HeaderMap, StatusCode, header},
     response::Redirect,
     routing::{get, patch, post, put},
 };
@@ -17,7 +17,7 @@ use super::{
     request::{Body, Ids},
 };
 use crate::{
-    git::{Change, Connection, GitConnections, Trouble},
+    git::{Change, Connection, GitConnections, Now, Trouble},
     github::{Form, Reach},
     identity::SignedIn,
     token::Token,
@@ -29,6 +29,10 @@ const PAGE: &str = "/git";
 pub fn router() -> Router<App> {
     Router::new()
         .route("/git-connections", get(list).post(begin))
+        .route(
+            "/git-connections/new",
+            get(connecting).post(connect).delete(stop_connecting),
+        )
         .route("/git-connections/{id}", patch(change).delete(disconnect))
         .route("/git-connections/{id}/repositories", get(reach))
         .route("/git-connections/{id}/sign-in", post(sign_in))
@@ -53,6 +57,21 @@ async fn list(
     by: SignedIn,
 ) -> Result<Json<Vec<Connection>>, Problem> {
     Ok(Json(git.list(&by).await?))
+}
+
+/// How far the person is with connecting an account, or `null`.
+async fn connecting(State(git): State<GitConnections>, by: SignedIn) -> Json<Option<Now>> {
+    Json(git.connecting(&by))
+}
+
+/// Returns the code that the person has to enter at GitHub.
+async fn connect(State(git): State<GitConnections>, by: SignedIn) -> Result<Json<Now>, Problem> {
+    Ok(Json(git.connect(&by).await??))
+}
+
+async fn stop_connecting(State(git): State<GitConnections>, by: SignedIn) -> StatusCode {
+    git.stop_connecting(&by);
+    StatusCode::NO_CONTENT
 }
 
 #[derive(Deserialize)]
