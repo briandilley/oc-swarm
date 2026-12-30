@@ -55,6 +55,8 @@ same code from its number and OpenAI's ID of the person, and compares.
 - **For two logins that are there already,** the daemon reads the ID from its own access token, because nothing keeps it. OpenAI's documentation says
   that it is in there. The daemon only trusts it if it gives the code that was saved when they signed in. *This was only read there, and tried with our
   stand-in. Nobody has tried it with a real login.*
+- **An idle daemon is woken for that.** They stop soon after their last session, so on the next day there would be nobody to ask. When someone starts to
+  sign in, one that has a login of the plan runs for half an hour, if its host is online and has room.
 - **Otherwise nobody knows,** such as with an older daemon, or one that is offline. "Can't tell" never counts as "the same". Then the person has to say it.
 
 The code and the number are for this one comparison. Neither the server nor the other daemon keeps them, and they get into no log, audit entry
@@ -63,6 +65,10 @@ check whether it is that one.
 
 **Claude: nobody can tell.** ADR 0049 decided against looking at the account. So the person has to say it. If they are wrong, agents on that computer use
 the other account's plan, and nothing else happens.
+
+**The question stays until they answer it.** The server keeps with the login that nobody could tell (`unsure`), and nothing about the account. So a
+reload or another device doesn't lose it. Until then the login works, because most people do use the same account. If it was another
+one, they sign out there, or the login becomes a plan of its own. Its sessions, tasks and usage on that computer go along with it.
 
 ## Consequences
 
@@ -73,4 +79,6 @@ the other account's plan, and nothing else happens.
   comes back with a plan of its own until it is gone.
 - Requests about a login name one of its owner's machines there with `machineId`. Without that, the server only takes them if the plan has
   only one login, so that nobody signs out of the wrong one.
+- Someone who cancels a sign-in doesn't mean a login that works by now, such as from their phone. So that request says `ifUnused`, and the
+  server decides.
 - Between server, worker and daemon, nothing changes. Older hosts and daemons don't notice.

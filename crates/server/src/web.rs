@@ -23,6 +23,7 @@ mod new_sessions;
 mod passkeys;
 mod people;
 mod phones;
+mod plans;
 mod ports;
 mod previews;
 mod problem;

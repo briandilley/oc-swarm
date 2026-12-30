@@ -83,7 +83,7 @@ test("Riley uses the same ChatGPT account on two computers", async ({ browser })
 
     // On the second one, another account counts for nothing, also after a reload.
     await press(riley, "Go on with Mac mini")
-    await expect(riley.getByText("Use the same account as on Build box and Linux tower. We check it.")).toBeVisible()
+    await expect(riley.getByText("Use the same account as on Build box and Linux tower. We check it.")).toBeVisible({ timeout: 60_000 })
     await riley.reload()
     await expect(steps.filter({ hasText: "Mac mini: Now" })).toBeVisible()
     await signIn("riley-private")
@@ -131,6 +131,12 @@ test("Riley uses the same ChatGPT account on two computers", async ({ browser })
     await signIn("riley-private")
     await expect(riley.getByText("Is that the account that you use as Work?")).toBeVisible({ timeout: 60_000 })
     await picture(riley, "computers-unsure")
+    // It stays until Riley answers, and the list leads back to it.
+    await riley.goto("/ai")
+    await expect(line("Mac mini")).toContainText("Is it the same account as on your other computers?")
+    await picture(riley, "computers-unsure-list")
+    await riley.getByRole("link", { name: "Answer for Work on Mac mini" }).click()
+    await expect(riley.getByText("You signed in. Is that the account that you use as Work?")).toBeVisible()
     await press(riley, "Make it an account of its own")
     await riley.getByRole("dialog").getByRole("textbox", { name: "Name" }).fill("Private")
     await riley.getByRole("dialog").getByRole("button", { name: "Save" }).click()
@@ -159,6 +165,12 @@ test("Riley uses the same Claude plan on two computers", async ({ browser }) => 
       await press(riley, "Send")
     }
     await riley.goto("/ai/claude")
+    // Whoever changes their mind leaves nothing behind, although the second one gets ready too.
+    await press(riley, "Continue")
+    await expect(riley.getByRole("button", { name: "Sign in with your plan" })).toBeVisible({ timeout: 120_000 })
+    await press(riley, "Cancel")
+    await expect(plans).toContainText("You aren't signed in to Claude anywhere.", { timeout: 60_000 })
+    await riley.goto("/ai/claude")
     await press(riley, "Continue")
     await signIn("right-riley")
     await expect(done).toContainText("Your agents on Build box and Linux tower can use Your Claude plan now.", { timeout: 60_000 })
@@ -168,6 +180,7 @@ test("Riley uses the same Claude plan on two computers", async ({ browser }) => 
     // Nobody compares these, so Riley says it.
     await expect(riley.getByText("Did you use the same Claude account as on Build box and Linux tower? We can't see that.")).toBeVisible({ timeout: 60_000 })
     await picture(riley, "computers-claude-same")
+    await riley.reload()
     await press(riley, "Yes")
     await expect(done).toContainText("Your Claude plan is signed in on all your computers.")
     await namesNoHost(riley)

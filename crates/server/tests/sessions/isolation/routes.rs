@@ -267,6 +267,7 @@ pub const THEIRS: &[(&str, &str)] = &[
     ),
     ("POST /api/chatgpt-plans/{chatgpt}/link", "{}"),
     ("POST /api/chatgpt-plans/{chatgpt}/own", TITLE),
+    ("POST /api/chatgpt-plans/{chatgpt}/same", ""),
     (
         "POST /api/chatgpt-plans/{chatgpt}/finish",
         r#"{"address":"http://localhost/?code=1"}"#,
@@ -282,6 +283,7 @@ pub const THEIRS: &[(&str, &str)] = &[
     ("DELETE /api/claude-plans/{folder}", ""),
     ("POST /api/claude-plans/{folder}/start", ON_MACHINE),
     ("POST /api/claude-plans/{folder}/own", TITLE),
+    ("POST /api/claude-plans/{folder}/same", ""),
     ("GET /api/claude-plans/{folder}/sign-in", ""),
     ("GET /api/claude-plans/{claude}/sign-in", ""),
     (
@@ -470,6 +472,7 @@ pub const THEIRS: &[(&str, &str)] = &[
     ),
     ("POST /api/device/chatgpt-plans/{chatgpt}/link", "{}"),
     ("POST /api/device/chatgpt-plans/{chatgpt}/own", TITLE),
+    ("POST /api/device/chatgpt-plans/{chatgpt}/same", ""),
     (
         "POST /api/device/chatgpt-plans/{chatgpt}/finish",
         r#"{"address":"http://localhost/?code=1"}"#,
@@ -481,6 +484,7 @@ pub const THEIRS: &[(&str, &str)] = &[
     ("DELETE /api/device/claude-plans/{claude}", ""),
     ("POST /api/device/claude-plans/{claude}/start", ON_MACHINE),
     ("POST /api/device/claude-plans/{claude}/own", TITLE),
+    ("POST /api/device/claude-plans/{claude}/same", ""),
     ("GET /api/device/forwards/{forward}", ""),
     ("DELETE /api/device/forwards/{forward}", ""),
     ("GET /api/device/forwards/{forward}/connection", ""),

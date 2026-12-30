@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::{
     App, Problem,
+    plans::{self, Added},
     request::{At, Body, Ids, Listed},
 };
 use crate::{
@@ -21,11 +22,9 @@ use crate::{
 };
 
 pub fn router() -> Router<App> {
-    Router::new()
+    plans::router("/chatgpt-plans/{id}", CHATGPT)
         .route("/chatgpt-plans", get(list).post(add))
-        .route("/chatgpt-plans/{id}", delete(sign_out))
         .route("/chatgpt-plans/{id}/start", post(start))
-        .route("/chatgpt-plans/{id}/own", post(make_own))
         .route("/chatgpt-plans/{id}/link", post(link))
         .route("/chatgpt-plans/{id}/finish", post(finish))
         .route("/chatgpt-sign-outs", get(unconfirmed))
@@ -47,11 +46,6 @@ pub struct New {
     name: String,
 }
 
-#[derive(Serialize)]
-pub struct Added {
-    id: Uuid,
-}
-
 pub async fn add(
     State(plans): State<Plans>,
     by: SignedIn,
@@ -59,27 +53,6 @@ pub async fn add(
 ) -> Result<Json<Added>, Problem> {
     let name = Name::parse(&new.name).map_err(Problem::mistake)?;
     match plans.add_chatgpt(&by, new.machine_id, &name).await?? {
-        Some(id) => Ok(Json(Added { id })),
-        None => Err(Problem::name_taken("connection", name.as_str())),
-    }
-}
-
-#[derive(Deserialize)]
-pub struct Named {
-    name: String,
-}
-
-/// For a login that is for another account than the others of its plan.
-pub async fn make_own(
-    State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(id): Ids<Uuid>,
-    Query(At { machine_id }): Query<At>,
-    Body(new): Body<Named>,
-) -> Result<Json<Added>, Problem> {
-    let name = Name::parse(&new.name).map_err(Problem::mistake)?;
-    let login = plans.login_of(&by, CHATGPT, id, machine_id).await??;
-    match plans.make_own(&by, CHATGPT, login, &name).await?? {
         Some(id) => Ok(Json(Added { id })),
         None => Err(Problem::name_taken("connection", name.as_str())),
     }
@@ -140,23 +113,6 @@ pub async fn finish(
     let finishing = async move { plans.finish_chatgpt(&by, login, &address).await };
     let finished = tokio::spawn(finishing).await;
     Ok(Json(finished.map_err(anyhow::Error::from)???))
-}
-
-/// The login itself is gone once its host is connected.
-pub async fn sign_out(
-    State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(id): Ids<Uuid>,
-    Query(At { machine_id }): Query<At>,
-) -> Result<StatusCode, Problem> {
-    let login = plans.login_of(&by, CHATGPT, id, machine_id).await??;
-    // Goes on if the browser leaves.
-    let ending = tokio::spawn(async move { plans.sign_out(&by, CHATGPT, login).await });
-    if ending.await.map_err(anyhow::Error::from)?? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(Problem::NOT_FOUND)
-    }
 }
 
 /// Those that OpenAI didn't confirm.

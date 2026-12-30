@@ -161,7 +161,7 @@ Stay in OpenCode. It opens a web page when it needs one.
 1. Run `opencode`, type `/swarm`, and enter your server's address. Compare the fingerprint, and approve the code in your browser.
 2. Type `/swarm` again and choose a machine to set up. You do that once, and get a sandbox there that stays yours.
 3. Give your agents an AI. `/swarm-add-account` copies an API key that you saved in OpenCode, and `/swarm-claude` and
-   `/swarm-chatgpt` sign in to a plan of yours. If someone shares a local model with you, you need
+   `/swarm-chatgpt` sign in to a plan of yours, once for each computer. If someone shares a local model with you, you need
    none of these.
 4. Type `/swarm`, choose the machine, the AI connection and a model. Then tell the agent what to do:
 

@@ -308,13 +308,22 @@ export function useGoOn<One extends Login>({ service, id, others }: Step<One>) {
 /** Which login a request means. */
 export const on = (machine: string | undefined) => (machine ? `?${new URLSearchParams({ machineId: machine })}` : "")
 
+/** Gives up a login where nobody ever signed in. The server keeps it if somebody did meanwhile, such as on a phone. */
+export const forget = ({ path }: Service, id: string, machine: string | undefined) =>
+  request("DELETE", `${path}/${id}?${new URLSearchParams({ ...(machine && { machineId: machine }), ifUnused: "true" })}`)
+
+/** The next one can be ready already, and nobody needs that then. */
+const forgetNext = async <One extends Login>({ service, id, next }: Step<One>) => {
+  if (next?.login) await forget(service, id, next.machine)
+}
+
 /** What people can do instead of signing in on this computer. What is done on others stays. */
 export function Instead<One extends Login>({ step, cancel }: { step: Step<One>; cancel: () => Promise<unknown> }) {
   const navigate = useNavigate()
   const back = useWayBack()
   const goOn = useGoOn(step)
   const { next } = step
-  const stop = useChange(cancel, { done: () => navigate(back.to) })
+  const stop = useChange(() => Promise.all([cancel(), forgetNext(step)]), { done: () => navigate(back.to) })
   return (
     <>
       {next && (
@@ -338,7 +347,7 @@ export function SameAsThere<One extends Login>({ step, check }: { step: Step<One
   ) : null
 }
 
-export type Answer = "same" | { id: string; name: string }
+export type Answer = "same" | { name: string }
 
 type Question<One> = {
   step: Step<One>
@@ -350,6 +359,7 @@ type Question<One> = {
 /** Only the person knows whether this is the account that they use for this plan elsewhere. */
 export function IsItTheSame<One extends Login>({ step, question, answered, signedOut }: Question<One>) {
   const { service, id, plan, machine } = step
+  const isSame = useChange(() => request("POST", `${service.path}/${id}/same${on(machine)}`), { done: () => answered("same") })
   const signOut = useChange(async () => {
     await request("DELETE", `${service.path}/${id}${on(machine)}`)
     await client.invalidateQueries()
@@ -363,8 +373,8 @@ export function IsItTheSame<One extends Login>({ step, question, answered, signe
         button="Save"
         description={`Only what uses it on this computer goes on with it. ${plan?.name} stays as it is elsewhere.`}
         save={async (name) => {
-          const { id: own } = await request<{ id: string }>("POST", `${service.path}/${id}/own${on(machine)}`, { name })
-          answered({ id: own, name })
+          await request("POST", `${service.path}/${id}/own${on(machine)}`, { name })
+          answered({ name })
           modals.closeAll()
           await client.invalidateQueries()
         }}
@@ -376,7 +386,9 @@ export function IsItTheSame<One extends Login>({ step, question, answered, signe
         {question}
       </Alert>
       <Group>
-        <Button onClick={() => answered("same")}>Yes</Button>
+        <Button loading={isSame.isPending} onClick={() => isSame.mutate()}>
+          Yes
+        </Button>
         <Button variant="default" loading={signOut.isPending} onClick={() => signOut.mutate()}>
           No, sign out here
         </Button>
@@ -393,14 +405,8 @@ export function Done<One extends Login>({ step, text, children }: { step: Step<O
   const navigate = useNavigate()
   const back = useWayBack()
   const goOn = useGoOn(step)
-  const { service, id, plan, next, offer, summary } = step
-  // It may have been made ready already, and nobody needs that then.
-  const later = useChange(
-    async () => {
-      if (next?.login && !(next.login as { login?: boolean }).login) await request("DELETE", `${service.path}/${id}${on(next.machine)}`)
-    },
-    { done: () => navigate(back.to) },
-  )
+  const { plan, next, offer, summary } = step
+  const later = useChange(() => forgetNext(step), { done: () => navigate(back.to) })
   return (
     <Stack align="flex-start">
       <Alert color="green" role="status" title="Signed in" style={{ overflowWrap: "anywhere" }}>

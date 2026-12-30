@@ -6,7 +6,7 @@ use axum::{
     http::{HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::{
     Address, App, Problem, ai, chatgpt, claude, delegations, forwards, git, long_work,
     machines::{self, MachineView},
-    model_requests, new_sessions, prompt_files,
+    model_requests, new_sessions, plans, prompt_files,
     request::{Body, FromDevice},
     sessions, sharing,
 };
@@ -26,7 +26,7 @@ use crate::{
     hosts::Hosts,
     identity::{Identity, SignedIn},
     models::Models,
-    plans::{OnComputer, Plans},
+    plans::{CHATGPT, CLAUDE, OnComputer, Plans},
     providers::{Provider, Service},
     sandboxes::Sandboxes,
     settings,
@@ -128,16 +128,14 @@ pub fn device_router() -> Router<App> {
             get(new_sessions::show).post(new_sessions::change),
         )
         .route("/chatgpt-plans", get(chatgpt::list).post(chatgpt::add))
-        .route("/chatgpt-plans/{id}", delete(chatgpt::sign_out))
         .route("/chatgpt-plans/{id}/start", post(chatgpt::start))
-        .route("/chatgpt-plans/{id}/own", post(chatgpt::make_own))
         .route("/chatgpt-plans/{id}/link", post(chatgpt::link))
         .route("/chatgpt-plans/{id}/finish", post(chatgpt::finish))
         // Signing in itself needs a browser, so the terminal for that isn't here. See ADR 0037.
         .route("/claude-plans", get(claude::list).post(claude::add))
-        .route("/claude-plans/{id}", delete(claude::sign_out))
         .route("/claude-plans/{id}/start", post(claude::start))
-        .route("/claude-plans/{id}/own", post(claude::make_own))
+        .merge(plans::router("/chatgpt-plans/{id}", CHATGPT))
+        .merge(plans::router("/claude-plans/{id}", CLAUDE))
         .merge(git::device_router())
         .merge(sessions)
         // Approving a plan only starts sessions, which a device can do anyway.

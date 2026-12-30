@@ -9,7 +9,7 @@ import { type ChatgptPlan, request, useChange } from "../api"
 import { Page } from "../parts"
 import { BeforeChatgpt, USAGE } from "./ai"
 import { COPYING, type Device, thisDevice } from "./copying"
-import { type Answer, CHATGPT, ChooseComputers, Done, Instead, IsItTheSame, on, Over, SameAsThere, SignInPage, type Step, useGoOn, useKept, useWayBack } from "./plan-sign-in"
+import { type Answer, CHATGPT, ChooseComputers, Done, forget, Instead, IsItTheSame, on, Over, SameAsThere, SignInPage, type Step, useGoOn, useKept, useWayBack } from "./plan-sign-in"
 
 export function NewChatgptSignIn() {
   return (
@@ -26,20 +26,20 @@ export function ChatgptSignInPage() {
 }
 
 function OnComputer({ step }: { step: Step<ChatgptPlan> }) {
-  const { id, plan, where } = step
+  const { plan, where } = step
   /** Only shown once. If they already had this account, the plan of this page is gone then. */
   const [finished, setFinished] = useState<{ name: string; result: Finished }>()
   /** As it was when they pasted the address, because it can be gone before the answer is here. */
   const [finishing, setFinishing] = useState<ChatgptPlan>()
   const [answer, setAnswer] = useState<Answer>()
   const login = finishing ?? step.login
-  if (finished?.result.unsure && !answer && step.login && !step.login.signingOut) {
-    const as = finished.result.hint ? ` as ${finished.result.hint}` : ""
-    const question = `You signed in${as}. Is that the account that you use as ${finished.name}?`
+  // It stays open until they answer, also after a reload or on another device.
+  if (!answer && step.login && !step.login.signingOut && (finished?.result.unsure || step.login.unsure)) {
+    const as = finished?.result.hint ? ` as ${finished.result.hint}` : ""
+    const question = `You signed in${as}. Is that the account that you use as ${step.login.name}?`
     return <IsItTheSame {...{ step, question }} answered={setAnswer} signedOut={() => setFinished(undefined)} />
   }
-  const isDone = finished && (finished.result.id !== id || answer || step.login?.signedIn)
-  if (isDone || (login?.signedIn && !login.signingOut)) {
+  if (finished || (login?.signedIn && !login.signingOut)) {
     const own = typeof answer === "object" ? answer.name : undefined
     const text =
       finished && !own ? afterSignIn(finished.name, finished.result, where) : `Your agents on ${where} can use ${own ?? login?.name} now.`
@@ -77,7 +77,7 @@ function SignIn({ step, login, ...steps }: { step: Step<ChatgptPlan>; login: Cha
   }, [signingIn])
   const start = useGoOn(step)
   const cancel = async () => {
-    if (isNew && login) await request("DELETE", `/chatgpt-plans/${id}${on(machine)}`)
+    if (isNew && login) await forget(CHATGPT, id, machine)
   }
   const stop = <Instead step={step} cancel={cancel} />
   const same = (
@@ -98,6 +98,7 @@ function SignIn({ step, login, ...steps }: { step: Step<ChatgptPlan>; login: Cha
         <Alert color="blue" role="status" icon={<Loader size="xs" />} title="Getting ready">
           Your agent on this computer starts, which can take a moment.
         </Alert>
+        {same}
         <Group>{stop}</Group>
       </Stack>
     )

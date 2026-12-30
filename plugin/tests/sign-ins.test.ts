@@ -68,7 +68,8 @@ const server: Server = createServer(async (request, response) => {
   const { computer } = machines.find((one) => one.id === machine)!
   const there = machines.filter((one) => one.computer === computer).map(({ id }) => id)
   const row = rows.find((one) => one.id === id && one.on.includes(machine))
-  asked.push([what || "add", id, machine, given.name].filter(Boolean).join(" "))
+  const how = url.searchParams.get("ifUnused") ? "forget" : what || "add"
+  asked.push([how, id, machine, given.name].filter(Boolean).join(" "))
   if (!id) {
     rows.push({ id: "new", name: given.name, on: there, signedIn: false })
     return say({ id: "new" })
@@ -83,6 +84,7 @@ const server: Server = createServer(async (request, response) => {
     rows = rows.filter((one) => one !== row)
     return say(null)
   }
+  if (what === "same") return say(null)
   if (what === "own") {
     rows[rows.indexOf(row)] = { ...row, id: "own", name: given.name }
     return say({ id: "own" })
@@ -157,7 +159,7 @@ test("a plan is there once, with the computers where it has a login and those wi
   assert.deepEqual(computersWithout(home!, older), [])
   const said = (plan: typeof home) => whereabouts(spotsOf(plan!, computers as never))
   assert.equal(said(work), "Signed in on Linux tower and Build box. Not on Mac mini and Old laptop")
-  assert.equal(said(plansOf([login("new", false, MINI)])[0]), "Not signed in on Mac mini, Linux tower and Build box and Old laptop")
+  assert.equal(said(plansOf([login("new", false, MINI)])[0]), "Not signed in on Mac mini, Linux tower and Build box, and Old laptop")
 })
 
 test("a new ChatGPT account goes from one computer to the next", async () => {
@@ -193,7 +195,7 @@ test("whoever stops on the second computer keeps the account on the first one", 
   assert.deepEqual(left, [])
   assert.match(seen[0]!, /Work \| Signed in on Linux tower and Build box\. Not on Mac mini and Old laptop/)
   assert.match(seen[1]!, /^Linux tower and Build box \| Signed in$.*^Sign in on Old laptop \| Can't be used$/ms)
-  assert.deepEqual(asked, ["start work mini", "link work mini", "remove work mini"])
+  assert.deepEqual(asked, ["start work mini", "link work mini", "forget work mini"])
   assert.deepEqual(rows.map(({ on }) => on), [["tower", "box"]])
 })
 
@@ -212,11 +214,11 @@ test("another account than on the first computer isn't taken for the same", asyn
   const which = "You signed in as r…@example.com. Is that the account that you use as Work?"
   const begin: [string, boolean][] = [["Before you sign in", true], ["Sign in to ChatGPT", true]]
   const tries: [[string, string | undefined][], unknown, string[]][] = [
-    [[[which, "Yes"]], { id: "work", name: "Work" }, []],
+    [[[which, "Yes"]], { id: "work", name: "Work" }, ["same work mini"]],
     [[[which, "No, sign out here"]], undefined, ["remove work mini"]],
     [[[which, "Make it an account of its own"], ["What should this account be called?", "Private"]], { id: "own", name: "Private" }, ["own work mini Private"]],
     // Naming it isn't an answer yet if they stop there.
-    [[[which, "Make it an account of its own"], ["What should this account be called?", undefined], [which, "Yes"]], { id: "work", name: "Work" }, []],
+    [[[which, "Make it an account of its own"], ["What should this account be called?", undefined], [which, "Yes"]], { id: "work", name: "Work" }, ["same work mini"]],
     [[[which, undefined], ["You are signed in", undefined]], undefined, []],
   ]
   for (const [script, expected, then] of tries) {
@@ -227,6 +229,21 @@ test("another account than on the first computer isn't taken for the same", asyn
     assert.deepEqual(left, [])
     assert.deepEqual(asked, ["start work mini", "link work mini", "finish work mini", ...then])
   }
+})
+
+test("whoever didn't answer yet can do that later", async () => {
+  rows.push({ id: "work", name: "Work", on: ["mini"], signedIn: true, more: { unsure: true } })
+  const { helpers, seen, left } = person([
+    ["Your ChatGPT accounts", "Work"],
+    ["Work", "Mac mini"],
+    ["You signed in. Is that the account that you use as Work?", "Yes"],
+    ["You are signed in to Work", undefined],
+  ])
+  await openAccounts(helpers)
+  assert.deepEqual(left, [])
+  assert.deepEqual(asked, ["same work mini"])
+  // Without "and" in between, nobody could tell which of them are one computer.
+  assert.match(seen[0]!, /Signed in on Linux tower and Build box, and Mac mini\. Not on Old laptop/)
 })
 
 test("signing out of a Claude plan names the computer, and its page too", async () => {

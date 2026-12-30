@@ -532,6 +532,8 @@ export type ClaudePlan = {
   signedIn: boolean
   /** Whether there is any login, also one that can't be used. */
   login: boolean
+  /** Whether the person still has to say that it is the same account as on their other computers. */
+  unsure: boolean
   signingOut: boolean
   /** Whether the time for signing in still runs, also while something is in the way. */
   signingIn: boolean
@@ -594,6 +596,8 @@ export type ChatgptPlan = {
   signedIn: boolean
   /** Whether there is any login, also one that can't be used. */
   login: boolean
+  /** Whether the person still has to say that it is the same account as on their other computers. */
+  unsure: boolean
   signingOut: boolean
   /** Whether the time for signing in still runs, also while something is in the way. */
   signingIn: boolean

@@ -254,6 +254,15 @@ pub struct At {
     pub machine_id: Option<Uuid>,
 }
 
+/// Which login of a plan ends. Someone who only cancels never means one that anybody used.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Leaving {
+    pub machine_id: Option<Uuid>,
+    #[serde(default)]
+    pub if_unused: bool,
+}
+
 /// How to list plans. Pages and devices from before they could have a login on several computers
 /// don't ask for this, and get one entry for each plan.
 #[derive(serde::Deserialize)]

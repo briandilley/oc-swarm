@@ -10,7 +10,12 @@ ALTER TABLE plan_logins
     ADD COLUMN agent_id uuid REFERENCES agents ON DELETE CASCADE,
     -- Only false for the Claude login from before people could have several. The daemon knows that
     -- one without an ID.
-    ADD COLUMN own_folder boolean NOT NULL DEFAULT true;
+    ADD COLUMN own_folder boolean NOT NULL DEFAULT true,
+    -- Nobody could tell whether it is for the same account as the plan's other logins, and the
+    -- person hasn't said so yet.
+    ADD COLUMN unsure boolean NOT NULL DEFAULT false,
+    -- Its daemon runs until then, to say whose account it has.
+    ADD COLUMN awake_until timestamptz;
 UPDATE plan_logins l SET plan_id = c.id, agent_id = c.agent_id,
     own_folder = c.own_folder OR provider <> 'claude-plan'
 FROM ai_connections c WHERE c.id = l.id;
@@ -33,7 +38,11 @@ SELECT l.id AS login_id, plan_id, c.owner_id, l.agent_id, host_id, signed_in, si
     (claude_ready OR provider <> 'claude-plan') AND a.reported IS NOT DISTINCT FROM 'running' AND login IS NOT NULL AS prepared,
     CASE WHEN claude_ready THEN 100 ELSE claude_percent END AS percent,
     claude_problem, CASE WHEN a.reported = 'failed' THEN a.problem ELSE '' END AS agent_problem,
-    provider, c.name AS plan_name, limited, l.own_folder
+    provider, c.name AS plan_name, limited, l.own_folder,
+    -- Whether someone ever signed in to it, also if it ended since.
+    l.signed_in OR coalesce(l.login, false) OR l.models <> '[]' AS used,
+    l.unsure AND l.signed_in AND NOT l.signing_out AND EXISTS (SELECT 1 FROM plan_logins o
+        WHERE o.plan_id = l.plan_id AND o.id <> l.id AND NOT o.signing_out) AS unsure
 FROM plan_logins l JOIN ai_connections c ON c.id = plan_id JOIN agents a ON a.id = l.agent_id
     JOIN hosts h ON h.id = host_id;
 
@@ -41,6 +50,7 @@ FROM plan_logins l JOIN ai_connections c ON c.id = plan_id JOIN agents a ON a.id
 CREATE OR REPLACE VIEW active_agents AS
 SELECT agent_id AS id FROM active_sessions UNION SELECT agent_id FROM deleted_sessions
 UNION SELECT agent_id FROM plan_logins WHERE signing_out OR signing_in_until > now()
+    OR awake_until > now()
 UNION SELECT id FROM agents WHERE logins_unchecked
 UNION SELECT id FROM unheard_agents;
 

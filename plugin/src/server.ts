@@ -127,6 +127,8 @@ export type ChatgptPlan = {
   canSignIn: boolean
   /** It can still be asked, and only that shows when the limit is over. */
   limited: boolean
+  /** Whether they still have to say that it is the same one as on their other computers. Older servers don't ask. */
+  unsure?: boolean
   /** Why it can't be used right now, and what to do. */
   problem: string | null
 }
@@ -139,6 +141,8 @@ export type ClaudePlan = {
   signedIn: boolean
   /** Whether there is any login, also one that can't be used. */
   login: boolean
+  /** Whether they still have to say that it is the same one as on their other computers. Older servers don't ask. */
+  unsure?: boolean
   signingOut: boolean
   /** Whether the time for signing in still runs, also while something is in the way. */
   signingIn: boolean
@@ -460,6 +464,11 @@ export const finishChatgpt = (access: Access, id: string, machineId: string, add
   ask<Finished>(access, "POST", `${account(id)}/finish${on(machineId)}`, { body: { address }, patience: PATIENCE_FOR_SIGN_IN })
 /** Only on that computer. It goes with its last login. */
 export const removeChatgpt = (access: Access, id: string, machineId: string) => ask<void>(access, "DELETE", account(id) + on(machineId))
+/** The same if they only change their mind. The server keeps it if somebody signed in there since. */
+export const forgetChatgpt = (access: Access, id: string, machineId: string) =>
+  ask<void>(access, "DELETE", `${account(id)}${on(machineId)}&ifUnused=true`)
+/** They say that it is the same account as on their other computers. */
+export const sameChatgpt = (access: Access, id: string, machineId: string) => ask<void>(access, "POST", `${account(id)}/same${on(machineId)}`)
 /** Makes an account of its own out of the login there, with everything that uses it. */
 export const separateChatgpt = (access: Access, id: string, machineId: string, name: string) =>
   ask<{ id: string }>(access, "POST", `${account(id)}/own${on(machineId)}`, { body: { name } })
@@ -476,6 +485,10 @@ export const startClaude = (access: Access, id: string, machineId: string) =>
   ask<void>(access, "POST", `/claude-plans/${encodeURIComponent(id)}/start`, { body: { machineId } })
 export const removeClaude = (access: Access, id: string, machineId: string) =>
   ask<void>(access, "DELETE", `/claude-plans/${encodeURIComponent(id)}${on(machineId)}`)
+/** The same if they only change their mind. The server keeps it if somebody signed in there since. */
+export const forgetClaude = (access: Access, id: string, machineId: string) =>
+  ask<void>(access, "DELETE", `/claude-plans/${encodeURIComponent(id)}${on(machineId)}&ifUnused=true`)
+
 /** An account of the person at GitHub. Only the web page says which sandboxes may use it. */
 export type GitAccount = {
   id: string

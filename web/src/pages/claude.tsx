@@ -30,8 +30,6 @@ export function ClaudeSignInPage() {
 
 function OnComputer({ step }: { step: Step<ClaudePlan> }) {
   const { id, plan, login, machine, where, others, next } = step
-  /** Where they were signed in to it when they began here. Later, nothing asks again. */
-  const [asks] = useState(login?.signedIn ? undefined : others?.where)
   const [answer, setAnswer] = useState<Answer>()
   const { problem } = useKept()
   const start = useGoOn(step)
@@ -47,8 +45,12 @@ function OnComputer({ step }: { step: Step<ClaudePlan> }) {
   }, [isReady, next?.machine])
   if (typeof answer === "object") return <Done step={{ ...step, offer: undefined, summary: "" }} text={`Your agents on ${where} can use ${answer.name} now.`} />
   if (login?.signedIn && !login.signingOut)
-    return asks && !answer ? (
-      <IsItTheSame step={step} question={`Did you use the same Claude account as on ${asks}? We can't see that.`} answered={setAnswer} />
+    return login.unsure && !answer ? (
+      <IsItTheSame
+        step={step}
+        question={`Did you use the same Claude account as on ${others?.where ?? "your other computers"}? We can't see that.`}
+        answered={setAnswer}
+      />
     ) : (
       <Done step={step} text={`Your agents on ${where} can use ${login.name} now.`} />
     )
@@ -93,13 +95,15 @@ function SignIn({ step, plan, same }: { step: Step<ClaudePlan>; plan: ClaudePlan
   }, [found.data])
   const again = useGoOn(step)
   const stop = <Instead step={step} cancel={() => request("DELETE", path)} />
+  /** Only this one is meant, if they have it elsewhere too. */
+  const there = step.others && step.where
   const ways = <Ways start={(account) => start.mutate(account)} starting={start.isPending} />
   // Such as a login that ended, or one that pays for each use.
   const unusable = plan.login && plan.problem && (
     <Alert color="yellow" role="status">
       <Stack align="flex-start" gap="sm">
         {plan.problem}
-        <SignOutOfClaude plan={plan} />
+        <SignOutOfClaude plan={plan} where={there} />
       </Stack>
     </Alert>
   )
@@ -160,6 +164,7 @@ function SignIn({ step, plan, same }: { step: Step<ClaudePlan>; plan: ClaudePlan
     return (
       <Stack>
         <BeforeSigningIn />
+        {same}
         <Text role="status">
           {plan.preparing < 100
             ? `Claude Code is on its way to that computer. ${plan.preparing}% has arrived. You can leave this page and come back.`
@@ -190,7 +195,7 @@ function SignIn({ step, plan, same }: { step: Step<ClaudePlan>; plan: ClaudePlan
         <Button disabled={!machine} loading={again.isPending} onClick={() => machine && again.mutate({ machine, login: plan })}>
           Start again
         </Button>
-        <SignOutOfClaude plan={plan} />
+        <SignOutOfClaude plan={plan} where={there} />
       </Group>
     </Stack>
   )

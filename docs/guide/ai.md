@@ -118,8 +118,10 @@ used right now, press **Skip this computer**. **AI connections** has a line for 
 **Use the same account everywhere:**
 
 - **ChatGPT:** your agents on the other computer check it. If it's another account, nothing is saved. If they can't tell, such as when that
-  computer is offline, you are asked.
+  computer is offline or full, you are asked.
 - **Claude:** nobody can see which account you used, so the page asks you.
+
+The question stays under **AI connections** until you answer it. Your agents can use the login already.
 
 If it was another account after all, choose **No, sign out here**, or **Make it an account of its own**. It then gets its own name, and your
 sessions on that computer go on with it.

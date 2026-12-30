@@ -74,6 +74,15 @@ async fn each_computer_has_a_login_and_a_limit_of_its_own() {
     let there = json!({ "machineId": id(&second.machine) });
     done(riley.post(&format!("{PLANS}/{work}/start"), there).await).await;
     place.sign_in_there(&second, &work, "attic").await;
+    // Nobody can compare these accounts, so Riley has to say it.
+    let same = format!("{PLANS}/{work}/same{}", second.query());
+    for unsure in [true, false] {
+        for (machine, login) in logins(home, PLANS).await {
+            let asks = unsure && login["id"] == *work && machine == "Attic containers";
+            assert_eq!(login["unsure"], asks, "{machine}: {login}");
+        }
+        done(riley.post(&same, json!({})).await).await;
+    }
     // Who can't tell computers apart sees one plan with all machines where it works.
     let all = riley.json(PLANS).await;
     let all: Vec<_> = all.as_array().unwrap().iter().collect();

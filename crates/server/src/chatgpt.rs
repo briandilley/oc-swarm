@@ -10,19 +10,24 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::types::Json;
+use swarm_protocol::ACCOUNTS;
 use time::OffsetDateTime;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 use crate::{
+    hosts::lock_host,
     identity::SignedIn,
+    limits::Capacity,
     name::{Name, name_taken},
+    people::lock_owner,
     plans::{
         self, CHATGPT, LONGEST_PROBLEM, OnComputer, PlanMachine, Plans, SIGN_IN_MINUTES, Usable,
         lock_own, shorten,
     },
     redact::Keys,
     sandboxes::Denied,
+    sessions::needs_agent,
 };
 
 /// What the daemon connects to, for answers and for signing in and out.
@@ -68,6 +73,8 @@ pub struct Plan {
     /// It reached a limit and hasn't answered since. It still can be asked, and only that shows
     /// when the limit is over.
     limited: bool,
+    /// Whether the person still has to say that it is the same account as on their other computers.
+    unsure: bool,
     /// Why it can't be used right now, and what to do.
     problem: Option<String>,
 }
@@ -110,6 +117,7 @@ struct PlanRow {
     usable: Usable,
     login: Option<bool>,
     signing_in: bool,
+    unsure: bool,
     /// Whether the daemon runs and has heard of this plan.
     prepared: bool,
     agent_problem: String,
@@ -152,6 +160,7 @@ impl PlanRow {
             can_sign_in,
             usable: self.usable.refusal().is_none(),
             limited,
+            unsure: self.unsure,
             problem,
         }
     }
@@ -186,7 +195,7 @@ pub struct Finished {
 /// What recognizes an account without naming it: a code, and the number of the agent daemon that
 /// made it. It only passes through here, from one daemon of a person to another one of theirs.
 /// Nothing may save, log or show it, so it can't be printed either. See ADR 0075.
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize)]
 struct Whose {
     host: String,
     account: String,
@@ -216,7 +225,7 @@ struct Own {
     agent_id: Uuid,
     signing_out: bool,
     /// Someone signed in to it before, maybe without a login now.
-    known: bool,
+    used: bool,
     /// The person's machines there.
     machines: Vec<String>,
 }
@@ -350,7 +359,53 @@ impl Plans {
         change.commit().await?;
         self.hosts.sync(host);
         self.agents.look(host).await?;
+        self.wake_another(by, id, host).await?;
         Ok(Ok(()))
+    }
+
+    /// Has another agent daemon run that has a login of the plan, so that it can say whose account
+    /// that is when the person comes back from OpenAI. Without one that is online and has room,
+    /// they are asked instead.
+    async fn wake_another(&self, by: &SignedIn, plan: Uuid, host: Uuid) -> sqlx::Result<()> {
+        let others: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
+            "SELECT login_id, p.host_id, backend = $4 FROM usable_plans p
+                 JOIN agents a ON a.id = agent_id
+             WHERE plan_id = $1 AND p.owner_id = $2 AND p.host_id <> $3 AND used AND NOT signing_out
+             ORDER BY login_id",
+        )
+        .bind(plan)
+        .bind(by.user_id)
+        .bind(host)
+        .bind(ACCOUNTS)
+        .fetch_all(&self.pool)
+        .await?;
+        for (login, host, direct) in others {
+            if !self.hosts.is_online(host) {
+                continue;
+            }
+            let mut change = self.pool.begin().await?;
+            lock_owner(&mut change, by.user_id).await?;
+            lock_host(&mut change, host).await?;
+            if let Some(agent) = needs_agent(&mut change, host, by.user_id).await? {
+                let capacity = Capacity::measure(&mut change, &self.hosts, &[host]).await?;
+                if capacity.agent_refusal(host, direct, &agent).is_some() {
+                    continue;
+                }
+            }
+            // The person can get a link until the end of their time, which begins again then.
+            sqlx::query(
+                "UPDATE plan_logins SET awake_until = now() + make_interval(mins => $2)
+                 WHERE id = $1",
+            )
+            .bind(login)
+            .bind(2 * SIGN_IN_MINUTES)
+            .execute(&mut *change)
+            .await?;
+            change.commit().await?;
+            self.hosts.sync(host);
+            return self.agents.look(host).await;
+        }
+        Ok(())
     }
 
     /// Returns the link to OpenAI's page, which then sends the person's browser to this port of
@@ -411,11 +466,11 @@ impl Plans {
     ) -> anyhow::Result<Result<Finished, Denied>> {
         let own: Vec<Own> = sqlx::query_as(
             "SELECT login_id, p.plan_id, plan_name, host_id, p.agent_id, p.signing_out,
-                 models <> '[]' AS known, ARRAY(
+                 used, ARRAY(
                      SELECT m.name FROM machines m JOIN runners r ON r.machine_id = m.id
                      WHERE m.host_id = p.host_id AND r.user_id = p.owner_id ORDER BY lower(m.name))
                      AS machines
-             FROM usable_plans p JOIN plan_logins l ON l.id = login_id
+             FROM usable_plans p
              WHERE owner_id = $1 AND provider = 'chatgpt-plan' ORDER BY login_id",
         )
         .bind(by.user_id)
@@ -428,7 +483,7 @@ impl Plans {
         };
         let agent = this.agent_id;
         let others = own.iter().filter(|one| {
-            one.plan_id == this.plan_id && one.login_id != login && one.known && !one.signing_out
+            one.plan_id == this.plan_id && one.login_id != login && one.used && !one.signing_out
         });
         let others: Vec<&Own> = others.collect();
         let (whose, there) = self.whose(&others).await.unzip();
@@ -453,7 +508,8 @@ impl Plans {
             // Nobody could choose it for a session yet, so there is nothing to show.
             plans::forget(&self.pool, agent, login, true, &Keys::default()).await?;
         }
-        let unsure = same.is_none() && !others.is_empty() && !told.compared;
+        let compared = there.is_some() && told.compared;
+        let unsure = same.is_none() && self.signed_in(by, this, compared).await?;
         let now = same.unwrap_or(this);
         // Otherwise the list could still say "Not signed in" to someone who was just told that
         // agents can use it. If it takes longer, the login is there anyway.
@@ -472,6 +528,26 @@ impl Plans {
                 .collect(),
             unsure,
         }))
+    }
+
+    /// Saves that someone signed in, which the daemon says too in a moment. Returns whether only the
+    /// person can tell that it is the same account as on their other computers. Looks for those
+    /// now, because someone can sign in on two at the same time.
+    async fn signed_in(&self, by: &SignedIn, own: &Own, compared: bool) -> sqlx::Result<bool> {
+        let mut change = self.pool.begin().await?;
+        lock_own(&mut change, by, CHATGPT, own.plan_id).await?;
+        let unsure: Option<bool> = sqlx::query_scalar(
+            "UPDATE plan_logins l SET login = true, unsure = NOT $2 AND EXISTS (
+                 SELECT 1 FROM usable_plans o WHERE o.plan_id = l.plan_id AND o.login_id <> l.id
+                     AND o.used AND NOT o.signing_out)
+             WHERE id = $1 RETURNING unsure",
+        )
+        .bind(own.login_id)
+        .bind(compared)
+        .fetch_optional(&mut *change)
+        .await?;
+        change.commit().await?;
+        Ok(unsure.unwrap_or_default())
     }
 
     /// Whose account these logins of one plan are for, as the first daemon says that can, and which

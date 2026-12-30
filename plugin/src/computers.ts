@@ -45,10 +45,11 @@ export const loginOn = <One extends Login>(logins: One[], plan: string, machine:
 export const computersWithout = <Machine extends OnComputer>({ logins }: PlanOf<Login>, computers: Computer<Machine>[]) =>
   computers.filter(({ machines }) => machines.every(({ id, computer }) => computer && !logins.some((login) => login.machines.some((one) => one.id === id))))
 
-/** Such as "Linux tower and Build box". Names only some if there are many. */
+/** Such as "Linux tower and Build box". Names only some if there are many. Each can be such a list itself. */
 export function inList(names: string[]) {
-  if (names.length > 3) return `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`
-  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "")
+  const and = names.some((name) => name.includes(" and ")) ? ", and " : " and "
+  if (names.length > 3) return `${names.slice(0, 2).join(", ")}${and}${names.length - 2} more`
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")}${and}${names.at(-1)}` : (names[0] ?? "")
 }
 
 /** Why a plan is still in the list. Only the agent daemon can delete a login, or tell that there is none. */

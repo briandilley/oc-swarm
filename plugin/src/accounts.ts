@@ -17,7 +17,9 @@ import {
   type Machine,
   machines,
   Problem,
+  forgetChatgpt,
   removeChatgpt,
+  sameChatgpt,
   separateChatgpt,
   startChatgpt,
 } from "./server.ts"
@@ -53,6 +55,10 @@ export async function openAccounts(helpers: Helpers) {
   const { name } = chosen
   const { login, machine } = spot
   if (login?.signingOut) return tell(`${stateOf(login)}: ${name}`, leaving(login.login !== false))
+  if (login?.unsure && machine) {
+    const answer = await askWhich(helpers, chosen, { name: spot.name, machine }, null)
+    return answer && tell(`You are signed in to ${answer.account.name}`, answer.said)
+  }
   if (login?.signedIn) {
     const problem = login.problem ?? (login.limited ? "It has reached a limit of its plan. OpenAI doesn't say until when." : "")
     return tell(`You are signed in to ${name}`, `${problem && `${problem}\n\n`}Agents can use it on ${spot.name}. To rename it or sign out, open ${page()}.`)
@@ -143,7 +149,7 @@ async function signIn(helpers: Helpers, plan: Account, there: There): Promise<{ 
   const machine = there.machine.id
   // Nothing of it is needed if they change their mind. Their other computers keep theirs.
   const cancel = async () => {
-    if (isNew) await ask((access) => removeChatgpt(access, plan.id, machine)).catch(() => {})
+    if (isNew) await ask((access) => forgetChatgpt(access, plan.id, machine)).catch(() => {})
     return undefined
   }
   if (!(await isReady(helpers, plan.id, machine))) return cancel()
@@ -185,7 +191,7 @@ async function signIn(helpers: Helpers, plan: Account, there: There): Promise<{ 
 }
 
 /** Nobody could tell whether they used the same account as on their other computers, so they have to say it. */
-async function askWhich(helpers: Helpers, plan: Account, there: There, hint: string | null) {
+async function askWhich(helpers: Helpers, plan: Account, there: Place, hint: string | null) {
   const { context, ask, patiently, tell, page } = helpers
   const machine = there.machine.id
   const can = (name: string) => `Your agents on ${there.name} can use ${name} now.`
@@ -198,9 +204,12 @@ async function askWhich(helpers: Helpers, plan: Account, there: There, hint: str
         { title: "Make it an account of its own", value: "own" },
       ],
     })
-    if (answer === "yes") return { account: plan, said: can(plan.name) }
+    if (answer === "yes") {
+      await patiently(ask((access) => sameChatgpt(access, plan.id, machine)))
+      return { account: plan, said: can(plan.name) }
+    }
     if (!answer) {
-      await tell("You are signed in", `${can(plan.name)} If that is another account, sign out there on ${page()}.`)
+      await tell("You are signed in", `${can(plan.name)} If that is another account, say so later with /swarm-chatgpt or on ${page()}.`)
       return
     }
     if (answer === "out") {

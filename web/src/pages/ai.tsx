@@ -307,12 +307,26 @@ function Plan<One extends AnyPlan>({ service, plan, computers, state, end }: Pla
       {logins.map((login, n) => {
         const where = machinesOf(login)
         const [machine] = login.machines
+        const asks = login.unsure && machine
+        const status = asks ? (
+          <>
+            {state(login)}
+            <Text size="sm">Is it the same account as on your other computers?</Text>
+          </>
+        ) : (
+          state(login)
+        )
         return line(
           machine?.id ?? `gone ${n}`,
           n === 0,
           where,
-          state(login),
+          status,
           <>
+            {asks && (
+              <Button size="xs" component={Link} to={signInAt(service, id, machine.id)} aria-label={`Answer for ${name} on ${where}`}>
+                Answer
+              </Button>
+            )}
             {!login.signedIn && !login.signingOut && machine && signIn(machine.id, where, "limited" in login && Boolean(isUnfinished(login)))}
             {!login.signingOut && end(login, lines > 1 ? where : "")}
           </>,

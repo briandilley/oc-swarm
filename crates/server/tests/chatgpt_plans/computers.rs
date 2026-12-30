@@ -370,7 +370,11 @@ async fn a_plan_has_the_same_account_on_each_computer() {
     let (home, openai) = (&place.home, &place.openai);
     let riley = &home.riley;
     let second = Second::new(home, IMAGE).await;
+    // Its agent can't see any models yet, which says nothing about the account.
+    let away = json!({ "trouble": { "/v1/models": 503 } });
+    openai.ask("set", away).await;
     let (work, _) = place.sign_in(riley, "Work", "riley").await;
+    openai.ask("set", json!({ "trouble": {} })).await;
 
     // OpenCode offers it on the other computer too, if it can show where to sign in.
     let device = Browser::new(&home.server, "");
@@ -412,7 +416,25 @@ async fn a_plan_has_the_same_account_on_each_computer() {
     assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
     assert_eq!(all[0]["usable"], true, "{all}");
 
-    // Riley tries again with the right one, and nobody has to ask them about it.
+    // Riley tries again with the right one, and nobody has to ask them about it. The agent on the
+    // first computer has stopped in the meantime, because nothing needed it.
+    let daemon = format!("label=swarm.host={}", id(&home.host));
+    let daemon = [
+        "ps",
+        "-q",
+        "--filter",
+        &daemon,
+        "--filter",
+        "ancestor=node:24-alpine",
+    ];
+    let idle = "UPDATE plan_logins SET signing_in_until = NULL, awake_until = NULL";
+    home.database.run(idle).await;
+    let stopped = async {
+        while !docker(&daemon).await.trim().is_empty() {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(40), stopped).await.unwrap();
     let finished = done(place.sign_in_too(on_second, &work, "riley").await).await;
     assert_eq!(finished["id"], *work);
     assert_eq!(finished["hint"], "r…@example.com");
@@ -456,6 +478,22 @@ async fn an_account_that_was_taken_for_another_gets_a_plan_of_its_own() {
     let finished = done(place.sign_in_too(on_first, &work, "riley-at-home").await).await;
     assert_eq!(finished["unsure"], true, "{finished}");
     place.login_on(HERE, &work, "usable").await;
+    // The question stays until Riley answers it, also on another device.
+    place.login_on(HERE, &work, "unsure").await;
+    // Someone who cancels in an old tab doesn't mean a login that works.
+    let path = format!("{PLANS}/{work}?machineId={}", id(&home.machine));
+    done(riley.delete(&format!("{path}&ifUnused=true")).await).await;
+    let same = format!("{PLANS}/{work}/same?machineId={}", id(&home.machine));
+    refused(
+        home.alex.post(&same, json!({})).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    done(riley.post(&same, json!({})).await).await;
+    for (_, login) in logins(home, PLANS).await {
+        assert_eq!(login["unsure"], false, "{login}");
+        assert_eq!(login["signedIn"], true, "{login}");
+    }
     let session = place.start(riley, &work, "On Tower").await;
     let heard = place.hears(riley, &session, "riley-at-home heard: On Tower");
     heard.await;

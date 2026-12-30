@@ -56,6 +56,8 @@ pub struct Plan {
     can_sign_in: bool,
     /// Whether sessions can start with it.
     usable: bool,
+    /// Whether the person still has to say that it is the same account as on their other computers.
+    unsure: bool,
     /// Why it can't be used right now, and what to do.
     problem: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -107,6 +109,7 @@ struct PlanRow {
     usable: Usable,
     login: Option<bool>,
     signing_in: bool,
+    unsure: bool,
     /// Whether Claude Code is there and has answered.
     prepared: bool,
     percent: i32,
@@ -140,6 +143,7 @@ impl PlanRow {
             preparing,
             can_sign_in,
             usable: self.usable.refusal().is_none(),
+            unsure: self.unsure,
             problem,
             limited_until: self.usable.limited_until,
         }
@@ -301,10 +305,11 @@ impl Plans {
         .bind(agent)
         .fetch_optional(&mut *change)
         .await?;
-        let too_old = self
-            .hosts
-            .is_too_old_for_claude_plans(&mut *change, host, by.user_id);
-        let too_old = too_old.await?;
+        let too_old = matches!(found, Some((.., true)))
+            && self
+                .hosts
+                .is_too_old_for_claude_plans(&mut *change, host, by.user_id)
+                .await?;
         let login = match found {
             None => match self
                 .add_claude_login(&mut change, by, id, (host, agent))
@@ -314,9 +319,7 @@ impl Plans {
                 Err(denied) => return Ok(Err(denied)),
             },
             Some((_, true, _)) => return Ok(Denied::unavailable(LEAVING)),
-            Some((.., true)) if too_old => {
-                return Ok(Denied::unavailable(TOO_OLD_FOR_THIS));
-            }
+            Some(_) if too_old => return Ok(Denied::unavailable(TOO_OLD_FOR_THIS)),
             Some((login, ..)) => login,
         };
         let_sign_in(&mut change, login, host).await?;

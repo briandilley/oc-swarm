@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import { openInBrowser } from "./browser.ts"
 import { computersOf, leaving, loginOn, type PlanOf, plansOf } from "./computers.ts"
-import { addClaude, type ClaudePlan, claudePlans, machines, Problem, removeClaude, startClaude } from "./server.ts"
+import { addClaude, type ClaudePlan, claudePlans, forgetClaude, machines, Problem, removeClaude, startClaude } from "./server.ts"
 import { chooseComputer, chooseSpot, type Helpers, nameIt, namesOf, type Spot, spotsOf, whereabouts } from "./where.ts"
 
 const EVERY = 2_000
@@ -82,13 +82,15 @@ async function addPlan(helpers: Helpers, hasOthers: boolean) {
 async function changedMind({ context, ask }: Helpers, { id, machine }: Plan) {
   const plan = loginOn(await ask(claudePlans), id, machine)
   if (plan?.signedIn) return context.ui.toast.show({ title: "Signed in to Claude", message: isReady(plan), variant: "success" })
-  if (plan && !plan.login) await ask((access) => removeClaude(access, id, machine))
+  if (plan && !plan.login) await ask((access) => forgetClaude(access, id, machine))
 }
 
 async function signedIn(helpers: Helpers, plan: ClaudePlan) {
   const { context, page } = helpers
   const { name, limitedUntil } = plan
-  const problem = plan.problem ?? (limitedUntil ? `It has reached its limit until ${new Date(limitedUntil).toLocaleString()}.` : "")
+  const limit = limitedUntil ? `It has reached its limit until ${new Date(limitedUntil).toLocaleString()}.` : ""
+  const unsure = plan.unsure ? `Nobody can see whether this is the same account as on your other computers. Say so on ${page()}.` : ""
+  const problem = [plan.problem ?? limit, unsure].filter(Boolean).join(" ")
   const leaves = await context.ui.dialog.confirm({
     title: `You are signed in to ${name}`,
     message: `${problem && `${problem}\n\n`}Agents can use it on ${namesOf(plan)}. To rename it, open ${page()}.`,

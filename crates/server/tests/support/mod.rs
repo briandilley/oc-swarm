@@ -92,7 +92,8 @@ pub const BEFORE_LOGINS: &str = "
     CREATE UNIQUE INDEX ai_connections_claude ON ai_connections (agent_id)
         WHERE provider = 'claude-plan' AND NOT own_folder;
     UPDATE plan_logins SET id = plan_id;
-    ALTER TABLE plan_logins DROP COLUMN plan_id, DROP COLUMN agent_id, DROP COLUMN own_folder;
+    ALTER TABLE plan_logins DROP COLUMN plan_id, DROP COLUMN agent_id, DROP COLUMN own_folder,
+        DROP COLUMN unsure, DROP COLUMN awake_until;
     ALTER TABLE plan_logins RENAME TO plans;
     ALTER INDEX plan_logins_pkey RENAME TO plans_pkey;
     ALTER TABLE plans ADD CONSTRAINT claude_plans_id_fkey

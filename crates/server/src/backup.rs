@@ -255,7 +255,7 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
         // Agents may have heard something else about it since, so they hear it once more.
         "UPDATE sessions SET told_internet = NULL",
         // Nobody waits for these any more. Otherwise the page wouldn't say who isn't signed in.
-        "UPDATE plan_logins SET signing_in_until = NULL",
+        "UPDATE plan_logins SET signing_in_until = NULL, awake_until = NULL",
     ] {
         sqlx::query(query).execute(&mut *change).await?;
     }

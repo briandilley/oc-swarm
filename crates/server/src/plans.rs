@@ -393,15 +393,37 @@ impl Plans {
         Ok(Ok((host, agent)))
     }
 
+    /// The person says that a login is for the same account as the others of its plan. Returns
+    /// whether there is such a login.
+    pub async fn confirm_same(
+        &self,
+        by: &SignedIn,
+        provider: &str,
+        login: Uuid,
+    ) -> sqlx::Result<bool> {
+        let said = sqlx::query(
+            "UPDATE plan_logins l SET unsure = false FROM ai_connections c
+             WHERE l.id = $1 AND c.id = plan_id AND owner_id = $2 AND provider = $3",
+        )
+        .bind(login)
+        .bind(by.user_id)
+        .bind(provider)
+        .execute(&self.pool)
+        .await?;
+        Ok(said.rows_affected() > 0)
+    }
+
     /// Ends the work that uses one of the person's own logins, and has its host delete that once
     /// it is connected and has room for the daemon, which has to do that. Until then the login
-    /// stays, as one that is signing out. What uses the same plan on other hosts goes on. Returns
-    /// whether there is such a login.
+    /// stays, as one that is signing out. What uses the same plan on other hosts goes on. Someone
+    /// who only changed their mind about signing in means it `if_unused`, and maybe signed in
+    /// somewhere else since. Returns whether there is such a login.
     pub async fn sign_out(
         &self,
         by: &SignedIn,
         provider: &str,
         login: Uuid,
+        if_unused: bool,
     ) -> anyhow::Result<bool> {
         let keys = self.agents.keys(by.user_id).await?;
         let mut change = self.pool.begin().await?;
@@ -424,6 +446,13 @@ impl Plans {
             .bind(plan)
             .execute(&mut *change)
             .await?;
+        if if_unused {
+            let used = sqlx::query_scalar("SELECT used FROM usable_plans WHERE login_id = $1");
+            let used: Option<bool> = used.bind(login).fetch_optional(&mut *change).await?;
+            if used == Some(true) {
+                return Ok(true);
+            }
+        }
         let (stopped, dropped) =
             stop_using(&mut change, plan, Some(agent), SIGNED_OUT_FIRST, &keys).await?;
         sqlx::query("UPDATE plan_logins SET signing_out = true WHERE id = $1")
@@ -461,7 +490,7 @@ async fn move_login(
     .bind(agent)
     .execute(&mut *change)
     .await?;
-    sqlx::query("UPDATE plan_logins SET plan_id = $2 WHERE id = $1")
+    sqlx::query("UPDATE plan_logins SET plan_id = $2, unsure = false WHERE id = $1")
         .bind(login)
         .bind(new)
         .execute(&mut *change)
@@ -591,7 +620,14 @@ pub async fn heard(pool: &PgPool, agent: Uuid, told: &Value) -> sqlx::Result<()>
              login = CASE WHEN $6 IS NULL THEN nullif(login, false) ELSE $6 END,
              limited_until = $3, limited = $7, problem = $4,
              -- Kept to choose from while it is signed out.
-             models = CASE WHEN $2 THEN $5 ELSE models END
+             models = CASE WHEN $2 THEN $5 ELSE models END,
+             -- Nobody can compare the accounts of Claude, so only the person knows.
+             unsure = CASE WHEN $2 AND NOT signed_in AND signing_in_until IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM ai_connections c
+                         WHERE c.id = plan_id AND provider = 'claude-plan')
+                 THEN EXISTS (SELECT 1 FROM usable_plans o WHERE o.plan_id = plan_logins.plan_id
+                     AND o.login_id <> plan_logins.id AND o.used AND NOT o.signing_out)
+                 ELSE unsure END
          WHERE agent_id = $1 AND CASE WHEN own_folder THEN id = $8 ELSE $8 IS NULL END",
     )
     .bind(agent)

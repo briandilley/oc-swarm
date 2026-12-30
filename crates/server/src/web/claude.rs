@@ -6,15 +6,16 @@ use axum::{
     extract::{Query, State},
     http::StatusCode,
     response::Response,
-    routing::{delete, get, post},
+    routing::{get, post},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use swarm_protocol::v1::ClaudeAccount;
 use uuid::Uuid;
 
 use super::{
     App, Problem,
+    plans::{self, Added},
     request::{At, Body, Ids, Listed},
     terminals::{Show, Size, show_until},
 };
@@ -27,11 +28,9 @@ use crate::{
 };
 
 pub fn router() -> Router<App> {
-    Router::new()
+    plans::router("/claude-plans/{id}", CLAUDE)
         .route("/claude-plans", get(list).post(add))
-        .route("/claude-plans/{id}", delete(sign_out))
         .route("/claude-plans/{id}/start", post(start))
-        .route("/claude-plans/{id}/own", post(make_own))
         .route(
             "/claude-plans/{id}/sign-in",
             get(is_running).post(sign_in).delete(cancel),
@@ -54,11 +53,6 @@ pub struct New {
     name: String,
 }
 
-#[derive(Serialize)]
-pub struct Added {
-    id: Uuid,
-}
-
 pub async fn add(
     State(plans): State<Plans>,
     by: SignedIn,
@@ -66,27 +60,6 @@ pub async fn add(
 ) -> Result<Json<Added>, Problem> {
     let name = Name::parse(&new.name).map_err(Problem::mistake)?;
     match plans.add_claude(&by, new.machine_id, &name).await?? {
-        Some(id) => Ok(Json(Added { id })),
-        None => Err(Problem::name_taken("connection", name.as_str())),
-    }
-}
-
-#[derive(Deserialize)]
-pub struct Named {
-    name: String,
-}
-
-/// For a login that is for another account than the others of its plan.
-pub async fn make_own(
-    State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(id): Ids<Uuid>,
-    Query(At { machine_id }): Query<At>,
-    Body(new): Body<Named>,
-) -> Result<Json<Added>, Problem> {
-    let name = Name::parse(&new.name).map_err(Problem::mistake)?;
-    let login = plans.login_of(&by, CLAUDE, id, machine_id).await??;
-    match plans.make_own(&by, CLAUDE, login, &name).await?? {
         Some(id) => Ok(Json(Added { id })),
         None => Err(Problem::name_taken("connection", name.as_str())),
     }
@@ -106,23 +79,6 @@ pub async fn start(
 ) -> Result<StatusCode, Problem> {
     plans.start_claude(&by, id, start.machine_id).await??;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// The login itself is gone once its host is connected.
-pub async fn sign_out(
-    State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(id): Ids<Uuid>,
-    Query(At { machine_id }): Query<At>,
-) -> Result<StatusCode, Problem> {
-    let login = plans.login_of(&by, CLAUDE, id, machine_id).await??;
-    // Goes on if the browser leaves.
-    let ending = tokio::spawn(async move { plans.sign_out(&by, CLAUDE, login).await });
-    if ending.await.map_err(anyhow::Error::from)?? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(Problem::NOT_FOUND)
-    }
 }
 
 /// Says whether Claude Code waits for the person in a terminal, wherever they started that.
