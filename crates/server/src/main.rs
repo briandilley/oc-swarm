@@ -81,6 +81,7 @@ mod vault;
 mod versions;
 mod waiting_files;
 mod web;
+mod without_asking;
 mod worker;
 mod zip;
 

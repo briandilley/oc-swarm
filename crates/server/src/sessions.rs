@@ -36,6 +36,7 @@ use crate::{
     stops::{Because, StoppedBy, note_reason, note_who, only_owner_continues, stop_one},
     team::{self, MOST_UNREAD, Message},
     usage,
+    without_asking::{self, Place, Read, Warning},
 };
 
 const MOST_LISTED: i64 = 200;
@@ -142,12 +143,15 @@ pub struct Asking {
 
 /// A session as its owner sees it when they open it.
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Shown {
     #[serde(flatten)]
     session: Session,
     used: SessionUsage,
     waiting: Vec<Waiting>,
     answered: Vec<Answered>,
+    /// What it means for this one to work without asking, in short.
+    without_asking_means: String,
 }
 
 impl Shown {
@@ -211,7 +215,8 @@ impl Sessions {
             }
         });
         let answered = sqlx::query_as(
-            "SELECT id, answer FROM session_questions WHERE answer IS NOT NULL AND shown AND session_id =
+            "SELECT id, answer FROM session_questions
+             WHERE answer IS NOT NULL AND shown AND session_id =
                  (SELECT id FROM sessions WHERE id = $1 AND owner_id = $2)",
         )
         .bind(id)
@@ -221,11 +226,13 @@ impl Sessions {
         let Some(row) = self.find(of, id).await? else {
             return Ok(None);
         };
+        let place = Place::of(&mut *self.pool.acquire().await?, id).await?;
         Ok(Some(Shown {
             session: row.describe(&self.sandboxes.hosts, &self.agents),
             used: own_usage::of_session(&self.pool, id).await?,
             waiting: waiting.collect(),
             answered,
+            without_asking_means: place.in_short(),
         }))
     }
 
@@ -651,6 +658,43 @@ impl Sessions {
         self.agents.check_shared_calls(id);
         self.look(&row).await?;
         Ok(Ok(()))
+    }
+
+    /// Has the agent of one of the person's own sessions work without asking, or ask first again. Changes
+    /// nothing if they still have to read something about that, and returns it. `read` is what they have
+    /// read right now.
+    pub async fn work_without_asking(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        on: bool,
+        read: &[Read],
+    ) -> sqlx::Result<Result<Vec<Warning>, Denied>> {
+        let row = match self.find_open(by, id).await? {
+            Ok(row) => row,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, by.user_id).await?;
+        without_asking::remember(&mut change, by.user_id, read).await?;
+        // Questions come while this is locked too, so each is either open by now or sees the change.
+        if !lock_session(&mut change, id).await? {
+            return Ok(Err(Denied::Missing));
+        }
+        if on {
+            let place = Place::of(&mut change, id).await?;
+            let unread = without_asking::unread(&mut change, by.user_id, place).await?;
+            if !unread.is_empty() {
+                change.commit().await?;
+                return Ok(Ok(unread));
+            }
+        }
+        let added = without_asking::set(&mut change, id, on, by.id).await?;
+        usage::wait(&mut change, id).await?;
+        change.commit().await?;
+        self.agents.live().tell(id, added);
+        self.look(&row).await?;
+        Ok(Ok(Vec::new()))
     }
 
     /// Ends what the agent does in one of the person's own sessions, and takes back the

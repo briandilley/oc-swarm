@@ -28,10 +28,10 @@ import { memo, type ReactNode } from "react"
 import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 
-import { answerOf, inputs, NO_PICTURES, notRun, PICTURES, type PromptFile, UNASKED, whatRan } from "../../../plugin/src/conversation"
+import { answerOf, changeOf, inputs, NO_PICTURES, notRun, PICTURES, type PromptFile, UNASKED, whatRan } from "../../../plugin/src/conversation"
 import { inLine, visible } from "../../../plugin/src/text"
 import type { Item, Settled, Tool, Unasked } from "../conversation"
-import { size } from "../parts"
+import { size, When } from "../parts"
 import { FileIcon } from "./prompt-files"
 
 /** Something in a conversation. */
@@ -73,6 +73,18 @@ export const ItemView = memo(function ItemView({ item }: { item: Item }) {
       ) : (
         <Text size="sm" c="dimmed">
           Stopped
+        </Text>
+      )
+    case "without-asking":
+      return (
+        <Text size="sm" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+          {changeOf(item)}
+          {item.at && (
+            <>
+              {" "}
+              <When at={item.at} />
+            </>
+          )}
         </Text>
       )
     case "model":

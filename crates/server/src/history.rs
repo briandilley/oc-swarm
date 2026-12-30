@@ -62,15 +62,18 @@ pub async fn question(pool: &PgPool, session: Uuid, mut entry: Value) -> sqlx::R
             }
         }
         Some("settled") => {
-            let shown: Option<bool> = sqlx::query_scalar(
+            let answered: Option<(bool, bool)> = sqlx::query_as(
                 "DELETE FROM session_questions WHERE session_id = $1 AND id = $2 AND device IS NULL
-                 RETURNING shown",
+                 RETURNING shown, by_setting",
             )
             .bind(session)
             .bind(&id)
             .fetch_optional(&mut *change)
             .await?;
-            if shown.is_some_and(|shown| unasked::matters(shown, &entry)) {
+            if let Some((shown, by_setting)) = answered
+                && unasked::matters(shown, &entry)
+            {
+                unasked::note_setting(&mut entry, by_setting);
                 added.extend(add_entry(&mut change, session, None, entry).await?);
             }
         }

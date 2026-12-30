@@ -741,6 +741,8 @@ export type OpenSession = Session & {
   /** Prompts that the agent hasn't got yet. */
   waiting: { id: string; text: string; message: Message | null; files: PromptFile[] }[]
   answered: { id: string; answer: Answer }[]
+  /** What it means for this one to work without asking, in short. */
+  withoutAskingMeans: string
   /** Why the last file from the person's phone isn't here, if it was for a session on this machine. */
   phoneFile: string | null
 }

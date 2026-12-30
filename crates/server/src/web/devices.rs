@@ -106,6 +106,11 @@ pub fn device_router() -> Router<App> {
         // Only repeats what the person asked for when they started the session.
         .route("/sessions/{id}/clone", post(sessions::clone_again))
         .route("/sessions/{id}/changes", post(sessions::changes))
+        // A device can already allow each command by itself.
+        .route(
+            "/sessions/{id}/without-asking",
+            post(sessions::work_without_asking),
+        )
         .layer(DefaultBodyLimit::max(sessions::LONGEST_BODY));
     Router::new()
         .route("/start", post(start))

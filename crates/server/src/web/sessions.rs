@@ -30,6 +30,7 @@ use crate::{
     session::Session,
     sessions::{Answer, Asking, Author, NewPrompt, NewSession, Sessions, Shown},
     stops::StoppedBy,
+    without_asking::{Read, Warning},
 };
 
 const LONGEST_MODEL: usize = 200;
@@ -51,6 +52,7 @@ pub fn router() -> Router<App> {
         .route("/sessions/{id}/changes", post(changes))
         .route("/sessions/{id}/entries", get(follow))
         .route("/sessions/{id}/told", get(told))
+        .route("/sessions/{id}/without-asking", post(work_without_asking))
         .layer(DefaultBodyLimit::max(LONGEST_BODY))
 }
 
@@ -320,6 +322,35 @@ pub async fn answer(
     let answered = sessions.answer(&by, id, &question, new.answer, reason);
     answered.await??;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HowToWork {
+    without_asking: bool,
+    /// What the person has just read about that.
+    #[serde(default)]
+    read: Vec<Read>,
+}
+
+#[derive(Serialize)]
+pub struct Unread {
+    /// They have to read this first, so nothing has changed. Otherwise it is empty.
+    unread: Vec<Warning>,
+}
+
+/// Has an agent work without asking, or ask first again. No local agent may do that for its person, so
+/// the plugin has no tool for it.
+pub async fn work_without_asking(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+    Body(how): Body<HowToWork>,
+) -> Result<Json<Unread>, Problem> {
+    let chosen = sessions.work_without_asking(&by, id, how.without_asking, &how.read);
+    Ok(Json(Unread {
+        unread: chosen.await??,
+    }))
 }
 
 pub async fn clone_again(

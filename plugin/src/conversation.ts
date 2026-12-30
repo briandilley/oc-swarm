@@ -35,10 +35,13 @@ export type Entry = { number?: number } & (
   /** One of a kind that isn't known here needs more than allowing or refusing what it shows. */
   | ({ type: "asks"; tool: string; kind?: string } & Asked & Partial<Record<keyof Shared, unknown>>)
   /** Answered, or the agent doesn't wait for it any more. */
-  | { type: "settled"; id: string; answer: Answer | "none"; reason?: string }
+  | { type: "settled"; id: string; answer: Answer | "none"; reason?: string; bySetting?: true }
   /** The session works without asking, so the server allowed this instead of its owner. Only a mark for one of the
    * agent's own tools, and all that there is about a subagent's. */
   | ({ type: "unasked"; id: string; name: string } & ({ subagent: false; tool: string } | ({ subagent: true } & Partial<Did>)))
+  /** From here on, the agent works without asking, or asks first again. `by` says who or what changed that, `device`
+   * from where if not in a browser, and `at` when. */
+  | { type: "without-asking"; on: boolean; by?: string; device?: string; at?: string }
   /** All texts that are still being written, as far as they are. */
   | { type: "writing"; texts: { id: string; text: string }[]; place?: number; limited?: boolean }
   /** The agent waits until a shared model has a free place, or 0 for no longer. 1 comes next. It
@@ -101,7 +104,12 @@ export type Question = Asked & {
   unknown?: true
   settled?: Settled
 }
-export type Settled = { answer: Answer | "none"; reason?: string }
+export type Settled = {
+  answer: Answer | "none"
+  reason?: string
+  /** The person allowed it by letting the agent work without asking. */
+  bySetting?: true
+}
 /** All of what a subagent did, or its start and the length of all of it if the session has too much already. */
 type Did = { input: Record<string, unknown>; start?: never; length?: never } | { input?: never; start: string; length: number }
 
@@ -126,7 +134,18 @@ export const ANSWERS: Record<Settled["answer"], string> = {
 }
 
 /** What to say about an answer, also if a newer version gave it. */
-export const answerOf = ({ answer }: Settled) => (Object.hasOwn(ANSWERS, answer) ? ANSWERS[answer] : "This was answered")
+export const answerOf = ({ answer, bySetting }: Settled) =>
+  bySetting
+    ? "Allowed when you chose to work without asking"
+    : Object.hasOwn(ANSWERS, answer)
+      ? ANSWERS[answer]
+      : "This was answered"
+
+/** Says that the agent works in another way from here on, and who chose that. */
+export function changeOf({ on, by, device }: Extract<Item, { kind: "without-asking" }>) {
+  const what = on ? "From now on, the agent works without asking." : "From now on, the agent asks before each command."
+  return by === "owner" ? `${what} You chose that${device ? ` on “${asName(device)}”` : ""}.` : what
+}
 
 /** What a reason does. The agent goes on without a shared tool either way. */
 export const REFUSING = {
@@ -236,6 +255,7 @@ export type Item =
   | { kind: "retry"; id: string; problem: string; pictures: boolean }
   | { kind: "ended"; id: string; problem?: string }
   | { kind: "model"; id: string; model: string; connection: string }
+  | { kind: "without-asking"; id: string; on: boolean; by?: string; device?: string; at?: string }
 
 export type Conversation = {
   items: Item[]
@@ -275,6 +295,7 @@ const NEEDS: Record<Entry["type"], string[]> = {
   asks: ["id", "name"],
   settled: ["id", "answer"],
   unasked: ["id", "name"],
+  "without-asking": [],
   writing: [],
   line: [],
   more: ["id", "text"],
@@ -479,6 +500,19 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
       case "model":
         items.push({ kind: "model", id: `model-${entry.number}`, model: entry.model, connection: entry.connection })
         break
+      case "without-asking": {
+        const { on, by, device, at } = entry
+        items.push({
+          kind: "without-asking",
+          id: `without-asking-${entry.number}`,
+          // Only what surely says that it asks first counts as that.
+          on: on !== false,
+          ...(isText(by) && { by }),
+          ...(isText(device) && { device }),
+          ...(isText(at) && !Number.isNaN(Date.parse(at)) && { at }),
+        })
+        break
+      }
       case "text":
       case "thinking": {
         goOn(replyOf(entry.id))
@@ -540,7 +574,7 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
       }
       case "settled": {
         const { answer, reason } = entry
-        const settled = reason ? { answer, reason } : { answer }
+        const settled: Settled = { answer, ...(reason && { reason }), ...(entry.bySetting && { bySetting: true }) }
         // The conversation shows with the tool itself what became of it.
         const marked = items.findIndex((item) => item.kind === "tool" && item.unasked === entry.id)
         const tool = items[marked]

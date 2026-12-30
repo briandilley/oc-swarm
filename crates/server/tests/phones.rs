@@ -752,6 +752,8 @@ async fn the_plugin_only_gets_what_sessions_need() {
         ("POST", "/shared-models/v1/messages".to_owned()),
         ("POST", format!("/sessions/{id}/clone")),
         ("POST", format!("/sessions/{id}/changes")),
+        // The app has no way to turn it off again.
+        ("POST", format!("/sessions/{id}/without-asking")),
         ("GET", format!("/sandboxes/{id}/ports")),
         ("GET", "/../sign-ins".to_owned()),
     ] {

@@ -1,6 +1,6 @@
 //! Sessions that work without asking. Their daemons ask as always, and the server answers.
 
-use super::*;
+use super::{personal::latest_in, shared::Laptop, *};
 
 /// As if its owner had chosen it.
 async fn set(place: &Place, session: &str, without_asking: bool) {
@@ -78,13 +78,130 @@ async fn an_agent_works_without_asking_until_that_is_undone() {
 
     // And from the next command on, it asks again.
     set(&place, &session, false).await;
-    let latest = "SELECT max(number)::text FROM session_entries WHERE session_id = ";
-    let latest = format!("{latest}'{}'", id(&session));
-    let after = place.home.database.text(&latest).await.parse().unwrap();
+    let after = latest_in(&place, &session).await;
     place
         .prompt(&session, "shell: touch c.txt\nsay: Done")
         .await;
     asks(&place, &session, after).await;
     place.wait_for_state(&session, "asking").await;
     assert_eq!(there("ls").await, "a.txt\nb.txt");
+}
+
+/// Asks for that, and returns the parts that their owner still has to read.
+async fn choose(place: &Place, session: &str, on: bool, read: Value) -> Vec<Value> {
+    let path = format!("{session}/without-asking");
+    let body = json!({ "withoutAsking": on, "read": read });
+    let told = done(place.home.riley.post(&path, body).await).await;
+    told["unread"].as_array().unwrap().clone()
+}
+
+fn parts(unread: &[Value]) -> Vec<&str> {
+    let parts = unread.iter();
+    parts.map(|one| one["part"].as_str().unwrap()).collect()
+}
+
+/// Every version of the text that is newest now.
+fn as_read(unread: &[Value]) -> Value {
+    let read = unread.iter();
+    read.map(|one| json!({ "part": one["part"], "version": one["version"] }))
+        .collect()
+}
+
+#[tokio::test]
+async fn choosing_it_answers_what_is_open_and_needs_the_text_once() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let sandbox = place.home.set_up_machine().await;
+    let prompt = "subagent: shell: touch b; say: Helped\nshell: touch a\nsay: Done";
+    let session = place.start_in(&sandbox, prompt, json!({})).await;
+    let open = until(&place, &session, 0, |entries| {
+        of(entries, "asks").len() == 2
+    });
+    let open = last_number(&open.await);
+    let means = "It runs every command by itself";
+    assert_eq!(riley.json(&session).await["withoutAskingMeans"], means);
+
+    // Nothing changes before they have read what it means, in its newest version.
+    let unread = choose(&place, &session, true, json!([])).await;
+    assert_eq!(parts(&unread), ["general"]);
+    assert!(unread[0]["text"].as_str().unwrap().contains("any command"));
+    let earlier = json!([{ "part": "general", "version": 0 }]);
+    assert_eq!(choose(&place, &session, true, earlier).await, unread);
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["withoutAsking"], false);
+    assert_eq!(shown["state"], "asking");
+
+    let left = choose(&place, &session, true, as_read(&unread)).await;
+    assert!(left.is_empty(), "{left:?}");
+    let entries = until(&place, &session, 0, |entries| {
+        of(entries, "settled").len() == 2 && !of(entries, "ended").is_empty()
+    });
+    let entries = entries.await;
+    // What the subagent said wakes the agent once more.
+    place.until_asked(&session, "</background-result>").await;
+    for settled in of(&entries, "settled") {
+        assert_eq!(settled["answer"], "once", "{settled}");
+        assert_eq!(settled["bySetting"], true, "{settled}");
+    }
+    assert!(of(&entries, "unasked").is_empty(), "{entries:?}");
+    let change = of(&entries, "without-asking");
+    assert_eq!(change.len(), 1);
+    assert_eq!(
+        (&change[0]["on"], &change[0]["by"]),
+        (&json!(true), &json!("owner"))
+    );
+    assert!(change[0]["device"].is_null() && change[0]["at"].is_string());
+    assert!(change[0]["number"].as_i64().unwrap() > open);
+    let made = format!("cd /workspace/{} && ls", id(&session));
+    assert_eq!(place.home.inside(&sandbox, &made).await, "a\nb");
+
+    // Once is enough, also on a device. Saying it again changes nothing.
+    let after = latest_in(&place, &session).await;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let turn_off = json!({ "withoutAsking": false });
+    let path = format!("{session}/without-asking");
+    for _ in 0..2 {
+        let told = done(laptop.post(&path, turn_off.clone()).await).await;
+        assert_eq!(told["unread"], json!([]));
+    }
+    place.prompt(&session, "shell: touch c\nsay: Done").await;
+    let question = asks(&place, &session, after).await;
+    let told = done(laptop.post(&path, json!({ "withoutAsking": true })).await).await;
+    assert_eq!(told["unread"], json!([]));
+    let entries = turn(&place, &session, after).await;
+    let changes = of(&entries, "without-asking");
+    let changes: Vec<_> = changes
+        .iter()
+        .map(|one| (one["on"] == true, one["device"].as_str().unwrap()))
+        .collect();
+    assert_eq!(changes, [(false, "Laptop"), (true, "Laptop")]);
+    assert_eq!(of(&entries, "settled")[0]["id"], question["id"]);
+
+    // A tool on a device still needs its person.
+    laptop.share().await;
+    let after = last_number(&entries);
+    let prompt = "shell: touch d\nshared_browser_shot: {}\nsay: Done";
+    place.prompt(&session, prompt).await;
+    let question = laptop.asks(&place, &session, after).await;
+    assert_eq!(question["kind"], "shared", "{question}");
+    for on in [false, true] {
+        assert!(choose(&place, &session, on, json!([])).await.is_empty());
+    }
+    let quiet = timeout(Duration::from_secs(2), laptop.next(&[])).await;
+    assert!(quiet.is_err(), "{quiet:?}");
+    assert_eq!(riley.json(&session).await["state"], "asking");
+
+    // Where it reaches more, only that part is new. So is one whose text says something else now.
+    let database = &place.home.database;
+    // It counts before the sandbox starts again with that, too.
+    database.run("UPDATE machines SET network = 'normal'").await;
+    let means = "It runs every command by itself, and reaches your home network";
+    assert_eq!(riley.json(&session).await["withoutAskingMeans"], means);
+    let unread = choose(&place, &session, true, json!([])).await;
+    assert_eq!(parts(&unread), ["network"]);
+    database.run("UPDATE read_warnings SET version = 0").await;
+    let unread = choose(&place, &session, true, as_read(&unread)).await;
+    assert_eq!(parts(&unread), ["general"]);
+    // Neither asks anyone again whose sessions work like this already.
+    assert_eq!(riley.json(&session).await["withoutAsking"], true);
 }

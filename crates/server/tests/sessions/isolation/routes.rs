@@ -204,6 +204,7 @@ const CHOOSE_SHARED: &str = r#"{"aiConnectionId":"{agents}","model":"{model}"}"#
 const ON_MACHINE: &str = r#"{"machineId":"{machine}"}"#;
 const APPROVE: &str = r#"{"version":1,"hours":1,"messages":0}"#;
 const CHOOSE: &str = r#"{"aiConnectionId":"{ai}","model":"other-model"}"#;
+const ALONE: &str = r#"{"withoutAsking":true,"read":[{"part":"general","version":1}]}"#;
 const MODEL: &str = r#"{"name":"Mine","model":"small","protocol":"chat-completions",
     "context":8192,"longestAnswer":1024,"tools":true,"pictures":false,"mostRequests":null}"#;
 const SERVER: &str = r#"{"name":"Mine","address":"http://192.168.1.9:8000","mostRequests":1}"#;
@@ -383,6 +384,7 @@ pub const THEIRS: &[(&str, &str)] = &[
         r#"{"answer":"once"}"#,
     ),
     ("POST /api/sessions/{session}/stop", ""),
+    ("POST /api/sessions/{session}/without-asking", ALONE),
     // It would also end what this one left in the background.
     ("POST /api/sessions/{commands}/stop", ""),
     ("GET /api/shared-tools/calls?before={call}", ""),
@@ -425,6 +427,7 @@ pub const THEIRS: &[(&str, &str)] = &[
         r#"{"answer":"once"}"#,
     ),
     ("POST /api/device/sessions/{session}/stop", ""),
+    ("POST /api/device/sessions/{session}/without-asking", ALONE),
     (
         "POST /api/device/sharing",
         r#"{"window":"{window}","servers":[]}"#,

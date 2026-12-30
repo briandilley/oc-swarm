@@ -79,6 +79,13 @@ pub fn matters(shown: bool, settled: &Value) -> bool {
     shown || !matches!(settled["answer"].as_str(), Some("once" | "session"))
 }
 
+/// Says that the owner didn't answer it by itself, but chose that their agent works without asking.
+pub fn note_setting(settled: &mut Value, by_setting: bool) {
+    if by_setting && settled["answer"] == "once" {
+        settled["bySetting"] = true.into();
+    }
+}
+
 /// Counts it if it does.
 async fn has_room(change: &mut PgConnection, session: Uuid, bytes: usize) -> sqlx::Result<bool> {
     let counted = sqlx::query(

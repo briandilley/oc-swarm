@@ -210,6 +210,7 @@ const open: OpenSession = {
   waiting: [],
   answered: [],
   phoneFile: null,
+  withoutAskingMeans: "It runs every command by itself",
 }
 const openChart: OpenSession = { ...open, ...chart, used: { ...open.used, input: 41_300, output: 3_900, cost: 0, plan: true } }
 

@@ -1060,6 +1060,74 @@ async fn the_server_only_answers_what_it_may() {
     }
 }
 
+/// Someone lets their agent work without asking, while it waits for answers of every kind.
+#[tokio::test]
+async fn turning_it_on_answers_only_what_is_open_and_known() {
+    let stage = Stage::new().await;
+    let tower = stage.stand("Tower", 1).await;
+    let riley = &stage.riley;
+    let daemon = &tower.daemons[&riley.id];
+    let session = stage.start(riley, &tower.machine).await;
+    let follows = async {
+        while daemon.asked("prompts").is_empty() && daemon.asked("prompts-with-files").is_empty() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, follows).await.unwrap();
+    // The answers wait, as they do while a host is away.
+    daemon.answers("answers", StatusCode::SERVICE_UNAVAILABLE, Value::Null);
+    daemon.say(json!({ "session": session, "type": "synced" }));
+    let asks = |id: &str| {
+        json!({
+            "session": session, "type": "asks", "id": id, "tool": id, "name": "shell",
+            "input": { "command": "ls" }, "similar": [], "subagent": false,
+        })
+    };
+    let mut unknown = asks("unknown");
+    unknown["kind"] = "later".into();
+    for line in [asks("refused"), asks("open"), unknown] {
+        daemon.say(line);
+    }
+    let has = format!("FROM session_questions WHERE session_id = '{session}'");
+    stage
+        .until(&format!("SELECT count(*)::text {has}"), "3")
+        .await;
+    let path = format!("/sessions/{session}");
+    let browser = &riley.browser;
+    let refuse = json!({ "answer": "refuse", "reason": "No" });
+    done(
+        browser
+            .post(&format!("{path}/questions/refused"), refuse)
+            .await,
+    )
+    .await;
+
+    let choose = format!("{path}/without-asking");
+    let all = ["general", "network", "direct"].map(|part| json!({ "part": part, "version": 1 }));
+    let on = json!({ "withoutAsking": true, "read": all });
+    let told = done(browser.post(&choose, on.clone()).await).await;
+    assert_eq!(told["unread"], json!([]));
+    let answers = format!(
+        "SELECT string_agg(concat_ws(' ', id, coalesce(answer, 'open'), by_setting), ', ' ORDER BY id) {has}"
+    );
+    let expected = "open once t, refused refuse f, unknown open f";
+    assert_eq!(stage.database.text(&answers).await, expected);
+    assert_eq!(browser.json(&path).await["state"], "asking");
+
+    // An agent that has to stop gets nothing, whatever its owner chooses meanwhile.
+    let off = json!({ "withoutAsking": false });
+    done(browser.post(&choose, off).await).await;
+    daemon.answers("stop", StatusCode::SERVICE_UNAVAILABLE, Value::Null);
+    daemon.say(asks("late"));
+    stage
+        .until(&format!("SELECT count(*)::text {has}"), "4")
+        .await;
+    done(browser.post(&format!("{path}/stop"), json!({})).await).await;
+    done(browser.post(&choose, on).await).await;
+    let expected = format!("late open f, {expected}");
+    assert_eq!(stage.database.text(&answers).await, expected);
+}
+
 /// Doesn't compile once a worker can send something else. If that can name a sandbox or an agent
 /// daemon, have another host lie about it below. What comes through the tunnel names one too, see
 /// `another_host_has_nothing` in `inside.rs`, and `daemons_only_ask_what_their_sessions_use`.

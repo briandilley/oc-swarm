@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { add, EMPTY, type Entry, inLineAt, isEarly, notRun, whatRan } from "../src/conversation.ts"
+import { add, answerOf, changeOf, EMPTY, type Entry, inLineAt, isEarly, notRun, whatRan } from "../src/conversation.ts"
 
 test("a prompt that an agent had read before a restore shows once, where it was read", () => {
   const entries: Entry[] = [
@@ -143,4 +143,17 @@ test("what a subagent ran without asking shows with all that was kept of it", ()
   const [refused] = add({ ...EMPTY, items: [ran({ input: {} })] }, [{ type: "settled", id: "per_1", answer: "refuse", reason }]).items
   assert.ok(refused?.kind === "unasked" && refused.settled)
   assert.equal(notRun(refused.settled), "Didn't run: This is too long.")
+})
+
+test("a change of whether the agent asks says who chose it, and what it answered", () => {
+  const asks: Entry = { type: "asks", id: "per_1", tool: "a", name: "shell", input: {}, similar: [], subagent: false }
+  const changed: Entry = { type: "without-asking", on: true, by: "owner", device: "Laptop", at: "2026-12-30T12:00:00Z", number: 2 }
+  const { items } = add(EMPTY, [asks, changed, { type: "settled", id: "per_1", answer: "once", bySetting: true }])
+  const [question, change] = items
+  assert.ok(question?.kind === "question" && question.settled && change?.kind === "without-asking")
+  assert.equal(answerOf(question.settled), "Allowed when you chose to work without asking")
+  assert.equal(changeOf(change), "From now on, the agent works without asking. You chose that on “Laptop”.")
+  assert.equal(changeOf({ ...change, on: false, device: "" }), "From now on, the agent asks before each command. You chose that.")
+  // Something else that a newer server knows.
+  assert.equal(changeOf({ ...change, by: "clock" }), "From now on, the agent works without asking.")
 })
