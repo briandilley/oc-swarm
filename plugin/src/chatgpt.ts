@@ -94,7 +94,14 @@ export function checkLink(
 export const callback = (port: number) => `http://127.0.0.1:${port}/auth/callback`
 
 /** What to say after signing in. */
-export type Finished = { id: string; hint: string | null; same: string | null; alike: string[] }
+export type Finished = {
+  id: string
+  hint: string | null
+  same: string | null
+  alike: string[]
+  /** Nobody could tell whether it is the same account as on their other computers. Older servers don't say. */
+  unsure?: boolean
+}
 
 /** `where` names the person's machines there, if that is known. */
 export function afterSignIn(name: string, { hint, same, alike }: Finished, where = "") {

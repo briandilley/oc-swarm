@@ -1,6 +1,7 @@
 // What people have to know before another model goes on with a remote session, and the choice itself. It
 // counts from the next prompt, as ADR 0041 says.
 
+import { loginOn } from "./computers.ts"
 import { look, reach, untilHeard } from "./remote.ts"
 import { aiConnections, type ChatgptPlan, chatgptPlans, choose, modelOf, type Session } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
@@ -56,7 +57,8 @@ export async function whyFixed(now: Session, plans: () => Promise<ChatgptPlan[]>
   const model = modelOf(now)
   if (!model) return
   if (now.choices === undefined) return "The server can't change the model of a session yet. Ask its administrator to update it."
-  if ((await plans()).some((plan) => plan.id === partsOf(model).connection && plan.limited))
+  const login = loginOn(await plans(), partsOf(model).connection, now.machineId ?? "")
+  if (login?.limited)
     return "This session's ChatGPT plan has reached a limit, so its model can't be changed right now."
 }
 

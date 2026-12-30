@@ -4,12 +4,12 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { load } from "./account.ts"
-import { modelFor, named, repositoryOf, sharedNamed, words } from "./named.ts"
+import { connectionOn, modelFor, named, repositoryOf, sharedNamed, words } from "./named.ts"
 import { all, ask, marked, nameOf, reach, SIGN_IN, stateOf } from "./remote.ts"
 import { localRepository } from "./repository.ts"
 import {
-  aiConnections,
   type Choice,
+  connectionChoices,
   endPlan,
   type Machine,
   machines,
@@ -161,7 +161,7 @@ async function propose(input: Input, { chat, folder, signal, idFor }: Around): P
   const wantsTools = given.some((one) => toolsIn(one).length)
   const [where, connections, known, shared] = await Promise.all([
     reach(machines),
-    reach(aiConnections),
+    reach(connectionChoices),
     all(),
     wantsTools ? reach(sharedTools).catch(noTools) : [],
   ])
@@ -207,8 +207,7 @@ async function taskOf(
     const [personal] = machine.personal
     if (!one.own_sandbox && !personal)
       throw new Problem(`The person has no sandbox on ${nameOf(machine.name)} yet. Use own_sandbox, or have them set it up with /swarm.`)
-    const usable = connections.filter((connection) => !connection.machines || connection.machines.includes(machine.id))
-    const connection = named(usable, words(one.connection), ({ name }) => name, "AI connection", true)
+    const connection = connectionOn(machine, connections, words(one.connection), true)
     const model = await modelFor(connection, words(one.model), known)
     const repository = repositoryOf(one)
     if (!repository && words(one.branch)) throw new Problem("A branch needs a repository.")

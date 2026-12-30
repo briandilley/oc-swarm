@@ -1020,7 +1020,7 @@ test("no key leaves OpenCode without a clear yes, and each only once", async () 
     requests += `${request.method} ${request.url} ${body}\n`
     response.setHeader("swarm-device-version", version)
     if (request.method === "GET") {
-      const path = request.url!.replace("/api/device", "").replace("?withSignIns=true", "")
+      const path = request.url!.replace("/api/device", "").replace("?withSignIns=true&withChatgptSignIns=true", "")
       return response.end(JSON.stringify(path === "/ai-connections" ? kept : path === "/machines" ? all : []))
     }
     const one: Sent = JSON.parse(body)
@@ -1199,7 +1199,7 @@ test("Alex uses their own Claude plan", async () => {
   await terminal.shows("Then run /swarm again.")
   await terminal.enter()
   await terminal.hides("Then run /swarm again.")
-  assert.deepEqual(await laptop.opens(), [`${swarm.url}/ai/claude/${plan}`])
+  assert.deepEqual(await laptop.opens(), [`${swarm.url}/ai/claude/${plan}?machine=${machine}`])
   // The same session goes on with something else.
   await goOnWith(terminal, "other-model (Instead)", "Going on")
   await terminal.shows(/Now with other-model \(Instead\)\. .*Going on/)
@@ -1272,7 +1272,7 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   await terminal.escape()
   const add = async (name: string) => {
     // Alex has machines on two computers.
-    await terminal.shows("Where should agents use this account?")
+    await terminal.shows("Where do you want to sign in first?")
     await terminal.command("Linux containers")
     // Everyone reads this first.
     await terminal.shows(/“a remote runtime only that user controls”.*whoever has root there.*“Creating multiple accounts/)
@@ -1300,7 +1300,7 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   const back = await fetch(await agree(link!, "alex-private"))
   assert.equal(back.status, 200)
   assert.match(await back.text(), /Go back to OpenCode/)
-  await terminal.shows("You signed in as a…@example.com. Agents can use ChatGPT now.", 60_000)
+  await terminal.shows("You signed in as a…@example.com. Your agents on Linux containers and Not set up can use ChatGPT now.", 60_000)
   await terminal.capture("chatgpt-signed-in")
   await terminal.enter()
   await terminal.hides("You signed in as")
@@ -1308,7 +1308,7 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   // Someone who changes their mind leaves nothing behind.
   await terminal.command("/swarm-chatgpt")
   // Both are on the same host.
-  await terminal.shows(/ChatGPT Linux containers and Not set up Signed in/)
+  await terminal.shows(/ChatGPT Signed in on Linux containers/)
   await terminal.capture("chatgpt-accounts")
   await terminal.command("Sign in to another")
   await add("chatgpt")
@@ -1337,7 +1337,7 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
     await terminal.shows("This address is from an earlier sign-in.")
     const address = await agree(shown!.replaceAll(" ", ""), "alex-work")
     await terminal.command(address.replace("http://", ""))
-    await terminal.shows("Agents can use Office now.", 60_000)
+    await terminal.shows("can use Office now.", 60_000)
     await terminal.enter()
   } finally {
     await rm(noBrowser)
@@ -1415,7 +1415,7 @@ test("Alex signs in to a Claude plan from OpenCode, on the page of that plan", a
   await terminal.shows("Waiting for you to sign in to Your Claude plan")
   await terminal.capture("claude-waiting")
   const [first] = await plans()
-  assert.deepEqual(await laptop.opens(), [`${swarm.url}/ai/claude/${first!.id}`])
+  assert.deepEqual(await laptop.opens(), [`${swarm.url}/ai/claude/${first!.id}?machine=${machine}`])
   await swarm.claude(person.id, first!.id, "login")
   await terminal.shows("Your agents on Linux containers and Not set up can use Your Claude plan now.", 60_000)
   await terminal.capture("claude-signed-in")
@@ -1438,7 +1438,7 @@ test("Alex signs in to a Claude plan from OpenCode, on the page of that plan", a
   await terminal.escape()
   await terminal.hides("Waiting for you to sign in")
   const second = (await plans()).find(({ id }) => id !== first!.id)!
-  assert.deepEqual(await laptop.opens(), [`${swarm.url}/ai/claude/${second.id}`])
+  assert.deepEqual(await laptop.opens(), [`${swarm.url}/ai/claude/${second.id}?machine=${machine}`])
   await swarm.claude(person.id, second.id, "login")
   await terminal.shows(`can use ${second.name} now.`, 60_000)
 
@@ -1644,11 +1644,11 @@ test("a server can't send people to another page than OpenAI's", async () => {
   const asked: string[] = []
   let isOld = true
   const server = standIn((request, response) => {
-    const path = request.url!.replace("/api/device", "")
+    const path = request.url!.replace("/api/device", "").replace("?byComputer=true", "")
     if (isOld) return void response.setHeader("swarm-device-version", 5).writeHead(path === "/chatgpt-plans" ? 404 : 200).end("[]")
     if (request.method !== "GET") asked.push(`${request.method} ${path}`)
     if (path === "/chatgpt-plans") return void response.end(JSON.stringify([plan]))
-    if (path.endsWith("/link")) return void response.end(JSON.stringify({ address: "https://auth.openai.com.evil.example/api/accounts/authorize?state=1" }))
+    if (path.endsWith("/link?machineId=m")) return void response.end(JSON.stringify({ address: "https://auth.openai.com.evil.example/api/accounts/authorize?state=1" }))
     if (path.endsWith("/start")) return void response.writeHead(204).end()
     response.end("[]")
   })
@@ -1670,7 +1670,7 @@ test("a server can't send people to another page than OpenAI's", async () => {
     await terminal.shows("this was wrong in it: address.")
     assert.doesNotMatch(terminal.line(), /evil/)
     assert.deepEqual(await laptop.opened(), [])
-    assert.deepEqual(asked, ["POST /chatgpt-plans/p/start", "POST /chatgpt-plans/p/link"])
+    assert.deepEqual(asked, ["POST /chatgpt-plans/p/start", "POST /chatgpt-plans/p/link?machineId=m"])
     await terminal.close()
   } finally {
     server.closeAllConnections()
@@ -2185,7 +2185,7 @@ test("shared models say where they need an update before anyone chooses one", as
   const outdated = [{ machine: "m", why }]
   const answers: Record<string, unknown> = {
     "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
-    "/ai-connections?withSignIns=true": [{ id: "s", name: "Shared local models", machines: [], outdated }],
+    "/ai-connections?withSignIns=true&withChatgptSignIns=true": [{ id: "s", name: "Shared local models", machines: [], outdated }],
   }
   const asked: string[] = []
   const server = standIn((request, response) => {
@@ -2218,7 +2218,7 @@ test("shared models say where they need an update before anyone chooses one", as
 test("signing in first only ever opens a page of the server itself", async () => {
   const answers: Record<string, unknown> = {
     "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
-    "/ai-connections?withSignIns=true": [{ id: "a/b", name: "Your Claude plan", signInAt: ".evil.example/" }],
+    "/ai-connections?withSignIns=true&withChatgptSignIns=true": [{ id: "a/b", name: "Your Claude plan", signInAt: ".evil.example/" }],
   }
   const server = standIn((request, response) => {
     response.end(JSON.stringify(answers[request.url!.replace("/api/device", "")] ?? []))
@@ -2236,7 +2236,7 @@ test("signing in first only ever opens a page of the server itself", async () =>
     await terminal.shows("Your Claude plan needs you to sign in")
     await terminal.enter()
     await terminal.hides("needs you to sign in")
-    assert.deepEqual(await laptop.opens(), [`http://127.0.0.1:${port}/ai/claude/a%2Fb`])
+    assert.deepEqual(await laptop.opens(), [`http://127.0.0.1:${port}/ai/claude/a%2Fb?machine=m`])
     await terminal.close()
   } finally {
     server.closeAllConnections()
@@ -2248,7 +2248,7 @@ test("a model comes from the list", async () => {
   // What the real server only does with a real AI service.
   const answers: Record<string, unknown> = {
     "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
-    "/ai-connections?withSignIns=true": [{ id: "a", name: "Work" }],
+    "/ai-connections?withSignIns=true&withChatgptSignIns=true": [{ id: "a", name: "Work" }],
     "/ai-connections/a/models": [{ id: "small-1", name: "Small" }, { id: "large-1", name: "Large" }],
   }
   const server = standIn((request, response) => {
@@ -2405,7 +2405,7 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
     "/sessions": [],
     "/questions": [],
     "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
-    "/ai-connections?withSignIns=true": [{ id: "a", name: "Work" }],
+    "/ai-connections?withSignIns=true&withChatgptSignIns=true": [{ id: "a", name: "Work" }],
     "/ai-connections": [{ id: "a", name: "Work" }],
     "/ai-connections/a/models": [{ id: "large", name: "Large" }],
   }

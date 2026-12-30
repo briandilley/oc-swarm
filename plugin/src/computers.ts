@@ -19,6 +19,32 @@ export function computersOf<Machine extends OnComputer>(machines: Machine[]): Co
   return [...all].map(([id, machines]) => ({ id, name: inList(machines.map(({ name }) => name)), machines }))
 }
 
+/** What someone has of a plan on one of their computers. The machines are all of theirs there. */
+export type Login = { id: string; name: string; machines: { id: string; name: string }[]; signedIn: boolean }
+
+/** A plan, which people see once however many computers they use it on. */
+export type PlanOf<One> = { id: string; name: string; logins: One[] }
+
+/** The server lists a plan again for each computer where it has a login. */
+export function plansOf<One extends Login>(logins: One[]): PlanOf<One>[] {
+  const all = new Map<string, PlanOf<One>>()
+  for (const login of logins) {
+    const plan = all.get(login.id)
+    if (plan) plan.logins.push(login)
+    else all.set(login.id, { id: login.id, name: login.name, logins: [login] })
+  }
+  return [...all.values()]
+}
+
+/** What a plan has on the computer of a machine. */
+export const loginOn = <One extends Login>(logins: One[], plan: string, machine: string) =>
+  logins.find(({ id, machines }) => id === plan && machines.some((one) => one.id === machine))
+
+/** The computers where a plan has no login yet. Older servers take only one login for each plan. They
+ * also don't say which machines share a computer. */
+export const computersWithout = <Machine extends OnComputer>({ logins }: PlanOf<Login>, computers: Computer<Machine>[]) =>
+  computers.filter(({ machines }) => machines.every(({ id, computer }) => computer && !logins.some((login) => login.machines.some((one) => one.id === id))))
+
 /** Such as "Linux tower and Build box". Names only some if there are many. */
 export function inList(names: string[]) {
   if (names.length > 3) return `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`

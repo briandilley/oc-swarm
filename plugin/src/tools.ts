@@ -5,10 +5,10 @@ import type { Plugin } from "@opencode/plugin"
 import { createHash, randomUUID } from "node:crypto"
 
 import { careful } from "./careful.ts"
-import { fromDevice, modelFor, named, repositoryOf, words } from "./named.ts"
+import { connectionOn, fromDevice, modelFor, named, repositoryOf, words } from "./named.ts"
 import { PLAN_TOOLS, type PlanTool } from "./plans.ts"
-import { all, about, ask, begin, connectionsFor, excerpt, look, marked, nameOf, places, reach, read, send, settled, stateOf } from "./remote.ts"
-import { aiConnections, arrived, gitChoices, Problem, type Session, sharedTools, stop } from "./server.ts"
+import { all, about, ask, begin, excerpt, look, marked, nameOf, places, reach, read, send, settled, stateOf } from "./remote.ts"
+import { aiConnections, arrived, connectionChoices, gitChoices, Problem, type Session, sharedTools, stop } from "./server.ts"
 import { inLine, titleOf, visible } from "./text.ts"
 import { FROM_AGENT, personWrote, Updates } from "./updates.ts"
 
@@ -168,7 +168,7 @@ export class Tools {
       // Names go to the AI service too, so they need the person's answer.
       const listed = chat.allowed.has(LIST)
       const place = named(await places(), words(input.machine), ({ machine }) => machine.name, "machine", listed)
-      const connection = named(await connectionsFor(place.machine.id), words(input.connection), ({ name }) => name, "AI connection", listed)
+      const connection = connectionOn(place.machine, await reach(connectionChoices), words(input.connection), listed)
       const repository = repositoryOf(input)
       const with_ = repository ? `, starting from ${inLine(repository.repository)}` : ""
       // As the person wants it for new sessions. Older servers don't say, and their agents ask.

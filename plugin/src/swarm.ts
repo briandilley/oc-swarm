@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { createSignal } from "solid-js"
 
 import { versionsWith } from "./about.ts"
-import { openAccounts } from "./accounts.ts"
+import { openAccounts, signInThere } from "./accounts.ts"
 import { openGitHub } from "./github.ts"
 import { type Account, forget, isMissing, load, prepare, save } from "./account.ts"
 import { allow } from "./allowed.ts"
@@ -14,7 +14,7 @@ import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
 import { partsOf, whyFixed } from "./change-model.ts"
 import { PRIVACY } from "./chatgpt.ts"
-import { openClaudePlans } from "./claude.ts"
+import { openClaudePlans, pageOf } from "./claude.ts"
 import { configured } from "./configured.ts"
 import type { askForServer } from "./connect.tsx"
 import type { askHow, askToRead } from "./how.tsx"
@@ -48,6 +48,7 @@ import {
   gitAccounts,
   gitChoices,
   type GoesOn,
+  isChatgpt,
   longWork,
   type Machine,
   machines,
@@ -1453,8 +1454,9 @@ export class Swarm {
       return this.chooseConnection(earlier, machine, preferred, command)
     }
     if (!chosen?.signInAt) return chosen
+    if (isChatgpt(chosen)) return signInThere(this.forPlans(), chosen, machine)
     // Never what the server says, because that could lead to another site.
-    await this.openPage(`/ai/claude/${encodeURIComponent(chosen.id)}`, {
+    await this.openPage(pageOf(chosen.id, machine), {
       title: "Sign in first",
       why: `${chosen.name} needs you to sign in, on this page:`,
       what: "sign in there",

@@ -4,9 +4,9 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { openInBrowser } from "./browser.ts"
-import { inList, leaving } from "./computers.ts"
-import { addClaude, type ClaudePlan, claudePlans, Problem, removeClaude, startClaude } from "./server.ts"
-import { chooseComputer, type Helpers, nameIt } from "./where.ts"
+import { computersOf, leaving, loginOn, type PlanOf, plansOf } from "./computers.ts"
+import { addClaude, type ClaudePlan, claudePlans, machines, Problem, removeClaude, startClaude } from "./server.ts"
+import { chooseComputer, chooseSpot, type Helpers, nameIt, namesOf, type Spot, spotsOf, whereabouts } from "./where.ts"
 
 const EVERY = 2_000
 /** Claude Code may have to arrive first, which the server gives an hour. */
@@ -15,91 +15,111 @@ const LONGEST = 80 * 60_000
  * minute to come back. */
 const LONGEST_OBSTACLE = 60_000
 
-type Plan = { id: string; name: string }
+/** What someone signs in to: a plan, on the computer of this machine. */
+type Plan = { id: string; name: string; machine: string }
+
+/** The page where people sign in to a plan on the computer of a machine. Older servers ignore the machine. */
+export const pageOf = (id: string, machine: string) => `/ai/claude/${encodeURIComponent(id)}?${new URLSearchParams({ machine })}`
 
 export async function openClaudePlans(helpers: Helpers) {
   const { context, ask, patiently, tell } = helpers
-  const all = await patiently(ask(claudePlans))
+  const [logins, own] = await patiently(Promise.all([ask(claudePlans), ask(machines)]))
+  const [all, computers] = [plansOf(logins), computersOf(own)]
+  const about = (plan: PlanOf<ClaudePlan>) => {
+    const [spot, ...more] = spotsOf(plan, computers)
+    if (more.length) return { description: whereabouts([spot!, ...more]) }
+    return { description: spot!.name, footer: stateOf(spot!.login!) }
+  }
   const chosen = all.length
-    ? await context.ui.dialog.select<ClaudePlan | "another">({
+    ? await context.ui.dialog.select<PlanOf<ClaudePlan> | "another">({
         title: "Your Claude plans",
         placeholder: "Search plans",
         options: [
-          ...all.map((plan) => ({ title: plan.name, value: plan, description: where(plan), footer: stateOf(plan) })),
+          ...all.map((plan) => ({ title: plan.name, value: plan, ...about(plan) })),
           { title: "Sign in to another plan", value: "another" as const },
         ],
       })
     : "another"
   if (!chosen) return
-  if (chosen === "another") return addPlan(helpers, all)
-  if (chosen.signingOut) return tell(`${stateOf(chosen)}: ${chosen.name}`, leaving(chosen.login))
-  if (chosen.signedIn) return signedIn(helpers, chosen)
-  const { name, login } = chosen
-  const [end, about] = login ? ["Sign out", "Deletes everything that Claude Code kept for it"] : ["Remove", "Nobody has signed in to it"]
-  const what = await context.ui.dialog.select<"in" | "out">({
+  if (chosen === "another") return addPlan(helpers, all.length > 0)
+  const spot = await chooseSpot(helpers, chosen, spotsOf(chosen, computers), stateOf)
+  if (!spot) return
+  const { name } = chosen
+  const there = spot.login
+  if (!there) return signIn(helpers, chosen, spot, true)
+  if (there.signingOut) return tell(`${stateOf(there)}: ${name}`, leaving(there.login))
+  if (there.signedIn) return signedIn(helpers, there)
+  const [end, what] = there.login ? ["Sign out", "Deletes everything that Claude Code kept for it"] : ["Remove", "Nobody has signed in to it"]
+  const answer = await context.ui.dialog.select<"in" | "out">({
     title: `You aren't signed in to ${name}`,
     options: [
-      { title: isGoingOn(chosen) ? "Go on signing in" : "Sign in", value: "in", description: where(chosen) },
-      { title: end!, value: "out", description: about! },
+      { title: isGoingOn(there) ? "Go on signing in" : "Sign in", value: "in", description: spot.name },
+      { title: end!, value: "out", description: what! },
     ],
   })
-  if (what === "in") await signIn(helpers, chosen)
-  if (what === "out") await patiently(ask((access) => removeClaude(access, chosen.id)))
+  if (answer === "in") await signIn(helpers, chosen, spot)
+  if (answer === "out") await remove(helpers, there)
 }
 
-async function addPlan(helpers: Helpers, known: ClaudePlan[]) {
-  const place = await chooseComputer(helpers, "Where should agents use this plan?")
+/** Only on that computer. */
+async function remove({ ask, patiently }: Helpers, { id, machines: [machine] }: ClaudePlan) {
+  if (machine) await patiently(ask((access) => removeClaude(access, id, machine.id)))
+}
+
+/** The page goes on with their other computers. */
+async function addPlan(helpers: Helpers, hasOthers: boolean) {
+  const place = await chooseComputer(helpers, "Where do you want to sign in first?")
   if (!place) return
   const add = (name: string) => helpers.ask((access) => addClaude(access, place.machine.id, name))
-  const named = await nameIt(helpers, "What should this plan be called?", place, known.length ? "" : "Your Claude plan", add)
+  const named = await nameIt(helpers, "What should this plan be called?", place, hasOthers ? "" : "Your Claude plan", add)
   if (!named) return
-  const plan = { id: named.added.id, name: named.name }
+  const plan = { id: named.added.id, name: named.name, machine: place.machine.id }
   if (await openPage(helpers, plan)) await wait(helpers, plan, true)
   else await changedMind(helpers, plan)
 }
 
 /** Nothing of a new plan is needed then. But they may have signed in already, such as on a phone. */
-async function changedMind({ context, ask }: Helpers, { id }: Plan) {
-  const plan = (await ask(claudePlans)).find((one) => one.id === id)
+async function changedMind({ context, ask }: Helpers, { id, machine }: Plan) {
+  const plan = loginOn(await ask(claudePlans), id, machine)
   if (plan?.signedIn) return context.ui.toast.show({ title: "Signed in to Claude", message: isReady(plan), variant: "success" })
-  if (plan && !plan.login) await ask((access) => removeClaude(access, id))
+  if (plan && !plan.login) await ask((access) => removeClaude(access, id, machine))
 }
 
 async function signedIn(helpers: Helpers, plan: ClaudePlan) {
-  const { context, ask, patiently, page } = helpers
+  const { context, page } = helpers
   const { name, limitedUntil } = plan
   const problem = plan.problem ?? (limitedUntil ? `It has reached its limit until ${new Date(limitedUntil).toLocaleString()}.` : "")
   const leaves = await context.ui.dialog.confirm({
     title: `You are signed in to ${name}`,
-    message: `${problem && `${problem}\n\n`}Agents can use it on ${where(plan)}. To rename it, open ${page()}.`,
+    message: `${problem && `${problem}\n\n`}Agents can use it on ${namesOf(plan)}. To rename it, open ${page()}.`,
     label: { confirm: "Sign out", cancel: "Close" },
   })
   if (!leaves) return
   const sure = await context.ui.dialog.confirm({
     title: `Sign out of ${name}?`,
     message:
-      "Agents that use this plan stop, and what they were doing isn't finished. You can choose another AI connection for their " +
-      "sessions. This also deletes its login and everything else that Claude Code kept for it. Your other plans stay signed in.",
+      `Agents that use this plan on ${namesOf(plan)} stop, and what they were doing isn't finished. You can choose another AI connection for their ` +
+      "sessions. This also deletes its login there and everything else that Claude Code kept for it. Your other plans stay signed in.",
     label: { confirm: "Sign out", cancel: "Cancel" },
   })
   if (!sure) return
-  await patiently(ask((access) => removeClaude(access, plan.id)))
+  await remove(helpers, plan)
   context.ui.toast.show({ title: `Signing out of ${name}`, message: "Your login is deleted as soon as its computer is online.", variant: "success" })
 }
 
-/** For a plan that they have already. It stays as it is if they change their mind. */
-async function signIn(helpers: Helpers, plan: ClaudePlan, isNew = false) {
+/** For a plan that they have already. If they change their mind, it only stays where it was before. */
+async function signIn(helpers: Helpers, { id, name }: { id: string; name: string }, { login, machine, why }: Spot<ClaudePlan>, isNew = false) {
   const { ask, patiently, tell } = helpers
-  const [machine] = plan.machines
-  if (!machine) return tell(`You can't sign in to ${plan.name}`, "You can't use any machine on its computer any more.")
-  const start = () => patiently(ask((access) => startClaude(access, plan.id, machine.id)))
-  if (await openPage(helpers, plan, isGoingOn(plan) ? undefined : start)) await wait(helpers, plan, isNew)
+  if (!machine) return tell(`You can't sign in to ${name}`, why ?? "")
+  const plan = { id, name, machine: machine.id }
+  const start = () => patiently(ask((access) => startClaude(access, id, machine.id)))
+  if (await openPage(helpers, plan, login && isGoingOn(login) ? undefined : start)) await wait(helpers, plan, isNew)
 }
 
 /** Returns whether they went on. */
-async function openPage({ context, page, tell }: Helpers, { id, name }: Plan, start?: () => Promise<void>) {
+async function openPage({ context, page, tell }: Helpers, { id, name, machine }: Plan, start?: () => Promise<void>) {
   // Never what the server says, because that could lead to another site.
-  const address = `${page()}/claude/${encodeURIComponent(id)}`
+  const address = new URL(pageOf(id, machine), page()).href
   // Over SSH, a browser would open on the other computer, if at all.
   const hasBrowser = !process.env.SSH_CONNECTION
   const goesOn = await context.ui.dialog.confirm({
@@ -137,10 +157,10 @@ async function wait(helpers: Helpers, plan: Plan, isNew: boolean): Promise<void>
     if (works) return tell(title, message)
     const again = await dialog.confirm({ title, message, label: { confirm: "Try again", cancel: "Close" } })
     if (!again) return isNew ? changedMind(helpers, plan) : undefined
-    const now = (await helpers.patiently(ask(claudePlans))).find(({ id }) => id === plan.id)
+    const now = loginOn(await helpers.patiently(ask(claudePlans)), plan.id, plan.machine)
     // They cancelled it on the page, so nothing is left of it.
     if (!now || now.signingOut) return openClaudePlans(helpers)
-    await signIn(helpers, now, isNew)
+    await signIn(helpers, plan, { name: namesOf(now), login: now, machine: { id: plan.machine } }, isNew)
   }
   // Whoever closed it can use OpenCode meanwhile.
   if (closed) return void finish().catch(() => {})
@@ -148,7 +168,7 @@ async function wait(helpers: Helpers, plan: Plan, isNew: boolean): Promise<void>
 }
 
 /** Looks until the sign-in is over, one way or the other. */
-async function watch({ ask, signal }: Helpers, { id, name }: Plan): Promise<{ works: boolean; message: string }> {
+async function watch({ ask, signal }: Helpers, { id, name, machine }: Plan): Promise<{ works: boolean; message: string }> {
   const until = Date.now() + LONGEST
   let wasReady = false
   for (let was = Date.now(); Date.now() < until && !signal.aborted; ) {
@@ -156,7 +176,7 @@ async function watch({ ask, signal }: Helpers, { id, name }: Plan): Promise<{ wo
       if (error instanceof Problem && error.passes) return undefined
       throw error
     })
-    const plan = all?.find((one) => one.id === id)
+    const plan = all && loginOn(all, id, machine)
     if (all && (!plan || plan.signingOut)) return { works: false, message: "This sign-in was cancelled." }
     if (plan?.signedIn) return { works: true, message: isReady(plan) }
     wasReady ||= !!plan?.canSignIn
@@ -169,11 +189,9 @@ async function watch({ ask, signal }: Helpers, { id, name }: Plan): Promise<{ wo
   return { works: false, message: `Signing in to ${name} took too long.` }
 }
 
-const isReady = (plan: ClaudePlan) => `Your agents on ${where(plan)} can use ${plan.name} now.`
+const isReady = (plan: ClaudePlan) => `Your agents on ${namesOf(plan)} can use ${plan.name} now.`
 
 const isGoingOn = ({ preparing, canSignIn }: ClaudePlan) => preparing !== null || canSignIn
-
-const where = ({ machines }: ClaudePlan) => inList(machines.map(({ name }) => name)) || "no machine that you can use"
 
 function stateOf(plan: ClaudePlan) {
   if (plan.signingOut) return plan.login ? "Signing out" : "Removing"

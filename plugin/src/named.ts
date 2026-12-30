@@ -3,7 +3,7 @@
 
 import { nameOf, reach } from "./remote.ts"
 import { webAddress } from "./repository.ts"
-import { type Choice, models, Problem, type Session, type SharedAt } from "./server.ts"
+import { type Choice, isChatgpt, models, Problem, type Session, type SharedAt } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine } from "./text.ts"
 
@@ -19,6 +19,18 @@ export function named<T>(all: T[], name: string, nameOfOne: (one: T) => string, 
   const names = all.slice(0, MOST_LISTED).map((one) => nameOf(nameOfOne(one))).join(", ")
   if (!all.length) throw new Problem(`There is no ${what} that can be used. The person can add one on the swarm's web page.`)
   throw new Problem(`${more.length && name ? "Several have that name" : `Choose the ${what} by its name`}: ${names}.`)
+}
+
+/** The AI connection with this name that works on a machine. A plan needs a login on that computer, and only the
+ * person can sign in. */
+export function connectionOn({ id, name: machine }: { id: string; name: string }, all: Choice[], name: string, listed: boolean) {
+  const there = all.filter(({ machines }) => !machines || machines.includes(id))
+  const usable = there.filter(({ signInAt }) => !signInAt)
+  const isMeant = (one: Choice) => one.name.toLowerCase() === name.toLowerCase()
+  const missing = listed && !usable.some(isMeant) && there.find(isMeant)
+  if (missing)
+    throw new Problem(`${nameOf(missing.name)} isn't signed in on ${nameOf(machine)}. The person can sign in with ${isChatgpt(missing) ? "/swarm-chatgpt" : "/swarm-claude"}.`)
+  return named(usable, name, ({ name }) => name, "AI connection", listed)
 }
 
 /** The shared MCP server with this name. If several devices have one, the device has to be named too. */

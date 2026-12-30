@@ -3,7 +3,7 @@
 
 import type { Context } from "@opencode/plugin/tui/context"
 
-import { type Computer, computersOf } from "./computers.ts"
+import { type Computer, computersOf, computersWithout, inList, type Login, type PlanOf } from "./computers.ts"
 import { type Access, type Machine, machines, Problem } from "./server.ts"
 
 /** What this needs from the rest of the plugin. */
@@ -21,10 +21,60 @@ export type Helpers = {
 }
 
 /** A computer, and one of the person's machines that leads there. */
-export type Place = { name: string; machine: Machine }
+export type Place = { name: string; machine: { id: string } }
+
+/** A computer where a plan has a login or could have one. Without a machine, `why` says why the
+ * person can't sign in there. */
+export type Spot<One> = { name: string; login?: One; machine?: { id: string }; why?: string }
 
 const whyNot = ({ state, noAgents, unavailable }: Machine) =>
   state === "offline" ? "It is offline. You can sign in once it's back." : noAgents === undefined ? unavailable : noAgents
+
+const leadsTo = ({ machines }: Computer<Machine>) => machines.find((machine) => !whyNot(machine))
+
+export const namesOf = ({ machines }: Pick<Login, "machines">) => inList(machines.map(({ name }) => name)) || "a computer that you can't use any more"
+
+/** Everywhere that a plan is or could be, first where it has a login. */
+export function spotsOf<One extends Login>(plan: PlanOf<One>, computers: Computer<Machine>[]): Spot<One>[] {
+  const lost = "You can't use any machine on this computer any more."
+  return [
+    ...plan.logins.map((login) => ({ name: namesOf(login), login, machine: login.machines[0], why: login.machines.length ? undefined : lost })),
+    ...computersWithout(plan, computers).map((computer) => ({ name: computer.name, machine: leadsTo(computer), why: whyNot(computer.machines[0]!) ?? undefined })),
+  ]
+}
+
+/** Such as "Signed in on Linux tower. Not on Mac mini". */
+export function whereabouts(spots: Spot<Login>[]) {
+  const [there, others] = [true, false].map((is) => spots.filter(({ login }) => Boolean(login?.signedIn) === is).map(({ name }) => name))
+  if (!there!.length) return `Not signed in on ${inList(others!)}`
+  return `Signed in on ${inList(there!)}${others!.length ? `. Not on ${inList(others!)}` : ""}`
+}
+
+/** Has the person choose one of their computers for a plan that they have. */
+export async function chooseSpot<One extends Login>(
+  { context, tell }: Helpers,
+  plan: PlanOf<One>,
+  spots: Spot<One>[],
+  stateOf: (login: One) => string,
+): Promise<Spot<One> | undefined> {
+  for (;;) {
+    const chosen =
+      spots.length === 1
+        ? spots[0]!
+        : await context.ui.dialog.select({
+            title: plan.name,
+            placeholder: "Search machines",
+            options: spots.map((spot) => {
+              const { name, login, machine } = spot
+              const isOpen = !login || stateOf(login) === "Not signed in"
+              return { title: isOpen ? `Sign in on ${name}` : name, value: spot, footer: login ? stateOf(login) : machine ? undefined : "Can't be used" }
+            }),
+          })
+    if (!chosen || chosen.login || chosen.machine) return chosen
+    await tell(`You can't sign in on ${chosen.name} now`, chosen.why ?? "")
+    if (spots.length === 1) return
+  }
+}
 
 /** Only asks if there are several, because people sign in once for each computer. */
 export async function chooseComputer({ context, ask, patiently, tell }: Helpers, title: string): Promise<Place | undefined> {
@@ -33,7 +83,6 @@ export async function chooseComputer({ context, ask, patiently, tell }: Helpers,
     await tell("No machines yet", "You can't use any machine yet. Ask an administrator to add you to one.")
     return
   }
-  const leadsTo = ({ machines }: Computer<Machine>) => machines.find((machine) => !whyNot(machine))
   for (;;) {
     const chosen =
       computers.length === 1

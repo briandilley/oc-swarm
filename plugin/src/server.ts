@@ -111,7 +111,9 @@ export type Choice = {
   /** What the device chose that added it. Older servers have that as its `id`. */
   chosenId?: string
 }
-/** One of the person's own ChatGPT accounts, on one host. */
+/** Whether signing in to it is for ChatGPT, and otherwise it is for Claude. Nothing else of that address counts. */
+export const isChatgpt = ({ signInAt }: Choice) => Boolean(signInAt?.startsWith("/ai/chatgpt/"))
+/** One of the person's own ChatGPT accounts, on one computer. It is there again for each other one. */
 export type ChatgptPlan = {
   id: string
   name: string
@@ -128,7 +130,7 @@ export type ChatgptPlan = {
   /** Why it can't be used right now, and what to do. */
   problem: string | null
 }
-/** One of the person's own Claude plans, on one host. */
+/** The same for one of their Claude plans. */
 export type ClaudePlan = {
   id: string
   name: string
@@ -414,8 +416,9 @@ export const signOut = (access: Access) => ask<void>(access, "POST", "/sign-out"
 export const machines = (access: Access, signal?: AbortSignal) =>
   ask<Machine[]>(access, "GET", "/machines", { signal })
 export const aiConnections = (access: Access) => ask<Choice[]>(access, "GET", "/ai-connections")
-/** Also those that need a sign-in. Older servers leave them out. */
-export const connectionChoices = (access: Access) => ask<Choice[]>(access, "GET", "/ai-connections?withSignIns=true")
+/** Also those that need a sign-in, once more for the machines where they do. Older servers leave them out. */
+export const connectionChoices = (access: Access) =>
+  ask<Choice[]>(access, "GET", "/ai-connections?withSignIns=true&withChatgptSignIns=true")
 /** The same, from a server that also takes new ones. A key must never go to one that doesn't. */
 export const connectionsToExtend = (access: Access) =>
   ask<Choice[]>(access, "GET", "/ai-connections", { oldest: TAKES_KEYS })
@@ -442,30 +445,37 @@ export async function askModel(access: Access, path: string, file: Uint8Array<Ar
   return response
 }
 
-export const chatgptPlans = (access: Access) => ask<ChatgptPlan[]>(access, "GET", "/chatgpt-plans", { oldest: HAS_CHATGPT })
+export const chatgptPlans = (access: Access) => ask<ChatgptPlan[]>(access, "GET", "/chatgpt-plans?byComputer=true", { oldest: HAS_CHATGPT })
 /** Gets the agent's daemon ready for signing in to another account there. */
 export const addChatgpt = (access: Access, machineId: string, name: string) =>
   ask<{ id: string }>(access, "POST", "/chatgpt-plans", { body: { machineId, name } })
-/** The same for one that the person signed in to before. */
+/** The same for one that they have already, maybe only on another computer. */
 export const startChatgpt = (access: Access, id: string, machineId: string) =>
   ask<void>(access, "POST", `${account(id)}/start`, { body: { machineId } })
 /** The link to OpenAI's page. Check it before anything opens it. */
-export const linkToChatgpt = (access: Access, id: string, port?: number) =>
-  ask<{ address: string }>(access, "POST", `${account(id)}/link`, { body: { port }, patience: PATIENCE_FOR_SIGN_IN })
+export const linkToChatgpt = (access: Access, id: string, machineId: string, port?: number) =>
+  ask<{ address: string }>(access, "POST", `${account(id)}/link${on(machineId)}`, { body: { port }, patience: PATIENCE_FOR_SIGN_IN })
 /** Takes the address that OpenAI's page led to. */
-export const finishChatgpt = (access: Access, id: string, address: string) =>
-  ask<Finished>(access, "POST", `${account(id)}/finish`, { body: { address }, patience: PATIENCE_FOR_SIGN_IN })
-export const removeChatgpt = (access: Access, id: string) => ask<void>(access, "DELETE", account(id))
+export const finishChatgpt = (access: Access, id: string, machineId: string, address: string) =>
+  ask<Finished>(access, "POST", `${account(id)}/finish${on(machineId)}`, { body: { address }, patience: PATIENCE_FOR_SIGN_IN })
+/** Only on that computer. It goes with its last login. */
+export const removeChatgpt = (access: Access, id: string, machineId: string) => ask<void>(access, "DELETE", account(id) + on(machineId))
+/** Makes an account of its own out of the login there, with everything that uses it. */
+export const separateChatgpt = (access: Access, id: string, machineId: string, name: string) =>
+  ask<{ id: string }>(access, "POST", `${account(id)}/own${on(machineId)}`, { body: { name } })
 const account = (id: string) => `/chatgpt-plans/${encodeURIComponent(id)}`
+/** Which login of a plan is meant: the one on the computer of this machine. */
+const on = (machineId: string) => `?${new URLSearchParams({ machineId })}`
 
-export const claudePlans = (access: Access) => ask<ClaudePlan[]>(access, "GET", "/claude-plans", { oldest: HAS_CLAUDE })
+export const claudePlans = (access: Access) => ask<ClaudePlan[]>(access, "GET", "/claude-plans?byComputer=true", { oldest: HAS_CLAUDE })
 /** Gets Claude Code ready there. The person signs in on the page of that plan, never here. */
 export const addClaude = (access: Access, machineId: string, name: string) =>
   ask<{ id: string }>(access, "POST", "/claude-plans", { body: { machineId, name } })
 /** The same for one that the person has already. */
 export const startClaude = (access: Access, id: string, machineId: string) =>
   ask<void>(access, "POST", `/claude-plans/${encodeURIComponent(id)}/start`, { body: { machineId } })
-export const removeClaude = (access: Access, id: string) => ask<void>(access, "DELETE", `/claude-plans/${encodeURIComponent(id)}`)
+export const removeClaude = (access: Access, id: string, machineId: string) =>
+  ask<void>(access, "DELETE", `/claude-plans/${encodeURIComponent(id)}${on(machineId)}`)
 /** An account of the person at GitHub. Only the web page says which sandboxes may use it. */
 export type GitAccount = {
   id: string
