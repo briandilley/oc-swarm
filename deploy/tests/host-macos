@@ -253,6 +253,11 @@ accounts_are() {
   is "where the service has it" "$(plutil -extract ProgramArguments.0 raw "$accounts_unit")" "$accounts"
   is "who may ask it" "$(plutil -extract Sockets.Listeners.SockPathOwner raw "$accounts_unit")" "$(id -u)"
 }
+accounts_run() {
+  cmp -s "$accounts_unit" "$here/launchd/accounts" || wrong "the service for accounts doesn't run"
+  [ ! -e "$lib/accounts-start" ] || wrong "the service for accounts would start anew"
+}
+starts_are() { is "starts of the service for accounts" "$(wc -l < "$here/launchd/accounts-starts" | tr -d ' ')" "$1"; }
 instead sysctl 'case "$2" in hw.memsize) echo 137438953472 ;; hw.ncpu) echo 20 ;; kern.maxproc) echo 16000 ;; *) echo 1 ;; esac'
 # So far, nobody has asked for them.
 no_accounts
@@ -277,12 +282,16 @@ says "There can be 20 sandboxes directly on this Mac. Together, those that run g
 says "half of the 128 GB here without the 31 GB that Docker may use, and half of the 20 cores"
 says "press \"Turn on\" at"
 accounts_are 1.2.4
-cmp -s "$accounts_unit" "$here/launchd/accounts" || wrong "the service for accounts doesn't run"
+accounts_run
+starts_are 1
 is "settings" "$(grep -v '^#' "$accounts_settings" | grep . | tr '\n' ';')" "worker = $(id -u);folder = /private/var/swarm-sandboxes;most-accounts = 20;\
 all-memory = 49507;all-processes = 8000;all-processors = 1000;"
 sed -i '' 's/^most-accounts = 20/most-accounts = 7/' "$accounts_settings"
 works '' --macos-sandboxes
 says "stay as they are: $accounts_settings"
+starts_are 1
+fails "not only its sandboxes directly on this Mac" '' --remove --macos-sandboxes
+is_at 1.2.4
 
 step "a version that doesn't start"
 version 1.2.5 broken
@@ -313,14 +322,31 @@ rm "$here/server-away"
 says "The program for sandboxes directly on this Mac has the worker's version now."
 accounts_are 1.2.7
 grep -q '^most-accounts = 7' "$accounts_settings" || wrong "the settings for accounts were changed"
-cmp -s "$accounts_unit" "$here/launchd/accounts" || wrong "the service for accounts doesn't run"
+accounts_run
+# Only another file of the service needs that, because launchd starts the program for each connection.
+starts_are 1
+echo "<!-- older -->" >> "$accounts_unit"
+touch "$here/launchd/accounts-stay"
+fails "macOS doesn't start the program for its sandboxes" ''
+starts_are 1
+rm "$here/launchd/accounts-stay"
+works ''
+accounts_run
+starts_are 2
+# Something ended an update between stopping and starting.
+rm "$here/launchd/accounts"; touch "$lib/accounts-start"
+works ''
+accounts_run
+starts_are 3
 # Whoever turns it off keeps it off until they ask again.
 rm "$here/launchd/accounts"; echo older > "$accounts"
 works ''
+says "is turned off, and stays off"
 accounts_are 1.2.7
 [ ! -e "$here/launchd/accounts" ] || wrong "the service for accounts was turned on again"
 works '' --macos-sandboxes
-[ -e "$here/launchd/accounts" ] || wrong "the service for accounts wasn't turned on again"
+accounts_run
+starts_are 4
 
 step "changes that somebody made"
 sed -i '' 's|<integer>90<|<integer>91<|' "$unit"
@@ -360,8 +386,11 @@ fails "can't say which version it has" 'right
 is_at 1.2.7
 # It never gets a newer one than the server, and nobody types the code twice.
 echo 1.2.7 > "$here/server-version"
+rm "$here/launchd/accounts"
 works 'right
 ' $server --join-again --no-tools
+# Nobody typed --macos-sandboxes, so the other version doesn't get it either.
+[ ! -e "$here/launchd/accounts" ] || wrong "the service for accounts was turned on again"
 says "The server has version 1.2.7, and this program has 1.2.8."
 says "The worker has version 1.2.7."
 is_at 1.2.7
@@ -375,6 +404,11 @@ says "nobody can use them any more: 1 in containers"
 is_at 1.2.7
 rm "$here/containers/one"
 echo "the server has removed this host" >> "$log"
+(umask 077 && mkdir -p "$state/accounts/sandboxes/host-1/one")
+fails "0 in containers, and 1 directly on this computer" 'no
+' --remove
+is_at 1.2.7
+rm -r "$state/accounts/sandboxes/host-1/one"
 # Older images of swarm-tools: one that nothing uses, one that a sandbox uses, one that somebody gave a name, and one that is gone.
 old_tools() {
   for one in free used; do echo 0 > "$here/images/sha256_$one"; done
@@ -426,6 +460,6 @@ says "docker image rm swarm-tools sha256:free sha256:used sha256:named sha256:go
 
 step "what ran as root"
 cut -d ' ' -f 1,2 "$here/as-root" | sed "s|$here|…|" | sort | uniq -c
-! grep -vE '^(mkdir|chmod|chown|install|cp|mv|ln|rm|launchctl) ' "$here/as-root" || wrong "something else ran as root"
+! grep -vE '^(mkdir|touch|chmod|chown|install|cp|mv|ln|rm|launchctl) ' "$here/as-root" || wrong "something else ran as root"
 is "left in the folder for temporary files" "$(ls "$here/tmp")" swarm-worker.host
 echo "All of it works."

@@ -66,6 +66,8 @@ asked_for_tools=$tools
 [ -n "$server" ] || [ -z "$fingerprint$ca_file$again" ] ||
   fail "The server's address is missing. Copy the whole command from the host's page."
 [ -z "$remove" ] || [ -z "$server" ] || fail "--remove needs no address."
+[ -z "$remove" ] || [ -z "$macos_sandboxes" ] || fail "--remove takes the whole host away, and not only its sandboxes directly on this Mac. To stop only
+those, press \"Turn off\" on the host's page. Nothing was changed."
 case $ca_file in "" | /*) ;; *) ca_file=$from/$ca_file ;; esac
 [ -z "$ca_file" ] || [ -r "$ca_file" ] || fail "Can't read $ca_file."
 
@@ -152,7 +154,7 @@ To leave that swarm for this one, run the same command again with --join-again."
   # The worker looks closely at who answers. This is only so that nobody waits in vain.
   ! command -v curl >/dev/null || curl -ks --noproxy '*' -m 15 -o /dev/null "$server/api/status" ||
     fail "The server doesn't answer at $server. Check the address, and whether both computers are in
-the same network. Nothing was changed."
+the same network. Nothing was changed.${no_answer-}"
 }
 
 host_id() {
@@ -233,7 +235,8 @@ work with. Nothing was changed. Update the server first, and then run the same c
   let_another
   set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again}
   [ -n "$asked_for_tools" ] || set -- "$@" --no-tools
-  [ -z "$macos_sandboxes" ] || set -- "$@" --macos-sandboxes
+  # Only if somebody typed it. The other one sees by itself what is here.
+  [ -z "${asked_for_accounts-}" ] || set -- "$@" --macos-sandboxes
   result=0
   printf '%s\n' "$typed" | "$SWARM_PROGRAM" host-of "$wanted" "$@" || result=$?
   exit "$result"
@@ -374,16 +377,18 @@ confirm_removal() {
   else
     left="an unknown number, because Docker doesn't answer,"
   fi
+  # The worker has a folder for each, until all of its files are gone.
+  direct=$(as_host ls "$state/accounts/sandboxes/$id" 2>/dev/null | grep -c . || :)
   last=$(last_words 1000 | grep -E ' online |removed this host' | tail -n 1)
   case $last in *"removed this host"*) removed=yes ;; *) removed= ;; esac
-  if [ -n "$removed" ] && [ "$left" = 0 ]; then return 0; fi
+  if [ -n "$removed" ] && [ "$left" = 0 ] && [ "$direct" = 0 ]; then return 0; fi
   if [ -n "$removed" ]; then
-    echo "The host was removed in the swarm, and its worker still deletes sandboxes: $left are left. Better wait a
-minute, and run this again."
+    echo "The host was removed in the swarm, and its worker still deletes sandboxes: $left in containers, and
+$direct directly on this computer. Better wait some minutes, and run this again."
   else
     echo "This host still belongs to the swarm. First press \"Remove\" on its page, while the worker runs, because the
 worker then deletes its sandboxes. Without that, they stay on this computer with people's files, and
-nobody can use them any more: $left in containers, and those in virtual machines or directly on it."
+nobody can use them any more: $left in containers, $direct directly on it, and those in virtual machines."
   fi
   printf 'To remove the worker anyway, type remove: '
   read -r answer || answer=
@@ -483,7 +488,7 @@ is gone, add the host again. Then run the command that you see there, with --joi
   switched='' now=$new new=
   # The older versions, and what somebody put there by hand before.
   for file in "$place"/*; do
-    case ${file##*/} in "$now" | swarm-worker | tools-before) ;; *) as_root rm -rf "$file" ;; esac
+    case ${file##*/} in "$now" | swarm-worker | tools-before | accounts-start) ;; *) as_root rm -rf "$file" ;; esac
   done
   echo
   if wait_until_online 1; then echo "This host is online. The worker starts with the computer."; fi

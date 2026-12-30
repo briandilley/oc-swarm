@@ -278,9 +278,9 @@ fn not_reached(error: anyhow::Error) -> anyhow::Error {
          in web settings, which says how to recognize the server"
     // Only macOS has this number for it. It says the same if it keeps a program out of the local network.
     } else if said.contains("(os error 65)") {
-        "macOS finds no way to the server. Either nothing answers at that address, or macOS doesn't \
-         let this app into your network. Open System Settings, \"Privacy & Security\", \"Local \
-         Network\", and turn on the app that you typed this in, such as Terminal. Then run the same \
+        "macOS finds no way to the server. Check the address first. If you didn't type this in Terminal, \
+         but in another app such as iTerm, macOS may keep that out of your network. Open System \
+         Settings, \"Privacy & Security\", \"Local Network\", and turn on that app. Then run the same \
          command again. The code wasn't used, so it still works until its hour is over"
     } else {
         "can't reach the server"

@@ -9,8 +9,8 @@ accounts=$here/launchd/accounts
 case "$*" in
   # That one only waits for the worker, so there is nothing to start. This keeps what it was started with.
   "print system/swarm-accounts") exec test -e "$accounts" ;;
-  "bootstrap system "*/swarm-accounts.plist) [ -n "${AS_ROOT-}" ] && [ ! -e "$accounts" ] && exec cp "$3" "$accounts"; exit 5 ;;
-  "bootout system/swarm-accounts") [ -n "${AS_ROOT-}" ] && exec rm "$accounts"; exit 5 ;;
+  "bootstrap system "*/swarm-accounts.plist) [ -n "${AS_ROOT-}" ] && [ ! -e "$accounts" ] && echo >> "$accounts-starts" && exec cp "$3" "$accounts"; exit 5 ;;
+  "bootout system/swarm-accounts") [ -n "${AS_ROOT-}" ] && [ ! -e "$accounts-stay" ] && exec rm "$accounts"; exit 5 ;;
   "enable system/swarm-accounts") [ -n "${AS_ROOT-}" ]; exit ;;
   "print system/swarm-worker")
     [ -d "$service" ] || { echo 'Could not find service "swarm-worker" in domain for system' >&2; exit 113; }

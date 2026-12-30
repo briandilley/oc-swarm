@@ -17,6 +17,9 @@ accounts_settings=/etc/swarm-accounts.conf
 accounts_log=/Library/Logs/swarm-accounts.log
 # With its real name, because the program follows no link, and /var is one.
 accounts_folder=/private/var/swarm-sandboxes
+no_answer="
+macOS can also keep an app out of your network. If you didn't type this in Terminal, but in another app such as iTerm, open System
+Settings, \"Privacy & Security\", \"Local Network\", and turn on that app."
 # Before commands of the worker that people type. With it, the worker couldn't read what they save.
 sudo=''
 
@@ -320,8 +323,20 @@ install_accounts() {
     plutil -lint -s "$out/accounts.plist" || fail "The worker runs, but this version has nothing for sandboxes directly on this Mac."
   runs=
   ! launchctl print system/swarm-accounts >/dev/null 2>&1 || runs=yes
-  same=
+  # Exists while the service has to start anew, so that an update makes up for what ended in the middle.
+  accounts_start=$place/accounts-start
+  same= starts=
   if cmp -s "$place/$now/swarm-accounts" "$accounts_program" && cmp -s "$out/accounts.plist" "$accounts_unit"; then same=yes; fi
+  # launchd starts the program for each connection, so a new one needs nothing. Only the service's file is read once.
+  # If somebody has turned it off, it stays off, unless they ask for it now.
+  if [ -e "$accounts_start" ]; then
+    starts=yes
+  elif [ -n "$runs" ]; then
+    cmp -s "$out/accounts.plist" "$accounts_unit" || starts=yes
+  elif [ -n "$asked_for_accounts" ]; then
+    starts=yes
+  fi
+  [ -z "$starts" ] || as_root touch "$accounts_start" || fail "The worker runs, but nothing can be written into $place. $again_with"
   if [ ! -f "$accounts_settings" ]; then
     write_accounts_settings || fail "The worker runs, but the settings for its sandboxes can't be written, as it says above. $again_with"
   elif [ -n "$asked_for_accounts" ]; then
@@ -338,10 +353,12 @@ The settings for sandboxes directly on this Mac stay as they are: $accounts_sett
       fail "The worker runs, but the program for its sandboxes can't be installed, as it says above. $again_with"
     [ -n "$asked_for_accounts" ] || echo "The program for sandboxes directly on this Mac has the worker's version now."
   fi
-  # Sandboxes go on meanwhile. If somebody has turned it off, it stays off, unless they ask for it now.
-  if [ -z "$same" ] && [ -n "$runs" ] || { [ -z "$runs" ] && [ -n "$asked_for_accounts" ]; }; then
-    stop_accounts && as_root launchctl enable system/swarm-accounts && as_root launchctl bootstrap system "$accounts_unit" ||
+  if [ -n "$starts" ]; then
+    stop_accounts && as_root launchctl enable system/swarm-accounts && as_root launchctl bootstrap system "$accounts_unit" &&
+      as_root rm "$accounts_start" ||
       fail "The worker runs, but macOS doesn't start the program for its sandboxes, as it says above. $again_with"
+  elif [ -z "$runs" ]; then
+    echo "The program for sandboxes directly on this Mac is turned off, and stays off. To turn it on: $do_host --macos-sandboxes"
   fi
   [ -z "$asked_for_accounts" ] || echo "This Mac can have sandboxes directly on it now. To allow that, open the host's page, and press \"Turn on\" at
 \"Sandboxes directly on this host\"."
