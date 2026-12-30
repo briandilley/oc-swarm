@@ -247,6 +247,17 @@ test("only the right answer signs in, and only once", async () => {
   assert.match((await daemon.finish(WORK_PLAN, other)).problem, /isn't open any more/)
 })
 
+test("an address without its end only fails once", async () => {
+  // Its last part is what OpenAI issued to this person. Any other text would look the same here.
+  const whole = openai.signIn((await daemon.begin(HOME_PLAN)).address, RILEY)
+  assert.match((await daemon.finish(HOME_PLAN, whole.slice(0, -5))).problem, /didn't accept/)
+  // Like the first link, or OpenCode would refuse it for a new account.
+  const { address } = await daemon.begin(HOME_PLAN)
+  assert.equal(new URL(address).searchParams.get("client_id"), "dynamic_agent_client")
+  assert.equal((await daemon.finish(HOME_PLAN, openai.signIn(address, RILEY))).problem, undefined)
+  await daemon.plan(HOME_PLAN, signedIn)
+})
+
 test("nobody is signed in without agreeing", async () => {
   assert.match((await daemon.signIn(HOME_PLAN, RILEY, { declines: true })).problem, /didn't allow this/)
   const without = await daemon.signIn(HOME_PLAN, RILEY, { scope: "openid profile email" })
