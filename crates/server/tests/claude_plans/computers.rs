@@ -182,8 +182,10 @@ async fn each_computer_has_a_login_and_a_limit_of_its_own() {
     assert_eq!(page.end().await, Some(json!({ "exit": 0 })));
     place.prompt(&there, who).await;
     place.hears(&there, "again heard").await;
-    let alone = riley.post(&format!("{path}/own"), json!({ "name": "Mine" }));
-    let reason = refused(alone.await, StatusCode::CONFLICT).await;
+    let alone = riley
+        .post(&format!("{path}/own"), json!({ "name": "Mine" }))
+        .await;
+    let reason = refused(alone, StatusCode::CONFLICT).await;
     assert!(reason.contains("the only computer"), "{reason}");
 
     // Nobody can compare these, so the server believes Riley that they are the same account.
