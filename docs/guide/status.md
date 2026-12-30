@@ -45,6 +45,8 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 - **An agent in the swarm with a real AI.** That goes for API keys, for Claude and ChatGPT plans, and for shared local models
 - Connecting a real GitHub account
+- Installing system packages in a sandbox. Our tests install a package of their own. Real ones of Debian, Alpine and Fedora were tried in
+  containers with the same rights on Linux, but not in the swarm, and not on a Mac
 - Moving a server to another computer with a backup. Our tests do that with real servers and Docker, but on one computer
 - Going back by itself if a new version of the server or of a host can't start. These versions were made up for the test
 - Updates of the plugin from GitHub. They were tested with a stand-in for GitHub on the same computer

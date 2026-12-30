@@ -19,7 +19,8 @@ It also shows whether your npm and `gh` logins in the sandbox still work, and le
 If it can't tell, it says so, and the login may still work. For any other tool, open a terminal.
 
 All your sessions on the machine can work in this sandbox, each in a folder of its own with its own
-copy of the code. Tools that you install and sign-ins such as `gh` are then there for every session.
+copy of the code. Tools that you install and sign-ins such as `gh` are then there for every session. In containers, you and your agents
+can also [install system packages](hosts.md#let-agents-install-system-packages), unless an administrator turned that off.
 
 **The folders only keep work apart. They don't protect it.** Code that one session runs can read
 and change the files of your other sessions there, and use everything you signed in to. For code
@@ -31,7 +32,7 @@ need one for longer, choose **Keep running** on the page of the sandbox.
 
 **Reset** replaces your sandbox with a new, empty one. The page first lists the sessions that
 work in it and what they haven't committed or pushed. It doesn't list files that Git ignores,
-such as `.env`, but those go too, with your sign-ins, installed tools and settings there. You
+such as `.env`, but those go too, with your sign-ins, installed tools, system packages and settings there. You
 can still read those sessions, but they can't go on. To use a changed image or size of the
 machine, reset your sandbox.
 

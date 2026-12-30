@@ -17,7 +17,8 @@ New here? **[Set up a swarm, step by step](setup.md)** goes from an empty comput
 - [The server](server.md): start it, open it to others, and all settings
 - [Use a domain](domain.md): certificates, proxies and previews
 - [People and access](people.md): accounts, groups, passkeys, a sign-in service, usage and the audit log
-- [Hosts and machines](hosts.md): add computers, choose networks and limits
+- [Hosts and machines](hosts.md): add computers, choose networks and limits, and
+  [let agents install system packages](hosts.md#let-agents-install-system-packages)
   - [Virtual machines](virtual-machines.md)
   - [Use a Mac as a host](mac.md)
   - [Sandboxes directly on a host](directly-on-a-host.md)

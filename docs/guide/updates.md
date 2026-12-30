@@ -21,6 +21,11 @@ as long as all of that is shorter than the outage limit of their host, which is 
 first update from one of those also downloads their part, about 135 MB, and opens port 28088 if you have no domain. It says so once.
 To turn that off, see [OpenCode Mobile](phone.md#turn-it-off). If you turned it off before, it stays off.
 
+**Agents can install system packages now,** in containers. From `0.1.0-beta.12` or before, sandboxes stay as they are, and **the next time
+someone resets theirs, agents are root in it.** The same goes for each new one. That is weaker than before: if you rely on containers to keep people
+apart who don't trust each other, switch off **System packages** on each machine's page right after the server's update, before you update the hosts, or
+use virtual machines. [Let agents install system packages](hosts.md#let-agents-install-system-packages) says more.
+
 If something ends it, such as a power cut, run it again, or run `oc-swarm server`. Both bring back a server with all data.
 
 **The backup** goes to the folder in the setting `SWARM_BACKUP_FOLDER`. Without that, it is on the server's own disk, and the newest three stay

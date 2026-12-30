@@ -117,6 +117,9 @@ People don't choose a host, but one of its **machines**, such as "Linux containe
 
    ![Docker, with the image swarm-tools](../pictures/setup-machine-sandboxes.png)
 
+   Agents can then install system packages in their sandboxes. If people who don't trust each other share this machine,
+   [turn that off or use virtual machines](hosts.md#let-agents-install-system-packages).
+
 3. Next to **Network**, press **Choose**. With **Normal network**, most things work at once, but sandboxes also reach your home network.
    With **Through the proxy**, they only reach [the sites that you approve](hosts.md#choose-how-sandboxes-connect). The list has the usual ones already.
 

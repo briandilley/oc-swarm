@@ -197,6 +197,9 @@ flowchart TB
   everything it asks. The daemon finds a session's commands by the session's ID, so it never
   ends those of another.
 - Folders don't protect anything. Everything in a sandbox runs as the same user.
+- In containers, that user is root, unless an administrator turned that off for the machine or the sandbox is older. It has
+  eight rights, which are enough to install packages. The server says what a new sandbox gets, the container has it as a
+  label, and the worker reports it back. See [ADR 0071](adr/0071-agents-are-root-in-their-containers.md).
 - The workspace is `/workspace` in containers and virtual machines. The host's worker says where it
   is, and the sandbox helper tells the daemon that and where the home folder is. Work that runs
   directly on a host can't have its folders at such places, because everybody there shares them.
@@ -235,8 +238,8 @@ flowchart LR
 - Programs don't have to know the proxy. Each sandbox has a network device whose other end is our
   helper, which asks the worker by name. The worker decides the same way for both. In a virtual
   machine, the first process makes the device. For a container, another one of ours does, which
-  lives for about half a second. See
-  [ADR 0052](adr/0052-programs-connect-without-knowing-the-proxy.md).
+  lives for about half a second. Root in a container can take the device from our helper, which opens no
+  other site to it. See [ADR 0052](adr/0052-programs-connect-without-knowing-the-proxy.md).
 - Agent daemons always use the proxy, whatever their owner's machine has, and get no device. For one directly on a Mac, which no
   Mac offers yet, the helper opens a port instead of the socket, and has macOS close everything else.
 - Every start sets the network anew. The worker compares what each sandbox has with what its

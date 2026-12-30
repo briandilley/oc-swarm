@@ -73,8 +73,8 @@ nobody can make a new one, and the form says which.
 ## The image with tools
 
 Sandboxes start from an image. `swarm-tools` has Git and GitHub's `gh`. Any other image works too, such as `debian:stable`, but
-sessions can only start from a repository if it has Git and `ca-certificates`. To add what your projects need, make one on the host
-that starts from it:
+sessions can only start from a repository if it has Git and `ca-certificates`. Agents can [install more by themselves](#let-agents-install-system-packages),
+but a reset deletes that. To have what your projects need in every sandbox from the start, make an image on the host that starts from it:
 
 ```sh
 docker build -t team-tools - <<'END'
@@ -97,10 +97,43 @@ docker tag swarm-tools swarm-tools:before && docker image rm swarm-tools && oc-s
 
 Yours then stays until you delete it. Once no sandbox uses it any more, you can do that with `docker image rm swarm-tools:before`.
 
-Everything in a sandbox runs as the user with the number 1000. If the image has no name for it, it
-is called `agent`. Otherwise its name stays, but its home folder becomes `/home/agent`, which is
-also what `HOME` says. Programs that ask for the user's home, such as `ssh`, then no longer find
-what the image keeps in the old one, such as `.ssh`. Put that in `/home/agent` in your image.
+Everything in a container runs as root, or as the user with the number 1000 if you turned **System packages** off. In virtual machines, it is
+always 1000. If the image has no name for that one, it is called `agent`. The home folder is `/home/agent` for both, which is also what `HOME`
+says. Programs that ask for the user's home, such as `ssh`, then don't find what the image keeps in another one, such as `/root/.ssh`. Put
+that in `/home/agent` in your image. If you may turn the switch off later, also give those files to user 1000.
+
+## Let agents install system packages
+
+In containers, agents are root, so they can install what a project needs, such as with `apt-get install`, `apk add` or `dnf install`. You
+can too, in a terminal of your sandbox. `sudo` isn't needed. Packages stay while the sandbox sleeps, and after a restart of the host or an update. **Reset**
+deletes them. They count as disk space of the sandbox, like all its files.
+
+**This makes containers weaker.** Root in a container has only the rights that installing needs, and can't reach files, devices or Docker of the host, or other
+sandboxes. But all of them share the host's Linux. Whoever finds a mistake in that or in Docker can then do more on the host than an
+ordinary user. So:
+
+- **For people who don't trust each other, use [virtual machines](virtual-machines.md).** Agents can't install system packages there. Put
+  those in [the image](virtual-machines.md).
+- **Keep Linux and Docker on the host up to date.**
+- **If this Docker only runs the swarm,** its [user namespaces](https://docs.docker.com/engine/security/userns-remap/) help too. Root in a
+  container is then an ordinary user on the host. Docker starts with no images and containers after that, so turn it on before you
+  add the host.
+
+**To turn it off,** switch off **System packages** on the machine's page. Sandboxes that agents make from then on have an ordinary user. Those
+with root keep it until their owner resets them, and the page says how many there are. Sandboxes from before `0.1.0-beta.13` also stay as
+they were until a reset.
+
+Some things to know about it:
+
+- **Through the proxy,** packages can only come from sites on its list. New machines have the servers of Debian, Ubuntu and Alpine there. Fedora's
+  aren't, because it sends people on to many others. Add one of those and use only that, or allow the public internet.
+- `swarm-tools` also gets `gh` from `cli.github.com`. If that isn't on the list, `apt-get update` warns about it, and everything else
+  still works.
+- **Some programs refuse to run as root.** Start the server of PostgreSQL as its own user, such as with `runuser -u postgres`. Chromium needs `--no-sandbox`.
+- `tar` as root keeps the owners from the archive. To have your own instead, add `--no-same-owner`.
+- **If programs say that they can't watch files** or have "too many open files", many sandboxes share the host's limit for that. As root on the
+  host, raise it: `echo fs.inotify.max_user_instances=1024 > /etc/sysctl.d/90-swarm.conf && sysctl --system`.
+- `ping` and other programs that send packets of their own don't work, because root here has no right for that.
 
 ## Choose how sandboxes connect
 
