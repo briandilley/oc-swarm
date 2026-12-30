@@ -83,5 +83,5 @@ connects and the ports of devices. We only tried once what Traefik passes on.
 - An installation without the setting stays as it is, also after an upgrade.
 - If an upgrade fails, the version from before may not know the setting. It then starts without previews, and
   `deploy/start` says so.
-- If nothing arrives from the browser within ten seconds, the sandbox's page says which name and ports to check.
+- If nothing arrives from the browser within ten seconds, the page that opened the preview says which name and ports to check.
 - After a renewal, a certificate without the previews' name doesn't stop the server. Its log says so.

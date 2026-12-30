@@ -101,6 +101,18 @@ for (const { kind, image, file, settings } of kinds) {
       })
       expect(seen).toEqual({ live: "hello", first: "data: first\n\n", upload: "5000000" })
       await tab.close()
+      // The same next to a session.
+      await page.goto(swarm.url)
+      const inside = await riley.inside(sandbox, page)
+      const works = await inside.evaluate(async () => {
+        const socket = new WebSocket(`wss://${location.host}/live`)
+        const live = new Promise((done) => {
+          socket.onmessage = ({ data }) => done(data)
+          socket.onerror = () => done("refused")
+        })
+        return [(await fetch("/seen")).status, await live]
+      })
+      expect(works).toEqual([200, "hello"])
       await page.close()
     })
 
@@ -135,12 +147,14 @@ for (const { kind, image, file, settings } of kinds) {
       const { origin, port } = new URL(page.url())
       const other = `https://${names.previews}:${PORTS.find((one) => `${one}` !== port)}`
       const cookie = async (url: string) => (await riley.context.cookies(url)).filter(({ name }) => name.startsWith("__Host-")).map(({ name, value }) => `${name}=${value}`)
-      const [signIn, preview] = [await cookie(swarm.url), await cookie(origin)]
-      expect([signIn.length, preview.length]).toEqual([1, 1])
+      const [signIn, both] = [await cookie(swarm.url), await cookie(origin)]
+      const inside = both.filter((one) => one.startsWith("__Host-preview-inside="))
+      const preview = both.filter((one) => !inside.includes(one))
+      expect([signIn.length, preview.length, inside.length]).toEqual([1, 1, 1])
       const server = { ip: address ?? "127.0.0.1", port: `${swarm.port}`, plain: true }
       const all: Record<string, number | undefined> = {}
       for (const [host, url] of Object.entries({ swarm: swarm.url, preview: origin, other })) {
-        for (const [who, cookies] of Object.entries({ nobody: [], riley: signIn, viewer: preview, both: [...signIn, ...preview] })) {
+        for (const [who, cookies] of Object.entries({ nobody: [], riley: signIn, viewer: preview, inside, both: [...signIn, ...preview] })) {
           for (const path of ["/seen", "/api/people"]) {
             const headers = { cookie: cookies.join("; ") }
             const through = { ip: "127.0.0.1", port: `${proxy.ports.get(Number(new URL(url).port || 443))}` }
@@ -150,7 +164,7 @@ for (const { kind, image, file, settings } of kinds) {
           }
         }
       }
-      // Only the right cookie at the right host.
+      // Only the right cookie at the right host. The one for the swarm's page needs a browser that says where it asks from.
       const opens = Object.entries(all).filter(([, status]) => status === 200)
       expect(opens.map(([what]) => what)).toEqual([
         "swarm /api/people riley",

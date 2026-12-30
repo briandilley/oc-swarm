@@ -46,6 +46,10 @@ case $all in
       "Set-Cookie: preview=planted; Path=/" "Set-Cookie:  PREVIEW =planted" \
       "Cache-Control: max-age=31536000, immutable" "Alt-Svc: h3=\"evil.test:443\"" \
       "Service-Worker-Allowed: /" "Connection: X-Secret" "X-Secret: 1" "" ok ;;
+  "GET /framed "*)
+    say "HTTP/1.1 200 OK" "Content-Length: 2" "X-Frame-Options: DENY" \
+      "Content-Security-Policy: img-src *; frame-ancestors 'none'" \
+      "Set-Cookie: preview-inside=planted; Path=/" "" ok ;;
   "GET /away "*) say "HTTP/1.1 302 Found" "Location: http://localhost:3000/next?a=b" "Content-Length: 0" "" ;;
   "GET /trick "*) say "HTTP/1.1 302 Found" "Location: http://localhost:3000//evil.test/" "Content-Length: 0" "" ;;
   "GET /nonsense "*) echo nonsense ;;
@@ -99,11 +103,18 @@ struct Preview {
 }
 
 async fn ask(by: &Browser, sandbox: &str, port: u16) -> (String, String) {
+    ask_for(by, sandbox, json!({ "port": port })).await
+}
+
+async fn ask_for(by: &Browser, sandbox: &str, what: Value) -> (String, String) {
     let path = format!("{sandbox}/previews");
-    let answer = done(by.post(&path, json!({ "port": port })).await).await;
+    let answer = done(by.post(&path, what).await).await;
     let text = |name: &str| answer[name].as_str().unwrap().to_owned();
     (text("id"), text("url"))
 }
+
+/// What browsers say when a page shows another one inside it.
+const INSIDE: [(&str, &str); 2] = [("sec-fetch-mode", "navigate"), ("sec-fetch-dest", "iframe")];
 
 impl Preview {
     async fn open(by: &Browser, sandbox: &str, port: u16) -> Self {
@@ -129,6 +140,38 @@ impl Preview {
             origin: origin.into(),
             id,
             cookie: cookie.split(';').next().unwrap().into(),
+        }
+    }
+
+    /// Inside the swarm's page, next to a session.
+    async fn open_inside(by: &Browser, sandbox: &str, port: u16) -> Self {
+        let (id, url) = ask_for(by, sandbox, json!({ "port": port, "embedded": true })).await;
+        let client = Client::builder().redirect(Policy::none());
+        let client = client.build().unwrap();
+        let (origin, _) = url.split_once("/.swarm-preview/").unwrap();
+        let get = async |url: &str, site: &str| {
+            let request = client.get(url).header("sec-fetch-site", site);
+            let request = INSIDE
+                .iter()
+                .fold(request, |all, (name, value)| all.header(*name, *value));
+            request.send().await.unwrap()
+        };
+        let first = get(&url, "cross-site").await;
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(ancestors(&first), format!("'self' {}", by.url));
+        let next = first.headers()["refresh"].to_str().unwrap();
+        let next = next.strip_prefix("0; url=").unwrap();
+        let next = get(&format!("{origin}{next}"), "same-origin").await;
+        assert_eq!(next.status(), StatusCode::SEE_OTHER);
+        let cookie = next.headers()["set-cookie"].to_str().unwrap();
+        for part in ["HttpOnly", "Secure", "SameSite=None", "Partitioned"] {
+            assert!(cookie.split("; ").any(|one| one == part), "{cookie}");
+        }
+        Self {
+            origin: origin.into(),
+            id,
+            cookie: cookie.split(';').next().unwrap().into(),
+            client,
         }
     }
 
@@ -183,6 +226,18 @@ impl Preview {
         assert_eq!(answer.status(), StatusCode::FORBIDDEN);
         assert!(answer.text().await.unwrap().contains("preview is closed"));
     }
+}
+
+/// Which pages a browser lets show this answer inside them.
+fn ancestors(answer: &Response) -> String {
+    let policies = answer.headers().get_all("content-security-policy");
+    let rules = policies
+        .iter()
+        .flat_map(|one| one.to_str().unwrap().split(';'));
+    let mut all = rules.filter_map(|rule| rule.trim().strip_prefix("frame-ancestors "));
+    let only = all.next().expect("anyone may show this inside").to_owned();
+    assert_eq!(all.next(), None);
+    only
 }
 
 async fn end((mut quiet, mut endless): (TcpStream, Response)) {
@@ -439,6 +494,134 @@ async fn a_hostile_preview_stays_alone() {
         );
     }
     riley.json(&sandbox).await;
+}
+
+#[tokio::test]
+async fn only_the_swarms_page_shows_a_preview_inside() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    let swarm = format!("'self' {}", riley.url);
+    let page = reqwest::get(&riley.url).await.unwrap();
+    let policy = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
+
+    let inside = Preview::open_inside(riley, &sandbox, 3000).await;
+    let port = inside.origin.rsplit(':').next().unwrap();
+    assert!(policy.contains(&format!("http://*:{port}")), "{policy}");
+    let is_embedded = async || {
+        let now = riley.json("/previews").await;
+        let open = &now["open"][0];
+        assert_eq!(open["id"], *inside.id);
+        (open["embedded"] == true, open["arrived"] == true)
+    };
+    // The browser may have refused the cookie, or stopped at the certificate.
+    assert_eq!(is_embedded().await, (false, false));
+
+    let own = |site: &'static str| [("sec-fetch-site", site), INSIDE[0], INSIDE[1]];
+    let answer = inside.get("/", &own("same-origin")).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(ancestors(&answer), swarm);
+    let seen = answer.text().await.unwrap();
+    let secret = inside.cookie.split_once('=').unwrap().1;
+    assert!(!seen.contains(secret), "{seen}");
+    assert_eq!(is_embedded().await, (true, false));
+    inside.echoing().await;
+
+    // The program is meant for elsewhere later, and may want nobody to show it inside there.
+    let answer = inside.get("/framed", &own("same-origin")).await;
+    assert_eq!(ancestors(&answer), swarm);
+    let headers = answer.headers();
+    assert!(!headers.contains_key("set-cookie"));
+    let mut policies = headers.get_all("content-security-policy").iter();
+    assert_eq!(policies.next().unwrap(), "img-src *");
+
+    // Browsers may send this cookie from any site, so nothing from elsewhere gets anywhere. Not
+    // even a page that shows this inside, or a click.
+    let fetch = [("sec-fetch-mode", "cors"), ("sec-fetch-dest", "empty")];
+    let picture = [("sec-fetch-mode", "no-cors"), ("sec-fetch-dest", "image")];
+    let click = [
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+    ];
+    for site in ["cross-site", "same-site"] {
+        for how in [fetch, picture, INSIDE, click] {
+            let from = [("sec-fetch-site", site), how[0], how[1]];
+            let answer = inside.get("/", &from).await;
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{from:?}");
+            assert_eq!(ancestors(&answer), "'none'");
+        }
+    }
+    // Nor does a browser that doesn't say where it comes from.
+    let answer = inside.get("/", &[]).await;
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    for origin in ["http://evil.test", "null", &riley.url] {
+        let (_, status) = inside.web_socket(origin).await;
+        assert!(status.contains("403"), "{origin}: {status}");
+        let answer = inside.get("/", &[("origin", origin)]).await;
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    }
+
+    // A tab has its own cookie, which opens nothing inside a page, and the other way round.
+    let tab = Preview::open(riley, &sandbox, 3000).await;
+    assert_eq!((&tab.id, &tab.origin), (&inside.id, &inside.origin));
+    let name = |preview: &Preview| preview.cookie.split_once('=').unwrap().0.to_owned();
+    assert_ne!(name(&tab), name(&inside));
+    assert_eq!(is_embedded().await, (true, true));
+    let answer = tab.get("/", &own("cross-site")).await;
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    let answer = tab.get("/framed", &[]).await;
+    let policies = answer.headers().get_all("content-security-policy");
+    let policies: Vec<_> = policies.iter().collect();
+    // What the program says counts there. The browser keeps to both.
+    assert_eq!(
+        policies,
+        [
+            "img-src *; frame-ancestors 'none'",
+            "frame-ancestors 'self'"
+        ]
+    );
+
+    // Each link only works where it is for, and is still good after that.
+    let what = json!({ "port": 3000, "embedded": true });
+    let (_, link) = ask_for(riley, &sandbox, what).await;
+    assert_eq!(is_embedded().await, (false, true));
+    let refused = tab.client.get(&link).send().await.unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(ancestors(&refused), swarm);
+    assert!(refused.text().await.unwrap().contains("Open in tab"));
+    let enter = link.replace("/open/", "/enter/");
+    let answer = tab.client.get(&enter).send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::GONE);
+    let request = tab.client.get(&link).header("sec-fetch-dest", "iframe");
+    let answer = request.header("cookie", &inside.cookie).send().await;
+    let answer = answer.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    // It showed this sandbox there already, so it keeps what that stored.
+    assert!(!answer.headers().contains_key("clear-site-data"));
+    // A link for a tab leaves the other one as it is.
+    let (_, tabs) = ask(riley, &sandbox, 3000).await;
+    let answer = tab.client.get(&link).header("sec-fetch-dest", "iframe");
+    assert_eq!(answer.send().await.unwrap().status(), StatusCode::OK);
+    let request = tab.client.get(&tabs).header("sec-fetch-dest", "iframe");
+    let refused = request.send().await.unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(ancestors(&refused), "'self'");
+
+    // A browser that showed another sandbox only in a tab still has to forget what is inside the page.
+    let other = ready(&home, "Other").await;
+    let next = Preview::open(riley, &other, 3000).await;
+    let answer = inside.get("/", &own("same-origin")).await;
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    let what = json!({ "port": 3000, "embedded": true });
+    let (_, link) = ask_for(riley, &other, what).await;
+    assert!(link.starts_with(&next.origin));
+    let request = next.client.get(&link).header("sec-fetch-dest", "iframe");
+    let request = request.header("cookie", format!("{}; {}", next.cookie, inside.cookie));
+    let answer = request.send().await.unwrap();
+    assert_eq!(
+        answer.headers()["clear-site-data"],
+        r#""cookies", "storage", "cache""#
+    );
 }
 
 #[tokio::test]

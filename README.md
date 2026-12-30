@@ -104,7 +104,8 @@ OpenCode is where you write code. The browser and your phone are for everything 
 
 - **On your phone:** answer an agent, read its changes, or start the next task from the sofa. Use the web page, or add the swarm
   to [OpenCode Mobile](docs/guide/phone.md) and get a notification when an agent needs you.
-- **In the browser:** look after hosts, people and access. See your development server in a preview, move files, and open a terminal.
+- **In the browser:** look after hosts, people and access. See your development server next to
+  the conversation with the agent that builds it, move files, and open a terminal.
 - **On another computer:** connect its OpenCode, and all your sessions are there.
 
 <br clear="right">

@@ -35,7 +35,7 @@ use super::{
 use crate::{
     identity::SignedIn,
     opened::NoConnection,
-    previews::{Now, OPEN, Previews, Second, Target, address_of_preview},
+    previews::{Asked, Now, OPEN, Previews, Second, Target, Within, address_of_preview},
 };
 
 const ENTER: &str = "/.swarm-preview/enter/";
@@ -78,6 +78,9 @@ async fn web_socket(_: SignedIn, upgrade: WebSocketUpgrade) -> Response {
 #[derive(Deserialize)]
 struct Open {
     port: std::num::NonZeroU16,
+    /// Inside the page that asks, instead of in a tab.
+    #[serde(default)]
+    embedded: bool,
 }
 
 async fn open(
@@ -89,11 +92,37 @@ async fn open(
     Body(open): Body<Open>,
 ) -> Result<Json<Value>, Problem> {
     let host = super::host(&headers, &uri).unwrap_or_default();
+    let asked = Asked {
+        host,
+        origin: page_that_asks(&headers, host, previews.addresses.secure),
+        within: if open.embedded {
+            Within::Swarm
+        } else {
+            Within::Tab
+        },
+    };
     let port = open.port.get();
-    let preview = previews.open(&by, sandbox, port, host).await??;
+    let preview = previews.open(&by, sandbox, port, asked).await??;
     Ok(Json(
         json!({ "id": preview.id, "url": preview.url.as_str() }),
     ))
+}
+
+/// Where the page is that asks, as its browser calls it. A proxy may hide that in the host. Only our own
+/// pages get this far.
+///
+/// It goes into a content security policy, so nothing may be in there that means something else.
+fn page_that_asks(headers: &HeaderMap, host: &str, secure: bool) -> Option<Arc<str>> {
+    let scheme = if secure { "https" } else { "http" };
+    let origin = match text(headers, "origin") {
+        "" => format!("{scheme}://{host}"),
+        origin => origin.to_owned(),
+    };
+    let (_, host) = origin.split_once("://")?;
+    let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b".-_:".contains(&byte);
+    let url = Url::parse(&origin).ok()?;
+    let is_whole = url.origin().ascii_serialization() == origin;
+    (is_whole && host.bytes().all(is_plain)).then(|| origin.into())
 }
 
 async fn close(
@@ -158,11 +187,12 @@ pub fn place(previews: Previews, n: usize) -> Router {
 }
 
 impl Place {
-    fn cookie_name(&self) -> &'static str {
-        if self.previews.addresses.secure {
-            "__Host-preview"
-        } else {
-            "preview"
+    fn cookie_name(&self, within: Within) -> &'static str {
+        match (within, self.previews.addresses.secure) {
+            (Within::Tab, true) => "__Host-preview",
+            (Within::Tab, false) => "preview",
+            (Within::Swarm, true) => "__Host-preview-inside",
+            (Within::Swarm, false) => "preview-inside",
         }
     }
 
@@ -194,24 +224,61 @@ async fn prepare(
     if place.origin(&request).is_none() {
         return elsewhere();
     }
-    place.previews.arrived(place.n, &link);
+    let cookie = |within| cookies.get(place.cookie_name(within)).map(Cookie::value);
+    let Some(looked) = place.previews.look_at_link(place.n, &link, cookie) else {
+        return say(StatusCode::GONE, LINK_USED, None);
+    };
+    let ancestors = ancestors(looked.within, looked.swarm.as_deref());
+    let refuse = |why: &str| embeddable(say(StatusCode::FORBIDDEN, why, None), &ancestors);
     if let Some(second) = &place.previews.addresses.second
         && let Err(why) = is_kept_apart(request.headers(), second)
     {
-        return say(StatusCode::FORBIDDEN, &why, None);
+        return refuse(&why);
     }
-    let cookie = cookies.get(place.cookie_name()).map(Cookie::value);
-    let Some(forget) = place.previews.look_at_link(place.n, &link, cookie) else {
-        return say(StatusCode::GONE, LINK_USED, None);
-    };
+    // Else the browser would forget and keep things in the wrong place.
+    if looked.within != shown_within(request.headers()) {
+        return refuse(match looked.within {
+            Within::Tab => "This link only works in a tab.",
+            Within::Swarm => ONLY_IN_A_TAB,
+        });
+    }
     let mut answer = say(StatusCode::OK, "Opening the preview…", Some(&link));
-    let forget = match (forget.cookies, forget.data) {
-        (true, _) => r#""cookies", "storage", "cache""#,
-        (false, true) => r#""storage", "cache""#,
-        (false, false) => return answer,
+    let forget = match (looked.forget_cookies, looked.forget_data) {
+        (true, _) => Some(r#""cookies", "storage", "cache""#),
+        (false, true) => Some(r#""storage", "cache""#),
+        (false, false) => None,
     };
-    let headers = answer.headers_mut();
-    headers.insert("clear-site-data", HeaderValue::from_static(forget));
+    if let Some(forget) = forget {
+        let headers = answer.headers_mut();
+        headers.insert("clear-site-data", HeaderValue::from_static(forget));
+    }
+    embeddable(answer, &ancestors)
+}
+
+/// Where the browser says that it shows what it asks for. Older ones say nothing, and only get tabs.
+fn shown_within(headers: &HeaderMap) -> Within {
+    match text(headers, "sec-fetch-dest") {
+        "" | "document" => Within::Tab,
+        _ => Within::Swarm,
+    }
+}
+
+/// Which pages may show a preview inside them: its own, and the swarm's if that asked for it. The browser
+/// makes sure of that.
+fn ancestors(within: Within, swarm: Option<&str>) -> String {
+    match (within, swarm) {
+        (Within::Swarm, Some(swarm)) => format!("'self' {swarm}"),
+        _ => "'self'".into(),
+    }
+}
+
+/// Lets these pages show one of our own small pages.
+fn embeddable(mut answer: Response, ancestors: &str) -> Response {
+    let policy = format!("{OWN_POLICY}; frame-ancestors {ancestors}");
+    if let Ok(policy) = policy.parse() {
+        let headers = answer.headers_mut();
+        headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    }
     answer
 }
 
@@ -241,16 +308,28 @@ async fn enter(State(place): State<Place>, Path(link): Path<String>, request: Re
     if place.origin(&request).is_none() {
         return elsewhere();
     }
-    let Some(token) = place.previews.follow_link(place.n, &link) else {
+    let within = shown_within(request.headers());
+    let Some(token) = place.previews.follow_link(place.n, &link, within) else {
         return say(StatusCode::GONE, LINK_USED, None);
     };
-    // It ends with the browser. Links and sites that sign people in lead back to a preview, so
-    // it also has to come along from other sites, but only when a person goes there.
-    let cookie = Cookie::build((place.cookie_name(), token))
+    // It ends with the browser.
+    let cookie = Cookie::build((place.cookie_name(within), token))
         .path("/")
-        .http_only(true)
-        .secure(place.previews.addresses.secure)
-        .same_site(SameSite::Lax);
+        .http_only(true);
+    let cookie = match within {
+        // Links and sites that sign people in lead back to a preview, so it also has to come along
+        // from other sites, but only when a person goes there.
+        Within::Tab => cookie
+            .secure(place.previews.addresses.secure)
+            .same_site(SameSite::Lax),
+        // Browsers send no other kind from a page inside another one. This one only comes along inside
+        // the swarm's page. Browsers that don't know `Partitioned` send it from everywhere, so
+        // `from_the_preview` doesn't rely on that.
+        Within::Swarm => cookie
+            .secure(true)
+            .same_site(SameSite::None)
+            .partitioned(true),
+    };
     let headers = [
         (header::LOCATION, "/"),
         (header::CACHE_CONTROL, "no-store"),
@@ -265,11 +344,14 @@ async fn pass_on(State(place): State<Place>, mut request: Request) -> Response {
         return elsewhere();
     };
     let cookies = CookieJar::from_headers(request.headers());
-    let cookie = cookies.get(place.cookie_name());
-    let target = cookie.and_then(|cookie| place.previews.find(place.n, cookie.value()));
+    let target = [Within::Tab, Within::Swarm].into_iter().find_map(|within| {
+        let cookie = cookies.get(place.cookie_name(within))?;
+        place.previews.find(place.n, cookie.value(), within)
+    });
     let Some(target) = target else {
         return say(StatusCode::FORBIDDEN, CLOSED, None);
     };
+    let ancestors = ancestors(target.within, target.swarm.as_deref());
     let headers = request.headers();
     if headers.contains_key("service-worker") || text(headers, "sec-fetch-dest") == "serviceworker"
     {
@@ -277,17 +359,23 @@ async fn pass_on(State(place): State<Place>, mut request: Request) -> Response {
         return refuse("Previews can't have service workers.");
     }
     let web_socket = is_web_socket(headers);
-    if !from_the_preview(&request, &origin, web_socket) {
+    if !from_the_preview(&request, &origin, web_socket, target.within) {
         return refuse("This request came from another site.");
     }
     let is_page = text(request.headers(), "sec-fetch-mode") == "navigate";
+    if is_page && target.within == Within::Swarm {
+        place.previews.is_embedded(&target);
+    }
+    let trouble = |problem: &str| embeddable(trouble(problem, is_page), &ancestors);
 
     let browser = web_socket.then(|| upgrade::on(&mut request));
-    let to_program = for_program(request, &place, target, &origin, web_socket);
-    let connection = match place.previews.connect(target).await {
+    let to_program = for_program(request, &place, &target, &origin, web_socket);
+    let connection = match place.previews.connect(&target).await {
         Ok(connection) => connection,
-        Err(NoConnection::Closed) => return say(StatusCode::FORBIDDEN, CLOSED, None),
-        Err(NoConnection::Problem(problem)) => return trouble(&problem, is_page),
+        Err(NoConnection::Closed) => {
+            return embeddable(say(StatusCode::FORBIDDEN, CLOSED, None), &ancestors);
+        }
+        Err(NoConnection::Problem(problem)) => return trouble(&problem),
     };
     let sent = async {
         let (mut program, connection) = http1::handshake(TokioIo::new(connection)).await?;
@@ -297,14 +385,11 @@ async fn pass_on(State(place): State<Place>, mut request: Request) -> Response {
     };
     let Ok(mut answer) = sent.await else {
         let port = target.port;
-        return trouble(
-            &format!("The program on port {port} gave no answer."),
-            is_page,
-        );
+        return trouble(&format!("The program on port {port} gave no answer."));
     };
     if answer.status() == StatusCode::SWITCHING_PROTOCOLS {
         let Some(browser) = browser else {
-            return trouble("The program gave an answer that makes no sense.", is_page);
+            return trouble("The program gave an answer that makes no sense.");
         };
         let program = upgrade::on(&mut answer);
         tokio::spawn(async move {
@@ -315,7 +400,13 @@ async fn pass_on(State(place): State<Place>, mut request: Request) -> Response {
             let _ = copy_bidirectional(&mut browser, &mut program).await;
         });
     }
-    for_browser(answer.map(Contents::new), &place, target, web_socket)
+    for_browser(
+        answer.map(Contents::new),
+        &place,
+        &target,
+        &ancestors,
+        web_socket,
+    )
 }
 
 /// What the program gets. It believes that someone on its own computer asks, or many development
@@ -323,7 +414,7 @@ async fn pass_on(State(place): State<Place>, mut request: Request) -> Response {
 fn for_program(
     request: Request,
     place: &Place,
-    target: Target,
+    target: &Target,
     origin: &str,
     web_socket: bool,
 ) -> Request {
@@ -386,7 +477,13 @@ fn for_program(
     Request::from_parts(parts, body)
 }
 
-fn for_browser(mut answer: Response, place: &Place, target: Target, web_socket: bool) -> Response {
+fn for_browser(
+    mut answer: Response,
+    place: &Place,
+    target: &Target,
+    ancestors: &str,
+    web_socket: bool,
+) -> Response {
     let switches = answer.status() == StatusCode::SWITCHING_PROTOCOLS;
     *answer.version_mut() = Version::HTTP_11;
     let headers = answer.headers_mut();
@@ -411,6 +508,23 @@ fn for_browser(mut answer: Response, place: &Place, target: Target, web_socket: 
         headers.insert(header::CACHE_CONTROL, ask);
         headers.remove(header::EXPIRES);
     }
+    // Who may show it is up to us. What a program says about that is meant for where it runs later,
+    // and would keep it out of the swarm's page. Browsers ignore `X-Frame-Options` next to ours.
+    if target.within == Within::Swarm {
+        let own: Vec<_> = headers
+            .get_all(header::CONTENT_SECURITY_POLICY)
+            .iter()
+            .filter_map(without_ancestors)
+            .collect();
+        headers.remove(header::CONTENT_SECURITY_POLICY);
+        for own in own {
+            headers.append(header::CONTENT_SECURITY_POLICY, own);
+        }
+    }
+    if let Ok(ours) = format!("frame-ancestors {ancestors}").parse() {
+        // Browsers keep to all of them, so this can only forbid more.
+        headers.append(header::CONTENT_SECURITY_POLICY, ours);
+    }
     let cookies: Vec<_> = headers
         .get_all(header::SET_COOKIE)
         .iter()
@@ -434,7 +548,23 @@ fn for_browser(mut answer: Response, place: &Place, target: Target, web_socket: 
     answer
 }
 
-fn is_program(url: &Url, target: Target) -> bool {
+/// The rest of a policy, or of several with commas between them.
+fn without_ancestors(policy: &HeaderValue) -> Option<HeaderValue> {
+    let is_other = |rule: &&[u8]| {
+        let name = rule.trim_ascii_start();
+        let name = name.split(u8::is_ascii_whitespace).next();
+        !name.is_some_and(|name| name.eq_ignore_ascii_case(b"frame-ancestors"))
+    };
+    let policies = policy.as_bytes().split(|byte| *byte == b',');
+    let rest = policies.map(|policy| {
+        let rules = policy.split(|byte| *byte == b';').filter(is_other);
+        rules.collect::<Vec<_>>().join(&b';')
+    });
+    let rest: Vec<_> = rest.filter(|rest| !rest.trim_ascii().is_empty()).collect();
+    (!rest.is_empty()).then(|| HeaderValue::from_bytes(&rest.join(&b',')).ok())?
+}
+
+fn is_program(url: &Url, target: &Target) -> bool {
     url.scheme() == "http"
         && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
         && url.port_or_known_default() == Some(target.port)
@@ -443,7 +573,9 @@ fn is_program(url: &Url, target: Target) -> bool {
 }
 
 fn is_ours(cookie: &[u8], place: &Place) -> bool {
-    is_called(cookie, place.cookie_name())
+    [Within::Tab, Within::Swarm]
+        .iter()
+        .any(|within| is_called(cookie, place.cookie_name(*within)))
 }
 
 fn is_the_swarms(cookie: &[u8]) -> bool {
@@ -481,7 +613,11 @@ fn is_web_socket(headers: &HeaderMap) -> bool {
 
 /// Whether the preview itself asks, or a person who goes there. Browsers send our cookie along
 /// from other ports too, where an old page of another sandbox may still be open.
-fn from_the_preview(request: &Request, origin: &str, web_socket: bool) -> bool {
+///
+/// Some send the one for the swarm's page from any site at all. So with that one, only the preview itself
+/// may ask, and a browser has to say so. Not even the swarm's page may send it there: it only leads in
+/// with a link.
+fn from_the_preview(request: &Request, origin: &str, web_socket: bool, within: Within) -> bool {
     let headers = request.headers();
     let reads = [Method::GET, Method::HEAD].contains(request.method());
     if web_socket {
@@ -489,6 +625,7 @@ fn from_the_preview(request: &Request, origin: &str, web_socket: bool) -> bool {
     }
     match text(headers, "sec-fetch-site") {
         "same-origin" | "none" => true,
+        _ if within == Within::Swarm => false,
         // Older browsers.
         "" => match headers.get(header::ORIGIN) {
             Some(from) => from == origin,
@@ -502,9 +639,14 @@ fn from_the_preview(request: &Request, origin: &str, web_socket: bool) -> bool {
     }
 }
 
-const LINK_USED: &str = "This link doesn't work any more. Open the preview again on the sandbox's \
-    page.";
-const CLOSED: &str = "This preview is closed. Open it again on the sandbox's page.";
+const LINK_USED: &str = "This link doesn't work any more. Open the preview again on the page of the \
+    session or its sandbox.";
+const CLOSED: &str =
+    "This preview is closed. Open it again on the page of the session or its sandbox.";
+const ONLY_IN_A_TAB: &str = "Your browser can't show the preview here. Choose \"Open in tab\" on the page of \
+    the session.";
+/// What our own small pages may do.
+const OWN_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'";
 
 fn elsewhere() -> Response {
     let text = "There is nothing at this address.";
@@ -522,7 +664,10 @@ async fn lost() -> Response {
 fn refuse(why: &'static str) -> Response {
     (
         StatusCode::FORBIDDEN,
-        [(header::CACHE_CONTROL, "no-store")],
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        ],
         why,
     )
         .into_response()
@@ -538,7 +683,8 @@ fn trouble(problem: &str, is_page: bool) -> Response {
     answer
 }
 
-/// A small page of our own. It may go on to where a link is followed.
+/// A small page of our own. It may go on to where a link is followed. No page can show it inside, unless
+/// it is made [`embeddable`].
 fn say(status: StatusCode, text: &str, link: Option<&str>) -> Response {
     let text = text.replace('&', "&amp;").replace('<', "&lt;");
     let page = format!(
@@ -551,15 +697,76 @@ fn say(status: StatusCode, text: &str, link: Option<&str>) -> Response {
         (header::CACHE_CONTROL, "no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-        ),
     ];
-    let mut answer = (status, headers, page).into_response();
+    let answer = (status, headers, page).into_response();
+    let mut answer = embeddable(answer, "'none'");
     let next = link.and_then(|link| format!("0; url={ENTER}{link}").parse().ok());
     if let Some(next) = next {
         answer.headers_mut().insert(header::REFRESH, next);
     }
     answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_address_gets_into_a_policy() {
+        let asks = |origin: Option<&str>, host| {
+            let mut headers = HeaderMap::new();
+            if let Some(origin) = origin {
+                headers.insert(header::ORIGIN, origin.parse().unwrap());
+            }
+            page_that_asks(&headers, host, true)
+        };
+        for own in [
+            "https://192.168.1.20:8080",
+            "http://localhost:8080",
+            "https://swarm.example.com",
+        ] {
+            assert_eq!(asks(Some(own), "proxy.test").as_deref(), Some(own));
+        }
+        // Older browsers.
+        let own = asks(None, "home.local:8080");
+        assert_eq!(own.as_deref(), Some("https://home.local:8080"));
+        for other in [
+            "null",
+            "https://*",
+            "https://*.example.com",
+            "https://a.test;script-src",
+            "https://a.test,b.test",
+            "https://a.test https://b.test",
+            "https://a.test/",
+            "data:text/html,a",
+        ] {
+            assert_eq!(asks(Some(other), "home.local"), None, "{other}");
+        }
+        assert_eq!(asks(None, ""), None);
+    }
+
+    #[test]
+    fn a_program_doesnt_choose_who_shows_it() {
+        let rest = |policy: &'static str| {
+            let rest = without_ancestors(&HeaderValue::from_static(policy));
+            rest.map(|rest| rest.to_str().unwrap().to_owned())
+        };
+        for only in [
+            "frame-ancestors 'none'",
+            " Frame-Ancestors  'self' ;",
+            "frame-ancestors",
+        ] {
+            assert_eq!(rest(only), None, "{only}");
+        }
+        assert_eq!(
+            rest("default-src 'self'; frame-ancestors 'none'; img-src *").unwrap(),
+            "default-src 'self'; img-src *"
+        );
+        assert_eq!(
+            rest("frame-ancestors 'none', script-src 'self'").unwrap(),
+            " script-src 'self'"
+        );
+        let other = "script-src 'self'; report-to frame-ancestors";
+        assert_eq!(rest(other).unwrap(), other);
+    }
 }

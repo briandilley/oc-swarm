@@ -4,47 +4,29 @@ import { useEffect, useState } from "react"
 import { request, type Sandbox, useApi, useChange } from "../api"
 import { Empty, List, Section } from "../parts"
 
-type Listening = { ports: { number: number; command: string }[]; more: boolean }
-type Previews = {
+export type Listening = { ports: { number: number; command: string }[]; more: boolean }
+export type Previews = {
   /** Not if the server uses a domain, unless previews have a name too. */
   available: boolean
   /** That name, and the server's ports for previews. */
   named?: Named
-  /** What this browser shows, all of one sandbox. */
-  open: { id: string; sandboxId: string; port: number; arrived: boolean }[]
+  /** What this browser shows, all of one sandbox. It has arrived in a tab, or is embedded next to a session. */
+  open: { id: string; sandboxId: string; port: number; arrived: boolean; embedded: boolean }[]
 }
 type Named = { name: string; ports: number[] }
-type Opened = { id: string; url: string }
+export type Opened = { id: string; url: string }
 
 /** How long a browser may take to get to a preview, in milliseconds. */
-const PATIENCE = 10_000
+export const PATIENCE = 10_000
 
 export function Ports({ sandbox }: { sandbox: Sandbox }) {
   const path = `/sandboxes/${sandbox.id}`
   const { data, error } = useApi<Listening>(`${path}/ports`)
   const previews = useApi<Previews>("/previews").data
   const [asks, setAsks] = useState<number>()
-  /** Only if the browser didn't let us open a tab. */
-  const [link, setLink] = useState<Opened>()
-  const [opened, setOpened] = useState<Opened>()
+  const tabs = useTabs(sandbox.id, () => setAsks(undefined))
+  const { show } = tabs
   const own = previews?.open.filter(({ sandboxId }) => sandboxId === sandbox.id) ?? []
-  const show = useChange(
-    async (port: number) => {
-      // Before anything else, because browsers only allow it right after a click.
-      const tab = window.open("", "_blank")
-      try {
-        const preview = await request<Opened>("POST", `${path}/previews`, { port })
-        if (!tab) return setLink(preview)
-        tab.opener = null
-        tab.location.replace(preview.url)
-        setOpened(preview)
-      } catch (error) {
-        tab?.close()
-        throw error
-      }
-    },
-    { done: () => setAsks(undefined) },
-  )
   const close = useChange((id: string) => request("DELETE", `/previews/${id}`))
 
   const listed = data?.ports ?? []
@@ -111,22 +93,7 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
         </Text>
       )}
       {previews?.available && !error && <Other open={setAsks} />}
-      {link && (
-        <Alert mt="md" title="Your browser didn't open a new tab" withCloseButton onClose={() => setLink(undefined)}>
-          <Anchor
-            href={link.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => {
-              setLink(undefined)
-              setOpened(link)
-            }}
-          >
-            Open the preview
-          </Anchor>
-        </Alert>
-      )}
-      {previews?.named && opened && <Unreachable key={opened.url} opened={opened} open={previews.open} {...previews.named} />}
+      {previews && <TabTrouble tabs={tabs} previews={previews} mt="md" />}
       <Modal opened={asks !== undefined} onClose={() => setAsks(undefined)} title={`Open a preview of port ${asks ?? ""}?`}>
         {asks !== undefined && (
           <Warning
@@ -142,6 +109,58 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
   )
 }
 
+/** Opens previews of a sandbox in tabs. */
+export function useTabs(sandbox: string, done?: () => void) {
+  /** Only if the browser didn't let us open a tab. */
+  const [link, setLink] = useState<Opened>()
+  const [opened, setOpened] = useState<Opened>()
+  const show = useChange(
+    async (port: number) => {
+      // Before anything else, because browsers only allow it right after a click.
+      const tab = window.open("", "_blank")
+      try {
+        const preview = await request<Opened>("POST", `/sandboxes/${sandbox}/previews`, { port })
+        if (!tab) return setLink(preview)
+        tab.opener = null
+        tab.location.replace(preview.url)
+        setOpened(preview)
+      } catch (error) {
+        tab?.close()
+        throw error
+      }
+    },
+    done ? { done } : {},
+  )
+  return { show, link, setLink, opened, setOpened }
+}
+
+/** What to do if a tab doesn't open, or the browser doesn't get to the preview in there. */
+export function TabTrouble(props: { tabs: ReturnType<typeof useTabs>; previews: Pick<Previews, "open"> & { named?: Named | undefined } } & Spacing) {
+  const { tabs, previews, ...spacing } = props
+  const { link, setLink, opened, setOpened } = tabs
+  return (
+    <>
+      {link && (
+        <Alert {...spacing} title="Your browser didn't open a new tab" withCloseButton onClose={() => setLink(undefined)}>
+          <Anchor
+            href={link.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => {
+              setLink(undefined)
+              setOpened(link)
+            }}
+          >
+            Open the preview
+          </Anchor>
+        </Alert>
+      )}
+      {previews.named && opened && <Unreachable key={opened.url} opened={opened} open={previews.open} spacing={spacing} {...previews.named} />}
+    </>
+  )
+}
+type Spacing = { m?: string; mt?: string }
+
 const Dimmed = ({ children }: { children: string }) => (
   <Text span size="sm" c="dimmed">
     {children}
@@ -149,7 +168,7 @@ const Dimmed = ({ children }: { children: string }) => (
 )
 
 /** Says so if the browser doesn't get to a preview. Its tab only has the browser's own error then. */
-function Unreachable({ opened, open, name, ports }: { opened: Opened; open: Previews["open"] } & Named) {
+function Unreachable({ opened, open, spacing, name, ports }: { opened: Opened; open: Previews["open"]; spacing: Spacing } & Named) {
   const [late, setLate] = useState(false)
   useEffect(() => {
     const timer = setTimeout(async () => {
@@ -161,7 +180,7 @@ function Unreachable({ opened, open, name, ports }: { opened: Opened; open: Prev
   }, [opened.id])
   if (!late || !open.some(({ id, arrived }) => id === opened.id && !arrived)) return
   return (
-    <Alert mt="md" color="yellow" title="Your browser didn't get to the preview">
+    <Alert {...spacing} color="yellow" title="Your browser didn't get to the preview">
       Nothing arrived at {new URL(opened.url).origin}. An administrator can check that {name} leads to this server, and that the proxy and the firewall
       let the ports {ports[0]} to {ports.at(-1)} through.
     </Alert>
@@ -202,7 +221,7 @@ function Other({ open }: { open: (port: number) => void }) {
   )
 }
 
-function Warning(props: { named: boolean; others: string | undefined; busy: boolean; open: () => void; cancel: () => void }) {
+export function Warning(props: { embedded?: boolean; named: boolean; others: string | undefined; busy: boolean; open: () => void; cancel: () => void }) {
   const other = useApi<Sandbox>(props.others && `/sandboxes/${props.others}`).data
   const live = useWebSockets()
   return (
@@ -214,7 +233,10 @@ function Warning(props: { named: boolean; others: string | undefined; busy: bool
         <Points.Item>The server passes it on, so whoever runs it could read along. Nothing is recorded.</Points.Item>
         <Points.Item>Don't enter a password there that you use anywhere else, also not the one for this server.</Points.Item>
         {location.protocol === "https:" && !props.named && (
-          <Points.Item>Your browser may warn you about its certificate once more, because it has an address of its own.</Points.Item>
+          <Points.Item>
+            Your browser may warn you about its certificate once more, because it has an address of its own.
+            {props.embedded && " It can only do that in a tab, so open the preview in one if it doesn't show here."}
+          </Points.Item>
         )}
       </Points>
       {props.others && (

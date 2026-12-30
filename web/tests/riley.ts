@@ -2,7 +2,7 @@ import { request as plainRequest } from "node:http"
 import { request } from "node:https"
 import { networkInterfaces } from "node:os"
 
-import { type Browser, type BrowserContext, expect, type Page } from "@playwright/test"
+import { type Browser, type BrowserContext, expect, type Frame, type Page } from "@playwright/test"
 
 import type { Swarm } from "./swarm"
 
@@ -63,6 +63,7 @@ export class Riley {
   private machine = ""
   private host = ""
   private hasNetwork = false
+  private connection = ""
 
   private constructor(
     readonly swarm: Swarm,
@@ -118,19 +119,34 @@ export class Riley {
   async sandbox(name: string) {
     const { id } = await this.send("POST", `/machines/${this.machine}/sandboxes`, { name })
     await expect.poll(async () => (await this.send("GET", `/sandboxes/${id}`)).state, { timeout: 60_000 }).toBe("running")
-    const script = `echo ${name} > /tmp/name; cat > /tmp/program <<'END'\n${PROGRAM}\nEND\nsetsid nc -lk -p 3000 -e sh /tmp/program </dev/null >/dev/null 2>&1 &`
-    const page = await this.context.newPage()
-    await page.goto(`${this.swarm.url}/sandboxes/${id}`)
-    await page.evaluate(
-      ([path, script]) => void fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ command: script }) }),
-      [`/api/sandboxes/${id}/commands`, script] as const,
-    )
-    await expect(page.getByRole("region", { name: "Ports" }).getByRole("row", { name: "3000" })).toBeVisible({ timeout: 15_000 })
+    return this.program(id, name)
+  }
+
+  /** Puts the program into a sandbox and starts it. */
+  private async program(id: string, name: string) {
     // Docker gives this computer an address in the network of a machine, once its first sandbox starts. Chrome drops all
     // connections 2 seconds later, also those of a preview.
-    if (!this.hasNetwork) await page.waitForTimeout(3000)
+    if (!this.hasNetwork) await this.page.waitForTimeout(3000)
     this.hasNetwork = true
+    await this.runs(`/sandboxes/${id}`, `echo ${name} > /tmp/name; cat > /tmp/program <<'END'\n${PROGRAM}\nEND`)
+    const page = await this.context.newPage()
+    await page.goto(`${this.swarm.url}/sandboxes/${id}`)
+    await this.serves(`/sandboxes/${id}`)
+    await expect(page.getByRole("region", { name: "Ports" }).getByRole("row", { name: "3000" })).toBeVisible({ timeout: 15_000 })
     return `/sandboxes/${id}`
+  }
+
+  /** Starts the program that listens on port 3000. */
+  serves(sandbox: string) {
+    return this.runs(sandbox, "setsid nc -lk -p 3000 -e sh /tmp/program </dev/null >/dev/null 2>&1 &")
+  }
+
+  /** Runs a command in a sandbox, and waits until it has ended. */
+  async runs(sandbox: string, command: string) {
+    await this.page.evaluate(
+      async ([path, command]) => (await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ command }) })).text(),
+      [`/api${sandbox}/commands`, command] as const,
+    )
   }
 
   async preview(sandbox: string) {
@@ -141,6 +157,30 @@ export class Riley {
     const page = await opened
     await expect(page.getByRole("heading", { name: "It works" })).toBeVisible({ timeout: 15_000 })
     return page
+  }
+
+  /** A session with an agent that has answered once. The program runs in its sandbox. */
+  async session(name: string) {
+    this.connection ||= (await this.send("POST", "/ai-connections", { name: "Work", provider: "compatible", address: "https://model.test/v1", key: "sk-secret" })).id
+    // The stand-in has no certificate.
+    this.swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1' WHERE address IS NOT NULL")
+    const { id } = await this.send("POST", "/sessions", { machineId: this.machine, aiConnectionId: this.connection, model: "test-model", text: "The shop is ready." })
+    const now = () => this.send("GET", `/sessions/${id}`)
+    await expect.poll(async () => (await now()).state, { timeout: 60_000 }).toBe("idle")
+    return { session: `/sessions/${id}`, sandbox: await this.program((await now()).sandboxId, name) }
+  }
+
+  /** Shows a preview inside a page, as the swarm's page does next to a session. */
+  async inside(sandbox: string, page: Page): Promise<Frame> {
+    const { url } = await this.send("POST", `${sandbox}/previews`, { port: 3000, embedded: true })
+    await page.evaluate((url) => {
+      document.querySelector("iframe")?.remove()
+      const frame = document.createElement("iframe")
+      frame.src = url
+      document.body.append(frame)
+    }, url)
+    await expect(page.frameLocator("iframe").getByRole("heading", { name: "It works" })).toBeVisible({ timeout: 15_000 })
+    return page.frames().find((frame) => frame.url() === `${new URL(url).origin}/`)!
   }
 
   /** Tries everything that a hostile preview could do to the swarm, and to the next sandbox. Its

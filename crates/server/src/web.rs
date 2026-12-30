@@ -455,11 +455,14 @@ async fn protect(
     let headers = response.headers_mut();
     // An answer may only add rules of its own.
     let own = headers.remove(header::CONTENT_SECURITY_POLICY);
-    // Mantine adds styles inside the page. The form that makes an app goes to GitHub.
+    // Mantine adds styles inside the page. The form that makes an app goes to GitHub. Only previews may be
+    // shown inside, next to a session.
+    let frames = previews.addresses.frame_sources();
+    let frames = frames.unwrap_or_else(|| "'none'".into());
     let policy = format!(
         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
          img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self' {}; \
-         base-uri 'none'; frame-ancestors 'none'",
+         frame-src {frames}; base-uri 'none'; frame-ancestors 'none'",
         git.origin()
     );
     if let Ok(policy) = policy.parse() {

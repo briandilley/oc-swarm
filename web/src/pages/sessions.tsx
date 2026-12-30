@@ -48,6 +48,7 @@ import { usePromptFiles } from "../prompt-files"
 import { AddFiles, FileList, pasteFiles } from "./prompt-files"
 import { ChangesButton } from "./session-changes"
 import { ItemView, Prompt } from "./session-items"
+import { BesidePreview, PreviewButton, usePreview } from "./session-preview"
 import { PlansWaiting } from "./plans"
 import { InTheWay } from "./sandboxes"
 import { QuestionCard } from "./session-questions"
@@ -634,7 +635,8 @@ function Talk({ session }: { session: OpenSession }) {
   useEffect(() => {
     if (ready) client.invalidateQueries({ queryKey: [`/sessions/${session.id}`] })
   }, [working, questions.length, ready])
-  const end = useFollowedEnd([items, waiting.length, ready, session.stoppedBecause])
+  const preview = usePreview(session)
+  const end = useFollowedEnd([items, waiting.length, ready, session.stoppedBecause, preview.showsChat, preview.showsPreview])
   // Subagents may work longer than the agent itself.
   const stopped = session.endedBecause || session.stoppedBecause
   const problem = session.problem && !isTold(session.problem, items) ? session.problem : null
@@ -642,153 +644,156 @@ function Talk({ session }: { session: OpenSession }) {
   // What it says is older than a turn that just began.
   const background = !working && session.background
   return (
-    <Page
-      title={titleOf(session)}
-      up={[{ to: "/sessions", label: "Sessions" }]}
-      action={
-        <Group gap="xs">
-          <SessionState session={session} />
-          {!session.endedBecause && !["cloning", "notCloned"].includes(session.state) && (
-            <>
-              {session.sandboxId && (
-                <Button
-                  size="xs"
-                  variant="default"
-                  component={Link}
-                  to={filesPage(session.sandboxId, session.folder, session.id)}
-                >
-                  Files
-                </Button>
-              )}
-              <ChangesButton session={session} />
-            </>
-          )}
-          <DeleteButton session={session} />
-        </Group>
-      }
-      about={
-        <>
-          {session.modelName} on {session.machineName}
-          {session.repository && (
-            <span style={{ overflowWrap: "anywhere" }}>
-              {" · "}
-              {session.repository.replace("https://", "")}
-              {session.branch && `, branch ${session.branch}`}
-            </span>
-          )}
-          {session.sandboxId && !session.endedBecause && (
-            <>
-              {" · "}
-              <Anchor component={Link} to={`/sandboxes/${session.sandboxId}`}>
-                Open its sandbox
-              </Anchor>
-              {" · "}
-              <Anchor component={Link} to={terminalsPath(session.sandboxId, session.sharesSandbox ? session.id : "")}>
-                Open a terminal
-              </Anchor>
-            </>
-          )}
-          {session.delegation && (
-            <>
-              {" · "}
-              <Anchor component={Link} to={`/plans/${session.delegation}`}>
-                Part of a plan for agents
-              </Anchor>
-            </>
-          )}
-          {session.next && (
-            <div style={{ overflowWrap: "anywhere" }}>
-              From the next prompt on: {session.next.modelName} from “{inLine(session.next.connection)}”
-            </div>
-          )}
-          {tokensOf(session.used) > 0 && <div>Used so far: {inWords(session.used)}.</div>}
-        </>
-      }
-    >
-      <Stack gap="md" role="log" aria-label="Conversation" aria-busy={busy}>
-        {!ready && items.length === 0 && <Loader size="sm" aria-label="Loading" />}
-        {items.map((item) => (
-          <ItemView key={item.id} item={item} />
-        ))}
-        {waiting.map(({ id, files, ...prompt }) => (
-          <Prompt key={id} {...wordsOf(prompt)} files={files} note="Not delivered yet" />
-        ))}
-        {/* Last, so that nobody has to look for them. */}
-        {questions.map((question) => (
-          <QuestionCard
-            key={question.id}
-            question={question}
-            session={session}
-            answered={session.answered.find(({ id }) => id === question.id)?.answer}
-          />
-        ))}
-        {ready && <Missed session={session} />}
-        {session.state === "notCloned" ? (
-          <NotCloned
-            session={session}
-            prompt={
-              waiting.find(({ message }) => !message) ??
-              items.filter((item) => item.kind === "prompt").find(({ from }) => !from)
-            }
-          />
-        ) : session.offline ? null : problem ? (
-          <Alert color="yellow">
-            <Stack gap="sm">
-              <Text size="sm">{problem}</Text>
-              {session.waits?.for === "share" && session.machineId && <InTheWay machine={session.machineId} />}
-            </Stack>
-          </Alert>
-        ) : (
-          (busy || (waiting.length > 0 && !stopped)) &&
-          questions.length === 0 && (
-            <Group gap="xs" c="dimmed">
-              <Loader size="xs" type="dots" />
-              <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-                {busy
-                  ? place
-                    ? inLineAt(place, limited)
-                    : background || "Working"
-                  : session.state === "cloning"
-                    ? "Cloning the repository"
-                    : (session.sandboxNote ?? "Getting the agent and its sandbox ready")}
-              </Text>
-            </Group>
-          )
-        )}
-        {session.state === "idle" && <SessionNote session={session} />}
-        {session.state === "idle" && background && (
-          <Text size="sm" c="dimmed" role="note" style={{ overflowWrap: "anywhere" }}>
-            {background}
-          </Text>
-        )}
-        {session.stoppedBecause && (
-          <Alert color="yellow" title="The agent isn't working">
-            {session.stoppedBecause}
-          </Alert>
-        )}
-        {session.needsConnection && <Reconnect session={session} />}
-        <div ref={end} />
-      </Stack>
-      <Box pos="sticky" bottom={0} pb="md" bg="var(--mantine-color-body)" style={{ zIndex: 1 }}>
-        {!connected && (
-          <Alert color="yellow" mb="xs" role="status">
-            The connection to the server was lost. Trying again. The agent keeps working.
-          </Alert>
-        )}
-        {session.endedBecause ? (
-          <Ended session={session} />
-        ) : (
-          // Else its owner chooses something else first.
-          session.aiConnectionId && !session.modelGone && (
-            <Composer
+    <BesidePreview preview={preview} session={session}>
+      <Page
+        title={titleOf(session)}
+        up={[{ to: "/sessions", label: "Sessions" }]}
+        action={
+          <Group gap="xs">
+            <SessionState session={session} />
+            {!session.endedBecause && !["cloning", "notCloned"].includes(session.state) && (
+              <>
+                {session.sandboxId && (
+                  <Button
+                    size="xs"
+                    variant="default"
+                    component={Link}
+                    to={filesPage(session.sandboxId, session.folder, session.id)}
+                  >
+                    Files
+                  </Button>
+                )}
+                <ChangesButton session={session} />
+                <PreviewButton preview={preview} />
+              </>
+            )}
+            <DeleteButton session={session} />
+          </Group>
+        }
+        about={
+          <>
+            {session.modelName} on {session.machineName}
+            {session.repository && (
+              <span style={{ overflowWrap: "anywhere" }}>
+                {" · "}
+                {session.repository.replace("https://", "")}
+                {session.branch && `, branch ${session.branch}`}
+              </span>
+            )}
+            {session.sandboxId && !session.endedBecause && (
+              <>
+                {" · "}
+                <Anchor component={Link} to={`/sandboxes/${session.sandboxId}`}>
+                  Open its sandbox
+                </Anchor>
+                {" · "}
+                <Anchor component={Link} to={terminalsPath(session.sandboxId, session.sharesSandbox ? session.id : "")}>
+                  Open a terminal
+                </Anchor>
+              </>
+            )}
+            {session.delegation && (
+              <>
+                {" · "}
+                <Anchor component={Link} to={`/plans/${session.delegation}`}>
+                  Part of a plan for agents
+                </Anchor>
+              </>
+            )}
+            {session.next && (
+              <div style={{ overflowWrap: "anywhere" }}>
+                From the next prompt on: {session.next.modelName} from “{inLine(session.next.connection)}”
+              </div>
+            )}
+            {tokensOf(session.used) > 0 && <div>Used so far: {inWords(session.used)}.</div>}
+          </>
+        }
+      >
+        <Stack gap="md" role="log" aria-label="Conversation" aria-busy={busy}>
+          {!ready && items.length === 0 && <Loader size="sm" aria-label="Loading" />}
+          {items.map((item) => (
+            <ItemView key={item.id} item={item} />
+          ))}
+          {waiting.map(({ id, files, ...prompt }) => (
+            <Prompt key={id} {...wordsOf(prompt)} files={files} note="Not delivered yet" />
+          ))}
+          {/* Last, so that nobody has to look for them. */}
+          {questions.map((question) => (
+            <QuestionCard
+              key={question.id}
+              question={question}
               session={session}
-              busy={session.state !== "notCloned" && !background && (busy || waiting.length > 0 || questions.length > 0)}
-              canStop={Boolean(background)}
+              answered={session.answered.find(({ id }) => id === question.id)?.answer}
             />
-          )
-        )}
-      </Box>
-    </Page>
+          ))}
+          {ready && <Missed session={session} />}
+          {session.state === "notCloned" ? (
+            <NotCloned
+              session={session}
+              prompt={
+                waiting.find(({ message }) => !message) ??
+                items.filter((item) => item.kind === "prompt").find(({ from }) => !from)
+              }
+            />
+          ) : session.offline ? null : problem ? (
+            <Alert color="yellow">
+              <Stack gap="sm">
+                <Text size="sm">{problem}</Text>
+                {session.waits?.for === "share" && session.machineId && <InTheWay machine={session.machineId} />}
+              </Stack>
+            </Alert>
+          ) : (
+            (busy || (waiting.length > 0 && !stopped)) &&
+            questions.length === 0 && (
+              <Group gap="xs" c="dimmed">
+                <Loader size="xs" type="dots" />
+                <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+                  {busy
+                    ? place
+                      ? inLineAt(place, limited)
+                      : background || "Working"
+                    : session.state === "cloning"
+                      ? "Cloning the repository"
+                      : (session.sandboxNote ?? "Getting the agent and its sandbox ready")}
+                </Text>
+              </Group>
+            )
+          )}
+          {session.state === "idle" && <SessionNote session={session} />}
+          {session.state === "idle" && background && (
+            <Text size="sm" c="dimmed" role="note" style={{ overflowWrap: "anywhere" }}>
+              {background}
+            </Text>
+          )}
+          {session.stoppedBecause && (
+            <Alert color="yellow" title="The agent isn't working">
+              {session.stoppedBecause}
+            </Alert>
+          )}
+          {session.needsConnection && <Reconnect session={session} />}
+          <div ref={end} />
+        </Stack>
+        <Box pos="sticky" bottom={0} pb="md" bg="var(--mantine-color-body)" style={{ zIndex: 1 }}>
+          {!connected && (
+            <Alert color="yellow" mb="xs" role="status">
+              The connection to the server was lost. Trying again. The agent keeps working.
+            </Alert>
+          )}
+          {session.endedBecause ? (
+            <Ended session={session} />
+          ) : (
+            // Else its owner chooses something else first.
+            session.aiConnectionId && !session.modelGone && (
+              <Composer
+                session={session}
+                busy={session.state !== "notCloned" && !background && (busy || waiting.length > 0 || questions.length > 0)}
+                canStop={Boolean(background)}
+              />
+            )
+          )}
+        </Box>
+      </Page>
+    </BesidePreview>
   )
 }
 

@@ -101,9 +101,29 @@ The server passes a terminal on, so whoever runs it could read along, and so cou
 
 ## See a development server
 
-When a program in your sandbox waits for connections, the sandbox's page lists it under **Ports**. **Open preview** shows it in
-your browser, also on your phone, and only to you. Only open one if you trust the code in there that far, and don't enter
-passwords there that you use anywhere else.
+![A session with the preview of a site next to the conversation](../pictures/session-preview.png)
+
+**Show preview** on the page of a session opens the site that runs in its sandbox next to the conversation, so you see what the
+agent changes. Only you see it. If nothing runs yet, **Ask the agent to start the site** sends the agent a prompt that you can read
+first. On a phone or in a narrow window, switch between **Chat** and **Preview**.
+
+Before the first preview of a sandbox, the page says what a preview can do. Only open one if you trust the code in there that far, and
+don't enter passwords there that you use anywhere else.
+
+Above the preview, you choose the port and find these:
+
+- **Hide chat** gives the preview the whole width, and **Hide preview** gives it to the conversation.
+- **Reload preview** starts again at the site's first page.
+- **Open in tab** shows the same site in a tab of its own. Use it if your site has a sign-in, because that may not work next to the
+  conversation. Links to other websites don't open there either.
+- **Close preview** ends it. If you also opened it in a tab, that one goes on.
+
+**Your browser doesn't show the preview here?** Choose **Open in tab**. Without a domain, your browser asks about the certificate of
+previews there once, and then **Try again** shows it next to the conversation. We only tried previews next to a conversation in
+Chromium, so other browsers may only show them in a tab.
+
+You see previews of one sandbox at a time. Opening one of another sandbox closes the first, and the page tells you before. The page
+of a sandbox lists all its programs that wait for connections under **Ports**, and **Open preview** there opens a tab.
 
 If the swarm has a domain, an administrator has to [set up previews](domain.md#previews-with-a-domain) first. To use a port on your own computer
 instead, run [`/swarm-ports` in OpenCode](opencode.md#use-ports-of-a-sandbox).
