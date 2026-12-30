@@ -38,7 +38,8 @@ If Riley opens their own link, they get their own preview.
 
 | What happens | Who is cut off |
 | --- | --- |
-| Riley stops sharing, or 7 days are over | All visitors, at once |
+| Riley stops sharing, also while the sandbox doesn't run | All visitors, at once |
+| 7 days are over | All visitors, within seconds |
 | Riley loses access to the machine or their account, or the sandbox is deleted | All visitors, for good. It isn't shared again if Riley gets access back |
 | The sandbox stops, sleeps or loses its host | All visitors. The link works again once it runs |
 | Alex signs out or loses their account | Alex |

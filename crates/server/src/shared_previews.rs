@@ -17,8 +17,8 @@ use crate::{
 
 /// For each person, over all of their sandboxes.
 const MOST_SHARED: i64 = 16;
-const NOT_NOW: &str = "This preview can't be opened right now, because its sandbox isn't running. Ask whoever \
-     shared it.";
+const NOT_NOW: &str =
+    "This preview can't be opened right now. Ask whoever shared it whether its sandbox runs.";
 const STOPPED: &str = "This preview isn't shared any more.";
 
 #[derive(Clone)]
@@ -62,8 +62,8 @@ pub struct Invitation {
     /// Whether that is the person who asks.
     own: bool,
     port: i32,
-    /// Whether its sandbox runs. Nobody knows here whether the program does.
-    running: bool,
+    /// Whether it can be opened now, because its sandbox runs. Nobody knows here whether the program does.
+    ready: bool,
     #[serde(with = "time::serde::rfc3339")]
     ends_at: OffsetDateTime,
 }
@@ -125,7 +125,7 @@ impl SharedPreviews {
         .await?;
         if shared >= MOST_SHARED {
             return Ok(Err(Denied::Unavailable(format!(
-                "You share {MOST_SHARED} previews already. Stop sharing one first."
+                "You share {MOST_SHARED} previews already. Stop sharing one first, on the page of its sandbox."
             ))));
         }
         let new: Option<Uuid> = sqlx::query_scalar(
@@ -204,17 +204,20 @@ impl SharedPreviews {
         let Some(found) = self.find(link).await? else {
             return Ok(None);
         };
-        let running = self
-            .sandboxes
-            .host_of_running(&found.owner(), found.sandbox_id)
-            .await?
-            .is_ok();
+        let ready = match u16::try_from(found.port) {
+            Ok(port) => {
+                let owner = found.owner();
+                let host = self.opened.check(&owner, found.sandbox_id, port);
+                host.await?.is_ok()
+            }
+            Err(_) => false,
+        };
         Ok(Some(Invitation {
             sandbox_id: found.sandbox_id,
             own: found.owner_id == by.user_id,
             by: found.username,
             port: found.port,
-            running,
+            ready,
             ends_at: found.ends_at,
         }))
     }

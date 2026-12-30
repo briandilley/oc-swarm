@@ -25,6 +25,7 @@ import { ABOUT_DIRECT, GH_NEEDS, mayReach, NETWORKS } from "../network"
 import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
 import { GitSwitch } from "./git"
 import { Ports } from "./ports"
+import { SharedPorts } from "./shared-previews"
 import { askToDelete, ResetButton, RunButton, SandboxState, sleeps } from "./sandboxes"
 import { terminalsPath } from "./terminals"
 
@@ -95,6 +96,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
       />
       <Terminal sandbox={sandbox} running={running || wakes} />
       {running && <Ports sandbox={sandbox} />}
+      <SharedPorts sandbox={sandbox.id} />
       <Refused sandbox={sandbox} />
       {running && usage && (
         <Section title="Resources" about="What it uses, out of what it may use.">
