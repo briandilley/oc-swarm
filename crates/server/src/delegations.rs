@@ -35,7 +35,7 @@ use crate::{
     sharing::Returned,
     stops::{Because, note_reason, stop_one},
     team,
-    without_asking::{How, UNREAD},
+    without_asking::{self, How, Offer, Read, UNREAD},
 };
 
 pub const MOST_TASKS: usize = 8;
@@ -104,6 +104,10 @@ pub struct Approval {
     pub version: i32,
     pub hours: i32,
     pub messages: i32,
+    /// The tasks whose agents work without asking.
+    pub without_asking: Vec<Uuid>,
+    /// What they read about that in the plan.
+    pub read: Vec<Read>,
 }
 
 /// Why a plan ended. The first two were never approved.
@@ -201,6 +205,12 @@ pub struct Task {
     tools: Vec<Tool>,
     state: State,
     problem: String,
+    /// Whether its owner approved that it works without asking. Its session says how it works now.
+    without_asking: bool,
+    /// What they can choose about that, while the plan waits for them.
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offer: Option<Offer>,
     /// What its owner chose instead after the AI connection or the shared model was gone.
     replaced_by: Option<String>,
     replaced_model: Option<String>,
@@ -330,7 +340,23 @@ impl Delegations {
             .bind(id)
             .fetch_all(&self.pool)
             .await?;
-        Ok(self.with_tasks(of, found).await?.pop())
+        let mut plan = self.with_tasks(of, found).await?.pop();
+        if let Some(plan) = &mut plan
+            && plan.approved_at.is_none()
+            && plan.ended_at.is_none()
+        {
+            let mut connection = self.pool.acquire().await?;
+            for task in &mut plan.tasks {
+                let offer = without_asking::offer(
+                    &mut connection,
+                    of.user_id,
+                    task.machine_id,
+                    task.sandbox_id,
+                );
+                task.offer = Some(offer.await?);
+            }
+        }
+        Ok(plan)
     }
 
     async fn with_tasks(
@@ -593,6 +619,20 @@ impl Delegations {
                 "\"{}\" can't start: {why} Have your agent propose a new plan.",
                 task.title
             ))));
+        }
+        for chosen in &approval.without_asking {
+            let Some(task) = tasks.iter().find(|task| task.id == *chosen) else {
+                return Ok(Denied::unavailable(CHANGED));
+            };
+            let (machine, sandbox) = (task.machine_id, task.sandbox_id);
+            let why_not =
+                without_asking::approve(&mut change, task.id, machine, sandbox, &approval.read);
+            if let Some(why) = why_not.await? {
+                return Ok(Err(Denied::Unavailable(format!(
+                    "\"{}\": {why}",
+                    task.title
+                ))));
+            }
         }
         sqlx::query(
             "UPDATE delegations SET approved = $2, hours = $3, messages = $4, approved_at = now(),
@@ -920,7 +960,7 @@ impl Delegations {
             }),
             task: Some(id),
             app_session: None,
-            how: How::AsksFirst,
+            how: How::InPlan(id),
         };
         match self.sessions.create(owner, &new).await? {
             // Something is gone since we looked, or the plan ended. The next look finds out.

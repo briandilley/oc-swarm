@@ -23,6 +23,7 @@ use crate::{
     },
     identity::SignedIn,
     repositories::Repository,
+    without_asking::Read,
 };
 
 const LONGEST_CHAT: usize = 200;
@@ -199,11 +200,18 @@ fn checked(task: Task) -> Result<NewTask, Problem> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct NewApproval {
     /// The one that the person sees.
     version: i32,
     hours: i32,
     messages: i32,
+    /// The tasks whose agents work without asking. Devices that don't know this show that all of them ask.
+    #[serde(default)]
+    without_asking: Vec<Uuid>,
+    /// What the person read about that in the plan.
+    #[serde(default)]
+    read: Vec<Read>,
 }
 
 async fn approve(
@@ -217,6 +225,8 @@ async fn approve(
         version: new.version,
         hours,
         messages,
+        without_asking: new.without_asking,
+        read: new.read,
     };
     delegations.approve(&by, id, &approval).await??;
     Ok(StatusCode::NO_CONTENT)

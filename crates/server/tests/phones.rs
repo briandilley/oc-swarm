@@ -754,6 +754,8 @@ async fn the_plugin_only_gets_what_sessions_need() {
         ("POST", format!("/sessions/{id}/changes")),
         // The app has no way to turn it off again.
         ("POST", format!("/sessions/{id}/without-asking")),
+        ("GET", "/new-sessions".to_owned()),
+        ("POST", "/new-sessions".to_owned()),
         ("GET", format!("/sandboxes/{id}/ports")),
         ("GET", "/../sign-ins".to_owned()),
     ] {

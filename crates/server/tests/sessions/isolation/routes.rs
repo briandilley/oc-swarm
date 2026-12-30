@@ -554,6 +554,8 @@ const IDS: &[&str] = &[
     "chatgpt Start.machine_id",
     "claude New.machine_id",
     "claude Start.machine_id",
+    // Only finds tasks of the plan itself, which `delegations.rs` tries.
+    "delegations NewApproval.without_asking",
     "delegations New.delegation_id",
     "delegations New.id",
     "delegations Task.ai_connection_id",

@@ -33,6 +33,17 @@ pub enum Part {
     Direct,
 }
 
+impl Part {
+    /// As the database has it.
+    fn key(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Network => "network",
+            Self::Direct => "direct",
+        }
+    }
+}
+
 /// What someone reads before they turn this on.
 #[derive(Clone, Copy, Serialize)]
 pub struct Warning {
@@ -78,6 +89,8 @@ pub enum By {
     Owner(Uuid),
     /// They want that for all their new sessions.
     AsUsual,
+    /// They approved it with the plan that it belongs to.
+    Plan,
     Swarm(Because),
 }
 
@@ -119,6 +132,8 @@ pub enum How {
     AsksFirst,
     /// They chose that for this one, and have just read these.
     WithoutAsking(Vec<Read>),
+    /// As they approved it for this task.
+    InPlan(Uuid),
 }
 
 /// How someone wants their new sessions to work, and what they have read about that.
@@ -134,9 +149,7 @@ impl Wants {
             let mut read = self.read.iter();
             read.any(|(part, version)| *part == one.part && *version >= one.version)
         };
-        let missing = WARNINGS.into_iter();
-        let missing = missing.filter(|one| place.has(one.part) && !knows(one));
-        missing.collect()
+        place.warnings().filter(|one| !knows(one)).collect()
     }
 
     /// Why a new session can't work like this in such a place.
@@ -238,6 +251,7 @@ pub async fn begin(
 ) -> sqlx::Result<Result<(), Denied>> {
     let who = match how {
         How::AsksFirst => return Ok(Ok(())),
+        How::InPlan(task) => return Ok(Ok(begin_in_plan(change, session, *task).await?)),
         How::AsUsual => By::AsUsual,
         How::WithoutAsking(read) => {
             remember(change, by.user_id, read).await?;
@@ -257,15 +271,103 @@ pub async fn begin(
         }
         Some(Because::Administrator) if chosen => return Ok(Denied::unavailable(TURNED_OFF)),
         Some(Because::Unread) if chosen => return Ok(Err(Denied::Unread(wants.unread(place)))),
-        Some(because) => {
-            sqlx::query("UPDATE sessions SET asks_because = $2 WHERE id = $1")
-                .bind(session)
-                .bind(because)
-                .execute(change)
-                .await?;
-        }
+        Some(because) => asks(change, session, because).await?,
     }
     Ok(Ok(()))
+}
+
+/// The machine may have changed since its owner approved the plan. Then the agent asks first, because they
+/// aren't here to decide anything else.
+async fn begin_in_plan(change: &mut PgConnection, session: Uuid, task: Uuid) -> sqlx::Result<()> {
+    let chosen: bool = sqlx::query_scalar(
+        "UPDATE sessions s SET read_parts = t.read_parts FROM delegation_tasks t
+         WHERE s.id = $1 AND t.id = $2 RETURNING t.without_asking",
+    )
+    .bind(session)
+    .bind(task)
+    .fetch_one(&mut *change)
+    .await?;
+    if !chosen {
+        return Ok(());
+    }
+    match why_not(change, session).await? {
+        None => {
+            set(change, session, true, By::Plan).await?;
+        }
+        Some(because) => asks(change, session, because).await?,
+    }
+    Ok(())
+}
+
+/// Says why a new session asks first, although its owner chose something else.
+async fn asks(change: &mut PgConnection, session: Uuid, because: Because) -> sqlx::Result<()> {
+    sqlx::query("UPDATE sessions SET asks_because = $2 WHERE id = $1")
+        .bind(session)
+        .bind(because)
+        .execute(change)
+        .await?;
+    Ok(())
+}
+
+/// What someone can choose for an agent of a plan that they are about to approve. They read all of it in
+/// each plan, because that is what they approve.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Offer {
+    /// Whether they want it like that for their new sessions, so that the plan begins with it.
+    usual: bool,
+    /// What it means there, in short and in full.
+    means: String,
+    warnings: Vec<Warning>,
+    /// Why they can't choose it, if so.
+    impossible: Option<&'static str>,
+}
+
+pub async fn offer(
+    change: &mut PgConnection,
+    user: Uuid,
+    machine: Option<Uuid>,
+    sandbox: Option<Uuid>,
+) -> sqlx::Result<Offer> {
+    let place = Place::before(change, machine, sandbox).await?;
+    let wants = wants(change, user).await?;
+    Ok(Offer {
+        usual: wants.without_asking && wants.why_not(place).is_none(),
+        means: place.in_short(),
+        warnings: place.warnings().collect(),
+        impossible: (!place.allowed).then_some(TURNED_OFF),
+    })
+}
+
+/// Has an agent of a plan work without asking that is approved in this change. `read` is what its owner
+/// read in the plan. Returns why that isn't possible, if so.
+pub async fn approve(
+    change: &mut PgConnection,
+    task: Uuid,
+    machine: Option<Uuid>,
+    sandbox: Option<Uuid>,
+    read: &[Read],
+) -> sqlx::Result<Option<&'static str>> {
+    let place = Place::before(change, machine, sandbox).await?;
+    if !place.allowed {
+        return Ok(Some(TURNED_OFF));
+    }
+    let is_new = |one: &Warning| {
+        let mut read = read.iter();
+        !read.any(|read| read.part == one.part && read.version == one.version)
+    };
+    if place.warnings().any(|one| is_new(&one)) {
+        return Ok(Some(
+            "What working without asking means there has changed. Read the plan again, then approve it.",
+        ));
+    }
+    let parts: Vec<&str> = place.warnings().map(|one| one.part.key()).collect();
+    sqlx::query("UPDATE delegation_tasks SET without_asking = true, read_parts = $2 WHERE id = $1")
+        .bind(task)
+        .bind(parts)
+        .execute(change)
+        .await?;
+    Ok(None)
 }
 
 impl Place {
@@ -297,6 +399,33 @@ impl Place {
         .fetch_optional(change)
         .await?;
         Ok(place.unwrap_or_default())
+    }
+
+    /// Where a session will be that hasn't started. Without a sandbox, it gets a new one there.
+    async fn before(
+        change: &mut PgConnection,
+        machine: Option<Uuid>,
+        sandbox: Option<Uuid>,
+    ) -> sqlx::Result<Self> {
+        let place = sqlx::query_as(
+            "SELECT may_work_without_asking AS allowed,
+                 coalesce(b.backend, m.backend) IS NOT DISTINCT FROM $3 AS direct,
+                 coalesce(b.backend, m.backend) IS NOT DISTINCT FROM $3
+                     OR coalesce(b.network_unknown, false) OR m.network IS DISTINCT FROM 'proxy'
+                     OR coalesce(b.network, 'proxy') <> 'proxy' AS normal
+             FROM machines m LEFT JOIN sandboxes b ON b.id = $2 AND b.machine_id = m.id
+             WHERE m.id = $1",
+        )
+        .bind(machine)
+        .bind(sandbox)
+        .bind(ACCOUNTS)
+        .fetch_optional(change)
+        .await?;
+        Ok(place.unwrap_or_default())
+    }
+
+    fn warnings(self) -> impl Iterator<Item = Warning> {
+        WARNINGS.into_iter().filter(move |one| self.has(one.part))
     }
 
     fn has(self, part: Part) -> bool {
@@ -360,7 +489,8 @@ async fn why_not(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Optio
     }
     let read: Vec<Part> = sqlx::query_scalar(
         "SELECT part FROM read_warnings
-         WHERE user_id = (SELECT owner_id FROM sessions WHERE id = $1)",
+         WHERE user_id = (SELECT owner_id FROM sessions WHERE id = $1)
+         UNION SELECT unnest(read_parts) FROM sessions WHERE id = $1",
     )
     .bind(session)
     .fetch_all(change)
@@ -476,7 +606,7 @@ pub async fn set(
         .await?;
     }
     let because = match by {
-        By::Owner(_) | By::AsUsual => None,
+        By::Owner(_) | By::AsUsual | By::Plan => None,
         By::Swarm(because) => Some(because),
     };
     let was: bool = sqlx::query_scalar(
@@ -499,6 +629,7 @@ pub async fn set(
     match by {
         By::Swarm(because) => entry["by"] = json!(because),
         By::AsUsual => entry["by"] = "default".into(),
+        By::Plan => entry["by"] = "plan".into(),
         By::Owner(sign_in) => {
             entry["by"] = "owner".into();
             let device: Option<Option<String>> =

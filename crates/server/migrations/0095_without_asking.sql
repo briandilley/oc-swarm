@@ -5,10 +5,17 @@ ALTER TABLE sessions
     ADD COLUMN unasked_bytes bigint NOT NULL DEFAULT 0,
     -- Why it asks, if its owner didn't choose that.
     ADD COLUMN asks_because text CHECK (asks_because IN ('administrator', 'unread')),
+    -- What its owner read about this in the plan that it belongs to. That counts for nothing else.
+    ADD COLUMN read_parts text[] NOT NULL DEFAULT '{}',
     ADD CONSTRAINT asks_or_not CHECK (NOT without_asking OR asks_because IS NULL);
 
 -- What someone wants for their new sessions. A session keeps its own once it has started.
 ALTER TABLE users ADD COLUMN without_asking boolean NOT NULL DEFAULT false;
+
+-- The same for the agents of a plan, as its owner approved it.
+ALTER TABLE delegation_tasks
+    ADD COLUMN without_asking boolean NOT NULL DEFAULT false,
+    ADD COLUMN read_parts text[] NOT NULL DEFAULT '{}';
 
 -- Which version of the page for approving devices its owner agreed to, so that a device only does what they
 -- read there. Missing for browsers and phones. Everything until now was 8.

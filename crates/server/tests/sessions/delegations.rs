@@ -1130,3 +1130,88 @@ async fn a_local_agent_continues_nothing_that_was_interrupted() {
     assert_eq!(texts(&turn(&place, &session, after).await), ["Again"]);
     assert_eq!(riley.json(&session).await["stoppedBecause"], Value::Null);
 }
+
+/// The two agents would run the same.
+fn commands_of_two(place: &Place) -> Value {
+    let brief = "shell: touch a\nsay: Done";
+    json!([place.task("Quick", brief), place.task("Careful", brief)])
+}
+
+#[tokio::test]
+async fn an_approval_says_which_agents_work_without_asking() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place).await;
+    let plan = place.propose(&laptop, commands_of_two(&place)).await;
+    let shown = riley.json(&plan).await;
+    let task = &shown["tasks"][0];
+    assert_eq!(task["withoutAsking"], false);
+    let offer = &task["offer"];
+    assert_eq!(offer["usual"], false, "{offer}");
+    assert_eq!(offer["impossible"], Value::Null);
+    assert_eq!(offer["means"], "It runs every command by itself");
+    let warnings = offer["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{offer}");
+    assert_eq!(warnings[0]["part"], "general");
+
+    let path = format!("{plan}/approve");
+    let approval = |chosen: &Value, read: Value| {
+        json!({
+            "version": 1, "hours": 4, "messages": 30, "withoutAsking": [chosen], "read": read
+        })
+    };
+    // It says what they read, so that nothing changes in between.
+    let read = json!([{ "part": "general", "version": 1 }]);
+    let old = json!([{ "part": "general", "version": 0 }]);
+    for (chosen, read, why) in [
+        (&task["id"], json!([]), "Read the plan again"),
+        (&task["id"], old, "Read the plan again"),
+        (&json!(Uuid::new_v4()), read.clone(), "Read it again"),
+    ] {
+        let answer = riley.post(&path, approval(chosen, read)).await;
+        let reason = refused(answer, StatusCode::CONFLICT).await;
+        assert!(reason.contains(why), "{reason}");
+    }
+    assert_eq!(riley.json(&plan).await["approvedAt"], Value::Null);
+    done(riley.post(&path, approval(&task["id"], read.clone())).await).await;
+    let sessions = place.started(&plan, 2).await;
+    let entries = turn(&place, &sessions[0], 0).await;
+    assert_eq!(entries[0]["type"], "without-asking", "{entries:?}");
+    assert_eq!(entries[0]["by"], "plan");
+    assert!(of(&entries, "asks").is_empty());
+    asks(&place, &sessions[1], 0).await;
+    let shown = riley.json(&plan).await;
+    let chosen = |shown: &Value| [0, 1].map(|at| shown["tasks"][at]["withoutAsking"] == true);
+    assert_eq!(chosen(&shown), [true, false]);
+    assert_eq!(shown["tasks"][0]["offer"], Value::Null);
+    // What they read there counts for nothing else.
+    let unread = riley.json("/new-sessions").await["unread"].clone();
+    assert_eq!(unread.as_array().unwrap().len(), 1, "{unread}");
+    place.end(&plan).await;
+
+    // An approval that says nothing about it means that all of them ask, whatever their owner wants
+    // for other sessions. So does a device that doesn't know this.
+    let on = json!({ "withoutAsking": true, "read": read });
+    done(riley.post("/new-sessions", on).await).await;
+    let plan = place.propose(&laptop, commands_of_two(&place)).await;
+    let shown = riley.json(&plan).await;
+    assert_eq!(shown["tasks"][1]["offer"]["usual"], true);
+    place.approve(&plan).await;
+    for session in place.started(&plan, 2).await {
+        asks(&place, &session, 0).await;
+    }
+    assert_eq!(chosen(&riley.json(&plan).await), [false, false]);
+    place.end(&plan).await;
+
+    let plan = place.propose(&laptop, commands_of_two(&place)).await;
+    let off = json!({ "mayWorkWithoutAsking": false });
+    done(place.home.alex.patch(&place.home.settings, off).await).await;
+    let shown = riley.json(&plan).await;
+    let task = &shown["tasks"][0];
+    assert_eq!(task["offer"]["usual"], false);
+    let why = task["offer"]["impossible"].as_str().unwrap();
+    let path = format!("{plan}/approve");
+    let answer = riley.post(&path, approval(&task["id"], json!([]))).await;
+    let reason = refused(answer, StatusCode::CONFLICT).await;
+    assert!(reason.contains(why), "{reason}");
+}
