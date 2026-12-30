@@ -2107,6 +2107,21 @@ test("Riley adds files to prompts", async () => {
   await riley.setViewportSize({ width: 1280, height: 720 })
   await riley.screenshot({ path: "test-results/session-files.png" })
 
+  // The app on a phone only says that it couldn't upload something.
+  const why = "clip.mov from your phone wasn't sent. The files of a prompt can have up to 200 MB together."
+  const isSession = /\/api\/sessions\/[0-9a-f-]{36}$/
+  await riley.route(isSession, async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ json: { ...(await response.json()), phoneFile: why } })
+  })
+  await riley.reload()
+  await expect(talk.getByRole("status").filter({ hasText: why })).toBeVisible()
+  await riley.screenshot({ path: "test-results/session-file-from-phone.png" })
+  await riley.unroute(isSession)
+  await riley.reload()
+  await expect(replies).toHaveCount(2)
+  await expect(talk.getByText(why)).toBeHidden()
+
   await press(riley, "Delete")
   await choose(dialog(riley), "Delete")
   await heading(riley, "Sessions")

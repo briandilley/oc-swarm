@@ -302,22 +302,26 @@ impl Upload {
 }
 
 /// What the app sends as a file, if this is such a request. That is known before its body arrives,
-/// which the rest here never sees.
-pub fn upload(method: &Method, path: &str, query: &str) -> Option<Result<Upload, Refused>> {
+/// which the rest here never sees. Also returns the folder of the machine of its session. Nobody checked
+/// that one, and it only helps to say what went wrong.
+pub fn upload(
+    method: &Method,
+    path: &str,
+    query: &str,
+) -> Option<Result<(Upload, String), Refused>> {
     if method != Method::POST || path != "/api/experimental/fs/write" {
         return None;
     }
-    let mut uploads = Vec::new();
+    let (mut uploads, mut folder) = (Vec::new(), String::new());
     for (name, value) in form_urlencoded::parse(query.as_bytes()) {
         match &*name {
             "path" => uploads.push(Upload::at(&value)),
-            // The machine of the session, which decides nothing.
-            FOLDER => {}
+            FOLDER => folder = value.into_owned(),
             _ => return Some(Err(Refused::Part("query"))),
         }
     }
     let upload = match <[_; 1]>::try_from(uploads) {
-        Ok([Some(upload)]) => Ok(upload),
+        Ok([Some(upload)]) => Ok((upload, folder)),
         _ => Err(Refused::Part("path")),
     };
     Some(upload)
@@ -825,7 +829,8 @@ mod tests {
         // Whatever else a name may not be is the same for all files of prompts.
         for name in ["clip.mov", "Zo\u{eb} + 1.pdf", "..", "a\n`b`"] {
             let path = format!("/tmp/uploads/{id}/{name}");
-            let taken = asked(&path).unwrap();
+            let (taken, folder) = asked(&path).unwrap();
+            assert_eq!(folder, "/people/1/Linux");
             assert_eq!((taken.id.to_string(), &*taken.name), (id.into(), name));
             assert_eq!(taken.path(), path);
         }

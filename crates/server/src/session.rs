@@ -25,7 +25,7 @@ pub struct Session {
     id: Uuid,
     title: String,
     machine_id: Option<Uuid>,
-    machine_name: String,
+    pub machine_name: String,
     sandbox_id: Option<Uuid>,
     /// Whether other sessions work in that too, each in its own folder.
     shares_sandbox: bool,

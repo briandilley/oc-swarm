@@ -77,6 +77,11 @@ day, and not only for an hour. If the server then refuses the prompt, it is an h
 under new IDs with the next one. The server doesn't hear of a prompt that the plugin refuses, such as the first one for
 a machine that is offline. Its files stay for the day, and count for the 400 MB of their person.
 
+The app has one text for everything that can go wrong with a file. So the page of a session says it if the last one
+was too large, or if there was no room for it. The app doesn't tell for which session a file is, only on which
+machine. The line is in all of the person's sessions there, for an hour or until a file from the phone arrives. The
+server only remembers it in memory.
+
 ## Who an OpenCode belongs to
 
 The server alone decides that, from the phone's token. Nothing in a request can name another person, and

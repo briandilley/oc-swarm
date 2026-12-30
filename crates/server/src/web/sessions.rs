@@ -77,14 +77,28 @@ pub async fn asking(
     Ok(Json(sessions.asking(&by).await?))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    #[serde(flatten)]
+    session: Shown,
+    /// Why the last file that the person sent from their phone isn't here, if it isn't.
+    phone_file: Option<String>,
+}
+
 pub async fn show(
-    State(sessions): State<Sessions>,
+    State(app): State<App>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
-) -> Result<Json<Shown>, Problem> {
-    Ok(Json(
-        sessions.get(&by, id).await?.ok_or(Problem::NOT_FOUND)?,
-    ))
+) -> Result<Json<Opened>, Problem> {
+    let session = app.sessions.get(&by, id).await?;
+    let session = session.ok_or(Problem::NOT_FOUND)?;
+    let phones = app.phones.as_ref();
+    let phone_file = phones.and_then(|phones| phones.file_not_taken(by.user_id, session.machine()));
+    Ok(Json(Opened {
+        session,
+        phone_file,
+    }))
 }
 
 #[derive(Deserialize)]

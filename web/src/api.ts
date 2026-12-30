@@ -675,6 +675,8 @@ export type OpenSession = Session & {
   /** Prompts that the agent hasn't got yet. */
   waiting: { id: string; text: string; message: Message | null; files: PromptFile[] }[]
   answered: { id: string; answer: Answer }[]
+  /** Why the last file from the person's phone isn't here, if it was for a session on this machine. */
+  phoneFile: string | null
 }
 /** What a device shares with the agents of its person. */
 export type Shares = { id: string; name: string; away: boolean; servers: { name: string; tools: string[] }[] }

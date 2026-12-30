@@ -713,6 +713,13 @@ function Talk({ session }: { session: OpenSession }) {
         {waiting.map(({ id, files, ...prompt }) => (
           <Prompt key={id} {...wordsOf(prompt)} files={files} note="Not delivered yet" />
         ))}
+        {session.phoneFile && (
+          <Alert color="yellow" role="status">
+            <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+              {session.phoneFile}
+            </Text>
+          </Alert>
+        )}
         {/* Last, so that nobody has to look for them. */}
         {questions.map((question) => (
           <QuestionCard

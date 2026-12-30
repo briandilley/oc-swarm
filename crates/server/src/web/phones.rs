@@ -35,6 +35,7 @@ use super::{
 use crate::{
     backup,
     devices::DeviceName,
+    files::visible,
     identity::{Kind, SignedIn},
     model_server,
     phones::{
@@ -44,7 +45,7 @@ use crate::{
         own_port::{Unencrypted, is_private},
         rules::{self, Answer, Refused, Upload, Wish},
     },
-    prompt_files::NotTaken,
+    prompt_files::{NotTaken, TOO_LARGE},
     token::Token,
 };
 pub use open_code::answer_open_codes;
@@ -539,8 +540,8 @@ async fn pass_on(
     let uri = request.uri();
     let query = uri.query().unwrap_or_default();
     if let Some(upload) = rules::upload(request.method(), uri.path(), query) {
-        let upload = upload.map_err(|_| Refusal::NOT_ALLOWED)?;
-        return take_file(app, by, upload, request).await;
+        let (upload, folder) = upload.map_err(|_| Refusal::NOT_ALLOWED)?;
+        return take_file(app, phones, by, upload, &folder, request).await;
     }
     let unencrypted = request.extensions().get::<Unencrypted>().is_some();
     let (parts, body) = request.into_parts();
@@ -656,13 +657,24 @@ async fn pass_on(
 /// never get "not found", or it sends no more files until someone opens it again.
 async fn take_file(
     app: &App,
+    phones: &Phones,
     by: &SignedIn,
     upload: Upload,
+    folder: &str,
     request: Request,
 ) -> Result<Response, Refusal> {
-    let path = upload.path();
-    let taken = prompt_files::take(&app.prompt_files, by, upload.id, upload.name, request);
-    match taken.await? {
+    let (path, name) = (upload.path(), visible(upload.name.as_bytes()));
+    let taken = prompt_files::take(&app.prompt_files, by, upload.id, upload.name, request).await?;
+    let why = match &taken {
+        Err(NotTaken::TooLarge) => Some(TOO_LARGE),
+        Err(NotTaken::NoRoom(reason)) => Some(*reason),
+        _ => None,
+    };
+    if why.is_some() || taken.is_ok() {
+        let why = why.map(|why| format!("{name} from your phone wasn't sent. {why}"));
+        phones.note_file(by.user_id, folder, why);
+    }
+    match taken {
         Ok(()) => Ok(Json(json!({ "data": { "path": path } })).into_response()),
         Err(NotTaken::Mistake(_)) => Err(Refusal::NOT_ALLOWED),
         Err(NotTaken::TooLarge) => Err(Refusal::FILE_TOO_LARGE),

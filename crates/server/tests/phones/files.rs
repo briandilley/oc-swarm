@@ -221,6 +221,36 @@ async fn a_phone_cannot_send_every_file() {
     assert_eq!(swarm.keeper.heard(), []);
 }
 
+/// The app only says that it couldn't upload the file, and to which machine it would have gone.
+#[tokio::test]
+async fn a_session_says_why_a_file_from_a_phone_is_missing() {
+    let keeper = Keeper::start();
+    let (home, phone, new) = with_a_machine(&keeper).await;
+    let riley = &home.riley;
+    let added = done(riley.post("/sessions", new).await).await;
+    let session = format!("/sessions/{}", added["id"].as_str().unwrap());
+    let shown = async || riley.json(&session).await["phoneFile"].clone();
+    let send = async |machine: &str, bytes: usize| {
+        let folder = utf8_percent_encode(machine, NON_ALPHANUMERIC);
+        let file = path(Uuid::new_v4(), "my%20\u{202e}clip.mov");
+        let route = format!("{WRITE}?location%5Bdirectory%5D=%2Fpeople%2Fx%2F{folder}&path={file}");
+        let request = phone.request(Method::POST, &route);
+        let request = request.header(header::CONTENT_LENGTH, bytes);
+        request.body(zeros(bytes)).send().await.unwrap().status()
+    };
+    assert_eq!(shown().await, Value::Null);
+    let too_large = StatusCode::PAYLOAD_TOO_LARGE;
+    assert_eq!(send("Windows VMs", LARGEST + 1).await, too_large);
+    assert_eq!(shown().await, Value::Null);
+    assert_eq!(send("Linux containers", LARGEST + 1).await, too_large);
+    let why = shown().await;
+    let start = "my [U+202E]clip.mov from your phone wasn't sent. The files of a prompt can have";
+    assert!(why.as_str().unwrap().starts_with(start), "{why}");
+    // Until one arrives.
+    assert_eq!(send("Linux containers", 1).await, StatusCode::OK);
+    assert_eq!(shown().await, Value::Null);
+}
+
 /// Such as in a tunnel. The app only tries again by itself if it hears that it can.
 #[tokio::test]
 async fn a_phone_can_send_a_file_again_after_it_got_stuck() {
