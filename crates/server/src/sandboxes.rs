@@ -78,6 +78,8 @@ pub struct Sandbox {
     machine_network: Option<NetworkKind>,
     /// Whether programs in it run as root, as its host said last. Missing until it did.
     root: Option<bool>,
+    /// They don't now, but would after a reset.
+    reset_gives_root: bool,
     /// What ran in it before it fell asleep, in words. Only while it sleeps or wakes up.
     ended_programs: Option<String>,
     /// Missing if it never goes to sleep by itself.
@@ -166,6 +168,7 @@ struct Row {
     replaces: bool,
     root: bool,
     has_root: Option<bool>,
+    machine_gives_root: bool,
     stopped_because: Option<Because>,
     network: Option<NetworkKind>,
     machine_network: Option<NetworkKind>,
@@ -179,8 +182,10 @@ struct Row {
 }
 
 const SANDBOX: &str = "SELECT s.*, host_id, m.network AS machine_network,
-        h.direct AS host_direct, idle_minutes,
-        most_awake_hours
+        h.direct AS host_direct, idle_minutes, most_awake_hours,
+        m.root AND coalesce(h.protocol >= 47, false) AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements(h.backends) b
+            WHERE b->>'name' = m.backend AND b->'containers' = 'true') AS machine_gives_root
     FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id";
 
 impl Row {
@@ -243,6 +248,7 @@ impl Row {
             network: row.network,
             machine_network: row.machine_network,
             root: row.has_root,
+            reset_gives_root: row.has_root == Some(false) && row.machine_gives_root,
             ended_programs: match state {
                 State::FallingAsleep | State::Asleep | State::Waking => {
                     explain_ended(row.ended_programs.as_deref())

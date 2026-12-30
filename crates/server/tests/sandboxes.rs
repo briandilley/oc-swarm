@@ -628,9 +628,14 @@ async fn sandboxes_from_before_only_get_root_with_a_reset() {
     wait_for_roots(&home, 0, 1).await;
     stop_and_start(&home, &sandbox).await;
     assert!(!has_root(&home, &sandbox).await);
+    assert_eq!(home.riley.json(&sandbox).await["resetGivesRoot"], true);
+    set_root(&home, false).await;
+    assert_eq!(home.riley.json(&sandbox).await["resetGivesRoot"], false);
+    set_root(&home, true).await;
     assert_eq!(home.inside(&sandbox, "cat file").await, "kept");
     let sandbox = reset(&home, &sandbox).await;
     assert!(has_root(&home, &sandbox).await);
+    assert_eq!(home.riley.json(&sandbox).await["resetGivesRoot"], false);
     wait_for_roots(&home, 0, 0).await;
     let left = "ls /workspace; whoami; echo $HOME";
     assert_eq!(home.inside(&sandbox, left).await, "root\n/home/agent");

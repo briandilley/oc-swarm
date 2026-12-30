@@ -74,6 +74,10 @@ export type Sandbox = {
   network: NetworkKind | null
   /** What it gets the next time it starts. */
   machineNetwork: NetworkKind | null
+  /** Whether programs in it run as root, as its host said last. Null until it did. */
+  root: boolean | null
+  /** They don't now, but would after a reset. */
+  resetGivesRoot: boolean
   /** What ran in it before it fell asleep, in words. */
   endedPrograms: string | null
   /** When it goes to sleep without use, and until when its owner keeps it running anyway. Null if it
@@ -173,6 +177,12 @@ export type MachineSetup = {
   stillNormal: number
   /** How many may have any network, because their host can't say or hasn't yet. */
   unknownNetworks: number
+  /** Whether agents are root in its new containers. Virtual machines and accounts never do that. */
+  root: boolean
+  /** How many sandboxes still have root, although that was turned off. */
+  stillRoot: number
+  /** How many don't have it yet, although new ones do. */
+  notRootYet: number
 } & SandboxSettings &
   NetworkSettings &
   Limits &
@@ -190,6 +200,8 @@ export type Host = {
   tellsNetworks: boolean | null
   /** The same for requests to model servers. */
   reachesModels: boolean | null
+  /** The same for containers where agents are root. */
+  tellsRoot: boolean | null
   /** The version of OpenCode that an administrator chose for it, if nobody tested that with the swarm. */
   untestedOpenCode: string | null
   draining: boolean

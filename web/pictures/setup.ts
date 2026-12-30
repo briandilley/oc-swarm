@@ -65,6 +65,7 @@ const added: HostDetails = {
   lastSeenAt: null,
   tellsNetworks: null,
   reachesModels: null,
+  tellsRoot: null,
   backends: [],
   online: false,
   usage: null,

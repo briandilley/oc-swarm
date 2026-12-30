@@ -86,6 +86,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
           ["Status", <SandboxState sandbox={sandbox} offline={machine?.state === "offline"} />],
           sandbox.direct ? ["Runs", ABOUT_DIRECT] : ["Image", sandbox.image],
           ...(machine ? [["Network", <Network sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode]] : []),
+          ...(sandbox.root !== null && !sandbox.direct ? [["System packages", aboutPackages(sandbox)] satisfies [string, ReactNode]] : []),
           ...connections.map(
             (connection) => [connection.name, <Git connection={connection} sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode],
           ),
@@ -122,6 +123,11 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
     </Page>
   )
 }
+
+const aboutPackages = ({ root, resetGivesRoot }: Sandbox) =>
+  root
+    ? "Agents can install them. They stay until you reset it."
+    : `Only those of its image. ${resetGivesRoot ? "Agents can install more after you reset it." : "Agents can't install more."}`
 
 /** For how many hours people can keep a sandbox running, as far as an administrator lets them. */
 const HOURS = [1, 4, 8, 24, 72, 168]

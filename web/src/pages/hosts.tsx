@@ -9,6 +9,7 @@ import {
   NumberInput,
   Radio,
   Select,
+  Switch,
   Stack,
   Table,
   Text,
@@ -1088,6 +1089,53 @@ function aboutNetwork({ host, backend, network, publicInternet, destinations, st
   return `${start} can only connect to ${count} approved ${count === 1 ? "destination" : "destinations"}.`
 }
 
+/** Whether agents may install system packages. Only containers have the choice. */
+function SystemPackages({ machine, path }: { machine: MachineSettings; path: string }) {
+  const { host, root, stillRoot, notRootYet } = machine
+  const change = useChange((root: boolean) => request("PATCH", path, { root }))
+  const backend = host.backends.find(({ name }) => name === machine.backend)
+  if (!backend?.containers) return null
+  return (
+    <>
+      <Divider />
+      <Setting
+        title="System packages"
+        about={
+          root
+            ? `Agents are root in their containers, so they can install system packages. A mistake in Linux or ${backend.label} can then reach further. For people who don't trust each other, use virtual machines.`
+            : "Agents aren't root in their containers. They only have the system packages that the image has."
+        }
+      >
+        <Switch
+          aria-label="Agents can install system packages"
+          checked={root}
+          disabled={change.isPending}
+          onChange={(event) => change.mutate(event.currentTarget.checked)}
+        />
+      </Setting>
+      {root && host.tellsRoot === false && (
+        <Alert color="yellow" mb="sm">
+          This host needs an update first. Its worker is too old for this, so agents aren't root in any sandbox here yet.
+        </Alert>
+      )}
+      {!root && stillRoot > 0 && (
+        <Alert color="yellow" mb="sm">
+          {stillRoot === 1
+            ? "Agents are still root in 1 sandbox, until its owner resets it."
+            : `Agents are still root in ${stillRoot} sandboxes, until their owners reset them.`}
+        </Alert>
+      )}
+      {root && notRootYet > 0 && (
+        <Text size="sm" c="dimmed" pb="sm">
+          {notRootYet === 1
+            ? "Agents aren't root in 1 sandbox from before. That changes once its owner resets it, which deletes everything in it."
+            : `Agents aren't root in ${notRootYet} sandboxes from before. That changes once their owners reset them, which deletes everything in them.`}
+        </Text>
+      )}
+    </>
+  )
+}
+
 /** Until nothing has the normal network any more, as far as anyone can know. */
 function StillNormal({ machine: { host, stillNormal } }: { machine: MachineSettings }) {
   if (stillNormal === 0) return null
@@ -1173,6 +1221,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
         </Button>
       </Setting>
       {machine.backend === DIRECT && !host.direct && <DirectIsOff host={host} />}
+      <SystemPackages machine={machine} path={path} />
       <Divider />
       <Setting title="Network" about={aboutNetwork(machine)}>
         <Button

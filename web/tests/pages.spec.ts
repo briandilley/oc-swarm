@@ -881,6 +881,19 @@ test("Alex opens a machine's network and closes it again", async () => {
   await expect(riley.getByText("Through the proxy, only to approved destinations")).toBeVisible({ timeout: 30_000 })
   await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 15_000 })
 
+  // Agents can install system packages, until Alex turns that off. Riley's sandbox stays as it is.
+  await expect(riley.getByText("Agents can install them. They stay until you reset it.")).toBeVisible()
+  await expect(about(/^Agents are root in their containers, .* For people who don't trust each other, use virtual machines\.$/)).toBeVisible()
+  const packages = alex.getByRole("switch", { name: "Agents can install system packages" })
+  await expect(packages).toBeChecked()
+  await packages.click()
+  await expect(about(/^Agents aren't root in their containers\. They only have the system packages that the image has\.$/)).toBeVisible()
+  await expect(about(/^Agents are still root in \d+ sandbox(es)?, until/)).toBeVisible()
+  await expect(packages).not.toBeChecked()
+  await alex.screenshot({ path: "test-results/packages-off.png", fullPage: true })
+  await packages.click()
+  await expect(about(/^Agents are still root/)).toBeHidden()
+
   // While a host is offline, the page doesn't claim what it can't know.
   const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\//.test(url.pathname)
   let change = {}
@@ -918,6 +931,14 @@ test("Alex opens a machine's network and closes it again", async () => {
   await alex.screenshot({ path: "test-results/network-needs-update.png" })
   await alex.keyboard.press("Escape")
   await expect(dialog(alex)).toBeHidden()
+  // Neither does it say that agents are root.
+  networks = { notRootYet: 2 }
+  change = { tellsRoot: false }
+  await alex.reload()
+  await expect(about(/^This host needs an update first\. .* so agents aren't root in any sandbox here yet\.$/)).toBeVisible()
+  await expect(about(/^Agents aren't root in 2 sandboxes from before\./)).toBeVisible()
+  await alex.screenshot({ path: "test-results/packages-old-worker.png", fullPage: true })
+  change = { tellsNetworks: false }
   networks = { network: "normal", unknownNetworks: 1 }
   await alex.reload()
   await expect(about(/^Nothing runs here, because the worker on this host is too old/)).toBeVisible()
