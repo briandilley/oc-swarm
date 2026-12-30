@@ -1244,6 +1244,7 @@ class Native {
         model: rest.join("/"),
         text: words.text,
         ...(begins.address && { repository: begins.address, branch: begins.branch }),
+        ...(begins.gitAccount && { gitAccountId: begins.gitAccount }),
         // For notifications, which have to open this one.
         ...(forPhones && { appSession: local }),
       }

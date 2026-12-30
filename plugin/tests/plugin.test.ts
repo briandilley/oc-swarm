@@ -1368,6 +1368,139 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   await eventually("all accounts are gone", async () => !(await accounts()).length)
 })
 
+test("Alex connects accounts at GitHub, and says whose they are", async () => {
+  type Account = { id: string; account: string; confirmed: boolean; personal: boolean }
+  const accounts = () => alex("GET", "/git-connections") as Promise<Account[]>
+  const terminal = await laptop.opencode()
+  await signIn(terminal)
+  await terminal.escape()
+  await laptop.opened()
+  const getCode = async () => {
+    await terminal.shows("read and change every repository of your account")
+    await terminal.enter()
+    await terminal.shows(/Your code is ABCD-\d{4}/)
+    assert.deepEqual(await laptop.opens(), ["https://github.com/login/device"])
+  }
+
+  // Closing it stops it, and the code is worth nothing then.
+  await terminal.command("/swarm-github")
+  await terminal.shows("GitHub can't limit this login to some repositories")
+  await terminal.capture("github-reaches")
+  await getCode()
+  await terminal.capture("github-code")
+  await terminal.escape()
+  await eventually("nobody waits for a code", async () => (await alex("GET", "/git-connections/new")) === null)
+  await terminal.command("/swarm-github")
+  await getCode()
+  swarm.enterCode(undefined)
+  await terminal.shows("You said no at GitHub, so nothing was connected.")
+  await terminal.enter()
+
+  // No sandbox gets it before Alex answers, also if that is later.
+  await terminal.command("/swarm-github")
+  await getCode()
+  swarm.enterCode("riley-example")
+  await terminal.shows("Is riley-example your account?")
+  await terminal.capture("github-yours")
+  await terminal.escape()
+  await terminal.shows("No sandbox can use riley-example yet")
+  await terminal.enter()
+  assert.deepEqual((await accounts()).map(({ confirmed }) => confirmed), [false])
+  await terminal.command("/swarm-github")
+  await terminal.shows("Is riley-example your account?")
+  await terminal.enter()
+  await terminal.shows("Connected as riley-example")
+  await terminal.enter()
+  assert.deepEqual((await accounts()).map(({ confirmed, personal }) => [confirmed, personal]), [[true, true]])
+
+  // Another one, which isn't Alex's.
+  await terminal.command("/swarm-github")
+  await terminal.shows(/riley-example.*Usual account.*Connected/)
+  await terminal.capture("github-accounts")
+  await terminal.command("Connect another")
+  await getCode()
+  swarm.enterCode("riley-work")
+  await terminal.shows("Is riley-work your account?")
+  await terminal.command("No, disconnect")
+  await terminal.shows("riley-work is disconnected")
+  await terminal.enter()
+  assert.deepEqual((await accounts()).map(({ account }) => account), ["riley-example"])
+
+  await terminal.command("/swarm-github")
+  await terminal.command("riley-example")
+  await terminal.shows("Choose its sandboxes")
+  await terminal.command("Disconnect it")
+  await terminal.shows("This ends the login at GitHub")
+  await terminal.enter()
+  await terminal.shows("The login doesn't work any more.")
+  assert.deepEqual(await accounts(), [])
+  assert.doesNotMatch(terminal.raw, /gho_|ghr_/)
+  await terminal.close()
+})
+
+test("a session asks which account at GitHub it works with, if several fit", async () => {
+  const connect = async (account: string) => {
+    await alex("POST", "/git-connections/new", {})
+    swarm.enterCode(account)
+    let id = ""
+    await eventually(`${account} is connected`, async () => {
+      const now = (await alex("GET", "/git-connections/new")) as { state: string; id: string }
+      id = now.id
+      return now.state === "connected"
+    })
+    await alex("PATCH", `/git-connections/${id}`, { confirmed: true, personal: true })
+    return id
+  }
+  const [first, second] = [await connect("riley-example"), await connect("riley-work")]
+  const sessions = async () => ((await alex("GET", "/sessions")) as { id: string }[]).map(({ id }) => id)
+  const before = await sessions()
+  await work()
+  const terminal = await laptop.opencode()
+  const start = async (repository: string) => {
+    await terminal.command("/swarm")
+    await terminal.shows(/Linux containers Linux, Through the proxy/)
+    await terminal.command("Linux containers")
+    await terminal.shows("Which AI connection should it use?")
+    await terminal.command("Work")
+    await terminal.shows("Model for Work")
+    await terminal.shows("You can still type a model's name.")
+    await terminal.type("\x15")
+    await terminal.command("test-model")
+    await terminal.shows("New session on Linux containers")
+    // Instead of what the question offers.
+    await terminal.type("\x1b[D")
+    await terminal.enter()
+    await terminal.shows("What should the agent start with?")
+    await terminal.command("Another repository")
+    await terminal.shows("Which repository?")
+    await terminal.command(repository)
+    await terminal.shows("Which branch?")
+    await terminal.enter()
+  }
+  try {
+    await signIn(terminal)
+    await terminal.escape()
+    await start("https://github.com/greenhouse/seeds")
+    await terminal.shows("Which GitHub account should it work with?")
+    await terminal.shows("riley-work")
+    await terminal.capture("github-which")
+    await terminal.command("riley-work")
+    await terminal.shows(/Linux Containers · /i)
+    await terminal.command("Hello penguins")
+    await eventually("the session has the chosen account", async () =>
+      swarm.database("SELECT git_connection_id FROM sessions ORDER BY created_at DESC LIMIT 1") === second)
+    // Only one reaches this, so nobody has to choose.
+    await start("https://github.com/greenhouse/tomatoes")
+    await terminal.shows(/Linux Containers · /i)
+    assert.doesNotMatch(terminal.line(), /Which GitHub account/)
+  } finally {
+    await terminal.close()
+    // There is no Git in its image, so it would never be ready.
+    for (const id of await sessions()) if (!before.includes(id)) await alex("DELETE", `/sessions/${id}`)
+    for (const id of [first, second]) await alex("DELETE", `/git-connections/${id}`)
+  }
+})
+
 test("a server can't send people to another page than OpenAI's", async () => {
   const plan = { id: "p", name: "Work", machines: [{ id: "m", name: "Somewhere" }], signedIn: false, signingOut: false, canSignIn: true, limited: false, problem: null }
   const asked: string[] = []

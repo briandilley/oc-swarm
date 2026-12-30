@@ -16,7 +16,7 @@ import type { Read, Warning } from "./without-asking.ts"
 
 /** What this plugin and its server say to each other, as a number that both send. `VERSION`
  * in `crates/server/src/web/devices.rs` is always the same, and says when to raise it. */
-export const VERSION = 9
+export const VERSION = 10
 /** Older servers don't have what this needs: they don't know which machines are set up, and
  * would start every session in a new sandbox. */
 const OLDEST_SERVER = 3
@@ -32,6 +32,8 @@ export const HAS_PORTS = 7
 export const HAS_ADDRESSES = 8
 /** The first one with agents that work without asking. */
 const HAS_WITHOUT_ASKING = 9
+/** The same for accounts at GitHub. */
+export const HAS_GITHUB = 10
 /** Since then, a server only knows devices that were approved for what they can do now. */
 const APPROVED_SINCE = 7
 export const VERSION_HEADER = "swarm-device-version"
@@ -295,6 +297,8 @@ export type NewSession = {
   files?: string[]
   repository?: string
   branch?: string
+  /** Which of the person's accounts at GitHub it works with, if they had to choose. */
+  gitAccountId?: string
   /** The session's ID here, if this OpenCode serves a phone. */
   appSession?: string
 }
@@ -420,6 +424,44 @@ export const finishChatgpt = (access: Access, id: string, address: string) =>
   ask<Finished>(access, "POST", `${account(id)}/finish`, { body: { address }, patience: PATIENCE_FOR_SIGN_IN })
 export const removeChatgpt = (access: Access, id: string) => ask<void>(access, "DELETE", account(id))
 const account = (id: string) => `/chatgpt-plans/${encodeURIComponent(id)}`
+
+/** An account of the person at GitHub. Only the web page says which sandboxes may use it. */
+export type GitAccount = {
+  id: string
+  /** Older ones have an app of their own at GitHub, and only reach what the person chose there. */
+  kind: "app" | "gh"
+  account: string | null
+  signedIn: boolean
+  /** Whether the person said that it is theirs. */
+  confirmed: boolean
+  /** Whether it counts if nothing says which. */
+  usual: boolean
+}
+/** How far the person is with connecting one, or nothing. */
+export type GitConnecting =
+  | { state: "waiting"; code: string; until: string }
+  | { state: "connected"; id: string; account: string; confirmed: boolean }
+  | { state: "failed"; reason: string }
+  | null
+export const gitAccounts = (access: Access) => ask<GitAccount[]>(access, "GET", "/git-connections", { oldest: HAS_GITHUB })
+/** Gets a code, or the one that the person has already. */
+export const connectGit = (access: Access) =>
+  ask<GitConnecting>(access, "POST", "/git-connections/new", { body: {}, patience: PATIENCE_FOR_SIGN_IN })
+export const gitConnecting = (access: Access) => ask<GitConnecting>(access, "GET", "/git-connections/new")
+export const stopConnectingGit = (access: Access) => ask<void>(access, "DELETE", "/git-connections/new")
+export const confirmGit = (access: Access, id: string, personal: boolean) =>
+  ask<{ ended: boolean }>(access, "POST", `${gitAccount(id)}/yes`, { body: { personal } })
+export const disconnectGit = (access: Access, id: string) =>
+  ask<{ ended: boolean }>(access, "DELETE", gitAccount(id), { patience: PATIENCE_FOR_SIGN_IN })
+/** Which accounts fit a repository. Several without a chosen one means that the person has to choose. */
+export const gitChoices = (access: Access, repository: string, sandbox: string) =>
+  ask<{ chosen: string | null; accounts: { id: string; account: string }[] }>(
+    access,
+    "GET",
+    `/git-connections/for?${new URLSearchParams({ repository, sandbox })}`,
+    { oldest: HAS_GITHUB },
+  )
+const gitAccount = (id: string) => `/git-connections/${encodeURIComponent(id)}`
 
 export const sessions = (access: Access) => ask<Session[]>(access, "GET", "/sessions")
 /** Which version of the swarm the server is. Older ones don't say. */

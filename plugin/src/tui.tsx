@@ -176,6 +176,15 @@ export default Plugin.define({
           slash: { name: "swarm-chatgpt" },
           run: swarm.chatgpt,
         },
+        {
+          id: "oc-swarm.github",
+          title: "Connect GitHub for remote agents",
+          description: "Let git and gh in your sandboxes use your accounts at GitHub",
+          group: "Swarm",
+          palette: true,
+          slash: { name: "swarm-github" },
+          run: swarm.github,
+        },
         swarm.ports.command,
         {
           id: "oc-swarm.sign-out",

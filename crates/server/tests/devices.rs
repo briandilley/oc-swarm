@@ -1069,16 +1069,17 @@ async fn the_server_and_devices_say_which_version_they_speak() {
         Some("6"),
         Some("7"),
         Some("8"),
+        Some("9"),
         Some("999"),
     ] {
         let answer = ask(Method::GET, "/machines", version).await;
         assert_eq!(answer.status(), StatusCode::OK, "{version:?}");
-        assert_eq!(answer.headers()["swarm-device-version"], "9");
+        assert_eq!(answer.headers()["swarm-device-version"], "10");
     }
     for version in ["0", "", "-1", "two", "99999999999"] {
         for path in ["/machines", "/sessions", "/questions"] {
             let answer = ask(Method::GET, path, Some(version)).await;
-            assert_eq!(answer.headers()["swarm-device-version"], "9");
+            assert_eq!(answer.headers()["swarm-device-version"], "10");
             let reason = refused(answer, StatusCode::UPGRADE_REQUIRED).await;
             assert!(reason.contains("Update the plugin"), "{reason}");
         }
@@ -1097,7 +1098,7 @@ async fn the_server_and_devices_say_which_version_they_speak() {
         assert_eq!(answer.status(), StatusCode::UPGRADE_REQUIRED, "{path}");
     }
     // Which version of the swarm it is only matters to people, and nobody else hears it.
-    let answer = ask(Method::GET, "/version", Some("8")).await;
+    let answer = ask(Method::GET, "/version", Some("10")).await;
     let swarm: Value = answer.json().await.unwrap();
     assert_eq!(swarm, json!({ "version": "development" }));
     let stranger = laptop.client.get(format!("{}/version", laptop.url));
@@ -1254,4 +1255,51 @@ async fn devices_connect_again_after_a_restore() {
     database.run(close).await;
     assert!(alex.is_signed_in().await);
     refused(laptop.machines().await, StatusCode::UNAUTHORIZED).await;
+}
+
+/// Any program on a device can use its token, so it can't open more sandboxes to an account later.
+#[tokio::test]
+async fn a_device_only_says_once_whose_an_account_is() {
+    let (database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let laptop = Device::signed_in(&server, &alex, "laptop").await;
+    let others = Device::signed_in(&server, &riley, "Riley's laptop").await;
+    let id = Uuid::new_v4();
+    let add = format!(
+        "INSERT INTO git_connections (id, owner_id, provider, kind, name, account, account_id, confirmed,
+             personal, author_name, author_email)
+         SELECT '{id}', id, 'github', 'gh', 'GitHub', 'alex-example', 1, false, false, 'Alex', 'a@swarm.test'
+         FROM users WHERE username = 'alex'"
+    );
+    database.run(&add).await;
+    let listed = done(laptop.get("/git-connections").await).await;
+    let expected = json!([{ "id": id, "kind": "gh", "account": "alex-example", "signedIn": false,
+        "confirmed": false, "usual": false }]);
+    assert_eq!(listed, expected);
+    assert_eq!(done(others.get("/git-connections").await).await, json!([]));
+
+    let yes = format!("/git-connections/{id}/yes");
+    let missing = StatusCode::NOT_FOUND;
+    refused(
+        others.post(&yes, json!({ "personal": true })).await,
+        missing,
+    )
+    .await;
+    done(laptop.post(&yes, json!({ "personal": false })).await).await;
+    refused(
+        laptop.post(&yes, json!({ "personal": true })).await,
+        missing,
+    )
+    .await;
+    let now = alex.json("/git-connections").await[0].clone();
+    assert_eq!(now["confirmed"], true);
+    assert_eq!(now["personal"], false);
+    // What only the web page can do has no address here.
+    for path in [
+        format!("/git-connections/{id}/repositories"),
+        format!("/git-connections/{id}/sandboxes/{id}"),
+        format!("/git-connections/{id}/sign-in"),
+    ] {
+        refused(laptop.get(&path).await, missing).await;
+    }
 }

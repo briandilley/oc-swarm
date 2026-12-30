@@ -8,7 +8,7 @@ import { careful } from "./careful.ts"
 import { fromDevice, modelFor, named, repositoryOf, words } from "./named.ts"
 import { PLAN_TOOLS, type PlanTool } from "./plans.ts"
 import { all, about, ask, begin, connectionsFor, excerpt, look, marked, nameOf, places, reach, read, send, settled, stateOf } from "./remote.ts"
-import { aiConnections, arrived, Problem, type Session, sharedTools, stop } from "./server.ts"
+import { aiConnections, arrived, gitChoices, Problem, type Session, sharedTools, stop } from "./server.ts"
 import { inLine, titleOf, visible } from "./text.ts"
 import { FROM_AGENT, personWrote, Updates } from "./updates.ts"
 
@@ -188,10 +188,20 @@ export class Tools {
       const { id: promptId, again } = await this.idFor(root, context, what)
       const before = again ? await reach((access) => arrived(access, promptId)) : undefined
       if (!before) this.checkLimits(chat, known)
+      if (!before && repository) await this.checkAccount(repository.repository, place.sandbox)
       const id = before ?? (await begin({ ...what, promptId, ...(free === false && { withoutAsking: false }) }, context.signal))
       chat.started.add(id)
       return `The remote session started. Its id is ${id}. The person sees it with /swarm.`
     })
+  }
+
+  /** The server would refuse this with the names of the person's accounts, which the AI service doesn't need to know. */
+  private async checkAccount(repository: string, sandbox: string) {
+    const choices = await reach((access) => gitChoices(access, repository, sandbox)).catch(() => undefined)
+    if (choices && !choices.chosen && choices.accounts.length > 1)
+      throw new Problem(
+        "Several of the person's GitHub accounts reach this repository, and only they can choose one. Ask them to start this session with /swarm.",
+      )
   }
 
   private checkLimits({ started }: Chat, known: Session[]) {

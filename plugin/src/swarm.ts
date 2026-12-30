@@ -7,6 +7,7 @@ import { createSignal } from "solid-js"
 
 import { versionsWith } from "./about.ts"
 import { openAccounts } from "./accounts.ts"
+import { openGitHub } from "./github.ts"
 import { type Account, forget, isMissing, load, prepare, save } from "./account.ts"
 import { allow } from "./allowed.ts"
 import { openInBrowser } from "./browser.ts"
@@ -43,6 +44,8 @@ import {
   connectionChoices,
   connectionsToExtend,
   endPlan,
+  gitAccounts,
+  gitChoices,
   type GoesOn,
   longWork,
   type Machine,
@@ -77,7 +80,7 @@ import { stateOf } from "./state.ts"
 import { chooseShared } from "./share.ts"
 import { accountOf, type Kept, Sharing } from "./sharing.ts"
 import { isSharedId } from "./speaks.ts"
-import { inFours, plain, shortened, titleOf, worked } from "./text.ts"
+import { inFours, inLine, plain, shortened, titleOf, worked } from "./text.ts"
 import { keepUnread } from "./unread.ts"
 import { ASKS, LET_IT, onceRead, WITHOUT_ASKING } from "./without-asking.ts"
 
@@ -383,7 +386,10 @@ export class Swarm {
     if (!connection || !model) return
     const repository = await this.confirmStart(machine, name, await this.patiently(looking, LOOKING))
     if (!repository) return
-    await this.createNative(machine.name, { machine: machine.id, sandbox, ...repository }, `${connection.id}/${model}`)
+    const gitAccount = await this.whichAccount(repository, sandbox)
+    if (gitAccount === undefined) return
+    const start = { machine: machine.id, sandbox, ...repository, ...(gitAccount && { gitAccount }) }
+    await this.createNative(machine.name, start, `${connection.id}/${model}`)
   }
 
   /** Says what the agent starts with and what it won't get, before anything starts. */
@@ -789,6 +795,41 @@ export class Swarm {
         signal: this.stopped.signal,
       }),
     )
+
+  /** Shows the person's accounts at GitHub, or connects one. */
+  github = () =>
+    this.signedInFirst(() =>
+      openGitHub({
+        context: this.context,
+        ask: (request) => this.ask(request),
+        patiently: (answer, message) => this.patiently(answer, message),
+        tell: (title, message) => this.tell(title, message),
+        page: () => `${this.server}/git`,
+        signal: this.stopped.signal,
+      }),
+    )
+
+  /** Asks which account at GitHub a session should work with, if several fit its repository equally well. Returns
+   * `null` if nobody has to choose, and nothing if the person changed their mind. */
+  private async whichAccount({ address }: Repository, sandbox: string): Promise<string | null | undefined> {
+    if (!address) return null
+    const fitting = async (access: Access) => {
+      // Nobody else has to choose, so for them nothing about the repository leaves this computer before the first prompt.
+      const accounts = await gitAccounts(access)
+      return accounts && accounts.length > 1 ? gitChoices(access, address, sandbox) : undefined
+    }
+    const choices = await this.patiently(this.ask(fitting)).catch((error) => {
+      // An older server, or it can't say right now. It says so itself if it has to know.
+      if (error instanceof Problem && !isSignedOut(error)) return undefined
+      throw error
+    })
+    if (!choices || choices.chosen || choices.accounts.length < 2) return null
+    return this.context.ui.dialog.select({
+      title: "Which GitHub account should it work with?",
+      placeholder: "Several of yours reach this repository",
+      options: choices.accounts.map(({ id, account }) => ({ title: inLine(account), value: id })),
+    })
+  }
 
   /** Copies an API key from OpenCode to the server, where it becomes an AI connection. */
   addAccount = () =>
@@ -1467,7 +1508,7 @@ export class Swarm {
     for (;;) {
       typed = await dialog.prompt({
         title: "Which repository?",
-        description: `${mistake}Enter the full address of a public Git repository.`,
+        description: `${mistake}Enter the full address of a Git repository. For a private one at GitHub, run /swarm-github first.`,
         placeholder: "https://github.com/alex/shop",
         value: typed,
       })

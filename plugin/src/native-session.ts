@@ -22,7 +22,7 @@ export type Asks = { question: string; remote: string }
 export const UNANSWERED = "This closed without an answer."
 
 /** What `/swarm` notes in a session: the remote one that it goes on with, or how to start one. */
-export type Start = { remote?: string; machine?: string; sandbox?: string; address?: string; branch?: string }
+export type Start = { remote?: string; machine?: string; sandbox?: string; address?: string; branch?: string; gitAccount?: string }
 
 const ROOT = join(folder, "sessions")
 /** Where OpenCode keeps the sessions on a machine. */

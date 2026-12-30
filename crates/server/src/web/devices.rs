@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Address, App, Problem, ai, chatgpt, delegations, forwards, long_work,
+    Address, App, Problem, ai, chatgpt, delegations, forwards, git, long_work,
     machines::{self, MachineView},
     model_requests, new_sessions, prompt_files,
     request::{Body, FromDevice},
@@ -54,7 +54,8 @@ const ASK_EVERY_SECONDS: u32 = 3;
 /// older server. 6 lets devices sign in to ChatGPT accounts. 7 lets them open ports of sandboxes.
 /// 8 added addresses of shared MCP servers. An older server would ask people without naming it.
 /// 9 lets them have agents work without asking.
-const VERSION: u16 = 9;
+/// 10 lets them connect accounts at GitHub.
+const VERSION: u16 = 10;
 /// Older devices are refused. Raise it only when they can't work any more. The plugin says
 /// in the same way which servers are too old for it.
 const OLDEST_DEVICE: u16 = 1;
@@ -82,8 +83,8 @@ async fn check_version(request: Request, next: Next) -> Response {
 /// Everything a device can use. A device keeps its token in a file, where other
 /// programs of the same person can read it, so leave out anything that manages the
 /// swarm, sign-ins, passwords or other devices, or that shows, changes or removes AI
-/// keys. A device can only add one, and sign its person in to or out of AI plans, whose logins
-/// it never gets. These requests never use cookies. When a device can do
+/// keys. A device can only add one, and sign its person in to or out of AI plans and GitHub, whose
+/// logins it never gets. These requests never use cookies. When a device can do
 /// more, the page where people approve it has to say so, and those from before must be
 /// approved again.
 pub fn device_router() -> Router<App> {
@@ -130,6 +131,7 @@ pub fn device_router() -> Router<App> {
         .route("/chatgpt-plans/{id}/start", post(chatgpt::start))
         .route("/chatgpt-plans/{id}/link", post(chatgpt::link))
         .route("/chatgpt-plans/{id}/finish", post(chatgpt::finish))
+        .merge(git::device_router())
         .merge(sessions)
         // Approving a plan only starts sessions, which a device can do anyway.
         .merge(delegations::device_router())

@@ -9,7 +9,7 @@ export function aboutStart({ address, branch }: Repository, local: Local | undef
     ? [
         `Repository: ${inLine(address)}\nBranch: ${inLine(branch) || "The repository's usual one"}`,
         "The agent starts with a new clone of it. Of your local files, it only gets what you add to a prompt. " +
-          `A private repository only works if you connected GitHub: ${server}/git`,
+          "A private repository only works if you connected GitHub, with /swarm-github.",
         missing.length
           ? `The agent won't get this from your computer:\n${missing.map((one) => `- ${inLine(one)}`).join("\n")}\n` +
             "This goes by what your computer last knew about the repository. Commit and push what the agent needs."

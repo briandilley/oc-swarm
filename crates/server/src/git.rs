@@ -176,6 +176,43 @@ pub struct Change {
     author: Option<Author>,
 }
 
+impl Change {
+    /// The account is theirs, and maybe all their personal sandboxes get it.
+    pub fn yes(personal: bool) -> Self {
+        Self {
+            confirmed: true,
+            usual: false,
+            personal: Some(personal),
+            author: None,
+        }
+    }
+}
+
+/// What devices see of a connection. The rest is only on the web page.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shown {
+    id: Uuid,
+    kind: Kind,
+    account: Option<String>,
+    signed_in: bool,
+    confirmed: bool,
+    usual: bool,
+}
+
+impl From<Connection> for Shown {
+    fn from(Connection { saved, .. }: Connection) -> Self {
+        Self {
+            id: saved.id,
+            kind: saved.kind,
+            account: saved.account,
+            signed_in: saved.signed_in,
+            confirmed: saved.confirmed,
+            usual: saved.usual,
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct Author {
     name: String,
@@ -491,6 +528,19 @@ impl GitConnections {
         work.commit().await?;
         self.0.hosts.sync_all();
         Ok(Ok(Some(self.0.clone().take_back(id).await?)))
+    }
+
+    /// Whether someone connected this account and hasn't said yet that it is theirs. Devices may only answer that,
+    /// and change nothing afterwards.
+    pub async fn waits_for_yes(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM git_connections
+                 WHERE id = $1 AND owner_id = $2 AND account IS NOT NULL AND NOT confirmed)",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .fetch_one(&self.0.pool)
+        .await
     }
 
     /// Lets one of the person's own sandboxes use a connection, or not any more. That counts at

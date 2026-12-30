@@ -6,7 +6,7 @@ use axum::{
     extract::{Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode, header},
     response::Redirect,
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -17,7 +17,7 @@ use super::{
     request::{Body, Ids},
 };
 use crate::{
-    git::{Change, Choices, Connection, GitConnections, Now, Trouble},
+    git::{Change, Choices, Connection, GitConnections, Now, Shown, Trouble},
     github::{Form, Reach},
     identity::SignedIn,
     token::Token,
@@ -41,6 +41,46 @@ pub fn router() -> Router<App> {
             "/git-connections/{id}/sandboxes/{sandbox}",
             put(allow).delete(take_away),
         )
+}
+
+/// What devices can do: connect accounts, say that they are theirs, and disconnect them. Which sandboxes may use one is only
+/// for the web page after that, because every program on a device can use its token.
+pub fn device_router() -> Router<App> {
+    Router::new()
+        .route("/git-connections", get(list_for_device))
+        .route("/git-connections/for", get(choices))
+        .route(
+            "/git-connections/new",
+            get(connecting).post(connect).delete(stop_connecting),
+        )
+        .route("/git-connections/{id}", delete(disconnect))
+        .route("/git-connections/{id}/yes", post(yes))
+}
+
+async fn list_for_device(
+    State(git): State<GitConnections>,
+    by: SignedIn,
+) -> Result<Json<Vec<Shown>>, Problem> {
+    let all = git.list(&by).await?.into_iter();
+    Ok(Json(all.map(Shown::from).collect()))
+}
+
+#[derive(Deserialize)]
+struct Yes {
+    /// Whether all of the person's personal sandboxes get it, also later ones.
+    personal: bool,
+}
+
+async fn yes(
+    git: State<GitConnections>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+    Body(yes): Body<Yes>,
+) -> Result<Json<Ended>, Problem> {
+    if !git.waits_for_yes(&by, id).await? {
+        return Err(Problem::NOT_FOUND);
+    }
+    change(git, by, Ids(id), Body(Change::yes(yes.personal))).await
 }
 
 /// Where GitHub sends people back to. These change something although browsers only `GET`

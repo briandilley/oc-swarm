@@ -191,12 +191,16 @@ If you need a new link, stop sharing and share again. Administrators don't get a
 
 ## Your repositories at GitHub
 
-Open **Git connections** in the menu under your name, and press **Connect GitHub**. The page shows a short code. Press **Copy code** and
-**Open GitHub**, enter the code there, and allow **GitHub CLI**. That is the name of GitHub's own tool, which gets the login for the swarm. Back
-on the page, look whether it shows your account, and press **Yes, use it**. This also works if GitHub can't reach your server.
+Run `/swarm-github` in OpenCode and choose **Get a code**. OpenCode shows a short code, copies it, and opens GitHub's page in your browser.
+Enter the code there, and allow **GitHub CLI**. That is the name of GitHub's own tool, which gets the login for the swarm. OpenCode then asks whether
+this is your account. Choose **Yes, for all my personal sandboxes**.
+
+On the web page, open **Git connections** in the menu under your name, and press **Connect GitHub**. The steps are the same: **Copy code**, **Open
+GitHub**, and in the end **Yes, use it**. Both also work if GitHub can't reach your server.
 
 `git` and `gh` then work in all your personal sandboxes, also in later ones, if the machine's image has them, as [the standard setup](hosts.md#the-image-and-its-script) does. **Set up
-your machines** has a switch for each machine.
+your machines** and **Git connections** have a switch for each sandbox. OpenCode can't change those later, because every program on your computer could do
+the same.
 
 **Any code in a sandbox that has the connection can read and change every repository that your account reaches,** also those of your
 organizations and later ones. It can open, approve and merge pull requests, change GitHub Actions workflows, and write gists. GitHub can't
@@ -207,7 +211,7 @@ so.
 
 - **Private repositories without the login:** a session can start from one also in a sandbox that doesn't have the connection. The server then
   gets the repository, up to 2 GB, and the login never gets into that sandbox. The machine's rules have to allow `github.com`.
-- **More than one account,** such as one for work: press **Connect another account**. GitHub takes the account that your browser is signed in to,
+- **More than one account,** such as one for work: choose **Connect another account**, in OpenCode or on the page. GitHub takes the account that your browser is signed in to,
   so change that there first. For each repository, the swarm takes the account that may do the most there. A new session asks if several fit
   equally well, and its commits have the name of its account. The **usual account** counts for everything else. In a sandbox,
   `SWARM_GITHUB=riley-work gh pr list` takes another one for a single command.

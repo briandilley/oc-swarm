@@ -173,7 +173,7 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
             </List.Item>
           </List>
           <Title order={4} fz="sm" fw={600} mt="sm">
-            Use your AI connections and plans
+            Use your AI connections, plans and GitHub
           </Title>
           <List size="sm" mt={4}>
             <List.Item>Choose which of your AI connections agents use, which can cost you money</List.Item>
@@ -182,6 +182,10 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
             </List.Item>
             <List.Item>
               Sign in to your own AI plans on a machine's host, and sign out of them. They stay when you sign the
+              device out
+            </List.Item>
+            <List.Item>
+              Connect your accounts at GitHub, let your personal sandboxes use them, and disconnect them. They stay when you sign the
               device out
             </List.Item>
             <List.Item>Use the self-hosted models that others share with you, which can make them wait</List.Item>
@@ -193,6 +197,7 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
           </Title>
           <List size="sm" mt={4}>
             <List.Item>See your AI keys, or rename or disconnect the connections that use them</List.Item>
+            <List.Item>See your login at GitHub, or change later which sandboxes may use it</List.Item>
             <List.Item>Use administrator pages, even if you can</List.Item>
             <List.Item>Change how you sign in, or see where you're signed in to the swarm</List.Item>
             <List.Item>Connect other devices</List.Item>

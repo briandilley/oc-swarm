@@ -65,8 +65,9 @@ says so, and choosing it opens the right page.
 **Check what it will work on.** The agent gets a fresh copy of your repository, not the folder on your laptop. Before anything starts,
 OpenCode shows which repository and branch it suggests, and warns you about changes you haven't committed or pushed yet. Commit and push
 what the agent needs. Then press Enter to start, or choose **Change** for another repository or branch. Nothing about your repository
-leaves your computer before your first prompt. If the repository is private,
-[connect GitHub](sessions.md#your-repositories-at-github) first.
+leaves your computer before your first prompt. Only if you connected several accounts at GitHub, the swarm's server hears its address once
+you press Enter, and OpenCode may ask which account to use. If the repository is private, run `/swarm-github` first and
+[connect GitHub](sessions.md#your-repositories-at-github).
 
 Such a session works in your own sandbox on that machine. To give one a new sandbox, for code that you don't trust, start it on the
 web page.
@@ -327,6 +328,7 @@ choose another model.
 | `/swarm-clone` | Try again to clone the repository |
 | `/swarm-plan` | Read, approve or follow a plan for several agents |
 | `/swarm-share` | Share MCP servers with your remote agents |
+| `/swarm-github` | Connect your accounts at GitHub, or disconnect them |
 | `/swarm-ports` | Use a port of your sandbox on this computer |
 | `/swarm-add-account` | Copy an API key to the swarm |
 | `/swarm-chatgpt` | Sign in to your ChatGPT plan for remote agents |
