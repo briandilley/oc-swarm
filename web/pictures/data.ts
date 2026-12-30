@@ -117,6 +117,7 @@ const claudePlans: ClaudePlan[] = [
     signedIn: true,
     login: true,
     signingOut: false,
+    signingIn: false,
     preparing: null,
     canSignIn: false,
     usable: true,
@@ -131,6 +132,7 @@ const chatgptPlans: ChatgptPlan[] = [
     machines: everywhere,
     signedIn: true,
     signingOut: false,
+    signingIn: false,
     preparing: false,
     canSignIn: false,
     usable: true,
@@ -609,7 +611,7 @@ export const riley: Record<string, unknown> = { ...both, "GET /status": status("
 const secret = (of: string) => createHash("sha256").update(`example of a ${of}`).digest("base64url")
 export const signingIn: Record<string, unknown> = {
   ...riley,
-  "GET /chatgpt-plans": chatgptPlans.map((plan) => ({ ...plan, signedIn: false, canSignIn: true, usable: false })),
+  "GET /chatgpt-plans": chatgptPlans.map((plan) => ({ ...plan, signedIn: false, signingIn: true, canSignIn: true, usable: false })),
   [`POST /chatgpt-plans/${CHATGPT}/link`]: {
     address: `https://auth.openai.com/api/accounts/authorize?${new URLSearchParams({
       client_id: "dynamic_agent_client",

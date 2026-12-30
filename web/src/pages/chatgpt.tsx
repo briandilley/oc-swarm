@@ -1,6 +1,6 @@
 import { Alert, Anchor, Button, Group, List, Loader, Stack, Text, TextInput, Title } from "@mantine/core"
 import { useMutation } from "@tanstack/react-query"
-import { useEffect, useState } from "react"
+import { type ReactNode, useEffect, useState } from "react"
 import { Link, useLocation, useNavigate, useParams } from "react-router"
 
 import { afterSignIn, checkLink, type Finished } from "../../../plugin/src/chatgpt"
@@ -30,10 +30,12 @@ export function ChatgptSignInPage() {
   const back = useWayBack()
   /** Only shown once. If they already had this account, the plan of this page is gone then. */
   const [finished, setFinished] = useState<{ name: string; result: Finished }>()
+  /** As it was when they pasted the address, because it can be gone before the answer is here. */
+  const [finishing, setFinishing] = useState<ChatgptPlan>()
   return (
     <Loaded query={plans}>
       {(plans) => {
-        const plan = plans.find((one) => one.id === id)
+        const plan = finishing ?? plans.find((one) => one.id === id)
         const now = finished ? plans.find((one) => one.id === finished.result.id) : plan
         const where = inList((now?.machines ?? []).map(({ name }) => name))
         const about = now && [now.name, where].filter(Boolean).join(", on ")
@@ -42,7 +44,7 @@ export function ChatgptSignInPage() {
             {finished || plan?.signedIn ? (
               <Done text={finished ? afterSignIn(finished.name, finished.result, where) : `Your agents on ${where} can use ${plan?.name} now.`} />
             ) : plan ? (
-              <SignIn key={id} plan={plan} done={(result) => setFinished({ name: plan.name, result })} />
+              <SignIn key={id} plan={plan} finishing={(is) => setFinishing(is ? plan : undefined)} done={(result) => setFinished({ name: plan.name, result })} />
             ) : (
               <Over />
             )}
@@ -81,17 +83,19 @@ const Over = () => (
   </Stack>
 )
 
-function SignIn({ plan, done }: { plan: ChatgptPlan; done: (result: Finished) => void }) {
+type Steps = { finishing: (is: boolean) => void; done: (result: Finished) => void }
+
+function SignIn({ plan, ...steps }: { plan: ChatgptPlan } & Steps) {
   const navigate = useNavigate()
   const back = useWayBack()
   /** Nobody ever signed in to it, so nothing of it is needed if they change their mind. The browser
    * keeps this through a reload. On another device, they can remove it from the list. */
   const isNew = (useLocation().state as { isNew?: boolean } | null)?.isNew ?? false
-  const isOpen = plan.preparing || plan.canSignIn
-  const [wasOpen, setWasOpen] = useState(isOpen)
+  const { signingIn } = plan
+  const [wasOpen, setWasOpen] = useState(signingIn)
   useEffect(() => {
-    if (isOpen) setWasOpen(true)
-  }, [isOpen])
+    if (signingIn) setWasOpen(true)
+  }, [signingIn])
   const start = useChange(() => request("POST", `/chatgpt-plans/${plan.id}/start`, { machineId: plan.machines[0]?.id }))
   const remove = useChange(() => request("DELETE", `/chatgpt-plans/${plan.id}`), { done: () => navigate(back.to) })
   const stop = isNew ? (
@@ -106,7 +110,7 @@ function SignIn({ plan, done }: { plan: ChatgptPlan; done: (result: Finished) =>
 
   if (plan.signingOut)
     return <Text>You are being signed out of this account on this computer. You can sign in again once that is done, which needs the computer to be online.</Text>
-  if (plan.canSignIn) return <AtOpenAI id={plan.id} done={done} stop={stop} />
+  if (plan.canSignIn) return <AtOpenAI id={plan.id} stop={stop} {...steps} />
   if (plan.preparing)
     return (
       <Stack align="flex-start">
@@ -119,9 +123,9 @@ function SignIn({ plan, done }: { plan: ChatgptPlan; done: (result: Finished) =>
   return (
     <Stack align="flex-start">
       <BeforeChatgpt />
-      {(plan.problem || wasOpen) && (
+      {wasOpen && (
         <Alert color="yellow" role="status">
-          {plan.problem ?? "This sign-in took too long. Start it again."}
+          {(signingIn && plan.problem) || "This sign-in took too long. Start it again."}
         </Alert>
       )}
       <Group>
@@ -136,7 +140,7 @@ function SignIn({ plan, done }: { plan: ChatgptPlan; done: (result: Finished) =>
 
 /** Leads to OpenAI's page, and takes the address where that ends. The browser can't open that one,
  * because it is for a program on the same device. */
-function AtOpenAI({ id, done, stop }: { id: string; done: (result: Finished) => void; stop: React.ReactNode }) {
+function AtOpenAI({ id, finishing, done, stop }: { id: string; stop: ReactNode } & Steps) {
   // Those from before still work for a while, such as in a tab that is open already.
   const { mutate: getLink, ...link } = useMutation<{ address: string }, Error>({
     mutationFn: () => request("POST", `/chatgpt-plans/${id}/link`, {}),
@@ -154,8 +158,10 @@ function AtOpenAI({ id, done, stop }: { id: string; done: (result: Finished) => 
     if (pasted.problem !== undefined) return
     // It works only once, so nothing here keeps it.
     setText("")
+    finishing(true)
     finish.mutate(pasted.address, {
       onError: ({ message }) => {
+        finishing(false)
         setMistake(message)
         getLink()
       },

@@ -44,6 +44,8 @@ pub struct Plan {
     /// Whether there is any login, also one that can't be used.
     login: bool,
     signing_out: bool,
+    /// Whether the time for signing in still runs, also while something is in the way.
+    signing_in: bool,
     /// How much of Claude Code has arrived, in percent, while the person waits to sign in.
     preparing: Option<i32>,
     /// Whether Claude Code waits for them to sign in.
@@ -114,6 +116,7 @@ impl PlanRow {
             signed_in,
             login: self.login == Some(true),
             signing_out,
+            signing_in: self.signing_in && !signed_in,
             preparing,
             can_sign_in,
             usable: self.usable.refusal().is_none(),

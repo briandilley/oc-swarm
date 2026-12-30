@@ -48,6 +48,8 @@ pub struct Plan {
     pub machines: Vec<PlanMachine>,
     signed_in: bool,
     signing_out: bool,
+    /// Whether the time for signing in still runs, also while something is in the way.
+    signing_in: bool,
     /// Whether the agent daemon starts, while the person waits to sign in.
     preparing: bool,
     /// Whether they can get a link to sign in now.
@@ -107,6 +109,7 @@ impl PlanRow {
             machines: self.machines.0,
             signed_in,
             signing_out,
+            signing_in,
             preparing,
             can_sign_in,
             usable: self.usable.refusal().is_none(),

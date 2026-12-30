@@ -1386,6 +1386,7 @@ test("Alex signs in to a Claude plan from OpenCode, on the page of that plan", a
   await terminal.enter()
   await terminal.shows("Sign in to Your Claude plan")
   await terminal.shows("You sign in on this page of your swarm, on any device:")
+  await terminal.shows("Everything that an agent reads for its work goes to Anthropic.")
   await terminal.capture("claude-page")
   await terminal.escape()
   await eventually("the plan is gone", async () => !(await plans()).length)
@@ -1442,8 +1443,31 @@ test("Alex signs in to a Claude plan from OpenCode, on the page of that plan", a
   await terminal.shows("This sign-in was cancelled.")
   await terminal.escape()
 
-  // Signing out asks first.
+  // Whoever signed in on another device and then closes this, keeps the login.
   await eventually("the third one is gone", async () => (await plans()).length === 1)
+  await terminal.command("/swarm-claude")
+  await terminal.command("Sign in to another")
+  await terminal.shows("What should this plan be called?")
+  await terminal.command("From the phone")
+  await terminal.shows("You sign in on this page of your swarm")
+  const phone = (await plans()).find(({ name }) => name === "From the phone")!
+  await swarm.claude(person.id, phone.id, "login")
+  await eventually("the phone is done", async () => (await plans()).every(({ signedIn }) => signedIn))
+  await terminal.escape()
+  await terminal.shows("can use From the phone now.")
+  assert.equal((await plans()).length, 2)
+  await alex("DELETE", `/claude-plans/${phone.id}`)
+
+  // One that nobody ever signed in to can go away here.
+  await alex("POST", "/claude-plans", { machineId: machine, name: "Unused" })
+  await terminal.command("/swarm-claude")
+  await terminal.command("Unused")
+  await terminal.shows("You aren't signed in to Unused")
+  await terminal.capture("claude-not-finished")
+  await terminal.command("Remove")
+  await eventually("only the first one is left again", async () => (await plans()).length === 1)
+
+  // Signing out asks first.
   await terminal.command("/swarm-claude")
   await terminal.command("Your Claude plan")
   await terminal.shows("You are signed in to Your Claude plan")

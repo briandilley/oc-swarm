@@ -530,6 +530,8 @@ export type ClaudePlan = {
   /** Whether there is any login, also one that can't be used. */
   login: boolean
   signingOut: boolean
+  /** Whether the time for signing in still runs, also while something is in the way. */
+  signingIn: boolean
   /** How much of Claude Code has arrived, in percent, while the person waits to sign in. */
   preparing: number | null
   /** Whether Claude Code waits for them to sign in. */
@@ -588,6 +590,8 @@ export type ChatgptPlan = {
   machines: { id: string; name: string }[]
   signedIn: boolean
   signingOut: boolean
+  /** Whether the time for signing in still runs, also while something is in the way. */
+  signingIn: boolean
   /** Whether the agent daemon starts, while the person waits to sign in. */
   preparing: boolean
   /** Whether they can get a link to sign in now. */

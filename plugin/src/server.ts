@@ -136,6 +136,8 @@ export type ClaudePlan = {
   /** Whether there is any login, also one that can't be used. */
   login: boolean
   signingOut: boolean
+  /** Whether the time for signing in still runs, also while something is in the way. */
+  signingIn: boolean
   /** How much of Claude Code has arrived, in percent, while the person waits to sign in. */
   preparing: number | null
   /** Whether Claude Code waits for them to sign in, on the server's page. */

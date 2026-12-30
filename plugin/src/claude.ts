@@ -11,8 +11,9 @@ import { chooseComputer, type Helpers, nameIt } from "./where.ts"
 const EVERY = 2_000
 /** Claude Code may have to arrive first, which the server gives an hour. */
 const LONGEST = 80 * 60_000
-/** A computer can be away for a moment while someone signs in. */
-const LOOKS_BEFORE_OVER = 3
+/** How long something may be in the way before it counts. A computer that was away can take half a
+ * minute to come back. */
+const LONGEST_OBSTACLE = 60_000
 
 type Plan = { id: string; name: string }
 
@@ -33,7 +34,17 @@ export async function openClaudePlans(helpers: Helpers) {
   if (chosen === "another") return addPlan(helpers, all)
   if (chosen.signingOut) return tell(`Signing out of ${chosen.name}`, "Your login is deleted as soon as its computer is online and has room to do that.")
   if (chosen.signedIn) return signedIn(helpers, chosen)
-  await signIn(helpers, chosen, !isGoingOn(chosen))
+  const { name, login } = chosen
+  const [end, about] = login ? ["Sign out", "Deletes everything that Claude Code kept for it"] : ["Remove", "Nobody has signed in to it"]
+  const what = await context.ui.dialog.select<"in" | "out">({
+    title: `You aren't signed in to ${name}`,
+    options: [
+      { title: isGoingOn(chosen) ? "Go on signing in" : "Sign in", value: "in", description: where(chosen) },
+      { title: end!, value: "out", description: about! },
+    ],
+  })
+  if (what === "in") await signIn(helpers, chosen)
+  if (what === "out") await patiently(ask((access) => removeClaude(access, chosen.id)))
 }
 
 async function addPlan(helpers: Helpers, known: ClaudePlan[]) {
@@ -43,9 +54,15 @@ async function addPlan(helpers: Helpers, known: ClaudePlan[]) {
   const named = await nameIt(helpers, "What should this plan be called?", place, known.length ? "" : "Your Claude plan", add)
   if (!named) return
   const plan = { id: named.added.id, name: named.name }
-  // Nothing of it is needed if they change their mind before the page was open.
-  if (!(await openPage(helpers, plan))) return helpers.ask((access) => removeClaude(access, plan.id)).catch(() => {})
-  await wait(helpers, plan)
+  if (await openPage(helpers, plan)) await wait(helpers, plan, true)
+  else await changedMind(helpers, plan)
+}
+
+/** Nothing of a new plan is needed then. But they may have signed in already, such as on a phone. */
+async function changedMind({ context, ask }: Helpers, { id }: Plan) {
+  const plan = (await ask(claudePlans)).find((one) => one.id === id)
+  if (plan?.signedIn) return context.ui.toast.show({ title: "Signed in to Claude", message: isReady(plan), variant: "success" })
+  if (plan && !plan.login) await ask((access) => removeClaude(access, id))
 }
 
 async function signedIn(helpers: Helpers, plan: ClaudePlan) {
@@ -71,16 +88,16 @@ async function signedIn(helpers: Helpers, plan: ClaudePlan) {
 }
 
 /** For a plan that they have already. It stays as it is if they change their mind. */
-async function signIn(helpers: Helpers, plan: ClaudePlan, starts: boolean) {
+async function signIn(helpers: Helpers, plan: ClaudePlan, isNew = false) {
   const { ask, patiently, tell } = helpers
   const [machine] = plan.machines
   if (!machine) return tell(`You can't sign in to ${plan.name}`, "You can't use any machine on its computer any more.")
-  if (starts) await patiently(ask((access) => startClaude(access, plan.id, machine.id)))
-  if (await openPage(helpers, plan)) await wait(helpers, plan)
+  const start = () => patiently(ask((access) => startClaude(access, plan.id, machine.id)))
+  if (await openPage(helpers, plan, isGoingOn(plan) ? undefined : start)) await wait(helpers, plan, isNew)
 }
 
 /** Returns whether they went on. */
-async function openPage({ context, page, tell }: Helpers, { id, name }: Plan) {
+async function openPage({ context, page, tell }: Helpers, { id, name }: Plan, start?: () => Promise<void>) {
   // Never what the server says, because that could lead to another site.
   const address = `${page()}/claude/${encodeURIComponent(id)}`
   // Over SSH, a browser would open on the other computer, if at all.
@@ -89,15 +106,17 @@ async function openPage({ context, page, tell }: Helpers, { id, name }: Plan) {
     title: `Sign in to ${name}`,
     message:
       `You sign in on this page of your swarm, on any device:\n\n${address}\n\n` +
+      "The plan has to be your own, and only you may use it. Everything that an agent reads for its work goes to Anthropic. " +
       "The first time on a computer, Claude Code is downloaded, which takes a few minutes.",
     label: { confirm: hasBrowser ? "Open in browser" : "I opened it", cancel: "Cancel" },
   })
+  if (goesOn) await start?.()
   if (goesOn && hasBrowser && !(await openInBrowser(address))) await tell("The browser didn't open", `Open ${address} yourself, on any device, and sign in there.`)
   return goesOn
 }
 
 /** Says once they are signed in, also if they closed this and went on with something else. */
-async function wait(helpers: Helpers, plan: Plan): Promise<void> {
+async function wait(helpers: Helpers, plan: Plan, isNew: boolean): Promise<void> {
   const { context, ask, tell, signal } = helpers
   const { dialog, toast } = context.ui
   let closed = false
@@ -117,11 +136,11 @@ async function wait(helpers: Helpers, plan: Plan): Promise<void> {
     dialog.clear()
     if (works) return tell(title, message)
     const again = await dialog.confirm({ title, message, label: { confirm: "Try again", cancel: "Close" } })
-    if (!again) return
+    if (!again) return isNew ? changedMind(helpers, plan) : undefined
     const now = (await helpers.patiently(ask(claudePlans))).find(({ id }) => id === plan.id)
     // They cancelled it on the page, so nothing is left of it.
     if (!now || now.signingOut) return openClaudePlans(helpers)
-    await signIn(helpers, now, !isGoingOn(now))
+    await signIn(helpers, now, isNew)
   }
   // Whoever closed it can use OpenCode meanwhile.
   if (closed) return void finish().catch(() => {})
@@ -131,20 +150,26 @@ async function wait(helpers: Helpers, plan: Plan): Promise<void> {
 /** Looks until the sign-in is over, one way or the other. */
 async function watch({ ask, signal }: Helpers, { id, name }: Plan): Promise<{ works: boolean; message: string }> {
   const until = Date.now() + LONGEST
-  for (let over = 0; Date.now() < until && !signal.aborted; ) {
+  let wasReady = false
+  for (let was = Date.now(); Date.now() < until && !signal.aborted; ) {
     const all = await ask(claudePlans).catch((error) => {
       if (error instanceof Problem && error.passes) return undefined
       throw error
     })
     const plan = all?.find((one) => one.id === id)
     if (all && (!plan || plan.signingOut)) return { works: false, message: "This sign-in was cancelled." }
-    if (plan?.signedIn) return { works: true, message: `Your agents on ${where(plan)} can use ${plan.name} now.` }
-    over = plan && !isGoingOn(plan) ? over + 1 : 0
-    if (over === LOOKS_BEFORE_OVER) return { works: false, message: plan?.problem ?? "This sign-in took too long, or you cancelled it." }
+    if (plan?.signedIn) return { works: true, message: isReady(plan) }
+    wasReady ||= !!plan?.canSignIn
+    // Before that, only something such as the download can have failed.
+    if (plan && !plan.signingIn) return { works: false, message: (!wasReady && plan.problem) || "This sign-in took too long, or you cancelled it." }
+    if (plan && isGoingOn(plan)) was = Date.now()
+    if (plan?.problem && Date.now() - was > LONGEST_OBSTACLE) return { works: false, message: plan.problem }
     await sleep(EVERY, undefined, { signal }).catch(() => {})
   }
   return { works: false, message: `Signing in to ${name} took too long.` }
 }
+
+const isReady = (plan: ClaudePlan) => `Your agents on ${where(plan)} can use ${plan.name} now.`
 
 const isGoingOn = ({ preparing, canSignIn }: ClaudePlan) => preparing !== null || canSignIn
 
