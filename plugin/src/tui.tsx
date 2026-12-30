@@ -177,6 +177,15 @@ export default Plugin.define({
           run: swarm.chatgpt,
         },
         {
+          id: "oc-swarm.claude",
+          title: "Sign in to Claude for remote agents",
+          description: "Let agents on your machines use your own Claude plan",
+          group: "Swarm",
+          palette: true,
+          slash: { name: "swarm-claude" },
+          run: swarm.claude,
+        },
+        {
           id: "oc-swarm.github",
           title: "Connect GitHub for remote agents",
           description: "Let git and gh in your sandboxes use your accounts at GitHub",

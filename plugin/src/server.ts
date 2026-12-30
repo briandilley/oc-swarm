@@ -32,6 +32,8 @@ export const HAS_PORTS = 7
 export const HAS_ADDRESSES = 8
 /** The first one with agents that work without asking. */
 const HAS_WITHOUT_ASKING = 9
+/** The first one where devices see Claude plans, add them and sign out of them. */
+const HAS_CLAUDE = 9
 /** The same for accounts at GitHub. */
 export const HAS_GITHUB = 10
 /** Since then, a server only knows devices that were approved for what they can do now. */
@@ -123,6 +125,24 @@ export type ChatgptPlan = {
   limited: boolean
   /** Why it can't be used right now, and what to do. */
   problem: string | null
+}
+/** One of the person's own Claude plans, on one host. */
+export type ClaudePlan = {
+  id: string
+  name: string
+  /** The person's machines where it works. */
+  machines: { id: string; name: string }[]
+  signedIn: boolean
+  /** Whether there is any login, also one that can't be used. */
+  login: boolean
+  signingOut: boolean
+  /** How much of Claude Code has arrived, in percent, while the person waits to sign in. */
+  preparing: number | null
+  /** Whether Claude Code waits for them to sign in, on the server's page. */
+  canSignIn: boolean
+  /** Why it can't be used right now, and what to do. */
+  problem: string | null
+  limitedUntil: string | null
 }
 export type Session = {
   id: string
@@ -434,6 +454,14 @@ export const finishChatgpt = (access: Access, id: string, address: string) =>
 export const removeChatgpt = (access: Access, id: string) => ask<void>(access, "DELETE", account(id))
 const account = (id: string) => `/chatgpt-plans/${encodeURIComponent(id)}`
 
+export const claudePlans = (access: Access) => ask<ClaudePlan[]>(access, "GET", "/claude-plans", { oldest: HAS_CLAUDE })
+/** Gets Claude Code ready there. The person signs in on the page of that plan, never here. */
+export const addClaude = (access: Access, machineId: string, name: string) =>
+  ask<{ id: string }>(access, "POST", "/claude-plans", { body: { machineId, name } })
+/** The same for one that the person has already. */
+export const startClaude = (access: Access, id: string, machineId: string) =>
+  ask<void>(access, "POST", `/claude-plans/${encodeURIComponent(id)}/start`, { body: { machineId } })
+export const removeClaude = (access: Access, id: string) => ask<void>(access, "DELETE", `/claude-plans/${encodeURIComponent(id)}`)
 /** An account of the person at GitHub. Only the web page says which sandboxes may use it. */
 export type GitAccount = {
   id: string

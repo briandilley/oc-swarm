@@ -1,5 +1,5 @@
-//! Where people sign in to their own Claude plans, see them and sign out. Not for devices,
-//! because Claude Code's own sign-in needs a person and a browser.
+//! Where people sign in to their own Claude plans, see them and sign out. Devices can do
+//! all of that but sign in, because Claude Code's own sign-in needs a person and a browser.
 
 use axum::{
     Json, Router,
@@ -38,23 +38,23 @@ pub fn router() -> Router<App> {
         .route("/claude-plans/{id}/sign-in/show", post(show))
 }
 
-async fn list(State(plans): State<Plans>, by: SignedIn) -> Result<Json<Vec<Plan>>, Problem> {
+pub async fn list(State(plans): State<Plans>, by: SignedIn) -> Result<Json<Vec<Plan>>, Problem> {
     Ok(Json(plans.claude(&by).await?))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct New {
+pub struct New {
     machine_id: Uuid,
     name: String,
 }
 
 #[derive(Serialize)]
-struct Added {
+pub struct Added {
     id: Uuid,
 }
 
-async fn add(
+pub async fn add(
     State(plans): State<Plans>,
     by: SignedIn,
     Body(new): Body<New>,
@@ -68,11 +68,11 @@ async fn add(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Start {
+pub struct Start {
     machine_id: Uuid,
 }
 
-async fn start(
+pub async fn start(
     State(plans): State<Plans>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
@@ -83,7 +83,7 @@ async fn start(
 }
 
 /// The login itself is gone once its host is connected.
-async fn sign_out(
+pub async fn sign_out(
     State(plans): State<Plans>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,

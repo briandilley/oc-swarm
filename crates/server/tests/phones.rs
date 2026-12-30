@@ -759,6 +759,7 @@ async fn the_plugin_only_gets_what_sessions_need() {
         ("POST", "/token".to_owned()),
         ("POST", "/sign-out".to_owned()),
         ("GET", "/chatgpt-plans".to_owned()),
+        ("GET", "/claude-plans".to_owned()),
         ("GET", "/delegations".to_owned()),
         ("POST", "/delegations".to_owned()),
         ("GET", "/shared-tools".to_owned()),

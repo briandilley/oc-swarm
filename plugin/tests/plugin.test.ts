@@ -1369,6 +1369,92 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   await eventually("all accounts are gone", async () => !(await accounts()).length)
 })
 
+test("Alex signs in to a Claude plan from OpenCode, on the page of that plan", async () => {
+  const plans = () => alex("GET", "/claude-plans") as Promise<{ id: string; name: string; signedIn: boolean }[]>
+  for (const { id } of await plans()) await alex("DELETE", `/claude-plans/${id}`)
+  await eventually("no plan is left", async () => !(await plans()).length)
+  const person = (await alex("GET", "/people")).find((one: { username: string }) => one.username === "alex")
+  const terminal = await laptop.opencode()
+  await signIn(terminal)
+  await terminal.escape()
+  await laptop.opened()
+
+  // Someone who changes their mind leaves nothing behind.
+  await terminal.command("/swarm-claude")
+  await terminal.shows("What should this plan be called?")
+  await terminal.shows("It counts for all your agents on Linux containers and Not set up.")
+  await terminal.enter()
+  await terminal.shows("Sign in to Your Claude plan")
+  await terminal.shows("You sign in on this page of your swarm, on any device:")
+  await terminal.capture("claude-page")
+  await terminal.escape()
+  await eventually("the plan is gone", async () => !(await plans()).length)
+  assert.deepEqual(await laptop.opened(), [])
+
+  // The page is exactly that of the plan, and OpenCode says when it worked.
+  await terminal.command("/swarm-claude")
+  await terminal.shows("What should this plan be called?")
+  await terminal.enter()
+  await terminal.shows("You sign in on this page of your swarm")
+  await terminal.enter()
+  await terminal.shows("Waiting for you to sign in to Your Claude plan")
+  await terminal.capture("claude-waiting")
+  const [first] = await plans()
+  assert.deepEqual(await laptop.opens(), [`${swarm.url}/ai/claude/${first!.id}`])
+  await swarm.claude(person.id, first!.id, "login")
+  await terminal.shows("Your agents on Linux containers and Not set up can use Your Claude plan now.", 60_000)
+  await terminal.capture("claude-signed-in")
+  await terminal.enter()
+  await terminal.hides("Signed in to Claude")
+
+  // Whoever closes the wait hears of it anyway.
+  await terminal.command("/swarm-claude")
+  await terminal.shows(/Your Claude plan Linux containers and Not set up Signed in/)
+  await terminal.capture("claude-plans")
+  await terminal.command("Sign in to another")
+  await terminal.shows("What should this plan be called?")
+  await terminal.command("your claude plan")
+  await terminal.shows("already a connection")
+  await terminal.command(" two")
+  await terminal.shows("You sign in on this page of your swarm")
+  await terminal.enter()
+  await terminal.shows("Waiting for you to sign in")
+  await terminal.escape()
+  await terminal.hides("Waiting for you to sign in")
+  const second = (await plans()).find(({ id }) => id !== first!.id)!
+  assert.deepEqual(await laptop.opens(), [`${swarm.url}/ai/claude/${second.id}`])
+  await swarm.claude(person.id, second.id, "login")
+  await terminal.shows(`can use ${second.name} now.`, 60_000)
+
+  // If the page cancels it, OpenCode says so.
+  await alex("DELETE", `/claude-plans/${second.id}`)
+  await eventually("only the first one is left", async () => (await plans()).length === 1)
+  await terminal.command("/swarm-claude")
+  await terminal.command("Sign in to another")
+  await terminal.shows("What should this plan be called?")
+  await terminal.command("Third")
+  await terminal.shows("You sign in on this page of your swarm")
+  await terminal.enter()
+  await terminal.shows("Waiting for you to sign in to Third")
+  const third = (await plans()).find(({ name }) => name === "Third")!
+  await alex("DELETE", `/claude-plans/${third.id}`)
+  await terminal.shows("You aren't signed in to Third")
+  await terminal.shows("This sign-in was cancelled.")
+  await terminal.escape()
+
+  // Signing out asks first.
+  await eventually("the third one is gone", async () => (await plans()).length === 1)
+  await terminal.command("/swarm-claude")
+  await terminal.command("Your Claude plan")
+  await terminal.shows("You are signed in to Your Claude plan")
+  await terminal.enter()
+  await terminal.shows("Sign out of Your Claude plan?")
+  await terminal.shows("Agents that use this plan stop")
+  await terminal.enter()
+  await eventually("the first one is gone", async () => !(await plans()).length)
+  await terminal.close()
+})
+
 test("Alex connects accounts at GitHub, and says whose they are", async () => {
   type Account = { id: string; account: string; confirmed: boolean; personal: boolean }
   const accounts = () => alex("GET", "/git-connections") as Promise<Account[]>

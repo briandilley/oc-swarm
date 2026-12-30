@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Address, App, Problem, ai, chatgpt, delegations, forwards, git, long_work,
+    Address, App, Problem, ai, chatgpt, claude, delegations, forwards, git, long_work,
     machines::{self, MachineView},
     model_requests, new_sessions, prompt_files,
     request::{Body, FromDevice},
@@ -53,8 +53,9 @@ const ASK_EVERY_SECONDS: u32 = 3;
 /// devices add AI connections. 5 added files of prompts, which a device doesn't send to an
 /// older server. 6 lets devices sign in to ChatGPT accounts. 7 lets them open ports of sandboxes.
 /// 8 added addresses of shared MCP servers. An older server would ask people without naming it.
-/// 9 lets them have agents work without asking.
+/// 9 lets them have agents work without asking, and see Claude plans, add them and sign out of them.
 /// 10 lets them connect accounts at GitHub.
+/// It says nothing about what people approved a device for.
 const VERSION: u16 = 10;
 /// Older devices are refused. Raise it only when they can't work any more. The plugin says
 /// in the same way which servers are too old for it.
@@ -131,6 +132,10 @@ pub fn device_router() -> Router<App> {
         .route("/chatgpt-plans/{id}/start", post(chatgpt::start))
         .route("/chatgpt-plans/{id}/link", post(chatgpt::link))
         .route("/chatgpt-plans/{id}/finish", post(chatgpt::finish))
+        // Signing in itself needs a browser, so the terminal for that isn't here. See ADR 0037.
+        .route("/claude-plans", get(claude::list).post(claude::add))
+        .route("/claude-plans/{id}", delete(claude::sign_out))
+        .route("/claude-plans/{id}/start", post(claude::start))
         .merge(git::device_router())
         .merge(sessions)
         // Approving a plan only starts sessions, which a device can do anyway.

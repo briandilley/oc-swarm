@@ -530,6 +530,19 @@ async fn a_device_token_works_nowhere_else() {
         ),
         (Method::PUT, "/password"),
         (Method::DELETE, "/password"),
+        // Claude Code's own sign-in is only for a person at a browser.
+        (
+            Method::GET,
+            "/claude-plans/00000000-0000-0000-0000-000000000000/sign-in",
+        ),
+        (
+            Method::POST,
+            "/claude-plans/00000000-0000-0000-0000-000000000000/sign-in",
+        ),
+        (
+            Method::POST,
+            "/claude-plans/00000000-0000-0000-0000-000000000000/sign-in/show",
+        ),
     ] {
         let request = || {
             let body = json!({ "code": waiting.code, "approve": true, "username": "eve" });

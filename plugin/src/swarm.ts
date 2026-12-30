@@ -14,6 +14,7 @@ import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
 import { partsOf, whyFixed } from "./change-model.ts"
 import { PRIVACY } from "./chatgpt.ts"
+import { openClaudePlans } from "./claude.ts"
 import { configured } from "./configured.ts"
 import type { askForServer } from "./connect.tsx"
 import type { askHow, askToRead } from "./how.tsx"
@@ -82,6 +83,7 @@ import { accountOf, type Kept, Sharing } from "./sharing.ts"
 import { isSharedId } from "./speaks.ts"
 import { inFours, inLine, plain, shortened, titleOf, worked } from "./text.ts"
 import { keepUnread } from "./unread.ts"
+import type { Helpers } from "./where.ts"
 import { ASKS, LET_IT, onceRead, WITHOUT_ASKING } from "./without-asking.ts"
 
 export const ID = "oc-swarm"
@@ -795,18 +797,20 @@ export class Swarm {
   }
 
   /** Shows the person's ChatGPT accounts, or signs them in to one. */
-  chatgpt = () =>
-    this.signedInFirst(() =>
-      openAccounts({
-        context: this.context,
-        ask: (request) => this.ask(request),
-        patiently: (answer, message) => this.patiently(answer, message),
-        tell: (title, message) => this.tell(title, message),
-        page: () => `${this.server}/ai`,
-        privacy: () => `${this.server}${PRIVACY}`,
-        signal: this.stopped.signal,
-      }),
-    )
+  chatgpt = () => this.signedInFirst(() => openAccounts(this.forPlans()))
+
+  private forPlans = (): Helpers => ({
+    context: this.context,
+    ask: (request) => this.ask(request),
+    patiently: (answer, message) => this.patiently(answer, message),
+    tell: (title, message) => this.tell(title, message),
+    page: () => `${this.server}/ai`,
+    privacy: () => `${this.server}${PRIVACY}`,
+    signal: this.stopped.signal,
+  })
+
+  /** Shows the person's Claude plans, and leads to the page where they sign in to one. */
+  claude = () => this.signedInFirst(() => openClaudePlans(this.forPlans()))
 
   /** Shows the person's accounts at GitHub, or connects one. */
   github = () => this.signedInFirst(this.showGitHub)
@@ -1427,7 +1431,7 @@ export class Swarm {
         title: "No AI connections yet",
         message:
           "Agents need an AI service. You can copy an API key that you saved in OpenCode. " +
-          `Or enter one at ${this.server}/ai, or run /swarm-chatgpt to use your ChatGPT plan, then try again.`,
+          `Or enter one at ${this.server}/ai, or run /swarm-claude or /swarm-chatgpt to use a plan of yours, then try again.`,
         label: { confirm: "Choose a key", cancel: "Cancel" },
       })
       return copy ? this.copyKey() : undefined
