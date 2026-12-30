@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::json;
 use support::{
@@ -82,11 +82,7 @@ async fn everything_works_with(image: &str) {
         let state = &one["setup"]["progress"]["state"];
         state == "ready" || state == "failed"
     };
-    let half_an_hour = Duration::from_secs(30 * 60);
-    let shown = home
-        .alex
-        .wait_within(half_an_hour, &home.settings, ended)
-        .await;
+    let shown = home.alex.wait_within(30 * 60, &home.settings, ended).await;
     let progress = &shown["setup"]["progress"];
     println!("after {:?}: {progress}", since.elapsed());
     assert_eq!(progress["state"], "ready");
@@ -109,7 +105,9 @@ async fn everything_works_with(image: &str) {
         "SWARM_",
         "/.swarm/setup",
     ] {
-        let has = |text: &str| text.lines().any(|line| line.contains(ours));
+        // Debian's own files have examples in comments.
+        let counts = |line: &&str| !line.trim_start().starts_with('#');
+        let has = |text: &str| text.lines().filter(counts).any(|line| line.contains(ours));
         assert!(!has(&all) && !has(&left), "{ours} is in {left}");
     }
 
@@ -123,8 +121,19 @@ async fn everything_works_with(image: &str) {
         .await;
         let sandbox = home.create(if root { "Root" } else { "User" }).await;
         home.wait_until(&sandbox, "running").await;
+        // Hosts with an older Docker give nobody root, whatever the machine wants.
+        let known = |one: &serde_json::Value| !one["root"].is_null();
+        let has_root = home.riley.wait_for(&sandbox, known).await["root"] == true;
+        println!("== it has root: {has_root}");
         let who = run(&home, &sandbox, "id -u; echo $LANG").await;
-        assert_eq!(who, if root { "0\nC.UTF-8" } else { "1000\nC.UTF-8" });
+        assert_eq!(
+            who,
+            if has_root {
+                "0\nC.UTF-8"
+            } else {
+                "1000\nC.UTF-8"
+            }
+        );
         run(
             &home,
             &sandbox,
@@ -151,7 +160,7 @@ async fn everything_works_with(image: &str) {
             home.wait_until(&sandbox, state).await;
         }
         works().await;
-        if root {
+        if has_root {
             run(
                 &home,
                 &sandbox,
