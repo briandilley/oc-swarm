@@ -738,7 +738,7 @@ The way of `git` is the one of [shared models](#how-models-are-shared), so worke
 
 See [ADR 0071](adr/0071-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md), for the questions [ADR 0072](adr/0072-people-in-slack-answer-what-its-agents-ask.md), and
 for repositories [ADR 0073](adr/0073-the-server-passes-on-git-for-the-bot-in-slack.md), for limits [ADR 0074](adr/0074-usage-limits-the-bot-in-slack.md),
-and for merging [ADR 0077](adr/0077-the-server-merges-for-the-bot-in-slack.md).
+and for merging [ADR 0078](adr/0078-the-server-merges-for-the-bot-in-slack.md).
 
 ## How a preview travels
 
@@ -1011,7 +1011,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [People in Slack answer what its agents ask](adr/0072-people-in-slack-answer-what-its-agents-ask.md)
 - [The server passes on Git for the bot in Slack](adr/0073-the-server-passes-on-git-for-the-bot-in-slack.md)
 - [Usage limits the bot in Slack](adr/0074-usage-limits-the-bot-in-slack.md)
-- [The server merges for the bot in Slack](adr/0077-the-server-merges-for-the-bot-in-slack.md)
+- [The server merges for the bot in Slack](adr/0078-the-server-merges-for-the-bot-in-slack.md)
 - [Hosts fetch the agent daemon from the server](adr/0055-hosts-fetch-the-agent-daemon-from-the-server.md)
 - [An agent daemon changes when nobody's work is lost](adr/0059-an-agent-daemon-changes-when-nobodys-work-is-lost.md)
 - [Other OpenCode versions are built beside the server, without a network](adr/0062-other-opencode-versions-are-built-beside-the-server.md)
