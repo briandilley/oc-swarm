@@ -46,6 +46,8 @@ const COMPARE_TIMEOUT: Duration = Duration::from_secs(45);
 const OFFLINE: &str = "This machine is offline. Sign in once it is back.";
 const BOTH_ONLINE: &str = "Both computers have to be online for this, and you have to be signed in \
     on them, so that we can check that it's the same account.";
+const STILL_OPEN: &str = "One of them still asks whether it's the same account as on your other \
+    computers. Answer that first.";
 const NOT_COMPARED: &str = "Your agents on both computers have to check that it's the same account, \
     and they didn't answer in time. Try again in a moment.";
 const TWO_ACCOUNTS: &str = "These are two different ChatGPT accounts, so nothing has changed.";
@@ -241,6 +243,13 @@ struct Own {
     machines: Vec<String>,
 }
 
+impl Own {
+    /// Whether it can say whose account another login has to be for.
+    fn can_vouch(&self) -> bool {
+        self.used && !self.signing_out && !self.unsure
+    }
+}
+
 /// What a daemon says about that.
 #[derive(Deserialize)]
 struct Told {
@@ -371,58 +380,62 @@ impl Plans {
         change.commit().await?;
         self.hosts.sync(host);
         self.agents.look(host).await?;
-        if let Err(error) = self.wake_one(by, id, Some(host)).await {
+        if let Err(error) = self.wake_one(by, id, host).await {
             // They are asked instead.
             tracing::warn!(%error, "can't wake an agent daemon to compare ChatGPT accounts");
         }
         Ok(Ok(()))
     }
 
-    /// Has an agent daemon run that has a login of the plan, but not the one on this host, so that it
-    /// can say whose account that is when the person comes back from OpenAI. Without one that is
-    /// online and has room, they are asked instead. A login that they were asked about themselves can't answer for
-    /// others before they did.
-    async fn wake_one(&self, by: &SignedIn, plan: Uuid, except: Option<Uuid>) -> sqlx::Result<()> {
-        let others: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
-            "SELECT login_id, p.host_id, backend = $4 FROM usable_plans p
-                 JOIN agents a ON a.id = p.agent_id JOIN plan_logins l ON l.id = login_id
-             WHERE p.plan_id = $1 AND p.owner_id = $2 AND p.host_id IS DISTINCT FROM $3 AND used
-                 AND NOT p.signing_out AND NOT l.unsure
-             ORDER BY login_id",
-        )
-        .bind(plan)
-        .bind(by.user_id)
-        .bind(except)
-        .bind(ACCOUNTS)
-        .fetch_all(&self.pool)
-        .await?;
-        for (login, host, direct) in others {
-            if !self.hosts.is_online(host) {
-                continue;
+    /// Has an agent daemon run that has a login of the plan on another host, so that it can say whose
+    /// account that is when the person comes back from OpenAI. Without one that is online and has
+    /// room, they are asked instead.
+    async fn wake_one(&self, by: &SignedIn, plan: Uuid, host: Uuid) -> sqlx::Result<()> {
+        let mut own = self.own_chatgpt(by).await?;
+        own.retain(|one| one.plan_id == plan && one.host_id != host && one.can_vouch());
+        // One that ended still knows it, but most likely the others are fine.
+        own.sort_by_key(|one| !one.signed_in);
+        for one in &own {
+            if self.wake(by, one).await? {
+                break;
             }
-            let mut change = self.pool.begin().await?;
-            lock_owner(&mut change, by.user_id).await?;
-            lock_host(&mut change, host).await?;
-            if let Some(agent) = needs_agent(&mut change, host, by.user_id).await? {
-                let capacity = Capacity::measure(&mut change, &self.hosts, &[host]).await?;
-                if capacity.agent_refusal(host, direct, &agent).is_some() {
-                    continue;
-                }
-            }
-            // The person can get a link until the end of their time, which begins again then.
-            sqlx::query(
-                "UPDATE plan_logins SET awake_until = now() + make_interval(mins => $2)
-                 WHERE id = $1",
-            )
-            .bind(login)
-            .bind(2 * SIGN_IN_MINUTES)
-            .execute(&mut *change)
-            .await?;
-            change.commit().await?;
-            self.hosts.sync(host);
-            return self.agents.look(host).await;
         }
         Ok(())
+    }
+
+    /// Has the agent daemon of a login run for a while, if its host is online and has room.
+    async fn wake(&self, by: &SignedIn, one: &Own) -> sqlx::Result<bool> {
+        let host = one.host_id;
+        if !self.hosts.is_online(host) {
+            return Ok(false);
+        }
+        let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, by.user_id).await?;
+        lock_host(&mut change, host).await?;
+        if let Some(agent) = needs_agent(&mut change, host, by.user_id).await? {
+            let direct = sqlx::query_scalar("SELECT backend = $2 FROM agents WHERE id = $1")
+                .bind(one.agent_id)
+                .bind(ACCOUNTS)
+                .fetch_optional(&mut *change)
+                .await?;
+            let capacity = Capacity::measure(&mut change, &self.hosts, &[host]).await?;
+            let refusal = capacity.agent_refusal(host, direct.unwrap_or(false), &agent);
+            if refusal.is_some() {
+                return Ok(false);
+            }
+        }
+        // The person can get a link until the end of their time, which begins again then.
+        sqlx::query(
+            "UPDATE plan_logins SET awake_until = now() + make_interval(mins => $2) WHERE id = $1",
+        )
+        .bind(one.login_id)
+        .bind(2 * SIGN_IN_MINUTES)
+        .execute(&mut *change)
+        .await?;
+        change.commit().await?;
+        self.hosts.sync(host);
+        self.agents.look(host).await?;
+        Ok(true)
     }
 
     /// Returns the link to OpenAI's page, which then sends the person's browser to this port of
@@ -488,13 +501,9 @@ impl Plans {
             Some(this) => this,
         };
         let agent = this.agent_id;
-        let others = own.iter().filter(|one| {
-            one.plan_id == this.plan_id
-                && one.login_id != login
-                && one.used
-                && !one.signing_out
-                && !one.unsure
-        });
+        let others = own
+            .iter()
+            .filter(|one| one.plan_id == this.plan_id && one.login_id != login && one.can_vouch());
         let others: Vec<&Own> = others.collect();
         let (whose, there) = self.whose(&others).await.unzip();
         let body = json!({ "address": address, "whose": whose });
@@ -569,18 +578,23 @@ impl Plans {
             let of_plan = own.iter().filter(|own| {
                 own.plan_id == plan
                     && own.signed_in
-                    && !own.signing_out
-                    && !own.unsure
+                    && own.can_vouch()
                     && self.hosts.is_online(own.host_id)
             });
             of_plan.collect()
         };
         let (ones, others) = (of(one), of(other));
         if ones.is_empty() || others.is_empty() {
-            return Ok(Denied::unavailable(BOTH_ONLINE));
+            let of_both = |own: &&Own| own.plan_id == one || own.plan_id == other;
+            let is_open = own.iter().filter(of_both).any(|own| own.unsure);
+            return Ok(Denied::unavailable(if is_open {
+                STILL_OPEN
+            } else {
+                BOTH_ONLINE
+            }));
         }
-        for plan in [one, other] {
-            self.wake_one(by, plan, None).await?;
+        for one in ones.iter().chain(&others) {
+            self.wake(by, one).await?;
         }
         // Older daemons can't do one of the two, and a login that ended can't either.
         let compare = async {

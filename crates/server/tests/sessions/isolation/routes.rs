@@ -270,7 +270,7 @@ pub const THEIRS: &[(&str, &str)] = &[
     ("POST /api/chatgpt-plans/{chatgpt}/same", ""),
     (
         "POST /api/chatgpt-plans/{chatgpt}/together",
-        r#"{"into":"{chatgpt}"}"#,
+        r#"{"into":"{other_chatgpt}"}"#,
     ),
     (
         "POST /api/chatgpt-plans/{chatgpt}/finish",
@@ -661,7 +661,9 @@ const IDS: &[&str] = &[
     "phones Answered.id",
     "programs Back.hosts",
     "programs Choice.hosts",
+    "plans Together.into",
     "request At.machine_id",
+    "request Leaving.machine_id",
     "sandboxes Shown.sessions",
     "sessions New.ai_connection_id",
     "sessions New.files",

@@ -420,7 +420,7 @@ impl Plans {
     /// then it stays. Returns its daemon, or nothing without such a login.
     pub async fn keep_old_login(&self, by: &SignedIn, login: Uuid) -> sqlx::Result<Option<Daemon>> {
         let daemon: Option<Daemon> = sqlx::query_as(
-            "UPDATE plan_logins l SET signing_in_until = NULL
+            "UPDATE plan_logins l SET signing_in_until = NULL, new_sign_in = false
              FROM ai_connections c, agents a
              WHERE l.id = $1 AND c.id = plan_id AND a.id = agent_id AND c.owner_id = $2 AND login
                  AND c.provider = 'claude-plan'

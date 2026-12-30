@@ -377,7 +377,12 @@ impl Plans {
             return Ok(Err(denied));
         }
         let mut change = self.pool.begin().await?;
-        lock_owner(&mut change, by.user_id).await?;
+        // Also waits for usage of theirs that is just being saved, so that none counts for the plan
+        // that goes. See `usage::add`.
+        sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(by.user_id)
+            .execute(&mut *change)
+            .await?;
         if let Err(denied) = lock_both(&mut change, by, provider, one, into).await? {
             return Ok(Err(denied));
         }
@@ -489,7 +494,7 @@ impl Plans {
             let used = sqlx::query_scalar("SELECT used FROM usable_plans WHERE login_id = $1");
             let used: Option<bool> = used.bind(login).fetch_optional(&mut *change).await?;
             if used == Some(true) {
-                sqlx::query("UPDATE plan_logins SET signing_in_until = NULL WHERE id = $1")
+                sqlx::query("UPDATE plan_logins SET signing_in_until = NULL, new_sign_in = false WHERE id = $1")
                     .bind(login)
                     .execute(&mut *change)
                     .await?;
@@ -563,6 +568,7 @@ async fn move_logins(
     new: Uuid,
     agent: Option<Uuid>,
 ) -> sqlx::Result<()> {
+    // Each of them has to use all three.
     for sql in [
         "SELECT 1 FROM sessions WHERE $2::uuid IS NOT NULL AND ($3::uuid IS NULL OR agent_id = $3)
              AND (ai_connection_id = $1

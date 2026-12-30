@@ -149,6 +149,8 @@ test("Riley uses the same ChatGPT account on two computers", async ({ browser })
 
     // It isn't the same account, so nobody can put it together with the other one by mistake.
     await swarm.startWorker()
+    await riley.goto("/ai/chatgpt")
+    await expect(riley.getByRole("checkbox", { name: "Build box and Linux tower" })).toBeEnabled({ timeout: 60_000 })
     await riley.goto("/ai")
     const dialog = riley.getByRole("dialog")
     const putTogether = async (name: string) => {
@@ -157,11 +159,8 @@ test("Riley uses the same ChatGPT account on two computers", async ({ browser })
       await expect(dialog.getByRole("radio", { name, exact: true })).toBeChecked()
       await dialog.getByRole("button", { name: "Put them together" }).click()
     }
-    await expect(async () => {
-      if (await dialog.isVisible()) await riley.reload()
-      await putTogether("Work")
-      await expect(dialog.getByRole("alert")).toContainText("These are two different ChatGPT accounts", { timeout: 60_000 })
-    }).toPass({ timeout: 120_000 })
+    await putTogether("Work")
+    await expect(dialog.getByRole("alert")).toContainText("These are two different ChatGPT accounts", { timeout: 60_000 })
     await picture(riley, "computers-two-accounts")
 
     // The same one under two names becomes one entry, and can be two again.

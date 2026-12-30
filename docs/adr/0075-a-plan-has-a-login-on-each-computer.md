@@ -61,7 +61,7 @@ same code from its number and OpenAI's ID of the person, and compares.
   that it is in there. The daemon only trusts it if it gives the code that was saved when they signed in. *This was only read there, and tried with our
   stand-in. Nobody has tried it with a real login.*
 - **An idle daemon is woken for that.** They stop soon after their last session, so on the next day there would be nobody to ask. When someone starts to
-  sign in, one that has a login of the plan runs for half an hour, if its host is online and has room.
+  sign in, one that has a login of the plan runs for up to half an hour, if its host is online and has room.
 - **Otherwise nobody knows,** such as with an older daemon, or one that is offline. "Can't tell" never counts as "the same". Then the person has to say it.
 
 The code and the number are for this one comparison. Neither the server nor the other daemon keeps them, and they get into no log, audit entry

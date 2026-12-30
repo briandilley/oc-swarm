@@ -429,6 +429,7 @@ impl Work {
             // Without a login, canceling its sign-in deletes the plan, as soon as the daemon has time for that.
             ("canceled", "claude-plan", "true"),
             ("chatgpt", "chatgpt-plan", "true"),
+            ("other_chatgpt", "chatgpt-plan", "true"),
             ("sign_out", "", ""),
             ("passkey", "", ""),
         ] {
