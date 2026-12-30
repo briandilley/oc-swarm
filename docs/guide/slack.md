@@ -116,10 +116,11 @@ Under **What agents may do**, you choose between:
 
 | | |
 | --- | --- |
+| **Merge too** | The same as below, and agents can also [merge](#let-it-merge) their own pull request |
 | **Open pull requests** | Each thread can push one branch of its own in each repository, such as `swarm/fix-the-total-3f2a1c`. It can't push to others, delete any, add tags or merge. The bot starts out like this |
 | **Only read** | Agents can look at the code, and change only their copy |
 
-Both count at once, also for threads that are at work. Only a push that is already on its way to GitHub still gets there.
+A change counts at once, also for threads that are at work. Only a push or a merge that is already on its way to GitHub still gets there.
 
 - **Pull requests** come from the app and begin as drafts, with a link to the thread. In a public repository they only say that they came from Slack, because the link has the name of your workspace. On GitHub's free plans, private repositories have no drafts, so there they are
   ordinary ones. If someone writes in the thread again, the agent goes on with the same branch and pull request, also after its sandbox was deleted.
@@ -133,6 +134,31 @@ Both count at once, also for threads that are at work. Only a push that is alrea
 - **Change its access at GitHub** leads to the app's own page there. For repositories of another organization, you would need another app, and a swarm's bot has one.
 
 To end all of that, press **Disconnect GitHub**, and then follow the link to delete the app at GitHub too.
+
+### Let it merge
+
+With **Merge too**, someone in the thread can write "merge it", and the agent does. It starts out off.
+
+```mermaid
+flowchart TD
+  asks["Someone in the thread asks<br/>the agent to merge"] --> may{"Is Merge too chosen<br/>for this channel?"}
+  may -->|"no"| refused["Refused, and the agent<br/>hears why"]
+  may -->|"yes"| own{"Is it the thread's<br/>own pull request?"}
+  own -->|"no"| refused
+  own -->|"yes"| draft["The server ends its draft"]
+  draft --> rules{"Do GitHub's rules for<br/>the branch allow it?"}
+  rules -->|"no"| refused
+  rules -->|"yes"| merged["Merged"]
+```
+
+- **Nobody is asked before a merge.** The agent is told to merge only when someone in the thread wants that, but it could be tricked by what it reads. If you also choose
+  **Never ask** under **Commands**, one message can change your main branch, and the page warns you.
+- **So have GitHub look too.** Protect the branch there: require a review or passing checks, and don't let the bot's app bypass that. Without such a rule, GitHub also
+  merges while checks run or after they failed.
+- It merges in the first of these ways that the repository allows: a merge commit, squash, or rebase.
+- If GitHub refuses after the draft has ended, the pull request stays open for review.
+
+To allow it in one channel only, choose it in that [channel's own settings](#give-a-channel-its-own-settings).
 
 ## Have it ask before commands
 
