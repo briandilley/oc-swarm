@@ -11,6 +11,10 @@ stand-ins for services that need someone's own account. This page says which is 
   computer, `oc-swarm status` and `oc-swarm backup` worked as the guides say
 - `oc-swarm adopt` there, for a server and its host from a copy of the source with 0.1.0-beta.10, and then `oc-swarm update` to beta.11. The
   people, the host, a sandbox with its file, and the server's fingerprint stayed
+- `oc-swarm update` from 0.1.0-beta.11 to beta.12 on such a computer that was server and host. The program brought itself, the server and the
+  host to the new version. The server was away for about 4 seconds, and the sandbox went on. No agent was at work
+- `oc-swarm restore` on the same computer, in place of its server and after all data of the server was deleted. Also `oc-swarm host --remove`, and
+  `oc-swarm remove` with the data kept and without
 - Installing the program with Homebrew on macOS and Linux, each with an Intel and an ARM processor, on GitHub's computers
 - The install command on two real Macs, one with Intel and one with Apple silicon, and then only `oc-swarm --version` and `oc-swarm status`
 - From a [copy of the source](from-source.md): installing betas on Ubuntu 22.04 with an x86 processor, in a virtual machine with the real downloads: the server, a host and a sandbox.
@@ -29,6 +33,7 @@ stand-ins for services that need someone's own account. This page says which is 
 - OpenCode 2.6.7 on Linux and macOS, with the plugin. 2.7.0 only in automatic tests on Linux
 - Installing the plugin with one command, from npm on a Mac and on Linux, and from GitHub on Linux. The one from npm on Linux also connected to
   a server with the same published version
+- Updating the plugin from beta.11 to beta.12 from npm on Linux, by itself and with `opencode plugin update`
 - Building and trying a newer OpenCode version from the real npm registry
 - Sign-in with Keycloak, Authentik and Authelia
 - Previews and phones behind Caddy and nginx
@@ -40,10 +45,9 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 - **An agent in the swarm with a real AI.** That goes for API keys, for Claude and ChatGPT plans, and for shared local models
 - Connecting a real GitHub account
-- The program `oc-swarm` bringing itself to a newer version, restoring a backup, moving to another computer, and removing a server or a host.
-  Our tests run it with real servers and Docker, but the versions that it got were made up and came from the same computer
+- Moving a server to another computer with a backup. Our tests do that with real servers and Docker, but on one computer
 - Going back by itself if a new version of the server or of a host can't start. These versions were made up for the test
-- Updates of the plugin, by itself or with a command. They were tested with stand-ins for npm and GitHub on the same computer
+- Updates of the plugin from GitHub. They were tested with a stand-in for GitHub on the same computer
 - OpenCode Mobile on an iPhone, which was tried by hand with a stand-in for the swarm
 
 ## Not tried yet
