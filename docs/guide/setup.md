@@ -111,8 +111,8 @@ People don't choose a host, but one of its **machines**, such as "Linux containe
 
    ![A new machine, with nothing chosen yet](../pictures/setup-machine.png)
 
-2. Next to **Sandboxes**, press **Set up**. Choose Docker, enter the image `swarm-tools`, which the host has already, and how much CPU and
-   memory each sandbox gets. Press **Save**.
+2. Next to **Sandboxes**, press **Set up**. Docker and the image `swarm-tools`, which the host has already, are filled in. Choose how many
+   CPU cores and how much memory each sandbox gets, and press **Save**.
 
    ![Docker, with the image swarm-tools](../pictures/setup-machine-sandboxes.png)
 

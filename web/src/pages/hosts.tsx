@@ -810,13 +810,16 @@ const aboutBackend = ({ name, label, containers }: Backend) =>
     ? `${label} makes containers, which share the host's Linux. Virtual machines protect the host better from project code.`
     : `${label} makes virtual machines. Each has a Linux of its own, which protects the host better than containers do.`
 
+/** The setup of a host gets it. Sessions can clone there, because it has Git. */
+const TOOLS = "swarm-tools"
+
 function SandboxForm({ path, machine }: { path: string; machine: MachineSettings }) {
   const offered = machine.host.backends.filter(({ systems }) => systems.includes(machine.system))
   // Nobody should get the least safe one without choosing it.
   const safer = offered.filter(({ name }) => name !== DIRECT)
   const first = safer.find(({ problem }) => !problem) ?? safer[0]
   const [backend, setBackend] = useState(machine.backend ?? first?.name ?? "off")
-  const [image, setImage] = useState(machine.image)
+  const [image, setImage] = useState(machine.image || TOOLS)
   const chosen = offered.find(({ name }) => name === backend)
   const isCurrent = backend === machine.backend
   // What the machine uses now can stay, even if the host doesn't have it any more.
@@ -899,8 +902,8 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
             ) : (
               <TextInput
                 label="Image"
-                description="The host downloads it the first time, unless it has it already"
-                placeholder="debian:stable"
+                description={`${TOOLS} comes with the host's setup, and has Git. The host downloads others the first time, unless it has them already.`}
+                placeholder={TOOLS}
                 value={image}
                 onChange={(event) => setImage(event.currentTarget.value)}
                 required

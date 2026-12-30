@@ -120,10 +120,7 @@ const PICTURES: Record<string, Picture> = {
   "setup-machine": { ...MACHINE, only: section("Settings") },
   "setup-machine-sandboxes": {
     ...MACHINE,
-    first: async (page) => {
-      await press(page, "Set up sandboxes")
-      await dialog(page).getByLabel("Image").fill("swarm-tools")
-    },
+    first: (page) => press(page, "Set up sandboxes"),
     only: dialog,
   },
   "setup-machine-network": {

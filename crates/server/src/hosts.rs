@@ -563,7 +563,7 @@ impl SandboxSettings {
         let starts_well = self.image.starts_with(|c: char| c.is_ascii_alphanumeric());
         let named = starts_well && self.image.len() <= 255 && self.image.chars().all(allowed);
         if self.backend.is_some() && !self.is_direct() && !named {
-            Some("Enter an image, such as docker.io/library/debian:stable.")
+            Some("Enter an image, such as swarm-tools.")
         } else if !(100..=1_024_000).contains(&self.cpu_millis) {
             Some("Choose at least 0.1 cores.")
         } else if !(64..=16_777_216).contains(&self.memory_mb) {

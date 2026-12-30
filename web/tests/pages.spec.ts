@@ -603,6 +603,7 @@ test("Riley uses a sandbox", async () => {
   await expect(sections.first()).toHaveAccessibleName("Settings")
   await alex.screenshot({ path: "test-results/machine-new.png" })
   await press(alex, "Set up sandboxes")
+  await expect(dialog(alex).getByLabel("Image")).toHaveValue("swarm-tools")
   await fill(alex, "Image", "alpine:3.20", "Save")
   await expect(alex.getByText("Docker, alpine:3.20.")).toBeVisible()
   await expect(sections.first()).toHaveAccessibleName("Settings")

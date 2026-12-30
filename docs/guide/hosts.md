@@ -55,8 +55,9 @@ For a worker that you [run by hand](#run-the-worker-by-hand), the page has anoth
 On the host's page, press **Add machine** and give it a name that people understand. Nothing runs on it until you made these choices
 on its page:
 
-1. **Sandboxes:** what they are made with, their image, and how much CPU and memory each one gets. Start with Docker and the image
-   `swarm-tools`. The other ways are [virtual machines](virtual-machines.md) and [directly on the host](directly-on-a-host.md).
+1. **Sandboxes:** what they are made with, their image, and how many CPU cores and how much memory each one gets. Start with Docker and the
+   image `swarm-tools`, which are filled in. If you set up the host with `--no-tools`, enter another image. The other
+   ways are [virtual machines](virtual-machines.md) and [directly on the host](directly-on-a-host.md).
 2. **Network:** [how sandboxes connect](#choose-how-sandboxes-connect).
 3. **Who can use it:** people and groups. Administrators aren't on the list by themselves.
 
