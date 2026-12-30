@@ -741,7 +741,18 @@ async fn the_plugin_only_gets_what_sessions_need() {
     timeout(PATIENCE, again).await.unwrap();
     let (_, machines) = ask("GET", "/machines").await;
     assert!(MACHINES.iter().all(|name| machines.contains(name)));
+    // The app can't show what this means, so nothing starts, whatever else is wrong with it.
     let id = Uuid::new_v4();
+    let session = json!({
+        "machineId": id, "aiConnectionId": id, "model": "m", "text": "Hi", "promptId": id, "withoutAsking": true,
+    });
+    let keeper = &swarm.keeper;
+    let (status, answer) = keeper
+        .send_server(riley, "POST", "/sessions", &session)
+        .await;
+    assert_eq!(status, 422);
+    assert!(answer.contains("Choose this on the web page"), "{answer}");
+    assert_eq!(swarm.database.count("sessions").await, "0");
     for (method, path) in [
         ("POST", "/ai-connections".to_owned()),
         ("POST", "/start".to_owned()),
