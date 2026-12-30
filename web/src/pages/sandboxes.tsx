@@ -418,7 +418,9 @@ export function GoesAway(props: {
         </Points>
         {reset && (
           <Text size="sm" mt={4}>
-            You get a new, empty one.{sandbox.resetGivesRoot && " Agents are root there, so they can install system packages."}
+            You get a new, empty one.
+            {sandbox.resetChangesRoot &&
+              (sandbox.root ? " Agents can't install system packages there." : " Agents are root there, so they can install system packages.")}
           </Text>
         )}
       </div>

@@ -181,7 +181,8 @@ function Closed({ backupMadeAt }: { backupMadeAt: string | null }) {
         </Text>
         <Text size="sm">
           A machine may have the normal network again although it was taken away since. Look under{" "}
-          <Anchor component={Link} to="/hosts" size="sm">Hosts</Anchor> how the sandboxes of each machine connect. Access
+          <Anchor component={Link} to="/hosts" size="sm">Hosts</Anchor> how the sandboxes of each machine connect. Agents may
+          also install system packages again in containers where that was turned off. Access
           to models and removed model servers are back too, under{" "}
           <Anchor component={Link} to="/shared-models" size="sm">Shared models</Anchor>.
         </Text>

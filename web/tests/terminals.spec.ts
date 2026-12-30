@@ -28,6 +28,8 @@ async function newPage() {
 
 const terminal = (page: Page) => page.getByRole("region", { name: "Terminal", exact: true })
 const shows = (page: Page, text: string | RegExp) => expect(terminal(page)).toContainText(text, { timeout: 15_000 })
+/** How a shell's prompt ends, for root or anyone else. */
+const PROMPT = /[#$]/
 const press = (page: Page, name: string) => page.getByRole("button", { name, exact: true }).click()
 const dialog = (page: Page) => page.getByRole("dialog")
 
@@ -60,7 +62,7 @@ async function fresh(page: Page) {
   await page.goto("about:blank")
   for (const { id } of await send("GET", `${sandbox}/terminals`)) await send("POST", `${sandbox}/terminals/${id}/end`, { unlessBusy: false })
   await page.goto(`${sandbox}/terminals`)
-  await shows(page, "$")
+  await shows(page, PROMPT)
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -93,7 +95,7 @@ test("Riley works in a terminal that goes on without the page", async () => {
   await riley.goto(sandbox)
   await riley.getByRole("link", { name: "Open a terminal" }).click()
   await expect(riley.getByText("whoever runs it could read along")).toBeVisible()
-  await shows(riley, "/workspace $")
+  await shows(riley, /\/workspace [#$]/)
   await run(riley, "echo he''llo; stty size")
   await shows(riley, "hello")
   const [, rows, columns] = /\n(\d+) (\d+)\n/.exec(await text(riley))!
@@ -169,7 +171,7 @@ test("Riley searches, copies and pastes", async () => {
   // One line waits for Enter. More would run at once, so the page asks.
   await run(riley, "clear")
   await paste(riley, "echo o\x1bn\x07e")
-  await shows(riley, "$ echo one")
+  await shows(riley, /[#$] echo one/)
   await riley.keyboard.press("Enter")
   await paste(riley, "echo first\r\n\techo sec''ond\r\nec\x1b[201~ho third")
   await expect(dialog(riley)).toContainText("Paste several lines?")
@@ -201,10 +203,10 @@ test("Riley searches, copies and pastes", async () => {
   await expect(open).toHaveAttribute("aria-expanded", "true")
   await expect(box).toBeFocused()
   await expect.poll(() => rows().count()).toBeLessThan(before)
-  await shows(riley, new RegExp(`now ${await rows().count()} \\d+.*\\$`))
+  await shows(riley, new RegExp(`now ${await rows().count()} \\d+.*[#$]`))
   const [last, edge] = [await rows().last().boundingBox(), await box.boundingBox()]
   const whole = await terminal(riley).boundingBox()
-  await expect(rows().last()).toContainText("$")
+  await expect(rows().last()).toContainText(PROMPT)
   expect(last!.y + last!.height).toBeLessThanOrEqual(whole!.y + whole!.height)
   expect(whole!.y + whole!.height).toBeLessThan(edge!.y)
   expect(edge!.y + edge!.height).toBeLessThanOrEqual(riley.viewportSize()!.height)
@@ -338,7 +340,7 @@ test("Riley sees the last words of a program, also if they come late", async () 
   })
   await fresh(page)
   await run(page, "clear; read; echo last wo''rds; exit 3")
-  await expect(terminal(page)).not.toContainText("$")
+  await expect(terminal(page)).not.toContainText(PROMPT)
   await page.evaluate("hold()")
   const refused = page.waitForResponse((response) => response.url().includes("/terminal-input/") && response.status() === 410)
   await page.keyboard.press("Enter")
@@ -372,7 +374,7 @@ test("more tabs than connections all work", async () => {
     if (n > 1) await send("POST", `${sandbox}/terminals`, { folder: "", size: { columns: 80, rows: 24 } })
     const { id } = (await send("GET", `${sandbox}/terminals`)).at(-1)
     await page.goto(`${sandbox}/terminals?terminal=${id}`)
-    await shows(page, "$")
+    await shows(page, PROMPT)
     const protocol = await page.evaluate(() => (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming).nextHopProtocol)
     expect(protocol).toBe("http/1.1")
     await run(page, `echo pa''ge${n}; sleep 3; echo la''ter${n}`)

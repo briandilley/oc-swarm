@@ -31,8 +31,10 @@ processes stay as they were.
   them. Changing them in place would leave files of two owners in one sandbox.
 - **It is on for all machines, also those that exist.** So after an update, a person's next reset gives root. That is weaker than what an
   administrator chose earlier, so the update's guide and the version's note say it.
-- **Turning it off counts for new sandboxes.** Those with root keep it until a reset, because someone's work is in them. The machine's
-  page says how many there are.
+- **Turning it off counts for each container that isn't made yet.** Those with root keep it until a reset, because someone's work is in
+  them. The machine's page says how many there are, also after the machine changed to virtual machines.
+- **A restored backup brings back the switch as it was,** or on if the backup is older than this. So the page of a restored server and the
+  guide tell administrators to look at it, as they do for the network.
 - **The page counts what hosts report,** never what the server asked for. A worker that is too old for this makes a container with user 1000, and
   the page says that the host needs an update.
 

@@ -381,6 +381,9 @@ const CLAUDE_PLANS_SINCE: u32 = 39;
 /// The first one whose agent daemons only offer a tool to some of their sessions.
 const TEAMS_SINCE: u32 = 41;
 
+/// The first one whose workers can make containers where agents are root.
+const ROOT_SINCE: u32 = 47;
+
 pub const NEEDS_UPDATE: &str = "This host needs an update first. Its worker is too old for the \
      normal network.";
 /// What people read instead of the backend's name.
@@ -771,7 +774,7 @@ pub enum Admission {
 }
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
-    last_seen_at, may_work_until, needs_update, tells_networks, reaches_models, protocol >= 47 AS tells_root, draining,
+    last_seen_at, may_work_until, needs_update, tells_networks, reaches_models, tells_root, draining,
     revoked, direct, beside_server, outage_limit_seconds, backends, max_running, max_cpu_millis, max_memory_mb,
     max_storage_mb, agent_cpu_millis, agent_memory_mb, idle_minutes, most_awake_hours,
     (SELECT label->>'openCode' FROM agent_programs
@@ -1758,7 +1761,10 @@ impl Hosts {
             .detail(detail)
             .record(&mut *change)
             .await?;
-        change.commit().await
+        change.commit().await?;
+        // It may count for sandboxes that aren't made yet.
+        self.sync(machine.host_id);
+        Ok(())
     }
 
     pub async fn drain_machine(&self, by: &SignedIn, id: Uuid, draining: bool) -> sqlx::Result<()> {
@@ -1968,7 +1974,7 @@ async fn admit_known(
         "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
              may_work_until = now() + make_interval(secs => outage_limit_seconds),
              needs_update = CASE WHEN $5 THEN 'worker' END, backends = $4, tells_networks = $6,
-             reaches_models = $7, protocol = $8,
+             reaches_models = $7, protocol = $8, tells_root = $9,
              -- It says so again right after this, unless it is older than programs from here.
              tells_programs = false
          WHERE id = $1 RETURNING outage_limit_seconds",
@@ -1981,6 +1987,7 @@ async fn admit_known(
     .bind(hello.protocol_version >= NETWORKS_SINCE)
     .bind(hello.protocol_version >= MODELS_SINCE)
     .bind(hello.protocol_version.cast_signed())
+    .bind(hello.protocol_version >= ROOT_SINCE)
     .fetch_one(&mut *change)
     .await?;
     sqlx::query(

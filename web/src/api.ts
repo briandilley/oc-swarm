@@ -76,8 +76,8 @@ export type Sandbox = {
   machineNetwork: NetworkKind | null
   /** Whether programs in it run as root, as its host said last. Null until it did. */
   root: boolean | null
-  /** They don't now, but would after a reset. */
-  resetGivesRoot: boolean
+  /** That would be different after a reset. */
+  resetChangesRoot: boolean
   /** What ran in it before it fell asleep, in words. */
   endedPrograms: string | null
   /** When it goes to sleep without use, and until when its owner keeps it running anyway. Null if it
@@ -179,7 +179,7 @@ export type MachineSetup = {
   unknownNetworks: number
   /** Whether agents are root in its new containers. Virtual machines and accounts never do that. */
   root: boolean
-  /** How many sandboxes still have root, although that was turned off. */
+  /** How many sandboxes still have root, although new ones wouldn't. */
   stillRoot: number
   /** How many don't have it yet, although new ones do. */
   notRootYet: number

@@ -78,8 +78,8 @@ pub struct Sandbox {
     machine_network: Option<NetworkKind>,
     /// Whether programs in it run as root, as its host said last. Missing until it did.
     root: Option<bool>,
-    /// They don't now, but would after a reset.
-    reset_gives_root: bool,
+    /// That would be different after a reset.
+    reset_changes_root: bool,
     /// What ran in it before it fell asleep, in words. Only while it sleeps or wakes up.
     ended_programs: Option<String>,
     /// Missing if it never goes to sleep by itself.
@@ -168,6 +168,7 @@ struct Row {
     replaces: bool,
     root: bool,
     has_root: Option<bool>,
+    machine_root: bool,
     machine_gives_root: bool,
     stopped_because: Option<Because>,
     network: Option<NetworkKind>,
@@ -181,12 +182,23 @@ struct Row {
     workspace: String,
 }
 
-const SANDBOX: &str = "SELECT s.*, host_id, m.network AS machine_network,
-        h.direct AS host_direct, idle_minutes, most_awake_hours,
-        m.root AND coalesce(h.protocol >= 47, false) AND EXISTS (
+/// Whether programs in new sandboxes of machine `m` on host `h` run as root. Only containers can.
+macro_rules! gives_root {
+    () => {
+        "(m.root AND EXISTS (
             SELECT 1 FROM jsonb_array_elements(h.backends) b
-            WHERE b->>'name' = m.backend AND b->'containers' = 'true') AS machine_gives_root
-    FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id";
+            WHERE b->>'name' = m.backend AND b->'containers' = 'true'))"
+    };
+}
+
+const SANDBOX: &str = concat!(
+    "SELECT s.*, host_id, m.network AS machine_network,
+        h.direct AS host_direct, idle_minutes, most_awake_hours,
+        m.root AS machine_root, coalesce(tells_root, false) AND ",
+    gives_root!(),
+    " AS machine_gives_root
+    FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id"
+);
 
 impl Row {
     fn describe(self, hosts: &Hosts) -> Sandbox {
@@ -248,7 +260,9 @@ impl Row {
             network: row.network,
             machine_network: row.machine_network,
             root: row.has_root,
-            reset_gives_root: row.has_root == Some(false) && row.machine_gives_root,
+            reset_changes_root: row
+                .has_root
+                .is_some_and(|has| has != row.machine_gives_root),
             ended_programs: match state {
                 State::FallingAsleep | State::Asleep | State::Waking => {
                     explain_ended(row.ended_programs.as_deref())
@@ -286,7 +300,7 @@ pub struct Networks {
 pub struct Roots {
     #[serde(skip)]
     machine_id: Uuid,
-    /// Programs still run as root there, although that was turned off.
+    /// Programs still run as root there, although new ones wouldn't have that any more.
     still_root: i64,
     /// They don't yet, although new ones would.
     not_root_yet: i64,
@@ -452,11 +466,14 @@ impl Sandboxes {
     pub async fn roots(&self, machines: &[Machine]) -> sqlx::Result<HashMap<Uuid, Roots>> {
         let machines: Vec<Uuid> = machines.iter().map(|machine| machine.id).collect();
         let counted: Vec<Roots> = sqlx::query_as(
-            "SELECT machine_id, count(*) FILTER (WHERE has_root AND NOT m.root) AS still_root,
-                 count(*) FILTER (WHERE NOT has_root AND m.root) AS not_root_yet
-             FROM sandboxes s JOIN machines m ON m.id = machine_id
-             WHERE m.id = ANY($1) AND wanted <> 'deleted'
-             GROUP BY machine_id",
+            concat!(
+                "SELECT machine_id,
+                     count(*) FILTER (WHERE has_root AND NOT ", gives_root!(), ") AS still_root,
+                     count(*) FILTER (WHERE NOT has_root AND ", gives_root!(), ") AS not_root_yet
+                 FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id
+                 WHERE m.id = ANY($1) AND wanted <> 'deleted'
+                 GROUP BY machine_id"
+            ),
         )
         .bind(machines)
         .fetch_all(&self.pool)
@@ -917,7 +934,8 @@ impl Sandboxes {
             agent: None,
             replaces: row.replaces,
             wanted_number: Some(row.wanted_number),
-            root: row.root,
+            // Someone may have turned it off while there was no room to make this one.
+            root: row.root && row.machine_root,
         };
         let query = format!("{MACHINE} WHERE host_id = $1");
         let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))

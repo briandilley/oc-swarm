@@ -1094,7 +1094,15 @@ function SystemPackages({ machine, path }: { machine: MachineSettings; path: str
   const { host, root, stillRoot, notRootYet } = machine
   const change = useChange((root: boolean) => request("PATCH", path, { root }))
   const backend = host.backends.find(({ name }) => name === machine.backend)
-  if (!backend?.containers) return null
+  // Containers from before a machine changed to something else keep it too.
+  const still = stillRoot > 0 && (
+    <Alert color="yellow" mb="sm">
+      {stillRoot === 1
+        ? "Agents are still root in 1 sandbox, until its owner resets it."
+        : `Agents are still root in ${stillRoot} sandboxes, until their owners reset them.`}
+    </Alert>
+  )
+  if (!backend?.containers) return still
   return (
     <>
       <Divider />
@@ -1118,13 +1126,7 @@ function SystemPackages({ machine, path }: { machine: MachineSettings; path: str
           This host needs an update first. Its worker is too old for this, so agents aren't root in any sandbox here yet.
         </Alert>
       )}
-      {!root && stillRoot > 0 && (
-        <Alert color="yellow" mb="sm">
-          {stillRoot === 1
-            ? "Agents are still root in 1 sandbox, until its owner resets it."
-            : `Agents are still root in ${stillRoot} sandboxes, until their owners reset them.`}
-        </Alert>
-      )}
+      {still}
       {root && notRootYet > 0 && (
         <Text size="sm" c="dimmed" pb="sm">
           {notRootYet === 1

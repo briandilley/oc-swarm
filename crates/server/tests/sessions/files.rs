@@ -275,6 +275,9 @@ async fn files_that_waited_in_the_database_reach_their_agent() {
 async fn a_prompt_whose_files_dont_fit_says_so() {
     let place = Place::new().await;
     let riley = &place.home.riley;
+    // Root could write to every folder.
+    let ordinary = json!({ "root": false });
+    done(place.home.alex.patch(&place.home.settings, ordinary).await).await;
     let session = place.start("say: Hello").await;
     let first = turn(&place, &session, 0).await;
     let sandbox = place.sandbox(&session).await;

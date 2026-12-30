@@ -580,6 +580,7 @@ async fn a_switch_of_root_counts_for_new_sandboxes_and_after_a_reset() {
 
     set_root(&home, false).await;
     wait_for_roots(&home, 1, 0).await;
+    assert_eq!(home.riley.json(&sandbox).await["resetChangesRoot"], true);
     stop_and_start(&home, &sandbox).await;
     assert!(has_root(&home, &sandbox).await);
     let new = home.create("Later").await;
@@ -604,6 +605,44 @@ async fn a_switch_of_root_counts_for_new_sandboxes_and_after_a_reset() {
     assert_eq!(said, expected);
 }
 
+/// Its container only comes once there is room.
+#[tokio::test]
+async fn a_sandbox_that_waits_for_room_gets_no_root_after_that_was_turned_off() {
+    if on_qemu() {
+        return;
+    }
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let most = async |running: u32| {
+        let change = json!({ "limits": only(json!({ "maxRunning": running })) });
+        done(home.alex.patch(&home.settings, change).await).await;
+    };
+    most(0).await;
+    let sandbox = home.create("Waits").await;
+    home.wait_until(&sandbox, "stopped").await;
+    assert_eq!(home.container(&sandbox).await, "");
+    set_root(&home, false).await;
+    most(1).await;
+    done(home.riley.patch(&sandbox, json!({ "running": true })).await).await;
+    assert!(!has_root(&home, &sandbox).await);
+}
+
+/// Whoever wants no containers any more still has to know about those with root.
+#[tokio::test]
+async fn root_counts_on_after_a_machine_changes_to_virtual_machines() {
+    if on_qemu() {
+        return;
+    }
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = personal(&home).await;
+    assert!(has_root(&home, &sandbox).await);
+    let change = "UPDATE machines SET backend = 'qemu'";
+    home.database.run(change).await;
+    wait_for_roots(&home, 1, 0).await;
+    assert_eq!(home.riley.json(&sandbox).await["resetChangesRoot"], true);
+}
+
 /// Those that are there when the update comes. Nothing about them changes by itself.
 #[tokio::test]
 async fn sandboxes_from_before_only_get_root_with_a_reset() {
@@ -619,6 +658,7 @@ async fn sandboxes_from_before_only_get_root_with_a_reset() {
     home.server.process.kill().await.unwrap();
     let before = "ALTER TABLE machines DROP COLUMN root;
         ALTER TABLE sandboxes DROP COLUMN root, DROP COLUMN has_root;
+        ALTER TABLE hosts DROP COLUMN tells_root;
         DELETE FROM _sqlx_migrations WHERE version = 88";
     home.database.run(before).await;
     home.start_server_again().await;
@@ -628,14 +668,14 @@ async fn sandboxes_from_before_only_get_root_with_a_reset() {
     wait_for_roots(&home, 0, 1).await;
     stop_and_start(&home, &sandbox).await;
     assert!(!has_root(&home, &sandbox).await);
-    assert_eq!(home.riley.json(&sandbox).await["resetGivesRoot"], true);
+    assert_eq!(home.riley.json(&sandbox).await["resetChangesRoot"], true);
     set_root(&home, false).await;
-    assert_eq!(home.riley.json(&sandbox).await["resetGivesRoot"], false);
+    assert_eq!(home.riley.json(&sandbox).await["resetChangesRoot"], false);
     set_root(&home, true).await;
     assert_eq!(home.inside(&sandbox, "cat file").await, "kept");
     let sandbox = reset(&home, &sandbox).await;
     assert!(has_root(&home, &sandbox).await);
-    assert_eq!(home.riley.json(&sandbox).await["resetGivesRoot"], false);
+    assert_eq!(home.riley.json(&sandbox).await["resetChangesRoot"], false);
     wait_for_roots(&home, 0, 0).await;
     let left = "ls /workspace; whoami; echo $HOME";
     assert_eq!(home.inside(&sandbox, left).await, "root\n/home/agent");

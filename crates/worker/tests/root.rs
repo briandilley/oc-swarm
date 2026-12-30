@@ -432,6 +432,11 @@ async fn root_ends_at_its_container() {
         "echo secret > /home/agent/secret; sleep 1234 >/dev/null 2>&1 &",
     )
     .await;
+    // Otherwise, what is missing would look like something that was refused.
+    let missing =
+        "for one in mknod mount umount chroot unshare nsenter hostname date nice ip arping dmesg ps
+        do command -v $one >/dev/null || echo no $one; done; echo looked";
+    assert_eq!(test.inside(&sandbox.id, missing).await, "looked");
     let attack = "
         mknod /tmp/disk b 8 0 2>/dev/null && echo MADE A DISK
         mknod /tmp/tun c 10 200 2>/dev/null && echo MADE A TUN

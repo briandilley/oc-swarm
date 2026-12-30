@@ -6,3 +6,5 @@ ALTER TABLE machines ADD COLUMN root boolean NOT NULL DEFAULT true;
 ALTER TABLE sandboxes ADD COLUMN root boolean NOT NULL DEFAULT false;
 -- What it really has, as its host said last. Missing until it does, which older workers never do.
 ALTER TABLE sandboxes ADD COLUMN has_root boolean;
+-- Whether the host's worker knows any of this. Missing until it connects.
+ALTER TABLE hosts ADD COLUMN tells_root boolean;

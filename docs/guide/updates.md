@@ -23,8 +23,8 @@ To turn that off, see [OpenCode Mobile](phone.md#turn-it-off). If you turned it 
 
 **Agents can install system packages now,** in containers. From `0.1.0-beta.12` or before, sandboxes stay as they are, and **the next time
 someone resets theirs, agents are root in it.** The same goes for each new one. That is weaker than before: if you rely on containers to keep people
-apart who don't trust each other, switch off **System packages** on each machine's page right after the server's update, before you update the hosts, or
-use virtual machines. [Let agents install system packages](hosts.md#let-agents-install-system-packages) says more.
+apart who don't trust each other, switch off **System packages** on each machine's page right after the update, before anyone resets a sandbox or
+sets up a new one, or use virtual machines. [Let agents install system packages](hosts.md#let-agents-install-system-packages) says more.
 
 If something ends it, such as a power cut, run it again, or run `oc-swarm server`. Both bring back a server with all data.
 
