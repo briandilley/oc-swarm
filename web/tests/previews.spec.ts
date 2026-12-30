@@ -234,6 +234,24 @@ test("Riley shares a preview with Alex, and takes it back", async ({ browser }) 
   await page.screenshot({ path: "test-results/share-preview-link.png" })
   await dialog.getByRole("button", { name: "Done" }).click()
 
+  // A slow answer belongs to its own port, also if Riley asks about another one meanwhile.
+  await riley.runs(shop, "setsid nc -lk -p 3001 -e sh /tmp/program </dev/null >/dev/null 2>&1 &")
+  await riley.runs(shop, "setsid nc -lk -p 3002 -e sh /tmp/program </dev/null >/dev/null 2>&1 &")
+  await page.route("**/shared-previews", async (route) => {
+    if (route.request().method() === "POST") await page.waitForTimeout(1500)
+    await route.continue()
+  })
+  await ports.getByRole("button", { name: "Share port 3001" }).click({ timeout: 15_000 })
+  await dialog.getByRole("button", { name: "Share", exact: true }).click()
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await ports.getByRole("button", { name: "Share port 3002" }).click()
+  await expect(ports.getByRole("button", { name: "Port 3001 is shared", includeHidden: true })).toBeVisible()
+  await expect(dialog.getByText("Share port 3002?")).toBeVisible()
+  await expect(dialog.locator("pre")).toHaveCount(0)
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await page.unroute("**/shared-previews")
+  for (const { id, port } of await riley.send("GET", "/shared-previews")) if (port !== 3000) await riley.send("DELETE", `/shared-previews/${id}`)
+
   // Alex follows it before they sign in, and gets there all the same.
   const { id } = await riley.send("POST", "/people", { username: "alex" })
   const path = new URL((await riley.send("POST", `/people/${id}/link`)).link).pathname

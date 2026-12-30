@@ -25,7 +25,7 @@ import { ABOUT_DIRECT, GH_NEEDS, mayReach, NETWORKS } from "../network"
 import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
 import { GitSwitch } from "./git"
 import { Ports } from "./ports"
-import { SharedPorts } from "./shared-previews"
+import { SharedPorts, useSharing } from "./shared-previews"
 import { askToDelete, ResetButton, RunButton, SandboxState, sleeps } from "./sandboxes"
 import { terminalsPath } from "./terminals"
 
@@ -44,6 +44,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
   const path = `/sandboxes/${sandbox.id}`
   const away = () => navigate(machine ? `/machines/${machine.id}` : "/")
   const remove = useChange(() => request("DELETE", path), { done: away })
+  const sharing = useSharing(sandbox.id)
   const { usage } = sandbox
   const running = sandbox.state === "running" && machine?.state !== "offline"
   // Commands and terminals wake it up.
@@ -95,8 +96,9 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
         ]}
       />
       <Terminal sandbox={sandbox} running={running || wakes} />
-      {running && <Ports sandbox={sandbox} />}
-      <SharedPorts sandbox={sandbox.id} />
+      {running && <Ports sandbox={sandbox} sharing={sharing} />}
+      <SharedPorts sharing={sharing} />
+      {sharing.dialog}
       <Refused sandbox={sandbox} />
       {running && usage && (
         <Section title="Resources" about="What it uses, out of what it may use.">

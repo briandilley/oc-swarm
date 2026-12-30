@@ -3,7 +3,7 @@ import { useEffect, useState } from "react"
 
 import { client, request, type Sandbox, useApi, useChange } from "../api"
 import { Empty, List, Section } from "../parts"
-import { ShareButton, useSharing } from "./shared-previews"
+import { ShareButton, type Sharing } from "./shared-previews"
 
 export type Listening = { ports: { number: number; command: string }[]; more: boolean }
 export type Previews = {
@@ -20,7 +20,7 @@ export type Opened = { id: string; url: string }
 /** How long a browser may take to get to a preview, in milliseconds. */
 export const PATIENCE = 10_000
 
-export function Ports({ sandbox }: { sandbox: Sandbox }) {
+export function Ports({ sandbox, sharing }: { sandbox: Sandbox; sharing: Sharing }) {
   const path = `/sandboxes/${sandbox.id}`
   const { data, error } = useApi<Listening>(`${path}/ports`)
   const all = useApi<Previews>("/previews")
@@ -31,7 +31,6 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
   const { show } = tabs
   const own = previews?.open.filter(({ sandboxId }) => sandboxId === sandbox.id) ?? []
   const close = useChange((id: string) => request("DELETE", `/previews/${id}`))
-  const sharing = useSharing(sandbox.id)
   const listed = data?.ports ?? []
   const waiting = own.filter(({ port }) => !listed.some(({ number }) => number === port))
   const rows = [
@@ -97,7 +96,6 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
           This server can't show previews yet, because it has a domain and they need another one. An administrator sets SWARM_PREVIEW_NAME, as the guide about domains says. In OpenCode, /swarm-ports works without it.
         </Text>
       )}
-      {sharing.dialog}
       {previews?.available && !error && <Other open={setAsks} />}
       {previews && <TabTrouble tabs={tabs} previews={previews} mt="md" />}
       <Modal opened={asks !== undefined} onClose={() => setAsks(undefined)} title={`Open a preview of port ${asks ?? ""}?`}>

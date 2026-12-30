@@ -16,16 +16,23 @@ export type Sharing = ReturnType<typeof useSharing>
 export function useSharing(sandbox: string | undefined) {
   const { data } = useApi<Shared[]>("/shared-previews")
   const [port, setPort] = useState<number>()
-  const [link, setLink] = useState<string>()
+  /** Of a port that the person may have left meanwhile. */
+  const [made, setMade] = useState<{ port: number; link: string }>()
+  const link = made?.port === port ? made?.link : undefined
   const all = data?.filter(({ sandboxId }) => sandboxId === sandbox)
   const share = useChange((port: number) => request<{ link: string }>("POST", `/sandboxes/${sandbox}/shared-previews`, { port }), {
-    done: ({ link }) => setLink(link),
+    done: ({ link }, port) => setMade({ port, link }),
   })
   const close = () => {
     setPort(undefined)
-    setLink(undefined)
+    setMade(undefined)
   }
-  const stop = useChange((id: string) => request("DELETE", `/shared-previews/${id}`), { done: close })
+  const stop = useChange(({ id }: Shared) => request("DELETE", `/shared-previews/${id}`), {
+    done: (_, stopped) => {
+      setMade((made) => (made?.port === stopped.port ? undefined : made))
+      setPort((port) => (port === stopped.port ? undefined : port))
+    },
+  })
   const shared = all?.find((one) => one.port === port)
   const dialog = (
     <Modal
@@ -63,7 +70,7 @@ export function useSharing(sandbox: string | undefined) {
           <Group justify="flex-end">
             {shared ? (
               <>
-                <Button color="red" variant="light" loading={stop.isPending} onClick={() => stop.mutate(shared.id)}>
+                <Button color="red" variant="light" loading={stop.isPending} onClick={() => stop.mutate(shared)}>
                   Stop sharing
                 </Button>
                 <Button onClick={close}>Done</Button>
@@ -105,10 +112,8 @@ export function ShareButton({ sharing, port, size = "compact-xs" }: { sharing: S
 }
 
 /** Also while the sandbox doesn't run, because its owner has to be able to stop sharing at any time. */
-export function SharedPorts({ sandbox }: { sandbox: string }) {
-  const { data } = useApi<Shared[]>("/shared-previews")
+export function SharedPorts({ sharing: { all } }: { sharing: Sharing }) {
   const stop = useChange((id: string) => request("DELETE", `/shared-previews/${id}`))
-  const all = data?.filter(({ sandboxId }) => sandboxId === sandbox)
   if (!all?.length) return null
   return (
     <Section title="Shared ports" about="Anyone with an account on this server who has the link can open these while the sandbox runs.">
