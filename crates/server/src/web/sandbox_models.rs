@@ -24,10 +24,11 @@ use url::Url;
 use uuid::Uuid;
 
 use super::{
-    Problem,
+    Problem, clones,
     model_requests::{body, receive},
 };
 use crate::{
+    git::GitConnections,
     model_request::Refusal,
     model_server::{MARK, Protocol},
     model_use::{self, By, NOT_RUNNING, Part, Through},
@@ -58,6 +59,7 @@ struct From {
 pub async fn serve(
     models: Models,
     sandboxes: Sandboxes,
+    git: GitConnections,
     host: Uuid,
     sandbox: Uuid,
     stream: Stream,
@@ -78,8 +80,9 @@ pub async fn serve(
     let router = router
         .fallback(nothing)
         .method_not_allowed_fallback(nothing)
-        .layer(middleware::from_fn(guard))
-        .with_state(from);
+        .with_state(from)
+        .merge(clones::router(git, sandbox))
+        .layer(middleware::from_fn(guard));
     answer_one(router, stream).await;
 }
 

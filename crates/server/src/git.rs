@@ -9,6 +9,7 @@
 //! connected before that have an app of their own at GitHub, which goes on until they connect again.
 
 mod choosing;
+mod cloning;
 mod connecting;
 
 use std::{
@@ -30,7 +31,8 @@ use tokio::{
 use url::Url;
 use uuid::Uuid;
 
-pub use choosing::{Choices, Rights};
+pub use choosing::{Choices, Found, Rights};
+pub use cloning::{Waiting, Way};
 pub use connecting::Now;
 
 use connecting::Connecting;
@@ -78,6 +80,8 @@ struct Inner {
     /// Who is at GitHub with a code, or was. One for each person.
     connecting: Mutex<HashMap<Uuid, Connecting>>,
     known: Mutex<choosing::Known>,
+    /// For clones that go through the server.
+    places: cloning::Places,
     /// Where people may open this server, the main address first.
     addresses: Vec<Url>,
     /// Whoever uses or changes the login of a connection takes a turn. Each of them can get a
@@ -93,8 +97,11 @@ struct Cloning {
     /// Of the login that only this attempt gets.
     id: Uuid,
     sandbox: Uuid,
+    connection: Uuid,
     /// Whose it is at GitHub, and what it is called there.
     repository: (String, String),
+    /// Only if the server passes it on. Then no program in the sandbox gets a login for it.
+    passing: Option<Arc<cloning::Passing>>,
 }
 
 /// A connection as its owner sees it.
@@ -230,6 +237,7 @@ impl GitConnections {
             keeper,
             connecting: Mutex::default(),
             known: Mutex::default(),
+            places: cloning::Places::default(),
             addresses,
             turns: Mutex::default(),
             cloning: Mutex::default(),
@@ -593,11 +601,14 @@ impl GitConnections {
         };
         let current = if let Some(connection) = connection {
             self.0.clone().current(connection, Some(sandbox)).await?
-        } else if self.0.what_clones(sandbox, &request.clone).is_some() {
+        } else if let Some(cloning) = self.0.what_clones(sandbox, &request.clone)
+            && cloning.passing.is_none()
+        {
             let connection: Option<Uuid> = sqlx::query_scalar(FOR_CLONE)
                 .bind(sandbox)
                 .bind(host)
                 .bind(GITHUB)
+                .bind(cloning.connection)
                 .fetch_optional(&self.0.pool)
                 .await?;
             let Some(connection) = connection else {
@@ -625,8 +636,14 @@ impl GitConnections {
     /// Lets a sandbox that has no connection get a login for one attempt to clone a repository,
     /// for as long as the result lives. It is only for that, and can only read. Nothing from the
     /// repository may run there meanwhile. Nothing if the address can't be one at GitHub.
-    pub fn for_clone(&self, attempt: &str, sandbox: Uuid, address: &Url) -> Option<CloneLogin> {
-        let mut parts = address.path().trim_matches('/').split('/');
+    fn for_clone(
+        &self,
+        waiting: &Waiting<'_>,
+        connection: Uuid,
+        passing: Option<Arc<cloning::Passing>>,
+    ) -> Option<CloneLogin> {
+        let (attempt, sandbox) = (waiting.attempt, waiting.sandbox);
+        let mut parts = waiting.address.path().trim_matches('/').split('/');
         let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
             return None;
         };
@@ -635,7 +652,9 @@ impl GitConnections {
         let cloning = Cloning {
             id,
             sandbox,
+            connection,
             repository: (owner.into(), name.into()),
+            passing,
         };
         self.0.cloning().insert(attempt.into(), cloning);
         Some(CloneLogin {
@@ -647,12 +666,12 @@ impl GitConnections {
 
     /// What to tell someone if GitHub didn't let their sandbox clone a repository.
     pub async fn why_refused(&self, owner: Uuid, sandbox: Uuid) -> sqlx::Result<&'static str> {
-        let found: Option<(bool, bool)> = sqlx::query_as(
-            "SELECT s.personal, coalesce((SELECT allowed FROM git_choices
+        let found: Option<(bool, bool, bool)> = sqlx::query_as(
+            "SELECT kind = 'app', s.personal, coalesce((SELECT allowed FROM git_choices
                      WHERE connection_id = c.id AND sandbox_id = s.id), NOT s.personal OR c.personal)
              FROM git_connections c JOIN sandboxes s ON s.owner_id = c.owner_id
              WHERE c.owner_id = $1 AND s.id = $2 AND provider = $3 AND account IS NOT NULL
-                 AND confirmed ORDER BY 2 DESC LIMIT 1",
+                 AND confirmed ORDER BY 3 DESC, usual DESC LIMIT 1",
         )
         .bind(owner)
         .bind(sandbox)
@@ -660,17 +679,22 @@ impl GitConnections {
         .fetch_optional(&self.0.pool)
         .await?;
         Ok(match found {
-            Some((_, true)) => {
+            Some((false, _, true)) => {
+                "None of your GitHub accounts that this sandbox may use reaches a repository at this \
+                 address. Check the address. If it belongs to an organization, that may ask you to \
+                 sign in there first. Then try again."
+            }
+            Some((true, _, true)) => {
                 "Your GitHub connection doesn't reach a repository at this address. Check the \
                  address, or let the connection reach it on the page \"Git connections\". Then try \
                  again."
             }
-            Some((false, false)) => {
+            Some((_, false, false)) => {
                 "There is no public repository at this address, and you turned off GitHub for this \
                  sandbox. If the repository is private, turn it on again on the page \"Git \
                  connections\". Then try again."
             }
-            Some((true, false)) => {
+            Some((_, true, false)) => {
                 "There is no public repository at this address. If it is private, turn on GitHub \
                  for this sandbox on the page \"Git connections\". Then try again."
             }
@@ -1470,7 +1494,7 @@ enum Task {
 const FOR_CLONE: &str = "SELECT c.id FROM sandboxes s JOIN machines m ON m.id = machine_id
         JOIN git_connections c ON c.owner_id = s.owner_id
     WHERE s.id = $1 AND host_id = $2 AND provider = $3 AND account IS NOT NULL
-        AND kind = 'app' AND NOT s.personal AND NOT EXISTS (SELECT 1 FROM git_choices
+        AND c.id = $4 AND kind = 'app' AND NOT s.personal AND NOT EXISTS (SELECT 1 FROM git_choices
             WHERE connection_id = c.id AND sandbox_id = s.id AND NOT allowed)";
 
 /// Whether a sandbox got the login of connection `c` that may not have it now.

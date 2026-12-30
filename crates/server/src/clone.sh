@@ -1,6 +1,7 @@
 # Clones the repository $1 into the workspace, from the branch $2 if there is one. Runs in
 # the sandbox, and starts in the workspace. If the session shares that with others, it makes
-# the folder $3 for it. If not, nothing else has happened there yet.
+# the folder $3 for it. If not, nothing else has happened there yet. With an address in $4, Git asks there instead,
+# and the server gets the repository. The clone itself keeps the first one.
 
 # An earlier try may still be ending, if the connection to it was lost. In a shared sandbox,
 # others may clone at the same time, so this looks for the session at the start of the value.
@@ -44,6 +45,7 @@ git -c credential.helper= -c "credential.https://github.com.helper=$helper git-l
   -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false \
   -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false \
   -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 -c advice.detachedHead=false \
+  ${4:+-c} ${4:+"url.$4.insteadOf=$1"} ${4:+-c} ${4:+"http.$4.proxy="} \
   clone --quiet --template= --no-recurse-submodules --depth 50 ${2:+"--branch=$2"} -- "$1" .
 result=$?
 if [ $result != 0 ]; then

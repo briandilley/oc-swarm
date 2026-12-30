@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::{
     agents::Agents,
     commands::{Command, Event},
-    git::GitConnections,
+    git::{GitConnections, Waiting, Way},
     github,
     hosts::Hosts,
 };
@@ -233,6 +233,29 @@ impl Inner {
 
     async fn fetch(&self, host: Uuid, job: &Job) -> anyhow::Result<()> {
         let attempt = format!("{}.{}", job.session, Uuid::new_v4());
+        let at_github = Url::parse(&job.address)
+            .ok()
+            .filter(|url| url.host_str() == Some(github::HOST) && url.port().is_none());
+        // Whoever wants this repository in a sandbox of its own may not trust it with their
+        // login. So that only gets what it needs for this repository, while Git gets the files.
+        let way = match &at_github {
+            Some(address) if !job.personal => {
+                let waiting = Waiting {
+                    session: job.session,
+                    owner: job.owner,
+                    sandbox: job.sandbox,
+                    host,
+                    address,
+                    attempt: &attempt,
+                };
+                self.git.way_to_clone(&waiting).await?
+            }
+            _ => Way::Alone,
+        };
+        let through = match &way {
+            Way::Through(through) => &*through.address,
+            _ => "",
+        };
         let run = Run {
             command: [
                 "sh",
@@ -242,13 +265,18 @@ impl Inner {
                 &job.address,
                 job.branch.as_deref().unwrap_or_default(),
                 job.folder.as_deref().unwrap_or_default(),
+                through,
             ]
             .map(String::from)
             .into(),
             folder: String::new(),
             environment: [
                 ("SWARM_CLONE", attempt.as_str()),
-                ("GIT_ALLOW_PROTOCOL", "https"),
+                // In the sandbox itself, nobody else can listen to what goes to the server.
+                (
+                    "GIT_ALLOW_PROTOCOL",
+                    if through.is_empty() { "https" } else { "http" },
+                ),
                 ("GIT_TERMINAL_PROMPT", "0"),
                 ("GIT_ASKPASS", ""),
                 // What it says is read below.
@@ -261,29 +289,34 @@ impl Inner {
             group: job.session.to_string(),
             finds_own_programs: false,
         };
-        let at_github = Url::parse(&job.address)
-            .ok()
-            .filter(|url| url.host_str() == Some(github::HOST) && url.port().is_none());
-        // Whoever wants this repository in a sandbox of its own may not trust it with their
-        // login. So there is only one for this repository, while Git gets the files.
-        let login = at_github
-            .as_ref()
-            .filter(|_| !job.personal)
-            .and_then(|address| self.git.for_clone(&attempt, job.sandbox, address));
-        let refused = if at_github.is_some() {
+        let refused = if let Way::Unclear { signed_out } = way {
+            if signed_out { SIGN_IN_AGAIN } else { NO_LOGIN }
+        } else if at_github.is_some() {
             self.git.why_refused(job.owner, job.sandbox).await?
         } else {
             NOT_PUBLIC
         };
-        let Ok(command) = self.hosts.run(host, job.sandbox, job.owner, run).await else {
-            // The next look tries again.
-            return Ok(());
+        let end = if let Way::Impossible(why) = way {
+            End::Failed(why.into())
+        } else {
+            let Ok(command) = self.hosts.run(host, job.sandbox, job.owner, run).await else {
+                // The next look tries again.
+                return Ok(());
+            };
+            let end = timeout(TIME_LIMIT, follow(command, &job.address, refused)).await;
+            end.unwrap_or_else(|_| End::Failed(TOO_SLOW.into()))
         };
-        let end = timeout(TIME_LIMIT, follow(command, &job.address, refused)).await;
-        if let Some(login) = login {
-            login.end().await?;
-        }
-        let (clone, problem) = match end.unwrap_or_else(|_| End::Failed(TOO_SLOW.into())) {
+        let end = match way {
+            Way::Narrowed(login) => {
+                login.end().await?;
+                end
+            }
+            // Dropped here, so that it's over before anything of the repository runs.
+            Way::Through(through) if through.was_too_large() => End::Failed(TOO_LARGE.into()),
+            Way::Through(_through) => end,
+            Way::Alone | Way::Unclear { .. } | Way::Impossible(_) => end,
+        };
+        let (clone, problem) = match end {
             End::Cloned => ("done", String::new()),
             End::Failed(problem) => ("failed", problem),
             End::Lost => {
@@ -406,6 +439,7 @@ fn explain(code: i32, said: &str, address: &str, refused: &str) -> String {
         "unexpected disconnect",
         "Connection reset",
         "RPC failed",
+        "returned error: 502",
     ]) {
         format!("The connection to {host} was lost while cloning. Try again.")
     // Git doesn't say what ended the part of it that unpacks everything.

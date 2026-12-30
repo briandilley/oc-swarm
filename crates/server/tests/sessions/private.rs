@@ -1,7 +1,10 @@
 //! Sessions that start from their owner's private repositories at GitHub.
 
 use super::*;
-use support::github::{self, GitHub};
+use support::{
+    accounts::Accounts,
+    github::{self, GitHub},
+};
 
 const FISH: &str = "https://github.com/hidden/fish";
 /// Whether a program in a sandbox would get a login, maybe with what a clone has.
@@ -16,7 +19,25 @@ fn ask(attempt: &str) -> String {
 impl Place {
     /// With GitHub, and another Git host that nobody may send a login to.
     async fn with_github() -> (Self, GitHub, GitHost) {
-        let (github, other) = (GitHub::new().await, GitHost::new().await);
+        let github = GitHub::new().await;
+        let (place, other) = Self::with_settings(&github, &[]).await;
+        (place, github, other)
+    }
+
+    /// The same, where Riley can connect accounts with a code.
+    async fn with_accounts() -> (Self, GitHub, Accounts) {
+        let github = GitHub::new().await;
+        let accounts = Accounts::new(&github).await;
+        let settings = accounts.settings();
+        let settings = settings
+            .each_ref()
+            .map(|(name, value)| (*name, value.as_str()));
+        let (place, _) = Self::with_settings(&github, &settings).await;
+        (place, github, accounts)
+    }
+
+    async fn with_settings(github: &GitHub, more: &[(&str, &str)]) -> (Self, GitHost) {
+        let other = GitHost::new().await;
         let services = format!(
             ",{}={},{}={}",
             github::NAME,
@@ -24,11 +45,11 @@ impl Place {
             git::NAME,
             other.address
         );
-        let settings = [("SWARM_TEST_GITHUB", github.address.as_str())];
+        let settings = [&[("SWARM_TEST_GITHUB", github.address.as_str())], more].concat();
         let place = Self::with_both(&services, &[], &settings).await;
         place.home.use_image(git::IMAGE).await;
         place.allow(&[github::NAME, git::NAME]).await;
-        (place, github, other)
+        (place, other)
     }
 
     async fn start_private(&self, address: &str, sandbox: Option<&str>, prompt: &str) -> String {
@@ -278,4 +299,176 @@ async fn private_repositories_need_a_connection_that_reaches_them() {
     github.set_down(true);
     let session = fails(FISH, own, "sign in to GitHub again").await;
     done(riley.delete(&session).await).await;
+}
+
+/// Asks the server from a sandbox, as Git does there for a clone. Prints which code it
+/// answers with, or nothing if it doesn't within some seconds.
+fn at_the_server(rest: &str) -> String {
+    format!(
+        "wget -Y off -T 3 -S -O /dev/null 'http://127.0.0.1:3129/git/{rest}' 2>&1 |
+         sed -n 's|.*HTTP/1.1 \\([0-9]*\\).*|\\1|p' | head -n 1"
+    )
+}
+
+#[tokio::test]
+async fn an_account_never_gets_into_a_sandbox_of_its_own() {
+    let (place, github, accounts) = Place::with_accounts().await;
+    let riley = &place.home.riley;
+    github.add("hidden/fish", &EVIL).await;
+    github.add("hidden/bird", &[("a.txt", "a\n")]).await;
+    accounts.have(riley, "riley-example", true).await;
+    let elsewhere = place.home.create("Other").await;
+    place.home.wait_until(&elsewhere, "running").await;
+
+    github.git.hold_inside(&["hidden/fish"]);
+    let session = place
+        .start_private(FISH, None, "shell: cat fish.txt\nsay: Done")
+        .await;
+    let login = received(&github, 1).await.remove(0);
+    assert_eq!(accounts.whose(&login).as_deref(), Some("riley-example"));
+    let sandbox = place.sandbox(&session).await;
+    let read = "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' |
+        sed -n 's/^SWARM_CLONE=//p' | sort -u";
+    let attempt = place.home.inside(&sandbox, read).await;
+    assert!(attempt.starts_with(id(&session)), "{attempt}");
+    // No program there gets a login, whatever it says.
+    assert_eq!(place.home.inside(&sandbox, &ask(&attempt)).await, "0");
+    let ask_at = async |sandbox: &str, attempt: &str, rest: &str| {
+        let ask = at_the_server(&format!("{attempt}{rest}"));
+        place.home.inside(sandbox, &ask).await
+    };
+    let refs = "/info/refs?service=git-upload-pack";
+    // Held at GitHub, so it was passed on. Nothing else is.
+    assert_eq!(ask_at(&sandbox, &attempt, refs).await, "");
+    for (rest, code) in [
+        ("/info/refs?service=git-receive-pack", "403"),
+        (
+            "/info/refs?service=git-upload-pack&service=git-receive-pack",
+            "403",
+        ),
+        ("/info/refs", "403"),
+        ("/git-receive-pack", "404"),
+        (
+            "/../../hidden/bird/info/refs?service=git-upload-pack",
+            "404",
+        ),
+        ("/objects/info/packs", "404"),
+        ("/HEAD", "404"),
+    ] {
+        assert_eq!(ask_at(&sandbox, &attempt, rest).await, code, "{rest}");
+    }
+    let made_up = format!("{}.x", id(&session));
+    assert_eq!(ask_at(&sandbox, &made_up, refs).await, "404");
+    assert_eq!(ask_at(&elsewhere, &attempt, refs).await, "404");
+
+    github.git.hold_inside(&[]);
+    let first = asks(&place, &session, 0).await;
+    // It is over before anything of the repository runs.
+    assert_eq!(ask_at(&sandbox, &attempt, refs).await, "404");
+    let left = "ls /tmp/ran 2>/dev/null; pgrep git; git config remote.origin.url;
+        grep -r '3129\\|insteadOf' .git/config .git/FETCH_HEAD 2>/dev/null; true";
+    assert_eq!(place.home.inside(&sandbox, left).await, FISH);
+    let answer = json!({ "answer": "once" });
+    done(riley.post(&path(&session, &first), answer).await).await;
+    let entries = turn(&place, &session, 0).await;
+    let read = of(&entries, "result")[0]["text"].to_string();
+    assert!(read.contains("blue"), "{read}");
+    // The login goes on, because it is the same that all others use, and no sandbox ever had it.
+    assert!(github.accepts(&login));
+    let logs = place.home.server.log() + &place.home.worker_files.log.text();
+    assert!(!logs.contains(&login) && !logs.contains(&attempt));
+    let search = format!(
+        "grep -rl '{}[{}]' /workspace /home /tmp /var /etc /run /dev/shm /.swarm \\
+             /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null; true",
+        &login[..8],
+        &login[8..9]
+    );
+    assert_eq!(place.home.inside(&sandbox, &search).await, "");
+}
+
+#[tokio::test]
+async fn a_clone_through_the_server_keeps_to_the_rules_of_the_machine() {
+    let (place, github, accounts) = Place::with_accounts().await;
+    let riley = &place.home.riley;
+    github.add("hidden/fish", &[("fish.txt", "blue\n")]).await;
+    accounts.have(riley, "riley-example", false).await;
+    place.allow(&[git::NAME]).await;
+    let session = place.start_private(FISH, None, "say: Hello").await;
+    let shown = place.wait_for_state(&session, "notCloned").await;
+    let problem = shown["problem"].as_str().unwrap();
+    assert!(problem.contains("don't allow github.com"), "{problem}");
+    assert_eq!(github.git.received(), Vec::<String>::new());
+
+    place.allow(&[github::NAME]).await;
+    done(riley.post(&format!("{session}/clone"), json!({})).await).await;
+    let entries = turn(&place, &session, 0).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Hello");
+}
+
+#[tokio::test]
+async fn several_clones_through_the_server_wait_for_each_other() {
+    let (place, github, accounts) = Place::with_accounts().await;
+    let riley = &place.home.riley;
+    let names = ["a", "b", "c", "d"].map(|name| format!("hidden/{name}"));
+    for name in &names {
+        github.add(name, &[("a.txt", "a\n")]).await;
+    }
+    accounts.have(riley, "riley-example", false).await;
+    let all: Vec<_> = names.iter().map(String::as_str).collect();
+    github.git.hold_inside(&all);
+    let mut sessions = Vec::new();
+    for name in &names {
+        let address = format!("https://github.com/{name}");
+        sessions.push(place.start_private(&address, None, "say: Hello").await);
+    }
+    received(&github, 3).await;
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        github.git.received().len(),
+        3,
+        "one person had more than three at once"
+    );
+    // Someone who doesn't want one any more makes room.
+    done(riley.delete(&sessions[0]).await).await;
+    received(&github, 4).await;
+    github.git.hold_inside(&[]);
+    for session in &sessions[1..] {
+        turn(&place, session, 0).await;
+    }
+}
+
+#[tokio::test]
+async fn a_session_goes_on_with_the_account_that_its_owner_chose() {
+    let (place, github, accounts) = Place::with_accounts().await;
+    let riley = &place.home.riley;
+    github.add("both/fish", &[("fish.txt", "blue\n")]).await;
+    accounts.have(riley, "riley-example", true).await;
+    let work = accounts.have(riley, "riley-work", true).await;
+    let personal = place.home.set_up_machine().await;
+
+    let mut new = place.new_session("say: Hello");
+    new["repository"] = "https://github.com/both/fish".into();
+    new["sandboxId"] = id(&personal).into();
+    let unclear = riley.post("/sessions", new.clone()).await;
+    let reason = support::browser::refused(unclear, StatusCode::CONFLICT).await;
+    assert!(
+        reason.contains("riley-example, riley-work"),
+        "nobody knows between which to choose: {reason}"
+    );
+    new["gitAccountId"] = id(&work).into();
+    let added = done(riley.post("/sessions", new).await).await;
+    let session = format!("/sessions/{}", added["id"].as_str().unwrap());
+    turn(&place, &session, 0).await;
+    let login = github.git.received().pop().unwrap();
+    assert_eq!(accounts.whose(&login).as_deref(), Some("riley-work"));
+
+    // Its folder has that account's name, and everything else there has the usual one.
+    let there = "cd /workspace; cd \"$(find . -name fish.txt -not -path '*/.git/*' -exec dirname {} \\; | head -n 1)\"";
+    let author = "git config user.email";
+    let run = format!("{there}; {author}; cd /tmp; rm -rf x; git init -q x; cd x; {author}");
+    let said = place.home.inside(&personal, &run).await;
+    let said: Vec<_> = said.lines().collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("riley-work@"), "{said:?}");
+    assert!(said[1].contains("riley-example@"), "{said:?}");
 }

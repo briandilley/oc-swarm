@@ -8,6 +8,7 @@ mod ai;
 mod app;
 mod chatgpt;
 mod claude;
+mod clones;
 mod delegations;
 mod devices;
 mod files;

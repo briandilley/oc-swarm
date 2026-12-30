@@ -320,7 +320,7 @@ async fn answer(
     if from.agent {
         agent_requests::serve(models, host, sandbox, stream).await;
     } else if from.models {
-        sandbox_models::serve(models, sandboxes, host, sandbox, stream).await;
+        sandbox_models::serve(models, sandboxes, git, host, sandbox, stream).await;
     } else {
         git.answer(host, sandbox, stream).await;
     }

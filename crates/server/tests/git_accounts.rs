@@ -3,23 +3,16 @@
 
 mod support;
 
-#[allow(dead_code, reason = "the container's own tests use the rest")]
-#[path = "../../github/tests/support/mod.rs"]
-mod gh;
-
-use gh::Container;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    browser::{Browser, done, refused},
+    accounts::{Accounts, until},
+    browser::{done, refused},
     git::IMAGE,
     github::{self, GitHub},
     home::{Home, docker, id},
 };
-use tokio::{
-    net::TcpListener,
-    time::{Duration, Instant, sleep, timeout},
-};
+use tokio::time::{Duration, Instant, sleep, timeout};
 
 const LIST: &str = "/git-connections";
 const NEW: &str = "/git-connections/new";
@@ -30,33 +23,22 @@ const FILL: &str = "printf 'protocol=https\\nhost=github.com\\n\\n' |
 /// Alex's host with a machine that Riley may use, `gh`, and GitHub.
 struct Place {
     home: Home,
-    gh: Container,
+    accounts: Accounts,
     github: GitHub,
 }
 
 impl Place {
     async fn new() -> Self {
-        let (github, gh) = (GitHub::new().await, Container::alone().await);
-        let one = gh.github.clone();
-        github.also_accept(move |token| one.now().works.get(token).cloned());
-        gh.github.now().who = Some("riley-example".into());
-        // The server brings `gh` here instead of to the real one.
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let one = gh.github.clone();
-        tokio::spawn(async move {
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let one = one.clone();
-                tokio::spawn(async move { one.answer(stream).await });
-            }
-        });
+        let github = GitHub::new().await;
+        let accounts = Accounts::new(&github).await;
+        accounts.gh.github.now().who = Some("riley-example".into());
+        let [address, socket] = accounts.settings();
         let home = Home::with_both(
             &[("SWARM_TEST_SERVICE", github.names.as_str())],
             &[
                 ("SWARM_TEST_GITHUB", &github.address),
-                ("SWARM_TEST_GITHUB_FOR_GH", &address),
-                ("SWARM_GITHUB_SOCKET", gh.socket().to_str().unwrap()),
+                (address.0, &address.1),
+                (socket.0, &socket.1),
             ],
         )
         .await;
@@ -66,7 +48,11 @@ impl Place {
             json!({ "network": "proxy", "publicInternet": false, "destinations": [github::NAME] });
         let change = json!({ "network": network });
         done(home.alex.patch(&home.settings, change).await).await;
-        Self { home, gh, github }
+        Self {
+            home,
+            accounts,
+            github,
+        }
     }
 
     async fn personal(&self) -> String {
@@ -87,11 +73,7 @@ impl Place {
 
     /// Riley enters a code as this account. Returns what the server says then.
     async fn connect(&self, who: &str) -> Value {
-        self.gh.github.now().who = Some(who.into());
-        self.gh.github.now().approved = true;
-        let now = done(self.home.riley.post(NEW, json!({})).await).await;
-        assert_eq!(now["state"], "waiting");
-        self.until_connected().await
+        self.accounts.connect(&self.home.riley, who).await
     }
 
     async fn until_connected(&self) -> Value {
@@ -102,34 +84,27 @@ impl Place {
 
     async fn working(&self, expected: usize) {
         let so = async {
-            while self.gh.github.now().works.len() != expected {
+            while self.accounts.gh.github.now().works.len() != expected {
                 sleep(Duration::from_millis(50)).await;
             }
         };
         let ended = timeout(Duration::from_secs(30), so).await;
-        ended.unwrap_or_else(|_| panic!("{:?} should be {expected}", self.gh.github.now().works));
+        ended.unwrap_or_else(|_| {
+            panic!(
+                "{:?} should be {expected}",
+                self.accounts.gh.github.now().works
+            )
+        });
     }
 
     async fn nothing_held(&self) {
         let so = async {
-            while !self.gh.held().await.is_empty() {
+            while !self.accounts.gh.held().await.is_empty() {
                 sleep(Duration::from_millis(50)).await;
             }
         };
         let saved = timeout(Duration::from_secs(30), so).await;
         saved.expect("the server never saved a login");
-    }
-}
-
-async fn until(who: &Browser, is_so: impl Fn(&Value) -> bool) -> Value {
-    let late = Instant::now() + Duration::from_secs(40);
-    loop {
-        let now = who.json(NEW).await;
-        if is_so(&now) {
-            return now;
-        }
-        assert!(Instant::now() < late, "still {now}");
-        sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -150,7 +125,7 @@ async fn someone_connects_an_account_with_a_code() {
     assert_eq!(done(riley.post(NEW, json!({})).await).await, begun);
     assert_eq!(riley.json(NEW).await, begun);
     assert_eq!(alex.json(NEW).await, Value::Null);
-    place.gh.github.now().approved = true;
+    place.accounts.gh.github.now().approved = true;
     let new = place.until_connected().await;
     assert_eq!(new["account"], "riley-example");
     assert_eq!(new["confirmed"], false);
@@ -171,7 +146,7 @@ async fn someone_connects_an_account_with_a_code() {
     assert_eq!(shown["usual"], false);
     done(riley.patch(&connection, json!({ "confirmed": true })).await).await;
     let login = place.login(&sandbox).await.unwrap();
-    assert!(place.gh.github.accepts(&login));
+    assert!(place.accounts.gh.github.accepts(&login));
     let clone = format!(
         "git clone -q https://github.com/{HIDDEN} /workspace/fish 2>&1 && cd /workspace/fish &&
          echo red > fish.txt && git commit -qam Paint && git push -q origin HEAD:topic 2>&1"
@@ -202,19 +177,19 @@ async fn someone_connects_an_account_with_a_code() {
     let tables = "SELECT string_agg(git_connections::text, ' ') FROM git_connections";
     let saved = place.home.database.text(tables).await;
     assert!(!saved.contains("gho_") && !saved.contains("67686f5f"));
-    let log = place.home.server.log() + &place.gh.logs().await;
+    let log = place.home.server.log() + &place.accounts.gh.logs().await;
     assert!(!log.contains("gho_") && !log.contains("ghr_") && !log.contains("ABCD-1234"));
 
     // Taking it from the sandbox ends the login that this one had, and only that.
     let choice = format!("{connection}/sandboxes/{}", id(&sandbox));
     done(riley.delete(&choice).await).await;
-    assert!(!place.gh.github.accepts(&login));
+    assert!(!place.accounts.gh.github.accepts(&login));
     assert!(place.login(&sandbox).await.is_err());
     place.working(1).await;
     place.nothing_held().await;
     let ended = done(riley.delete(&connection).await).await;
     assert_eq!(ended["ended"], true, "{ended}");
-    assert_eq!(place.gh.github.now().works.len(), 0);
+    assert_eq!(place.accounts.gh.github.now().works.len(), 0);
     assert_eq!(riley.json(LIST).await, json!([]));
 }
 
@@ -238,7 +213,7 @@ async fn the_same_account_again_takes_the_place_of_the_old_one() {
     assert_eq!(all[0]["authorEmail"], "riley@example.com");
     assert!(!place.github.accepts(&old));
     let first_login = place.login(&sandbox).await.unwrap();
-    assert!(place.gh.github.accepts(&first_login));
+    assert!(place.accounts.gh.github.accepts(&first_login));
 
     // Another account changes nothing about it.
     let other = place.connect("someone-else").await;
@@ -271,13 +246,13 @@ async fn the_same_account_again_takes_the_place_of_the_old_one() {
         .collect();
     assert_eq!(names, ["someone-else", "riley-renamed"]);
     place.working(2).await;
-    assert!(!place.gh.github.accepts(&first_login));
+    assert!(!place.accounts.gh.github.accepts(&first_login));
     // Without the usual one, the other becomes that.
     done(riley.delete(&path(&other)).await).await;
     let all = riley.json(LIST).await;
     assert_eq!(all[0]["usual"], true);
     let login = place.login(&sandbox).await.unwrap();
-    assert!(place.gh.github.accepts(&login));
+    assert!(place.accounts.gh.github.accepts(&login));
     place.working(1).await;
 }
 
@@ -303,7 +278,7 @@ async fn each_repository_gets_the_account_that_fits() {
         done(riley.patch(&path(&new), change).await).await;
         accounts.push(new);
     }
-    let whose = |login: &str| place.gh.github.now().works.get(login).cloned();
+    let whose = |login: &str| place.accounts.whose(login);
     let work = "work/shop";
     place.github.add(work, &[("shop.txt", "open\n")]).await;
     place.github.set_rights("riley-example", work, None);
@@ -373,7 +348,7 @@ async fn nothing_comes_of_a_code_that_nobody_uses() {
     done(riley.post(NEW, json!({})).await).await;
     // Someone else can have one at the same time.
     done(alex.post(NEW, json!({})).await).await;
-    place.gh.github.now().denied = true;
+    place.accounts.gh.github.now().denied = true;
     let now = until(riley, |now| now["state"] != "waiting").await;
     assert_eq!(now["state"], "failed");
     assert!(
@@ -384,16 +359,16 @@ async fn nothing_comes_of_a_code_that_nobody_uses() {
     assert_eq!(alex.json(NEW).await, Value::Null);
 
     // One that they gave up is worth nothing any more, even if somebody enters it.
-    place.gh.github.now().denied = false;
+    place.accounts.gh.github.now().denied = false;
     done(riley.post(NEW, json!({})).await).await;
     done(riley.delete(NEW).await).await;
-    place.gh.github.now().approved = true;
+    place.accounts.gh.github.now().approved = true;
     sleep(Duration::from_secs(4)).await;
     place.working(0).await;
     assert_eq!(riley.json(LIST).await, json!([]));
 
     // GitHub has trouble.
-    place.gh.github.now().trouble = true;
+    place.accounts.gh.github.now().trouble = true;
     refused(riley.post(NEW, json!({})).await, StatusCode::CONFLICT).await;
 }
 
@@ -412,7 +387,7 @@ async fn no_login_gets_lost_when_the_server_ends() {
     let riley = place.home.riley.clone();
     let ending = tokio::spawn(async move { riley.delete(&choice).await });
     let late = Instant::now() + Duration::from_secs(20);
-    while place.gh.held().await.is_empty() {
+    while place.accounts.gh.held().await.is_empty() {
         assert!(
             Instant::now() < late,
             "the server never asked for a new login"
@@ -422,7 +397,7 @@ async fn no_login_gets_lost_when_the_server_ends() {
     place.home.server.process.kill().await.unwrap();
     ending.abort();
     drop(held);
-    assert!(!place.gh.github.accepts(&old));
+    assert!(!place.accounts.gh.github.accepts(&old));
     place.home.start_server_again().await;
     place.nothing_held().await;
     let home = &place.home;
@@ -430,13 +405,13 @@ async fn no_login_gets_lost_when_the_server_ends() {
     let choice = format!("{}/sandboxes/{}", path(&new), id(&sandbox));
     done(home.riley.put(&choice).await).await;
     let login = place.login(&sandbox).await.unwrap();
-    assert!(place.gh.github.accepts(&login));
+    assert!(place.accounts.gh.github.accepts(&login));
 
     // Someone has entered a code while there was no server, so nobody knows whose that is.
-    place.gh.github.now().approved = false;
+    place.accounts.gh.github.now().approved = false;
     done(home.riley.post(NEW, json!({})).await).await;
     place.home.server.process.kill().await.unwrap();
-    place.gh.github.now().approved = true;
+    place.accounts.gh.github.now().approved = true;
     sleep(Duration::from_secs(3)).await;
     place.home.start_server_again().await;
     place.nothing_held().await;
@@ -453,10 +428,10 @@ async fn a_server_that_is_told_to_end_waits_for_a_new_login() {
     let new = place.connect("riley-example").await;
     let old = "UPDATE git_connections SET renewed_at = now() - interval '31 days'";
     // GitHub's answer comes through the server, so without that nobody would ever get it.
-    place.gh.github.now().slow = Duration::from_secs(2);
-    let given = place.gh.github.now().given;
+    place.accounts.gh.github.now().slow = Duration::from_secs(2);
+    let given = place.accounts.gh.github.now().given;
     place.home.database.run(old).await;
-    while place.gh.github.now().given == given {
+    while place.accounts.gh.github.now().given == given {
         sleep(Duration::from_millis(20)).await;
     }
     let server = &mut place.home.server.process;
@@ -481,7 +456,7 @@ async fn without_the_container_everything_else_works() {
     let change = json!({ "personal": true, "confirmed": true });
     done(place.home.riley.patch(&path(&new), change).await).await;
     let login = place.login(&sandbox).await.unwrap();
-    place.gh.stop().await;
+    place.accounts.gh.stop().await;
     let riley = &place.home.riley;
     let said = refused(riley.post(NEW, json!({})).await, StatusCode::CONFLICT).await;
     assert!(said.contains("can't get a code"), "{said}");
@@ -489,9 +464,9 @@ async fn without_the_container_everything_else_works() {
     assert_eq!(place.login(&sandbox).await.unwrap(), login);
     let ended = done(riley.delete(&path(&new)).await).await;
     assert_eq!(ended["ended"], false, "{ended}");
-    assert!(place.gh.github.accepts(&login));
+    assert!(place.accounts.gh.github.accepts(&login));
     assert!(place.login(&sandbox).await.is_err());
-    docker(&["start", &place.gh.name]).await;
+    docker(&["start", &place.accounts.gh.name]).await;
     // The server would only try again after a minute.
     let soon = "UPDATE ended_git_connections SET try_at = now()";
     place.home.database.run(soon).await;

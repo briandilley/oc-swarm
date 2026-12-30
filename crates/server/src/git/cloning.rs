@@ -1,0 +1,319 @@
+//! Private repositories for sandboxes that may not use their owner's account.
+//!
+//! A login of `gh` reaches everything that the account does, and can't be made smaller. So such a sandbox never gets
+//! it. Git there asks the server instead, at an address that only counts for one attempt, and the server adds the
+//! login. It only passes on the two requests that read this one repository.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+
+use axum::body::Bytes;
+use futures_util::{Stream, stream};
+use swarm_protocol::MODELS_PORT;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_util::sync::CancellationToken;
+
+use super::{choosing::Found, *};
+use crate::github::Reading;
+
+/// For everyone together, and for one person. All bytes go through the server, which has other things to do.
+const MOST_AT_ONCE: usize = 8;
+const MOST_EACH: usize = 3;
+/// As much as `clone.sh` lets one file have.
+const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+const TOO_OLD: &str = "This host needs an update before it can clone private repositories with this GitHub \
+    account. Ask an administrator to update it. Then try again.";
+const BLOCKED: &str = "This machine's network rules don't allow github.com. Ask an administrator to allow it \
+    for this machine. Then try again.";
+
+/// How a sandbox gets a repository.
+pub enum Way {
+    /// By itself. Everyone may read the repository, the sandbox may use the account anyway, or no account
+    /// reaches it.
+    Alone,
+    /// The same, but nobody knows what is there, because GitHub didn't say or didn't let the account in.
+    Unclear {
+        signed_out: bool,
+    },
+    /// With a login of an older connection, which can only read this repository.
+    Narrowed(CloneLogin),
+    Through(Through),
+    Impossible(&'static str),
+}
+
+/// Lets one attempt read a repository through the server until this is dropped.
+pub struct Through {
+    _login: CloneLogin,
+    /// What Git in the sandbox asks in place of GitHub.
+    pub address: String,
+    passing: Arc<Passing>,
+    _places: [OwnedSemaphorePermit; 2],
+}
+
+impl Through {
+    pub fn was_too_large(&self) -> bool {
+        self.passing.too_large.load(Relaxed)
+    }
+}
+
+impl Drop for Through {
+    fn drop(&mut self) {
+        // Also stops what is still on its way.
+        self.passing.ended.cancel();
+    }
+}
+
+/// What goes through the server for one attempt.
+pub(super) struct Passing {
+    /// Its name now, if it was renamed.
+    name: String,
+    left: AtomicU64,
+    too_large: AtomicBool,
+    ended: CancellationToken,
+}
+
+/// Who may begin next.
+pub(super) struct Places {
+    all: Arc<Semaphore>,
+    each: Mutex<HashMap<Uuid, Arc<Semaphore>>>,
+}
+
+impl Default for Places {
+    fn default() -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(MOST_AT_ONCE)),
+            each: Mutex::default(),
+        }
+    }
+}
+
+impl Places {
+    /// Waits for as long as it takes. Whoever starts many only waits for themselves.
+    async fn take(&self, person: Uuid) -> anyhow::Result<[OwnedSemaphorePermit; 2]> {
+        let own = {
+            let mut each = self.each.lock().unwrap_or_else(PoisonError::into_inner);
+            // Nobody has or waits for one of these.
+            each.retain(|_, places| Arc::strong_count(places) > 1);
+            let places = each.entry(person);
+            let places = places.or_insert_with(|| Arc::new(Semaphore::new(MOST_EACH)));
+            places.clone()
+        };
+        let own = own.acquire_owned().await?;
+        Ok([own, self.all.clone().acquire_owned().await?])
+    }
+}
+
+/// A session that waits for its repository.
+pub struct Waiting<'a> {
+    pub session: Uuid,
+    pub owner: Uuid,
+    pub sandbox: Uuid,
+    pub host: Uuid,
+    pub address: &'a Url,
+    pub attempt: &'a str,
+}
+
+#[derive(sqlx::FromRow)]
+struct Account {
+    kind: Kind,
+    /// What someone chose for this sandbox.
+    chosen: Option<bool>,
+    /// Whether the sandbox can use it by itself.
+    given: bool,
+}
+
+impl GitConnections {
+    /// How a sandbox that isn't personal gets the repository of its session. Nothing from that may run there until
+    /// the result is dropped.
+    pub async fn way_to_clone(&self, waiting: &Waiting<'_>) -> anyhow::Result<Way> {
+        let Some(connection) = self.account_of(waiting).await? else {
+            return Ok(Way::Alone);
+        };
+        let account: Option<Account> = sqlx::query_as(
+            "SELECT kind, (SELECT allowed FROM git_choices
+                     WHERE connection_id = c.id AND sandbox_id = $2) AS chosen,
+                 EXISTS (SELECT 1 FROM git_access
+                     WHERE connection_id = c.id AND sandbox_id = $2) AS given
+             FROM git_connections c WHERE id = $1",
+        )
+        .bind(connection)
+        .bind(waiting.sandbox)
+        .fetch_optional(&self.0.pool)
+        .await?;
+        let Some(account) = account else {
+            return Ok(Way::Alone);
+        };
+        if account.given || account.chosen == Some(false) {
+            return Ok(Way::Alone);
+        }
+        if account.kind == Kind::App {
+            let login = self.for_clone(waiting, connection, None);
+            return Ok(login.map_or(Way::Alone, Way::Narrowed));
+        }
+        let Some(name) = choosing::name_at(waiting.address.as_str()) else {
+            return Ok(Way::Alone);
+        };
+        let name = match self.0.look(connection, &name).await {
+            Some(Found {
+                private: true,
+                name,
+                ..
+            }) => name,
+            // Or nothing that this account may see.
+            Some(_) => return Ok(Way::Alone),
+            None => {
+                let signed_out = "SELECT EXISTS (SELECT 1 FROM git_connections
+                     WHERE id = $1 AND access_token IS NULL)";
+                let signed_out = sqlx::query_scalar(signed_out).bind(connection);
+                let signed_out = signed_out.fetch_one(&self.0.pool).await?;
+                return Ok(Way::Unclear { signed_out });
+            }
+        };
+        if self.0.hosts.is_too_old_for_models(waiting.host) {
+            return Ok(Way::Impossible(TOO_OLD));
+        }
+        // The server would get it past the rules that an administrator made for this machine.
+        if !self
+            .0
+            .hosts
+            .may_reach(waiting.sandbox, github::HOST)
+            .await?
+        {
+            return Ok(Way::Impossible(BLOCKED));
+        }
+        let places = self.0.places.take(waiting.owner).await?;
+        let passing = Arc::new(Passing {
+            name,
+            left: AtomicU64::new(MOST_BYTES),
+            too_large: AtomicBool::new(false),
+            ended: CancellationToken::new(),
+        });
+        let Some(login) = self.for_clone(waiting, connection, Some(passing.clone())) else {
+            return Ok(Way::Alone);
+        };
+        Ok(Way::Through(Through {
+            _login: login,
+            address: format!("http://127.0.0.1:{MODELS_PORT}/git/{}", waiting.attempt),
+            passing,
+            _places: places,
+        }))
+    }
+
+    /// The account that the session works with. It may have none yet, such as if its owner has just connected one.
+    async fn account_of(&self, waiting: &Waiting<'_>) -> anyhow::Result<Option<Uuid>> {
+        let own: Option<Uuid> =
+            sqlx::query_scalar("SELECT git_connection_id FROM sessions WHERE id = $1")
+                .bind(waiting.session)
+                .fetch_optional(&self.0.pool)
+                .await?
+                .flatten();
+        if own.is_some() {
+            return Ok(own);
+        }
+        let address = waiting.address.as_str();
+        // It can't ask here any more.
+        let Some(first) = self.choices_of(waiting.owner, address, None).await?.first() else {
+            return Ok(None);
+        };
+        sqlx::query(
+            "UPDATE sessions SET git_connection_id = (SELECT id FROM git_connections
+                 WHERE id = $2 FOR KEY SHARE) WHERE id = $1 AND git_connection_id IS NULL",
+        )
+        .bind(waiting.session)
+        .bind(first)
+        .execute(&self.0.pool)
+        .await?;
+        Ok(Some(first))
+    }
+
+    /// Asks GitHub for a part of a repository, for Git in a sandbox. Says nothing about why that isn't possible,
+    /// because any program there can ask.
+    pub async fn read_for_clone(
+        &self,
+        sandbox: Uuid,
+        attempt: &str,
+        reading: Reading,
+    ) -> anyhow::Result<Option<impl Stream<Item = std::io::Result<Bytes>> + use<>>> {
+        let Some(cloning) = self.0.what_clones(sandbox, attempt) else {
+            return Ok(None);
+        };
+        let Some(passing) = cloning.passing else {
+            return Ok(None);
+        };
+        let current = self.0.clone().current(cloning.connection, None).await?;
+        let Some(Current::Login(login, _)) = current else {
+            return Ok(None);
+        };
+        let answer = match self.0.github.read(&login, &passing.name, reading).await {
+            Ok(answer) => answer,
+            Err(Failure::Refused) => return Ok(None),
+            Err(Failure::Unclear) => anyhow::bail!("GitHub isn't answering"),
+        };
+        // One part after the other, and only as fast as the sandbox takes them.
+        Ok(Some(stream::unfold(Some(answer), move |answer| {
+            let passing = passing.clone();
+            async move {
+                let mut answer = answer?;
+                let stopped = |why: &str| Some((Err(std::io::Error::other(why.to_owned())), None));
+                let part = tokio::select! {
+                    part = answer.chunk() => part,
+                    () = passing.ended.cancelled() => return stopped("it is over"),
+                };
+                match part {
+                    Ok(Some(part)) if passing.takes(part.len()) => Some((Ok(part), Some(answer))),
+                    Ok(Some(_)) => stopped("too large"),
+                    Ok(None) => None,
+                    Err(_) => stopped("GitHub stopped"),
+                }
+            }
+        })))
+    }
+}
+
+impl Passing {
+    fn takes(&self, length: usize) -> bool {
+        let less = |left: u64| left.checked_sub(length as u64);
+        let fits = self.left.fetch_update(Relaxed, Relaxed, less).is_ok();
+        if !fits {
+            self.too_large.store(true, Relaxed);
+        }
+        fits
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn whoever_clones_much_only_waits_for_themselves() {
+        let places = Places::default();
+        let (alex, riley) = (Uuid::new_v4(), Uuid::new_v4());
+        let soon = async |person| {
+            let take = timeout(Duration::from_millis(50), places.take(person));
+            take.await.ok().map(Result::unwrap)
+        };
+        let mut all = Vec::new();
+        for _ in 0..MOST_EACH {
+            all.push(soon(alex).await.unwrap());
+        }
+        assert!(soon(alex).await.is_none());
+        all.push(soon(riley).await.unwrap());
+        drop(all.remove(0));
+        assert!(soon(alex).await.is_some());
+    }
+
+    #[test]
+    fn a_repository_can_only_have_so_many_bytes() {
+        let passing = Passing {
+            name: "alex/shop".into(),
+            left: AtomicU64::new(10),
+            too_large: AtomicBool::new(false),
+            ended: CancellationToken::new(),
+        };
+        assert!(passing.takes(6) && passing.takes(4));
+        assert!(!passing.too_large.load(Relaxed));
+        assert!(!passing.takes(1));
+        assert!(passing.too_large.load(Relaxed));
+    }
+}

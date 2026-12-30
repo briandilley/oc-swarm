@@ -488,6 +488,27 @@ pub struct NetworkSettings {
     pub destinations: Vec<String>,
 }
 
+impl NetworkSettings {
+    /// Whether sandboxes can connect to a host with HTTPS. The worker decides this in the same way.
+    fn allow(&self, host: &str) -> bool {
+        let is_host = |destination: &String| {
+            let name = destination.strip_suffix(":443").unwrap_or(destination);
+            let above = name.strip_prefix("*.").map(|above| format!(".{above}"));
+            match above {
+                Some(above) => host.ends_with(&above.to_ascii_lowercase()),
+                None => name.eq_ignore_ascii_case(host),
+            }
+        };
+        match self.network {
+            Some(NetworkKind::Normal) => true,
+            Some(NetworkKind::Proxy) => {
+                self.public_internet || self.destinations.iter().any(is_host)
+            }
+            None => false,
+        }
+    }
+}
+
 impl From<NetworkSettings> for v1::Network {
     fn from(settings: NetworkSettings) -> Self {
         let kind = match settings.network {
@@ -1636,6 +1657,25 @@ impl Hosts {
         let connected = self.connected.lock();
         let connection = connected.get(&id);
         connection.is_some_and(|connection| connection.protocol_version < PORTS_SINCE)
+    }
+
+    /// Whether the worker of a connected host can't pass on requests to this server.
+    pub fn is_too_old_for_models(&self, id: Uuid) -> bool {
+        let connected = self.connected.lock();
+        let connection = connected.get(&id);
+        connection.is_some_and(|connection| connection.protocol_version < MODELS_SINCE)
+    }
+
+    /// Whether the machine of a sandbox lets it connect to a host, with HTTPS.
+    pub async fn may_reach(&self, sandbox: Uuid, name: &str) -> sqlx::Result<bool> {
+        let settings: Option<NetworkSettings> = sqlx::query_as(
+            "SELECT m.network, public_internet, destinations
+             FROM machines m JOIN sandboxes s ON s.machine_id = m.id WHERE s.id = $1",
+        )
+        .bind(sandbox)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(settings.is_some_and(|settings| settings.allow(name)))
     }
 
     /// Whether a person's agents there can write to others of their plan. Older daemons would offer

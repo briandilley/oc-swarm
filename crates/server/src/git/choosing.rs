@@ -18,7 +18,7 @@ const NOT_HERE: &str = "This sandbox may not use a GitHub account with that name
     SWARM_GITHUB, or turn on that account for this sandbox on the page \"Git connections\".";
 
 /// What GitHub said about a repository, by connection and name.
-pub(super) type Known = HashMap<(Uuid, String), (Rights, Instant)>;
+pub(super) type Known = HashMap<(Uuid, String), (Found, Instant)>;
 
 /// What an account may do with a repository, the most last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -29,6 +29,15 @@ pub enum Rights {
     Public,
     Read,
     Push,
+}
+
+/// A repository as an account sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub rights: Rights,
+    pub private: bool,
+    /// Its name now, which can be another one than someone asked for.
+    pub name: String,
 }
 
 #[derive(Clone, sqlx::FromRow, Serialize)]
@@ -66,6 +75,15 @@ impl GitConnections {
         address: &str,
         sandbox: Option<Uuid>,
     ) -> sqlx::Result<Choices> {
+        self.choices_of(of.user_id, address, sandbox).await
+    }
+
+    pub(super) async fn choices_of(
+        &self,
+        owner: Uuid,
+        address: &str,
+        sandbox: Option<Uuid>,
+    ) -> sqlx::Result<Choices> {
         let Some(name) = name_at(address) else {
             return Ok(Choices::default());
         };
@@ -76,7 +94,7 @@ impl GitConnections {
                      WHERE connection_id = c.id AND sandbox_id = $2))
              ORDER BY usual DESC, created_at",
         )
-        .bind(of.user_id)
+        .bind(owner)
         .bind(sandbox)
         .fetch_all(&self.0.pool)
         .await?;
@@ -174,37 +192,73 @@ impl Inner {
     async fn best(self: &Arc<Self>, all: Vec<Candidate>, name: &str) -> (Rights, Vec<Candidate>) {
         let late = Instant::now() + LONGEST_LOOK;
         let look = all.into_iter().map(async |one| {
-            let rights = tokio::time::timeout_at(late, self.rights(one.id, name)).await;
-            (rights.unwrap_or(Rights::None), one)
+            let before = self.known_of(one.id, name);
+            if let Some(found) = before.filter(|found| found.rights == Rights::None) {
+                return (Some(found), one);
+            }
+            let found = tokio::time::timeout_at(late, self.look(one.id, name)).await;
+            (found.ok().flatten(), one)
         });
         let all = join_all(look).await;
-        let best = all.iter().map(|(rights, _)| *rights).max();
+        let rights = |found: &Option<Found>| found.as_ref().map_or(Rights::None, |it| it.rights);
+        let best = all.iter().map(|(found, _)| rights(found)).max();
         let best = best.unwrap_or(Rights::None);
-        let fits = all.into_iter().filter(|(rights, _)| *rights == best);
+        // Each `git fetch` would ask GitHub again about the accounts that don't reach it. But if none does,
+        // someone may just have made it, and tries again at once.
+        for (found, one) in &all {
+            match found {
+                Some(found) if found.rights == Rights::None && best == Rights::None => {
+                    self.known().remove(&(one.id, name.to_owned()));
+                }
+                Some(found) if found.rights == Rights::None => {
+                    self.remember(one.id, name, found.clone());
+                }
+                _ => {}
+            }
+        }
+        let fits = all.into_iter().filter(|(found, _)| rights(found) == best);
         (best, fits.map(|(_, one)| one).collect())
     }
 
     /// Nothing if GitHub doesn't answer, or if this account can't be used right now.
-    async fn rights(self: &Arc<Self>, connection: Uuid, name: &str) -> Rights {
-        let key = (connection, name.to_owned());
-        if let Some((rights, since)) = self.known().get(&key)
-            && since.elapsed() < KNOWN_FOR
-        {
-            return *rights;
+    pub(super) async fn look(self: &Arc<Self>, connection: Uuid, name: &str) -> Option<Found> {
+        let before = self.known_of(connection, name);
+        if let Some(found) = before.filter(|found| found.rights != Rights::None) {
+            return Some(found);
         }
         let login = match self.clone().current(connection, None).await {
             Ok(Some(Current::Login(login, _))) => login,
-            Ok(_) => return Rights::None,
+            Ok(_) => return None,
             Err(error) => {
                 let error = format!("{error:#}");
                 tracing::warn!(error, "can't look what an account at GitHub reaches");
-                return Rights::None;
+                return None;
             }
         };
-        let Ok(rights) = self.github.rights(&login, name).await else {
-            return Rights::None;
-        };
+        let mut found = self.github.look(&login, name).await.ok()?;
+        found.name = checked(&found.name)?;
+        if found.rights != Rights::None {
+            self.remember(connection, name, found.clone());
+        }
+        Some(found)
+    }
+
+    fn known_of(&self, connection: Uuid, name: &str) -> Option<Found> {
+        let known = self.known();
+        let (found, since) = known.get(&(connection, name.to_owned()))?;
+        (since.elapsed() < KNOWN_FOR).then(|| found.clone())
+    }
+
+    fn remember(&self, connection: Uuid, name: &str, found: Found) {
+        let key = (connection, name.to_owned());
         let mut known = self.known();
+        // An old answer doesn't get any newer by being used.
+        if let Some((same, since)) = known.get(&key)
+            && *same == found
+            && since.elapsed() < KNOWN_FOR
+        {
+            return;
+        }
         if known.len() >= MOST_KNOWN {
             known.retain(|_, (_, since)| since.elapsed() < KNOWN_FOR);
         }
@@ -212,8 +266,7 @@ impl Inner {
         if known.len() >= MOST_KNOWN {
             known.clear();
         }
-        known.insert(key, (rights, Instant::now()));
-        rights
+        known.insert(key, (found, Instant::now()));
     }
 
     fn known(&self) -> MutexGuard<'_, Known> {
@@ -222,7 +275,7 @@ impl Inner {
 }
 
 /// The name of a repository at GitHub, in small letters, because GitHub doesn't tell them apart.
-fn name_at(address: &str) -> Option<String> {
+pub(super) fn name_at(address: &str) -> Option<String> {
     let address = Url::parse(address.trim()).ok()?;
     if address.host_str() != Some(github::HOST) || address.port().is_some() {
         return None;

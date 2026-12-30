@@ -84,6 +84,13 @@ impl GitHost {
         }
     }
 
+    /// The same without a name and a certificate of its own, as a part of something else.
+    pub fn app(&self) -> Router {
+        Router::new()
+            .fallback(answer)
+            .with_state(self.shared.clone())
+    }
+
     /// Adds a commit with these files to a branch, which starts from the last one if it is
     /// new. Those whose contents start with `->` are links.
     pub async fn commit(&self, repository: &str, branch: &str, files: &[(&str, &str)]) {
@@ -168,8 +175,12 @@ async fn answer(
     let path = &uri.path()[1..];
     let actions = ["info/refs", "git-upload-pack", "git-receive-pack"];
     let action = actions.into_iter().find(|action| path.ends_with(action));
-    let action = action.unwrap();
+    let Some(action) = action else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let repository = path[..path.len() - action.len()].trim_end_matches('/');
+    // GitHub takes both.
+    let repository = repository.strip_suffix(".git").unwrap_or(repository);
     let folder = shared.folder.path().join(repository);
     if action == "info/refs" {
         shared.asked.lock().unwrap().push(repository.into());

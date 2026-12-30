@@ -180,7 +180,9 @@ impl GitHub {
             .route("/api/user/installations", get(installations))
             .route("/api/user/installations/7/repositories", get(repositories))
             .route("/login/oauth/access_token", post(login))
-            .with_state(shared.clone());
+            .with_state(shared.clone())
+            // Where the server itself reads repositories.
+            .fallback_service(git.app());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}/", listener.local_addr().unwrap());
         let mut service = JoinSet::new();

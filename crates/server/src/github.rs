@@ -5,6 +5,7 @@
 
 use std::{fmt::Write, time::Duration};
 
+use axum::body::Bytes;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use time::OffsetDateTime;
 
@@ -19,7 +20,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::{git::Rights, providers::public_tls, token::Token, vault::Secret};
+use crate::{
+    git::{Found, Rights},
+    providers::public_tls,
+    token::Token,
+    vault::Secret,
+};
 
 /// The only place where `git` and `gh` may send a login.
 pub const HOST: &str = "github.com";
@@ -34,6 +40,8 @@ const PAGE: usize = 100;
 /// In each account.
 const MOST_PAGES: usize = 3;
 const MOST_ACCOUNTS: usize = 20;
+/// Whoever clones has a limit of their own, which is as long.
+const LONGEST_READ: Duration = Duration::from_secs(10 * 60);
 /// Of everything that an account reaches. Several hundred repositories are normal.
 const MOST_PAGES_OF_ALL: usize = 20;
 /// GitHub asks programs not to send many requests at once.
@@ -85,6 +93,18 @@ impl Account {
     pub fn private_email(&self) -> String {
         format!("{}+{}@users.noreply.github.com", self.id, self.login)
     }
+}
+
+/// What Git asks for when it clones. The version is the one that it wants to speak.
+pub enum Reading {
+    /// Which branches there are.
+    List { version: Option<&'static str> },
+    Files {
+        version: Option<&'static str>,
+        /// Whether `ask` is compressed.
+        packed: bool,
+        ask: Bytes,
+    },
 }
 
 /// What a login reaches, as GitHub says.
@@ -364,9 +384,10 @@ impl GitHub {
     }
 
     /// What the owner of a login may do with a repository, such as `alex/shop`.
-    pub async fn rights(&self, access: &Secret, name: &str) -> Answer<Rights> {
+    pub async fn look(&self, access: &Secret, name: &str) -> Answer<Found> {
         #[derive(Deserialize)]
-        struct Found {
+        struct Answered {
+            full_name: String,
             private: bool,
             #[serde(default)]
             permissions: Permissions,
@@ -376,6 +397,11 @@ impl GitHub {
             #[serde(default)]
             push: bool,
         }
+        let nothing = Found {
+            rights: Rights::None,
+            private: false,
+            name: name.into(),
+        };
         let mut address = self.api.join(&format!("repos/{name}"));
         // Once, because GitHub leads to the new name of one that was renamed.
         for _ in 0..2 {
@@ -393,20 +419,72 @@ impl GitHub {
             }
             // Such as an organization that wants people to sign in there first.
             if answer.status() == StatusCode::FORBIDDEN {
-                return Ok(Rights::None);
+                return Ok(nothing);
             }
-            let found: Found = match body(&mut answer).await {
+            let found: Answered = match body(&mut answer).await {
                 Ok(body) => parse(&body)?,
-                Err(Failure::Refused) => return Ok(Rights::None),
+                Err(Failure::Refused) => return Ok(nothing),
                 Err(failure) => return Err(failure),
             };
-            return Ok(match found {
-                Found { permissions, .. } if permissions.push => Rights::Push,
-                Found { private: true, .. } => Rights::Read,
-                Found { private: false, .. } => Rights::Public,
+            return Ok(Found {
+                rights: match found.private {
+                    _ if found.permissions.push => Rights::Push,
+                    true => Rights::Read,
+                    false => Rights::Public,
+                },
+                private: found.private,
+                name: found.full_name,
             });
         }
         Err(Failure::Unclear)
+    }
+
+    /// Reads a part of a repository like Git, with the whole login. Its answer can be large, and comes in parts.
+    pub async fn read(&self, access: &Secret, name: &str, what: Reading) -> Answer<Response> {
+        let (method, path, kind) = match what {
+            Reading::List { .. } => (
+                Method::GET,
+                "info/refs?service=git-upload-pack",
+                "advertisement",
+            ),
+            Reading::Files { .. } => (Method::POST, "git-upload-pack", "result"),
+        };
+        let address = self.web.join(&format!("{name}.git/{path}"));
+        let kind = format!("application/x-git-upload-pack-{kind}");
+        let mut request = self
+            .client
+            .request(method, address.map_err(|_| Failure::Unclear)?)
+            .timeout(LONGEST_READ)
+            .basic_auth(USERNAME, Some(access.reveal()))
+            // GitHub answers with a page if it takes this for a browser.
+            .header("user-agent", "git/2.0 (OpenCode-Swarm)")
+            .header("accept", &kind);
+        let version = match &what {
+            Reading::List { version } | Reading::Files { version, .. } => *version,
+        };
+        if let Some(version) = version {
+            request = request.header("git-protocol", version);
+        }
+        if let Reading::Files { packed, ask, .. } = what {
+            request = request
+                .header("content-type", "application/x-git-upload-pack-request")
+                .body(ask);
+            if packed {
+                request = request.header("content-encoding", "gzip");
+            }
+        }
+        let answer = request.send().await.map_err(unclear)?;
+        let is_kind = answer.headers().get("content-type");
+        match answer.status() {
+            StatusCode::OK if is_kind.is_some_and(|one| *one == *kind) => Ok(answer),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+                Err(Failure::Refused)
+            }
+            status => {
+                tracing::warn!(%status, "GitHub doesn't give a repository");
+                Err(Failure::Unclear)
+            }
+        }
     }
 
     /// What the login of an account reaches, which is all that the account does. The newest changes
