@@ -347,12 +347,16 @@ test("the page next to a session says so if the browser doesn't show a preview t
     document.dispatchEvent(new Event("visibilitychange"))
   })
   let failed = 0
-  await page.route("**/api/previews", (route) => (failed++ ? route.fallback() : route.abort()))
-  await expect.poll(() => failed, { timeout: 10_000 }).toBeGreaterThan(0)
+  await page.route("**/api/previews", (route) => {
+    failed += 1
+    return route.abort()
+  })
+  // One may be from the frame's own check, and the next from a page that then waits for someone to look.
+  await expect.poll(() => failed, { timeout: 25_000 }).toBeGreaterThan(2)
+  await page.unroute("**/api/previews")
   await riley.send("POST", `${sandbox}/previews`, { port: 3000 })
   await expect(now.getByText("This preview was closed.")).toBeVisible({ timeout: 15_000 })
   await expect(page.locator("iframe")).toHaveCount(0)
-  await page.unroute("**/api/previews")
   await page.evaluate(() => {
     Reflect.deleteProperty(document, "visibilityState")
     document.dispatchEvent(new Event("visibilitychange"))
