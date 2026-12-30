@@ -12,6 +12,17 @@ trusts. The page shows each step, and you do them once:
 3. **On an iPhone, turn it on too.** Go to Settings > General > About > Certificate Trust Settings, and turn on the
    switch next to "OpenCode Swarm for phones". Installing alone isn't enough.
 
+**Then scan the second QR code with the app,** and not with the camera. Tap **Scan Code** at the bottom of the app's first page. If the app
+has a server already, tap the gear, the card at the top, **Add Server**, and then **Scan Code**. Some versions call it **Scan Pairing
+Code**. The app also talks about `opencode pair`, which isn't for a swarm.
+
+**If an iPhone can't connect at the first try,** allow OpenCode under Settings > Privacy & Security > Local Network, turn off a VPN that it
+doesn't need for the swarm, and scan again. A code works for five minutes, as long as no phone got through with it.
+
+**If the server has several addresses,** the app tries all that are in the code at once, and later uses whichever answers first. The code has
+the usual one, one for each other network card, up to three, and the server's name. If you chose one with `SWARM_ADDRESS`, it
+only has that one and the name.
+
 The certificate only vouches for the addresses of your server, and the server deleted the key that made it. So nobody
 can use it to look into your other connections. It works for ten years. If the server's address changes, run
 `oc-swarm server`, install the new certificate and add the phone again. The page tells you. In most routers you can give
