@@ -1325,7 +1325,7 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
     const [, shown] = await terminal.shows(/on any device, and sign in there(?:\. It is in your clipboard too)?: (https:.*) If your browser says/, 60_000)
     await terminal.capture("chatgpt-link")
     await terminal.command("http://127.0.0.1:1234/auth/callback?code=1&state=other")
-    await terminal.shows("That isn't the address of the page that opened")
+    await terminal.shows("The end of the address is missing")
     const address = await agree(shown!.replaceAll(" ", ""), "alex-work")
     await terminal.command(address.replace("http://", ""))
     await terminal.shows("Agents can use Office now.", 60_000)

@@ -888,7 +888,7 @@ async fn signing_in_can_fail_and_start_again() {
         assert!(reason.contains(expected), "{reason}");
     };
     let link = place.link(riley, &plan).await;
-    fails(&link, "isn't the address").await;
+    fails(&link, "That's OpenAI's page").await;
     let declined = place.agree(&link, "riley", json!({ "declines": true }));
     fails(&declined.await, "didn't allow this").await;
     // Only the last try of the same daemon counts, once, and in time.

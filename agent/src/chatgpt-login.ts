@@ -11,6 +11,8 @@ import { join } from "node:path"
 
 import { createLocalJWKSet, type JSONWebKeySet, jwtVerify } from "jose"
 
+import { MISTAKES, readPasted } from "../../plugin/src/pasted"
+
 /** How this introduces itself to OpenAI, there and in each request. */
 const NAME = "OpenCode Swarm"
 export const USER_AGENT = "opencode-swarm"
@@ -61,10 +63,9 @@ const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const AGAIN = "Start signing in again."
 const SAYS = {
   already: "You are already signed in with this one.",
-  notIt: `That isn't the address of the page that opened after signing in. It starts with http://127.0.0.1. Copy all of it.`,
-  old: `This sign-in isn't open any more. ${AGAIN}`,
-  declined: `You didn't allow this in ChatGPT. ${AGAIN}`,
-  refused: `OpenAI didn't accept this sign-in. ${AGAIN}`,
+  declined: "You didn't allow this in ChatGPT. Open OpenAI's page again if you want to.",
+  refused:
+    "OpenAI didn't accept this. Maybe the end of the address was missing. Open OpenAI's page again and copy the new address.",
   noPlan: `You signed in, but didn't let agents use your ChatGPT plan. ${AGAIN} Allow it on OpenAI's page.`,
   other: "That is another ChatGPT account than before. Sign in with the same one, or add the other one by itself.",
   unreachable: `OpenAI can't be reached right now. ${AGAIN}`,
@@ -329,22 +330,25 @@ class Login {
   finish = (address: string, host: string, others: Login[]) =>
     this.alone(async (): Promise<Finished> => {
       if (this.saved.tokens) return { problem: SAYS.already }
-      // Some browsers leave out the start when they copy it.
-      const url = URL.parse(address.trim().replace(/^(?=127\.0\.0\.1:)/, "http://"))
-      if (!url || url.hostname !== "127.0.0.1") return { problem: SAYS.notIt }
+      const pasted = readPasted(address)
+      if (pasted.problem !== undefined) return pasted
+      const url = new URL(pasted.address)
       const answer = url.searchParams
       const state = answer.get("state") ?? ""
       const attempt = this.attempts.get(state)
-      if (!attempt || attempt.until < Date.now()) return { problem: SAYS.old }
-      if (`${url.origin}${url.pathname}` !== attempt.redirect) return { problem: SAYS.notIt }
-      this.attempts.delete(state)
+      if (!attempt || attempt.until < Date.now()) return { problem: MISTAKES.earlier }
+      if (`${url.origin}${url.pathname}` !== attempt.redirect) return { problem: MISTAKES.another }
       if (answer.has("error")) {
+        this.attempts.delete(state)
         const declined = answer.get("error") === "access_denied"
         return { problem: declined ? SAYS.declined : SAYS.refused }
       }
       const code = answer.get("code")
       const client = answer.get("client_id") ?? attempt.client
-      if (!code || !client || client === NEW_CLIENT || (attempt.client && client !== attempt.client))
+      // OpenAI issues one with the first sign-in, so its end is missing. All of it still works.
+      if (!client) return { problem: MISTAKES.noEnd }
+      this.attempts.delete(state)
+      if (!code || client === NEW_CLIENT || (attempt.client && client !== attempt.client))
         return { problem: SAYS.refused }
       this.hide(code)
       try {

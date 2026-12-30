@@ -227,14 +227,18 @@ test("only the right answer signs in, and only once", async () => {
   await refused(change((url) => (url.hostname = "localhost")), /isn't the address/)
   await refused(change((url) => (url.port = "50001")), /isn't the address/)
   await refused(change((url) => (url.pathname = "/callback")), /isn't the address/)
-  await refused(change((url) => url.searchParams.set("state", "guessed")), /isn't open any more/)
-  await refused(change((url) => url.searchParams.delete("state")), /isn't open any more/)
+  await refused(change((url) => url.searchParams.set("state", "g".repeat(43))), /from an earlier sign-in/)
+  await refused(change((url) => url.searchParams.delete("state")), /end of the address is missing/)
+  // A new account can't do without the client that OpenAI issued, which is the last part here.
+  await refused(change((url) => url.searchParams.delete("client_id")), /end of the address is missing/)
+  await refused("http://127.0.0.1", /only the start/)
+  await refused(address, /That's OpenAI's page/)
   // One plan can't take the answer for another.
-  assert.match((await daemon.finish(WORK_PLAN, back)).problem, /isn't open any more/)
+  assert.match((await daemon.finish(WORK_PLAN, back)).problem, /from an earlier sign-in/)
   assert.deepEqual(openai.requests, [])
 
-  // None of that ended it. Some browsers copy it without the start.
-  const { problem } = await daemon.finish(HOME_PLAN, ` ${back.replace("http://", "")}\n`)
+  // None of that ended it. Some browsers copy it without the start, and notes break it.
+  const { problem } = await daemon.finish(HOME_PLAN, ` ${back.replace("http://", "").replace("&code", "\n &code")}\n`)
   assert.equal(problem, undefined)
   await refused(back, /already signed in/)
   await daemon.plan(HOME_PLAN, signedIn)
@@ -244,7 +248,7 @@ test("only the right answer signs in, and only once", async () => {
   const other = openai.signIn((await daemon.begin(WORK_PLAN)).address, RILEY_AT_WORK)
   await daemon.kill()
   await daemon.start()
-  assert.match((await daemon.finish(WORK_PLAN, other)).problem, /isn't open any more/)
+  assert.match((await daemon.finish(WORK_PLAN, other)).problem, /from an earlier sign-in/)
 })
 
 test("an address without its end only fails once", async () => {

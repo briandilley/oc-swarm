@@ -17,8 +17,18 @@ export type Link = {
   state: string
 }
 
+/** Finds the address in what someone pasted, or says what is wrong with it. */
+export type Read = (text: string) => { address: string; problem?: undefined } | { problem: string }
+
 /** Opens the link, and returns the address that its page then leads to, which begins with `back`. */
-export async function waitForAnswer(context: Context, title: string, link: Link, listener: Listener | undefined, back = "http://127.0.0.1") {
+export async function waitForAnswer(
+  context: Context,
+  title: string,
+  link: Link,
+  listener: Listener | undefined,
+  back = "http://127.0.0.1",
+  read: Read = (text) => pasted(text, link, back),
+) {
   const { dialog } = context.ui
   const over = new AbortController()
   const came = listener?.expect(link.state) ?? new Promise<never>(() => {})
@@ -45,11 +55,14 @@ export async function waitForAnswer(context: Context, title: string, link: Link,
         return answer.address
       }
       if (answer === undefined) return
-      const address = pasted(answer.trim(), link, back)
-      if (address) return address
+      mistake = ""
+      if (answer.trim()) {
+        const found = read(answer.trim())
+        if (found.problem === undefined) return found.address
+        mistake = `${found.problem}\n\n`
+      }
       // Nothing opened, although it looked like that.
-      opened &&= answer.trim() !== ""
-      mistake = answer.trim() ? "That isn't the address of the page that opened after signing in. Copy all of it.\n\n" : ""
+      else opened = false
     }
   } finally {
     over.abort()
@@ -65,8 +78,9 @@ const paste = (back: string) =>
   `It starts with ${back}.`
 
 /** The right address, if someone copied that. Some browsers leave out its start. */
-function pasted(text: string, link: Link, back: string) {
+function pasted(text: string, link: Link, back: string): ReturnType<Read> {
   const { hostname, host } = new URL(back)
   const url = URL.parse(text.startsWith(`${host}:`) || text.startsWith(`${host}/`) ? `http://${text}` : text)
-  return url?.hostname === hostname && url.searchParams.get("state") === link.state ? url.href : undefined
+  const isIt = url?.hostname === hostname && url.searchParams.get("state") === link.state
+  return isIt ? { address: url.href } : { problem: "That isn't the address of the page that opened after signing in. Copy all of it." }
 }

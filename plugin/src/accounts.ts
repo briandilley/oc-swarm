@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { waitForAnswer } from "./answer.ts"
 import { listen } from "./callback.ts"
 import { afterSignIn, callback, checkLink, RULES, TERMS } from "./chatgpt.ts"
+import { MISTAKES, readPasted } from "./pasted.ts"
 import {
   type Access,
   addChatgpt,
@@ -152,7 +153,11 @@ async function signIn(helpers: Helpers, plan: { id: string; name: string }, isNe
           `opened. Tell the server's administrator that this was wrong in it: ${wrong}.`,
       )
     }
-    const answer = await waitForAnswer(helpers.context, "Sign in to ChatGPT", link, listener)
+    const answer = await waitForAnswer(helpers.context, "Sign in to ChatGPT", link, listener, undefined, (text) => {
+      const found = readPasted(text)
+      const isEarlier = found.problem === undefined && new URL(found.address).searchParams.get("state") !== link.state
+      return isEarlier ? { problem: MISTAKES.earlier } : found
+    })
     if (!answer) return await cancel()
     const finished = await patiently(ask((access) => finishChatgpt(access, plan.id, answer)), "Signing you in…")
     await tell("Signed in to ChatGPT", afterSignIn(plan.name, finished))
