@@ -41,10 +41,16 @@ const IMAGE: &str = "swarm-test-git-hosts";
 /// Says what it got. Its own login is a file, like the real one's.
 const GH: &str = r#"#!/bin/sh
 own=/home/agent/own-login
-if [ "$*" = "auth token --hostname github.com" ]; then
-  [ -f $own ] && cat $own
-  exit
-fi
+case "$*" in
+  "auth token --hostname github.com --no-refresh")
+    [ -f /home/agent/old-gh ] && echo "unknown flag: --no-refresh" >&2 && exit 1
+    [ -f $own ] && cat $own
+    exit;;
+  "auth token --hostname github.com")
+    [ -f /home/agent/old-gh ] || echo renewed >>/home/agent/renewed
+    [ -f $own ] && cat $own
+    exit;;
+esac
 echo "gh $* with ${GH_TOKEN:-none}"
 "#;
 
@@ -438,6 +444,11 @@ async fn gh_gets_the_login_unless_it_has_its_own() {
     home.asked();
     home.run("echo gho_own > /home/agent/own-login").await;
     let seen = home.run("gh pr create").await;
+    assert_eq!(seen, "gh pr create with none\n");
+    // Only looking for it doesn't renew it.
+    let seen = home.run("ls /home/agent/renewed 2>&1 || true").await;
+    assert!(seen.contains("No such file"), "{seen}");
+    let seen = home.run("touch /home/agent/old-gh; gh pr create").await;
     assert_eq!(seen, "gh pr create with none\n");
     let seen = home.run("GH_TOKEN=mine gh api user").await;
     assert_eq!(seen, "gh api user with mine\n");

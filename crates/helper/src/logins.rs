@@ -278,13 +278,28 @@ async fn is_api_refused() -> bool {
 /// Whether someone gave this `gh` a login, which then counts.
 fn has_own(gh: &Path) -> bool {
     let given = ["GH_TOKEN", "GITHUB_TOKEN"].map(|name| var_os(name).unwrap_or_default());
-    // It only looks at its settings for this.
-    let mut find = Command::new(gh);
-    find.args(["auth", "token", "--hostname", GITHUB])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    given.iter().any(|one| !one.is_empty()) || find.status().is_ok_and(|status| status.success())
+    if given.iter().any(|one| !one.is_empty()) {
+        return true;
+    }
+    let find = |more: &[&str]| {
+        let mut find = Command::new(gh);
+        find.args(["auth", "token", "--hostname", GITHUB])
+            .args(more)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        find.output()
+    };
+    // Otherwise it gets a new login if the old one ends soon, while it's only asked whether there is one.
+    let only_look = "--no-refresh";
+    let mut found = find(&[only_look]);
+    // Older ones never do that, and don't know the option.
+    if let Ok(said) = &found
+        && !said.status.success()
+        && String::from_utf8_lossy(&said.stderr).contains(only_look)
+    {
+        found = find(&[]);
+    }
+    found.is_ok_and(|said| said.status.success())
 }
 
 /// What `git` needs the login for. Git only says the host, unless its settings are changed, and then it
