@@ -639,7 +639,8 @@ async fn a_move_that_was_interrupted_loses_nothing() {
     let later = "echo later > ~/.swarm-daemon/data";
     test.inside(id, later).await;
     let image = format!("swarm-test:{id}");
-    docker(&["commit", &old, &image]).await;
+    // Images of daemons never belong to a sandbox.
+    docker(&["commit", "-c", "LABEL swarm.sandbox=", &old, &image]).await;
     docker(&["rm", "-f", &old]).await;
     left_behind(&test, id, &["run", "-d"], &old, "1000", IMAGE).await;
     docker(&["stop", "-t", "0", &old]).await;

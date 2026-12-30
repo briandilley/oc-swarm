@@ -35,8 +35,8 @@ use tokio::{
 };
 
 use super::{
-    ANSWER_TIMEOUT, Docker, HELPER, HOST, SANDBOX, add, attach, confined, device::Inside, explain,
-    is_missing, root, with_tag,
+    ANSWER_TIMEOUT, Docker, HELPER, HOST, SANDBOX, add, attach, clear_labels, confined,
+    device::Inside, explain, is_missing, label, root, with_tag,
 };
 use crate::{
     backend::{Failure, Order, Outcome, Prepared, Stage, proxy_variables},
@@ -173,7 +173,8 @@ impl Docker {
         self.refuse_volumes(&id).await?;
 
         let running = self.network.keep(api, SETTING_UP);
-        let body = self.setup_body(&id, order, &running.label).await?;
+        let mut body = self.setup_body(&id, order, &running.label).await?;
+        clear_labels(&mut body, &config);
         // Docker finishes this even if nobody waits any more, and then it has to go too.
         let made = tokio::spawn({
             let (network, api) = (self.network.clone(), api.clone());
@@ -758,9 +759,7 @@ fn seconds_of(time: SystemTime) -> i64 {
 
 /// What a container has as its [`SETTING_UP`], if a script runs in it. A sandbox's image can have any label.
 pub fn setting_up(container: &ContainerSummary) -> Option<&String> {
-    let labels = container.labels.as_ref()?;
-    let label = labels.get(SETTING_UP).filter(|label| !label.is_empty());
-    label.filter(|_| !labels.contains_key(SANDBOX))
+    label(container, SETTING_UP).filter(|_| label(container, SANDBOX).is_none())
 }
 
 fn works(code: i32, memory_mb: u32) -> Result<(), Broken> {

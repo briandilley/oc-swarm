@@ -22,8 +22,8 @@ use tokio::{runtime::Handle, sync::Notify, task::JoinSet, time::timeout};
 
 use super::{
     super::{
-        ANSWER_TIMEOUT, SANDBOX, device, is_missing,
-        setup::{SETUP, left_unfinished, setting_up},
+        ANSWER_TIMEOUT, SANDBOX, device, inherits, is_missing, label,
+        setup::{SETTING_UP, SETUP, left_unfinished, setting_up},
     },
     CHECK, HOST, Network, image,
 };
@@ -168,7 +168,15 @@ impl Network {
             let label = check.or_else(|| setting_up(one));
             label.is_some_and(|label| !running.contains(label))
         };
-        let containers = containers.into_iter().filter(is_left);
+        let mut left = Vec::new();
+        for one in containers.into_iter().filter(is_left) {
+            // Somebody can have saved a script's container, and started this one from that by hand.
+            let is_theirs =
+                setting_up(&one).is_some() && inherits(api, &one, SETTING_UP).await? == Some(true);
+            if !is_theirs {
+                left.extend(one.id);
+            }
+        }
 
         // The next check takes the name away from an image, and older workers gave it no labels.
         let named = image(&self.host);
@@ -181,7 +189,12 @@ impl Network {
             };
             for image in api.list_images(Some(options)).await? {
                 let is_ours = |tag: &String| *tag == named || tag.starts_with("<none>");
-                if image.repo_tags.iter().all(is_ours) && !images.contains(&image.id) {
+                // Somebody made it from a sandbox or a result, whatever else it says.
+                let is_theirs = [SANDBOX, SETUP].map(|label| image.labels.contains_key(label));
+                if image.repo_tags.iter().all(is_ours)
+                    && is_theirs == [false, false]
+                    && !images.contains(&image.id)
+                {
                     images.push(image.id);
                 }
             }
@@ -199,7 +212,7 @@ impl Network {
             // By that name, so that it only loses this one if it has others.
             images.extend(left_unfinished(&self.host, &image.repo_tags, &running).cloned());
         }
-        Ok((containers.filter_map(|one| one.id).collect(), images))
+        Ok((left, images))
     }
 
     /// Removes the network, which may be from a check too. Docker only has room for some. Nothing
@@ -249,8 +262,7 @@ impl Network {
 
 /// Whether a check made this container. A sandbox's image can have any label, also ours.
 pub fn is_check(container: &ContainerSummary) -> bool {
-    let labels = container.labels.as_ref();
-    labels.is_some_and(|labels| labels.contains_key(CHECK) && !labels.contains_key(SANDBOX))
+    label(container, CHECK).is_some() && label(container, SANDBOX).is_none()
 }
 
 async fn remove_left(network: &Weak<Network>, api: &Api) -> Vec<String> {

@@ -30,7 +30,7 @@ use bollard::{
     exec::{CreateExecOptions, StartExecResults},
     models::{
         ContainerCreateBody, ContainerSummary, ContainerSummaryStateEnum as State,
-        ContainerUpdateBody, HostConfig, HostConfigLogConfig, SystemVersion,
+        ContainerUpdateBody, HostConfig, HostConfigLogConfig, ImageConfig, SystemVersion,
     },
     query_parameters::{
         ContainerArchiveInfoOptions, CreateContainerOptions, CreateImageOptions,
@@ -53,6 +53,8 @@ use crate::backend::{
     Outcome, Prepared, Problems, Programs, Readiness, Spec, Stage, System, Tried, proxy_variables,
 };
 
+/// How all labels of ours begin.
+const OURS: &str = "swarm.";
 const HOST: &str = "swarm.host";
 const SANDBOX: &str = "swarm.sandbox";
 const OWNER: &str = "swarm.owner";
@@ -227,8 +229,26 @@ impl Docker {
             )])),
             ..Default::default()
         };
-        let list = self.api().await?.list_containers(Some(options));
-        list.await.map_err(explain)
+        let api = self.api().await?;
+        let found = api.list_containers(Some(options)).await.map_err(explain)?;
+        let named = found.iter().filter(|one| has_own_name(one));
+        let named: HashSet<_> = named.filter_map(sandbox_id).collect();
+        let mut all = Vec::new();
+        for container in found {
+            // Somebody can have started it by hand from an image that was made from a sandbox.
+            let is_theirs = match sandbox_id(&container) {
+                Some(id) if !has_own_name(&container) => {
+                    let inherits = inherits(api, &container, SANDBOX).await.map_err(explain)?;
+                    // Without the image, only the names are left to go by.
+                    inherits.unwrap_or_else(|| named.contains(&id))
+                }
+                _ => false,
+            };
+            if !is_theirs {
+                all.push(container);
+            }
+        }
+        Ok(all)
     }
 
     async fn activity_of(&self, container: &str) -> Result<Option<Activity>, Failure> {
@@ -488,14 +508,14 @@ impl Docker {
     }
 
     /// Docker doesn't count volumes as part of a container, so they would get around
-    /// the storage limit. Returns whether the image names a user.
-    async fn refuse_volumes(&self, image: &str) -> Result<bool, Failure> {
+    /// the storage limit. Returns the settings of the image.
+    async fn refuse_volumes(&self, image: &str) -> Result<ImageConfig, Failure> {
         let inspect = self.api().await?;
         let inspect = inspect.inspect_image(image, None::<InspectImageOptions>);
         let config = inspect.await.map_err(explain)?.config;
         let config = config.unwrap_or_default();
-        if config.volumes.is_none_or(|volumes| volumes.is_empty()) {
-            return Ok(config.user.is_some_and(|user| !user.is_empty()));
+        if config.volumes.iter().all(|volumes| volumes.is_empty()) {
+            return Ok(config);
         }
         Err(Failure::Explained(format!(
             "The image {image} keeps files in volumes, which can't be limited. Use another image."
@@ -704,10 +724,8 @@ impl Backend for Docker {
     async fn list(&self) -> Result<Vec<Found>, Failure> {
         let mut containers = self.containers(None).await?;
         put_first_what_counts(&mut containers);
-        let names_user = |container: &ContainerSummary| {
-            let labels = container.labels.as_ref();
-            labels.is_some_and(|labels| labels.contains_key(root::NAMES_USER))
-        };
+        let names_user =
+            |container: &ContainerSummary| label(container, root::NAMES_USER).is_some();
         let no_root = match containers.iter().any(names_user) {
             true => self.version().await.ok(),
             false => None,
@@ -719,6 +737,7 @@ impl Backend for Docker {
         let docker = self.last_version().clone();
         let mut known = HashSet::new();
         let describe = |container: ContainerSummary| {
+            let id = sandbox_id(&container)?;
             let no_root = no_root.clone().filter(|_| names_user(&container));
             let (network, root) = (network_of(&container), root::is_root(&container));
             let runs = matches!(container.state, Some(State::RUNNING | State::PAUSED));
@@ -727,7 +746,6 @@ impl Backend for Docker {
             let stands_still = container.id.is_some_and(|own| still.contains(&own));
             let mut labels = container.labels?;
             let earlier_setup = labels.get(EARLIER_SETUP).is_some_and(|value| value == "1");
-            let id = labels.remove(SANDBOX)?;
             if !known.insert(id.clone()) {
                 return None;
             }
@@ -762,7 +780,8 @@ impl Backend for Docker {
             sandbox.image = with_tag(&sandbox.image);
             self.pull_if_missing(&sandbox.image).await?;
         }
-        let names_user = self.refuse_volumes(&sandbox.image).await?;
+        let image = self.refuse_volumes(&sandbox.image).await?;
+        let names_user = image.user.as_ref().is_some_and(|user| !user.is_empty());
         let api = self.api().await?;
         // A sandbox without root is better than none.
         let mut held_back = false;
@@ -780,6 +799,7 @@ impl Backend for Docker {
             let labels = body.labels.get_or_insert_default();
             labels.insert(root::NAMES_USER.into(), "1".into());
         }
+        clear_labels(&mut body, &image);
         let as_root = user_of(&sandbox) == 0;
         if as_root && !names_user {
             // Root is what's left. Docker looks up any that is named, in files that root can change,
@@ -1350,7 +1370,50 @@ fn is_conflict(error: &Error) -> bool {
 }
 
 fn sandbox_id(container: &ContainerSummary) -> Option<String> {
-    container.labels.as_ref()?.get(SANDBOX).cloned()
+    label(container, SANDBOX).cloned()
+}
+
+/// What a container has as a label of ours. An empty one is none, see [`clear_labels`].
+fn label<'a>(container: &'a ContainerSummary, name: &str) -> Option<&'a String> {
+    let label = container.labels.as_ref()?.get(name);
+    label.filter(|label| !label.is_empty())
+}
+
+/// Docker gives a container the labels of its image, and somebody may have made that from a sandbox. Then
+/// ours would say something wrong about this container. Docker can't take them away, so they get empty,
+/// apart from those that the container has itself.
+fn clear_labels(body: &mut ContainerCreateBody, image: &ImageConfig) {
+    let own = body.labels.get_or_insert_default();
+    for (name, label) in image.labels.iter().flatten() {
+        if name.starts_with(OURS) && !label.is_empty() {
+            own.entry(name.clone()).or_default();
+        }
+    }
+}
+
+/// Whether a container only has a label of ours because its image has the same. We clear those, but
+/// people also start containers by hand. Unknown if the image is gone.
+async fn inherits(
+    api: &Api,
+    container: &ContainerSummary,
+    name: &str,
+) -> Result<Option<bool>, Error> {
+    let image = container.image_id.as_deref().unwrap_or_default();
+    let image = match api.inspect_image(image, None::<InspectImageOptions>).await {
+        Ok(image) => image,
+        Err(error) if is_missing(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let labels = image.config.and_then(|config| config.labels);
+    let inherited = labels.as_ref().and_then(|labels| labels.get(name));
+    Ok(Some(inherited == label(container, name)))
+}
+
+/// Whether a container has the name that we give the one of its sandbox. A move uses another one until
+/// it is done.
+fn has_own_name(container: &ContainerSummary) -> bool {
+    let own = sandbox_id(container).map(|id| format!("/swarm-{id}"));
+    own.is_some_and(|own| container.names.iter().flatten().any(|name| *name == own))
 }
 
 /// Without a tag, Docker would download every version of an image.

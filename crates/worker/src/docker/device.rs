@@ -33,7 +33,7 @@ use tokio::{
 };
 
 use super::{
-    HELPER, HOST, Locks, SANDBOX, attach, confined, explain, is_missing, lock_of, network,
+    HELPER, HOST, Locks, SANDBOX, attach, confined, explain, is_missing, label, lock_of, network,
 };
 use crate::backend::{Failure, Io, Programs, System};
 
@@ -403,7 +403,7 @@ impl Devices {
         let [helper, _] = self.programs.read(System::Linux, processor)?;
         let hash = Sha256::digest(&helper).into_iter().take(6);
         let hash: String = hash.map(|byte| format!("{byte:02x}")).collect();
-        let name = format!("swarm-device:{}-{hash}", self.host.to_lowercase());
+        let name = self.image_name(&hash);
         let exists = async || match api.inspect_image(&name, None::<InspectImageOptions>).await {
             Ok(_) => Ok(true),
             Err(error) if is_missing(&error) => Ok(false),
@@ -421,6 +421,10 @@ impl Devices {
         Ok(name)
     }
 
+    fn image_name(&self, hash: &str) -> String {
+        format!("swarm-device:{}-{hash}", self.host.to_lowercase())
+    }
+
     /// Once no sandbox is left that could need it.
     pub async fn clean_up(&self, api: &Api) {
         let _only = self.image.write().await;
@@ -435,8 +439,11 @@ impl Devices {
             ..Default::default()
         };
         let images = api.list_images(Some(options)).await.unwrap_or_default();
-        for image in images {
-            let removed = api.remove_image(&image.id, None::<RemoveImageOptions>, None);
+        // By name, because an image of somebody else can have our labels.
+        let ours = self.image_name("");
+        let names = images.iter().flat_map(|image| &image.repo_tags);
+        for name in names.filter(|name| name.starts_with(&ours)) {
+            let removed = api.remove_image(name, None::<RemoveImageOptions>, None);
             if let Err(error) = removed.await
                 && !is_missing(&error)
             {
@@ -501,8 +508,7 @@ async fn remove_maker(api: &Api, maker: &str) {
 
 /// Whether a container only makes a device. A sandbox's image can have any label, also ours.
 pub fn is_maker(container: &ContainerSummary) -> bool {
-    let labels = container.labels.as_ref();
-    labels.is_some_and(|labels| labels.contains_key(DEVICE) && !labels.contains_key(SANDBOX))
+    label(container, DEVICE).is_some() && label(container, SANDBOX).is_none()
 }
 
 /// The container whose device this one makes.

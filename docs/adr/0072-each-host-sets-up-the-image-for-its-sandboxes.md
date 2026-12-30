@@ -26,6 +26,9 @@ start with `debian:13` and one standard script. We publish neither an image nor 
   image's own user, environment, entry point and working folder stay as they were.
 - **What is known about a result is in its labels,** so it survives a new worker, and a worker that lost its list finds them again. Images that somebody makes from a result
   have the same labels. So only those whose name also fits are ours, and the worker never uses or deletes another one.
+- **An image can come from a sandbox,** and Docker gives each container the labels of its image. So the containers of scripts and sandboxes get all labels of ours empty that they don't
+  have themselves, and an empty one counts as none. A container that somebody starts by hand from such an image is no sandbox either: it has another name, and its label is only that of its image.
+  The cleaning asks the same about one from the saved container of a script.
 
 ## When it runs again
 

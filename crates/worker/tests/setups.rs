@@ -476,6 +476,173 @@ async fn what_docker_finished_too_late_goes_and_nothing_else() {
     assert_eq!(containers, expected);
 }
 
+/// An image that somebody made from a sandbox, which has a file that says `kept`. Also returns the
+/// sandbox and Docker's ID for it. The image has all labels of ours, also some of other containers.
+async fn image_of_a_sandbox(test: &TestDocker) -> (String, String, String) {
+    let sandbox = spec(IMAGE);
+    test.backend.create(&sandbox).await.unwrap();
+    let helper = Helper::connect(&test.backend, &sandbox.id).await;
+    helper.shell("echo kept > /workspace/note").await;
+    let image = format!("swarm-team-tools-{}", test.host);
+    let more = "LABEL swarm.names-user=1 swarm.earlier-setup=1 swarm.root=1 swarm.check=network \
+         swarm.device=network swarm.setting-up=one swarm.setup=two swarm.later=1 theirs=stays";
+    let container = format!("swarm-{}", sandbox.id);
+    docker(&["commit", "-c", more, &container, &image]).await;
+    let own = docker(&["inspect", "-f", "{{.Id}}", &container]).await;
+    (image, sandbox.id, own)
+}
+
+/// Which labels of a sandbox's container say something.
+async fn labels(sandbox: &str) -> String {
+    let format = "{{range $name, $value := .Config.Labels}}{{if $value}}{{$name}} {{end}}{{end}}";
+    docker(&["inspect", "-f", format, &format!("swarm-{sandbox}")]).await
+}
+
+/// Its containers would otherwise seem to be that sandbox, and a start would delete the real one.
+#[tokio::test]
+async fn an_image_made_from_a_sandbox_does_nothing_to_that_sandbox() {
+    let test = TestDocker::new();
+    let (image, sandbox, own) = image_of_a_sandbox(&test).await;
+    let is_untouched = async || {
+        let found = test.backend.list().await.unwrap();
+        let found: Vec<_> = found.iter().filter(|one| one.id == sandbox).collect();
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].root && !found[0].earlier_setup, "{found:?}");
+        test.backend.start(&sandbox, PROXY).await.unwrap();
+        let helper = Helper::connect(&test.backend, &sandbox).await;
+        let note = helper.shell("cat /workspace/note; ls /made").await.0;
+        assert_eq!(note, "kept\n");
+        let now = format!("swarm-{sandbox}");
+        assert_eq!(docker(&["inspect", "-f", "{{.Id}}", &now]).await, own);
+    };
+
+    let order = Order {
+        image: image.clone(),
+        ..order("echo one > /made; while [ ! -e /go-on ]; do sleep 0.2; done; rm /go-on\n")
+    };
+    let during = async {
+        let script = until_one_runs(&test.host).await;
+        let runs = async || {
+            let look = ["exec", "-u", "0", &script, "test", "-e", "/made"];
+            let look = Command::new("docker").args(look).output().await;
+            look.unwrap().status.success()
+        };
+        while !runs().await {
+            sleep(Duration::from_millis(200)).await;
+        }
+        // It is the newer one.
+        is_untouched().await;
+        assert_eq!(test.backend.list().await.unwrap().len(), 1);
+        assert_eq!(scripts(&test.host).await, std::slice::from_ref(&script));
+        docker(&["exec", "-u", "0", &script, "touch", "/go-on"]).await;
+    };
+    let (result, ()) = tokio::join!(made(&test.backend, &order), during);
+    wait_until_none_is_left(&test.host).await;
+    is_untouched().await;
+
+    // One from the result, and one from the image itself.
+    for (image, made_from, expected) in [
+        (&result.id, MadeFrom::Setup, "one\nkept\n"),
+        (&image, MadeFrom::Image, "kept\n"),
+    ] {
+        let new = Spec {
+            made_from,
+            ..spec(image)
+        };
+        test.backend.create(&new).await.unwrap();
+        let helper = Helper::connect(&test.backend, &new.id).await;
+        let files = helper.shell("cat /made /workspace/note 2>/dev/null").await;
+        assert_eq!(files.0, expected);
+        // Only what each sandbox says of itself, and what isn't ours.
+        let own = labels(&sandbox).await;
+        assert_eq!(labels(&new.id).await, format!("{own} theirs"));
+        is_untouched().await;
+    }
+    assert_eq!(test.backend.list().await.unwrap().len(), 3);
+}
+
+/// Nobody can clear the labels of these. They stay, whatever happens to the sandbox.
+#[tokio::test]
+async fn a_container_that_somebody_starts_from_such_an_image_is_theirs() {
+    let test = TestDocker::new();
+    let (image, sandbox, own) = image_of_a_sandbox(&test).await;
+    // One even has the name that a move uses.
+    let theirs = [
+        format!("theirs-{}", test.host),
+        format!("swarm-{sandbox}-new"),
+    ];
+    for name in &theirs {
+        start_by_hand(name, &image).await;
+    }
+    let name = format!("swarm-{sandbox}");
+    let is_untouched = async || {
+        assert_eq!(test.backend.list().await.unwrap().len(), 1);
+        test.backend.start(&sandbox, PROXY).await.unwrap();
+        assert_eq!(docker(&["inspect", "-f", "{{.Id}}", &name]).await, own);
+        let helper = Helper::connect(&test.backend, &sandbox).await;
+        assert_eq!(helper.shell("cat /workspace/note").await.0, "kept\n");
+    };
+    is_untouched().await;
+
+    // Someone can also have given a real one another name.
+    let other = format!("renamed-{}", test.host);
+    docker(&["rename", &name, &other]).await;
+    is_untouched().await;
+
+    // Nothing says any more where the label is from.
+    let id = docker(&["image", "inspect", "-f", "{{.Id}}", &image]).await;
+    docker(&["kill", &theirs[0], &theirs[1]]).await;
+    docker(&["rmi", "-f", &id]).await;
+    let images = docker(&["images", "-aq", "--no-trunc"]).await;
+    assert!(!images.contains(&id), "{images}");
+    is_untouched().await;
+
+    test.backend.delete(&sandbox).await.unwrap();
+    docker(&["inspect", &theirs[0], &theirs[1]]).await;
+}
+
+async fn start_by_hand(name: &str, image: &str) {
+    let run = ["run", "-d", "--network=none", "--entrypoint=sleep"];
+    docker(&[&run[..], &["--name", name, image, "300"]].concat()).await;
+}
+
+/// Such as to look for a mistake in the script.
+#[tokio::test]
+async fn a_container_that_somebody_starts_from_one_of_a_script_is_theirs() {
+    let test = TestDocker::new();
+    let theirs = format!("theirs-{}", test.host);
+    let image = format!("swarm-looked-at-{}", test.host);
+    let order = order("sleep 5\n");
+    let look = async {
+        let script = until_one_runs(&test.host).await;
+        docker(&["commit", &script, &image]).await;
+        start_by_hand(&theirs, &image).await;
+    };
+    tokio::join!(made(&test.backend, &order), look);
+
+    // That of the script goes, so the worker has cleaned up. So does what a worker that crashed left.
+    let own = docker(&["inspect", "-f", "{{.Id}}", &theirs]).await;
+    let is_left = async || {
+        for _ in 0..200 {
+            if matches!(&scripts(&test.host).await[..], [one] if own.starts_with(one)) {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{:?}", scripts(&test.host).await);
+    };
+    is_left().await;
+    let host = format!("swarm.host={}", test.host);
+    let left = ["run", "-d", "--network=none", "--label", &host, "--label"];
+    let label = "swarm.setting-up=swarm.setting-up of another worker";
+    docker(&[&left[..], &[label, "--entrypoint=sleep", &image, "300"]].concat()).await;
+    let later = Docker::new(&test.host, helpers());
+    later.results().await.unwrap();
+    is_left().await;
+    let runs = docker(&["inspect", "-f", "{{.State.Running}}", &theirs]).await;
+    assert_eq!(runs, "true");
+}
+
 /// They have all its labels, and people do that to add what they need.
 #[tokio::test]
 async fn images_that_somebody_made_from_a_result_are_theirs() {
