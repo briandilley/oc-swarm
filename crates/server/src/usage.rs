@@ -218,6 +218,33 @@ pub async fn keep(change: &mut PgConnection, session: Uuid) -> sqlx::Result<bool
     .map(|uncounted| uncounted.unwrap_or(false))
 }
 
+/// Counts what was used with one plan for another one from now on. If there is an agent daemon, only
+/// what its sessions used. A session can have used both on the same day.
+pub async fn count_for(
+    change: &mut PgConnection,
+    old: Uuid,
+    new: Uuid,
+    agent: Option<Uuid>,
+) -> sqlx::Result<()> {
+    sqlx::query(concat!(
+        "WITH moved AS (DELETE FROM usage WHERE connection_id = $1 AND ($3::uuid IS NULL
+             OR session_id IN (SELECT id FROM sessions WHERE agent_id = $3)) RETURNING *)
+         INSERT INTO usage AS u (user_id, session_id, day, connection_id, provider, model,
+             answers, unfinished, input, output, reasoning, cache_read, cache_write, cost,
+             unpriced)
+         SELECT user_id, session_id, day, $2, provider, model, answers, unfinished, input,
+             output, reasoning, cache_read, cache_write, cost, unpriced FROM moved",
+        merge_used!("$4")
+    ))
+    .bind(old)
+    .bind(new)
+    .bind(agent)
+    .bind(LARGEST)
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
 /// Adds a portion that a daemon sent after what was counted `before`. All of it or nothing, so
 /// that asking again can't count it twice. What a deleted session used counts without it.
 pub async fn add(

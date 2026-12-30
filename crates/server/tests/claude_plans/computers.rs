@@ -185,4 +185,20 @@ async fn each_computer_has_a_login_and_a_limit_of_its_own() {
     let alone = riley.post(&format!("{path}/own"), json!({ "name": "Mine" }));
     let reason = refused(alone.await, StatusCode::CONFLICT).await;
     assert!(reason.contains("the only computer"), "{reason}");
+
+    // Nobody can compare these, so the server believes Riley that they are the same account.
+    let into = json!({ "into": work });
+    done(
+        riley
+            .post(&format!("{PLANS}/{private}/together"), into)
+            .await,
+    )
+    .await;
+    let mut both = logins(home, PLANS).await;
+    both.retain(|(_, login)| login["id"] == *work);
+    assert_eq!(both.len(), 2, "{both:?}");
+    let here = place.start_with(&work, "Penguins again").await;
+    place.said(&here, 1).await;
+    place.prompt(&here, who).await;
+    place.hears(&here, "home heard").await;
 }

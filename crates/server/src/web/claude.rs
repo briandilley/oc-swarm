@@ -28,7 +28,7 @@ use crate::{
 };
 
 pub fn router() -> Router<App> {
-    plans::router("/claude-plans/{id}", CLAUDE)
+    plans::page_router("/claude-plans/{id}", CLAUDE)
         .route("/claude-plans", get(list).post(add))
         .route("/claude-plans/{id}/start", post(start))
         .route(

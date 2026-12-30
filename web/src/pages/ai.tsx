@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Button, Group, List as MantineList, Loader, Menu, PasswordInput, Select, Stack, Switch, Table, Text, TextInput } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Group, List as MantineList, Loader, Menu, PasswordInput, Radio, Select, Stack, Switch, Table, Text, TextInput } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { IconDots } from "@tabler/icons-react"
 import { useMutation } from "@tanstack/react-query"
@@ -98,10 +98,10 @@ export function AiConnections() {
             <Empty>You aren't signed in to Claude anywhere.</Empty>
           ) : (
             <List head={["Name", "Machines", ""]} minWidth={300}>
-              {plansOf(plans.data).map((plan) => (
+              {plansOf(plans.data).map((plan, _, all) => (
                 <Plan
                   key={plan.id}
-                  {...{ service: CLAUDE, plan, computers }}
+                  {...{ service: CLAUDE, plan, all, computers }}
                   state={(plan) => <PlanState plan={plan} />}
                   end={(plan, where) => <SignOutOfClaude plan={plan} where={where} />}
                 />
@@ -124,10 +124,10 @@ export function AiConnections() {
             <Empty>You aren't signed in to ChatGPT anywhere.</Empty>
           ) : (
             <List head={["Name", "Machines", ""]} minWidth={300}>
-              {plansOf(accounts.data).map((plan) => (
+              {plansOf(accounts.data).map((plan, _, all) => (
                 <Plan
                   key={plan.id}
-                  {...{ service: CHATGPT, plan, computers }}
+                  {...{ service: CHATGPT, plan, all, computers }}
                   state={(plan) => <AccountState plan={plan} />}
                   end={(plan, where) => <SignOutOfChatgpt plan={plan} where={where} />}
                 />
@@ -258,13 +258,15 @@ type AnyPlan = ClaudePlan | ChatgptPlan
 type PlanProps<One> = {
   service: Service
   plan: PlanOf<One>
+  /** All that they have of this service. */
+  all: PlanOf<One>[]
   computers: Computer<Machine>[]
   state: (login: One) => ReactNode
   end: (login: One, where: string) => ReactNode
 }
 
 /** A plan with a line for each of the person's computers. */
-function Plan<One extends AnyPlan>({ service, plan, computers, state, end }: PlanProps<One>) {
+function Plan<One extends AnyPlan>({ service, plan, all, computers, state, end }: PlanProps<One>) {
   const { id, name, logins } = plan
   // Nothing new begins with one that is on its way out.
   const without = logins.some(({ signingOut }) => !signingOut) ? computersWithout(plan, computers) : []
@@ -285,7 +287,7 @@ function Plan<One extends AnyPlan>({ service, plan, computers, state, end }: Pla
         <Table.Td rowSpan={lines} style={{ overflowWrap: "anywhere", verticalAlign: "top" }}>
           <Group gap="xs">
             {name}
-            <MoreFor service={service} plan={plan} />
+            <MoreFor service={service} plan={plan} all={all} />
           </Group>
         </Table.Td>
       )}
@@ -352,8 +354,9 @@ function Plan<One extends AnyPlan>({ service, plan, computers, state, end }: Pla
 }
 
 /** What counts for a plan on all computers. */
-function MoreFor({ service, plan }: { service: Service; plan: PlanOf<AnyPlan> }) {
+function MoreFor({ service, plan, all }: { service: Service; plan: PlanOf<AnyPlan>; all: PlanOf<AnyPlan>[] }) {
   const { id, name, logins } = plan
+  const others = all.filter((other) => canBeOne(plan, other))
   const there = logins.filter(({ signingOut }) => !signingOut)
   const signOut = useChange(() =>
     Promise.all(there.map(({ machines }) => request("DELETE", `${service.path}/${id}${on(machines[0]?.id)}`))),
@@ -367,6 +370,16 @@ function MoreFor({ service, plan }: { service: Service; plan: PlanOf<AnyPlan> })
       </Menu.Target>
       <Menu.Dropdown>
         <Menu.Item onClick={() => rename(plan)}>Rename</Menu.Item>
+        {others.length > 0 && (
+          <Menu.Item onClick={() => openForm(`Is ${name} the same account as another plan?`, <SameAccount {...{ service, plan, others }} />)}>
+            Same account as another plan
+          </Menu.Item>
+        )}
+        {there.length > 1 && (
+          <Menu.Item onClick={() => openForm(`Make a plan of its own out of ${name}`, <PlanOfItsOwn {...{ service, plan }} />)}>
+            Make it a plan of its own
+          </Menu.Item>
+        )}
         {there.length > 1 && (
           <Menu.Item
             color="red"
@@ -384,6 +397,96 @@ function MoreFor({ service, plan }: { service: Service; plan: PlanOf<AnyPlan> })
         )}
       </Menu.Dropdown>
     </Menu>
+  )
+}
+
+/** Whether two plans can turn out to be one, which has only one login on each computer. */
+const canBeOne = (one: PlanOf<AnyPlan>, other: PlanOf<AnyPlan>) => {
+  const machines = ({ logins }: PlanOf<AnyPlan>) => logins.flatMap(({ machines }) => machines.map(({ id }) => id))
+  const works = ({ logins }: PlanOf<AnyPlan>) => logins.some(({ signedIn, signingOut }) => signedIn && !signingOut)
+  const taken = machines(one)
+  return one.id !== other.id && works(one) && works(other) && !machines(other).some((id) => taken.includes(id))
+}
+
+/** For people who signed in to one account under two names. */
+function SameAccount({ service, plan, others }: { service: Service; plan: PlanOf<AnyPlan>; others: PlanOf<AnyPlan>[] }) {
+  const [otherId, setOther] = useState(others[0]!.id)
+  const [stays, setStays] = useState(plan.id)
+  const other = others.find(({ id }) => id === otherId) ?? others[0]!
+  // The other one can change after they chose its name.
+  const kept = stays === plan.id ? plan : other
+  const put = useChange(() => request("POST", `${service.path}/${(kept === plan ? other : plan).id}/together`, { into: kept.id }), {
+    quiet: true,
+    done: () => modals.closeAll(),
+  })
+  return (
+    <Stack style={{ overflowWrap: "anywhere" }}>
+      {others.length > 1 ? (
+        <Select
+          label="The other plan"
+          data={others.map(({ id, name }) => ({ value: id, label: name }))}
+          value={other.id}
+          onChange={(id) => id && setOther(id)}
+          allowDeselect={false}
+        />
+      ) : (
+        <Text size="sm">
+          The other plan is <b>{other.name}</b>.
+        </Text>
+      )}
+      <Radio.Group label="Which name stays?" value={kept.id} onChange={setStays}>
+        <Stack gap="xs" mt="xs">
+          {[plan, other].map(({ id, name }) => (
+            <Radio key={id} value={id} label={name} />
+          ))}
+        </Stack>
+      </Radio.Group>
+      <Text size="sm">
+        They become one plan. Sessions, tasks and usage of both belong to it, and nothing stops.{" "}
+        {service === CLAUDE
+          ? "We can't check this. Only go on if you signed in to both with the same Claude account."
+          : "Your agents check first that it's the same account, which can take a minute. Both computers have to be online for that."}
+      </Text>
+      {put.error && (
+        <Alert color="yellow" role="alert">
+          {put.error.message}
+        </Alert>
+      )}
+      <Group justify="flex-end">
+        <Button loading={put.isPending} onClick={() => put.mutate()}>
+          Put them together
+        </Button>
+      </Group>
+    </Stack>
+  )
+}
+
+/** The way back, for one computer. */
+function PlanOfItsOwn({ service, plan }: { service: Service; plan: PlanOf<AnyPlan> }) {
+  const places = plan.logins.flatMap((login) =>
+    login.machines[0] && !login.signingOut ? [{ value: login.machines[0].id, label: machinesOf(login) }] : [],
+  )
+  const [machine, setMachine] = useState(places[0]?.value)
+  return (
+    <Stack style={{ overflowWrap: "anywhere" }}>
+      <Radio.Group label="On which computer is it another account?" value={machine ?? null} onChange={setMachine}>
+        <Stack gap="xs" mt="xs">
+          {places.map((place) => (
+            <Radio key={place.value} {...place} />
+          ))}
+        </Stack>
+      </Radio.Group>
+      <NameForm
+        label="Its name"
+        button="Save"
+        description={`Only what uses it on this computer goes on with it. ${plan.name} stays as it is elsewhere.`}
+        save={async (name) => {
+          await request("POST", `${service.path}/${plan.id}/own${on(machine)}`, { name })
+          modals.closeAll()
+          await client.invalidateQueries()
+        }}
+      />
+    </Stack>
   )
 }
 

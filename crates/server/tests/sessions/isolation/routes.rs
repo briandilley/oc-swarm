@@ -269,6 +269,10 @@ pub const THEIRS: &[(&str, &str)] = &[
     ("POST /api/chatgpt-plans/{chatgpt}/own", TITLE),
     ("POST /api/chatgpt-plans/{chatgpt}/same", ""),
     (
+        "POST /api/chatgpt-plans/{chatgpt}/together",
+        r#"{"into":"{chatgpt}"}"#,
+    ),
+    (
         "POST /api/chatgpt-plans/{chatgpt}/finish",
         r#"{"address":"http://localhost/?code=1"}"#,
     ),
@@ -284,6 +288,10 @@ pub const THEIRS: &[(&str, &str)] = &[
     ("POST /api/claude-plans/{folder}/start", ON_MACHINE),
     ("POST /api/claude-plans/{folder}/own", TITLE),
     ("POST /api/claude-plans/{folder}/same", ""),
+    (
+        "POST /api/claude-plans/{folder}/together",
+        r#"{"into":"{claude}"}"#,
+    ),
     ("GET /api/claude-plans/{folder}/sign-in", ""),
     ("GET /api/claude-plans/{claude}/sign-in", ""),
     (

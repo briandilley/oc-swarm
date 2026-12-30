@@ -146,6 +146,44 @@ test("Riley uses the same ChatGPT account on two computers", async ({ browser })
       ["Private", ["Mac mini"]],
       ["Work", ["Build box", "Linux tower"]],
     ])
+
+    // It isn't the same account, so nobody can put it together with the other one by mistake.
+    await swarm.startWorker()
+    await riley.goto("/ai")
+    const dialog = riley.getByRole("dialog")
+    const putTogether = async (name: string) => {
+      await press(riley, `More for ${name}`)
+      await riley.getByRole("menuitem", { name: "Same account as another plan" }).click()
+      await expect(dialog.getByRole("radio", { name, exact: true })).toBeChecked()
+      await dialog.getByRole("button", { name: "Put them together" }).click()
+    }
+    await expect(async () => {
+      if (await dialog.isVisible()) await riley.reload()
+      await putTogether("Work")
+      await expect(dialog.getByRole("alert")).toContainText("These are two different ChatGPT accounts", { timeout: 60_000 })
+    }).toPass({ timeout: 120_000 })
+    await picture(riley, "computers-two-accounts")
+
+    // The same one under two names becomes one entry, and can be two again.
+    await riley.reload()
+    await press(riley, "Sign out of Private on Mac mini")
+    await dialog.getByRole("button", { name: "Sign out" }).click()
+    await expect(accounts.getByText("Private", { exact: true })).toHaveCount(0, { timeout: 60_000 })
+    await riley.goto("/ai/chatgpt")
+    await riley.getByRole("textbox", { name: "Name" }).fill("Mini")
+    await press(riley, "Continue")
+    await signIn("riley-work")
+    await expect(done).toContainText("Your agents on Mac mini can use Mini now.", { timeout: 60_000 })
+    await riley.goto("/ai")
+    await putTogether("Work")
+    await expect(accounts.getByText("Mini", { exact: true })).toHaveCount(0, { timeout: 60_000 })
+    await expect(accounts.getByText("Signed in", { exact: true })).toHaveCount(2)
+    await press(riley, "More for Work")
+    await riley.getByRole("menuitem", { name: "Make it a plan of its own" }).click()
+    await dialog.getByRole("radio", { name: "Mac mini" }).check()
+    await dialog.getByRole("textbox", { name: "Its name" }).fill("Mini")
+    await dialog.getByRole("button", { name: "Save" }).click()
+    await expect(accounts.getByText("Mini", { exact: true })).toHaveCount(1)
   } finally {
     await swarm.stop()
   }

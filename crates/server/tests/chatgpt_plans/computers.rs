@@ -560,6 +560,98 @@ async fn an_account_that_was_taken_for_another_gets_a_plan_of_its_own() {
         .await;
 }
 
+/// Riley signed in under two names before a plan could have several logins.
+#[tokio::test]
+async fn two_plans_for_the_same_account_become_one() {
+    let place = Place::new().await;
+    let home = &place.home;
+    let riley = &home.riley;
+    let mut second = Second::new(home, IMAGE).await;
+    let (work, _) = place.sign_in(riley, "Work", "riley").await;
+    let attic = place.sign_in_at(&second, "Attic", "riley").await;
+    let other = place.sign_in_at(&second, "Other", "stranger").await;
+    let here = place.start(riley, &work, "On Tower").await;
+    let there = place
+        .start_at(&second.machine, &attic, "In the attic")
+        .await;
+    place.hears(riley, &here, "riley heard: On Tower").await;
+    place
+        .hears(riley, &there, "riley heard: In the attic")
+        .await;
+
+    let put = async |by: &Browser, one: &str, into: &str| {
+        let into = json!({ "into": into });
+        by.post(&format!("{PLANS}/{one}/together"), into).await
+    };
+    for (by, one, into) in [
+        (&home.alex, &attic, &work),
+        (riley, &work, &work),
+        (riley, &work, &Uuid::new_v4().to_string()),
+    ] {
+        refused(put(by, one, into).await, StatusCode::NOT_FOUND).await;
+    }
+    for (one, into, expected) in [
+        (&attic, &other, "to both on the same computer"),
+        (&other, &work, "two different ChatGPT accounts"),
+    ] {
+        let reason = refused(put(riley, one, into).await, StatusCode::CONFLICT).await;
+        assert!(reason.contains(expected), "{reason}");
+    }
+    second.go_offline(home).await;
+    let reason = refused(put(riley, &attic, &work).await, StatusCode::CONFLICT).await;
+    assert!(
+        reason.starts_with("Both computers have to be online"),
+        "{reason}"
+    );
+    second.come_back(home).await;
+    place.names(riley, &["Attic", "Other", "Work"]).await;
+
+    // The session used the other one on the same day too, before Riley signed out of that there.
+    let database = &home.database;
+    let session = id(&there);
+    let of = |plan: &str, what: &str| {
+        format!(
+            "SELECT coalesce(sum({what}), 0)::text FROM usage
+             WHERE session_id = '{session}' AND connection_id = '{plan}'"
+        )
+    };
+    let is_counted = async {
+        while database.text(&of(&attic, "answers")).await == "0" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(40), is_counted).await.unwrap();
+    let before = format!(
+        "INSERT INTO usage SELECT user_id, session_id, day, '{work}', provider, model, 5, 0, 0, 0,
+             0, 0, 0, NULL, false FROM usage
+         WHERE session_id = '{session}' AND connection_id = '{attic}'"
+    );
+    database.run(&before).await;
+
+    done(put(riley, &attic, &work).await).await;
+    place.names(riley, &["Other", "Work"]).await;
+    for (machine, login) in logins(home, PLANS).await {
+        assert!(login["usable"] == true, "{machine}: {login}");
+        assert_eq!(login["unsure"], false, "{machine}: {login}");
+    }
+    assert_eq!(database.text(&of(&attic, "1")).await, "0");
+    let answers: u32 = database.text(&of(&work, "answers")).await.parse().unwrap();
+    assert!(answers > 5, "{answers}");
+    // Both sessions go on with it, and neither agent noticed anything.
+    for session in [&here, &there] {
+        assert_eq!(riley.json(session).await["aiConnectionId"], *work);
+        place.prompt(riley, session, "Go on").await;
+        place.hears(riley, session, "riley heard: Go on").await;
+    }
+
+    // And back.
+    let path = format!("{PLANS}/{work}/own?machineId={}", id(&second.machine));
+    let apart = done(riley.post(&path, json!({ "name": "Attic" })).await).await;
+    place.names(riley, &["Attic", "Other", "Work"]).await;
+    assert_eq!(riley.json(&there).await["aiConnectionId"], apart["id"]);
+    assert_eq!(riley.json(&here).await["aiConnectionId"], *work);
+}
+
 /// The daemons know the logins from before by their IDs, so nobody has to sign in again.
 #[tokio::test]
 async fn an_update_gives_every_plan_the_login_that_it_had() {

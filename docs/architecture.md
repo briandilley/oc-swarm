@@ -585,7 +585,8 @@ possible have the same ID as their plan.
 Beginning to sign in on a computer where the plan has no login adds one. For ChatGPT, the server asks a daemon that has the plan already what
 recognizes its account, and passes that on when the person finishes. It wakes one for that (`awake_until`). The other daemon then saves no
 other account. If no daemon can tell, such as while the first computer is offline, the login is `unsure` until the person says `same`. For
-Claude, only the person can tell. If it is another account, `own` moves the login to a new plan, with everything in that daemon that uses it. The daemon notices nothing of that.
+Claude, only the person can tell. If it is another account, `own` moves the login to a new plan, with everything in that daemon that uses it. The daemon notices nothing of that. `together`
+does the same with all logins of a plan, after two daemons compared their ChatGPT accounts (`whose` and `is-for`).
 
 `/chatgpt-plans` and `/claude-plans` have an entry for each login only with `?byComputer=true`. Otherwise they have one for each plan, because
 older plugins would take a second one for another plan.

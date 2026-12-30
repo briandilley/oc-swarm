@@ -31,6 +31,7 @@ use crate::{
     repositories::{Clones, SIGNED_OUT as SIGNED_OUT_FIRST},
     sandboxes::{Denied, GIVEN_BACK},
     sessions::{needs_agent, stop_using},
+    usage,
 };
 
 /// How long the agent daemon runs for someone who signs in.
@@ -40,6 +41,8 @@ const SEVERAL: &str = "You are signed in to this on several computers. Choose on
     swarm's web page.";
 const ONLY_HERE: &str = "This is the only computer where you have it, so it is a plan of its own \
     already. You can rename it.";
+const SAME_COMPUTER: &str = "You are signed in to both on the same computer, so they can't be one \
+    plan. Sign out of one of them there first.";
 const MOST_MODELS: usize = 100;
 /// How many unknown logins of one agent daemon end at the same time.
 const MOST_LOGINS: usize = 100;
@@ -347,9 +350,44 @@ impl Plans {
         if name_taken(added)? {
             return Ok(Ok(None));
         }
-        move_login(&mut change, login, agent, old, new).await?;
+        move_logins(&mut change, old, new, Some(agent)).await?;
         change.commit().await?;
         Ok(Ok(Some(new)))
+    }
+
+    /// Puts two of the person's own plans together because both are for the same account, which
+    /// nobody could know when they signed in. The one goes `into` the other, whose name stays, with
+    /// everything that uses it. The agent daemons know only the logins, so they notice nothing.
+    pub async fn put_together(
+        &self,
+        by: &SignedIn,
+        provider: &str,
+        one: Uuid,
+        into: Uuid,
+    ) -> sqlx::Result<Result<(), Denied>> {
+        let mut change = self.pool.begin().await?;
+        if let Err(denied) = lock_both(&mut change, by, provider, one, into).await? {
+            return Ok(Err(denied));
+        }
+        // This can take a while, and nothing should wait for it.
+        change.rollback().await?;
+        if provider == CHATGPT
+            && let Err(denied) = self.compare_chatgpt(by, one, into).await?
+        {
+            return Ok(Err(denied));
+        }
+        let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, by.user_id).await?;
+        if let Err(denied) = lock_both(&mut change, by, provider, one, into).await? {
+            return Ok(Err(denied));
+        }
+        move_logins(&mut change, one, into, None).await?;
+        sqlx::query("DELETE FROM ai_connections WHERE id = $1")
+            .bind(one)
+            .execute(&mut *change)
+            .await?;
+        change.commit().await?;
+        Ok(Ok(()))
     }
 
     /// Begins to sign someone in on a machine's host. Makes sure that their agent daemon will be
@@ -479,40 +517,71 @@ impl Plans {
     }
 }
 
-/// Has a login belong to another plan of the same person and service, with all that uses it on its
-/// host. Both plans have to be locked.
-async fn move_login(
+/// Locks two of the person's own plans that they want to put together. A plan has only one login on
+/// each host.
+async fn lock_both(
     change: &mut PgConnection,
-    login: Uuid,
-    agent: Uuid,
-    old: Uuid,
-    new: Uuid,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "SELECT 1 FROM sessions WHERE agent_id = $2 AND (ai_connection_id = $1
-             OR id IN (SELECT session_id FROM next_models WHERE ai_connection_id = $1))
+    by: &SignedIn,
+    provider: &str,
+    one: Uuid,
+    other: Uuid,
+) -> sqlx::Result<Result<(), Denied>> {
+    let found = sqlx::query(
+        "SELECT 1 FROM ai_connections WHERE id IN ($1, $2) AND owner_id = $3 AND provider = $4
          ORDER BY id FOR UPDATE",
     )
-    .bind(old)
-    .bind(agent)
-    .execute(&mut *change)
+    .bind(one)
+    .bind(other)
+    .bind(by.user_id)
+    .bind(provider)
+    .fetch_all(&mut *change)
     .await?;
-    sqlx::query("UPDATE plan_logins SET plan_id = $2, unsure = false WHERE id = $1")
-        .bind(login)
-        .bind(new)
-        .execute(&mut *change)
-        .await?;
+    if found.len() != 2 {
+        return Ok(Err(Denied::Missing));
+    }
+    let meet: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM plan_logins a JOIN plan_logins b USING (agent_id)
+             WHERE a.plan_id = $1 AND b.plan_id = $2)",
+    )
+    .bind(one)
+    .bind(other)
+    .fetch_one(change)
+    .await?;
+    Ok(if meet {
+        Denied::unavailable(SAME_COMPUTER)
+    } else {
+        Ok(())
+    })
+}
+
+/// Has the login in one agent daemon belong to another plan of the same person and service, with all
+/// that uses it there. Without a daemon, that is everything that the old plan has. Both plans have
+/// to be locked.
+async fn move_logins(
+    change: &mut PgConnection,
+    old: Uuid,
+    new: Uuid,
+    agent: Option<Uuid>,
+) -> sqlx::Result<()> {
     for sql in [
+        "SELECT 1 FROM sessions WHERE $2::uuid IS NOT NULL AND ($3::uuid IS NULL OR agent_id = $3)
+             AND (ai_connection_id = $1
+                 OR id IN (SELECT session_id FROM next_models WHERE ai_connection_id = $1))
+         ORDER BY id FOR UPDATE",
+        "UPDATE plan_logins SET plan_id = $2
+         WHERE plan_id = $1 AND ($3::uuid IS NULL OR agent_id = $3)",
         "UPDATE next_models n SET ai_connection_id = $2 FROM sessions s
-         WHERE s.id = session_id AND n.ai_connection_id = $1 AND agent_id = $3",
-        "UPDATE sessions SET ai_connection_id = $2 WHERE ai_connection_id = $1 AND agent_id = $3",
+         WHERE s.id = session_id AND n.ai_connection_id = $1
+             AND ($3::uuid IS NULL OR agent_id = $3)",
+        "UPDATE sessions SET ai_connection_id = $2
+         WHERE ai_connection_id = $1 AND ($3::uuid IS NULL OR agent_id = $3)",
         // Those that wait have to find it, and none should look as if someone chose another one.
         "UPDATE delegation_tasks SET ai_connection_id = $2,
              connection_name = (SELECT name FROM ai_connections WHERE id = $2)
-         WHERE ai_connection_id = $1 AND machine_id IN (
-             SELECT m.id FROM machines m JOIN agents a ON a.host_id = m.host_id WHERE a.id = $3)",
-        "UPDATE usage SET connection_id = $2 WHERE connection_id = $1
-             AND session_id IN (SELECT id FROM sessions WHERE agent_id = $3)",
+         WHERE ai_connection_id = $1 AND ($3::uuid IS NULL OR machine_id IN (
+             SELECT m.id FROM machines m JOIN agents a ON a.host_id = m.host_id WHERE a.id = $3))",
+        // What a login used that is gone still counts for the same plan as before.
+        "UPDATE former_logins SET plan_id = $2 WHERE plan_id = $1 AND $3::uuid IS NULL",
     ] {
         sqlx::query(sql)
             .bind(old)
@@ -521,10 +590,13 @@ async fn move_login(
             .execute(&mut *change)
             .await?;
     }
-    sqlx::query("SELECT settle_plan($1)")
-        .bind(old)
-        .execute(&mut *change)
-        .await?;
+    usage::count_for(change, old, new, agent).await?;
+    for plan in [old, new] {
+        sqlx::query("SELECT settle_plan($1)")
+            .bind(plan)
+            .execute(&mut *change)
+            .await?;
+    }
     Ok(())
 }
 

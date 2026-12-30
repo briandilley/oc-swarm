@@ -129,6 +129,15 @@ sessions on that computer go on with it.
 **Each session uses the login on its own computer.** If one ends, only the sessions there stop. If you choose a machine where a plan isn't signed
 in, `/swarm` still offers it, and signs you in first. Your agents can't sign in for you. They tell you which plan needs it.
 
+**Two entries for the same account?** You may have signed in under a different name on each computer. In the menu of one of them under
+**AI connections**, choose **Same account as another plan**, and which name stays. Your sessions, tasks and usage then belong to one plan,
+and nothing stops.
+
+- **ChatGPT:** your agents check that it's the same account, so both computers have to be online.
+- **Claude:** nobody can check it, so be sure that you signed in to both with the same Claude account.
+
+To undo it, choose **Make it a plan of its own** in the same menu, and the computer.
+
 To end all logins of a plan at once, choose **Sign out everywhere** in its menu under **AI connections**.
 
 ## Shared local models

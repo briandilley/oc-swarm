@@ -22,7 +22,7 @@ use crate::{
 };
 
 pub fn router() -> Router<App> {
-    plans::router("/chatgpt-plans/{id}", CHATGPT)
+    plans::page_router("/chatgpt-plans/{id}", CHATGPT)
         .route("/chatgpt-plans", get(list).post(add))
         .route("/chatgpt-plans/{id}/start", post(start))
         .route("/chatgpt-plans/{id}/link", post(link))

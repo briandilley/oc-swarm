@@ -40,8 +40,15 @@ const LONGEST_WHOSE: usize = 100;
 const WHOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long to wait until the daemon knows the models of a new account.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long two agent daemons may take to start and to compare their accounts.
+const COMPARE_TIMEOUT: Duration = Duration::from_secs(45);
 
 const OFFLINE: &str = "This machine is offline. Sign in once it is back.";
+const BOTH_ONLINE: &str = "Both computers have to be online for this, and you have to be signed in \
+    on them, so that we can check that it's the same account.";
+const NOT_COMPARED: &str = "Your agents on both computers have to check that it's the same account, \
+    and they didn't answer in time. Try again in a moment.";
+const TWO_ACCOUNTS: &str = "These are two different ChatGPT accounts, so nothing has changed.";
 const NOT_OPEN: &str = "This sign-in isn't open any more. Start signing in again.";
 const NO_ANSWER: &str =
     "Your agent on this machine isn't answering. Wait a moment, then start signing in again.";
@@ -226,6 +233,8 @@ struct Own {
     signing_out: bool,
     /// Someone signed in to it before, maybe without a login now.
     used: bool,
+    /// They have a login now.
+    signed_in: bool,
     /// Whether it is the right account is still open, so it says nothing about others.
     unsure: bool,
     /// The person's machines there.
@@ -362,28 +371,28 @@ impl Plans {
         change.commit().await?;
         self.hosts.sync(host);
         self.agents.look(host).await?;
-        if let Err(error) = self.wake_another(by, id, host).await {
+        if let Err(error) = self.wake_one(by, id, Some(host)).await {
             // They are asked instead.
             tracing::warn!(%error, "can't wake an agent daemon to compare ChatGPT accounts");
         }
         Ok(Ok(()))
     }
 
-    /// Has another agent daemon run that has a login of the plan, so that it can say whose account
-    /// that is when the person comes back from OpenAI. Without one that is online and has room,
-    /// they are asked instead. A login that they were asked about themselves can't answer for
+    /// Has an agent daemon run that has a login of the plan, but not the one on this host, so that it
+    /// can say whose account that is when the person comes back from OpenAI. Without one that is
+    /// online and has room, they are asked instead. A login that they were asked about themselves can't answer for
     /// others before they did.
-    async fn wake_another(&self, by: &SignedIn, plan: Uuid, host: Uuid) -> sqlx::Result<()> {
+    async fn wake_one(&self, by: &SignedIn, plan: Uuid, except: Option<Uuid>) -> sqlx::Result<()> {
         let others: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
             "SELECT login_id, p.host_id, backend = $4 FROM usable_plans p
                  JOIN agents a ON a.id = p.agent_id JOIN plan_logins l ON l.id = login_id
-             WHERE p.plan_id = $1 AND p.owner_id = $2 AND p.host_id <> $3 AND used
+             WHERE p.plan_id = $1 AND p.owner_id = $2 AND p.host_id IS DISTINCT FROM $3 AND used
                  AND NOT p.signing_out AND NOT l.unsure
              ORDER BY login_id",
         )
         .bind(plan)
         .bind(by.user_id)
-        .bind(host)
+        .bind(except)
         .bind(ACCOUNTS)
         .fetch_all(&self.pool)
         .await?;
@@ -472,18 +481,7 @@ impl Plans {
         login: Uuid,
         address: &str,
     ) -> anyhow::Result<Result<Finished, Denied>> {
-        let own: Vec<Own> = sqlx::query_as(
-            "SELECT login_id, p.plan_id, plan_name, host_id, p.agent_id, p.signing_out,
-                 used, l.unsure, ARRAY(
-                     SELECT m.name FROM machines m JOIN runners r ON r.machine_id = m.id
-                     WHERE m.host_id = p.host_id AND r.user_id = p.owner_id ORDER BY lower(m.name))
-                     AS machines
-             FROM usable_plans p JOIN plan_logins l ON l.id = login_id
-             WHERE owner_id = $1 AND provider = 'chatgpt-plan' ORDER BY login_id",
-        )
-        .bind(by.user_id)
-        .fetch_all(&self.pool)
-        .await?;
+        let own = self.own_chatgpt(by).await?;
         let this = match own.iter().find(|one| one.login_id == login) {
             None => return Ok(Err(Denied::Missing)),
             Some(this) if this.signing_out => return Ok(Denied::unavailable(LEAVING)),
@@ -542,6 +540,79 @@ impl Plans {
         }))
     }
 
+    /// All logins that they have.
+    async fn own_chatgpt(&self, by: &SignedIn) -> sqlx::Result<Vec<Own>> {
+        sqlx::query_as(
+            "SELECT login_id, p.plan_id, plan_name, host_id, p.agent_id, p.signing_out,
+                 used, p.signed_in, l.unsure, ARRAY(
+                     SELECT m.name FROM machines m JOIN runners r ON r.machine_id = m.id
+                     WHERE m.host_id = p.host_id AND r.user_id = p.owner_id ORDER BY lower(m.name))
+                     AS machines
+             FROM usable_plans p JOIN plan_logins l ON l.id = login_id
+             WHERE owner_id = $1 AND provider = 'chatgpt-plan' ORDER BY login_id",
+        )
+        .bind(by.user_id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Has the agent daemons find out whether two of the person's own plans are for the same
+    /// account. They have to be sure of it.
+    pub async fn compare_chatgpt(
+        &self,
+        by: &SignedIn,
+        one: Uuid,
+        other: Uuid,
+    ) -> sqlx::Result<Result<(), Denied>> {
+        let own = self.own_chatgpt(by).await?;
+        let of = |plan: Uuid| -> Vec<&Own> {
+            let of_plan = own.iter().filter(|own| {
+                own.plan_id == plan
+                    && own.signed_in
+                    && !own.signing_out
+                    && !own.unsure
+                    && self.hosts.is_online(own.host_id)
+            });
+            of_plan.collect()
+        };
+        let (ones, others) = (of(one), of(other));
+        if ones.is_empty() || others.is_empty() {
+            return Ok(Denied::unavailable(BOTH_ONLINE));
+        }
+        for plan in [one, other] {
+            self.wake_one(by, plan, None).await?;
+        }
+        // Older daemons can't do one of the two, and a login that ended can't either.
+        let compare = async {
+            loop {
+                for (from, to) in [(&ones, &others), (&others, &ones)] {
+                    if let Some((whose, _)) = self.whose(from).await
+                        && let Some(same) = self.is_for(to, &whose).await
+                    {
+                        return same;
+                    }
+                }
+                sleep(Duration::from_secs(1)).await;
+            }
+        };
+        let same = timeout(COMPARE_TIMEOUT, compare).await;
+        self.let_sleep(&[one, other]).await?;
+        Ok(match same {
+            Ok(true) => Ok(()),
+            Ok(false) => Denied::unavailable(TWO_ACCOUNTS),
+            Err(_) => Denied::unavailable(NOT_COMPARED),
+        })
+    }
+
+    /// Nobody has to ask the agent daemons of these plans any more.
+    async fn let_sleep(&self, plans: &[Uuid]) -> sqlx::Result<()> {
+        sqlx::query("UPDATE plan_logins SET awake_until = NULL WHERE plan_id = ANY($1)")
+            .bind(plans)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Saves that someone signed in, which the daemon says too in a moment. Returns whether only the
     /// person can tell that it is the same account as on their other computers. Looks for those
     /// now, because someone can sign in on two at the same time.
@@ -560,11 +631,7 @@ impl Plans {
         .fetch_optional(&mut *change)
         .await?;
         change.commit().await?;
-        // Nobody has to ask the other agent daemon any more.
-        sqlx::query("UPDATE plan_logins SET awake_until = NULL WHERE plan_id = $1")
-            .bind(own.plan_id)
-            .execute(&self.pool)
-            .await?;
+        self.let_sleep(&[own.plan_id]).await?;
         Ok(unsure.unwrap_or_default())
     }
 
@@ -572,26 +639,40 @@ impl Plans {
     /// one that is. Older ones can't, and one that is offline isn't asked.
     async fn whose<'a>(&self, logins: &[&'a Own]) -> Option<(Whose, &'a Own)> {
         for one in logins {
-            if !self.hosts.is_online(one.host_id) {
-                continue;
-            }
-            let path = format!("chatgpt/{}/whose", one.login_id);
-            let asked = self.agents.sign_in(one.agent_id, &path, &Value::Null);
-            match timeout(WHOSE_TIMEOUT, asked).await {
-                Ok(Ok(told)) => {
-                    if let Some(whose) = Whose::read(&told) {
-                        return Some((whose, one));
-                    }
-                }
-                Ok(Err(error)) => {
-                    let (agent, error) = (one.agent_id, format!("{error:#}"));
-                    tracing::info!(%agent, error, "can't ask whose ChatGPT account this is");
-                }
-                Err(_) => {
-                    tracing::info!(agent = %one.agent_id, "it doesn't say whose ChatGPT account this is");
-                }
+            let told = self.ask_about(one, "whose", &Value::Null).await;
+            if let Some(whose) = told.as_ref().and_then(Whose::read) {
+                return Some((whose, one));
             }
         }
+        None
+    }
+
+    /// Whether these logins of one plan are for this account, as the first daemon says that can.
+    async fn is_for(&self, logins: &[&Own], whose: &Whose) -> Option<bool> {
+        let body = json!({ "whose": whose });
+        for one in logins {
+            let told = self.ask_about(one, "is-for", &body).await;
+            if let Some(same) = told.and_then(|told| told["same"].as_bool()) {
+                return Some(same);
+            }
+        }
+        None
+    }
+
+    /// Asks the agent daemon of a login something about its account, or returns nothing if it
+    /// can't say that.
+    async fn ask_about(&self, one: &Own, what: &str, body: &Value) -> Option<Value> {
+        if !self.hosts.is_online(one.host_id) {
+            return None;
+        }
+        let path = format!("chatgpt/{}/{what}", one.login_id);
+        let asked = self.agents.sign_in(one.agent_id, &path, body);
+        let error = match timeout(WHOSE_TIMEOUT, asked).await {
+            Ok(Ok(told)) => return Some(told),
+            Ok(Err(error)) => format!("{error:#}"),
+            Err(_) => "it takes too long".into(),
+        };
+        tracing::info!(agent = %one.agent_id, error, "can't ask whose ChatGPT account this is");
         None
     }
 

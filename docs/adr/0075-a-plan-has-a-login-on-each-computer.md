@@ -45,6 +45,11 @@ The update makes each entry from before a plan with one login, also if two of th
 has. Their names say nothing. Claude Code's details of the account are left alone, see ADR 0049. The code
 that a daemon saves for a ChatGPT account is made with a number of its own, so the server can't compare two of them.
 
+**So people put two plans together themselves,** and choose which name stays. Only the owner's rows on the server change: logins, sessions, tasks and usage
+belong to the other plan then. No login moves, so no daemon notices. For ChatGPT, both daemons have to be sure that it's the same account, and are
+woken for that. For Claude, the page only says what to look out for. A plan has one login on each host, so two that meet on one can't become one.
+The way back is the same step for a single login, which gets a plan of its own.
+
 ## Whether it is the same account
 
 **ChatGPT: the daemons can tell.** One daemon gives its code and its number, and the server passes both to the other one. That makes the
