@@ -222,8 +222,8 @@ message Setup {
   // How that container connects. With the proxy, it may reach the whole internet, but never the host
   // or private networks. It is the proxy as soon as one of the machines that use this has it.
   NetworkKind network = 5;
-  // Another number each time an administrator wants it done again, with the newest image and packages.
-  // The worker keeps the result from before until it has the new one.
+  // Rises each time an administrator wants it done again, with the newest image and packages, and is 0
+  // before that. A result from an earlier `asked` stays until the worker has the new one.
   int64 asked = 6;
   // A machine only falls back to it. So the worker keeps the result if there is one, but doesn't
   // prepare it.
