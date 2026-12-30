@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 
 import { type OpenSession, Problem, request, useApi, useChange } from "../api"
 import { type Listening, type Opened, otherShown, PATIENCE, type Previews, TabTrouble, tellShown, useShownElsewhere, useTabs, Warning } from "./ports"
+import { ShareButton } from "./shared-previews"
 
 type Side = "chat" | "preview"
 /** A port that the person chose, and whether for a tab. */
@@ -63,7 +64,7 @@ export function usePreview(session: OpenSession) {
   }
   const [asks, setAsks] = useState<Choice>()
   const elsewhere = useShownElsewhere()
-  const tabs = useTabs(sandbox ?? "", () => setAsks(undefined))
+  const tabs = useTabs({ path: `/sandboxes/${sandbox}/previews`, sandbox: sandbox ?? "" }, () => setAsks(undefined))
 
   const open = previews.data?.open ?? []
   const listed = (!ports.error && ports.data?.ports) || []
@@ -267,6 +268,7 @@ function Panel({ preview, session }: { preview: Preview; session: OpenSession })
             >
               Open in tab
             </Button>
+            <ShareButton size="compact-sm" sandbox={frame.sandbox} port={frame.port} />
           </>
         )}
         <Icon name="Close preview" onClick={preview.close}>

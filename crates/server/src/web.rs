@@ -79,6 +79,7 @@ use crate::{
     repositories::Clones,
     sandboxes::Sandboxes,
     sessions::Sessions,
+    shared_previews::SharedPreviews,
     sharing::Sharing,
     sign_in_provider::SignInProvider,
     team,
@@ -203,7 +204,16 @@ pub fn router(
         ClaudeSignIns::new(hosts.clone(), plans.clone(), lasting.clone(), views.clone());
     let opened = OpenedPorts::new(sandboxes.clone(), lasting.clone());
     let forwards = Forwards::new(opened.clone());
-    let previews = Previews::new(opened, address.previews.clone());
+    let previews = Previews::new(
+        opened.clone(),
+        SharedPreviews::new(
+            database.pool.clone(),
+            sandboxes.clone(),
+            lasting.clone(),
+            opened,
+        ),
+        address.previews.clone(),
+    );
     let sessions = Sessions::new(
         database.pool.clone(),
         sandboxes.clone(),

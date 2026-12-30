@@ -38,6 +38,8 @@ const MOST_OPENED: usize = 16;
 /// Half of what a sandbox and a host can work on, so that agents, terminals and files go on.
 const MOST_IN_SANDBOX: usize = 64;
 const MOST_ON_HOST: usize = 256;
+/// For everyone together whom the owner of a sandbox shows it to, so that its owner still gets in.
+const MOST_VISITING: usize = 32;
 /// Pages load many things at once. What is too much at first waits for its turn.
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
 /// A program in the sandbox answers at once or not at all, so its host is stuck after this long.
@@ -53,6 +55,8 @@ pub struct OpenedPorts {
     lasting: Lasting,
     all: All,
     places: Places,
+    /// Those that visitors have, of the ones in `places`.
+    visiting: Places,
 }
 
 /// Why there is no connection.
@@ -71,6 +75,7 @@ impl OpenedPorts {
             lasting,
             all: All::default(),
             places: Places::default(),
+            visiting: Places::default(),
         }
     }
 
@@ -81,7 +86,34 @@ impl OpenedPorts {
         sandbox: Uuid,
         port: u16,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
-        let host = match self.sandboxes.enter(by, sandbox).await? {
+        if let Err(denied) = self.sandboxes.enter(by, sandbox).await? {
+            return Ok(Err(denied));
+        }
+        let host = match self.check(by, sandbox, port).await? {
+            Ok(host) => host,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        // Looks again, because they may have lost it since.
+        let lost = self.lasting.clone().sandbox_lost(by.clone(), sandbox);
+        let opened = Arc::new(Opened::new(by.user_id, host, sandbox, port));
+        let note = note_use(self.sandboxes.clone(), opened.clone());
+        let lost = async {
+            tokio::select! {
+                why = lost => why,
+                never = note => match never {},
+            }
+        };
+        Ok(self.all.open(opened, lost).map_err(Denied::Unavailable))
+    }
+
+    /// The host of a running sandbox, if its owner can open this port there. That is no use of it.
+    pub async fn check(
+        &self,
+        by: &SignedIn,
+        sandbox: Uuid,
+        port: u16,
+    ) -> sqlx::Result<Result<Uuid, Denied>> {
+        let host = match self.sandboxes.host_of_running(by, sandbox).await? {
             Ok(host) => host,
             Err(denied) => return Ok(Err(denied)),
         };
@@ -98,17 +130,34 @@ impl OpenedPorts {
                 return Ok(Err(Denied::Unavailable(problem)));
             }
         }
-        // Looks again, because they may have lost it since.
-        let lost = self.lasting.clone().sandbox_lost(by.clone(), sandbox);
-        let opened = Arc::new(Opened::new(by.user_id, host, sandbox, port));
-        let note = note_use(self.sandboxes.clone(), opened.clone());
-        let lost = async {
-            tokio::select! {
-                why = lost => why,
-                never = note => match never {},
-            }
+        Ok(Ok(host))
+    }
+
+    /// Opens a port for someone whom the owner of its sandbox shows it to, until `lost` says why not. It
+    /// doesn't count as use of the sandbox. The caller has checked everything.
+    pub fn open_shared(
+        &self,
+        visitor: &SignedIn,
+        (host, owner): (Uuid, Uuid),
+        (sandbox, port): (Uuid, u16),
+        shared: Uuid,
+        lost: impl Future<Output = Option<String>> + Send + 'static,
+    ) -> Result<Uuid, Denied> {
+        let opened = Opened {
+            owner,
+            shared: Some(shared),
+            ..Opened::new(visitor.user_id, host, sandbox, port)
         };
-        Ok(self.all.open(opened, lost).map_err(Denied::Unavailable))
+        let opened = self.all.open(Arc::new(opened), lost);
+        opened.map_err(Denied::Unavailable)
+    }
+
+    /// Cuts off everyone whom an owner showed this to.
+    pub fn close_shared(&self, shared: Uuid, because: &str) {
+        let all: Vec<_> = lock(&self.all.0).values().cloned().collect();
+        for one in all.iter().filter(|one| one.shared == Some(shared)) {
+            one.close(because);
+        }
     }
 
     /// Cuts everything that goes through it.
@@ -140,7 +189,16 @@ impl OpenedPorts {
     pub async fn connect(&self, id: Uuid) -> Result<Connection, NoConnection> {
         let opened = self.all.get(id).ok_or(NoConnection::Closed)?;
         let connect = async {
+            let visiting = if opened.shared.is_some() {
+                Some(self.visiting.visit(opened.sandbox).await?)
+            } else {
+                None
+            };
             let place = self.places.take(opened.host, opened.sandbox).await?;
+            let place = Place {
+                _visiting: visiting,
+                ..place
+            };
             let reached = timeout(LONGEST_CONNECT, self.reach(&opened)).await;
             match reached.unwrap_or_else(|_| Err(LOST_HOST.into())) {
                 Ok(program) => Ok(Connection::new(program?, opened.clone(), place)),
@@ -158,7 +216,7 @@ impl OpenedPorts {
     /// The inner problem is about the program, and the outer one about its sandbox.
     async fn reach(&self, opened: &Opened) -> Result<Result<Stream, String>, String> {
         let hosts = &self.sandboxes.hosts;
-        let open = hosts.open_port(opened.host, opened.sandbox, opened.by);
+        let open = hosts.open_port(opened.host, opened.sandbox, opened.owner);
         let mut stream = open.await?;
         let connect = Connect {
             port: opened.port.into(),
@@ -190,7 +248,12 @@ async fn note_use(sandboxes: Sandboxes, opened: Arc<Opened>) -> Infallible {
 }
 
 pub struct Opened {
+    /// Who has it open.
     by: Uuid,
+    /// Whose sandbox it is.
+    owner: Uuid,
+    /// How its owner let someone else in.
+    shared: Option<Uuid>,
     host: Uuid,
     sandbox: Uuid,
     port: u16,
@@ -204,6 +267,8 @@ impl Opened {
     fn new(by: Uuid, host: Uuid, sandbox: Uuid, port: u16) -> Self {
         Self {
             by,
+            owner: by,
+            shared: None,
             host,
             sandbox,
             port,
@@ -309,6 +374,7 @@ struct Places(Arc<Mutex<HashMap<Uuid, Weak<Semaphore>>>>);
 struct Place {
     _on_host: OwnedSemaphorePermit,
     _in_sandbox: OwnedSemaphorePermit,
+    _visiting: Option<OwnedSemaphorePermit>,
 }
 
 impl Places {
@@ -338,6 +404,18 @@ impl Places {
         Ok(Place {
             _on_host: wait(on_host, full).await?,
             _in_sandbox: in_sandbox,
+            _visiting: None,
+        })
+    }
+
+    async fn visit(&self, sandbox: Uuid) -> Result<OwnedSemaphorePermit, String> {
+        let place = timeout(
+            LONGEST_WAIT,
+            self.of(sandbox, MOST_VISITING).acquire_owned(),
+        )
+        .await;
+        place.ok().and_then(Result::ok).ok_or_else(|| {
+            "Too many people look at this preview right now. Try again in a moment.".into()
         })
     }
 }

@@ -18,6 +18,7 @@ use crate::{
     identity::SignedIn,
     opened::{Connection, NoConnection, OpenedPorts},
     sandboxes::Denied,
+    shared_previews::{Let, SharedPreviews},
     site,
     token::Token,
 };
@@ -144,6 +145,7 @@ pub fn address_of_preview(url: &Url) -> Option<Ipv4Addr> {
 #[derive(Clone)]
 pub struct Previews {
     pub addresses: Addresses,
+    pub shared: SharedPreviews,
     opened: OpenedPorts,
     /// By the sign-in of the browser that opened them.
     all: Arc<Mutex<HashMap<Uuid, Shown>>>,
@@ -219,6 +221,14 @@ struct Open {
     embedded: bool,
 }
 
+/// What someone wants to see.
+pub enum Wanted<'a> {
+    /// A port of one of their own sandboxes.
+    Own { sandbox: Uuid, port: u16 },
+    /// What a link from someone else leads to.
+    Shared(&'a Token),
+}
+
 /// A new preview.
 pub struct Preview {
     pub id: Uuid,
@@ -236,9 +246,10 @@ pub struct Target {
 }
 
 impl Previews {
-    pub fn new(opened: OpenedPorts, addresses: Addresses) -> Self {
+    pub fn new(opened: OpenedPorts, shared: SharedPreviews, addresses: Addresses) -> Self {
         Self {
             addresses,
+            shared,
             opened,
             all: Arc::default(),
         }
@@ -279,8 +290,7 @@ impl Previews {
     pub async fn open(
         &self,
         by: &SignedIn,
-        sandbox: Uuid,
-        port: u16,
+        wanted: Wanted<'_>,
         Asked {
             host,
             origin,
@@ -295,8 +305,23 @@ impl Previews {
                 "Previews need the server's address. Open the server by its IPv4 address first.",
             ));
         }
-        let opened = match self.opened.open(by, sandbox, port).await? {
-            Ok(opened) => opened,
+        let found = match wanted {
+            Wanted::Own { sandbox, port } => {
+                let opened = self.opened.open(by, sandbox, port).await?;
+                opened.map(|opened| Let {
+                    sandbox,
+                    port,
+                    opened,
+                })
+            }
+            Wanted::Shared(link) => self.shared.open(by, link).await?,
+        };
+        let Let {
+            sandbox,
+            port,
+            opened,
+        } = match found {
+            Ok(found) => found,
             Err(denied) => return Ok(Err(denied)),
         };
         let link = Token::new();

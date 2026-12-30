@@ -59,6 +59,7 @@ import { SetUpMachines } from "./pages/setup"
 import { NewSession, SessionPage, Sessions } from "./pages/sessions"
 import { AccountForLink, NotSetUp, SetUp, SignInPage, SignIns } from "./pages/sign-in"
 import { SharedTools } from "./pages/shared"
+import { SharedPreviewPage } from "./pages/shared-previews"
 import { TerminalsPage } from "./pages/terminals"
 import { Usage, UsageOfEveryone } from "./pages/usage"
 import { WaysToSignIn } from "./pages/ways"
@@ -110,6 +111,7 @@ export function App() {
         <Route path="/ai/claude" element={<NewClaudeSignIn />} />
         <Route path="/ai/claude/:id" element={<ClaudeSignInPage />} />
         <Route path="/git" element={<GitConnections />} />
+        <Route path="/shared-previews/:link" element={<SharedPreviewPage />} />
         <Route path="/shared-tools" element={<SharedTools />} />
         <Route path="/phones/add" element={<AddPhone status={status.data} />} />
         <Route path="/ways-to-sign-in" element={<WaysToSignIn username={user.username} status={status.data} />} />

@@ -205,6 +205,69 @@ test("Riley sees their site next to a session", async () => {
   await page.close()
 })
 
+test("Riley shares a preview with Alex, and takes it back", async ({ browser }) => {
+  const shop = await riley.sandbox("Shared")
+  const page = await context.newPage()
+  await page.goto(`${swarm.url}${shop}`)
+  const ports = page.getByRole("region", { name: "Ports" })
+  const dialog = page.getByRole("dialog")
+  await ports.getByRole("button", { name: "Share port 3000" }).click()
+  await expect(dialog.getByText("Anyone with an account on this server who has the link can open your site.")).toBeVisible()
+  await expect(dialog.getByText("What they submit, change or delete there happens in your sandbox.")).toBeVisible()
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: "test-results/share-preview.png" })
+  await dialog.getByRole("button", { name: "Share", exact: true }).click()
+  const link = await dialog.locator("code").innerText()
+  expect(link).toContain(`${swarm.url}/shared-previews/`)
+  await expect(dialog.getByRole("button", { name: "Stop sharing" })).toBeVisible()
+  await page.screenshot({ path: "test-results/share-preview-link.png" })
+  await dialog.getByRole("button", { name: "Done" }).click()
+
+  // Alex follows it before they sign in, and gets there all the same.
+  const { id } = await riley.send("POST", "/people", { username: "alex" })
+  const path = new URL((await riley.send("POST", `/people/${id}/link`)).link).pathname
+  const alexs = await browser.newContext({ baseURL: swarm.url, ignoreHTTPSErrors: true })
+  const alex = await alexs.newPage()
+  await alex.goto(swarm.url)
+  const password = "correct horse battery"
+  const status = await alex.evaluate(async ([path, password]) => {
+    const send = (path: string, body: object) =>
+      fetch(`/api${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+    const made = await send(path, { username: "alex", password })
+    await send("/sign-out", {})
+    return made.status
+  }, [path, password] as const)
+  expect(status).toBeLessThan(300)
+  await alex.goto(link)
+  await alex.getByRole("textbox", { name: "Username" }).fill("alex")
+  await alex.getByLabel("Password", { exact: true }).fill(password)
+  await alex.getByRole("button", { name: "Sign in", exact: true }).click()
+  await expect(alex.getByRole("heading", { name: "riley shares a preview with you" })).toBeVisible()
+  await expect(alex.getByText("A preview can reach devices in your home network more easily than a website can.")).toBeVisible()
+  await expect(alex.getByText("What you submit, change or delete there happens in their sandbox")).toBeVisible()
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/shared-preview.png", fullPage: true })
+  await alex.setViewportSize({ width: 375, height: 700 })
+  await alex.screenshot({ path: "test-results/shared-preview-phone.png", fullPage: true })
+  expect(await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  const opened = alexs.waitForEvent("page")
+  await alex.getByRole("button", { name: "Open preview" }).click()
+  const tab = await opened
+  await expect(tab.getByRole("heading", { name: "It works" })).toBeVisible({ timeout: 15_000 })
+  await expect(alex.getByText("It is open in this browser.")).toBeVisible()
+
+  await ports.getByRole("button", { name: "Port 3000 is shared" }).click()
+  await expect(dialog.getByText("The link can't be shown again.")).toBeVisible()
+  await dialog.getByRole("button", { name: "Stop sharing" }).click()
+  await expect(ports.getByRole("button", { name: "Share port 3000" })).toBeVisible()
+  await tab.reload()
+  await expect(tab.getByText("This preview isn't shared any more.")).toBeVisible()
+  await expect(alex.getByRole("heading", { name: "This link doesn't work" })).toBeVisible({ timeout: 15_000 })
+  await alex.screenshot({ path: "test-results/shared-preview-gone.png" })
+  await alexs.close()
+  await page.close()
+})
+
 test("a hostile page can't show or use a preview", async () => {
   const sandbox = await riley.sandbox("Wanted")
   const page = await context.newPage()

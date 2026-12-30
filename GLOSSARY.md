@@ -114,6 +114,9 @@ _Avoid_: Session, console
 **Preview**: A program in a **User**'s own **Sandbox**, such as a development server, that they see in their browser at an address apart from the swarm's. It is in a tab of its own, or next to the conversation of a **Session**. Opening it covers whatever listens on that port.
 _Avoid_: Tunnel, share
 
+**Shared preview**: One port of a **User**'s **Sandbox** that they let others open as a **Preview**. Whoever has the link and an account can, until the owner stops sharing or 7 days are over.
+_Avoid_: Public preview
+
 **Normal network**: What an **Administrator** can choose for a **Machine** so that its **Sandboxes** connect like any program on the **Host**, also to the home network and the **Host**. Containers and virtual machines are still kept apart from each other. **Sandboxes** that run **Directly on the host** can connect to containers there.
 _Avoid_: Open network, bridge
 
@@ -139,7 +142,7 @@ _Avoid_: Paused, suspended, hibernated
 
 **Reset**: Replacing a **Personal sandbox** with a new, empty one. **Sessions** that used the old one stay readable, but can't go on.
 
-**Private preview**: An authenticated browser view of a web service in a **Sandbox**, accessible only to its owner.
+**Private preview**: An authenticated browser view of a web service in a **Sandbox**, accessible only to its owner, unless they share it. See **Shared preview**.
 
 **Port forward**: A connection from a loopback port on a **User**'s device to a selected TCP service in their **Sandbox**.
 
