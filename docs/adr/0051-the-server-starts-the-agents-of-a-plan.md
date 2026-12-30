@@ -28,7 +28,7 @@ too.
 - **It says for each agent whether it asks before it runs something.** That begins with what Alex wants for new sessions, and Alex can change it
   there. If any of them works without asking, the plan has the text about what that means, each time, and Alex approves that too. The local
   agent can't propose it. An approval that says nothing about it means that all of them ask
-  ([ADR 0076](0076-the-server-answers-for-agents-that-work-without-asking.md)).
+  ([ADR 0074](0074-the-server-answers-for-agents-that-work-without-asking.md)).
 - **A shared tool that isn't in the plan is refused** while the plan runs. One that is still asks.
 - **The model stays** while the plan runs, because Alex approved it. If its AI connection is
   disconnected or signed out, Alex can choose another, and the plan shows both. A limit that is used

@@ -100,7 +100,7 @@ phones, and new versions of OpenCode and the swarm.
 
 - [Agents run in a container of their own](../adr/0015-agent-daemons-run-like-sandboxes.md)
 - [Agents ask before they run commands](../adr/0016-agents-ask-before-they-run-commands.md)
-- [The server answers for agents that work without asking](../adr/0076-the-server-answers-for-agents-that-work-without-asking.md)
+- [The server answers for agents that work without asking](../adr/0074-the-server-answers-for-agents-that-work-without-asking.md)
 - [Remote sessions are normal sessions in OpenCode](../adr/0042-remote-sessions-are-normal-sessions-in-opencode.md)
 - [Requests to shared models go through the server](../adr/0039-model-requests-go-through-the-server.md)
 - [Interrupted work waits for its owner](../adr/0021-interrupted-work-waits-for-its-owner.md)

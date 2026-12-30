@@ -10,7 +10,7 @@ for a project: all sessions with a sandbox of their own use the folder `/workspa
 OpenCode sees one project, and an answer in one session would count in all others.
 
 The owner of a session can also let its agent work without asking. Then the server answers for them, and all of this stays the same for
-the agent ([ADR 0076](0076-the-server-answers-for-agents-that-work-without-asking.md)).
+the agent ([ADR 0074](0074-the-server-answers-for-agents-that-work-without-asking.md)).
 
 ## Consequences
 
