@@ -191,7 +191,7 @@ Each person does this on their own computer, with macOS or Linux and [OpenCode](
 
 5. Type `/swarm` again and choose a machine. The first time, a page opens where you set up your sandbox there.
 6. Give your agents an AI, unless you use a shared model: `/swarm-add-account` copies an API key from OpenCode, and `/swarm-claude` and
-   `/swarm-chatgpt` sign in to a plan of yours.
+   `/swarm-chatgpt` sign in to a plan of yours, once for each computer.
 7. Type `/swarm` once more, choose the machine, the AI connection and a model, and tell the agent what to do.
 
 ![From /swarm to a finished task](../pictures/opencode-flow.gif)

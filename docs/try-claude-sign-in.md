@@ -13,7 +13,7 @@ You need the current version of the server and the worker, and a machine that is
 
 1. Open **AI connections** in the menu with your name, then **Sign in to Claude**.
    *You see "Before you sign in". If your machines are on several computers, you see those too.*
-2. Choose a computer if it asks, keep or change the name, and press **Continue**.
+2. Choose only one computer if it asks, keep or change the name, and press **Continue**.
    *The first time on a computer, you see how much of Claude Code has arrived. How long that
    takes depends on its connection. Then it says "Claude Code is ready".*
 3. Open **Other ways**, choose the Console account, and cancel the question.
@@ -64,6 +64,19 @@ this, because the stand-in has no server at Anthropic.
    have to know that before they sign out. Please write it down.*
 6. If one of the plans reaches its limit, look at its session.
    *It says until when, and offers no other Claude plan. Sessions with the other plan go on.*
+
+## On two computers
+
+This needs machines on two computers.
+
+1. Press **Sign in to Claude**, leave both computers chosen, and sign in on the first one.
+   *It says "Signed in", with **Go on with** and the name of the other one. That one may already be ready.*
+2. Go on, and sign in there with the same account.
+   *It asks whether that was the same account. After **Yes**, it says that you are signed in on all your computers.*
+3. Start a session on each, and send a prompt in both.
+   *Both answer.*
+4. Sign out on the second computer only.
+   *The session on the first one still answers. If it says that its login has ended, then Anthropic ends both. Please write it down.*
 
 ## Also worth a look
 

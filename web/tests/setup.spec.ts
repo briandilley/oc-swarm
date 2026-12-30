@@ -125,9 +125,11 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     swarm.download = new Promise((resolve) => (arrive = resolve))
     await containers.getByRole("link", { name: "Sign in to Claude on Linux containers" }).click()
     // One of Riley's two computers, by the names of the machines there.
-    await expect(riley.getByRole("radio")).toHaveCount(2)
-    await expect(riley.getByRole("radio", { name: "Build box and Linux containers" })).toBeChecked()
-    await expect(riley.getByRole("radio", { name: "Garage" })).toBeDisabled()
+    const computer = (name: string) => riley.getByRole("checkbox", { name, exact: true })
+    await expect(riley.getByRole("checkbox")).toHaveCount(2)
+    await expect(computer("Build box and Linux containers")).toBeChecked()
+    await expect(computer("Garage")).toBeDisabled()
+    await expect(computer("Garage")).not.toBeChecked()
     await picture("claude-sign-in-computers")
     await riley.getByRole("button", { name: "Continue" }).click()
     await expect(riley.getByRole("status")).toContainText(/ [45]\d% has arrived/, { timeout: 60_000 })
@@ -156,7 +158,7 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     // ChatGPT in the same way, for both machines at once.
     await expect(containers.getByRole("link", { name: "Sign in to ChatGPT on Linux containers" })).toBeVisible()
     await buildBox.getByRole("link", { name: "Sign in to ChatGPT on Build box" }).click()
-    await expect(riley.getByRole("radio", { name: "Build box and Linux containers" })).toBeChecked()
+    await expect(computer("Build box and Linux containers")).toBeChecked()
     await riley.getByRole("textbox", { name: "Name" }).fill("Work")
     await riley.getByRole("button", { name: "Continue" }).click()
     const toOpenAI = riley.getByRole("link", { name: "Continue with ChatGPT" })

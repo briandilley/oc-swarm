@@ -23,6 +23,8 @@ messages have none of them.
 | Sign out of the swarm and in again with the same account | It works. Look whether **Login connections** in ChatGPT then has one "OpenCode Swarm" or two. | Old entries stay there, and people can't tell them apart. |
 | Add the same account twice, under two names | OpenCode says that you already have it, and keeps one. | Both stay, because OpenAI issued another client ID. One may then end the other. |
 | Add two accounts, and use both at once | Each session uses its own. ChatGPT shows the usage at the right account. | Usage appears at the other account. Stop then, and report it. |
+| Sign in to one account on two computers | It says that both are the same, and sessions on both work. Look how many "OpenCode Swarm" **Login connections** then has. | It asks whether it is the same account although both are online, or says that it is another one. Signing in on one may also end the other. |
+| Sign out on one of them | Sessions on the other go on. | The other login has ended too. |
 | Send a prompt that reads and changes files | The agent answers and uses its tools. | "OpenAI refused this request, because ChatGPT plans don't support something in it", with the name of the field. |
 | Look at the models | They are those that the account has in ChatGPT. | Some are missing, or fail when they are used. |
 | Work on until a request is longer than 512 KB | Nothing special. From there on, requests are compressed with zstd. | Every prompt of that session fails with status 400 or 415, while new sessions work. OpenAI then doesn't take compressed requests from plans. |

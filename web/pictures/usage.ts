@@ -42,10 +42,10 @@ const LOCAL: Model = {
 
 const GREENHOUSE = "https://github.com/alex/greenhouse"
 const RECIPES = "https://github.com/alex/recipes"
-const TOWER = { machine: "Linux tower", host: "Tower" }
-const VMS = { machine: "Test VMs", host: "Tower" }
-const GARAGE = { machine: "Garage server", host: "Garage" }
-const session = (number: number, title: string, repository: string, at: { machine: string; host: string }) => ({ id: id(number), title, repository, ...at })
+const TOWER = { machine: "Linux tower" }
+const VMS = { machine: "Test VMs" }
+const GARAGE = { machine: "Garage server" }
+const session = (number: number, title: string, repository: string, at: { machine: string }) => ({ id: id(number), title, repository, ...at })
 const CHARTS = session(101, "Move the charts to a new library", GREENHOUSE, TOWER)
 const SENSORS = session(102, "Read sensors over Bluetooth", GREENHOUSE, GARAGE)
 const SEARCH = session(103, "Search recipes by ingredient", RECIPES, TOWER)
@@ -138,12 +138,12 @@ const usage: OwnUsage = {
   total: sums(WORK),
   standsOut: [
     { kind: "day", day: days[0]!.name!, tokens: tokensOf(days[0]!), usual },
-    { kind: "limit", plan: CLAUDE.connection, host: TOWER.host, until: ago(-18 * 60 - 40) },
+    { kind: "limit", plan: CLAUDE.connection, machines: [TOWER.machine, VMS.machine], until: ago(-18 * 60 - 40) },
   ],
   days: days.toSorted((a, b) => b.name!.localeCompare(a.name!)),
   models: table(WORK, ([, , { service, model }]) => ({ id: service, name: model, of: null })),
   connections: table(WORK, ([, , { service, connection }]) => ({ id: connection, name: connection, of: service })),
-  machines: table(WORK, ([, { machine, host }]) => ({ id: null, name: machine, of: host })),
+  machines: table(WORK, ([, { machine }]) => ({ id: null, name: machine, of: null })),
   repositories: table(WORK, ([, { repository }]) => ({ id: null, name: repository, of: null })),
   sessions: table(WORK, ([, { id, title }]) => ({ id, name: title, of: null })),
 }

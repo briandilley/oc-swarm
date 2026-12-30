@@ -23,6 +23,7 @@ import {
   type UsageTotals,
   useApi,
 } from "../api"
+import { inList } from "../../../plugin/src/computers"
 import { amount as number, dollars, inWords, tokensOf, type Used } from "../../../plugin/src/used"
 import { Empty, List, Loaded, Page, Section } from "../parts"
 
@@ -251,7 +252,7 @@ function Fact({ fact }: { fact: UsageFact }) {
       return `Your agents waited ${duration(fact.waited)} for your answers, and worked ${duration(fact.worked)}.`
     case "limit": {
       const until = new Date(fact.until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
-      return `${fact.plan} on ${fact.host} reached its limit. It can be used again after ${until}.`
+      return `${fact.plan}${fact.machines.length ? ` on ${inList(fact.machines)}` : ""} reached its limit. It can be used again after ${until}.`
     }
   }
 }
@@ -411,9 +412,9 @@ function Own({ usage, days }: { usage: OwnUsage; days: string }) {
       />
       <OwnTable
         title="Machines"
-        head={["Machine", "Host"]}
+        head={["Machine"]}
         rows={usage.machines}
-        cells={({ id, name, of }) => (id ? [DELETED, "–"] : [name, of ?? "Removed"])}
+        cells={({ id, name }) => [id ? DELETED : name]}
       />
       <OwnTable
         title="Repositories"

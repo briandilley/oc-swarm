@@ -8,6 +8,7 @@ import { Link } from "react-router"
 import { type Affected, type ClaudePlan, client, type Machine, request, type Sandbox, type Session, useApi, useChange } from "../api"
 import { DIRECTLY } from "../network"
 import { bytes, confirm, Empty, Gauge, List, Loaded, NameForm, openForm, Section, Trouble, When } from "../parts"
+import { on } from "./plan-sign-in"
 
 const STATES: Record<Sandbox["state"], { label: string; color: string; changing?: boolean }> = {
   starting: { label: "Starting", color: "blue", changing: true },
@@ -495,7 +496,7 @@ export function GoesAway(props: {
 
 async function signOutOf(plans: ClaudePlan[]) {
   try {
-    await Promise.all(plans.map(({ id }) => request("DELETE", `/claude-plans/${id}`)))
+    await Promise.all(plans.map(({ id, machines }) => request("DELETE", `/claude-plans/${id}${on(machines[0]?.id)}`)))
   } catch (error) {
     notifications.show({
       color: "red",

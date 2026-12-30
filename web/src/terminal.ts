@@ -156,7 +156,7 @@ export class Connection {
     try {
       const size = this.screen.size()
       const show = { size, page: this.page, again: this.again, have: this.place }
-      const response = await open("POST", `${this.path}/show`, show, connection.signal)
+      const response = await open("POST", this.path.replace(/\?|$/, "/show$&"), show, connection.signal)
       for await (const events of batches<Event>(response)) {
         clearTimeout(silence)
         silence = setTimeout(stop, SILENCE)

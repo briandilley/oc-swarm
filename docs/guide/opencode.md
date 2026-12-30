@@ -59,8 +59,8 @@ starts. Delete the lines that you don't want.
 `/swarm` lists your machines and your remote sessions, first those that need you. Type to search. A machine that you haven't set up
 yet says **Set up**, and choosing it opens the web page for that. You do it once for each machine.
 
-**Choose a machine to start a session there,** then an AI connection and a model. If a Claude plan needs you to sign in, the list
-says so, and choosing it opens the right page.
+**Choose a machine to start a session there,** then an AI connection and a model. If you aren't signed in to one of your plans there, the list
+says so. Choosing a ChatGPT plan signs you in right away and goes on. Choosing a Claude plan opens the right page.
 
 **Check what it will work on.** The agent gets a fresh copy of your repository, not the folder on your laptop. Before anything starts,
 OpenCode shows which repository and branch it suggests, and warns you about changes you haven't committed or pushed yet. Commit and push
@@ -157,7 +157,8 @@ answer, nothing is sent. If the agent is still working, it finishes with the mod
 
 To add an account, see [AI connections](ai.md). `/swarm-add-account` copies an API key that you saved in OpenCode to the server, which keeps it encrypted until
 you disconnect it there. Your account in OpenCode stays as it is. Sign-ins to plans can't be copied. `/swarm-claude` and `/swarm-chatgpt` show
-your own Claude and ChatGPT plans, and sign you in to another one.
+your own Claude and ChatGPT plans with the computers where you are signed in, and sign you in to another one or
+[on another computer](ai.md#the-same-plan-on-several-computers).
 
 ## Let an agent work without asking
 
@@ -333,7 +334,7 @@ choose another model.
 | `/swarm-ports` | Use a port of your sandbox on this computer |
 | `/swarm-add-account` | Copy an API key to the swarm |
 | `/swarm-claude` | Your Claude plans: see where you are signed in, add one, sign in again or sign out |
-| `/swarm-chatgpt` | Sign in to your ChatGPT plan for remote agents |
+| `/swarm-chatgpt` | Your ChatGPT accounts: see where you are signed in, add one, or sign in on another computer |
 | `/swarm-sign-out` | Disconnect this computer |
 | `/models`, `/diff`, `/new` | OpenCode's own. The first two also work for remote sessions |
 

@@ -350,6 +350,8 @@ the [research with the design](research/shared-models.md).
 - Let people have several plans, also on one host, each with a name they choose. A session uses
   exactly the one that its owner chose, and so do its subagents. A limit, an ended login or
   signing out of one changes nothing about the others.
+- A plan has one name for all of the person's computers, with a login on each. They sign in on each, can stop at any point
+  and go on later. A session only ever uses the login on its own host. Nobody compares Claude accounts, so ask the person.
 - Leave the login under Claude Code's control. Never collect, copy, synchronize or proxy it.
   Keep it out of sandboxes, the server, history, logs and agent context. Whatever shows
   Claude Code's sign-in must not record it.
@@ -367,8 +369,9 @@ the [research with the design](research/shared-models.md).
 - Delete a login when its owner signs out or loses access to the host's machines.
 
 See [ADR 0023](adr/0023-claude-plans-stay-in-the-agent-daemon.md),
-[ADR 0037](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md) and
-[ADR 0049](adr/0049-each-claude-plan-has-a-folder-of-its-own.md).
+[ADR 0037](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md),
+[ADR 0049](adr/0049-each-claude-plan-has-a-folder-of-its-own.md) and
+[ADR 0075](adr/0075-a-plan-has-a-login-on-each-computer.md).
 
 #### ChatGPT plans
 
@@ -382,6 +385,8 @@ See [ADR 0023](adr/0023-claude-plans-stay-in-the-agent-daemon.md),
   server, devices, history, logs and agent context.
 - Let people have several accounts, also on one host, each with a name they choose. A session
   uses exactly the one that its owner chose, and so do its subagents.
+- An account has one name for all of the person's computers, like a Claude plan. Their agent daemons check that it is the same one on
+  each, and the server never keeps anything about that. Ask the person if the daemons can't tell.
 - Never choose or change an account automatically. At a limit, the session says so and waits,
   without mentioning another account or connection. It never keeps its owner from trying again.
 - Let people sign in from OpenCode, also without a browser on the same computer, and on the web page, also on a phone. Check that the
@@ -391,7 +396,8 @@ See [ADR 0023](adr/0023-claude-plans-stay-in-the-agent-daemon.md),
 - Delete a login when its owner loses access to the host's machines.
 - Count the tokens of a plan without a cost.
 
-See [ADR 0033](adr/0033-chatgpt-plans-are-each-persons-own-decision.md), and
+See [ADR 0033](adr/0033-chatgpt-plans-are-each-persons-own-decision.md),
+[ADR 0075](adr/0075-a-plan-has-a-login-on-each-computer.md) and
 [what a real plan still has to show](research/chatgpt-plan-first-try.md).
 
 Provider references: [OpenAI's terms for signing in with ChatGPT](https://openai.com/policies/sign-in-with-chatgpt-terms),

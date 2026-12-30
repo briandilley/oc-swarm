@@ -576,6 +576,7 @@ const both = {
   "GET /ai-connections": aiConnections,
   "GET /claude-plans": claudePlans,
   "GET /chatgpt-plans": chatgptPlans,
+  "GET /chatgpt-sign-outs": [],
   "GET /agent-models": agentModels,
   [`GET /ai-connections/${WORK_KEY}/models`]: [{ id: "mistralai/devstral-medium", name: "Mistral: Devstral Medium" }] satisfies Model[],
   [`GET /ai-connections/${SHARED}/models`]: sharedModels,
@@ -628,5 +629,12 @@ export const signingIn: Record<string, unknown> = {
       code_challenge: secret("challenge"),
     })}`,
   },
+}
+/** Riley with machines on two computers, and a plan that isn't on both yet. */
+const onTower = machines.filter(({ id }) => id !== GARAGE)
+export const twoComputers: Record<string, unknown> = {
+  ...riley,
+  "GET /machines": machines.map((one) => (one.id === GARAGE ? one : { ...one, computer: TOWER })),
+  "GET /claude-plans": claudePlans.map((plan) => ({ ...plan, machines: onTower.map(({ id, name }) => ({ id, name })) })),
 }
 export const alex: Record<string, unknown> = { ...both, "GET /status": status("alex", true) }

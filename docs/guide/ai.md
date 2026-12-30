@@ -45,7 +45,7 @@ If it was a real key, revoke it at the service first, because the server then st
 You can use your own Claude plan, such as Pro or Max, on every machine
 that you may use. Nobody has to allow that. Run `/swarm-claude` in [OpenCode](opencode.md). It shows your plans and where you
 are signed in. To add one, give it a name, and the page for signing in opens. On the web page, press **Sign in to Claude** under
-**AI connections**. If you have machines on several computers, both ask which one you mean.
+**AI connections**. If you have machines on several computers, see [the same plan on several computers](#the-same-plan-on-several-computers).
 
 Claude Code itself asks you on that page, also on a phone: you open its link, approve, and paste the code
 that you get. You can leave the page and come back, and have 15 minutes each time. OpenCode says when it worked, also if you went on
@@ -65,13 +65,13 @@ Code isn't part of this project.
 
 **At a limit,** you can choose an API key or a ChatGPT plan, but no other Claude plan. `/swarm-claude` and **AI connections** show where you are
 signed in, and let you sign out. This stops your agents that use the plan there, and deletes its
-login with everything that Claude Code kept. Your other plans stay signed in.
+login with everything that Claude Code kept. Your other plans and computers stay signed in.
 
 ## Your ChatGPT plan
 
 You can use your own ChatGPT plan too, on every machine that you may use. Run `/swarm-chatgpt` in
 [OpenCode](opencode.md). It shows OpenAI's rules, asks for a name for the account, and opens OpenAI's page in your browser. If you
-have machines on several computers, it first asks which one you mean. Before you sign in, know that:
+have machines on several computers, see [the same plan on several computers](#the-same-plan-on-several-computers). Before you sign in, know that:
 
 - The account has to be your own, and only you may use it.
 - OpenAI's [terms](https://openai.com/policies/sign-in-with-chatgpt-terms) only allow this on your
@@ -98,8 +98,36 @@ of the last page in the same way, and paste it into OpenCode.
 
 **At a limit,** the session says so and waits. OpenAI doesn't say until when, so send your prompt again
 later. **AI connections** shows your accounts, and lets you rename them and sign out. That stops
-your agents that use the account, ends the login at OpenAI and deletes it on that computer. If OpenAI
+your agents that use the account on that computer, ends the login at OpenAI and deletes it. If OpenAI
 doesn't confirm it, the page says where to end the login in ChatGPT. Signing a computer out of the swarm doesn't end it.
+
+## The same plan on several computers
+
+A plan has one name, and you sign in to it once on each computer where you want to use it. A computer is called by your
+machines there, such as "Linux tower and Build box". Your logins are never copied from one to another.
+
+**For ChatGPT, `/swarm-chatgpt` leads you through all of them,** one after the other, with **Go on with …** in between. Press **Finish later**
+at any time. What is done stays, and you can choose the account again later to sign in on another one. For Claude, the page that
+`/swarm-claude` opens does the same.
+
+**On the web page,** choose the computers under **Where do you want to use it?** A list at the top then shows which are done. If one can't be
+used right now, press **Skip this computer**. **AI connections** has a line for each computer, with **Sign in** or **Sign out**.
+
+![A plan with a line for each computer](../pictures/ai-computers.png)
+
+**Use the same account everywhere:**
+
+- **ChatGPT:** your agents on the other computer check it. If it's another account, nothing is saved. If they can't tell, such as when that
+  computer is offline, you are asked.
+- **Claude:** nobody can see which account you used, so the page asks you.
+
+If it was another account after all, choose **No, sign out here**, or **Make it an account of its own**. It then gets its own name, and your
+sessions on that computer go on with it.
+
+**Each session uses the login on its own computer.** If one ends, only the sessions there stop. If you choose a machine where a plan isn't signed
+in, `/swarm` still offers it, and signs you in first. Your agents can't sign in for you. They tell you which plan needs it.
+
+To end all logins of a plan at once, choose **Sign out everywhere** in its menu under **AI connections**.
 
 ## Shared local models
 

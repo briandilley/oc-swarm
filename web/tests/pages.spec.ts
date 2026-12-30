@@ -3678,10 +3678,13 @@ test("Riley uses their own Claude plan", async () => {
   await expect(riley.getByRole("status")).toContainText("Your agents on Linux containers can use Team now.", { timeout: 60_000 })
   await riley.getByRole("link", { name: "Back to AI connections" }).click()
   await expect(plan.getByText("Signed in", { exact: true })).toHaveCount(2)
-  await choose(plan, "Rename Team")
+  await choose(plan, "More for Team")
+  // Riley has it on one computer, so there is nothing else to end.
+  await expect(riley.getByRole("menuitem")).toHaveCount(1)
+  await riley.getByRole("menuitem", { name: "Rename" }).click()
   await dialog(riley).getByRole("textbox", { name: "Name" }).fill("Team plan")
   await dialog(riley).getByRole("button", { name: "Save" }).click()
-  await expect(plan.getByRole("cell", { name: "Team plan", exact: true })).toBeVisible()
+  await expect(plan.getByText("Team plan", { exact: true })).toBeVisible()
   await expect(dialog(riley)).toHaveCount(0)
   /** Pictures on a computer and a phone, in light and dark mode. */
   const pictures = async (name: string, prepare = async () => {}) => {
@@ -3772,7 +3775,7 @@ test("Riley uses their own Claude plan", async () => {
     await choose(plan, `Sign out of ${name}`)
     await expect(dialog(riley)).toContainText("This also deletes its login")
     await dialog(riley).getByRole("button", { name: "Sign out" }).click()
-    await expect(plan.getByRole("cell", { name, exact: true })).toHaveCount(0, { timeout: 60_000 })
+    await expect(plan.getByText(name, { exact: true })).toHaveCount(0, { timeout: 60_000 })
   }
   await expect(plan).toContainText("You aren't signed in to Claude anywhere.", { timeout: 60_000 })
   // Where the next tests go on.
@@ -3821,7 +3824,7 @@ test("Riley uses their own ChatGPT accounts", async () => {
 
   // Someone who changes their mind leaves nothing behind, also after a reload.
   await press(riley, "Continue")
-  await expect(riley).toHaveURL(/\/ai\/chatgpt\/[0-9a-f-]{36}$/)
+  await expect(riley).toHaveURL(/\/ai\/chatgpt\/[0-9a-f-]{36}\?machine=[0-9a-f-]{36}$/)
   await riley.reload()
   await press(riley, "Cancel")
   await heading(riley, "AI connections")
@@ -3955,7 +3958,8 @@ test("Riley uses their own ChatGPT accounts", async () => {
   await expect(replies.last()).toHaveText("riley-work heard: Hello whales", { timeout: 60_000 })
 
   await riley.goto("/ai")
-  await choose(accounts, "Rename Work account")
+  await choose(accounts, "More for Work account")
+  await riley.getByRole("menuitem", { name: "Rename" }).click()
   await fill(riley, "Name", "Office", "Save")
   const office = accounts.getByRole("row", { name: /^Office/ })
   await expect(office).toContainText("Signed in")

@@ -2,12 +2,14 @@ import { Alert, Button, Checkbox, Divider, Group, Loader, Stack, Text } from "@m
 import { type ReactNode, useEffect, useState } from "react"
 import { Link, useSearchParams } from "react-router"
 
-import { type ChatgptPlan, type ClaudePlan, client, type GitConnection, type Machine, request, type Sandbox, useApi } from "../api"
+import { inList, type PlanOf, plansOf } from "../../../plugin/src/computers"
+import { CHATGPT_PLANS, type ChatgptPlan, CLAUDE_PLANS, type ClaudePlan, client, type GitConnection, type Machine, request, type Sandbox, useApi } from "../api"
 import { DIRECTLY } from "../network"
 import { Empty, Loaded, openForm, Page, Section, Setting } from "../parts"
-import { AccountState, FIRST_NAME, PlanState } from "./ai"
+import { AccountState, PlanState } from "./ai"
 import { GitSwitch, nameOf, whatItReaches } from "./git"
 import { OtherSignIns } from "./logins"
+import { CHATGPT, CLAUDE, signInAt } from "./plan-sign-in"
 import { GoesAway, RunButton, SandboxState } from "./sandboxes"
 
 /** Where people get their machines ready, once for each. Everything they see here comes from the
@@ -15,8 +17,8 @@ import { GoesAway, RunButton, SandboxState } from "./sandboxes"
 export function SetUpMachines() {
   const machines = useApi<Machine[]>("/machines", 2)
   const sandboxes = useApi<Sandbox[]>("/sandboxes", 2)
-  const plans = useApi<ClaudePlan[]>("/claude-plans", 2)
-  const accounts = useApi<ChatgptPlan[]>("/chatgpt-plans", 2)
+  const plans = useApi<ClaudePlan[]>(CLAUDE_PLANS, 2)
+  const accounts = useApi<ChatgptPlan[]>(CHATGPT_PLANS, 2)
   const git = useApi<GitConnection[]>("/git-connections")
   return (
     <Page
@@ -143,6 +145,7 @@ type CardProps = {
 /** What is done and what is left on one machine. Logins for AI count for all sandboxes there. */
 function Card({ machine, machines, sandboxes, plans, accounts, git }: CardProps) {
   const here = plans.filter((plan) => worksOn(plan, machine))
+  const elsewhere = notOn(plans, machine)
   // A login that nothing else here needs would stay on that computer without being noticed.
   const others = machines.filter((one) => one.id !== machine.id && isSetUp(one))
   const unneeded = here.filter((plan) => plan.login && !plan.signingOut && !others.some((one) => worksOn(plan, one)))
@@ -154,22 +157,29 @@ function Card({ machine, machines, sandboxes, plans, accounts, git }: CardProps)
         <Setting title="Claude plan" about={machine.noAgents}>
           {null}
         </Setting>
-      ) : here.length === 0 ? (
+      ) : here.length + elsewhere.length === 0 ? (
         <Claude about="Your own plan, such as Pro or Max. You sign in once for each computer, for all your machines there. You can skip this and do it later.">
           <Text size="sm">Not signed in</Text>
           <SignIn to={`/ai/claude?machine=${machine.id}&from=set-up`} machine={machine} />
         </Claude>
       ) : (
-        here.map((plan) => (
-          <Claude key={plan.id} name={plan.name} about={onceFor(plan, machine)}>
-            <div style={{ maxWidth: 320 }}>
-              <PlanState plan={plan} />
-            </div>
-            {!plan.signedIn && !plan.signingOut && <SignIn to={`/ai/claude/${plan.id}?from=set-up`} name={plan.name} machine={machine} />}
-          </Claude>
-        ))
+        <>
+          {here.map((plan) => (
+            <Claude key={plan.id} name={plan.name} about={onceFor(plan, machine)}>
+              <div style={{ maxWidth: 320 }}>
+                <PlanState plan={plan} />
+              </div>
+              {!plan.signedIn && !plan.signingOut && <SignIn to={signInAt(CLAUDE, plan.id, machine.id, [], "set-up")} name={plan.name} machine={machine} />}
+            </Claude>
+          ))}
+          {elsewhere.map((plan) => (
+            <Claude key={plan.id} name={plan.name} about={onlyAt(plan)}>
+              <SignIn to={signInAt(CLAUDE, plan.id, machine.id, [], "set-up")} name={plan.name} machine={machine} />
+            </Claude>
+          ))}
+        </>
       )}
-      {accounts && <Chatgpt accounts={accounts.filter((plan) => worksOn(plan, machine))} machine={machine} />}
+      {accounts && <Chatgpt accounts={accounts} machine={machine} />}
     </>
   )
   return (
@@ -255,8 +265,10 @@ function State({ title, about, sandbox, machine, children }: StateProps) {
 
 /** People can have several, and add more under AI connections. */
 function Chatgpt({ accounts, machine }: { accounts: ChatgptPlan[]; machine: Machine }) {
-  if (accounts.length === 0 && machine.noAgents) return null
-  if (accounts.length === 0)
+  const here = accounts.filter((plan) => worksOn(plan, machine))
+  const elsewhere = machine.noAgents ? [] : notOn(accounts, machine)
+  if (here.length + elsewhere.length === 0 && machine.noAgents) return null
+  if (here.length + elsewhere.length === 0)
     return (
       <Setting
         title="ChatGPT plan"
@@ -268,16 +280,25 @@ function Chatgpt({ accounts, machine }: { accounts: ChatgptPlan[]; machine: Mach
         </Group>
       </Setting>
     )
-  return accounts.map((plan) => (
-    <Setting key={plan.id} title={`ChatGPT plan: ${plan.name}`} about={onceFor(plan, machine)}>
-      <Group gap="sm">
-        <div style={{ maxWidth: 320, overflowWrap: "anywhere" }}>
-          <AccountState plan={plan} />
-        </div>
-        {!plan.signedIn && !plan.signingOut && <SignIn to={`/ai/chatgpt/${plan.id}?from=set-up`} name={plan.name} machine={machine} />}
-      </Group>
-    </Setting>
-  ))
+  return (
+    <>
+      {here.map((plan) => (
+        <Setting key={plan.id} title={`ChatGPT plan: ${plan.name}`} about={onceFor(plan, machine)}>
+          <Group gap="sm">
+            <div style={{ maxWidth: 320, overflowWrap: "anywhere" }}>
+              <AccountState plan={plan} />
+            </div>
+            {!plan.signedIn && !plan.signingOut && <SignIn to={signInAt(CHATGPT, plan.id, machine.id, [], "set-up")} name={plan.name} machine={machine} />}
+          </Group>
+        </Setting>
+      ))}
+      {elsewhere.map((plan) => (
+        <Setting key={plan.id} title={`ChatGPT plan: ${plan.name}`} about={onlyAt(plan)}>
+          <SignIn to={signInAt(CHATGPT, plan.id, machine.id, [], "set-up")} name={plan.name} machine={machine} />
+        </Setting>
+      ))}
+    </>
+  )
 }
 
 /** One connection serves all machines, and each sandbox may use it or not. */
@@ -328,6 +349,13 @@ function GitHub({ git, sandbox, place }: { git: GitConnection[]; sandbox: Sandbo
 type Plan = ClaudePlan | ChatgptPlan
 const worksOn = (plan: Plan, machine: Machine) => plan.machines.some(({ id }) => id === machine.id)
 
+/** Those that the person is signed in to on other computers, but not on that of this machine. */
+const notOn = <One extends Plan>(all: One[], machine: Machine) =>
+  plansOf(all).filter(({ logins }) => logins.some(({ signedIn }) => signedIn) && !logins.some((plan) => worksOn(plan, machine)))
+
+const onlyAt = ({ logins }: PlanOf<Plan>) =>
+  `Not signed in on this computer. Signed in on ${inList(logins.filter(({ signedIn }) => signedIn).flatMap(({ machines }) => machines.map(({ name }) => name)))}.`
+
 function onceFor(plan: Plan, machine: Machine) {
   const others = plan.machines.filter(({ id }) => id !== machine.id).map(({ name }) => name)
   return `Once for this computer.${others.length ? ` Also counts for: ${others.join(", ")}.` : ""} The login stays with your agents there, and not in your sandbox.`
@@ -335,7 +363,7 @@ function onceFor(plan: Plan, machine: Machine) {
 
 /** People can have several, and add more under AI connections. */
 const Claude = ({ name, about, children }: { name?: string; about: string; children: ReactNode }) => (
-  <Setting title={name && name !== FIRST_NAME ? `Claude plan: ${name}` : "Claude plan"} about={about}>
+  <Setting title={name && name !== CLAUDE.firstName ? `Claude plan: ${name}` : "Claude plan"} about={about}>
     <Group gap="sm">{children}</Group>
   </Setting>
 )

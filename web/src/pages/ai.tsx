@@ -6,12 +6,15 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 
 import { DISCONNECT, PRIVACY, RULES, TERMS } from "../../../plugin/src/chatgpt"
-import { inList, leaving } from "../../../plugin/src/computers"
+import { type Computer, computersOf, computersWithout, inList, leaving, type PlanOf, plansOf } from "../../../plugin/src/computers"
 import {
   type AiConnection,
+  CHATGPT_PLANS,
   type ChatgptPlan,
+  CLAUDE_PLANS,
   type ClaudePlan,
   client,
+  type Machine,
   type Provider,
   request,
   type UnconfirmedSignOut,
@@ -19,6 +22,7 @@ import {
   useChange,
 } from "../api"
 import { confirm, Empty, List, Loaded, NameForm, openForm, Page, Section, When } from "../parts"
+import { CHATGPT, CLAUDE, on, type Service, signInAt } from "./plan-sign-in"
 
 const PROVIDERS: { value: Provider; label: string; keys?: string }[] = [
   { value: "anthropic", label: "Anthropic", keys: "platform.claude.com" },
@@ -38,8 +42,10 @@ const find = (provider: Provider) => PROVIDERS.find(({ value }) => value === pro
 
 export function AiConnections() {
   const connections = useApi<AiConnection[]>("/ai-connections", 30)
-  const plans = useApi<ClaudePlan[]>("/claude-plans", 5)
-  const accounts = useApi<ChatgptPlan[]>("/chatgpt-plans", 5)
+  const plans = useApi<ClaudePlan[]>(CLAUDE_PLANS, 5)
+  const accounts = useApi<ChatgptPlan[]>(CHATGPT_PLANS, 5)
+  const machines = useApi<Machine[]>("/machines", 30)
+  const computers = computersOf(machines.data ?? [])
   const unconfirmed = useApi<UnconfirmedSignOut[]>("/chatgpt-sign-outs", 5)
   const [added, setAdded] = useState<string>()
   return (
@@ -91,9 +97,14 @@ export function AiConnections() {
           {plans.data.length === 0 ? (
             <Empty>You aren't signed in to Claude anywhere.</Empty>
           ) : (
-            <List head={["Name", "Machines", "Status", ""]} minWidth={560}>
-              {plans.data.map((plan) => (
-                <Plan key={plan.id} plan={plan} />
+            <List head={["Name", "Machines", ""]} minWidth={300}>
+              {plansOf(plans.data).map((plan) => (
+                <Plan
+                  key={plan.id}
+                  {...{ service: CLAUDE, plan, computers }}
+                  state={(plan) => <PlanState plan={plan} />}
+                  end={(plan, where) => <SignOutOfClaude plan={plan} where={where} />}
+                />
               ))}
             </List>
           )}
@@ -112,9 +123,14 @@ export function AiConnections() {
           {accounts.data.length === 0 ? (
             <Empty>You aren't signed in to ChatGPT anywhere.</Empty>
           ) : (
-            <List head={["Name", "Machines", "Status", ""]} minWidth={560}>
-              {accounts.data.map((plan) => (
-                <Account key={plan.id} plan={plan} />
+            <List head={["Name", "Machines", ""]} minWidth={300}>
+              {plansOf(accounts.data).map((plan) => (
+                <Plan
+                  key={plan.id}
+                  {...{ service: CHATGPT, plan, computers }}
+                  state={(plan) => <AccountState plan={plan} />}
+                  end={(plan, where) => <SignOutOfChatgpt plan={plan} where={where} />}
+                />
               ))}
             </List>
           )}
@@ -210,49 +226,150 @@ export function AccountState({ plan }: { plan: ChatgptPlan }) {
   )
 }
 
-function Account({ plan }: { plan: ChatgptPlan }) {
-  const { name } = plan
-  const signOut = useChange(() => request("DELETE", `/chatgpt-plans/${plan.id}`))
+/** Signs out on one computer, or removes what nobody signed in to. `where` is set if the plan is on several. */
+function SignOutOfChatgpt({ plan, where }: { plan: ChatgptPlan; where: string }) {
+  const { name, signedIn } = plan
+  const signOut = useChange(() => request("DELETE", `/chatgpt-plans/${plan.id}${on(plan.machines[0]?.id)}`))
   return (
-    <Table.Tr>
-      <Table.Td style={{ overflowWrap: "anywhere" }}>{name}</Table.Td>
-      <Table.Td style={{ overflowWrap: "anywhere" }}>{machinesOf(plan) || "None that you can use"}</Table.Td>
-      <Table.Td maw={320}>
-        <AccountState plan={plan} />
+    <Button
+      size="xs"
+      variant="default"
+      aria-label={`${signedIn ? "Sign out of" : "Remove"} ${name}${where && ` on ${where}`}`}
+      loading={signOut.isPending}
+      onClick={() =>
+        signedIn
+          ? confirm({
+              title: `Sign out of ${name}${where && ` on ${where}`}?`,
+              text: `Agents that use this account ${where ? "there " : ""}stop, and what they were doing isn't finished. You can choose another AI connection for their sessions. This ends your login at OpenAI and deletes it on that computer.${where && " You stay signed in on your other computers."}`,
+              action: "Sign out",
+              run: () => signOut.mutate(),
+            })
+          : signOut.mutate()
+      }
+    >
+      {signedIn ? "Sign out" : "Remove"}
+    </Button>
+  )
+}
+
+/** Both kinds of plans say this about a computer. */
+type AnyPlan = ClaudePlan | ChatgptPlan
+
+type PlanProps<One> = {
+  service: Service
+  plan: PlanOf<One>
+  computers: Computer<Machine>[]
+  state: (login: One) => ReactNode
+  end: (login: One, where: string) => ReactNode
+}
+
+/** A plan with a line for each of the person's computers. */
+function Plan<One extends AnyPlan>({ service, plan, computers, state, end }: PlanProps<One>) {
+  const { id, name, logins } = plan
+  // Nothing new begins with one that is on its way out.
+  const without = logins.some(({ signingOut }) => !signingOut) ? computersWithout(plan, computers) : []
+  const lines = logins.length + without.length
+  const signIn = (machine: string | undefined, where: string, goesOn = false) => (
+    <Button
+      size="xs"
+      component={Link}
+      to={signInAt(service, id, machine)}
+      aria-label={`${goesOn ? "Go on with" : "Sign in to"} ${name}${lines > 1 ? ` on ${where}` : ""}`}
+    >
+      {goesOn ? "Go on" : "Sign in"}
+    </Button>
+  )
+  const line = (key: string, first: boolean, where: string, status: ReactNode, buttons: ReactNode) => (
+    <Table.Tr key={key}>
+      {first && (
+        <Table.Td rowSpan={lines} style={{ overflowWrap: "anywhere", verticalAlign: "top" }}>
+          <Group gap="xs">
+            {name}
+            <MoreFor service={service} plan={plan} />
+          </Group>
+        </Table.Td>
+      )}
+      <Table.Td maw={420} style={{ overflowWrap: "anywhere" }}>
+        <Text size="sm" mb={4}>
+          {where || "None that you can use"}
+        </Text>
+        {status}
       </Table.Td>
       <Table.Td>
-        <Group gap="xs" justify="flex-end" wrap="nowrap">
-          {!plan.signedIn && !plan.signingOut && (
-            <Button size="xs" component={Link} to={`/ai/chatgpt/${plan.id}`} aria-label={`${isUnfinished(plan) ? "Go on with" : "Sign in to"} ${name}`}>
-              {isUnfinished(plan) ? "Go on" : "Sign in"}
-            </Button>
-          )}
-          <Button size="xs" variant="default" aria-label={`Rename ${name}`} onClick={() => rename(plan)}>
-            Rename
-          </Button>
-          {!plan.signingOut && (
-            <Button
-              size="xs"
-              variant="default"
-              aria-label={`${plan.signedIn ? "Sign out of" : "Remove"} ${name}`}
-              loading={signOut.isPending}
-              onClick={() =>
-                plan.signedIn
-                  ? confirm({
-                      title: `Sign out of ${name}?`,
-                      text: "Agents that use this account stop, and what they were doing isn't finished. You can choose another AI connection for their sessions. This ends your login at OpenAI and deletes it on that computer.",
-                      action: "Sign out",
-                      run: () => signOut.mutate(),
-                    })
-                  : signOut.mutate()
-              }
-            >
-              {plan.signedIn ? "Sign out" : "Remove"}
-            </Button>
-          )}
+        <Group gap="xs" justify="flex-end">
+          {buttons}
         </Group>
       </Table.Td>
     </Table.Tr>
+  )
+  return (
+    <>
+      {logins.map((login, n) => {
+        const where = machinesOf(login)
+        const [machine] = login.machines
+        return line(
+          machine?.id ?? `gone ${n}`,
+          n === 0,
+          where,
+          state(login),
+          <>
+            {!login.signedIn && !login.signingOut && machine && signIn(machine.id, where, "limited" in login && Boolean(isUnfinished(login)))}
+            {!login.signingOut && end(login, lines > 1 ? where : "")}
+          </>,
+        )
+      })}
+      {without.map(({ id, name: where, machines }) => {
+        const usable = machines.find(({ state, noAgents }) => state !== "offline" && !noAgents)
+        const offline = machines.every(({ state }) => state === "offline")
+        const status = (
+          <Badge variant="light" color="gray">
+            Not signed in
+          </Badge>
+        )
+        const why = (
+          <Text size="sm" c="dimmed">
+            {offline ? "Offline" : machines[0]?.noAgents}
+          </Text>
+        )
+        return line(id, false, where, status, usable ? signIn(usable.id, where) : why)
+      })}
+    </>
+  )
+}
+
+/** What counts for a plan on all computers. */
+function MoreFor({ service, plan }: { service: Service; plan: PlanOf<AnyPlan> }) {
+  const { id, name, logins } = plan
+  const there = logins.filter(({ signingOut }) => !signingOut)
+  const signOut = useChange(() =>
+    Promise.all(there.map(({ machines }) => request("DELETE", `${service.path}/${id}${on(machines[0]?.id)}`))),
+  )
+  return (
+    <Menu position="bottom-start">
+      <Menu.Target>
+        <Button size="xs" variant="default" px={8} aria-label={`More for ${name}`} loading={signOut.isPending}>
+          <IconDots size={16} />
+        </Button>
+      </Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Item onClick={() => rename(plan)}>Rename</Menu.Item>
+        {there.length > 1 && (
+          <Menu.Item
+            color="red"
+            onClick={() =>
+              confirm({
+                title: `Sign out of ${name} everywhere?`,
+                text: `Agents that use it stop on all your computers, and what they were doing isn't finished. You can choose another AI connection for their sessions. This deletes your logins on ${inList(there.flatMap(({ machines }) => machines.map(({ name }) => name)))}${service === CLAUDE ? ", with everything else that Claude Code kept for them." : ", and ends them at OpenAI."}`,
+                action: "Sign out everywhere",
+                run: () => signOut.mutate(),
+              })
+            }
+          >
+            Sign out everywhere
+          </Menu.Item>
+        )}
+      </Menu.Dropdown>
+    </Menu>
   )
 }
 
@@ -332,45 +449,18 @@ export function PlanState({ plan }: { plan: ClaudePlan }) {
   )
 }
 
-function Plan({ plan }: { plan: ClaudePlan }) {
-  const { name } = plan
-  return (
-    <Table.Tr>
-      <Table.Td style={{ overflowWrap: "anywhere" }}>{name}</Table.Td>
-      <Table.Td style={{ overflowWrap: "anywhere" }}>{machinesOf(plan) || "None that you can use"}</Table.Td>
-      <Table.Td maw={320}>
-        <PlanState plan={plan} />
-      </Table.Td>
-      <Table.Td>
-        <Group gap="xs" justify="flex-end" wrap="nowrap">
-          {!plan.signedIn && !plan.signingOut && (
-            <Button size="xs" component={Link} to={`/ai/claude/${plan.id}`} aria-label={`Sign in to ${name}`}>
-              Sign in
-            </Button>
-          )}
-          <Button size="xs" variant="default" aria-label={`Rename ${name}`} onClick={() => rename(plan)}>
-            Rename
-          </Button>
-          {!plan.signingOut && <SignOutOfClaude plan={plan} />}
-        </Group>
-      </Table.Td>
-    </Table.Tr>
-  )
-}
-
-/** What people see for a plan that they never named. */
-export const FIRST_NAME = "Your Claude plan"
 export const machinesOf = (plan: { machines: { name: string }[] }) => inList(plan.machines.map(({ name }) => name))
 
-/** Signs out, or gives up a sign-in that has no login yet. */
-export function SignOutOfClaude({ plan }: { plan: ClaudePlan }) {
-  const signOut = useChange(() => request("DELETE", `/claude-plans/${plan.id}`))
+/** Signs out on one computer, or gives up a sign-in that has no login yet. `where` is set if the plan is on several. */
+export function SignOutOfClaude({ plan, where = "" }: { plan: ClaudePlan; where?: string }) {
+  const signOut = useChange(() => request("DELETE", `/claude-plans/${plan.id}${on(plan.machines[0]?.id)}`))
+  const there = where && ` on ${where}`
   if (!plan.login)
     return (
       <Button
         size="xs"
         variant="default"
-        aria-label={`Cancel signing in to ${plan.name}`}
+        aria-label={`Cancel signing in to ${plan.name}${there}`}
         loading={signOut.isPending}
         onClick={() => signOut.mutate()}
       >
@@ -381,12 +471,12 @@ export function SignOutOfClaude({ plan }: { plan: ClaudePlan }) {
     <Button
       size="xs"
       variant="default"
-      aria-label={`Sign out of ${plan.name}`}
+      aria-label={`Sign out of ${plan.name}${there}`}
       loading={signOut.isPending}
       onClick={() =>
         confirm({
-          title: `Sign out of ${plan.name}?`,
-          text: "Agents that use this plan stop, and what they were doing isn't finished. You can choose another AI connection for their sessions. This also deletes its login and everything else that Claude Code kept for it. Your other plans stay signed in.",
+          title: `Sign out of ${plan.name}${there}?`,
+          text: `Agents that use this plan ${where ? "there " : ""}stop, and what they were doing isn't finished. You can choose another AI connection for their sessions. This also deletes its login ${where ? "there " : ""}and everything else that Claude Code kept for it. ${where ? "You stay signed in on your other computers." : "Your other plans stay signed in."}`,
           action: "Sign out",
           run: () => signOut.mutate(),
         })

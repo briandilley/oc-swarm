@@ -24,6 +24,7 @@ export class Swarm {
   private readonly running: ChildProcess[] = []
   private folder = ""
   private host = ""
+  private others: string[] = []
   private hasDocker = true
   private service?: Server
   private gitHost?: Server
@@ -197,8 +198,9 @@ export class Swarm {
     this.worker = { child: this.run("swarm-worker", ["run"], env), env }
   }
 
-  /** Joins one more host and keeps its worker running. The others here are only about the first one. */
+  /** Joins one more host and keeps its worker running. Most others here are only about the first one. */
   async joinAnother(id: string, code: string) {
+    this.others.push(id)
     const folder = join(this.folder, `worker-${id}`)
     const env = { ...this.worker!.env, SWARM_STATE_DIR: folder }
     await shareImages(folder)
@@ -380,7 +382,7 @@ export class Swarm {
   async claude(owner: string, plan: string, command: string) {
     const filters = [`label=swarm.host=${this.host}`, `label=swarm.owner=${owner}`, "ancestor=node:24-alpine"]
     const list = ["ps", "-q", ...filters.flatMap((filter) => ["--filter", filter])]
-    const login = this.database(`SELECT id FROM plan_logins WHERE plan_id = '${plan}'`)
+    const login = this.database(`SELECT l.id FROM plan_logins l JOIN agents a ON a.id = agent_id WHERE plan_id = '${plan}' AND host_id = '${this.host}'`)
     const run = `node ~/.swarm-daemon.mjs claude-plan ${login} auth ${command}`
     for (let tries = 0; ; tries += 1) {
       try {
@@ -603,22 +605,22 @@ export class Swarm {
     this.models?.close()
     for (const child of this.running) child.kill()
     // A failed test may leave sandboxes behind.
-    await this.removeAll()
+    for (const host of [this.host, ...this.others]) await this.removeAll(host)
     // Without waiting, because the server may still be connected.
     this.gh?.close()
     await rm(this.folder, { recursive: true, force: true })
     if (this.ghFolder) await rm(this.ghFolder, { recursive: true, force: true })
   }
 
-  /** Ends once nothing of this host is left, no matter who removed it. Its worker may still be
+  /** Ends once nothing of a host is left, no matter who removed it. Its worker may still be
    * removing the same containers. */
-  private async removeAll() {
+  private async removeAll(host: string) {
     // Without a name, the filter could fit more than what this test made.
-    if (!this.host || !this.hasDocker) return
-    const network = `swarm-${this.host}`
+    if (!host || !this.hasDocker) return
+    const network = `swarm-${host}`
     const end = Date.now() + 60_000
     for (;;) {
-      const containers = ["ps", "-a", "--filter", `label=swarm.host=${this.host}`, "--format", "{{.ID}} {{.Names}} ({{.Status}})"]
+      const containers = ["ps", "-a", "--filter", `label=swarm.host=${host}`, "--format", "{{.ID}} {{.Names}} ({{.Status}})"]
       let left = docker(containers)
       if (left.length) {
         const ids = left.map((one) => one.slice(0, one.indexOf(" ")))

@@ -1,11 +1,10 @@
 import { Alert, Button, Group, List, Loader, Menu, Progress, Stack, Text } from "@mantine/core"
 import { type ReactNode, useEffect, useState } from "react"
-import { Link, useNavigate, useParams } from "react-router"
 
-import { type ClaudePlan, request, useApi, useChange } from "../api"
-import { confirm, Loaded, Page } from "../parts"
-import { BeforeSigningIn, FIRST_NAME, machinesOf, SignOutOfClaude } from "./ai"
-import { ChooseComputer, useWayBack } from "./plan-sign-in"
+import { type ClaudePlan, client, request, useApi, useChange } from "../api"
+import { confirm, Page } from "../parts"
+import { BeforeSigningIn, SignOutOfClaude } from "./ai"
+import { type Answer, ChooseComputers, CLAUDE, Done, Instead, IsItTheSame, on, Over, SameAsThere, SignInPage, type Step, useGoOn, useKept, useWayBack } from "./plan-sign-in"
 import { isAt, Shown } from "./terminals"
 
 /** The daemon looks at a new login within a second, and then asks Claude Code about it. */
@@ -13,50 +12,76 @@ const LONGEST_CHECK = 15_000
 
 export function NewClaudeSignIn() {
   return (
-    <Page title="Sign in to Claude" up={[useWayBack()]} about="So that your agents can use your own Claude plan.">
+    <Page title={CLAUDE.title} up={[useWayBack()]} about={CLAUDE.about}>
       <BeforeSigningIn />
-      <ChooseComputer path="/claude-plans" page="/ai/claude" firstName={FIRST_NAME} aboutName="To tell your plans apart. Only you see it." />
+      <ChooseComputers service={CLAUDE} />
     </Page>
   )
 }
 
-/** One plan's sign-in, from the download to the end. People can leave and come back at any point,
- * also in another browser. */
+/** One plan's sign-in, from the download to the end, on one computer after the other. */
 export function ClaudeSignInPage() {
-  const id = useParams().id ?? ""
-  const plans = useApi<ClaudePlan[]>("/claude-plans", 2)
-  const back = useWayBack()
   return (
-    <Loaded query={plans}>
-      {(plans) => {
-        const plan = plans.find((one) => one.id === id)
-        return (
-          <Page title="Sign in to Claude" up={[back]} about={plan && [plan.name, machinesOf(plan)].filter(Boolean).join(", on ")}>
-            {plan ? <SignIn key={id} plan={plan} /> : <Over />}
-          </Page>
-        )
-      }}
-    </Loaded>
+    <SignInPage<ClaudePlan> service={CLAUDE}>
+      {(step) => (step.plan ? <OnComputer key={`${step.id} ${step.machine}`} step={step} /> : <Over service={CLAUDE} />)}
+    </SignInPage>
   )
 }
 
-const Over = () => (
-  <Stack align="flex-start">
-    This sign-in is over, and nothing of it is left.
-    <Button component={Link} to={`/ai/claude${useWayBack().also}`}>
-      Start again
-    </Button>
-  </Stack>
-)
+function OnComputer({ step }: { step: Step<ClaudePlan> }) {
+  const { id, plan, login, machine, where, others, next } = step
+  /** Where they were signed in to it when they began here. Later, nothing asks again. */
+  const [asks] = useState(login?.signedIn ? undefined : others?.where)
+  const [answer, setAnswer] = useState<Answer>()
+  const { problem } = useKept()
+  const start = useGoOn(step)
+  const isReady = Boolean(login?.canSignIn || login?.signedIn)
+  // The download takes minutes, so the next computer already begins with it.
+  useEffect(() => {
+    if (isReady && next && !next.login)
+      request("POST", `/claude-plans/${id}/start`, { machineId: next.machine }).then(
+        () => client.invalidateQueries(),
+        // Its own page says why.
+        () => {},
+      )
+  }, [isReady, next?.machine])
+  if (typeof answer === "object") return <Done step={{ ...step, offer: undefined, summary: "" }} text={`Your agents on ${where} can use ${answer.name} now.`} />
+  if (login?.signedIn && !login.signingOut)
+    return asks && !answer ? (
+      <IsItTheSame step={step} question={`Did you use the same Claude account as on ${asks}? We can't see that.`} answered={setAnswer} />
+    ) : (
+      <Done step={step} text={`Your agents on ${where} can use ${login.name} now.`} />
+    )
+  const same = (
+    <SameAsThere step={step} check={({ where }) => `Use the same account as on ${where}. Claude's page shows which account it is before you approve.`} />
+  )
+  if (login) return <SignIn step={step} plan={login} same={same} />
+  return (
+    <Stack align="flex-start">
+      <BeforeSigningIn />
+      {same}
+      {problem && (
+        <Alert color="yellow" role="status">
+          {problem}
+        </Alert>
+      )}
+      <Group>
+        <Button disabled={!machine || !plan} loading={start.isPending} onClick={() => machine && start.mutate({ machine, login })}>
+          {problem ? "Try again" : "Continue"}
+        </Button>
+        <Instead step={step} cancel={async () => {}} />
+      </Group>
+    </Stack>
+  )
+}
 
 type Account = "plan" | "sso" | "console"
 /** How the daemon's program ends a sign-in with an account that pays for each use. */
 const PAYS = 64
 
-function SignIn({ plan }: { plan: ClaudePlan }) {
-  const path = `/claude-plans/${plan.id}/sign-in`
-  const navigate = useNavigate()
-  const back = useWayBack()
+function SignIn({ step, plan, same }: { step: Step<ClaudePlan>; plan: ClaudePlan; same: ReactNode }) {
+  const { machine } = step
+  const path = `/claude-plans/${plan.id}/sign-in${on(machine)}`
   /** Counts the terminals that were shown here, because all have the same address. */
   const [shown, setShown] = useState(0)
   const found = useApi<{ running: boolean }>(plan.canSignIn && !shown ? path : undefined)
@@ -66,14 +91,8 @@ function SignIn({ plan }: { plan: ClaudePlan }) {
   useEffect(() => {
     if (found.data?.running) setShown((count) => count || 1)
   }, [found.data])
-  const again = useChange(() => request("POST", `/claude-plans/${plan.id}/start`, { machineId: plan.machines[0]?.id }))
-  const cancel = useChange(() => request("DELETE", path), { done: () => navigate(back.to) })
-
-  const stop = (
-    <Button variant="default" loading={cancel.isPending} onClick={() => cancel.mutate()}>
-      Cancel
-    </Button>
-  )
+  const again = useGoOn(step)
+  const stop = <Instead step={step} cancel={() => request("DELETE", path)} />
   const ways = <Ways start={(account) => start.mutate(account)} starting={start.isPending} />
   // Such as a login that ended, or one that pays for each use.
   const unusable = plan.login && plan.problem && (
@@ -87,20 +106,10 @@ function SignIn({ plan }: { plan: ClaudePlan }) {
 
   if (plan.signingOut)
     return <Text>Claude is being signed out on this computer. You can sign in again once that is done, which needs the computer to be online.</Text>
-  if (plan.signedIn)
-    return (
-      <Stack align="flex-start">
-        <Alert color="green" role="status" title="Signed in">
-          Your agents on {machinesOf(plan)} can use {plan.name} now.
-        </Alert>
-        <Button component={Link} to={back.to}>
-          Back to {back.label}
-        </Button>
-      </Stack>
-    )
   if (shown > 0)
     return (
       <Stack>
+        {same}
         <List type="ordered" size="sm">
           <List.Item>Open the link that Claude Code shows, and sign in there.</List.Item>
           <List.Item>Copy the code that you get.</List.Item>
@@ -139,7 +148,7 @@ function SignIn({ plan }: { plan: ClaudePlan }) {
               </Stack>
             )
           }
-          close={stop}
+          close={<Group>{stop}</Group>}
         />
         <Text size="sm" c="dimmed">
           The server passes this on, so whoever runs it could read along or change the link. Nothing is recorded. Your
@@ -157,13 +166,14 @@ function SignIn({ plan }: { plan: ClaudePlan }) {
             : "Claude Code has arrived and starts now."}
         </Text>
         <Progress value={plan.preparing} aria-label="Download of Claude Code" />
-        <div>{stop}</div>
+        <Group>{stop}</Group>
       </Stack>
     )
   if (plan.canSignIn)
     return (
       <Stack>
         <BeforeSigningIn />
+        {same}
         {unusable || <Text role="status">Claude Code is ready. You have 15 minutes to sign in, and can start again after that.</Text>}
         <Group>
           {ways}
@@ -177,7 +187,7 @@ function SignIn({ plan }: { plan: ClaudePlan }) {
         {plan.problem ?? "This sign-in is over."}
       </Alert>
       <Group>
-        <Button disabled={plan.machines.length === 0} loading={again.isPending} onClick={() => again.mutate()}>
+        <Button disabled={!machine} loading={again.isPending} onClick={() => machine && again.mutate({ machine, login: plan })}>
           Start again
         </Button>
         <SignOutOfClaude plan={plan} />

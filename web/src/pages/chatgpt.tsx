@@ -1,136 +1,119 @@
 import { Alert, Anchor, Button, Group, List, Loader, Stack, Text, TextInput, Title } from "@mantine/core"
 import { useMutation } from "@tanstack/react-query"
 import { type ReactNode, useEffect, useState } from "react"
-import { Link, useLocation, useNavigate, useParams } from "react-router"
 
 import { afterSignIn, checkLink, type Finished } from "../../../plugin/src/chatgpt"
-import { inList, leaving } from "../../../plugin/src/computers"
+import { leaving } from "../../../plugin/src/computers"
 import { readPasted } from "../../../plugin/src/pasted"
-import { type ChatgptPlan, request, useApi, useChange } from "../api"
-import { Loaded, Page } from "../parts"
+import { type ChatgptPlan, request, useChange } from "../api"
+import { Page } from "../parts"
 import { BeforeChatgpt, USAGE } from "./ai"
 import { COPYING, type Device, thisDevice } from "./copying"
-import { ChooseComputer, useWayBack } from "./plan-sign-in"
-
-const ABOUT = "So that your agents can use your own ChatGPT plan."
+import { type Answer, CHATGPT, ChooseComputers, Done, Instead, IsItTheSame, on, Over, SameAsThere, SignInPage, type Step, useGoOn, useKept, useWayBack } from "./plan-sign-in"
 
 export function NewChatgptSignIn() {
   return (
-    <Page title="Sign in to ChatGPT" up={[useWayBack()]} about={ABOUT}>
+    <Page title={CHATGPT.title} up={[useWayBack()]} about={CHATGPT.about}>
       <BeforeChatgpt />
-      <ChooseComputer path="/chatgpt-plans" page="/ai/chatgpt" firstName="ChatGPT" aboutName="To tell your accounts apart. Only you see it." />
+      <ChooseComputers service={CHATGPT} />
     </Page>
   )
 }
 
-/** One account's sign-in. People can leave and come back at any point, also in another browser. */
+/** One account's sign-in, on one computer after the other. */
 export function ChatgptSignInPage() {
-  const id = useParams().id ?? ""
-  const plans = useApi<ChatgptPlan[]>("/chatgpt-plans", 2)
-  const back = useWayBack()
+  return <SignInPage<ChatgptPlan> service={CHATGPT}>{(step) => <OnComputer key={`${step.id} ${step.machine}`} step={step} />}</SignInPage>
+}
+
+function OnComputer({ step }: { step: Step<ChatgptPlan> }) {
+  const { id, plan, where } = step
   /** Only shown once. If they already had this account, the plan of this page is gone then. */
   const [finished, setFinished] = useState<{ name: string; result: Finished }>()
   /** As it was when they pasted the address, because it can be gone before the answer is here. */
   const [finishing, setFinishing] = useState<ChatgptPlan>()
-  return (
-    <Loaded query={plans}>
-      {(plans) => {
-        const plan = finishing ?? plans.find((one) => one.id === id)
-        const now = finished ? plans.find((one) => one.id === finished.result.id) : plan
-        const where = inList((now?.machines ?? []).map(({ name }) => name))
-        const about = now && [now.name, where].filter(Boolean).join(", on ")
-        return (
-          <Page title="Sign in to ChatGPT" up={[back]} about={about || ABOUT}>
-            {finished || plan?.signedIn ? (
-              <Done text={finished ? afterSignIn(finished.name, finished.result, where) : `Your agents on ${where} can use ${plan?.name} now.`} />
-            ) : plan ? (
-              <SignIn key={id} plan={plan} finishing={(is) => setFinishing(is ? plan : undefined)} done={(result) => setFinished({ name: plan.name, result })} />
-            ) : (
-              <Over />
-            )}
-          </Page>
-        )
-      }}
-    </Loaded>
-  )
-}
-
-function Done({ text }: { text: string }) {
-  const back = useWayBack()
-  return (
-    <Stack align="flex-start">
-      <Alert color="green" role="status" title="Signed in" style={{ overflowWrap: "anywhere" }}>
-        {text} What they do counts toward your ChatGPT plan.
-      </Alert>
-      <Group>
-        <Button component={Link} to={back.to}>
-          Back to {back.label}
-        </Button>
+  const [answer, setAnswer] = useState<Answer>()
+  const login = finishing ?? step.login
+  if (finished?.result.unsure && !answer && step.login && !step.login.signingOut) {
+    const as = finished.result.hint ? ` as ${finished.result.hint}` : ""
+    const question = `You signed in${as}. Is that the account that you use as ${finished.name}?`
+    return <IsItTheSame {...{ step, question }} answered={setAnswer} signedOut={() => setFinished(undefined)} />
+  }
+  const isDone = finished && (finished.result.id !== id || answer || step.login?.signedIn)
+  if (isDone || (login?.signedIn && !login.signingOut)) {
+    const own = typeof answer === "object" ? answer.name : undefined
+    const text =
+      finished && !own ? afterSignIn(finished.name, finished.result, where) : `Your agents on ${where} can use ${own ?? login?.name} now.`
+    return (
+      <Done step={own ? { ...step, offer: undefined, summary: "" } : step} text={`${text} What they do counts toward your ChatGPT plan.`}>
         <Button variant="default" component="a" href={USAGE} target="_blank" rel="noreferrer">
           Manage usage
         </Button>
-      </Group>
-    </Stack>
+      </Done>
+    )
+  }
+  if (!plan && !finishing) return <Over service={CHATGPT} />
+  return (
+    <SignIn
+      step={step}
+      login={login}
+      finishing={(is) => setFinishing(is ? step.login : undefined)}
+      done={(result) => {
+        setFinishing(undefined)
+        setFinished({ name: plan?.name ?? login?.name ?? "", result })
+      }}
+    />
   )
 }
 
-const Over = () => (
-  <Stack align="flex-start">
-    This sign-in is over, and nothing of it is left.
-    <Button component={Link} to={`/ai/chatgpt${useWayBack().also}`}>
-      Start again
-    </Button>
-  </Stack>
-)
-
 type Steps = { finishing: (is: boolean) => void; done: (result: Finished) => void }
 
-function SignIn({ plan, ...steps }: { plan: ChatgptPlan } & Steps) {
-  const navigate = useNavigate()
-  const back = useWayBack()
-  /** Nobody ever signed in to it, so nothing of it is needed if they change their mind. The browser
-   * keeps this through a reload. On another device, they can remove it from the list. */
-  const isNew = (useLocation().state as { isNew?: boolean } | null)?.isNew ?? false
-  const { signingIn } = plan
+function SignIn({ step, login, ...steps }: { step: Step<ChatgptPlan>; login: ChatgptPlan | undefined } & Steps) {
+  const { id, machine } = step
+  const { isNew, problem } = useKept()
+  const signingIn = login?.signingIn ?? false
   const [wasOpen, setWasOpen] = useState(signingIn)
   useEffect(() => {
     if (signingIn) setWasOpen(true)
   }, [signingIn])
-  const start = useChange(() => request("POST", `/chatgpt-plans/${plan.id}/start`, { machineId: plan.machines[0]?.id }))
-  const remove = useChange(() => request("DELETE", `/chatgpt-plans/${plan.id}`), { done: () => navigate(back.to) })
-  const stop = isNew ? (
-    <Button variant="default" loading={remove.isPending} onClick={() => remove.mutate()}>
-      Cancel
-    </Button>
-  ) : (
-    <Button variant="default" component={Link} to={back.to}>
-      Cancel
-    </Button>
+  const start = useGoOn(step)
+  const cancel = async () => {
+    if (isNew && login) await request("DELETE", `/chatgpt-plans/${id}${on(machine)}`)
+  }
+  const stop = <Instead step={step} cancel={cancel} />
+  const same = (
+    <SameAsThere
+      step={step}
+      check={({ where, offline }) =>
+        offline ? `${where} is offline, so we can't check that it's the same account.` : `Use the same account as on ${where}. We check it.`
+      }
+    />
   )
 
-  if (plan.signingOut)
-    return <Text>{leaving(plan.login)} You can sign in again once that is done.</Text>
-  if (plan.canSignIn) return <AtOpenAI id={plan.id} stop={stop} {...steps} />
-  if (plan.preparing)
+  if (login?.signingOut)
+    return <Text>{leaving(login.login)} You can sign in again once that is done.</Text>
+  if (login?.canSignIn) return <AtOpenAI at={{ id, machine }} same={same} stop={stop} {...steps} />
+  if (login?.preparing)
     return (
       <Stack align="flex-start">
         <Alert color="blue" role="status" icon={<Loader size="xs" />} title="Getting ready">
           Your agent on this computer starts, which can take a moment.
         </Alert>
-        {stop}
+        <Group>{stop}</Group>
       </Stack>
     )
+  const why = signingIn ? login?.problem : problem
   return (
     <Stack align="flex-start">
       <BeforeChatgpt />
-      {wasOpen && (
+      {same}
+      {(wasOpen || why) && (
         <Alert color="yellow" role="status">
-          {(signingIn && plan.problem) || "This sign-in took too long. Start it again."}
+          {why || "This sign-in took too long. Start it again."}
         </Alert>
       )}
       <Group>
-        <Button disabled={plan.machines.length === 0} loading={start.isPending} onClick={() => start.mutate()}>
-          {wasOpen ? "Start again" : "Continue"}
+        <Button disabled={!machine} loading={start.isPending} onClick={() => machine && start.mutate({ machine, login })}>
+          {why ? "Try again" : wasOpen ? "Start again" : "Continue"}
         </Button>
         {stop}
       </Group>
@@ -140,15 +123,16 @@ function SignIn({ plan, ...steps }: { plan: ChatgptPlan } & Steps) {
 
 /** Leads to OpenAI's page, and takes the address where that ends. The browser can't open that one,
  * because it is for a program on the same device. */
-function AtOpenAI({ id, finishing, done, stop }: { id: string; stop: ReactNode } & Steps) {
+function AtOpenAI({ at, finishing, done, same, stop }: { at: { id: string; machine: string | undefined }; same: ReactNode; stop: ReactNode } & Steps) {
+  const path = `/chatgpt-plans/${at.id}`
   // Those from before still work for a while, such as in a tab that is open already.
   const { mutate: getLink, ...link } = useMutation<{ address: string }, Error>({
-    mutationFn: () => request("POST", `/chatgpt-plans/${id}/link`, {}),
+    mutationFn: () => request("POST", `${path}/link${on(at.machine)}`, {}),
   })
   useEffect(() => getLink(), [getLink])
   const [text, setText] = useState("")
   const [mistake, setMistake] = useState("")
-  const finish = useChange((address: string) => request<Finished>("POST", `/chatgpt-plans/${id}/finish`, { address }), {
+  const finish = useChange((address: string) => request<Finished>("POST", `${path}/finish${on(at.machine)}`, { address }), {
     quiet: true,
     done,
   })
@@ -185,6 +169,7 @@ function AtOpenAI({ id, finishing, done, stop }: { id: string; stop: ReactNode }
       <Title order={2} size="h4">
         Before you go to OpenAI
       </Title>
+      {same}
       <List type="ordered" spacing="xs">
         <List.Item>Open OpenAI's page and sign in there.</List.Item>
         <List.Item>

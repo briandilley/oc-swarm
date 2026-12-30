@@ -25,7 +25,9 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import {
   type AgentModels,
   type AiConnection,
+  CHATGPT_PLANS,
   type ChatgptPlan,
+  CLAUDE_PLANS,
   type ClaudePlan,
   client,
   type GitChoices,
@@ -237,7 +239,7 @@ export function NewSession() {
   )
 }
 
-/** One of the person's Claude plans or ChatGPT accounts, on one host. Or the shared models that they
+/** One of the person's Claude plans or ChatGPT accounts, on one computer. Or the shared models that they
  * may use, which only some hosts can. */
 type Plan = Pick<ClaudePlan, "id" | "usable" | "problem" | "name"> & {
   machines: { id: string }[]
@@ -247,8 +249,8 @@ type Plan = Pick<ClaudePlan, "id" | "usable" | "problem" | "name"> & {
 
 /** All of the person's plans, and shared models. */
 function usePlans() {
-  const claude = useApi<ClaudePlan[]>("/claude-plans", 30)
-  const chatgpt = useApi<ChatgptPlan[]>("/chatgpt-plans", 30)
+  const claude = useApi<ClaudePlan[]>(CLAUDE_PLANS, 30)
+  const chatgpt = useApi<ChatgptPlan[]>(CHATGPT_PLANS, 30)
   const shared = useApi<AgentModels | null>("/agent-models", 30)
   if (!claude.data) return claude as UseQueryResult<Plan[], Error>
   if (!chatgpt.data) return chatgpt as UseQueryResult<Plan[], Error>
@@ -996,7 +998,9 @@ function Reconnect({ session }: { session: Session }) {
   const all = useApi<AiConnection[]>("/ai-connections", 30)
   const plans = usePlans()
   // The server refuses to get around a limit with another Claude plan. Only those say until when.
-  const isLimited = plans.data?.some(({ id, limitedUntil }) => id === session.aiConnectionId && limitedUntil)
+  const isLimited = plans.data?.some(
+    ({ id, limitedUntil, machines }) => id === session.aiConnectionId && limitedUntil && machines.some(({ id }) => id === session.machineId),
+  )
   const allowed = plans.data?.filter((plan) => !(isLimited && "limitedUntil" in plan)) ?? []
   const connections = choicesOn(session.machineId, all.data ?? [], allowed).filter(
     ({ id }) => id !== session.aiConnectionId || session.modelGone,

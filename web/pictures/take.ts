@@ -16,7 +16,7 @@ import { type Browser, type BrowserContextOptions, chromium, type Locator, type 
 import react from "@vitejs/plugin-react"
 import { createServer } from "vite"
 
-import { alex, CHART, CHATGPT, entries, NOW, PLAN, riley, SESSION, signingIn, SITE } from "./data.ts"
+import { alex, CHART, CHATGPT, entries, NOW, PLAN, riley, SESSION, signingIn, SITE, twoComputers } from "./data.ts"
 import * as setup from "./setup.ts"
 import { site } from "./site.ts"
 import * as usage from "./usage.ts"
@@ -125,6 +125,8 @@ const PICTURES: Record<string, Picture> = {
     only: (page) => page.locator("main > div"),
     around: 24,
   },
+
+  "ai-computers": { ...SMALL, as: twoComputers, path: "/ai", shows: "Your Claude plans", only: section("Your Claude plans") },
 
   // The steps of setting up a swarm.
   "setup-first-account": {

@@ -404,7 +404,7 @@ export type UsageFact =
   | { kind: "session"; id: string; title: string; tokens: number; all: number }
   | { kind: "tools"; failed: number; ran: number }
   | { kind: "waited"; waited: number; worked: number }
-  | { kind: "limit"; plan: string; host: string; until: string }
+  | { kind: "limit"; plan: string; machines: string[]; until: string }
 export type OwnUsage = {
   from: string
   to: string
@@ -519,7 +519,10 @@ export type AgentModels = {
   /** Those where agents can't use them before their host has an update. */
   outdated: { machine: string; why: string }[]
 }
-/** One of the person's own Claude logins on one host. It can be used like an AI connection. */
+/** Both with an entry for each computer where someone has a login. */
+export const CLAUDE_PLANS = "/claude-plans?byComputer=true"
+export const CHATGPT_PLANS = "/chatgpt-plans?byComputer=true"
+/** One of the person's own Claude plans, on one computer. It can be used like an AI connection. */
 export type ClaudePlan = {
   id: string
   /** The person chose it, to tell their plans apart. */
@@ -581,7 +584,7 @@ export type GitReach = {
 }
 /** Whether earlier logins don't work any more, also copies of them. */
 export type Ended = { ended: boolean }
-/** One of the person's own ChatGPT accounts on one host. It can be used like an AI connection. */
+/** One of the person's own ChatGPT accounts, on one computer. It can be used like an AI connection. */
 export type ChatgptPlan = {
   id: string
   /** The person chose it, to tell their accounts apart. */
