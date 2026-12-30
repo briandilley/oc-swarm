@@ -99,6 +99,7 @@ build() {
   if [ "$(uname)" = Darwin ]; then ./crates/helper/build "" macos; fi
   ./crates/accounts/build
   ./crates/phones/build
+  ./crates/github/build
   # Cargo builds some of it differently for each of these, as the parts ask for them.
   cargo test --workspace --locked --no-run
   for package in accounts worker server; do cargo test -p "swarm-$package" --locked --no-run; done
@@ -129,7 +130,7 @@ database() {
 }
 
 # What the tests start sandboxes from, the packages of the services that `agent/tests` has for them, and the stock OpenCode
-# of `plugin`. The image for phones isn't in `target`.
+# of `plugin`. The images for phones and for GitHub's `gh` aren't in `target`.
 prepare_tests() {
   packages agent plugin
   for image in alpine:3.20 node:24-alpine alpine/git:2.49.1 debian:stable-slim \
@@ -137,6 +138,7 @@ prepare_tests() {
     docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"
   done
   docker image inspect swarm-phones:test >/dev/null 2>&1 || ./crates/phones/build
+  docker image inspect swarm-github:test >/dev/null 2>&1 || ./crates/github/build
 }
 
 # Everything but the sessions, which take about as long as all of this.

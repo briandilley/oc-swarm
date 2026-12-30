@@ -81,6 +81,30 @@ services:
     cpu_quota: 400000
     cpu_shares: 128
 
+  # Signs people in to GitHub with GitHub's own program, renews their logins and ends them. It has no network and no
+  # secret of the server. All it can reach is a socket, where the server lets it to GitHub and to nothing else. A
+  # login is only here while something is done with it, and only in memory. The tests of crates/github read these settings
+  # from here.
+  github:
+    image: ${SWARM_IMAGE:-oc-swarm-server:local}
+    entrypoint: [/github/keeper]
+    # So that this one ends first, while the server can still save what it has.
+    depends_on: [server]
+    restart: unless-stopped
+    # It only needs that long if it has just got a login that the server hasn't saved.
+    stop_grace_period: 160s
+    volumes: ["github-socket:/run/github"]
+    network_mode: none
+    ipc: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/work:mode=1777,size=16m"]
+    # The same for both, or logins could get into this computer's swap.
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 512
+
 networks:
   web:
 
@@ -89,6 +113,7 @@ volumes:
   database-socket:
   builder-socket:
   waiting-files:
+  github-socket:
 
 secrets:
   database-password:

@@ -4137,6 +4137,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "swarm-github"
+version = "0.0.0"
+dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "uuid",
+]
+
+[[package]]
 name = "swarm-helper"
 version = "0.0.0"
 dependencies = [

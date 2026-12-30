@@ -486,6 +486,11 @@ builder_note=
 { has_image "$SWARM_BUILDER_IMAGE" && compose up -d builder; } || builder_note="Nobody can try other versions of OpenCode, because the container for that doesn't start. Everything
 else works. $do_start tries it again."
 
+# From the server's own image, so it is here if the server is.
+github_note=
+compose up -d github || github_note="Nobody can connect GitHub with a code, because the container for that doesn't start. Everything
+else works. $do_start tries it again."
+
 # The server asks the container for phones, because nobody else can reach that.
 start_phones() {
   phones_note="Phones can't connect, because the container for them doesn't start. Everything else works. See:
@@ -555,7 +560,7 @@ if [ -n "$fingerprint" ] && [ "$open_to" != computer ]; then
   echo
   echo "  $fingerprint" | sed 's/[0-9a-f]\{4\}/& /g'
 fi
-for one in "$note" "$boot_note" "$builder_note" "$phones_note"; do
+for one in "$note" "$boot_note" "$builder_note" "$github_note" "$phones_note"; do
   if [ -n "$one" ]; then
     echo
     echo "$one"

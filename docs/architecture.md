@@ -919,6 +919,41 @@ administrator can use a version that only fails there, after a warning. Why it i
 a bad version could still do, is in
 [ADR 0062](adr/0062-other-opencode-versions-are-built-beside-the-server.md).
 
+## How GitHub's `gh` runs beside the server
+
+GitHub's own program, `gh`, can sign people in to GitHub without an app of the swarm. A container beside the server, `github`,
+has it, unchanged, and a small program of ours that runs it, the keeper. No part of the swarm uses it yet.
+
+```mermaid
+sequenceDiagram
+  participant S as Server
+  participant K as Keeper
+  participant G as gh
+  participant H as GitHub
+  S->>K: Get a new login for this one
+  K->>G: Starts it, with a folder in memory
+  G->>K: Connect me to github.com
+  K->>S: Connect me to github.com
+  S->>H: Opens the connection
+  G->>H: What renews the login, encrypted
+  H->>G: A new login. The old one has ended
+  K->>S: The new login
+  S->>K: Saved, you can forget it
+```
+
+- The container has no network, no secret of the server and no database. The server lets it to `github.com` and
+  `api.github.com`, and to nothing else. `crates/github/src/lib.rs` has everything that the two can say to each other.
+- The keeper knows three jobs: sign in, get a new login, and end one. Each has a folder of its own in memory, with one login
+  at most, and nothing is left of it afterwards.
+- **GitHub ends the old login before the new one arrives, so a new one must never get lost.** The keeper holds it until the server has
+  saved it, also if the server ends in between. Nothing ever kills `gh` while it renews a login. If the container has to
+  end, it finishes first. Only a server that crashes in the very moment when GitHub answers can lose one. Its owner then signs in
+  again.
+- **Someone can give up while they sign in.** Once `gh` has a login, the keeper lets it finish and then ends that login at GitHub.
+  If GitHub gives a login but can't say whose it is, `gh` forgets it. Then nobody has it, but GitHub still shows it.
+- The version of `gh` and its checksums are in `deploy/Dockerfile`. `crates/github/tests` runs exactly that one, with a made-up
+  GitHub.
+
 ## Which versions work together
 
 The plugin and the server send a number with everything they say to each other, in the header

@@ -178,6 +178,11 @@ case $command in
       [ -f "$images/$SWARM_BUILDER_IMAGE" ] || cp "$STAND_IN/next" "$images/$SWARM_BUILDER_IMAGE"
       exec cp "$images/$SWARM_BUILDER_IMAGE" "$STAND_IN/builder"
     fi
+    # From the image of the server.
+    if [ "${2-}" = github ]; then
+      [ ! -f "$STAND_IN/no-github" ] || { echo "Error response from daemon: no space left" >&2; exit 1; }
+      exec cp "$images/${SWARM_IMAGE:-oc-swarm-server:local}" "$STAND_IN/github"
+    fi
     if [ "${2-}" = phones ]; then
       [ ! -f "$STAND_IN/no-phones" ] || { echo "Error response from daemon: no such sysctl" >&2; exit 1; }
       [ -f "$images/$SWARM_PHONES_IMAGE" ] || cp "$STAND_IN/next" "$images/$SWARM_PHONES_IMAGE"

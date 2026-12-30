@@ -46,7 +46,7 @@ read -r answer || answer=
 [ "$answer" = remove ] || fail "Nothing was changed."
 
 ! has_image "$image" || note_version || fail "Nothing can be written to $shown. Nothing was changed."
-compose -f phones.yaml down --timeout 60 || fail "The server can't be removed, as it says above. Run this again."
+compose -f phones.yaml down --timeout 160 || fail "The server can't be removed, as it says above. Run this again."
 for one in "$image" "$before" "$new"; do
   for name in "$one" "$(builder_of "$one")" "$(phones_of "$one")"; do docker image rm "$name" >/dev/null 2>&1 || :; done
 done

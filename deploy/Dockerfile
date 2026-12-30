@@ -27,6 +27,24 @@ RUN node build.mjs && gzip -9 < ../target/sandbox/agent-daemon.mjs > /agent-daem
 COPY deploy/licenses /licenses
 RUN node /licenses/packages.mjs . > /licenses.txt
 
+# What the container `github` needs besides the keeper: GitHub's own `gh`, unchanged, and the authorities that vouch
+# for GitHub. For another version, take both sums from its release, and check GitHub's proof of where it was built:
+#   gh attestation verify gh_2.108.0_linux_amd64.tar.gz -R cli/cli
+# The tests in crates/github then say whether the keeper still understands it.
+FROM node:24-alpine AS github-files
+RUN set -e; version=2.108.0; case $(uname -m) in \
+    x86_64) kind=amd64 sum=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e ;; \
+    aarch64) kind=arm64 sum=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02 ;; \
+  esac; name=gh_${version}_linux_$kind; \
+  wget -qO /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v$version/$name.tar.gz"; \
+  echo "$sum  /tmp/gh.tar.gz" | sha256sum -c -; tar -xzf /tmp/gh.tar.gz -C /tmp; \
+  mkdir -p /github /run/github; chown 65532:65532 /run/github; \
+  cp "/tmp/$name/bin/gh" /github/gh; cp /etc/ssl/certs/ca-certificates.crt /github/ca.pem; \
+  { printf '\n%s\n\n' "GitHub's gh $version, https://github.com/cli/cli"; cat "/tmp/$name/LICENSE"; \
+    HOME=/tmp GH_TELEMETRY=false /github/gh licenses; \
+    printf '\n%s\n' "/github/ca.pem is Mozilla's list from Alpine's ca-certificates: MPL-2.0, https://mozilla.org/MPL/2.0/"; \
+  } > /licenses.txt; rm -r /tmp/*
+
 FROM rust:1.95-alpine AS build
 RUN apk add --no-cache musl-dev
 WORKDIR /src
@@ -38,13 +56,15 @@ COPY --from=pages /src/web/dist web/dist
 # From `./version`, because Git's folder isn't here.
 ARG SWARM_VERSION=
 ENV SWARM_VERSION=$SWARM_VERSION
-RUN cargo build --release --locked -p swarm-server
+RUN cargo build --release --locked -p swarm-server -p swarm-github
 # Most licenses of what is in there ask that their text comes along.
 COPY LICENSE ./
 COPY deploy/licenses deploy/licenses
 COPY --from=pages /licenses.txt /pages.txt
 COPY --from=agent /licenses.txt /agent.txt
-RUN ./deploy/licenses/crates swarm-server > /crates.txt && cat LICENSE /crates.txt /pages.txt /agent.txt > /licenses.txt
+COPY --from=github-files /licenses.txt /github.txt
+RUN ./deploy/licenses/crates swarm-server swarm-github > /crates.txt && \
+  cat LICENSE /crates.txt /pages.txt /agent.txt /github.txt > /licenses.txt
 
 # The worker with everything that has to be next to it, for ./deploy/host. The server's images don't
 # have this, so building those skips it.
@@ -115,6 +135,10 @@ COPY --from=build /licenses.txt /licenses.txt
 # New volumes get the owner of these folders, and the server writes there. Both are empty.
 COPY --from=builder-files --chown=65532:65532 /run/builder /run/builder
 COPY --from=builder-files --chown=65532:65532 /run/builder /run/waiting-files
+# The container `github` runs this instead of the server. So it needs no image of its own.
+COPY --from=github-files /github /github
+COPY --from=build /src/target/release/swarm-github /github/keeper
+COPY --from=github-files --chown=65532:65532 /run/github /run/github
 ENV SWARM_AGENT_PROGRAM=/agent-daemon.mjs.gz
 # `./upgrade` reads from these which source fits the server that runs.
 ARG SWARM_VERSION=

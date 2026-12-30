@@ -43,6 +43,19 @@ label=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revi
 docker image inspect "$SWARM_PHONES_IMAGE" >/dev/null
 echo "The images of deploy/ can be built."
 
+# The container `github` runs from the server's image. Its volume is new, so this also shows that it can make its socket.
+docker run --rm --network none --entrypoint /github/gh "$SWARM_IMAGE" --version | grep "^gh version"
+docker run -d --name "$name" --network none --read-only --tmpfs /work:mode=1777 -v "$name:/run/github" \
+  --entrypoint /github/keeper "$SWARM_IMAGE" >/dev/null
+tries=0
+until docker logs "$name" 2>&1 | grep -F "Ready to sign people in to GitHub."; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 20 ] || { echo "The container github doesn't start:" >&2; docker logs "$name" >&2; exit 1; }
+  sleep 0.5
+done
+docker rm -f "$name" >/dev/null
+docker volume rm "$name" >/dev/null
+
 # What ./deploy/host installs.
 DOCKER_BUILDKIT=1 docker build --target host --build-arg SWARM_VERSION --output type=tar,dest=- -f deploy/Dockerfile . > "$folder/host.tar"
 tar -xf "$folder/host.tar" -C "$folder"

@@ -604,11 +604,10 @@ fn a_server_whose_database_comes_late_isnt_broken() {
 }
 
 #[test]
-fn the_builder_comes_after_the_server() {
+fn what_is_beside_the_server_comes_after_it() {
     let home = Computer::with(&[("eth0", "192.168.1.20")]);
     let started = home.start(&[("SWARM_IMAGE", "second:local")]);
     started.has("SWARM_BUILDER_IMAGE", "second-builder:local");
-    assert!(!started.text.contains("Nobody can try"), "{}", started.text);
     let asked = home.asked();
     let at = |what: &str| {
         asked
@@ -616,16 +615,20 @@ fn the_builder_comes_after_the_server() {
             .position(|one| one.ends_with(what))
             .expect(what)
     };
-    assert!(at(" up -d server database") < at(" up -d builder"));
-
-    home.program("docker", "case $* in *'up -d builder') exit 1 ;; esac");
-    let without = home.start(&[]);
-    assert!(without.worked && without.text.contains("is ready at"));
-    assert!(
-        without
-            .text
-            .contains("Nobody can try other versions of OpenCode")
-    );
+    for (one, note) in [
+        ("builder", "Nobody can try other versions of OpenCode"),
+        ("github", "Nobody can connect GitHub with a code"),
+    ] {
+        assert!(at(" up -d server database") < at(&format!(" up -d {one}")));
+        assert!(!started.text.contains(note), "{}", started.text);
+        home.program(
+            "docker",
+            &format!("case $* in *'up -d {one}') exit 1 ;; esac"),
+        );
+        let without = home.start(&[]);
+        assert!(without.worked && without.text.contains("is ready at"));
+        assert!(without.text.contains(note), "{}", without.text);
+    }
 }
 
 #[test]

@@ -359,34 +359,43 @@ async fn phones_come_by_themselves_and_go_along_with_upgrades_and_restores() {
     assert!(!home.path(before).exists());
 }
 
-/// The server only gives work to one of its own version.
+/// The server only gives work to those of its own version.
 #[tokio::test]
-async fn the_builder_goes_along_with_upgrades_and_restores() {
+async fn what_is_beside_the_server_goes_along_with_upgrades_and_restores() {
     let home = Installation::new().await;
     let start = async |home: &Installation| {
         let started = home.run("start", &[]).await;
         assert!(started.worked, "{}", started.text);
         started.text
     };
-    home.write("stand-in/no-builder", "");
-    assert!(start(&home).await.contains("Nobody can try other versions"));
-    fs::remove_file(home.path("stand-in/no-builder")).unwrap();
-    assert!(!start(&home).await.contains("Nobody can try other versions"));
+    for (one, note) in [
+        ("builder", "Nobody can try other versions"),
+        ("github", "Nobody can connect GitHub with a code"),
+    ] {
+        let missing = format!("stand-in/no-{one}");
+        home.write(&missing, "");
+        assert!(start(&home).await.contains(note));
+        fs::remove_file(home.path(&missing)).unwrap();
+        assert!(!start(&home).await.contains(note));
+    }
     let old = home.runs();
-    let runs = |home: &Installation| [home.runs(), home.read("stand-in/builder")];
-    assert_eq!(runs(&home), [&*old, &*old]);
+    let runs = |home: &Installation| {
+        let beside = |one: &str| home.read(&format!("stand-in/{one}"));
+        [home.runs(), beside("builder"), beside("github")]
+    };
+    assert_eq!(runs(&home), [&*old; 3]);
 
     home.next_version("exit 1");
     let failed = home.run("upgrade", &["backups"]).await;
     assert!(!failed.worked && failed.text.contains("version from before runs again"));
-    assert_eq!(runs(&home), [&*old, &*old]);
+    assert_eq!(runs(&home), [&*old; 3]);
 
     home.next_version("");
     let upgraded = home.run("upgrade", &["backups"]).await;
     assert!(upgraded.worked, "{}", upgraded.text);
     let new = home.runs();
     assert_ne!(new, old);
-    assert_eq!(runs(&home), [&*new, &*new]);
+    assert_eq!(runs(&home), [&*new; 3]);
     let image = |version: &str| format!("stand-in/images/oc-swarm-server-builder:{version}");
     assert!(!home.path(&image("new")).exists());
     assert_eq!(home.read(&image("before-upgrade")), old);
@@ -396,7 +405,7 @@ async fn the_builder_goes_along_with_upgrades_and_restores() {
     let backup = home.backups().pop().unwrap();
     let restored = other.run("restore", &[backup.to_str().unwrap()]).await;
     assert!(restored.worked, "{}", restored.text);
-    assert_eq!(other.read("stand-in/builder"), other.runs());
+    assert_eq!(runs(&other), [other.runs(), other.runs(), other.runs()]);
 }
 
 #[tokio::test]
