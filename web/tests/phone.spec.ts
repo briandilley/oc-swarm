@@ -138,7 +138,7 @@ test("Alex sets up a new server on a phone and follows a session", async ({ brow
     await page.goto(session)
     await page.getByRole("link", { name: "Open a terminal" }).click()
     const terminal = page.getByRole("region", { name: "Terminal", exact: true })
-    await expect(terminal).toContainText("/workspace $", { timeout: 20_000 })
+    await expect(terminal).toContainText(/\/workspace [#$]/, { timeout: 20_000 })
     const protocol = await page.evaluate(() => (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming).nextHopProtocol)
     expect(protocol).toBe("h2")
     const field = page.getByRole("textbox", { name: "Text to type" })

@@ -434,7 +434,7 @@ test("old output that starts anywhere shows no garbage", async () => {
     await shows(riley, `done${n}`)
     const [first, ...lines] = (await text(riley)).split("\n")
     expect(shown.endsWith(first!), `starts with ${first}`).toBe(true)
-    const pieces = lines.filter((line) => !/\$|done|full/.test(line))
+    const pieces = lines.filter((line) => !/[#$]|done|full/.test(line))
     expect(pieces.length).toBeGreaterThan(1000)
     expect(new Set(pieces)).toEqual(new Set([shown]))
   }
