@@ -45,6 +45,8 @@ import { NETWORKS } from "../network"
 import {
   bytes,
   confirm,
+  cores,
+  CoresInput,
   Empty,
   Facts,
   Gauge,
@@ -213,7 +215,7 @@ function MachineResources({ usage, host }: { usage: MachineUsage; host: Usage })
           label="CPU"
           used={usage.cpuMillis}
           total={host.processors * 1000}
-          about={`${(usage.cpuMillis / 1000).toFixed(1)} of ${host.processors} processors`}
+          about={`${(usage.cpuMillis / 1000).toFixed(1)} of ${cores(host.processors)}`}
         />
         <Gauge label="Memory" used={usage.memoryBytes} total={host.memoryBytes} />
         <Group justify="space-between">
@@ -245,7 +247,7 @@ function Resources({ usage }: { usage: Usage }) {
           label="CPU"
           used={usage.cpuPercent}
           total={100}
-          about={usage.processors === 1 ? "1 processor" : `${usage.processors} processors`}
+          about={cores(usage.processors)}
         />
         <Gauge label="Memory" used={usage.memoryUsedBytes} total={usage.memoryBytes} />
         {usage.disks.map((disk) => (
@@ -897,7 +899,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
               />
             )}
             <Group grow align="start">
-              <NumberInput label="CPU for each" value={cpu} onChange={setCpu} min={0.1} step={1} required />
+              <CoresInput label="CPU for each" value={cpu} onChange={setCpu} min={0.1} step={1} required />
               <NumberInput
                 label="Memory for each"
                 suffix=" GB"
@@ -1142,7 +1144,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
         title="Sandboxes"
         about={
           machine.backend
-            ? `${[backendLabel(machine), machine.image].filter(Boolean).join(", ")}. Each ${isUnlimited ? "counts as" : "can use"} ${machine.cpuMillis / 1000} CPU and ${machine.memoryMb / 1024} GB of memory${isUnlimited ? ", but macOS doesn't limit it to that" : ""}.`
+            ? `${[backendLabel(machine), machine.image].filter(Boolean).join(", ")}. Each ${isUnlimited ? "counts as" : "can use"} ${cores(machine.cpuMillis / 1000)} and ${machine.memoryMb / 1024} GB of memory${isUnlimited ? ", but macOS doesn't limit it to that" : ""}.`
             : "Nothing can run here until you choose how to make sandboxes."
         }
       >

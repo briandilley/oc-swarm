@@ -565,7 +565,7 @@ impl SandboxSettings {
         if self.backend.is_some() && !self.is_direct() && !named {
             Some("Enter an image, such as docker.io/library/debian:stable.")
         } else if !(100..=1_024_000).contains(&self.cpu_millis) {
-            Some("Choose at least 0.1 processors.")
+            Some("Choose at least 0.1 cores.")
         } else if !(64..=16_777_216).contains(&self.memory_mb) {
             Some("Choose at least 64 MB of memory.")
         } else {

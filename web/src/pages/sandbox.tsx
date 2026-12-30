@@ -22,7 +22,7 @@ import { type GitConnection, type Machine, request, type Sandbox, useApi, useCha
 import { type Command, MOST_AT_ONCE, useCommands } from "../commands"
 import { filesPage } from "../files"
 import { ABOUT_DIRECT, GH_NEEDS, mayReach, NETWORKS } from "../network"
-import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
+import { bytes, cores, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
 import { GitSwitch } from "./git"
 import { Ports } from "./ports"
 import { askToDelete, ResetButton, RunButton, SandboxState, sleeps } from "./sandboxes"
@@ -103,7 +103,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
               label="CPU"
               used={usage.cpuMillis}
               total={sandbox.cpuMillis}
-              about={`${(usage.cpuMillis / 1000).toFixed(1)} of ${sandbox.cpuMillis / 1000} processors`}
+              about={`${(usage.cpuMillis / 1000).toFixed(1)} of ${cores(sandbox.cpuMillis / 1000)}`}
             />
             <Gauge label="Memory" used={usage.memoryBytes} total={sandbox.memoryMb * 1024 ** 2} />
             {usage.diskBytes !== null && (

@@ -167,7 +167,7 @@ test("Alex joins a host and adds machines", async () => {
   await expect(alex.getByText("Online", { exact: true })).toBeVisible({ timeout: 15_000 })
 
   const resources = alex.getByRole("region", { name: "Resources" })
-  await expect(resources.getByText(/^\d+ processors? · \d+%$/)).toBeVisible({ timeout: 10_000 })
+  await expect(resources.getByText(/^\d+ cores? · \d+%$/)).toBeVisible({ timeout: 10_000 })
   await expect(resources.getByRole("progressbar", { name: "Memory" })).toBeVisible()
   await expect(resources.getByRole("progressbar", { name: "Disk /", exact: true })).toBeVisible()
 
@@ -506,7 +506,7 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await next.click()
   await expect(dialog(alex)).toHaveCount(0)
   await expect(section.getByText("On", { exact: true })).toBeVisible()
-  await expect(section.getByText("allow 20 sandboxes. All that run can use 2 CPU and 4 GB of memory together.")).toBeVisible()
+  await expect(section.getByText("allow 20 sandboxes. All that run can use 2 cores and 4 GB of memory together.")).toBeVisible()
   await picture("on")
 
   // A Mac tells before it runs out of accounts.
@@ -667,10 +667,12 @@ test("Riley uses a sandbox", async () => {
   await expect(riley.getByRole("row", { name: /Later/ })).toHaveCount(0, { timeout: 15_000 })
   await press(alex, "Change limits")
   await dialog(alex).getByLabel("CPU").fill("8")
+  await expect(dialog(alex).getByLabel("CPU")).toHaveValue("8 cores")
   await dialog(alex).getByLabel("Memory").fill("16")
   await dialog(alex).getByLabel("Storage").fill("50")
   await fill(alex, "Running sandboxes", "3", "Save")
   await expect(limits.getByText("4 GB of 16 GB, 12 GB free")).toBeVisible()
+  await expect(limits.getByText(/ of 8 cores, .* free/)).toBeVisible()
   await expect(riley.getByText("2 more sandboxes")).toBeVisible({ timeout: 10_000 })
   await alex.evaluate(() => window.scrollTo(0, 0))
   await alex.waitForTimeout(400)

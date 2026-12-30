@@ -3,7 +3,7 @@ import { modals } from "@mantine/modals"
 import { useState } from "react"
 
 import { type Backend, DIRECT, type Host, type MachineSettings, request, useChange } from "../api"
-import { confirm, openForm, Section, Setting } from "../parts"
+import { confirm, cores, openForm, Section, Setting } from "../parts"
 
 /** Sandboxes in accounts directly on a host, which an administrator has to turn on. Hosts that never
  * could have them don't show this. */
@@ -84,7 +84,7 @@ export const putsAgentsOnHost = ({ direct, backends }: Host) =>
 
 /** Root on the host decides that, so nobody can change it here. */
 function aboutMost({ sandboxes, cpuMillis, memoryMb }: NonNullable<Backend["most"]>, isMac: boolean) {
-  const together = [cpuMillis && `${cpuMillis / 1000} CPU`, memoryMb && `${memoryMb / 1024} GB of memory`].filter(Boolean)
+  const together = [cpuMillis && cores(cpuMillis / 1000), memoryMb && `${memoryMb / 1024} GB of memory`].filter(Boolean)
   return [
     sandboxes && `This computer's settings allow ${sandboxes === 1 ? "1 sandbox" : `${sandboxes} sandboxes`}.`,
     together.length > 0 &&
