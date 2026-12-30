@@ -131,6 +131,7 @@ const chatgptPlans: ChatgptPlan[] = [
     name: "ChatGPT",
     machines: everywhere,
     signedIn: true,
+    login: true,
     signingOut: false,
     signingIn: false,
     preparing: false,
@@ -611,7 +612,7 @@ export const riley: Record<string, unknown> = { ...both, "GET /status": status("
 const secret = (of: string) => createHash("sha256").update(`example of a ${of}`).digest("base64url")
 export const signingIn: Record<string, unknown> = {
   ...riley,
-  "GET /chatgpt-plans": chatgptPlans.map((plan) => ({ ...plan, signedIn: false, signingIn: true, canSignIn: true, usable: false })),
+  "GET /chatgpt-plans": chatgptPlans.map((plan) => ({ ...plan, signedIn: false, login: false, signingIn: true, canSignIn: true, usable: false })),
   [`POST /chatgpt-plans/${CHATGPT}/link`]: {
     address: `https://auth.openai.com/api/accounts/authorize?${new URLSearchParams({
       client_id: "dynamic_agent_client",

@@ -24,3 +24,9 @@ export function inList(names: string[]) {
   if (names.length > 3) return `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "")
 }
+
+/** Why a plan is still in the list. Only the agent daemon can delete a login, or tell that there is none. */
+export const leaving = (login: boolean) =>
+  login
+    ? "Your login is still on that computer. It is deleted as soon as the computer is online and has room to do that."
+    : "It goes away as soon as the computer is online and has room to check that no login is left there."

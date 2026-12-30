@@ -118,6 +118,8 @@ export type ChatgptPlan = {
   /** The person's machines where it works. */
   machines: { id: string; name: string }[]
   signedIn: boolean
+  /** Whether there is any login, also one that can't be used. Older servers don't say. */
+  login?: boolean
   signingOut: boolean
   /** Whether the person can get a link to sign in now. */
   canSignIn: boolean

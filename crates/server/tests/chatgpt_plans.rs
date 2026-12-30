@@ -875,6 +875,7 @@ async fn signing_in_can_fail_and_start_again() {
     let shown = place.plan(riley, &plan, |_| true).await;
     // That Riley isn't signed in yet is no problem.
     assert_eq!(shown["problem"], Value::Null);
+    assert_eq!(shown["login"], false);
     assert_eq!(shown["usable"], false);
     let early = riley
         .post("/sessions", place.new_session(&plan, "Hello"))
@@ -932,6 +933,7 @@ async fn signing_in_can_fail_and_start_again() {
         .plan(riley, &plan, |plan| plan["usable"] == true)
         .await;
     fails(&address, "already signed in").await;
+    assert_eq!(place.plan(riley, &plan, |_| true).await["login"], true);
     let session = place.start(riley, &plan, "Hello").await;
     place.hears(riley, &session, "riley heard: Hello").await;
 

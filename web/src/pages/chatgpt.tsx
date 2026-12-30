@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useState } from "react"
 import { Link, useLocation, useNavigate, useParams } from "react-router"
 
 import { afterSignIn, checkLink, type Finished } from "../../../plugin/src/chatgpt"
-import { inList } from "../../../plugin/src/computers"
+import { inList, leaving } from "../../../plugin/src/computers"
 import { readPasted } from "../../../plugin/src/pasted"
 import { type ChatgptPlan, request, useApi, useChange } from "../api"
 import { Loaded, Page } from "../parts"
@@ -109,7 +109,7 @@ function SignIn({ plan, ...steps }: { plan: ChatgptPlan } & Steps) {
   )
 
   if (plan.signingOut)
-    return <Text>You are being signed out of this account on this computer. You can sign in again once that is done, which needs the computer to be online.</Text>
+    return <Text>{leaving(plan.login)} You can sign in again once that is done.</Text>
   if (plan.canSignIn) return <AtOpenAI id={plan.id} stop={stop} {...steps} />
   if (plan.preparing)
     return (

@@ -4,7 +4,7 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { openInBrowser } from "./browser.ts"
-import { inList } from "./computers.ts"
+import { inList, leaving } from "./computers.ts"
 import { addClaude, type ClaudePlan, claudePlans, Problem, removeClaude, startClaude } from "./server.ts"
 import { chooseComputer, type Helpers, nameIt } from "./where.ts"
 
@@ -32,7 +32,7 @@ export async function openClaudePlans(helpers: Helpers) {
     : "another"
   if (!chosen) return
   if (chosen === "another") return addPlan(helpers, all)
-  if (chosen.signingOut) return tell(`Signing out of ${chosen.name}`, "Your login is deleted as soon as its computer is online and has room to do that.")
+  if (chosen.signingOut) return tell(`${stateOf(chosen)}: ${chosen.name}`, leaving(chosen.login))
   if (chosen.signedIn) return signedIn(helpers, chosen)
   const { name, login } = chosen
   const [end, about] = login ? ["Sign out", "Deletes everything that Claude Code kept for it"] : ["Remove", "Nobody has signed in to it"]
@@ -176,7 +176,7 @@ const isGoingOn = ({ preparing, canSignIn }: ClaudePlan) => preparing !== null |
 const where = ({ machines }: ClaudePlan) => inList(machines.map(({ name }) => name)) || "no machine that you can use"
 
 function stateOf(plan: ClaudePlan) {
-  if (plan.signingOut) return "Signing out"
+  if (plan.signingOut) return plan.login ? "Signing out" : "Removing"
   if (!plan.signedIn) return isGoingOn(plan) ? "Not finished" : "Not signed in"
   if (plan.problem) return "Can't be used"
   return plan.limitedUntil ? "Limit reached" : "Signed in"

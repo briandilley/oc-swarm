@@ -589,6 +589,8 @@ export type ChatgptPlan = {
   /** The person's machines where it works. */
   machines: { id: string; name: string }[]
   signedIn: boolean
+  /** Whether there is any login, also one that can't be used. */
+  login: boolean
   signingOut: boolean
   /** Whether the time for signing in still runs, also while something is in the way. */
   signingIn: boolean

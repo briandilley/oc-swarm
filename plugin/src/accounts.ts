@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { waitForAnswer } from "./answer.ts"
 import { listen } from "./callback.ts"
 import { afterSignIn, callback, checkLink, RULES, TERMS } from "./chatgpt.ts"
-import { inList } from "./computers.ts"
+import { inList, leaving } from "./computers.ts"
 import { MISTAKES, readPasted } from "./pasted.ts"
 import {
   addChatgpt,
@@ -41,7 +41,7 @@ export async function openAccounts(helpers: Helpers) {
   if (!chosen) return
   if (chosen === "another") return addAccount(helpers, all)
   const { name } = chosen
-  if (chosen.signingOut) return tell(`Signing out of ${name}`, "Your login is deleted as soon as its computer is online and has room to do that.")
+  if (chosen.signingOut) return tell(`${stateOf(chosen)}: ${name}`, leaving(chosen.login !== false))
   if (chosen.signedIn) {
     const problem = chosen.problem ?? (chosen.limited ? "It has reached a limit of its plan. OpenAI doesn't say until when." : "")
     return tell(`You are signed in to ${name}`, `${problem && `${problem}\n\n`}Agents can use it on ${where(chosen)}. To rename it or sign out, open ${page()}.`)
@@ -154,8 +154,8 @@ async function isReady({ context, ask, tell }: Helpers, id: string) {
 
 const where = ({ machines }: ChatgptPlan) => inList(machines.map(({ name }) => name)) || "no machine that you can use"
 
-function stateOf({ signedIn, signingOut, problem, limited }: ChatgptPlan) {
-  if (signingOut) return "Signing out"
+function stateOf({ signedIn, login, signingOut, problem, limited }: ChatgptPlan) {
+  if (signingOut) return login === false ? "Removing" : "Signing out"
   if (!signedIn) return "Not signed in"
   if (problem) return "Can't be used"
   return limited ? "Limit reached" : "Signed in"

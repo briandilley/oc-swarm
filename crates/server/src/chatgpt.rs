@@ -47,6 +47,8 @@ pub struct Plan {
     /// The person's machines where it works.
     pub machines: Vec<PlanMachine>,
     signed_in: bool,
+    /// Whether there is any login, as far as this knows. Also one that can't be used.
+    login: bool,
     signing_out: bool,
     /// Whether the time for signing in still runs, also while something is in the way.
     signing_in: bool,
@@ -72,6 +74,7 @@ struct PlanRow {
     machines: Json<Vec<PlanMachine>>,
     #[sqlx(flatten)]
     usable: Usable,
+    login: Option<bool>,
     signing_in: bool,
     /// Whether the daemon runs and has heard of this plan.
     prepared: bool,
@@ -108,6 +111,7 @@ impl PlanRow {
             name: self.name,
             machines: self.machines.0,
             signed_in,
+            login: self.login == Some(true),
             signing_out,
             signing_in,
             preparing,

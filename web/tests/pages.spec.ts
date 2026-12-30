@@ -3824,7 +3824,10 @@ test("Riley uses their own ChatGPT accounts", async () => {
   await expect(riley).toHaveURL(/\/ai\/chatgpt\/[0-9a-f-]{36}$/)
   await riley.reload()
   await press(riley, "Cancel")
-  await expect(accounts).toContainText("You aren't signed in to ChatGPT anywhere.")
+  await heading(riley, "AI connections")
+  // The agent still makes sure of that. Nothing says that there was a login.
+  await expect(accounts).not.toContainText("Your login is still on that computer")
+  await expect(accounts).toContainText("You aren't signed in to ChatGPT anywhere.", { timeout: 60_000 })
 
   await accounts.getByRole("link", { name: "Sign in to ChatGPT" }).click()
   await name.fill("Work account")

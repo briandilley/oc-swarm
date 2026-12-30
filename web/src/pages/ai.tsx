@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 
 import { DISCONNECT, PRIVACY, RULES, TERMS } from "../../../plugin/src/chatgpt"
-import { inList } from "../../../plugin/src/computers"
+import { inList, leaving } from "../../../plugin/src/computers"
 import {
   type AiConnection,
   type ChatgptPlan,
@@ -176,7 +176,7 @@ export const USAGE = "https://chatgpt.com/settings/usage"
 /** Whether a ChatGPT account can be used, and why not. */
 export function AccountState({ plan }: { plan: ChatgptPlan }) {
   const [label, color] = plan.signingOut
-    ? ["Signing out", "gray"]
+    ? [plan.login ? "Signing out" : "Removing", "gray"]
     : isUnfinished(plan)
       ? ["Not finished", "blue"]
       : !plan.signedIn
@@ -193,7 +193,7 @@ export function AccountState({ plan }: { plan: ChatgptPlan }) {
       </Badge>
       <Text size="sm" mt={4}>
         {plan.signingOut ? (
-          `Your login is still on that computer. It is deleted as soon as the computer is online and has room to do that. If you can't wait: ${DISCONNECT}`
+          `${leaving(plan.login)}${plan.login ? ` If you can't wait: ${DISCONNECT}` : ""}`
         ) : plan.problem ? (
           plan.problem
         ) : plan.limited ? (
@@ -294,7 +294,7 @@ export function BeforeSigningIn() {
 export function PlanState({ plan }: { plan: ClaudePlan }) {
   const waits = plan.canSignIn && !plan.login
   const [label, color] = plan.signingOut
-    ? ["Signing out", "gray"]
+    ? [plan.login ? "Signing out" : "Removing", "gray"]
     : plan.preparing !== null
       ? ["Getting ready", "blue"]
       : waits
@@ -311,7 +311,7 @@ export function PlanState({ plan }: { plan: ClaudePlan }) {
       </Badge>
       <Text size="sm" mt={4}>
         {plan.signingOut ? (
-          "Your login is still on that computer. It is deleted as soon as the computer is online and has room to do that."
+          leaving(plan.login)
         ) : plan.preparing !== null ? (
           plan.preparing < 100 ? (
             `Claude Code is on its way to that computer, which takes a few minutes. ${plan.preparing}% has arrived.`
