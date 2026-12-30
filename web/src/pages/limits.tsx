@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Button, Group, NumberInput, Stack, Table, Text } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Divider, Group, NumberInput, SimpleGrid, Stack, Table, Text } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { useState } from "react"
 import { Link } from "react-router"
@@ -186,6 +186,8 @@ function LimitsForm({ limits, shares, path }: { limits: Limits; shares: MachineS
     { quiet: true, done: () => modals.closeAll() },
   )
   const field = { placeholder: "No limit", min: 0 }
+  const isZero = (amount: string | number) => amount !== "" && Number(amount) === 0
+  const all = shares ? "all sandboxes on this machine" : "all sandboxes and agents on this host"
   return (
     <form
       onSubmit={(event) => {
@@ -199,18 +201,20 @@ function LimitsForm({ limits, shares, path }: { limits: Limits; shares: MachineS
             {save.error.message}
           </Alert>
         )}
+        <Text size="sm">These limits are for {all} together, not for each one. An empty field means no limit.</Text>
         <Group grow align="start">
           {shares && <NumberInput {...field} label="All sandboxes" value={sandboxes} onChange={setSandboxes} allowDecimal={false} />}
           <NumberInput {...field} label="Running sandboxes" value={running} onChange={setRunning} allowDecimal={false} />
           {!shares && <CoresInput {...field} label="CPU" value={processors} onChange={setProcessors} />}
         </Group>
-        <Group grow align="start">
+        <SimpleGrid cols={shares ? { base: 2, xs: 3 } : 2}>
           {shares && <CoresInput {...field} label="CPU" value={processors} onChange={setProcessors} />}
           <NumberInput {...field} label="Memory" suffix=" GB" value={memory} onChange={setMemory} />
           <NumberInput {...field} label="Storage" suffix=" GB" value={storage} onChange={setStorage} />
-        </Group>
+        </SimpleGrid>
         {shares && (
           <>
+            <Divider label="For each person, and for each sandbox" labelPosition="left" />
             <ShareFields sandboxes={each} running={eachRunning} setSandboxes={setEach} setRunning={setEachRunning} each />
             <NumberInput
               label="Agents at work in one sandbox"
@@ -223,6 +227,13 @@ function LimitsForm({ limits, shares, path }: { limits: Limits; shares: MachineS
             />
           </>
         )}
+        <AboutZero
+          running={[running, processors, memory].some(isZero)}
+          agents={!shares && [processors, memory].some(isZero)}
+          fresh={[sandboxes, storage].some(isZero)}
+          each={shares && isZero(each)}
+          eachRunning={shares && isZero(eachRunning)}
+        />
         <Text size="sm" c="dimmed">
           Existing sandboxes stay as they are. A full storage limit only stops new ones, so these can still grow past it.
         </Text>
@@ -233,6 +244,22 @@ function LimitsForm({ limits, shares, path }: { limits: Limits; shares: MachineS
         </Group>
       </Stack>
     </form>
+  )
+}
+
+/** What it does to enter 0, which some people take for "no limit". */
+function AboutZero(props: { running: boolean; agents: boolean; fresh: boolean; each?: boolean; eachRunning?: boolean }) {
+  const effects = [
+    props.running && (props.agents ? "No sandbox and no agent can start here." : "No sandbox can start here."),
+    props.fresh && "Nobody can make a new sandbox here.",
+    props.each && !props.fresh && "Only people with an exception can make a sandbox here.",
+    props.eachRunning && !props.running && "Only people with an exception can start a sandbox here.",
+  ].filter(Boolean)
+  if (effects.length === 0) return null
+  return (
+    <Alert color="yellow" role="status" title="0 doesn't mean “no limit”">
+      {effects.join(" ")}
+    </Alert>
   )
 }
 

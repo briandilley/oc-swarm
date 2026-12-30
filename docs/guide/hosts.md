@@ -62,7 +62,9 @@ on its page:
 
 People can then set up a sandbox of their own on it. Each one has none of the host's files.
 
-**Limits** keep room for everything else on that computer. Set them for the whole host and for each machine.
+**Limits** keep room for everything else on that computer. Set them for the whole host and for each machine. They are for all sandboxes
+there together, and those of the host count its agents too. An empty field means no limit. With 0, no sandbox can start there, or
+nobody can make a new one, and the form says which.
 
 **Before maintenance,** press **Start draining**. The host or machine then takes no new work, and running work can finish.
 
