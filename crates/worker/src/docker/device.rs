@@ -70,6 +70,16 @@ const FAILED: &str = "Programs in some sandboxes on this host only have the prox
      don't know it, such as Git over SSH, can't connect to anything. The worker's log says why. It \
      tries again every minute.";
 
+/// Who runs programs in a container.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Inside {
+    User,
+    Root,
+    /// A script that sets up an image, as root. Docker must not start anything in there once that runs,
+    /// so its device doesn't come back.
+    Script,
+}
+
 pub struct Devices {
     host: String,
     programs: Programs,
@@ -104,28 +114,33 @@ impl Devices {
     }
 
     /// What programs in a container that runs connect to, until this is dropped. The device comes
-    /// back if it gets lost.
+    /// back if it gets lost, but see [`Inside::Script`].
     pub async fn connections(
         self: &Arc<Self>,
         api: &Api,
         container: String,
-        as_root: bool,
+        inside: Inside,
     ) -> mpsc::Receiver<Stream> {
         let (programs, connections) = mpsc::channel(PROGRAM_CONNECTIONS);
         let (tried, first) = oneshot::channel();
-        let container = (container, as_root);
+        let container = (container, inside);
         tokio::spawn(
             self.clone()
                 .keep(api.clone(), container, programs, Some(tried)),
         );
-        let _ = timeout(START_TIMEOUT, first).await;
+        if inside == Inside::Script {
+            // Whoever waits for this has a limit.
+            let _ = first.await;
+        } else {
+            let _ = timeout(START_TIMEOUT, first).await;
+        }
         connections
     }
 
     async fn keep(
         self: Arc<Self>,
         api: Api,
-        (container, as_root): (String, bool),
+        (container, inside): (String, Inside),
         programs: mpsc::Sender<Stream>,
         mut tried: Option<oneshot::Sender<()>>,
     ) {
@@ -136,7 +151,7 @@ impl Devices {
                 break;
             }
             // To the end, so that nothing is left if nobody waits any more.
-            let made = timeout(MAKE_TIMEOUT, self.make(&api, &container, as_root)).await;
+            let made = timeout(MAKE_TIMEOUT, self.make(&api, &container, inside)).await;
             let made = made.unwrap_or_else(|_| Err(anyhow!("it took too long").into()));
             drop(place);
             self.note(&container, made.as_ref().err());
@@ -161,6 +176,9 @@ impl Devices {
             } else {
                 RETRY_AFTER
             };
+            if inside == Inside::Script {
+                break;
+            }
             tokio::select! {
                 () = sleep(pause) => {}
                 () = programs.closed() => {}
@@ -197,15 +215,21 @@ impl Devices {
         &self,
         api: &Api,
         container: &str,
-        as_root: bool,
+        inside: Inside,
     ) -> Result<Box<dyn Io>, Failure> {
+        let as_root = inside != Inside::User;
         // Programs in the sandbox can see this, but only once the helper has the place already. One
         // that is faster gets nothing, and only its own sandbox stays without a device. Root can
         // take the helper's place and get the device, which then still only leads to the worker.
         let place = network::secret();
         let wait = CreateExecOptions {
-            // With root in there, Docker must not look up any user, so the helper becomes this one.
-            user: (!as_root).then(|| format!("{DEVICE_USER}:{DEVICE_USER}")),
+            user: match inside {
+                Inside::User => Some(format!("{DEVICE_USER}:{DEVICE_USER}")),
+                // Docker must not look up any user, so the helper becomes this one.
+                Inside::Root => None,
+                // That would be the image's own one, and the script doesn't run yet.
+                Inside::Script => Some("0:0".into()),
+            },
             cmd: Some(vec![HELPER.into(), "network".into(), place.clone()]),
             ..Default::default()
         };

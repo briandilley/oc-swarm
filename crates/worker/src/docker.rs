@@ -824,9 +824,13 @@ impl Backend for Docker {
         let container = found.id.unwrap_or_default();
         // Not while its programs stand still for that.
         self.fill_running(&container, as_root).await?;
+        let inside = match as_root {
+            true => device::Inside::Root,
+            false => device::Inside::User,
+        };
         let connections = self
             .devices
-            .connections(self.api().await?, container, as_root);
+            .connections(self.api().await?, container, inside);
         Ok(Some(connections.await))
     }
 

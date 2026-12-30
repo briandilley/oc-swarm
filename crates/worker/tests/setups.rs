@@ -78,6 +78,7 @@ async fn in_image(image: &str, script: &str) -> String {
         "run",
         "--rm",
         "--network=none",
+        "--no-healthcheck",
         "--user=0",
         "--entrypoint=sh",
     ];
@@ -106,7 +107,8 @@ async fn wait_until_none_is_left(host: &str) {
 async fn image_with_settings(host: &str) -> String {
     let name = format!("swarm-own-{host}");
     let file = format!(
-        "FROM {IMAGE}\nRUN adduser -D worker\nUSER worker\nENV OWN=yes\nWORKDIR /srv\n\
+        "FROM {IMAGE}\nRUN adduser -D worker && rm -r /srv && ln -s /etc /srv\nUSER worker\n\
+         ENV OWN=yes\nWORKDIR /srv\nHEALTHCHECK --interval=1s CMD touch /tmp/checked\n\
          ENTRYPOINT [\"/bin/echo\"]\nCMD [\"hello\"]\nLABEL swarm.host={host}\n"
     );
     let mut build = Command::new("docker")
@@ -141,7 +143,8 @@ async fn a_script_has_the_rights_of_root_in_a_sandbox_and_leaves_only_its_files(
     assert_eq!(after, before.replacen("/bin\n", "/.swarm\n/bin\n", 1));
     assert_eq!(in_image(&result.id, "ls -A /.swarm").await, "");
     let settings = "{{.Config.User}} {{json .Config.Env}} {{.Config.WorkingDir}} \
-        {{json .Config.Entrypoint}} {{json .Config.Cmd}} {{json .Config.Volumes}}";
+        {{json .Config.Entrypoint}} {{json .Config.Cmd}} {{json .Config.Volumes}} \
+        {{json .Config.Healthcheck}}";
     let settings = async |image: &str| docker(&["image", "inspect", "-f", settings, image]).await;
     assert_eq!(settings(&result.id).await, settings(&image).await);
     assert!(settings(&image).await.starts_with("worker "));
@@ -153,7 +156,8 @@ async fn a_script_has_the_rights_of_root_in_a_sandbox_and_leaves_only_its_files(
 
     let look = "#!/bin/busybox sh\n{ id -u; pwd; echo $HOME; grep -E '^(CapEff|CapBnd|NoNewPrivs)' \
         /proc/self/status; ls /dev | grep -c tun; env | grep -c GIT_CONFIG; echo $PATH; \
-        git --version || true; } > /made 2>/dev/null\nsleep 3\n";
+        git --version || true; } > /made 2>/dev/null\nsleep 3\n\
+        [ ! -e /tmp/checked ]\n";
     let look = Order {
         image,
         ..order(look)
@@ -171,7 +175,16 @@ async fn a_script_has_the_rights_of_root_in_a_sandbox_and_leaves_only_its_files(
                     {{if .HostConfig.Binds}}some{{else}}none{{end}} {{.HostConfig.SecurityOpt}} {{.HostConfig.CapDrop}} \
                     {{len .HostConfig.CapAdd}} {{.HostConfig.PidMode}} {{.HostConfig.IpcMode}} \
                     {{.HostConfig.NetworkMode}} {{range .Mounts}}{{.Type}} {{.Destination}}{{end}} \
-                    {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}";
+                    {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} \
+                    {{.Config.WorkingDir}} {{.Config.Healthcheck.Test}}";
+                let hidden = docker(&["inspect", "-f", "{{.HostConfig.MaskedPaths}}", one]).await;
+                for path in [
+                    "/proc/kcore",
+                    "/proc/dynamic_debug",
+                    "/sys/devices/virtual/powercap",
+                ] {
+                    assert!(hidden.contains(path), "{hidden}");
+                }
                 return docker(&["inspect", "-f", settings, one]).await;
             }
             sleep(Duration::from_millis(50)).await;
@@ -180,7 +193,7 @@ async fn a_script_has_the_rights_of_root_in_a_sandbox_and_leaves_only_its_files(
     let (done, settings) = tokio::join!(work, timeout(PATIENCE, watch));
     let memory = 256 << 20;
     let expected = format!(
-        "false none none [no-new-privileges] [ALL] 8  private none volume /.swarm 1000000000 {memory} {memory}"
+        "false none none [no-new-privileges] [ALL] 8  private none volume /.swarm 1000000000 {memory} {memory} / [NONE]"
     );
     assert_eq!(settings.unwrap(), expected);
     assert_eq!(*stages.lock().unwrap(), [Stage::Running, Stage::Saving]);
@@ -331,7 +344,17 @@ async fn with_the_proxy_a_script_reaches_the_internet_and_never_the_home_network
          wget -qO /direct http://public.test:{port}/ || exit 3
          wget -T 5 -qO /at-home http://home.test:{port}/ && exit 4
          ip route | grep -q eth && exit 5
-         rm -f /at-home\n"
+         rm -f /at-home
+         helpers() {{
+             for p in /proc/[0-9]*; do
+                 tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q '^/.swarm/helper network' && echo ${{p#/proc/}}
+             done
+             true
+         }}
+         # Docker doesn't start another one in there next to a script.
+         kill -9 $(helpers) || exit 6
+         sleep 4
+         [ -z \"$(helpers)\" ] || exit 7\n"
     );
     let order = order(&script);
     // The server's lists don't name it.

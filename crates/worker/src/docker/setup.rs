@@ -10,15 +10,16 @@ use std::{
 
 use anyhow::Context;
 use bollard::{
-    body_full,
+    Docker as Api, body_full,
     errors::Error,
     models::{
-        ContainerConfig, ContainerCreateBody, ContainerSummary, ImageConfig, Mount, MountType,
+        ContainerConfig, ContainerCreateBody, ContainerSummary, HealthConfig, ImageConfig, Mount,
+        MountType, MountVolumeOptions,
     },
     query_parameters::{
         CommitContainerOptions, CreateContainerOptions, InspectContainerOptions,
-        InspectImageOptions, ListContainersOptions, ListImagesOptions, RemoveImageOptions,
-        StopContainerOptions, UploadToContainerOptions,
+        InspectImageOptions, ListContainersOptions, ListImagesOptions, RemoveContainerOptions,
+        RemoveImageOptions, StopContainerOptions, UploadToContainerOptions,
     },
 };
 use futures_util::TryFutureExt;
@@ -34,8 +35,8 @@ use tokio::{
 };
 
 use super::{
-    ANSWER_TIMEOUT, Docker, HELPER, HOST, SANDBOX, add, attach, confined, explain, is_missing, root,
-    with_tag,
+    ANSWER_TIMEOUT, Docker, HELPER, HOST, SANDBOX, add, attach, confined, device::Inside, explain,
+    is_missing, root, with_tag,
 };
 use crate::{
     backend::{Failure, Order, Outcome, Prepared, Stage, proxy_variables},
@@ -167,7 +168,7 @@ impl Docker {
         if order.script.is_empty() && order.known.as_deref() == Some(id.as_str()) {
             return Ok(Outcome::Same);
         }
-        self.refuse_volumes(&image).await?;
+        self.refuse_volumes(&id).await?;
 
         let running = self.network.keep(api, SETTING_UP);
         let body = self.setup_body(&id, order, &running.label).await?;
@@ -175,13 +176,12 @@ impl Docker {
         let made = tokio::spawn({
             let (network, api) = (self.network.clone(), api.clone());
             async move {
-                let made = api.create_container(None::<CreateContainerOptions>, body);
-                let made = made.await;
+                let made = make(&api, body).await;
                 network.clean_up(&api);
                 made
             }
         });
-        let container = made.await?.map_err(explain)?.id;
+        let container = made.await?.map_err(explain)?;
         let done = self.run_in(&container, order, &config, network, tell).await;
         let done = match done {
             Ok(Ok(missing)) if order.script.is_empty() => {
@@ -268,6 +268,11 @@ impl Docker {
         limits.mounts = Some(vec![Mount {
             target: Some("/.swarm".into()),
             typ: Some(MountType::VOLUME),
+            volume_options: Some(MountVolumeOptions {
+                // What the image has there is nothing of ours.
+                no_copy: Some(true),
+                ..Default::default()
+            }),
             ..Default::default()
         }]);
         let labels = [
@@ -278,6 +283,13 @@ impl Docker {
         Ok(ContainerCreateBody {
             image: Some(image.into()),
             hostname: Some("sandbox".into()),
+            // The image's own folder could be a link, and older versions of runc follow it on the host.
+            working_dir: Some("/".into()),
+            // Docker would start that of the image again and again, also next to a script that is root.
+            healthcheck: Some(HealthConfig {
+                test: Some(vec!["NONE".into()]),
+                ..Default::default()
+            }),
             entrypoint: Some([HELPER, "init"].map(String::from).into()),
             cmd: Some(Vec::new()),
             labels: Some(labels.map(|(key, value)| (key.into(), value.into())).into()),
@@ -424,7 +436,10 @@ impl Docker {
         let (opener, connection) = streams::connect(io, end, serve);
         work.spawn(connection);
         if proxy {
-            let connections = self.devices.connections(api, container.into(), true).await;
+            let connections = self
+                .devices
+                .connections(api, container.into(), Inside::Script);
+            let connections = connections.await;
             work.spawn(links::serve_programs(network.clone(), id, connections));
         }
         Ok((opener, allowed))
@@ -546,6 +561,10 @@ impl Docker {
             // Missing would mean that of the container, which is our helper.
             entrypoint: Some(before.entrypoint.clone().unwrap_or_default()),
             cmd: before.cmd.clone(),
+            // Without one, it's the same folder as that of the container.
+            working_dir: before.working_dir.clone(),
+            // Without one, it stays off, which is the same.
+            healthcheck: before.healthcheck.clone(),
             labels: Some(labels.map(|(key, value)| (key.into(), value)).into()),
             ..Default::default()
         };
@@ -641,6 +660,30 @@ impl Docker {
             Err(error) => Err(explain(error)),
         }
     }
+}
+
+/// Makes a container, and once more if Docker hides too little in it. Returns its ID.
+async fn make(api: &Api, mut body: ContainerCreateBody) -> Result<String, Error> {
+    let container = api
+        .create_container(None::<CreateContainerOptions>, body.clone())
+        .await?
+        .id;
+    // Only Docker knows its own list, and only says it for a container.
+    let found = api.inspect_container(&container, None::<InspectContainerOptions>);
+    let settings = found.await?.host_config;
+    let usual = settings.and_then(|settings| settings.masked_paths);
+    let Some(paths) = root::hidden_paths(usual) else {
+        return Ok(container);
+    };
+    let options = RemoveContainerOptions {
+        force: true,
+        v: true,
+        ..Default::default()
+    };
+    api.remove_container(&container, Some(options)).await?;
+    body.host_config.get_or_insert_default().masked_paths = Some(paths);
+    let made = api.create_container(None::<CreateContainerOptions>, body);
+    Ok(made.await?.id)
 }
 
 /// No two have the same, so none ever loses its name to a later one.
