@@ -122,7 +122,7 @@ until docker info >/dev/null 2>&1; do
   [ "$tries" -lt 60 ] || { here logs --tail 20 "$name-docker" >&2; wrong "the second Docker doesn't start"; }
   sleep 1
 done
-[ -z "$(docker images -q)" ] || wrong "that isn't a new Docker"
+[ -z "$(docker images -aq)" ] || wrong "that isn't a new Docker"
 registry=127.0.0.1:5000/alex/oc-swarm
 
 # Files like GitHub's. One of them always ends in the middle.
@@ -251,7 +251,8 @@ came() {
   # Its license doesn't let us pass it on.
   ! docker run --rm --entrypoint sh "$name-builder:new" -c 'find / -xdev -path /proc -prune -o -type f -print | xargs grep -l "^// (c) Anthropic PBC"' |
     grep . || wrong "the builder has something from Anthropic"
-  [ -z "$(docker images -q "127.0.0.1:5000/*/*")" ] || wrong "Docker keeps the images under a second name"
+  # Without -a, newer ones leave out those that only have a checksum.
+  [ -z "$(docker images -aq "127.0.0.1:5000/*/*/*")" ] || wrong "Docker keeps the images under a second name"
   docker image rm "$name:new" "$name-builder:new" "$name-phones:new" >/dev/null
 }
 try 'with_new get_whole_server' || wrong "the server can't be downloaded"
