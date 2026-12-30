@@ -89,6 +89,8 @@ the model can do. Pictures are also shown to the AI, which is the only way for i
   also those that would otherwise keep their place in line, and says to add the files again.
 - An upgrade that fails goes back to the database from before, which nothing was moved out of. If
   the new version had sent a file to its sandbox by then, its prompt is taken back with a reason.
+  What it left in the volume belongs to nothing in that database, so the next version that uses the
+  volume deletes it.
 - A file that arrives in the sandbox just as its prompt is taken back stays there until the
   session is deleted.
 - Deleting a session deletes its files, with its folder.

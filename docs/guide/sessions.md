@@ -79,8 +79,8 @@ the session's files with how they were when it started.
 **Add files** sends files along with a prompt, such as a screenshot or a log. You can also drop
 them anywhere on the page or paste them. A prompt can have up to 10 files with 200 MB together.
 The agent finds them in the `.swarm-files` folder of its session, which Git and **Show changes**
-leave out. The AI also sees PNG, JPEG, GIF and WebP pictures, if its model can. The conversation
-says whether it did. On an iPhone, choose **Pictures** for photos, because **Any files** gives the
+leave out. Files from [OpenCode Mobile](phone.md#files) get there too. The AI also sees PNG, JPEG, GIF
+and WebP pictures, if its model can. The conversation says whether it did. On an iPhone, choose **Pictures** for photos, because **Any files** gives the
 agent a format that the AI can't see. The server keeps files encrypted until the agent has them, and then deletes them.
 
 If the host's connection is slow, a large file needs its time: 200 MB take about 14 minutes with 2 Mbit/s. The prompt waits

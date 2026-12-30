@@ -66,6 +66,29 @@ out the second name and its ports. With others, make sure that the proxy
 - passes on the `Authorization` header, and doesn't ask people to sign in to the proxy itself, because the app can't,
 - passes on answers as they arrive, without collecting them first. In nginx, that is `proxy_buffering off`.
 
+If more people use their phones at the same moment than there is room for, the others wait, and their page says why.
+Give it more memory with `SWARM_PHONES_MEMORY`.
+
+## Files
+
+**Send videos, PDFs and other files with a prompt**, with the plus button of the app. They arrive in the folder of the session, just like
+with [Add files](sessions.md#files) on the web page, and with the same limits: up to 10 files for a prompt, 200 MB together.
+
+- **They wait on the server, encrypted,** until the sandbox can take them. So you can send them while it sleeps. Only while its
+  host is offline, the server takes no prompts.
+- **Send the prompt within an hour.** The server deletes files that no prompt came for. If one is gone, the session says
+  that your prompt wasn't sent. Attach the file again.
+- **The agent opens them with its own tools.** Most models can look at pictures, some at PDFs, and few at videos.
+
+**If the app says "Server doesn't support files",** it once talked to an older version of the server and remembers that. Close
+the app completely and open it again. You don't need to add your phone again.
+
+**If it says "Couldn't upload",** open a session on the same machine on the web page. Until another file from
+your phone arrives, it says so there if the file was too large, 400 MB of your files wait already, or the server's disk is nearly full. If it
+says nothing, attach the file again. The app has the same words for everything.
+
+## Notifications
+
 **Notifications** say on a phone when an agent asks something or is done, also while the app is closed.
 
 - **On an iPhone**, everyone turns them on themselves, in the app under the gear, **Notifications**, **Allow
@@ -80,9 +103,6 @@ when, and your server's internet address. With an Android phone, that is each ti
 something or is done, so it shows roughly when they work. If you don't want that, an administrator turns them off for
 everyone under **People**. An iPhone then says that a plugin isn't installed, and offers to install it. Ignore that,
 because it would only start an agent that can't help. An Android phone says that the server doesn't support notifications.
-
-If more people use their phones at the same moment than there is room for, the others wait, and their page says why.
-Give it more memory with `SWARM_PHONES_MEMORY`.
 
 ## Turn it off
 

@@ -63,6 +63,7 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - A restart of a Mac that is a host, a Mac with a server on another computer, and `oc-swarm host` on a Mac with a published version
 - A database's client through the proxy, with a Mac as the host
 - OpenCode Mobile on Android
+- Files from OpenCode Mobile on a real phone. Our tests play the app, whose requests are known from its source
 - OpenCode Desktop. It doesn't load the plugin
 
 ## Planned
