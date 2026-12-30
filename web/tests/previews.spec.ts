@@ -119,6 +119,53 @@ test("Riley sees their site next to a session", async () => {
   await page.waitForTimeout(400)
   await page.screenshot({ path: "test-results/session-preview.png" })
 
+  // The site can't lead the page elsewhere, not even after a click, or through a window that it opened.
+  await works.evaluate((heading) => {
+    const away = "about:blank#away"
+    heading.addEventListener("click", () => {
+      const tried: string[] = []
+      const attempt = (what: string, run: () => unknown) => {
+        try {
+          run()
+          tried.push(what)
+        } catch {
+          tried.push(`${what} refused`)
+        }
+      }
+      attempt("page", () => (top!.location.href = away))
+      attempt("window", () => Object.assign(window, { opened: open("about:blank") }))
+      const { opened } = window as unknown as { opened: Window & typeof globalThis }
+      attempt("from the window", () => opened.eval(`opener.parent.location.href = "${away}"`))
+      const own = document.body.appendChild(document.createElement("a"))
+      Object.assign(own, { href: away, target: "_top" })
+      own.click()
+      own.remove()
+      document.title = tried.join(", ")
+    }, { once: true })
+  })
+  const pops = context.waitForEvent("page")
+  await works.click()
+  const popped = await pops
+  await expect.poll(() => works.evaluate(() => document.title)).toBe("page refused, window, from the window refused")
+  // Later too, after a click in that window.
+  await popped.evaluate(() => {
+    document.body.textContent = "Press"
+    document.body.addEventListener("click", () => {
+      try {
+        opener.parent.location.href = "about:blank#away"
+        document.title = "went"
+      } catch {
+        document.title = "refused"
+      }
+    })
+  })
+  await popped.getByText("Press").click()
+  expect(await popped.title()).toBe("refused")
+  await popped.close()
+  await page.waitForTimeout(500)
+  expect(page.url()).toBe(`${swarm.url}${session}`)
+  await expect(works).toBeVisible()
+
   // Each side can go. The site goes on as it was meanwhile.
   const mark = () => site.locator("body").evaluate(() => void Object.assign(window, { mark: "here" }))
   const marked = () => site.locator("body").evaluate(() => (window as { mark?: string }).mark)
