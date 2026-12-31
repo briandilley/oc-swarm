@@ -880,7 +880,7 @@ impl RealWorker {
                         let answer = server_message::Body::Authorized(authorized(beat.number));
                         socket.send(frame(answer)).await.unwrap();
                     }
-                    worker_message::Body::Tunnel(bytes) => arrived.send(bytes.into()).unwrap(),
+                    worker_message::Body::Tunnel(bytes) => arrived.send(bytes.into()),
                     worker_message::Body::Programs(programs) => {
                         sender.send_replace(programs);
                     }

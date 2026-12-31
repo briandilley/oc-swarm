@@ -286,6 +286,9 @@ flowchart LR
 - In a virtual machine, our helper takes what programs send, and opens a stream to the worker
   for each connection. The worker makes the real one and trusts nothing that arrives.
   It refuses addresses of containers on the host, which Docker keeps from other containers too.
+- Everything between the server and a host goes through the worker's one connection. If the host takes
+  its answers more slowly than it asks, the server pauses reading from it. A worker never pauses, or
+  both could wait for each other.
 - If a worker is gone, a small process stops its containers with the normal network after the
   outage limit. Virtual machines and sandboxes directly on a host end with their worker.
 - A sandbox directly on a host always has the host's own network, without a device or a filter of ours.
