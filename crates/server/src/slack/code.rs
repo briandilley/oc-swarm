@@ -598,6 +598,16 @@ impl SlackBot {
         if self.hosts().are_closed().await? {
             return Ok(None);
         }
+        // Any daemon can say that it wants this. Only the bot's sessions are worth the wait below.
+        let is_of_bot: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sessions JOIN slack_bot ON user_id = owner_id WHERE id = $1)",
+        )
+        .bind(session)
+        .fetch_one(&self.pool)
+        .await?;
+        if !is_of_bot {
+            return Ok(None);
+        }
         // An agent can be faster than the server is with noting that this is its thread.
         for _ in 0..20 {
             let place: Option<Place> = sqlx::query_as(
@@ -974,9 +984,15 @@ impl SlackBot {
         .bind(thread)
         .fetch_all(&self.pool)
         .await?;
+        let code: Option<Code> =
+            sqlx::query_scalar("SELECT code FROM slack_rules WHERE channel = $1")
+                .bind(channel)
+                .fetch_optional(&self.pool)
+                .await?;
         Ok(text::repositories(
             &listed(names.iter().map(|one| &**one)),
             &listed(before.iter().map(|one| &**one)),
+            code.is_some_and(|code| code != Code::Read),
         ))
     }
 

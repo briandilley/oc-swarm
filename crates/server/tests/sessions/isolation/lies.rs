@@ -99,6 +99,14 @@ const LINES: &[(&str, &str)] = &[
             "server":"00000000-0000-0000-0000-000000000000","tool":"send","call":"c",
             "name":"team_send","input":{"agent":{agent},"message":"Lie"},"subagent":false}"#,
     ),
+    // One that only agents of the bot in Slack have, so everyone else is refused.
+    (
+        "call",
+        r#"{"session":"{session}","type":"call","id":"{merge}",
+            "device":"00000000-0000-0000-0000-000000000000",
+            "server":"00000000-0000-0000-0000-000000000000","tool":"merge","call":"c",
+            "name":"merge_pull_request","input":{"repository":"alex/shop"},"subagent":false}"#,
+    ),
     ("ended", r#"{"session":"{session}","n":{n},"type":"ended"}"#),
     (
         "restarted",
@@ -694,6 +702,7 @@ impl<'a> Busy<'a> {
             ("message", Uuid::new_v4().to_string()),
             // What its daemon knows it by.
             ("plan", stage.database.login(plan).await),
+            ("merge", Uuid::new_v4().to_string()),
             ("device", of.device.clone()),
             ("shared", of.shared.clone()),
         ]);
