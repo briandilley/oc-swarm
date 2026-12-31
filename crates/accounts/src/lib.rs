@@ -242,10 +242,48 @@ mod tests {
     /// Whoever changes this has tried it with root rights first, see ADR 0068.
     #[cfg(target_os = "macos")]
     #[test]
-    fn nothing_runs_directly_on_a_mac_yet() {
-        let expected = "sandboxes problem Sandboxes can't run directly on a Mac yet.\n\
-                        agents problem Agents can't run directly on a Mac yet.\n";
+    fn only_sandboxes_run_directly_on_a_mac() {
+        let no = "Agents can't run directly on a Mac yet.";
+        let expected = format!("sandboxes ok\nagents problem {no}\n");
         assert_eq!(each(unit::check_kind), expected);
-        assert!(unit::check_limits().is_err());
+        // A worker that only knows `check` would offer agents too, so it gets a no for both.
+        assert_eq!(unit::check_limits(), Err(no.into()));
+    }
+
+    /// Whatever a worker asks for.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_agent_gets_an_account_on_a_mac() {
+        let folder = tempfile::tempdir().unwrap();
+        let records = Records::open(&folder.path().join("records")).unwrap();
+        let settings = "worker = 501\nfolder = /nowhere\nmost-accounts = 5\nall-memory = 1\n\
+                        all-processes = 1\nall-processors = 1\n";
+        let settings = Settings::parse(settings).unwrap();
+        let id = Id::parse("0b0e7a52-5a0c-4d3e-9f6b-2f1f6c1f0a11").unwrap();
+        let person = Id::parse("7d1c2f34-8a5b-4c6d-8e9f-0a1b2c3d4e5f").unwrap();
+        let whose = Some(request::Whose::new(person, Kind::Agent));
+        let no = "Agents can't run directly on a Mac yet.".to_owned();
+        let refused = accounts::make(&settings, &records, &id, whose.as_ref());
+        assert_eq!(refused, Err(no.clone()));
+        assert!(records.all().unwrap().is_empty());
+
+        // As if there was one from a trial.
+        let (number, stage) = (70001, records::Stage::Ready);
+        let parent = settings.folder.clone();
+        let record = Record {
+            number,
+            stage,
+            parent,
+            whose,
+        };
+        records.write(&id, &record).unwrap();
+        let (worker, _other) = UnixStream::pair().unwrap();
+        let size = request::Size {
+            memory: 1,
+            processes: 1,
+            processors: 1,
+        };
+        let refused = accounts::start(&worker, &settings, &records, &id, &size, [1; 3]);
+        assert_eq!(refused.err(), Some(no));
     }
 }

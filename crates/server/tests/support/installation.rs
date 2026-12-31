@@ -370,6 +370,11 @@ impl Installation {
         docker(&[psql.as_slice(), &["-d", database, "-c", sql]].concat()).await
     }
 
+    /// How a script asks the database.
+    pub fn psql(&self) -> String {
+        format!("docker exec {} psql -qAtX -U swarm", self.container.0)
+    }
+
     /// What a backup's database says, for people.
     pub async fn plain(&self, dump: &Path) -> Vec<u8> {
         let restore = ["exec", "-i", &self.container.0, "pg_restore", "-f", "-"];
@@ -456,7 +461,7 @@ impl Installation {
 
     /// A server that does the same, in a file with this name. Returns its path.
     pub fn program(&self, name: &str, script: &str) -> String {
-        let psql = format!("docker exec {} psql -qAtX -U swarm", self.container.0);
+        let psql = self.psql();
         let settings = self.path("stand-in/settings");
         let program = format!(
             "#!/bin/sh\nset -eu\n. {}\nif [ \"${{1-}}\" = migrate ]; then\n\

@@ -198,9 +198,16 @@ async fn beside_the_server_only_the_newest_backups_stay() {
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     }
     assert_eq!(home.backups(), made[1..]);
+
+    // While one of them is restored, none of them goes.
+    let oldest = made[1].to_str().unwrap();
+    let restored = home.works(&["restore", "--replace", oldest]).await;
+    assert_eq!(home.backups().len(), 4);
+    assert!(restored.contains("Another disk is better."), "{restored}");
+    assert!(!restored.contains("only the newest"), "{restored}");
     home.works(&["settings", "SWARM_BACKUPS_TO_KEEP=5"]).await;
     home.works(&["backup"]).await;
-    assert_eq!(home.backups().len(), 4);
+    assert_eq!(home.backups().len(), 5);
 }
 
 #[tokio::test]

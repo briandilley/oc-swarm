@@ -316,5 +316,5 @@ test("the normal page of hosts says that a version isn't tested", async () => {
   })
   await alex.goto("/hosts")
   await expect(alex.getByText("OpenCode 2.7.2: Not tested")).toBeVisible()
-  await alex.unrouteAll()
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
 })

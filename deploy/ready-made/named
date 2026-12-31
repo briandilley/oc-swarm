@@ -1,0 +1,20 @@
+#!/bin/sh
+# Says what the names that ./name gave to the images of a version belong to, as lines for the proof of where they are from:
+#   ./deploy/ready-made/named 0.1.0-beta.4 <file with the lines of ./push> <registry>
+# Such a name is for both kinds of processors, and has a checksum of its own that is in no line. Only ./name makes it, so
+# this looks whether it has exactly the images of those lines. .github/workflows/publish.yml runs it once a version is out.
+set -eu
+version=$1 lines=$2 registry=${3:-ghcr.io/briandilley/oc-swarm}
+list=$(mktemp)
+trap 'rm -f "$list"' EXIT
+for name in server builder phones; do
+  wanted=$(sed -nE "s/^download $name [a-z0-9]+ (sha256:[0-9a-f]{64}) [0-9]+\$/\1/p" "$lines" | sort)
+  [ -n "$wanted" ] || { echo "There is no $name in $lines." >&2; exit 1; }
+  # Asked for only once, so the checksum and the images are of the same thing, also if the name changes meanwhile.
+  docker buildx imagetools inspect --raw "$registry/$name:$version" > "$list"
+  sum=$(sha256sum < "$list" | cut -d ' ' -f 1)
+  # With one kind of processor, the name can be for that image itself.
+  [ "sha256:$sum" = "$wanted" ] || [ "$(grep -oE '"digest": *"sha256:[0-9a-f]{64}"' "$list" | cut -d '"' -f 4 | sort)" = "$wanted" ] ||
+    { echo "The name $name:$version has other images than the version." >&2; exit 1; }
+  echo "$sum  $name-$version"
+done

@@ -3,6 +3,7 @@
 
 mod account;
 pub mod agent_requests;
+mod agent_text;
 mod ai;
 mod app;
 mod chatgpt;
@@ -163,23 +164,28 @@ pub struct Apps {
     pub phones_plain: Option<Router>,
 }
 
-/// What reaches services outside of the swarm.
-pub struct Outside {
+/// What the server also needs before it answers anyone.
+pub struct Parts {
     pub ai: AiConnections,
     pub git: GitConnections,
     pub versions: Versions,
+    pub prompt_files: PromptFiles,
 }
 
 pub fn router(
     database: Database,
     identity: Identity,
     hosts: Hosts,
-    outside: Outside,
+    parts: Parts,
     vault: Arc<Vault>,
     address: Address,
 ) -> anyhow::Result<Apps> {
-    let Outside { ai, git, versions } = outside;
-    let prompt_files = PromptFiles::new(database.pool.clone(), vault.clone());
+    let Parts {
+        ai,
+        git,
+        versions,
+        prompt_files,
+    } = parts;
     let access = Access::new(database.pool.clone(), hosts.clone());
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
     let (team, asked_by_agents) = team::requests();
@@ -310,6 +316,7 @@ pub fn router(
         .merge(people::router())
         .merge(ports::router())
         .merge(previews::router())
+        .merge(agent_text::router())
         .merge(programs::router())
         .merge(prompt_files::router())
         .merge(sandboxes::router())
@@ -437,6 +444,8 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         ]
         // A lost device may have its passkey again.
         | ["confirm" | "passkeys" | "password", ..]
+        // Changes nothing, and is a POST only because a text is long.
+        | ["agent-text", "preview"]
         | ["hosts", _, "code" | "revoke" | "machines"]
         | ["hosts", _, "machines", _, "access", _]
         // One that was removed since the backup is back.
@@ -659,6 +668,8 @@ mod tests {
             (Method::GET, "/model-servers/1/found", false),
             (Method::GET, "/git-connections", true),
             (Method::GET, "/sessions/1/entries", true),
+            (Method::POST, "/agent-text/preview", true),
+            (Method::PUT, "/agent-text", false),
             // Whatever comes later has to be allowed first.
             (Method::POST, "/something-new", false),
         ] {

@@ -74,12 +74,13 @@ const opencode = OpenCode.create(
     [
       // Has to stay first, see there.
       onlyChosen(sharedModels),
+      // Before that of Claude plans, which takes what agents are told as it is by then.
+      guidances.plugin,
       // These two before the next one, which removes what OpenCode knows, and refuses what it doesn't.
       chatgpt.plugin,
       sharedModels.plugin,
       connections.plugin,
       claude.plugin,
-      guidances.plugin,
       interrupted.plugin,
       lostCommands,
       present,

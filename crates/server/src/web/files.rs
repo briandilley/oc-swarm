@@ -22,15 +22,18 @@ use super::{
 };
 use crate::{
     files::{
-        Files, LARGEST_UPLOAD, Listing, Progress, Start, UPLOAD_TOO_LARGE, Uploaded, View, visible,
-        why,
+        Files, LARGEST_UPLOAD, Listing, Progress, Start, UNEXPECTED, UPLOAD_TOO_LARGE, Uploaded,
+        View, in_memory, visible, why,
     },
     identity::SignedIn,
+    places::Taken,
     zip::safe,
 };
 
 /// As long as Linux allows.
 const LONGEST_PATH: usize = 4096;
+/// What the texts of a listing may take. Spelled out, a hidden character is eight times as long.
+const LARGEST_SHOWN: usize = 8 << 20;
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -137,6 +140,20 @@ fn show(entry: &Entry, path: &[u8]) -> Shown {
     }
 }
 
+/// Nothing if it would take too much memory.
+fn show_all(entries: &[Entry], folder: &[u8]) -> Option<Vec<Shown>> {
+    let (mut all, mut size) = (Vec::with_capacity(entries.len()), 0);
+    for entry in entries {
+        let one = show(entry, &join(folder, &entry.name));
+        size += one.name.len() + one.path.len() + one.target.as_ref().map_or(0, String::len);
+        if size > LARGEST_SHOWN {
+            return None;
+        }
+        all.push(one);
+    }
+    Some(all)
+}
+
 fn kind(kind: Kind) -> &'static str {
     match kind {
         Kind::File => "file",
@@ -167,7 +184,7 @@ async fn list(
     by: SignedIn,
     Ids(id): Ids<Uuid>,
     Query(folder): Query<Folder>,
-) -> Result<Json<Value>, Problem> {
+) -> Result<Response, Problem> {
     let path = folder.path.0;
     let after = folder.after.map(|Place(last)| Entry {
         name: last
@@ -189,12 +206,10 @@ async fn list(
         search: folder.search,
         with_hidden: folder.hidden,
     };
-    Ok(Json(match files.list(&by, id, request).await?? {
+    let (listing, places) = files.list(&by, id, request).await??;
+    let answer = match listing {
         Listing::Folder(entries, listed) => {
-            let entries = entries.iter();
-            let entries: Vec<_> = entries
-                .map(|entry| show(entry, &join(&path, &entry.name)))
-                .collect();
+            let entries = show_all(&entries, &path).ok_or_else(|| Problem::conflict(UNEXPECTED))?;
             json!({
                 "entries": entries,
                 "total": listed.total,
@@ -203,7 +218,14 @@ async fn list(
             })
         }
         Listing::Other(entry) => json!({ "file": show(&entry, &path) }),
-    }))
+    };
+    large(&answer, places)
+}
+
+/// An answer in JSON that can take a lot of memory, and keeps its places for as long.
+pub fn large(answer: &impl Serialize, places: Taken) -> Result<Response, Problem> {
+    let answer = in_memory(serde_json::to_vec(answer)?, places);
+    Ok(([(header::CONTENT_TYPE, "application/json")], answer).into_response())
 }
 
 #[derive(Deserialize)]
@@ -217,9 +239,9 @@ async fn view(
     by: SignedIn,
     Ids(id): Ids<Uuid>,
     Query(at): Query<At>,
-) -> Result<Json<Value>, Problem> {
+) -> Result<Response, Problem> {
     let path = at.path.0;
-    let (entry, view) = files.view(&by, id, path.clone()).await??;
+    let (entry, view, places) = files.view(&by, id, path.clone()).await??;
     let mut answer = match view {
         View::Text(text, exact) => json!({ "text": text, "exact": exact }),
         View::Picture(picture) => {
@@ -228,7 +250,7 @@ async fn view(
         View::Nothing(why) => json!({ "nothing": why }),
     };
     answer["file"] = json!(show(&entry, &path));
-    Ok(Json(answer))
+    large(&answer, places)
 }
 
 /// Only what is certainly a picture, and not a large one.
@@ -473,5 +495,22 @@ mod tests {
             assert_eq!(Place::try_from(text).unwrap().0, path);
         }
         assert!(Place::try_from("a%00b".to_owned()).is_err());
+    }
+
+    #[test]
+    fn what_a_page_gets_of_a_folder_has_a_limit() {
+        let shown = |target: &[u8]| {
+            let entry = Entry {
+                name: vec![b'a'; 255],
+                kind: Kind::Link.into(),
+                target: target.repeat(LONGEST_PATH),
+                ..Default::default()
+            };
+            show_all(&vec![entry; 500], &[b'b'; LONGEST_PATH - 256]).map(|all| all.len())
+        };
+        // All that the helper sends of a real folder.
+        assert_eq!(shown(b"c"), Some(500));
+        // Hidden characters, which are spelled out.
+        assert_eq!(shown(b"\x01"), None);
     }
 }

@@ -151,6 +151,7 @@ load() {
 
   make_secrets
   with_new get_whole_server || fail "There is no server for the backup yet."
+  export SWARM_PHONES_TRIED=yes
   cp secrets/encryption-key "$work/key"
   if ! check; then
     grep -q "but this backup needs" "$work/problem" || fail "$(cat "$work/problem")"

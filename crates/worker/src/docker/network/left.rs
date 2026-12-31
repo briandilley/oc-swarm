@@ -1,9 +1,9 @@
-//! Removes what checks of the normal network and of programs for agents leave behind, also those
-//! of an earlier worker of this host. Docker can refuse that or take long, so it goes on in the
+//! Removes what checks of the normal network and of programs for agents leave behind, and what ran an
+//! administrator's script, also those of an earlier worker of this host. Docker can refuse that or take long, so it goes on in the
 //! background until nothing is left, and no sandbox waits for it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::Duration,
 };
@@ -21,7 +21,10 @@ use futures_util::future::join_all;
 use tokio::{runtime::Handle, sync::Notify, task::JoinSet, time::timeout};
 
 use super::{
-    super::{ANSWER_TIMEOUT, SANDBOX, is_missing},
+    super::{
+        ANSWER_TIMEOUT, SANDBOX, device, inherits, is_missing, label,
+        setup::{SETTING_UP, SETUP, left_unfinished, setting_up},
+    },
     CHECK, HOST, Network, image,
 };
 
@@ -38,13 +41,14 @@ pub struct Cleaning {
     wanted: Arc<Notify>,
     /// At most one, which ends along with the network.
     task: Mutex<JoinSet<()>>,
-    /// The check of a program that goes on right now, which can take minutes. Its container stays.
-    running: Mutex<Option<String>>,
+    /// The checks of programs and the scripts that go on right now, which can take minutes. Their
+    /// containers stay.
+    running: Mutex<HashSet<String>>,
 }
 
 /// Its container goes once this is dropped, whatever happened to it.
 pub struct Running {
-    /// What the container has to have as its `CHECK`.
+    /// What the container has to have as its `CHECK` or `SETTING_UP`.
     pub label: String,
     network: Arc<Network>,
     api: Api,
@@ -52,10 +56,7 @@ pub struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        // The next one may have begun, because this can end a little later than it should.
-        let mut running = self.network.cleaning.running();
-        running.take_if(|label| *label == self.label);
-        drop(running);
+        self.network.cleaning.running().remove(&self.label);
         // Without a runtime, the whole worker ends, and the next one looks.
         if Handle::try_current().is_ok() {
             self.network.clean_up(&self.api);
@@ -64,16 +65,16 @@ impl Drop for Running {
 }
 
 impl Cleaning {
-    fn running(&self) -> MutexGuard<'_, Option<String>> {
+    fn running(&self) -> MutexGuard<'_, HashSet<String>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Network {
-    /// Lets the check of a program have a container for as long as this exists. Only one can.
-    pub fn keep_check(self: &Arc<Self>, api: &Api) -> Running {
-        let label = format!("program {}", super::secret());
-        *self.cleaning.running() = Some(label.clone());
+    /// Lets the check of a program or a script have a container for as long as this exists.
+    pub fn keep(self: &Arc<Self>, api: &Api, what: &str) -> Running {
+        let label = format!("{what} {}", super::secret());
+        self.cleaning.running().insert(label.clone());
         Running {
             label,
             network: self.clone(),
@@ -115,8 +116,11 @@ impl Network {
             return self.remove_if_unused(api).await.into_iter().collect();
         }
         let removed = containers.into_iter().map(|id| async move {
+            // Only a script has one that makes its device, left if the worker ended before that could start.
+            device::remove(api, &id).await;
             let options = RemoveContainerOptions {
                 force: true,
+                v: true,
                 ..Default::default()
             };
             let removed = api.remove_container(&id, Some(options));
@@ -125,7 +129,12 @@ impl Network {
         let mut left = join_all(removed).await;
         // Without force, so Docker keeps an image that a container uses.
         let removed = images.into_iter().map(|id| async move {
-            let removed = api.remove_image(&id, None::<RemoveImageOptions>, None);
+            let options = RemoveImageOptions {
+                // The image below it may be somebody else's.
+                noprune: true,
+                ..Default::default()
+            };
+            let removed = api.remove_image(&id, Some(options), None);
             try_to(format!("image {id}"), removed).await
         });
         left.extend(join_all(removed).await);
@@ -134,23 +143,40 @@ impl Network {
         left
     }
 
-    /// The IDs of containers and images.
+    /// The IDs of containers, and the IDs or names of images.
     async fn find_left(&self, api: &Api) -> Result<(Vec<String>, Vec<String>), Error> {
         let labels = vec![format!("{HOST}={}", self.host), CHECK.into()];
         let labels = HashMap::from([("label".to_owned(), labels)]);
+        let of_host = vec![format!("{HOST}={}", self.host)];
         let options = ListContainersOptions {
             all: true,
-            filters: Some(labels.clone()),
+            filters: Some(HashMap::from([("label".to_owned(), of_host)])),
             ..Default::default()
         };
         let containers = api.list_containers(Some(options)).await?;
         // Asked after Docker, so one that began meanwhile isn't on the list.
         let running = self.cleaning.running().clone();
+        let exist: HashSet<_> = containers.iter().filter_map(|one| one.id.clone()).collect();
         let is_left = |one: &ContainerSummary| {
-            let label = one.labels.as_ref().and_then(|labels| labels.get(CHECK));
-            is_check(one) && (running.is_none() || label != running.as_ref())
+            // Docker made it so late that nobody waited any more, and what it is for has gone since.
+            if device::made_for(one).is_some_and(|other| !exist.contains(other)) {
+                return true;
+            }
+            let labels = one.labels.as_ref();
+            let check = labels.and_then(|labels| labels.get(CHECK));
+            let check = check.filter(|_| is_check(one));
+            let label = check.or_else(|| setting_up(one));
+            label.is_some_and(|label| !running.contains(label))
         };
-        let containers = containers.into_iter().filter(is_left);
+        let mut left = Vec::new();
+        for one in containers.into_iter().filter(is_left) {
+            // Somebody can have saved a script's container, and started this one from that by hand.
+            let is_theirs =
+                setting_up(&one).is_some() && inherits(api, &one, SETTING_UP).await? == Some(true);
+            if !is_theirs {
+                left.extend(one.id);
+            }
+        }
 
         // The next check takes the name away from an image, and older workers gave it no labels.
         let named = image(&self.host);
@@ -163,12 +189,30 @@ impl Network {
             };
             for image in api.list_images(Some(options)).await? {
                 let is_ours = |tag: &String| *tag == named || tag.starts_with("<none>");
-                if image.repo_tags.iter().all(is_ours) && !images.contains(&image.id) {
+                // Somebody made it from a sandbox or a result, whatever else it says.
+                let is_theirs = [SANDBOX, SETUP].map(|label| image.labels.contains_key(label));
+                if image.repo_tags.iter().all(is_ours)
+                    && is_theirs == [false, false]
+                    && !images.contains(&image.id)
+                {
                     images.push(image.id);
                 }
             }
         }
-        Ok((containers.filter_map(|one| one.id).collect(), images))
+        // What Docker saved of a script after nobody waited for it any more.
+        let of_scripts = vec![format!("{HOST}={}", self.host), SETUP.into()];
+        let options = ListImagesOptions {
+            filters: Some(HashMap::from([("label".to_owned(), of_scripts)])),
+            ..Default::default()
+        };
+        let saved = api.list_images(Some(options)).await?;
+        // Again after Docker, like above.
+        let running = self.cleaning.running().clone();
+        for image in saved {
+            // By that name, so that it only loses this one if it has others.
+            images.extend(left_unfinished(&self.host, &image.repo_tags, &running).cloned());
+        }
+        Ok((left, images))
     }
 
     /// Removes the network, which may be from a check too. Docker only has room for some. Nothing
@@ -218,8 +262,7 @@ impl Network {
 
 /// Whether a check made this container. A sandbox's image can have any label, also ours.
 pub fn is_check(container: &ContainerSummary) -> bool {
-    let labels = container.labels.as_ref();
-    labels.is_some_and(|labels| labels.contains_key(CHECK) && !labels.contains_key(SANDBOX))
+    label(container, CHECK).is_some() && label(container, SANDBOX).is_none()
 }
 
 async fn remove_left(network: &Weak<Network>, api: &Api) -> Vec<String> {

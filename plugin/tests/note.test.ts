@@ -90,6 +90,13 @@ test("only one thing shows, and a lost connection comes first", () => {
     note({ state: "starting" }, { works: true, slow: true })?.text,
     "Getting the agent and its sandbox ready…",
   )
+  // A machine's script can take minutes, so its reason shows at once, with or without a prompt.
+  const setup = "This machine is being set up. That can take several minutes."
+  assert.equal(note({ state: "starting", problem: setup })?.text, setup)
+  assert.equal(
+    note({ state: "starting", problem: setup, waiting: [{}] as never }, { works: true })?.text,
+    `${setup} Esc twice takes your prompt back.`,
+  )
 })
 
 test("why an agent stopped shows unless the answer or the person said so", () => {

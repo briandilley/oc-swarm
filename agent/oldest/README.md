@@ -8,7 +8,8 @@ here is that version, and the folder has all that the daemon can count on:
   it has people sign in to that.
 
 `../tests/whole.mjs` stands in for a worker with only this, so every test of the whole daemon fails
-once that asks for more. `../tests/oldest.test.mjs` has the daemon use everything.
+once that asks for more. `../tests/oldest.test.mjs` has the daemon use everything. A field that the
+daemon can do without, because older workers skip it, goes into `SKIPPED` in `whole.mjs`.
 
 Nothing here changes when `PROTOCOL_VERSION` rises. If the daemon really needs more from its worker,
 raise `OLDEST_WORKER`, rename the folder, copy the `.proto` files from `crates/protocol/proto` again

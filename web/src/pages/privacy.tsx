@@ -45,6 +45,7 @@ export function ChatgptPrivacy() {
         <Items
           items={[
             "Your prompts, and everything that your agents read for their work, such as files, code and the output of commands.",
+            "What your agents are told about where they work, such as the name of the machine and what its sandbox has. The administrators of this swarm wrote it.",
             "The name OpenCode Swarm, the random number of your container, and the internet address of its computer.",
             "Each request asks OpenAI not to store the answer. What else OpenAI does with your data is between you and OpenAI.",
           ]}

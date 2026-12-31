@@ -10,6 +10,8 @@ import {
   CopyButton,
   Group,
   Loader,
+  NumberInput,
+  type NumberInputProps,
   Paper,
   Progress,
   Stack,
@@ -28,6 +30,15 @@ import { bytes, size } from "../../plugin/src/text"
 import { Problem } from "./api"
 
 export { bytes, size }
+
+/** How much of a computer's processors something may use. */
+export const cores = (count: number) => `${count} ${unitOf(count)}`
+const unitOf = (count: number) => (count === 1 ? "core" : "cores")
+
+/** Says what it counts, because CPU could also be a share in percent. */
+export const CoresInput = ({ value, ...rest }: NumberInputProps) => (
+  <NumberInput {...rest} value={value} suffix={` ${unitOf(Number(value))}`} />
+)
 
 export function Page(props: {
   title: string

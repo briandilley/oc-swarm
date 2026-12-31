@@ -127,7 +127,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cargo test --locked --no-fail-fast -p swarm-helper -p swarm-protocol
-          cargo test --locked --no-fail-fast -p swarm-server --test access --test ai_connections --test closed \
+          cargo test --locked --no-fail-fast -p swarm-server --test access --test agent_text --test ai_connections --test closed \
             --test deploy --test devices --test hosts --test linked_accounts --test model_requests --test models \
             --test passkeys --test provider_sign_ins --test releases --test sign_in --test sign_in_provider \
             --test start --test usage

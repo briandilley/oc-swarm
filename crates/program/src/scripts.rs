@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn everything_that_the_scripts_need_is_here() {
         // Only for building, or for a copy of the source.
-        let left_out = ["Dockerfile", "tools.Dockerfile", "download"];
+        let left_out = ["Dockerfile", "download"];
         let deploy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
         for file in fs::read_dir(deploy).unwrap() {
             let file = file.unwrap();

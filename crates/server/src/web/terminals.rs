@@ -13,7 +13,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::stream::unfold;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use swarm_protocol::v1::{ShowTerminal, TerminalInput, TerminalSize, helper_reply};
+use swarm_protocol::v1::{self, ShowTerminal, TerminalInput, TerminalSize, helper_reply};
 use tokio::time::sleep;
 use uuid::Uuid;
 
@@ -23,6 +23,8 @@ use super::{
     sandboxes::{FIND_OUT_WHY, as_they_happen, while_allowed},
 };
 use crate::{
+    commands::short,
+    files::visible,
     identity::SignedIn,
     lasting::Lasting,
     logins::{Login, Tool},
@@ -31,6 +33,9 @@ use crate::{
 };
 
 const LONGEST_NAME: usize = 64;
+const MOST_LISTED: usize = 50;
+/// As long as Linux allows.
+const LONGEST_FOLDER: usize = 4096;
 
 /// Not for devices. A person opens these in a browser.
 pub fn router() -> Router<App> {
@@ -61,14 +66,24 @@ async fn list(
     let helper_reply::Body::Terminals(all) = terminals.list(&by, sandbox).await?? else {
         return Err(Problem::conflict("The sandbox isn't answering."));
     };
-    let describe = |one: swarm_protocol::v1::Terminal| Terminal {
-        login: Tool::of_terminal(&one.id),
-        id: one.id,
-        number: one.number,
-        folder: one.folder,
-        idle_seconds: one.idle_seconds,
+    Ok(Json(listed(all)))
+}
+
+/// The helper keeps to less than this, but what comes from a sandbox isn't trusted.
+fn listed(all: v1::Terminals) -> Vec<Terminal> {
+    let describe = |one: v1::Terminal| {
+        let id = Uuid::parse_str(&one.id).ok()?.to_string();
+        let folder: String = one.folder.chars().take(LONGEST_FOLDER).collect();
+        Some(Terminal {
+            login: Tool::of_terminal(&id),
+            id,
+            number: one.number,
+            folder: visible(folder.as_bytes()),
+            idle_seconds: one.idle_seconds,
+        })
     };
-    Ok(Json(all.terminals.into_iter().map(describe).collect()))
+    let all = all.terminals.into_iter().filter_map(describe);
+    all.take(MOST_LISTED).collect()
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -214,10 +229,7 @@ async fn event(shown: &mut Shown) -> Option<(Value, bool)> {
         helper_reply::Body::Stdout(bytes) => (json!({ "output": STANDARD.encode(bytes) }), false),
         helper_reply::Body::Exit(code) => (json!({ "exit": code }), true),
         helper_reply::Body::TerminalMoved(_) => (json!({ "moved": true }), true),
-        helper_reply::Body::Problem(problem) => {
-            let problem: String = problem.chars().take(300).collect();
-            (json!({ "problem": problem }), true)
-        }
+        helper_reply::Body::Problem(problem) => (json!({ "problem": short(&problem) }), true),
         _ => return None,
     })
 }
@@ -259,4 +271,42 @@ async fn input(
         "This page doesn't show the terminal any more.",
     );
     Ok(Json(json!({ "taken": taken.ok_or(gone)? })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_of_terminals_has_a_limit() {
+        let terminal = |id: &str, folder: &str| v1::Terminal {
+            id: id.into(),
+            number: 1,
+            folder: folder.into(),
+            idle_seconds: 0,
+        };
+        let id = Uuid::from_u128(1).to_string();
+        let mut terminals = vec![
+            terminal("something else", "/"),
+            terminal(&id, "/work/\u{202e}shop"),
+            terminal(&id, &"x".repeat(100_000)),
+        ];
+        let few = listed(v1::Terminals {
+            terminals: terminals.clone(),
+            ..Default::default()
+        });
+        assert_eq!(few.len(), 2);
+        assert_eq!(
+            (&few[0].id, few[0].folder.as_str()),
+            (&id, "/work/[U+202E]shop")
+        );
+        assert_eq!(few[1].folder.len(), LONGEST_FOLDER);
+
+        terminals.extend(vec![terminal(&id, "/"); 1000]);
+        let many = listed(v1::Terminals {
+            terminals,
+            ..Default::default()
+        });
+        assert_eq!(many.len(), MOST_LISTED);
+    }
 }

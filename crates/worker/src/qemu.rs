@@ -254,6 +254,8 @@ impl Backend for Qemu {
             normal_network: NormalNetwork::default(),
             proxy_only_images: image::without_network(&self.folder),
             device_problem: self.device_problem(),
+            root_problem: None,
+            root_warning: None,
             most: None,
         }
     }
@@ -286,6 +288,10 @@ impl Backend for Qemu {
                 owner: made.owner,
                 machine: made.machine,
                 network,
+                // It has one, but nothing of its owner's runs as that.
+                root: false,
+                no_root: None,
+                earlier_setup: false,
                 condition,
                 problem: lost.then_some(MAY_BE_LOST),
             });
@@ -398,6 +404,7 @@ impl Backend for Qemu {
                 .collect(),
             input: true,
             group: String::new(),
+            finds_own_programs: false,
         };
         streams::write(&mut stream, &serve).await?;
         Ok(Box::new(stream))

@@ -251,7 +251,7 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     await phone.goto(`/sandboxes/${place}/logins/sh`)
     await expect(phone.getByText("Sign in to")).toHaveCount(0)
     await buildBox.getByRole("link", { name: "Open a terminal on Build box" }).click()
-    await expect(terminal).toContainText("$", { timeout: 20_000 })
+    await expect(terminal).toContainText(/[#$]/, { timeout: 20_000 })
     // The list says it in other words than the button for what is left.
     await riley.goto("/")
     await expect(riley.getByRole("cell", { name: "Already set up" }).first()).toBeVisible()

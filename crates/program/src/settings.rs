@@ -37,7 +37,7 @@ pub const KNOWN: [(&str, &str); 21] = [
     ("SWARM_PREVIEW_NAME", "A second name, only for previews"),
     (
         "SWARM_PHONES",
-        "Whether people can use OpenCode Mobile: on or off",
+        "Whether people can use OpenCode Mobile: on or off. Usually on",
     ),
     (
         "SWARM_PHONES_PORT",
@@ -260,7 +260,9 @@ mod tests {
             "SWARM_FOLDER",
             "SWARM_HAS_ROOT",
             "SWARM_HOST_IS_NEXT",
+            "SWARM_PHONES_ADDRESSES",
             "SWARM_PHONES_IMAGE",
+            "SWARM_PHONES_TRIED",
             "SWARM_PREVIEW_PORTS",
             "SWARM_PREVIEW_RANGE",
             "SWARM_PUBLISH",

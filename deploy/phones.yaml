@@ -1,4 +1,4 @@
-# Lets people use the swarm from OpenCode Mobile. Not a part of an installation unless someone adds it. The
+# Lets people use the swarm from OpenCode Mobile. A part of each installation unless someone turned it off. The
 # container has no network and can't reach Docker. It and the server only share a socket. The tests of
 # `crates/phones` start it with exactly these settings, and read them from here.
 services:

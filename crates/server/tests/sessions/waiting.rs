@@ -343,6 +343,8 @@ async fn waiting_prompts_keep_their_place_over_a_restore() {
         id(&old)
     );
     place.home.database.run(&late).await;
+    // Newer backups have no files, and then a restore takes such a prompt back.
+    place.home.database.keep_files_inside().await;
     place.home.database.finish_restore().await;
     let asked = place.asked.all().len();
     place.home.start_server_again().await;

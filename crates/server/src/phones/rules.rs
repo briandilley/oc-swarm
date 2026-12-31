@@ -6,8 +6,12 @@
 //! this also reads what is in each request, and builds a new one that only has what it knows.
 
 use axum::http::Method;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use url::form_urlencoded;
+use uuid::Uuid;
+
+/// What the app takes for the folder for temporary files of that OpenCode.
+pub const TEMPORARY: &str = "/tmp";
 
 /// Which folder a request is about.
 const FOLDER: &str = "location[directory]";
@@ -207,6 +211,8 @@ pub struct Allowed {
     pub folders: Vec<String>,
     pub answer: Answer,
     pub wish: Option<Wish>,
+    /// The files that a prompt names, which came before it.
+    pub uploads: Vec<Uuid>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -256,6 +262,7 @@ pub fn check(method: &Method, path: &str, query: &str, body: &[u8]) -> Result<Al
     if body.is_empty() && matches!(wish, Some(Wish::Always(..))) {
         answer = Answer::Nothing;
     }
+    let uploads = uploads_in(&body).collect();
     let body = has_body.then(|| Value::Object(body).to_string());
     Ok(Allowed {
         method: method.clone(),
@@ -264,7 +271,60 @@ pub fn check(method: &Method, path: &str, query: &str, body: &[u8]) -> Result<Al
         folders,
         answer,
         wish,
+        uploads,
     })
+}
+
+/// A file that the app wants to put where that OpenCode is, for a prompt that comes later. The
+/// server keeps it instead, and its path is only a name there. Nothing is ever written to it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Upload {
+    pub id: Uuid,
+    pub name: String,
+}
+
+impl Upload {
+    /// Only a path in exactly the form that the app makes.
+    pub fn at(path: &str) -> Option<Self> {
+        let rest = path.strip_prefix(TEMPORARY)?.strip_prefix("/uploads/")?;
+        let (given, name) = rest.split_once('/')?;
+        let id: Uuid = given.parse().ok()?;
+        let is_plain = given == id.to_string() && !name.is_empty() && !name.contains('/');
+        is_plain.then(|| Self {
+            id,
+            name: name.to_owned(),
+        })
+    }
+
+    pub fn path(&self) -> String {
+        format!("{TEMPORARY}/uploads/{}/{}", self.id, self.name)
+    }
+}
+
+/// What the app sends as a file, if this is such a request. That is known before its body arrives,
+/// which the rest here never sees. Also returns the folder of the machine of its session. Nobody checked
+/// that one, and it only helps to say what went wrong.
+pub fn upload(
+    method: &Method,
+    path: &str,
+    query: &str,
+) -> Option<Result<(Upload, String), Refused>> {
+    if method != Method::POST || path != "/api/experimental/fs/write" {
+        return None;
+    }
+    let (mut uploads, mut folder) = (Vec::new(), String::new());
+    for (name, value) in form_urlencoded::parse(query.as_bytes()) {
+        match &*name {
+            "path" => uploads.push(Upload::at(&value)),
+            FOLDER => folder = value.into_owned(),
+            _ => return Some(Err(Refused::Part("query"))),
+        }
+    }
+    let upload = match <[_; 1]>::try_from(uploads) {
+        Ok([Some(upload)]) => Ok((upload, folder)),
+        _ => Err(Refused::Part("path")),
+    };
+    Some(upload)
 }
 
 /// Compares the path as it arrived. Anything that another program could read differently, such as
@@ -312,6 +372,29 @@ fn is_model(value: &Value) -> bool {
     only_in(&mut value.clone(), &known)
 }
 
+/// Whether these notes only have files that the app sent before, and say no more about them than it does.
+fn names_uploads(notes: &Value) -> bool {
+    let is_upload: Fits = |path| path.as_str().and_then(Upload::at).is_some();
+    let known = [("name", TEXT), ("mime", TEXT), ("path", is_upload)];
+    let mut files = notes["attachments"].as_array().cloned();
+    files.as_mut().is_some_and(|files| {
+        files
+            .iter_mut()
+            .all(|file| !file["path"].is_null() && only_in(file, &known))
+    })
+}
+
+fn uploads_in(body: &Fields) -> impl Iterator<Item = Uuid> {
+    let files = body
+        .get("metadata")
+        .and_then(|it| it["attachments"].as_array());
+    let paths = files
+        .into_iter()
+        .flatten()
+        .filter_map(|it| it["path"].as_str());
+    paths.filter_map(Upload::at).map(|upload| upload.id)
+}
+
 fn address_in(notes: &Value) -> Option<String> {
     let address = notes["notification"]["callbackURL"].as_str();
     address.map(str::to_owned)
@@ -324,7 +407,12 @@ impl Takes {
         let session = || part(3);
         match self {
             Self::Prompt => {
-                let notes = body.remove("metadata")?;
+                let mut notes = body.remove("metadata")?;
+                // By these, the app shows files instead of the lines about them in the text.
+                let attached = notes.get_mut("attachments").map(Value::take);
+                if let Some(attached) = attached.filter(|it| !it.is_null()) {
+                    body.insert("metadata".into(), json!({ "attachments": attached }));
+                }
                 Some(Wish::Prompt(session(), address_in(&notes)?))
             }
             // It always sends all of its notes, so none about this means that it doesn't want any.
@@ -372,6 +460,7 @@ impl Takes {
                 ("text", TEXT),
                 ("delivery", TEXT),
                 ("files", Value::is_array),
+                ("metadata", names_uploads),
             ],
             Self::View => &[("idle", NUMBER)],
             Self::FormReply => &[("answer", Value::is_object)],
@@ -563,6 +652,47 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_can_only_name_files_that_the_app_sent() {
+        let path = "/api/session/ses_1/prompt";
+        let id: Uuid = "0b6e3c1e-7a53-4a4c-9d0c-0f6f3f0b7a11".parse().unwrap();
+        let place = format!("/tmp/uploads/{id}/clip.mov");
+        let prompt = |files: Value| {
+            json!({ "text": "Look", "metadata": { "displayText": "Look", "comments": [],
+                "attachments": files, "swarm": { "files": ["x"] },
+                "notification": { "callbackURL": "https://relay.example/x" } } })
+        };
+        let clip = json!({ "name": "clip.mov", "mime": "video/quicktime", "path": place });
+        let allowed = sent(Method::POST, path, &prompt(json!([clip]))).unwrap();
+        assert_eq!(allowed.uploads, [id]);
+        assert!(matches!(allowed.wish, Some(Wish::Prompt(..))));
+        let left = json!({ "text": "Look", "metadata": { "attachments": [clip] } });
+        let body: Value = serde_json::from_str(&allowed.body.unwrap()).unwrap();
+        assert_eq!(body, left);
+        let none = sent(Method::POST, path, &prompt(Value::Null)).unwrap();
+        assert_eq!(
+            (none.uploads, none.body.unwrap()),
+            (vec![], r#"{"text":"Look"}"#.into())
+        );
+        for files in [
+            json!("x"),
+            json!(["x"]),
+            json!([{}]),
+            json!([{ "path": "/etc/passwd" }]),
+            json!([clip, { "path": format!("{place}/x") }]),
+            json!([{ "path": place, "uri": "file:///etc/hosts" }]),
+            json!([{ "path": place, "name": ["x"] }]),
+        ] {
+            let refused = sent(Method::POST, path, &prompt(files.clone()));
+            assert_eq!(refused, Err(Refused::Part("body")), "{files}");
+        }
+        // Nothing else has such notes.
+        let place =
+            json!({ "location": { "directory": "/a" }, "metadata": { "attachments": [clip] } });
+        let started = sent(Method::POST, "/api/session", &place).unwrap();
+        assert!(started.uploads.is_empty());
+    }
+
+    #[test]
     fn a_session_starts_in_a_folder_and_with_nothing_else() {
         let new = |body: Value| sent(Method::POST, "/api/session", &body);
         let place = json!({ "directory": "/people/1/Linux" });
@@ -684,6 +814,57 @@ mod tests {
         ] {
             assert!(!is_known(&Method::POST, path), "{path}");
         }
+    }
+
+    #[test]
+    fn a_file_can_only_be_named_and_not_put_anywhere() {
+        let route = "/api/experimental/fs/write";
+        let id = "0b6e3c1e-7a53-4a4c-9d0c-0f6f3f0b7a11";
+        let asked = |path: &str| {
+            let mut query = form_urlencoded::Serializer::new(String::new());
+            query.append_pair(FOLDER, "/people/1/Linux");
+            let query = query.append_pair("path", path).finish();
+            upload(&Method::POST, route, &query).unwrap()
+        };
+        // Whatever else a name may not be is the same for all files of prompts.
+        for name in ["clip.mov", "Zo\u{eb} + 1.pdf", "..", "a\n`b`"] {
+            let path = format!("/tmp/uploads/{id}/{name}");
+            let (taken, folder) = asked(&path).unwrap();
+            assert_eq!(folder, "/people/1/Linux");
+            assert_eq!((taken.id.to_string(), &*taken.name), (id.into(), name));
+            assert_eq!(taken.path(), path);
+        }
+        for path in [
+            "",
+            "/etc/passwd",
+            "/tmp/clip.mov",
+            &format!("/tmp/uploads/{id}"),
+            &format!("/tmp/uploads/{id}/"),
+            &format!("/tmp/uploads/{id}/../clip.mov"),
+            &format!("/tmp/uploads/{id}//clip.mov"),
+            &format!("/tmp/uploads/{}/clip.mov", id.to_uppercase()),
+            &format!("/tmp/uploads/{}/clip.mov", id.replace('-', "")),
+            &format!("/tmp//uploads/{id}/clip.mov"),
+            &format!("/tmp2/uploads/{id}/clip.mov"),
+            &format!("tmp/uploads/{id}/clip.mov"),
+            &format!("/private/tmp/uploads/{id}/clip.mov"),
+            "/tmp/uploads/../clip.mov",
+        ] {
+            assert_eq!(asked(path), Err(Refused::Part("path")), "{path}");
+        }
+        let path = format!("path=/tmp/uploads/{id}/a");
+        for (query, part) in [
+            ("", "path"),
+            (&*format!("{path}&{path}"), "path"),
+            (&*format!("{path}&append=true"), "query"),
+        ] {
+            let refused = upload(&Method::POST, route, query);
+            assert_eq!(refused, Some(Err(Refused::Part(part))), "{query}");
+        }
+        assert_eq!(upload(&Method::PUT, route, &path), None);
+        assert_eq!(upload(&Method::POST, "/api/session", &path), None);
+        // Nothing else could let it through by mistake.
+        assert!(!is_known(&Method::POST, route));
     }
 
     /// Otherwise the last one of these could count for OpenCode, and the first one here.

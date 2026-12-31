@@ -535,6 +535,11 @@ mod tests {
                 "sandboxes ok\nagents problem Not yet.\n",
                 (None, some("Not yet.")),
             ),
+            // As the program said before it could do either.
+            (
+                "sandboxes problem Not yet.\nagents problem Not yet.\n",
+                (some("Not yet."), some("Not yet.")),
+            ),
         ] {
             let (heard, answer) = ask(System::MacOs, format!("1 ok\n{LIMITS}{lines}end\n")).await;
             assert_eq!(heard, "1 check each\n");
