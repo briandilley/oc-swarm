@@ -10,6 +10,9 @@
 
 use std::{collections::VecDeque, io};
 
+/// Small pieces are put together up to this size, see the README. Larger ones are never copied.
+const TOGETHER: usize = 4096;
+
 /// A sequence of [`Chunk`] values.
 ///
 /// [`Chunks::len`] considers all [`Chunk`] elements and computes the total
@@ -38,6 +41,14 @@ impl Chunks {
     /// Add another chunk of bytes to the end.
     pub(crate) fn push(&mut self, x: Vec<u8>) {
         self.len += x.len();
+        if let Some(last) = self.seq.back_mut() {
+            let bytes = last.cursor.get_mut();
+            if bytes.len() + x.len() <= TOGETHER {
+                // Grows by doubling, so no byte is copied again and again.
+                bytes.extend_from_slice(&x);
+                return;
+            }
+        }
         if !x.is_empty() {
             self.seq.push_back(Chunk {
                 cursor: io::Cursor::new(x),

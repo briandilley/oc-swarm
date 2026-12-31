@@ -333,7 +333,11 @@ pub async fn read<M: Message + Default + 'static>(
 mod tests {
     use std::time::Duration;
 
-    use tokio::{io::duplex, time::timeout};
+    use futures_util::StreamExt;
+    use tokio::{
+        io::duplex,
+        time::{sleep, timeout},
+    };
 
     use super::*;
 
@@ -366,6 +370,53 @@ mod tests {
         assert_eq!(opener.open().await.err(), Some(CantOpen::Busy));
         drop(stuck);
         opener.open().await.unwrap();
+    }
+
+    /// What nobody has read takes about as much memory as it has bytes, however small its pieces are.
+    #[tokio::test(start_paused = true)]
+    async fn small_pieces_wait_together() {
+        let (near, far) = duplex(1024);
+        let (opener, work) = connect(near, End::Near(1, 0), refuse);
+        tokio::spawn(work);
+        let (accept, mut accepted) = mpsc::unbounded_channel();
+        let accept = move |stream| {
+            accept.send(stream).unwrap();
+            std::future::ready(())
+        };
+        tokio::spawn(connect(far, End::Far(1, 0), accept).1);
+
+        let mut from = opener.open().await.unwrap();
+        let sent: Vec<u8> = (0..100_000_u32).map(|number| number as u8).collect();
+        let mut left = &sent[..];
+        let mut write = async |most: usize, size: usize| {
+            let some;
+            (some, left) = left.split_at(most);
+            for piece in some.chunks(size) {
+                from.write_all(piece).await.unwrap();
+                from.flush().await.unwrap();
+            }
+            // Only over once nothing else goes on, so everything has arrived.
+            sleep(Duration::from_secs(1)).await;
+        };
+        write(20_000, 1).await;
+        let mut to = accepted.recv().await.unwrap();
+        // Goes on in the middle of a piece that somebody has begun to read.
+        let mut got = vec![0; 10];
+        to.read_exact(&mut got).await.unwrap();
+        write(20_000, 3).await;
+        write(40_000, 5000).await;
+        for size in [1, 5000, 4096, 1, 4095, 6807] {
+            write(size, size).await;
+        }
+
+        let mut pieces = 0;
+        while got.len() < sent.len() {
+            let piece = to.inner.get_mut().next().await.unwrap().unwrap();
+            got.extend_from_slice(piece.as_ref());
+            pieces += 1;
+        }
+        assert!(got == sent);
+        assert!(pieces < 40, "{pieces}");
     }
 
     #[tokio::test]
