@@ -27,7 +27,7 @@ reads a channel. But then the server gets news about everyone in there, also tho
 **A bot works in one server.** Roles and channels belong to one, and the page shows one. Someone who adds a public bot to their own server doesn't change anything. If that stopped the bot, any stranger could do it.
 
 **A direct message is one conversation,** because Discord has no threads there. A message that is only the word `new` starts another one. The bot says so once in each, because nobody would find it otherwise. It also says there that the files go then, because in a thread people hear that a day before. Another word than that
-exact one would sometimes be meant for the agent. The files of the one before are deleted then, because nobody can write there any more.
+exact one would sometimes be meant for the agent. The files of the one before are deleted then, because nobody can write there any more. That goes for the bot's owner too, who could otherwise do it from OpenCode: the answer would come in the middle of the next conversation.
 
 **The server gets every message in the channels that the bot can see.** Discord can't send only some, and the bot needs those in its threads without a mention. The server drops what isn't for the bot. The page and the guide
 say so, and how to leave a channel out.

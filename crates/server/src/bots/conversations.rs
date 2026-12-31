@@ -111,6 +111,18 @@ impl Bots {
     async fn end_conversation(&self, bot: &Bot, old: &Place) -> anyhow::Result<bool> {
         // An agent may just be getting a message from there.
         let _turn = self.turn_of(old).lock_owned().await;
+        // First, so that the bot's owner can't go on there either. Its files go once nothing runs there any more and
+        // the conversation says so.
+        sqlx::query(
+            "UPDATE bot_threads SET ended = true WHERE bot = $1 AND channel = $2 AND thread = $3",
+        )
+        .bind(old.bot)
+        .bind(&old.channel)
+        .bind(&old.thread)
+        .execute(&self.pool)
+        .await?;
+        // Whoever reads along in OpenCode or a browser can't any more.
+        self.hosts().say_changed();
         let dropped = sqlx::query(
             "UPDATE bot_messages SET handled = true, text = '', files = '[]'
              WHERE bot = $1 AND channel = $2 AND thread = $3 AND NOT handled",
@@ -134,15 +146,6 @@ impl Bots {
         if let Some(session) = working {
             self.stop(&bot.user, session, &STOPPED.into()).await?;
         }
-        // Its files go once nothing runs there any more and the conversation says so.
-        sqlx::query(
-            "UPDATE bot_threads SET ended = true WHERE bot = $1 AND channel = $2 AND thread = $3",
-        )
-        .bind(old.bot)
-        .bind(&old.channel)
-        .bind(&old.thread)
-        .execute(&self.pool)
-        .await?;
         Ok(working.is_some() || dropped.rows_affected() > 0)
     }
 }

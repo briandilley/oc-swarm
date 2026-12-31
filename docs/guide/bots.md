@@ -112,7 +112,7 @@ your swarm.
 
 ## Follow its work from OpenCode
 
-You can read what the agents of your bot do, and write to them, without going to Slack. Nobody else can, also no administrator.
+You can read what the agents of your bot do, and write to them, without going to Slack or Discord. Nobody else can, also no administrator.
 
 **In OpenCode,** run `/swarm`. **Sessions of your bots** are below your own, each with the name of its bot. One opens as a normal session, with everything that
 happened in its thread. `/swarm-list` has them too. If `/swarm` says **Approve this device again**, choose that first: you connected this computer before it could do this.
@@ -129,7 +129,7 @@ happened in its thread. `/swarm-list` has them too. If `/swarm` says **Approve t
 - **If its agent has worked for hours** since anyone last wrote there, the lists in your browser say so, and so does the session. The hours are those that you
   [chose for your own sessions](sessions.md#agents-that-work-for-long). OpenCode [tells you too](opencode.md#agents-that-work-for-long),
   and leads you to the session. OpenCode Mobile doesn't, because it doesn't have these sessions.
-- **It counts like a message of yours in the thread,** also for the [daily limit](#limit-what-it-uses). Write at most 10,000 characters. Files can only be added in Slack, because the thread couldn't see them.
+- **It counts like a message of yours in the thread,** also for the [daily limit](#limit-what-it-uses). Write at most 10,000 characters. Files can only be added in Slack or Discord, because the thread couldn't see them.
 - **The model, and when agents ask,** are the same for all sessions of a bot. You choose them on its page.
 - **Its files, changes, terminals and previews don't open.** Ask the agent to show something in the thread.
 - **OpenCode Mobile doesn't have these sessions.** Use your browser on a phone. Your local agents can't use them either.
@@ -323,8 +323,8 @@ somewhere else, such as Google Drive, stay there.
 - **Threads.** If someone mentions the bot in a channel, it starts a thread from that message. In a thread or a forum post that is there already, it answers right there. In a locked thread, it can't write.
   Voice and media channels don't work.
 - **Direct messages** have no threads, so everything there is one conversation. To start another one, send only the word `new`. If the bot is still working then, it stops. The files of the conversation before are
-  deleted. Its first answer reminds you of the word `new`.
-- **Long answers** come in up to 5 messages. If one is longer, the thread gets its beginning, and all of it as the file `answer.md`.
+  deleted, and [you can't open its session](#follow-its-work-from-opencode) any more either. Its first answer tells you about the word `new`, and that the files go then. Have it push or show what you still need.
+- **Long answers** come in up to 5 messages. If one is longer, the thread gets its beginning, and all of it as the file `answer.md`. The same goes for a long text that you write from OpenCode or your browser.
 - **Nobody is called** by what an agent writes, also not with `@everyone` or the name of a role. Only the bot's own questions call those who may answer.
 - **If you press a button and Discord says that it failed,** nothing happened. Press it again.
 
