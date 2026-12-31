@@ -246,6 +246,8 @@ came() {
     wrong "the server has another commit"
   has "$name-builder:new" && has "$name-phones:new" || wrong "a part is missing"
   in_licenses "$name:new" '^tokio [0-9]'
+  # A copy with a change of ours, which has a folder like our own.
+  in_licenses "$name:new" '^yamux [0-9]'
   in_licenses "$name-builder:new" '^git [0-9][^ ]*: GPL-2.0-only, .*/tree/[0-9a-f]{40}$'
   in_licenses "$name-phones:new" '^libc6 [0-9].*snapshot'
   # Its license doesn't let us pass it on.

@@ -21,17 +21,20 @@ sum_of() {
 for package; do
   cargo tree --locked --offline -p "$package" --target "$target" -e normal --prefix none -f '{p}|{l}|{r}'
 done > "$temp/all"
-# Ours have a folder instead of a source.
-sed 's/ (\*)$//' "$temp/all" | grep -v '^[^|]* (/' | sed 's/ (proc-macro)//' | sort -u > "$temp/crates"
+# Ours have a folder instead of a source. So do copies of others, but those have their own names.
+sed 's/ (\*)$//' "$temp/all" | grep -v '^swarm-[^|]* (/' | sed 's/ (proc-macro)//' | sort -u > "$temp/crates"
 [ -s "$temp/crates" ] || { echo "Cargo doesn't say what is in $*." >&2; exit 1; }
 while IFS='|' read -r crate license repository; do
+  copy=
+  case $crate in *' (/'*) copy=${crate#* (} copy=${copy%)} crate=${crate%% (*} ;; esac
   if [ -z "$license" ] || echo "$license" | tr -d '()' | sed -E 's# (AND|OR|WITH) |/#|#g' | tr '|' '\n' | tr -d ' ' | grep -vxE "$known" >&2; then
     echo "Nobody has checked whether the license of $crate lets us pass it on. Read it, and then change deploy/licenses/crates." >&2
     exit 1
   fi
   name=${crate%% v*} version=${crate##* v}
   echo "$name $version: $license, ${repository:-https://crates.io/crates/$name/$version}"
-  for file in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$name-$version"/*; do
+  if [ -n "$copy" ]; then set -- "$copy"/*; else set -- "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$name-$version"/*; fi
+  for file; do
     case $(basename "$file" | tr '[:upper:]' '[:lower:]') in
       license* | licence* | unlicense* | copying* | notice* | copyright*) [ -f "$file" ] || continue ;;
       *) continue ;;

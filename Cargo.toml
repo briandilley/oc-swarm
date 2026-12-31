@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/*"]
+# Not ours, so our checks leave it alone. See its README.
+exclude = ["crates/yamux"]
 resolver = "3"
 
 [workspace.package]
