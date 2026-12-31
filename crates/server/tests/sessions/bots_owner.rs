@@ -90,6 +90,21 @@ async fn a_bot_only_works_while_administrators_let_it() {
         assert!(log.contains(says), "{says}: {log}");
     }
 
+    // Administrators see that it's there, and nothing that its owner wrote.
+    assert_eq!(riley.get("/all-bots").await.status(), StatusCode::FORBIDDEN);
+    let all = home.alex.json("/all-bots").await;
+    let shown = json!([{
+        "id": bot.id(), "name": "Fern", "service": "slack", "owner": "riley",
+        "machine": "Linux containers",
+        // Nothing about today.
+        "tokens": 0, "stopped": false, "allowed": true,
+    }]);
+    assert_eq!(all, shown);
+    let pass = "UPDATE usage SET day = day - 1";
+    home.database.run(pass).await;
+    let all = home.alex.json("/all-bots").await;
+    assert!(all[0]["tokens"].as_i64().unwrap() > 0, "{all}");
+
     // Without its owner, nobody can have it work again.
     let working = bot.asks("shell: sleep 600\nsay: Never");
     bot.slack.wait_for_state(GENERAL, &working, "1 step").await;
@@ -99,6 +114,15 @@ async fn a_bot_only_works_while_administrators_let_it() {
     bot.slack.wait_for_state(GENERAL, &working, says).await;
     let left = "users WHERE username LIKE 'Fern (bot without an owner, %'";
     assert_eq!(home.database.count(left).await, "1");
+    let all = home.alex.json("/all-bots").await;
+    assert_eq!(all[0]["owner"], Value::Null);
+    assert_eq!(all[0]["allowed"], false);
+    let path = format!("/all-bots/{}", bot.id());
+    done(home.alex.delete(&path).await).await;
+    assert_eq!(home.alex.json("/all-bots").await, json!([]));
+    assert_eq!(home.database.count(left).await, "0");
+    let again = home.alex.delete(&path).await;
+    assert_eq!(again.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

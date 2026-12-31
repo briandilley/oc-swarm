@@ -42,6 +42,7 @@ import { useWantedPage } from "./provider"
 import { MachineTextPage, SwarmTextPage } from "./pages/agent-text"
 import { AiConnections } from "./pages/ai"
 import { AuditLog } from "./pages/audit"
+import { AllBots } from "./pages/all-bots"
 import { BotPage, Bots } from "./pages/bots"
 import { ChatgptSignInPage, NewChatgptSignIn } from "./pages/chatgpt"
 import { ClaudeSignInPage, NewClaudeSignIn } from "./pages/claude"
@@ -148,6 +149,7 @@ export function App() {
             <Route path="/hosts/:host/machines/:id/agent-text" element={<MachineTextPage />} />
             <Route path="/people" element={<People status={status.data} />} />
             <Route path="/people/usage" element={<UsageOfEveryone />} />
+            <Route path="/people/bots" element={<AllBots />} />
             <Route path="/people/sign-in-provider" element={<SignInProviderPage />} />
             <Route path="/people/:id" element={<PersonPage />} />
             <Route path="/groups/:id" element={<GroupPage />} />

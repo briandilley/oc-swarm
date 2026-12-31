@@ -608,21 +608,37 @@ impl Bots {
 
     /// Removes a bot with everything that it has.
     pub async fn remove(&self, mine: &Mine) -> anyhow::Result<Saved> {
+        let owner = Some(mine.by.user_id);
+        let says = "Stopped, because my owner deleted me.";
+        self.remove_of(&mine.by, mine.bot(), owner, says).await
+    }
+
+    /// Deletes the bot of this owner, who may be gone. Its threads hear why.
+    pub(super) async fn remove_of(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        owner: Option<Uuid>,
+        says: &'static str,
+    ) -> anyhow::Result<Saved> {
         // Without its secrets, threads just can't hear of it.
-        let bot = self.bot(mine.bot()).await?;
+        let bot = self.bot(id).await?;
         let mut change = self.pool.begin().await?;
-        lock_owner(&mut change, mine.by.user_id).await?;
-        let found = sqlx::query(
-            "SELECT 1 FROM users u JOIN bots b USING (id) WHERE id = $1 AND owner_id = $2
-             FOR NO KEY UPDATE OF u",
+        if let Some(owner) = owner {
+            lock_owner(&mut change, owner).await?;
+        }
+        let found: Option<(String, String)> = sqlx::query_as(
+            "SELECT name, username FROM users u JOIN bots b USING (id)
+             WHERE id = $1 AND owner_id IS NOT DISTINCT FROM $2 FOR NO KEY UPDATE OF u",
         )
-        .bind(mine.bot())
-        .bind(mine.by.user_id)
+        .bind(id)
+        .bind(owner)
         .fetch_optional(&mut *change)
         .await?;
-        if found.is_none() {
+        let Some((name, username)) = found else {
             return Ok(Saved::Missing);
-        }
+        };
+        let is_own = owner == Some(by.user_id);
         let working: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT channel, thread, status FROM bot_threads WHERE bot = $1 AND status IS NOT NULL
              UNION ALL SELECT channel, thread, message FROM bot_questions
@@ -630,25 +646,25 @@ impl Bots {
              UNION ALL SELECT channel, thread, message FROM bot_merges
                  WHERE bot = $1 AND message IS NOT NULL",
         )
-        .bind(mine.bot())
+        .bind(id)
         .fetch_all(&mut *change)
         .await?;
-        let sandboxes = delete(&mut change, mine.bot()).await?;
+        let sandboxes = delete(&mut change, id).await?;
         Entry::new(Action::BotRemoved)
-            .by(&mine.by.username)
-            .about(&mine.name)
+            .by(&by.username)
+            .about(if is_own { &name } else { &username })
             .detail(&sentences([sandboxes]))
             .record(&mut *change)
             .await?;
         change.commit().await?;
-        self.forget(mine.bot());
+        self.forget(id);
         self.look_for_any().await?;
         self.changed.send_replace(());
         self.hosts().sync_all();
         if let Some(bot) = bot {
             let this = self.clone();
             tokio::spawn(async move {
-                let words = Words::from("Stopped, because my owner deleted me.");
+                let words = Words::from(says);
                 let content = super::Content::status(words);
                 for (channel, thread, message) in working {
                     let place = super::Place {

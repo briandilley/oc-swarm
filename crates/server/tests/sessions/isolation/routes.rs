@@ -138,6 +138,8 @@ pub const ADMINISTRATORS: &[&str] = &[
     "GET /api/agent-text",
     "PUT /api/agent-text",
     "POST /api/agent-text/preview",
+    "GET /api/all-bots",
+    "DELETE /api/all-bots/{bot}",
     "PUT /api/all-bots/{bot}/stopped",
     "GET /api/audit",
     "GET /api/groups",

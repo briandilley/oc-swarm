@@ -3,7 +3,7 @@
 //!
 //! Nothing here knows how a service such as Slack works, see `bots/service.rs`.
 
-mod administrators;
+pub mod administrators;
 pub mod code;
 mod ears;
 mod files;

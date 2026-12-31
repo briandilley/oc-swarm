@@ -59,6 +59,9 @@ export function People({ status }: { status: Status }) {
       title="People"
       action={
         <Group gap="xs">
+          <Button component={Link} to="/people/bots" variant="default">
+            All bots
+          </Button>
           <Button component={Link} to="/people/usage" variant="default">
             What agents use
           </Button>

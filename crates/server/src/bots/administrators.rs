@@ -1,8 +1,9 @@
 //! What administrators may do about bots of others. They never learn what a bot hears, says or is told.
 
+use serde::Serialize;
 use uuid::Uuid;
 
-use super::Bots;
+use super::{Bots, service::Kind};
 use crate::{
     audit::{Action, Entry},
     hosts::Saved,
@@ -24,7 +25,55 @@ pub(super) fn why_off(stopped: bool, may_have_bots: bool) -> Option<&'static str
     }
 }
 
+/// A bot, as administrators see it. Not what its owner says about it, or where it is.
+#[derive(sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfAnyone {
+    id: Uuid,
+    name: String,
+    service: Kind,
+    /// Missing after that person was removed.
+    owner: Option<String>,
+    machine: Option<String>,
+    /// What it used in the last 30 days that are over, as for people. So this doesn't say when it works.
+    tokens: i64,
+    /// Whether an administrator stopped it.
+    stopped: bool,
+    /// Whether its owner is there and may have bots.
+    allowed: bool,
+}
+
 impl Bots {
+    pub async fn all(&self) -> sqlx::Result<Vec<OfAnyone>> {
+        sqlx::query_as(
+            "SELECT b.id, b.name, service, o.username AS owner, m.name AS machine, stopped,
+                 coalesce(o.may_have_bots, false) AS allowed, (
+                     SELECT least(coalesce(sum(input + output + reasoning + cache_read + cache_write), 0),
+                         1000000000000000)::bigint
+                     FROM usage u WHERE u.user_id = b.id AND u.day < today AND u.day >= today - 30) AS tokens
+             FROM bots b
+             CROSS JOIN (SELECT (now() AT TIME ZONE time_zone)::date AS today FROM installation) d
+             LEFT JOIN users o ON o.id = b.owner_id LEFT JOIN machines m ON m.id = machine_id
+             ORDER BY o.username, lower(b.name), b.id",
+        )
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Deletes anyone's bot, also one whose owner is gone.
+    pub async fn remove_any(&self, by: &SignedIn, bot: Uuid) -> anyhow::Result<Saved> {
+        let owner: Option<Option<Uuid>> =
+            sqlx::query_scalar("SELECT owner_id FROM bots WHERE id = $1")
+                .bind(bot)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some(owner) = owner else {
+            return Ok(Saved::Missing);
+        };
+        let says = "Stopped, because I was deleted.";
+        self.remove_of(by, bot, owner, says).await
+    }
+
     /// Whether a bot may not work, whatever its owner does.
     pub(super) async fn is_off(&self, bot: Uuid) -> sqlx::Result<bool> {
         sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM working_bots WHERE id = $1)")

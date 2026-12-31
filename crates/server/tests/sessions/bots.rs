@@ -622,6 +622,8 @@ async fn a_thread_that_nobody_uses_sleeps_and_then_loses_its_files() {
     bot.answers(&thread, 1).await;
     bot.is_done(&thread).await;
     let database = &bot.place.home.database;
+    // Its agent daemon takes no memory meanwhile, like a person's.
+    bot.place.puts_daemon_to_sleep().await;
     bot.place.an_hour_passes().await;
     let asleep = "SELECT (asleep_since IS NOT NULL)::text FROM sandboxes";
     let sleeps = async {
