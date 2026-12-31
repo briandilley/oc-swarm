@@ -233,6 +233,7 @@ pub fn back_to(page: &str, trouble: Trouble) -> Redirect {
         Trouble::Refused => "refused",
         Trouble::Unclear => "unclear",
         Trouble::AlreadyConnected => "connected",
+        Trouble::Elsewhere => "elsewhere",
     };
     Redirect::to(&format!("{page}?problem={trouble}"))
 }

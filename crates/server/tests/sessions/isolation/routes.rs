@@ -17,6 +17,10 @@ pub const OPEN: &[&str] = &[
     // Where GitHub sends people back to. Without a sign-in, they only lead to a page.
     "GET /git/created",
     "GET /bots/created",
+    "GET /bots/allowed",
+    // For the owner of an organization, with the secret of a link.
+    "GET /api/bot-app/{link}",
+    "POST /api/bot-app/{link}",
     "GET /git/allowed",
     "GET /git/installed",
     // The same for the sign-in provider.
@@ -351,6 +355,11 @@ pub const THEIRS: &[(&str, &str)] = &[
     ),
     ("POST /api/bots/{bot}/github", "{}"),
     ("DELETE /api/bots/{bot}/github", ""),
+    (
+        "POST /api/bots/{bot}/github/link",
+        r#"{"organization":"mine"}"#,
+    ),
+    ("POST /api/bots/{bot}/github/confirm", ""),
     ("GET /api/bots/{bot}/github/repositories", ""),
     ("PUT /api/bots/{bot}/repositories", r#"{"repositories":[]}"#),
     (

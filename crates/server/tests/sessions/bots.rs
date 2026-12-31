@@ -24,7 +24,7 @@ pub(super) struct Bot {
 }
 
 /// Lets someone have bots, and makes one. Returns its ID.
-async fn add_bot(place: &Place, owner: &Browser, username: &str, name: &str) -> String {
+pub(super) async fn add_bot(place: &Place, owner: &Browser, username: &str, name: &str) -> String {
     let alex = &place.home.alex;
     let may = json!({ "mayHaveBots": true });
     done(alex.patch(&person(alex, username).await, may).await).await;
@@ -34,7 +34,7 @@ async fn add_bot(place: &Place, owner: &Browser, username: &str, name: &str) -> 
 }
 
 /// Gives a bot an AI connection of its own, and has it work with that.
-async fn choose_model_of(place: &Place, owner: &Browser, bot: &str, model: &str) {
+pub(super) async fn choose_model_of(place: &Place, owner: &Browser, bot: &str, model: &str) {
     let new = json!({
         "name": model, "provider": "compatible", "address": "https://model.test/v1", "key": KEY
     });
@@ -48,7 +48,7 @@ async fn choose_model_of(place: &Place, owner: &Browser, bot: &str, model: &str)
     done(owner.patch(bot, chosen).await).await;
 }
 
-fn tokens(app: &str, bot: &str) -> Value {
+pub(super) fn tokens(app: &str, bot: &str) -> Value {
     json!({ "secrets": { "app": app, "bot": bot } })
 }
 

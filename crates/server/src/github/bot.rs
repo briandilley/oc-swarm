@@ -4,14 +4,13 @@
 use std::time::Duration;
 
 use base64::prelude::BASE64_STANDARD;
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use http_body_util::StreamBody;
 use hyper::body::Frame;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Map;
 use time::OffsetDateTime;
-use uuid::Uuid;
 
 use super::*;
 use crate::bots::code::Sending;
@@ -22,15 +21,40 @@ const CLOCK_MAY_BE_OFF: i64 = 60;
 /// How long a clone or a push may take.
 const GIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MOST_REPOSITORY_PAGES: usize = 20;
+/// Of the private ones, GitHub has to say for each whether the owner of the bot can read it.
+const MOST_LOOKED_AT: usize = 300;
+const LOOKS_AT_ONCE: usize = 10;
+/// GitHub takes 34 characters, and a number comes after this.
+const LONGEST_APP: usize = 27;
+/// GitHub takes 10.
+const MOST_WAYS_BACK: usize = 10;
+/// Where people come back to who showed who they are.
+pub const ALLOWED: &str = "bots/allowed";
 
 /// The app of a bot, as GitHub made it.
 pub struct BotApp {
     pub slug: String,
     pub client_id: String,
+    pub client_secret: Secret,
     /// In the form that `jsonwebtoken` takes.
     pub key: Secret,
     pub owner: String,
     pub is_organization: bool,
+}
+
+/// How someone makes the app of a bot.
+pub struct NewBotApp<'a> {
+    /// What the bot is called.
+    pub name: &'a str,
+    /// All addresses of this server. Its owner can show who they are at each.
+    pub servers: &'a [Url],
+    /// Where they come back to with the app.
+    pub created: Url,
+    /// Where they are once they have chosen repositories.
+    pub installed: Url,
+    pub state: &'a Token,
+    /// Without one, it is made in their own account.
+    pub organization: Option<&'a str>,
 }
 
 /// What a bot asks with.
@@ -87,6 +111,14 @@ pub fn is_plain(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && name.bytes().all(plain)
 }
 
+/// What someone may do in a repository, as GitHub says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Right {
+    Nothing,
+    Read,
+    Write,
+}
+
 /// What a login may do in the one repository that it is for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum May {
@@ -98,6 +130,14 @@ pub enum May {
 }
 
 impl May {
+    /// What the owner of a bot has to be allowed themselves, or the bot isn't either.
+    pub fn needs(self) -> Right {
+        match self {
+            Self::Read => Right::Read,
+            Self::Push | Self::PullRequests | Self::Merge => Right::Write,
+        }
+    }
+
     fn permissions(self) -> Value {
         match self {
             Self::Read => json!({ "contents": "read" }),
@@ -165,36 +205,33 @@ pub struct Proposal<'a> {
 }
 
 impl GitHub {
-    /// The form that makes the app of a bot, in its owner's own account or an organization. Only that can install it.
-    pub fn new_bot_app(
-        &self,
-        server: &Url,
-        bot: Uuid,
-        state: &Token,
-        organization: Option<&str>,
-    ) -> anyhow::Result<Form> {
+    /// The form that makes the app of a bot. Only the account where it is made can install it.
+    pub fn new_bot_app(&self, new: &NewBotApp<'_>) -> anyhow::Result<Form> {
         let mut number = [0; 3];
         getrandom::fill(&mut number)?;
         let [a, b, c] = number;
+        let allowed = new.servers.iter().map(|server| server.join(ALLOWED));
+        let allowed: Vec<Url> = allowed.take(MOST_WAYS_BACK).collect::<Result<_, _>>()?;
         let manifest = json!({
-            "name": format!("Swarm bot {a:02x}{b:02x}{c:02x}"),
+            "name": format!("{} {a:02x}{b:02x}{c:02x}", name_for_app(new.name)),
             "description": "Lets a bot of an OpenCode Swarm work with the repositories that its owner \
                             chooses.",
             "url": PROJECT,
-            "redirect_url": server.join("bots/created")?.as_str(),
-            "setup_url": server.join(&format!("bots/{bot}"))?.as_str(),
+            "redirect_url": new.created.as_str(),
+            "callback_urls": allowed.iter().map(Url::as_str).collect::<Vec<_>>(),
+            "setup_url": new.installed.as_str(),
             "public": false,
             "default_permissions": {
                 "metadata": "read", "contents": "write", "pull_requests": "write"
             },
         });
-        let mut address = self.web.join(&match organization {
+        let mut address = self.web.join(&match new.organization {
             Some(name) => format!("organizations/{name}/settings/apps/new"),
             None => "settings/apps/new".into(),
         })?;
         address
             .query_pairs_mut()
-            .append_pair("state", state.reveal());
+            .append_pair("state", new.state.reveal());
         Ok(Form {
             address: address.into(),
             manifest: manifest.to_string(),
@@ -216,6 +253,7 @@ impl GitHub {
         struct Made {
             slug: String,
             client_id: String,
+            client_secret: Secret,
             pem: Secret,
             owner: Owner,
         }
@@ -239,6 +277,7 @@ impl GitHub {
         let app = BotApp {
             slug: made.slug,
             client_id: made.client_id,
+            client_secret: made.client_secret,
             key: Secret::new(key.trim()),
             is_organization: made.owner.kind == "Organization",
             owner: made.owner.login,
@@ -298,10 +337,91 @@ impl GitHub {
         Ok(given.token)
     }
 
-    /// All repositories that the app reaches, and how many more there are than anyone can choose
-    /// from.
-    pub async fn bot_repositories(&self, key: &BotKey) -> Answer<(Vec<BotRepository>, usize)> {
+    /// What someone is called right now. Nothing if they have no account any more.
+    async fn name_of(&self, login: &Secret, person: i64) -> Answer<Option<String>> {
+        let path = format!("user/{person}");
+        let (status, found) = self.ask_as(login, Method::GET, &path, None).await?;
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let name = found["login"].as_str().filter(|name| is_plain(name));
+        match name {
+            Some(name) if status.is_success() && found["id"].as_i64() == Some(person) => {
+                Ok(Some(name.into()))
+            }
+            _ => {
+                tracing::warn!(%status, "GitHub doesn't say who the owner of a bot is");
+                Err(Failure::Unclear)
+            }
+        }
+    }
+
+    /// What someone may do in a repository right now. GitHub counts their teams and the rules of an
+    /// organization. Whatever isn't a clear answer is an error, and never a yes.
+    async fn right_as(
+        &self,
+        login: &Secret,
+        (person, name): (i64, &str),
+        repository: &str,
+    ) -> Answer<Right> {
+        let path = format!("repos/{repository}/collaborators/{name}/permission");
+        let (status, said) = self.ask_as(login, Method::GET, &path, None).await?;
+        let right = match said["permission"].as_str() {
+            _ if status == StatusCode::NOT_FOUND => return Ok(Right::Nothing),
+            Some("none") if status.is_success() => return Ok(Right::Nothing),
+            Some("read") if status.is_success() => Right::Read,
+            Some("write" | "admin") if status.is_success() => Right::Write,
+            _ => {
+                tracing::warn!(%status, "GitHub doesn't say what the owner of a bot may do");
+                return Err(Failure::Unclear);
+            }
+        };
+        // Someone else may have taken that name just now.
+        match said["user"]["id"].as_i64() == Some(person) {
+            true => Ok(right),
+            false => Err(Failure::Unclear),
+        }
+    }
+
+    /// The same by GitHub's ID of them.
+    pub async fn right_of(&self, login: &Secret, person: i64, repository: &str) -> Answer<Right> {
+        match self.name_of(login, person).await? {
+            Some(name) => self.right_as(login, (person, &name), repository).await,
+            None => Ok(Right::Nothing),
+        }
+    }
+
+    /// All repositories that the app reaches and this person can read, and how many more there may be.
+    pub async fn bot_repositories(
+        &self,
+        key: &BotKey,
+        person: i64,
+    ) -> Answer<(Vec<BotRepository>, usize)> {
         let login = self.bot_login(key, None).await?;
+        let Some(name) = self.name_of(&login, person).await? else {
+            return Ok((Vec::new(), 0));
+        };
+        let (all, mut more) = self.all_repositories(&login).await?;
+        let (private, public): (Vec<_>, Vec<_>) = all.into_iter().partition(|one| one.private);
+        more += private.len().saturating_sub(MOST_LOOKED_AT);
+        let (login, name) = (&login, &*name);
+        let looks = private
+            .into_iter()
+            .take(MOST_LOOKED_AT)
+            .map(|one| async move {
+                let right = self.right_as(login, (person, name), &one.name).await?;
+                Ok((right >= Right::Read).then_some(one))
+            });
+        let readable: Vec<Option<BotRepository>> = stream::iter(looks)
+            .buffer_unordered(LOOKS_AT_ONCE)
+            .try_collect()
+            .await?;
+        let mut all: Vec<_> = readable.into_iter().flatten().chain(public).collect();
+        all.sort_by_key(|one| one.name.to_lowercase());
+        Ok((all, more))
+    }
+
+    async fn all_repositories(&self, login: &Secret) -> Answer<(Vec<BotRepository>, usize)> {
         let (mut all, mut seen, mut total) = (Vec::new(), 0, 0);
         for page in 1..=MOST_REPOSITORY_PAGES {
             let path = format!("installation/repositories?per_page={PAGE}&page={page}");
@@ -315,7 +435,6 @@ impl GitHub {
                 break;
             }
         }
-        all.sort_by_key(|one| one.name.to_lowercase());
         let more = usize::try_from(total)
             .unwrap_or(usize::MAX)
             .saturating_sub(seen);
@@ -588,6 +707,22 @@ impl GitHub {
     }
 }
 
+/// The name of a bot as GitHub takes it for an app.
+fn name_for_app(name: &str) -> String {
+    let allowed = |one: char| one.is_ascii_alphanumeric() || one == ' ' || one == '-';
+    let plain: String = name.chars().filter(|one| allowed(*one)).collect();
+    let words: Vec<&str> = plain.split_whitespace().collect();
+    let plain = words.join(" ");
+    // GitHub keeps names for itself that begin like this.
+    let small = plain.to_ascii_lowercase();
+    let is_taken = ["git", "gist"].iter().any(|start| small.starts_with(start));
+    let plain = match plain.is_empty() || is_taken {
+        true => format!("Bot {plain}").trim_end().into(),
+        false => plain,
+    };
+    plain[..plain.len().min(LONGEST_APP)].trim_end().into()
+}
+
 /// Shows GitHub that this is the app.
 fn sign(client_id: &str, key: &Secret) -> Answer<Secret> {
     let key = BASE64_STANDARD.decode(key.reveal());
@@ -632,4 +767,25 @@ fn refused(status: StatusCode, said: &Value, what: &str) -> NoPullRequest {
     let words: Vec<&str> = said["message"].as_str().into_iter().chain(errors).collect();
     let words: String = words.join(". ").chars().take(500).collect();
     NoPullRequest::Refused(format!("GitHub refused {what}. It said: {words}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_gets_a_name_that_github_takes() {
+        for (name, expected) in [
+            ("Fern", "Fern"),
+            ("Fern  (shop) – bot", "Fern shop bot"),
+            ("Кузя", "Bot"),
+            ("GitHub helper", "Bot GitHub helper"),
+            (
+                "A bot with a name that is far too long",
+                "A bot with a name that is f",
+            ),
+        ] {
+            assert_eq!(name_for_app(name), expected);
+        }
+    }
 }

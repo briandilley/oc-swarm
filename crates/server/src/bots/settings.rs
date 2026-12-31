@@ -113,7 +113,7 @@ pub struct Shown {
     #[sqlx(skip)]
     repositories: Vec<code::Chosen>,
     #[sqlx(skip)]
-    github: Option<code::App>,
+    github: Option<super::app::App>,
     #[sqlx(skip)]
     #[serde(flatten)]
     state: State,

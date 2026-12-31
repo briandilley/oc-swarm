@@ -206,11 +206,11 @@ impl GitHub {
         })
     }
 
-    /// Where the person allows their app to act for them. Only whoever has the verifier can use
-    /// what comes back.
+    /// Where the person allows their app to act for them, and then comes `back`. Only whoever has the
+    /// verifier can use what comes with them.
     pub fn allow(
         &self,
-        server: &Url,
+        back: &Url,
         client_id: &str,
         state: &Token,
         verifier: &Token,
@@ -220,7 +220,7 @@ impl GitHub {
         address
             .query_pairs_mut()
             .append_pair("client_id", client_id)
-            .append_pair("redirect_uri", server.join("git/allowed")?.as_str())
+            .append_pair("redirect_uri", back.as_str())
             .append_pair("state", state.reveal())
             .append_pair("code_challenge", &challenge)
             .append_pair("code_challenge_method", "S256");
@@ -254,7 +254,7 @@ impl GitHub {
 
     pub async fn sign_in(
         &self,
-        server: &Url,
+        back: &Url,
         app: &Credentials,
         code: &str,
         verifier: &Token,
@@ -263,12 +263,11 @@ impl GitHub {
         if code.is_empty() {
             return Err(Failure::Refused);
         }
-        let callback = server.join("git/allowed").map_err(|_| Failure::Unclear)?;
         self.login(json!({
             "client_id": app.id,
             "client_secret": app.secret.reveal(),
             "code": code,
-            "redirect_uri": callback.as_str(),
+            "redirect_uri": back.as_str(),
             "code_verifier": verifier.reveal(),
         }))
         .await

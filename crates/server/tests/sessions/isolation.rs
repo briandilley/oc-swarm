@@ -341,8 +341,8 @@ impl Work {
         let rows = format!(
             "INSERT INTO bot_guests (bot, kind, id, name)
                  VALUES ('{bot}', 'channel', '{channel}', '{word} channel');
-             INSERT INTO bot_apps (bot, app, client_id, owner, is_organization)
-                 VALUES ('{bot}', '{word}-app', 'client', '{word}', false)"
+             INSERT INTO bot_apps (bot, app, client_id, owner, is_organization, person, person_name)
+                 VALUES ('{bot}', '{word}-app', 'client', '{word}', false, 583, '{word}-person')"
         );
         home.database.run(&rows).await;
         ids.insert("channel", channel);
