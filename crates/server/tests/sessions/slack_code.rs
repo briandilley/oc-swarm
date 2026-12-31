@@ -5,7 +5,7 @@ use super::{
     slack::{BOT, Bot},
     support::{
         git,
-        slack::{ALEX, GENERAL, OTHERS, RILEY},
+        slack::{ALEX, GENERAL, OTHERS, RILEY, Slack},
         slack_github::{APP, SlackGitHub},
     },
     *,
@@ -273,6 +273,48 @@ async fn what_changes_meanwhile_counts() {
     );
     bot.code("pull_requests").await;
 
+    // One that is on its way to GitHub already, up to its last bytes.
+    tell(&bot, &thread, &format!("shell: cd shop && {CHANGE}")).await;
+    let branch = "for-each-ref --format=%(refname:short) refs/heads/swarm";
+    let branch: Vec<&str> = branch.split(' ').collect();
+    let branch = github.git.look(SHOP, &branch).await.trim().to_owned();
+    let commits = async || {
+        let log = ["log", "--format=%s", &branch];
+        github.git.look(SHOP, &log).await
+    };
+    let before = commits().await;
+    assert!(before.starts_with("Fix\n"), "{before}");
+    let make = r#"cd shop && git commit -q --allow-empty -m Held && old=$(git rev-parse HEAD~1) && new=$(git rev-parse HEAD) && line="$old $new refs/heads/$(git branch --show-current)" && { printf '%04x%s\0 report-status0000' $((${#line} + 19)) "$line"; printf '%s\n^%s\n' $new $old | git pack-objects -q --revs --stdout; } > ../push; wc -c ../push"#;
+    let send = format!(
+        r#"size=$(cat push | wc -c); {{ printf 'POST /git/{SHOP}/git-receive-pack HTTP/1.0\r\nContent-Type: application/x-git-receive-pack-request\r\nContent-Length: %s\r\n\r\n' $size; head -c $((size - 20)) push; sleep 15; tail -c 20 push; sleep 3; }} | nc 127.0.0.1 3129; true"#
+    );
+    tell(&bot, &thread, &format!("shell: {make}")).await;
+    let count = bot.slack.answers(GENERAL, &thread).len();
+    let steps = format!("shell: {send}\nsay: Tried");
+    let before_that = bot.slack.states(GENERAL, &thread).len();
+    bot.slack.write(ALEX, GENERAL, Some(&thread), &steps);
+    let begins = |slack: &Slack| (slack.states(GENERAL, &thread).len() > before_that).then_some(());
+    bot.slack.wait_for("one more state", begins).await;
+    // The agent begins a moment later.
+    sleep(Duration::from_secs(5)).await;
+    bot.code("read").await;
+    bot.answers(&thread, count + 1).await;
+    assert_eq!(commits().await, before);
+    // The same bytes work if nothing changes.
+    bot.code("pull_requests").await;
+    let heard = tell(&bot, &thread, &format!("shell: {send}")).await;
+    assert!(heard.contains("unpack ok"), "{heard}");
+    assert_eq!(commits().await, format!("Held\n{before}"));
+
+    // An older worker has nothing at the address that `git` asks.
+    let database = &bot.place.home.database;
+    let old = "UPDATE hosts SET reaches_models = false";
+    database.run(old).await;
+    let heard = tell(&bot, &thread, OPEN).await;
+    assert!(heard.contains("needs an update first"), "{heard}");
+    let new = "UPDATE hosts SET reaches_models = true";
+    database.run(new).await;
+
     // Someone gives the repository another name.
     let renamed = "greenhouse-team/store";
     github.add(renamed, &[("README.md", "Store\n")]).await;
@@ -281,10 +323,8 @@ async fn what_changes_meanwhile_counts() {
     let change =
         "cd shop && git remote -v && git pull -q --rebase --allow-unrelated-histories 2>&1; true";
     let open = OPEN.replace("Fix the total", "Again");
-    let steps = format!("{open}\nshell: {change}\nsay: Renamed");
-    bot.slack.write(ALEX, GENERAL, Some(&thread), &steps);
-    bot.answers(&thread, 3).await;
-    let heard = bot.place.last_question();
+    let steps = format!("{open}\nshell: {change}");
+    let heard = tell(&bot, &thread, &steps).await;
     assert!(heard.contains(&format!("git/{renamed}")), "{heard}");
     assert!(!heard.contains("hasn't opened such"), "{heard}");
 
@@ -318,8 +358,16 @@ async fn with_pull_request(bot: &Bot, shop: i64) -> String {
     thread
 }
 
+/// Lets so much time go by that a thread can be asked the same again.
+async fn some_time_passes(bot: &Bot) {
+    let pass = "UPDATE slack_merges SET answered_at = answered_at - interval '1 hour',
+         asked_at = asked_at - interval '1 hour'";
+    bot.place.home.database.run(pass).await;
+}
+
 /// Has the agent ask, and answers in the thread.
 async fn press(bot: &Bot, thread: &str, label: &str) {
+    some_time_passes(bot).await;
     let heard = tell(bot, thread, MERGE).await;
     assert!(heard.contains("now has a button to merge"), "{heard}");
     let question = bot.slack.wait_for_state(GENERAL, thread, "Merge <").await;
@@ -374,9 +422,10 @@ async fn nothing_is_merged_before_someone_presses_the_button() {
     sleep(Duration::from_secs(3)).await;
     let is_merged = || github.lock().pull_requests[0]["merged"] == true;
 
-    // Also if nobody is asked about commands. If the agent asks again, only the last one has buttons.
+    // Also if nobody is asked about commands. The agent can't call people again and again for that.
     let heard = tell(&bot, &thread, &format!("{MERGE}\n{MERGE}")).await;
     assert!(heard.contains("now has a button to merge"), "{heard}");
+    assert!(heard.contains("has a button for this already"), "{heard}");
     let first = bot.slack.wait_for_state(GENERAL, &thread, "Merge <").await;
     for part in [
         "greenhouse-team/shop#1",
@@ -421,6 +470,12 @@ async fn nothing_is_merged_before_someone_presses_the_button() {
     let state = "Something else was pushed since the question";
     let state = bot.slack.wait_for_state(GENERAL, &thread, state).await;
     assert_eq!(state["blocks"].as_array().unwrap().len(), 1);
+    // The thread hears of it a moment before the server is done with it.
+    let answered = "slack_merges WHERE answered_at IS NOT NULL";
+    while bot.place.home.database.count(answered).await == "0" {
+        sleep(Duration::from_millis(50)).await;
+    }
+    sleep(Duration::from_secs(1)).await;
     bot.slack.choose(ALEX, GENERAL, &first, "Merge");
     bot.slack
         .wait_for_whisper(ALEX, "doesn't wait for an answer")
@@ -437,6 +492,27 @@ async fn nothing_is_merged_before_someone_presses_the_button() {
     bot.slack.choose(ALEX, GENERAL, &third, "Don't merge");
     let refused = "Not merged. <@UALEX> decided that.";
     bot.slack.wait_for_state(GENERAL, &thread, refused).await;
+    let heard = tell(&bot, &thread, MERGE).await;
+    assert!(heard.contains("just answered this"), "{heard}");
+
+    // A yes is for what the question says, and an agent could change that meanwhile.
+    some_time_passes(&bot).await;
+    tell(&bot, &thread, MERGE).await;
+    let question = bot.slack.wait_for_state(GENERAL, &thread, "Merge <").await;
+    github.lock().pull_requests[0]["title"] = "Something else".into();
+    bot.slack.choose(ALEX, GENERAL, &question, "Merge");
+    let why = "another title than in the question";
+    bot.slack.wait_for_state(GENERAL, &thread, why).await;
+    some_time_passes(&bot).await;
+    tell(&bot, &thread, MERGE).await;
+    let question = bot.slack.wait_for_state(GENERAL, &thread, "Merge <").await;
+    assert!(question.to_string().contains("Something else"));
+    // Someone at GitHub has another main branch now, and the pull request goes there.
+    github.lock().main = Some("production");
+    github.lock().pull_requests[0]["base"]["ref"] = "production".into();
+    bot.slack.choose(ALEX, GENERAL, &question, "Merge");
+    let why = "another branch than in the question";
+    bot.slack.wait_for_state(GENERAL, &thread, why).await;
     assert!(!is_merged());
     // Until then, nothing changed at GitHub.
     assert_eq!(github.lock().pull_requests[0]["draft"], true);
@@ -492,6 +568,10 @@ async fn a_yes_merges_if_github_and_the_administrator_still_allow_it() {
     let by = format!("{MERGED} <@UALEX> allowed it.");
     bot.slack.wait_for_state(GENERAL, &thread, &by).await;
     assert!(is_merged());
+    // The title that people saw, and nothing else that an agent wrote.
+    let commit = github.lock().pull_requests[0]["commit"].clone();
+    let expected = ["Fix the total (#1)", "Someone allowed this merge in Slack."];
+    assert_eq!(commit, json!(expected));
     let heard = tell(&bot, &thread, MERGE).await;
     assert!(heard.contains("is merged already"), "{heard}");
     assert!(!heard.contains("ghs_SECRET"), "{heard}");

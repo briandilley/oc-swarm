@@ -4,8 +4,7 @@ ALTER TABLE slack_bot DROP CONSTRAINT slack_bot_code_check,
 ALTER TABLE slack_settings DROP CONSTRAINT slack_settings_code_check,
     ADD CONSTRAINT slack_settings_code_check CHECK (code IN ('read', 'pull_requests', 'merge'));
 
--- Someone in the thread has to press a button before each merge. Kept until they did, or until there
--- is a newer question.
+-- Someone in the thread has to press a button before each merge. The last question about each repository.
 CREATE TABLE slack_merges (
     -- What its buttons have.
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -13,10 +12,14 @@ CREATE TABLE slack_merges (
     thread text NOT NULL,
     repository bigint NOT NULL,
     pull_request bigint NOT NULL,
-    -- The only one that a yes is for.
+    -- A yes is only for these three, as people saw them.
     commit text NOT NULL,
-    -- Missing until Slack has it.
+    title text NOT NULL,
+    base text NOT NULL,
+    -- Missing until Slack has it, and once nobody can answer any more.
     message text,
+    asked_at timestamptz NOT NULL DEFAULT now(),
+    answered_at timestamptz,
     UNIQUE (channel, thread, repository),
     FOREIGN KEY (channel, thread, repository) REFERENCES slack_work ON DELETE CASCADE
 );
