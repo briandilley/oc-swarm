@@ -77,7 +77,11 @@ impl FromRequestParts<App> for Uses {
 
 /// Whether this browser or device can use the sessions of its person's bots. Phones can't, because the app has no way
 /// to say that others read what someone writes there.
-async fn may_use_bots(from: &Extensions, devices: &Devices, by: &SignedIn) -> sqlx::Result<bool> {
+pub async fn may_use_bots(
+    from: &Extensions,
+    devices: &Devices,
+    by: &SignedIn,
+) -> sqlx::Result<bool> {
     if from.get::<PhonesOf>().is_some() {
         return Ok(false);
     }

@@ -1,6 +1,7 @@
 import { usePlugin } from "@opencode/plugin/tui"
 import { createEffect, on, Show } from "solid-js"
 
+import { titleWithBot } from "./bots.ts"
 import type { Asks } from "./native-session.ts"
 import { useClick } from "./parts.tsx"
 import { aboutLong, ANSWER, type Swarm } from "./swarm.ts"
@@ -44,7 +45,7 @@ export function Banner(props: { swarm: Swarm }) {
       const [longest] = all
       if (!longest) return ""
       if (all.length > 1) return aboutLong(all)
-      return `An agent has ${worked(longest.hours)}: ${titleOf(longest)} on ${longest.machineName}`
+      return `An agent has ${worked(longest.hours)}: ${titleWithBot(longest)} on ${longest.machineName}`
     }
     if (more.length) return `Remote agents wait for ${more.length + 1} answers`
     return `A remote agent needs your answer: ${titleOf(first)} on ${first.machineName}`

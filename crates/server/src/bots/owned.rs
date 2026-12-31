@@ -1,6 +1,8 @@
 //! The sessions of bots, for their owners. An owner reads and writes there from OpenCode or a browser, and the thread
 //! sees what they write. Nobody else can, also no administrator.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use sqlx::types::Json;
 use uuid::Uuid;
@@ -153,6 +155,22 @@ impl Bots {
             })
         });
         Ok(listed.collect())
+    }
+
+    /// Whose sessions these are, without any that someone may not use.
+    pub async fn whose(
+        &self,
+        by: &SignedIn,
+        sessions: &[Uuid],
+    ) -> sqlx::Result<HashMap<Uuid, About>> {
+        let query = format!("{OWNED} AND s.id = ANY($2)");
+        let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(by.user_id)
+            .bind(sessions)
+            .fetch_all(&self.pool)
+            .await?;
+        let about = rows.iter().map(|row| (row.session, self.about(row)));
+        Ok(about.collect())
     }
 
     pub async fn has_some(&self, by: &SignedIn) -> sqlx::Result<bool> {

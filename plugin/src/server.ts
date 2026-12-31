@@ -326,7 +326,7 @@ export type SharedAt = {
 /** Something that an agent waits for the person to answer. */
 export type Asking = { id: string; sessionId: string; title: string; machineName: string }
 /** An agent that has worked for hours without its owner. `toldAt` is another one each time that they hear of it. */
-export type GoesOn = { sessionId: string; title: string; machineName: string; hours: number; toldAt: string }
+export type GoesOn = { sessionId: string; title: string; machineName: string; hours: number; toldAt: string; bot?: OfBot }
 export type NewSession = {
   machineId: string
   /** The personal sandbox to work in. */
@@ -593,7 +593,8 @@ export const choose = (access: Access, id: string, aiConnectionId: string, model
 export const questions = (access: Access, signal?: AbortSignal) =>
   ask<Asking[]>(access, "GET", "/questions", { signal })
 /** Older servers don't know this. */
-export const longWork = (access: Access, signal?: AbortSignal) => ask<GoesOn[]>(access, "GET", "/long-work", { signal })
+/** Also those of the person's bots, if this device may use them. */
+export const longWork = (access: Access, signal?: AbortSignal) => ask<GoesOn[]>(access, "GET", "/long-work?bots=true", { signal })
 export const answer = (access: Access, id: string, question: string, answer: Answer, reason: string) =>
   ask<void>(access, "POST", `${at(id)}/questions/${encodeURIComponent(question)}`, { body: { answer, reason } })
 /** Returns which commands in the background end with the agent, in words. Older servers don't say. */

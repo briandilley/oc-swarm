@@ -58,7 +58,8 @@ web page, and notifications on phones ([ADR 0060](0060-phones-get-notifications-
   one of them doesn't count, because they may work in another. It does once they open it, or come back to that window.
 - **OpenCode asks once a minute, at an address of its own.** In the list of questions, older plugins would say that the agent needs an
   answer.
-- **Of a bot's sessions, only the web page tells its owner.** A notification on a phone would lead to a session that the phone can't open, and OpenCode
-  doesn't tell of anything else in those sessions either. A daily limit ends what costs too much, also while nobody looks.
+- **Owners also hear of the sessions of their bots,** on the web page and in OpenCode, because bots run commands without asking at first, and their owners
+  pay. A device only does if it may use those sessions, and if its plugin asks for them. An older one would open the session without saying who
+  reads there. Phones don't, because they couldn't open the session.
 - **The setting is only on the web page.** From a device, it would outlive the device's sign-in, and every device would need a new approval
   for that.

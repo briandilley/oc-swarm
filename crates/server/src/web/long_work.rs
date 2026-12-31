@@ -1,10 +1,17 @@
 //! After how many hours people hear that an agent works without them, and which ones do.
 
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::{Extensions, StatusCode},
+    routing::get,
+};
 use serde::{Deserialize, Serialize};
 
-use super::{App, Problem, request::Body};
+use super::{App, Problem, request::Body, sessions::may_use_bots};
 use crate::{
+    bots::Bots,
+    devices::Devices,
     identity::SignedIn,
     long_work::{GoesOn, HOURS, LongWork},
 };
@@ -36,10 +43,23 @@ async fn change(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Small, because devices ask often.
+/// Whether whoever asks knows sessions of bots. Older plugins would open one as if nobody else read there.
+#[derive(Deserialize)]
+pub struct Knows {
+    #[serde(default)]
+    bots: bool,
+}
+
+/// Small, because devices ask often. A device that may not use the sessions of bots hears nothing of them.
 pub async fn going_on(
     State(long_work): State<LongWork>,
+    State(devices): State<Devices>,
+    State(bots): State<Bots>,
     by: SignedIn,
+    Query(knows): Query<Knows>,
+    from: Extensions,
 ) -> Result<Json<Vec<GoesOn>>, Problem> {
-    Ok(Json(long_work.going_on(&by).await?))
+    let with_bots = knows.bots && may_use_bots(&from, &devices, &by).await?;
+    let all = long_work.going_on(&by, with_bots.then_some(&bots)).await?;
+    Ok(Json(all))
 }

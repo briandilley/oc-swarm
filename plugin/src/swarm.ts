@@ -1267,7 +1267,7 @@ export class Swarm {
     await change((draft) => void (draft.told = [...draft.told, ...fresh.map(noticeOf)].slice(-MOST_NOTICES)))
     void this.context.attention.notify({
       title: "OpenCode Swarm",
-      message: more.length ? aboutLong(fresh) : `${titleOf(first)} has ${worked(first.hours)}`,
+      message: more.length ? aboutLong(fresh) : `${titleWithBot(first)} has ${worked(first.hours)}`,
       notification: { when: "blurred" },
       sound: { name: "default", when: "blurred" },
     })

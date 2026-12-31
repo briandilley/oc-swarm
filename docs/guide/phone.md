@@ -112,7 +112,7 @@ while the app is closed.
 **Whether you hear that an agent has worked for hours** follows the same settings. An iPhone hears of it while its own
 prompt still runs, and always with **Always Notify**. It stays quiet if you sent the prompt from your computer, or if
 the agent only waits for a command that it left in the background. An Android phone with **Only When It Needs Me** stays
-quiet too. If several of your agents reach their hours at the same moment, you get one notification for all of them,
+quiet too. No phone tells you that an agent of your [bot](bots.md) has worked for hours, because the app doesn't have the sessions of bots. If several of your agents reach their hours at the same moment, you get one notification for all of them,
 which opens the first one.
 
 **If an agent is interrupted** and has to be started again, your phone doesn't tell you. The session says so, and waits for

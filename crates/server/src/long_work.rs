@@ -12,6 +12,7 @@ use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 
 use crate::{
+    bots::{Bots, owned::About},
     hosts::Hosts,
     identity::SignedIn,
     live::Live,
@@ -51,6 +52,12 @@ pub struct GoesOn {
     /// Another one each time that they hear of it.
     #[serde(with = "time::serde::rfc3339")]
     told_at: OffsetDateTime,
+    #[serde(skip)]
+    of_bot: bool,
+    /// Set if it is a session of one of their bots.
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot: Option<About>,
 }
 
 /// The owner of a session did something there, so the time starts anew. In a session of a bot, anyone who may
@@ -104,14 +111,17 @@ impl LongWork {
         Ok(())
     }
 
-    /// The person's own sessions that they have heard of, as long as their agents go on. None if they
-    /// don't want to hear of it any more.
-    pub async fn going_on(&self, of: &SignedIn) -> sqlx::Result<Vec<GoesOn>> {
-        sqlx::query_as(
-            "SELECT s.id AS session_id, title, machine_name, w.told / 3600 AS hours, told_at
+    /// The person's own sessions that they have heard of, as long as their agents go on, and those of `bots`
+    /// that they may use. None if they don't want to hear of it any more.
+    pub async fn going_on(&self, of: &SignedIn, bots: Option<&Bots>) -> sqlx::Result<Vec<GoesOn>> {
+        let mut all: Vec<GoesOn> = sqlx::query_as(
+            "SELECT s.id AS session_id, title, machine_name, w.told / 3600 AS hours, told_at,
+                 s.owner_id <> u.id AS of_bot
              FROM sessions s JOIN session_work w ON w.session_id = s.id
-                 JOIN users u ON u.id = s.owner_id AND long_work_hours IS NOT NULL
-             WHERE s.owner_id = $1 AND w.told > 0
+                 JOIN users u ON u.id = $1 AND long_work_hours IS NOT NULL
+             WHERE (s.owner_id = $1
+                     OR $5 AND s.owner_id IN (SELECT b.id FROM bots b WHERE b.owner_id = $1))
+                 AND w.told > 0
                  AND s.id IN (SELECT id FROM sessions_at_work
                      WHERE host_id = ANY($2) AND (NOT tries_again OR id = ANY($3)))
              ORDER BY w.told DESC, s.id LIMIT $4",
@@ -120,8 +130,20 @@ impl LongWork {
         .bind(self.hosts.online())
         .bind(self.live.writing())
         .bind(MOST_LISTED)
+        .bind(bots.is_some())
         .fetch_all(&self.pool)
-        .await
+        .await?;
+        let Some(bots) = bots.filter(|_| all.iter().any(|one| one.of_bot)) else {
+            return Ok(all);
+        };
+        let of_bots = all.iter().filter(|one| one.of_bot);
+        let ids: Vec<Uuid> = of_bots.map(|one| one.session_id).collect();
+        let mut whose = bots.whose(of, &ids).await?;
+        all.retain_mut(|one| {
+            one.bot = whose.remove(&one.session_id);
+            !one.of_bot || one.bot.is_some()
+        });
+        Ok(all)
     }
 
     /// Counts for as long as the server runs. The time while it doesn't is lost, because nobody knows
