@@ -23,12 +23,14 @@ CREATE TABLE slack_settings (
     model text NOT NULL DEFAULT ''
 );
 
--- What counts in each channel.
+-- What counts in each channel. The limits of one row tell Postgres what it can't know. Otherwise it
+-- expects millions of rows for a day's limits, and compiles each query for seconds.
 CREATE VIEW slack_rules AS
 SELECT c.id AS channel, r.*,
     CASE WHEN s.model <> '' THEN s.ai_connection_id ELSE b.ai_connection_id END AS ai_connection_id,
     CASE WHEN s.model <> '' THEN s.model ELSE b.model END AS model
-FROM slack_channels c CROSS JOIN slack_bot b LEFT JOIN slack_settings s ON s.channel = c.id
+FROM slack_channels c CROSS JOIN (SELECT * FROM slack_bot LIMIT 1) b
+LEFT JOIN slack_settings s ON s.channel = c.id
 CROSS JOIN LATERAL (
     SELECT s.commands, s.allowed_commands, s.work_for, s.allow_for, s.code, s.daily_tokens
     WHERE s.own
@@ -56,7 +58,7 @@ SELECT r.channel, day, daily_tokens,
         WHERE t.channel = r.channel AND u.day = d.day), 0), 1000000000000000)::bigint AS tokens,
     coalesce(warned, 0) AS warned
 FROM slack_rules r
-    CROSS JOIN (SELECT (now() AT TIME ZONE time_zone)::date AS day FROM installation) d
+    CROSS JOIN (SELECT (now() AT TIME ZONE time_zone)::date AS day FROM installation LIMIT 1) d
     LEFT JOIN slack_spent p USING (channel, day);
 
 -- Which files a message has, and where Slack keeps them.
