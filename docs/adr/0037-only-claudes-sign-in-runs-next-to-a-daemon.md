@@ -24,6 +24,9 @@ would answer its questions for them, and an update of Claude Code could break th
 
 - Only the owner of a plan can use its terminal, and only in a browser. Server and worker both
   check whose it is. Administrators and devices can't.
+- No agent, remote or local, gets a tool to start, finish or end a sign-in to a plan, but a program that runs as the person and reads their
+  device's token could ask the server's API to, as [ADR 0034](0034-devices-can-add-ai-keys.md) and
+  [ADR 0074](0074-the-server-answers-for-agents-that-work-without-asking.md) accept for other things, and still couldn't approve at Anthropic.
 - Each login of a plan has one such terminal at most, which has the ID of the login. Whoever comes back, also
   in another browser, finds the same one, and nothing about it is in the database.
 - It ends when Claude Code is done, when its owner cancels, signs out of the browser that used it

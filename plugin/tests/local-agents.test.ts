@@ -202,6 +202,21 @@ test("the API of OpenCode doesn't open a remote session to agents", async (t) =>
   assert.match(await call("GET", "/agent"), /status 200/)
 })
 
+test("no agent of this computer signs in to a plan for Alex", async (t) => {
+  if (!hasApi) return t.skip("agents can't call it in this version")
+  // The commands for that are only in the terminal, where nobody but Alex can answer their dialogs.
+  const commands = await call("GET", "/command")
+  assert.match(commands, /status 200/)
+  assert.doesNotMatch(commands, /swarm-(claude|chatgpt)/)
+  const here = await local()
+  for (const name of ["swarm-claude", "swarm-chatgpt"]) {
+    assert.doesNotMatch(await call("POST", `/session/${here}/command`, { command: name, arguments: "" }), /status 200/)
+    // OpenCode itself doesn't let agents call what plugins offer to its terminal.
+    isRefused(await call("POST", `/rpc/oc-swarm/${name}`, { input: {} }), "does not expose POST")
+  }
+  for (const plans of ["/claude-plans", "/chatgpt-plans"]) assert.deepEqual(await alex("GET", plans), [])
+})
+
 test("Alex's own prompts and answers still reach the remote agent", async () => {
   const there = await remote("$ echo ran-$((40 + 2))")
   await api("POST", `/session/${there}/form/${await formIn(there)}/reply`, { answer: { answer: "once" } })

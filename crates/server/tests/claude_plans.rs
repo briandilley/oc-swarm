@@ -28,7 +28,7 @@ use axum::{
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
 use futures_util::{StreamExt, stream::iter};
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{
@@ -729,6 +729,121 @@ async fn an_agent_uses_its_owners_claude_plan() {
             "{what} knows the account"
         );
     }
+}
+
+/// Agents get no tool for it, and nothing that they or their programs have counts at the server.
+#[tokio::test]
+async fn no_agent_starts_finishes_or_ends_a_sign_in() {
+    let (place, plan) = Place::signed_in().await;
+    let riley = &place.home.riley;
+    let key = place.connect().await;
+    let session = place.start(&key, "Hello").await;
+    place.said(&session, 1).await;
+    let mut tools: Vec<String> = {
+        let asked = place.download.asked.lock().unwrap();
+        let tools = asked.last().unwrap()["tools"].as_array().unwrap().iter();
+        tools
+            .map(|tool| tool["function"]["name"].as_str().unwrap().into())
+            .collect()
+    };
+    tools.sort();
+    // None of these can ask the server for anything. Another one has to be looked at first.
+    let known = [
+        "edit", "glob", "grep", "read", "shell", "skill", "subagent", "write",
+    ];
+    assert_eq!(tools, known);
+
+    // Riley has one that waits for them, so that there is something to finish and to end.
+    done(place.begin_sign_in_to(riley, "Mine").await).await;
+    let find = |all: &Value| {
+        let mut all = all.as_array().unwrap().iter();
+        all.find(|plan| plan["name"] == "Mine").cloned()
+    };
+    let ready = |all: &Value| find(all).is_some_and(|plan| plan["canSignIn"] == true);
+    let waits = find(&riley.wait_within(PATIENCE, "/claude-plans", ready).await).unwrap();
+    let waits = waits["id"].as_str().unwrap();
+    let new = json!({ "account": "plan", "size": size() });
+    let sign_in = format!("/claude-plans/{waits}/sign-in");
+    done(riley.post(&sign_in, new.clone()).await).await;
+
+    // Everything that programs in the sandbox and next to the daemon were started with.
+    let shown = riley.json(&session).await;
+    let sandbox = format!("/sandboxes/{}", shown["sandboxId"].as_str().unwrap());
+    let all = "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' | sort -u";
+    let found = [
+        place.home.inside(&sandbox, all).await,
+        place.in_daemon(all).await,
+    ];
+    let mut secrets: Vec<&str> = found
+        .iter()
+        .flat_map(|found| found.lines())
+        .filter_map(|line| Some(line.split_once('=')?.1))
+        .filter(|value| !value.is_empty() && value.chars().all(|one| one.is_ascii_graphic()))
+        .collect();
+    assert!(secrets.len() > 5, "{found:?}");
+    secrets.push("");
+    secrets.sort();
+    secrets.dedup();
+    let at = json!({ "machineId": id(&place.home.machine), "name": "By an agent" });
+    let nothing = json!({});
+    let pasted = json!({ "address": "http://localhost/?code=1" });
+    // Of both services, with the ID of a sign-in that waits, and of a plan that works.
+    let mut tries = Vec::new();
+    for (of, one) in [
+        ("claude-plans", waits),
+        ("claude-plans", &plan),
+        ("chatgpt-plans", waits),
+    ] {
+        for api in ["api", "api/device"] {
+            let all = format!("/{api}/{of}");
+            tries.extend([
+                (Method::GET, all.clone(), &nothing),
+                (Method::POST, all.clone(), &at),
+                (Method::POST, format!("{all}/{one}/start"), &at),
+                (Method::POST, format!("{all}/{one}/same"), &nothing),
+                (Method::DELETE, format!("{all}/{one}"), &nothing),
+            ]);
+            if of == "chatgpt-plans" {
+                tries.extend([
+                    (Method::POST, format!("{all}/{one}/link"), &nothing),
+                    (Method::POST, format!("{all}/{one}/finish"), &pasted),
+                ]);
+            }
+        }
+    }
+    // Claude Code's own sign-in isn't there for devices at all.
+    let running = format!("/api{sign_in}");
+    let shows = show("agent");
+    tries.extend([
+        (Method::GET, running.clone(), &nothing),
+        (Method::POST, running.clone(), &new),
+        (Method::POST, format!("{running}/show"), &shows),
+        (Method::DELETE, running, &nothing),
+    ]);
+    let client = reqwest::Client::new();
+    for (method, path, body) in tries {
+        for secret in &secrets {
+            let request = || {
+                let url = format!("{}{path}", place.home.server.url);
+                let request = client.request(method.clone(), url).json(body);
+                request.header("sec-fetch-site", "same-origin")
+            };
+            for request in [
+                request().bearer_auth(secret),
+                request().header(header::COOKIE, format!("sign-in={secret}")),
+            ] {
+                let status = request.send().await.unwrap().status();
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+            }
+        }
+    }
+    // Nothing began or ended.
+    let left = riley.json("/claude-plans").await;
+    let stays = |one: &Value| one["signingOut"] == false;
+    assert_eq!(left.as_array().unwrap().len(), 2, "{left}");
+    assert!(left.as_array().unwrap().iter().all(stays), "{left}");
+    assert_eq!(riley.json(&sign_in).await["running"], true);
+    assert_eq!(riley.json("/chatgpt-plans").await, json!([]));
 }
 
 /// A plan has a limit, and a key costs money. Neither may be used where its owner chose the other.
