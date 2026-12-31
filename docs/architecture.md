@@ -826,7 +826,9 @@ flowchart LR
 - `threads.rs` follows the history and posts answers.
 - `questions.rs` asks the thread about commands, and answers with the first click. `bot_questions` has the messages of what waits. If nobody has to be asked, sessions of a bot [work without
   asking](adr/0074-the-server-answers-for-agents-that-work-without-asking.md) like those of people.
-- `code.rs` has a bot's app at GitHub, the tools `open_repository`, `pull_request` and `merge_pull_request`, and what `git` in its sandboxes may do.
+- `app.rs` makes a bot's app at GitHub, also with a link for the owner of an organization, and finds out who the bot's owner is there.
+- `rights.rs` asks GitHub what the bot's owner may do, and only then gives out a login. Nothing else can.
+- `code.rs` has the tools `open_repository`, `pull_request` and `merge_pull_request`, and what `git` in its sandboxes may do.
 - `merging.rs` asks a thread before each merge, and merges after the click. `bot_merges` has what waits, each for one commit, and the last answer.
 - `limits.rs` has the daily limits. The view `bot_today` says what each bot and channel used. `bot_spent` keeps the tokens of deleted sessions and which warnings a thread heard.
 - `plans.rs` keeps an owner's own Claude or ChatGPT plan away from everyone else.
@@ -851,16 +853,18 @@ sequenceDiagram
   V->>G: runs open.sh, which clones
   G->>W: http://127.0.0.1:3129/git/owner/name
   W->>V: the same, with the ID of the sandbox
+  V->>H: may the bot's owner read this repository?
   V->>H: with a login for this one repository, for an hour
   H-->>G: files, passed on while they arrive
   A->>G: git push
   G->>V: reads which branches change, before any files
+  V->>H: may the bot's owner change it?
   V->>H: only if all are the thread's own, and the last part after one more look
   A->>V: pull_request
-  V->>H: opens it, or changes the one that is there
+  V->>H: asks the same again, then opens it or changes the one that is there
   A->>V: merge_pull_request
   V->>V: asks the thread, and notes the commit in bot_merges
-  V->>H: merges that commit, once someone pressed Merge
+  V->>H: asks the same again, and merges that commit, once someone pressed Merge
 ```
 
 The way of `git` is the one of [shared models](#how-models-are-shared), so every worker that knows those also passes this on. With an older one, `open_repository` says that it is too old. The worker says which sandbox asks, and a host can only do that for its own.

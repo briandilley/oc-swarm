@@ -6,6 +6,7 @@ import { Link, useNavigate, useParams } from "react-router"
 import { amount } from "../../../plugin/src/used"
 import { type Bot, type BotCode, type BotListed, type BotService, client, request, useApi, useChange } from "../api"
 import { confirm, Empty, List, Loaded, NameForm, openForm, Page, Section, Setting, ToCopy, When } from "../parts"
+import { CameBack, GitHub } from "./bot-github"
 import { Guests } from "./bot-guests"
 import { Works } from "./bot-model"
 
@@ -36,6 +37,7 @@ export function Bots() {
         )
       }
     >
+      <CameBack to="/bots" />
       <Loaded query={bots}>
         {({ bots, mayHaveBots }) => (
           <>
@@ -159,6 +161,7 @@ export function BotPage() {
     <Loaded query={bot}>
       {(bot) => (
         <Page title={bot.name} up={[{ to: "/bots", label: "Bots" }]} about={`Your bot in ${bot.serviceName}`} action={<Rename bot={bot} />}>
+          <CameBack to={`/bots/${bot.id}`} />
           <Problems bot={bot} />
           <Details bot={bot} />
           <Remove bot={bot} />
@@ -179,7 +182,7 @@ function Details({ bot }: { bot: Bot }) {
   ]
   const next = steps.findIndex(({ done }) => !done)
   const missing = steps[next]?.show
-  const wasSetUp = bot.guests.length > 0 || bot.instructions !== "" || bot.dailyTokens !== null
+  const wasSetUp = bot.guests.length > 0 || bot.github !== null || bot.instructions !== "" || bot.dailyTokens !== null
   if (missing && !wasSetUp)
     return (
       <>
@@ -194,6 +197,7 @@ function Details({ bot }: { bot: Bot }) {
       {missing}
       {bot.hasSecrets && <Now bot={bot} />}
       <Guests bot={bot} />
+      <GitHub bot={bot} />
       <Instructions key={bot.instructions} bot={bot} />
       <Commands key={JSON.stringify([bot.commands, bot.allowedCommands])} bot={bot} />
       {next !== 3 && <Works bot={bot} />}

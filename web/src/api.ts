@@ -586,7 +586,9 @@ export type BotRights = {
   dailyTokens: number | null
   ownRepositories: boolean
 }
-export type BotGuest = { kind: "person" | "channel" | "role"; id: string; name: string; tokens: number | null } & BotRights
+export type BotGuest = { kind: "person" | "channel" | "role"; id: string; name: string; tokens: number | null; repositories: number[] } & BotRights
+/** By GitHub's ID, because names can change. */
+export type BotRepository = { id: number; name: string; private: boolean }
 export type Bot = {
   id: string
   name: string
@@ -613,6 +615,20 @@ export type Bot = {
   dailyTokens: number | null
   tokens: number
   guests: BotGuest[]
+  /** The bot's own app at GitHub. */
+  github: {
+    name: string
+    owner: string
+    isOrganization: boolean
+    /** Not after the encryption key was replaced. */
+    hasKey: boolean
+    /** Who the owner is there, once they have shown it. */
+    person: string | null
+    chooseAt: string
+    deleteAt: string
+  } | null
+  code: "read" | "pull_requests" | "merge"
+  repositories: BotRepository[]
 } & BotState
 /** One of anyone, as administrators see it. */
 export type AnyBot = {
