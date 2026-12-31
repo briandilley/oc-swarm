@@ -49,6 +49,9 @@ pub struct BotRepository {
     pub base: String,
     #[serde(skip)]
     pub archived: bool,
+    /// How pull requests can be merged there, in GitHub's own order.
+    #[serde(skip)]
+    merges_with: Vec<&'static str>,
 }
 
 impl BotRepository {
@@ -64,6 +67,16 @@ impl BotRepository {
             private: value["private"].as_bool().unwrap_or(true),
             base: value["default_branch"].as_str().unwrap_or("main").into(),
             archived: value["archived"] == true,
+            // Without the right to merge, GitHub doesn't say what is allowed.
+            merges_with: [
+                ("merge", "allow_merge_commit"),
+                ("squash", "allow_squash_merge"),
+                ("rebase", "allow_rebase_merge"),
+            ]
+            .into_iter()
+            .filter(|(_, allowed)| value[allowed] != false)
+            .map(|(way, _)| way)
+            .collect(),
         })
     }
 }
@@ -80,6 +93,8 @@ pub enum May {
     Read,
     Push,
     PullRequests,
+    /// Only the server itself has such a login.
+    Merge,
 }
 
 impl May {
@@ -88,6 +103,9 @@ impl May {
             Self::Read => json!({ "contents": "read" }),
             Self::Push => json!({ "contents": "write" }),
             Self::PullRequests => json!({ "contents": "read", "pull_requests": "write" }),
+            Self::Merge => json!({
+                "metadata": "read", "contents": "write", "pull_requests": "write"
+            }),
         }
     }
 }
@@ -116,6 +134,24 @@ impl From<Failure> for NoPullRequest {
         }
     }
 }
+
+/// A pull request on its way to be merged.
+pub struct Mergeable {
+    pub is_merged: bool,
+    /// As whoever changed it last wrote it.
+    pub title: String,
+    was_draft: bool,
+    /// GitHub's other ID, which is needed to end a draft.
+    node: String,
+    /// The commit that is looked at here. Only this one gets merged.
+    pub commit: String,
+    way: &'static str,
+    /// Whether GitHub still has to look at it, and refuses until it has.
+    is_new: bool,
+}
+
+/// What a refusal is about. The hint is for the most common reason.
+const PROPOSING: &str = "the pull request (has the branch been pushed, with at least one commit?)";
 
 /// What a pull request is made from.
 pub struct Proposal<'a> {
@@ -312,7 +348,7 @@ impl GitHub {
         let path = format!("{pulls}?state=open&head={head}");
         let (status, found) = self.ask_as(login, Method::GET, &path, None).await?;
         if !status.is_success() {
-            return Err(refused(status, &found));
+            return Err(refused(status, &found, PROPOSING));
         }
         // An older GitHub or a proxy could ignore what was asked for.
         let is_ours = |one: &&Value| one["head"]["ref"] == branch;
@@ -325,7 +361,7 @@ impl GitHub {
                 .await?;
             return match status.is_success() {
                 true => pull_request(repository, &found, true),
-                false => Err(refused(status, &found)),
+                false => Err(refused(status, &found, PROPOSING)),
             };
         }
         let mut new = json!({
@@ -342,8 +378,141 @@ impl GitHub {
         }
         match made {
             (status, found) if status.is_success() => pull_request(repository, &found, false),
-            (status, found) => Err(refused(status, &found)),
+            (status, found) => Err(refused(status, &found, PROPOSING)),
         }
+    }
+
+    /// Looks at a pull request before it is merged. It has to be open, and from this branch.
+    pub async fn look_before_merge(
+        &self,
+        login: &Secret,
+        repository: &BotRepository,
+        number: i64,
+        branch: &str,
+    ) -> Result<Mergeable, NoPullRequest> {
+        let path = format!("repos/{}/pulls/{number}", repository.name);
+        let (status, found) = self.ask_as(login, Method::GET, &path, None).await?;
+        if !status.is_success() {
+            return Err(refused(status, &found, "to show the pull request"));
+        }
+        let head = &found["head"];
+        let is_ours = head["ref"] == branch && head["repo"]["id"].as_i64() == Some(repository.id);
+        let is_merged = found["merged"] == true;
+        let no = |why: &str| Err(NoPullRequest::Refused(why.into()));
+        if !is_ours {
+            return no("This pull request isn't from this thread's branch any more.");
+        }
+        if !is_merged && found["state"] != "open" {
+            return no("Someone closed this pull request.");
+        }
+        if !is_merged && found["mergeable"] == false {
+            return no(
+                "It has conflicts with the main branch. The agent has to solve and push those first.",
+            );
+        }
+        if !is_merged && found["base"]["ref"] != *repository.base {
+            return no(
+                "Someone pointed this pull request at another branch than the main one, so a person \
+                 has to merge it at GitHub.",
+            );
+        }
+        let way = match is_merged {
+            true => "",
+            false => self.way_to_merge(login, repository).await?,
+        };
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        Ok(Mergeable {
+            is_merged,
+            title: text(&found["title"]).unwrap_or_default(),
+            was_draft: found["draft"] == true,
+            is_new: found["draft"] == true || found["mergeable"].is_null(),
+            way,
+            node: text(&found["node_id"]).ok_or(NoPullRequest::Unclear)?,
+            commit: text(&head["sha"]).ok_or(NoPullRequest::Unclear)?,
+        })
+    }
+
+    /// The first way to merge that the repository and the rules of its main branch allow.
+    async fn way_to_merge(
+        &self,
+        login: &Secret,
+        repository: &BotRepository,
+    ) -> Result<&'static str, NoPullRequest> {
+        let base = utf8_percent_encode(&repository.base, NON_ALPHANUMERIC);
+        let path = format!(
+            "repos/{}/rules/branches/{base}?per_page=100",
+            repository.name
+        );
+        let (status, found) = self.ask_as(login, Method::GET, &path, None).await?;
+        let rules = match status {
+            status if status.is_success() => found.as_array().cloned().unwrap_or_default(),
+            // Private repositories on GitHub's free plans have none.
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Vec::new(),
+            status => return Err(refused(status, &found, "to say what its rules are")),
+        };
+        if rules.iter().any(|one| one["type"] == "merge_queue") {
+            return Err(NoPullRequest::Refused(
+                "This repository merges with a queue, which the bot can't use. A person has to do \
+                 it at GitHub."
+                    .into(),
+            ));
+        }
+        let allows = |way: &&&str| {
+            rules.iter().all(|one| match one["type"].as_str() {
+                Some("required_linear_history") => **way != "merge",
+                Some("pull_request") => one["parameters"]["allowed_merge_methods"]
+                    .as_array()
+                    .is_none_or(|all| all.iter().any(|one| one == **way)),
+                _ => true,
+            })
+        };
+        let way = repository.merges_with.iter().find(allows);
+        way.copied().ok_or_else(|| {
+            NoPullRequest::Refused("The rules of this repository allow no way to merge.".into())
+        })
+    }
+
+    /// Ends a draft, because those can't be merged. Only GitHub's other interface can do that.
+    pub async fn end_draft(&self, login: &Secret, one: &Mergeable) -> Result<(), NoPullRequest> {
+        if !one.was_draft {
+            return Ok(());
+        }
+        let ask = json!({
+            "query": "mutation($id: ID!) { markPullRequestReadyForReview(input: \
+                      { pullRequestId: $id }) { pullRequest { isDraft } } }",
+            "variables": { "id": one.node }
+        });
+        let asked = self.ask_as(login, Method::POST, "graphql", Some(ask));
+        let (status, said) = asked.await?;
+        // It also says 200 when it refuses.
+        let ready = &said["data"]["markPullRequestReadyForReview"]["pullRequest"];
+        match status.is_success() && ready["isDraft"] == false {
+            true => Ok(()),
+            false => Err(refused(status, &said, "to end the draft")),
+        }
+    }
+
+    /// Merges what was looked at, in the way that is allowed. GitHub's rules for the
+    /// branch count, so it may refuse. Otherwise says whether it is merged, or not ready yet.
+    pub async fn merge(
+        &self,
+        login: &Secret,
+        repository: &BotRepository,
+        number: i64,
+        one: &Mergeable,
+        is_last: bool,
+    ) -> Result<bool, NoPullRequest> {
+        let path = format!("repos/{}/pulls/{number}/merge", repository.name);
+        let ask = json!({ "sha": one.commit, "merge_method": one.way });
+        let asked = self.ask_as(login, Method::PUT, &path, Some(ask));
+        let (status, said) = asked.await?;
+        if status.is_success() && said["merged"] == true {
+            return Ok(true);
+        }
+        if status == StatusCode::METHOD_NOT_ALLOWED && one.is_new && !is_last {
+            return Ok(false);
+        }
+        Err(refused(status, &said, "to merge it"))
     }
 
     async fn ask_as(
@@ -438,7 +607,8 @@ pub fn address_of(repository: &str, number: i64) -> String {
     format!("https://{HOST}/{repository}/pull/{number}")
 }
 
-fn refused(status: StatusCode, said: &Value) -> NoPullRequest {
+/// `what` is what GitHub should have done.
+fn refused(status: StatusCode, said: &Value, what: &str) -> NoPullRequest {
     if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
         tracing::warn!(%status, "GitHub has a problem");
         return NoPullRequest::Unclear;
@@ -447,8 +617,5 @@ fn refused(status: StatusCode, said: &Value) -> NoPullRequest {
     let errors = errors.filter_map(|one| one["message"].as_str().or(one.as_str()));
     let words: Vec<&str> = said["message"].as_str().into_iter().chain(errors).collect();
     let words: String = words.join(". ").chars().take(500).collect();
-    NoPullRequest::Refused(format!(
-        "GitHub refused the pull request. It said: {words}. Has the branch been pushed, with at \
-         least one commit?"
-    ))
+    NoPullRequest::Refused(format!("GitHub refused {what}. It said: {words}"))
 }

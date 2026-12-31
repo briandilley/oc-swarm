@@ -500,7 +500,7 @@ export type SlackSettings = {
   workFor: string[] | null
   allowFor: string[] | null
   /** What it may do in repositories. */
-  code: "read" | "pull_requests"
+  code: "read" | "pull_requests" | "merge"
   /** For each channel. Null is no limit. */
   dailyTokens: number | null
 }

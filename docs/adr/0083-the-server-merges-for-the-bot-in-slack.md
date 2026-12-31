@@ -1,0 +1,31 @@
+# The server merges for the bot in Slack
+
+Some teams want to finish small changes in the thread. So an administrator can choose **Merge too**, for the bot or for one channel. It is off at first.
+The whole design is in [its own document](../research/slack-bot.md).
+
+**The agent asks with a tool, `merge_pull_request`, and the server does it.** Nothing about [how Git travels](0081-the-server-passes-on-git-for-the-bot-in-slack.md) changes: The
+sandbox has no login, and a push only goes to the thread's own branch. Only the server ever has the login that can merge, for one repository.
+
+**The agent only names the repository.** Which pull request that is comes from `slack_work`, where the server noted it. At GitHub, it also has to be open, and from the thread's
+branch in the same repository, into the main branch.
+
+**Someone in the thread presses a button before each merge,** whatever is chosen for commands, and also if they just asked for it in words. What an agent reads could otherwise trick it into
+a merge. Those who can allow commands can answer. The question comes from the server and not from the daemon, because nobody should be able to turn it off, or allow it for a whole thread.
+
+**A yes is for one commit.** The question names it, `slack_merges` keeps it, and GitHub gets it with the merge. So nothing that is pushed later gets in. A new question replaces the one before.
+
+**The agent doesn't wait for the answer.** People may take a day, and a waiting agent would hold a place of the bot. So it only hears that the thread was asked. The thread hears how it ended,
+from the server.
+
+**The server looks at the settings again right before each try.** Ending a draft takes a moment, and GitHub refuses until it has looked at the pull request again. An
+administrator can take the permission back until then.
+
+**GitHub's rules decide the rest.** Reviews and checks are set up there already, and the bot's app follows them like anyone. We don't look at checks ourselves, because
+we can't know which ones matter. The server only reads which ways to merge the rules allow, because GitHub refuses the others. Whoever presses the button may not have read the code, or may have no access
+at GitHub. So the page says to protect the branch, with a review that doesn't count any more after a new push. Checks alone don't help, because the agent writes the tests too.
+
+## What we didn't do
+
+- **Merging other pull requests.** An agent could then be tricked into merging a stranger's.
+- **GitHub's own merging once all checks pass.** It would happen later, when nobody looks at the settings here any more.
+- **Taking back a merge.** Someone does that at GitHub.

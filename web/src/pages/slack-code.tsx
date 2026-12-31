@@ -103,9 +103,9 @@ function Connect() {
   )
 }
 
-function Connected({ github, code }: { github: NonNullable<SlackBot["github"]>; code: SlackBot["code"] }) {
+function Connected({ github, code }: { github: NonNullable<SlackBot["github"]> } & Pick<SlackBot, "code">) {
   const { name, owner, hasKey, chooseAt, deleteAt } = github
-  const choose = useChange((code: string) => request("PUT", "/slack-bot/code", { code }))
+  const choose = useChange((code: SlackBot["code"]) => request("PUT", "/slack-bot/code", { code }))
   const disconnect = useChange(() => request("DELETE", "/slack-bot/github"), {
     done: () =>
       modals.open({
@@ -151,21 +151,48 @@ function Connected({ github, code }: { github: NonNullable<SlackBot["github"]>; 
           </Button>
         </Group>
       </Setting>
-      <Radio.Group label="What agents may do" value={choose.isPending ? choose.variables : code} onChange={(code) => choose.mutate(code)}>
-        <Stack gap="xs" mt={6}>
-          <Radio
-            value="pull_requests"
-            label="Open pull requests"
-            description="Each thread can push one branch of its own in each repository, and nothing else. It can't merge."
-            disabled={choose.isPending}
-          />
-          <Radio value="read" label="Only read" description="Agents can look at the code, and change only their copy." disabled={choose.isPending} />
-        </Stack>
-      </Radio.Group>
+      <CodeField code={choose.isPending ? choose.variables : code} change={choose.mutate} disabled={choose.isPending} />
       <Text size="sm" c="dimmed">
         A pushed branch can start GitHub Actions, with what your workflows are allowed to do. Protect secrets there as from
         anyone who can push. And use a machine for the bot that doesn't allow github.com itself, because its git doesn't need that.
       </Text>
+    </>
+  )
+}
+
+/** What agents may do in repositories. */
+export function CodeField(props: {
+  code: SlackBot["code"]
+  change: (code: SlackBot["code"]) => void
+  disabled?: boolean
+}) {
+  const { code, change, disabled } = props
+  return (
+    <>
+      <Radio.Group label="What agents may do" value={code} onChange={(code) => change(code as SlackBot["code"])}>
+        <Stack gap="xs" mt={6}>
+          <Radio
+            value="merge"
+            label="Merge too"
+            description="They can also ask the thread to merge their own pull request. GitHub's rules for the branch count too."
+            disabled={disabled}
+          />
+          <Radio
+            value="pull_requests"
+            label="Open pull requests"
+            description="Each thread can push one branch of its own in each repository, and nothing else. It can't merge."
+            disabled={disabled}
+          />
+          <Radio value="read" label="Only read" description="Agents can look at the code, and change only their copy." disabled={disabled} />
+        </Stack>
+      </Radio.Group>
+      {code === "merge" && (
+        <Alert color="yellow" title="One click can change your main branch">
+          The thread is asked before each merge, and everyone who can allow commands and merges can say yes, also without access at GitHub.
+          So that someone looks at the code first, protect the branch at GitHub: require a review, have it dismiss approvals after a new push, and don't let the bot's app bypass that.
+          Passing checks alone don't stop a tricked agent, because it can change the tests.
+        </Alert>
+      )}
     </>
   )
 }

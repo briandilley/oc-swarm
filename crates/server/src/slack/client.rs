@@ -45,6 +45,8 @@ pub const STOP: &str = "swarm-stop";
 pub const ALLOW: &str = "swarm-allow";
 pub const ALLOW_ALL: &str = "swarm-allow-thread";
 pub const REFUSE: &str = "swarm-refuse";
+pub const MERGE: &str = "swarm-merge";
+pub const DONT_MERGE: &str = "swarm-dont-merge";
 
 pub struct Slack {
     client: Client,
