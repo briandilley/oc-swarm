@@ -15,6 +15,11 @@ const LONGEST_QUOTE: usize = 4_000;
 /// Discord's IDs begin with a time, counted from here in milliseconds.
 const FIRST_MOMENT: u64 = 1_420_070_400_000;
 
+/// How each message of the bot begins that says something about the work, and isn't an answer. It makes them small.
+pub const SMALL: &str = "-# ";
+/// How the line begins that the server adds to an answer.
+pub const MODEL: &str = "-# Model: ";
+
 /// An ID so that later ones sort after earlier ones, also as text.
 pub fn sorted(id: &str) -> String {
     format!("{id:0>20}")

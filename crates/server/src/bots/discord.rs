@@ -4,8 +4,10 @@
 //! it sorts by time also as text. A direct message has no threads, so its channel gets a sign in front that says that.
 
 mod client;
+mod form;
 mod gateway;
 mod rights;
+mod talk;
 mod text;
 
 use std::{collections::HashMap, sync::Arc};
@@ -247,28 +249,37 @@ impl Service for Discord {
         Box::pin(async move { self.listen_as(&login, &ears).await })
     }
 
-    fn thread<'a>(&'a self, _: &'a Login, _: &'a Place) -> Soon<'a, Answer<Vec<Said>>> {
-        later()
+    fn open_thread<'a>(
+        &'a self,
+        login: &'a Login,
+        place: &'a Place,
+        name: &'a str,
+    ) -> Soon<'a, Answer<()>> {
+        Box::pin(async move { Discord::open_thread(self, by(login)?, place, name).await })
+    }
+
+    fn thread<'a>(&'a self, login: &'a Login, place: &'a Place) -> Soon<'a, Answer<Vec<Said>>> {
+        Box::pin(async { Discord::thread(self, by(login)?, place).await })
     }
 
     fn post<'a>(
         &'a self,
-        _: &'a Login,
-        _: &'a Place,
-        _: &'a Content,
-        _: Uuid,
+        login: &'a Login,
+        place: &'a Place,
+        content: &'a Content,
+        key: Uuid,
     ) -> Soon<'a, Answer<String>> {
-        later()
+        Box::pin(async move { Discord::post(self, by(login)?, place, content, key).await })
     }
 
     fn change<'a>(
         &'a self,
-        _: &'a Login,
-        _: &'a Place,
-        _: &'a str,
-        _: &'a Content,
+        login: &'a Login,
+        place: &'a Place,
+        message: &'a str,
+        content: &'a Content,
     ) -> Soon<'a, Answer<()>> {
-        later()
+        Box::pin(async move { Discord::change(self, by(login)?, place, message, content).await })
     }
 
     fn tell<'a>(&'a self, _: &'a Login, _: &'a Click, _: &'a str) -> Soon<'a, Answer<()>> {
@@ -299,16 +310,26 @@ impl Service for Discord {
         later()
     }
 
-    fn channel<'a>(&'a self, _: &'a Login, _: &'a str) -> Soon<'a, Answer<Channel>> {
-        later()
+    fn channel<'a>(&'a self, login: &'a Login, id: &'a str) -> Soon<'a, Answer<Channel>> {
+        Box::pin(async move {
+            let channel = self
+                .get(by(login)?, &format!("channels/{}", client::digits(id)?))
+                .await?;
+            Ok(Channel {
+                id: id.into(),
+                name: client::in_one_line(channel["name"].as_str().unwrap_or("channel")),
+                problem: None,
+                warnings: Vec::new(),
+            })
+        })
     }
 
-    fn file<'a>(&'a self, _: &'a Login, _: &'a str) -> Soon<'a, Answer<Response>> {
-        later()
+    fn file<'a>(&'a self, login: &'a Login, address: &'a str) -> Soon<'a, Answer<Response>> {
+        Box::pin(async move { Discord::file(self, by(login)?, address).await })
     }
 
-    fn link<'a>(&'a self, _: &'a Login, _: &'a Place) -> Soon<'a, Answer<String>> {
-        later()
+    fn link<'a>(&'a self, login: &'a Login, place: &'a Place) -> Soon<'a, Answer<String>> {
+        Box::pin(async { talk::link(by(login)?, place) })
     }
 
     fn named(&self, text: &str) -> Vec<String> {
@@ -319,8 +340,8 @@ impl Service for Discord {
         text::in_words(text, people, &login.account)
     }
 
-    fn parts(&self, _: &str) -> Vec<Part> {
-        Vec::new()
+    fn parts(&self, answer: &str) -> Vec<Part> {
+        form::parts(answer)
     }
 }
 

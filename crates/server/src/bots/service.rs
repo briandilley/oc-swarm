@@ -352,7 +352,6 @@ impl Content {
 pub enum Part {
     Words(String),
     /// A whole answer that is too long even for several messages, as a file, and how it begins.
-    #[expect(dead_code, reason = "Slack takes long answers, but Discord doesn't")]
     File {
         begins: String,
         whole: String,
