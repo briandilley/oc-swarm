@@ -7,6 +7,7 @@ mod client;
 mod form;
 mod gateway;
 mod rights;
+mod server;
 mod talk;
 mod text;
 
@@ -282,16 +283,28 @@ impl Service for Discord {
         Box::pin(async move { Discord::change(self, by(login)?, place, message, content).await })
     }
 
-    fn tell<'a>(&'a self, _: &'a Login, _: &'a Click, _: &'a str) -> Soon<'a, Answer<()>> {
-        later()
+    fn tell<'a>(&'a self, _: &'a Login, click: &'a Click, text: &'a str) -> Soon<'a, Answer<()>> {
+        Box::pin(async move {
+            // It works for a quarter of an hour.
+            let token = click.token.as_deref();
+            let token = token.ok_or_else(|| Failure::Refused("no click".into()))?;
+            let path = format!("webhooks/{token}");
+            self.ask_openly(&path, &form::whisper(text)).await?;
+            Ok(())
+        })
     }
 
     fn person<'a>(&'a self, login: &'a Login, id: &'a str) -> Soon<'a, Answer<Option<Person>>> {
         Box::pin(async move { Discord::person(self, by(login)?, id).await })
     }
 
-    fn is_in<'a>(&'a self, _: &'a Login, _: &'a str, _: &'a str) -> Soon<'a, Answer<bool>> {
-        later()
+    fn is_in<'a>(
+        &'a self,
+        login: &'a Login,
+        id: &'a str,
+        channel: &'a str,
+    ) -> Soon<'a, Answer<bool>> {
+        Box::pin(async move { self.may_write(by(login)?, id, channel).await })
     }
 
     fn people<'a>(

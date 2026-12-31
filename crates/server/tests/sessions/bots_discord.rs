@@ -3,9 +3,12 @@
 use reqwest::Method;
 
 use super::{
+    bots_code::{CHANGE, MERGE, OPEN, PROPOSE, SHOP},
+    support::bot_github::BotGitHub,
     support::discord::{
         self, ALEX, APP, BOT, DIRECT, Discord, FORUM, GENERAL, HOME, OWN_ROLE, RILEY, TEAM, TOKEN,
     },
+    support::git,
     *,
 };
 
@@ -482,7 +485,12 @@ async fn nothing_gets_lost_or_said_twice_in_discord() {
         }
         bot.discord.write(RILEY, &thread, &format!("say: {text}"));
         bot.discord.write(RILEY, DIRECT, &format!("say: {text}"));
+        // Until its machine is back, a bot refuses what it gets, in each service.
+        bot.discord.hold(Some("applications/@me"));
         bot.place.home.start_server_again().await;
+        let home = &bot.place.home;
+        home.alex.wait_until_online(&home.host, true).await;
+        bot.discord.hold(None);
         let count = if forgets { 5 } else { 4 };
         bot.answers(&thread, count).await;
         bot.answers(DIRECT, count - 2).await;
@@ -535,4 +543,163 @@ async fn a_restore_answers_nothing_again_in_discord() {
     assert_eq!(after, before);
     bot.discord.write(RILEY, &thread, "say: Three");
     assert_eq!(bot.answers(&thread, 2).await, ["One", "Three"]);
+}
+
+impl Fern {
+    /// Riley lets someone give the bot work.
+    async fn guest(&self, kind: &str, id: &str, rights: Value) {
+        let path = format!("/guests/{kind}/{id}");
+        done(self.put(&path, rights).await).await;
+    }
+
+    async fn change(&self, what: Value) {
+        done(self.riley().patch(&self.path(""), what).await).await;
+    }
+
+    /// The question that waits in a thread and has this in it.
+    async fn question(&self, thread: &str, about: &str) -> Value {
+        let what = format!("a question about {about}");
+        self.discord
+            .wait_for(&what, |discord| {
+                let mut posts = discord.posts(thread).into_iter();
+                posts.rfind(|one| {
+                    let has_buttons = !one["components"].as_array().unwrap().is_empty();
+                    let text = one["content"].as_str().unwrap();
+                    has_buttons && text.contains(about)
+                })
+            })
+            .await
+    }
+
+    /// Waits until a message says this instead, without its buttons.
+    async fn becomes(&self, message: &Value, says: &str) {
+        let channel = message["channel_id"].as_str().unwrap();
+        let id = message["id"].as_str().unwrap();
+        self.discord
+            .wait_for(says, |discord| {
+                let now = discord.message(channel, id);
+                let is_it = now["content"].as_str().unwrap().contains(says);
+                (is_it && now["components"] == json!([])).then_some(())
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn people_answer_questions_in_discord() {
+    let bot = Fern::new().await;
+    let discord = &bot.discord;
+    bot.change(json!({ "commands": "always" })).await;
+    let thread = bot.asks("shell: echo '```' @everyone > one.txt\nsay: One");
+    let question = bot.question(&thread, "one.txt").await;
+    // Whoever may answer hears of it, and nobody else does.
+    assert_eq!(discord.called(), [RILEY]);
+    // Nothing in the command ends the block that it stands in. The second one is what this thread would allow.
+    let text = question["content"].as_str().unwrap();
+    assert_eq!(text.matches("```").count(), 4, "{text}");
+
+    // Only for some, and only they read why.
+    discord.press(ALEX, &question, "Allow once");
+    discord.wait_for_whisper("My owner decides who can").await;
+    // Discord told them that it failed, so it must not count later.
+    discord.be_late(true);
+    discord.press(RILEY, &question, "Allow once");
+    sleep(Duration::from_secs(4)).await;
+    assert_eq!(
+        discord.message(&thread, question["id"].as_str().unwrap()),
+        question
+    );
+    discord.be_late(false);
+    discord.press(RILEY, &question, "Allow once");
+    let says = format!("Allowed once by <@{RILEY}>.");
+    bot.becomes(&question, &says).await;
+    bot.answers(&thread, 1).await;
+
+    // Whoever is added may answer too, for the whole thread, and stop the agent.
+    bot.guest("person", ALEX, json!({ "mayAllow": true })).await;
+    discord.write(
+        ALEX,
+        &thread,
+        "shell: touch two.txt\nshell: touch three.txt\nsay: Two",
+    );
+    let question = bot.question(&thread, "two.txt").await;
+    discord.press(ALEX, &question, "Allow for this thread");
+    let says = format!("Allowed for this thread by <@{ALEX}>.");
+    bot.becomes(&question, &says).await;
+    bot.answers(&thread, 2).await;
+    discord.write(ALEX, &thread, "shell: rm one.txt\nsay: Three");
+    let question = bot.question(&thread, "rm one.txt").await;
+    discord.press(ALEX, &question, "Refuse");
+    bot.becomes(&question, &format!("Refused by <@{ALEX}>."))
+        .await;
+    bot.answers(&thread, 3).await;
+
+    // Nobody can allow what they can't see all of. In Slack, this one would still fit.
+    let long = "x".repeat(1_600);
+    discord.write(RILEY, &thread, &format!("shell: ls {long}\nsay: Four"));
+    bot.answers(&thread, 4).await;
+    assert!(bot.place.last_question().contains("too long for a person"));
+
+    // In a direct message, and with the button that stops the agent.
+    bot.change(json!({ "commands": "never" })).await;
+    discord.write(RILEY, DIRECT, "shell: sleep 600\nsay: Never");
+    let works = discord.wait_for_state(DIRECT, "1 step").await;
+    discord.press(RILEY, &works, "Stop");
+    let says = format!("Stopped by <@{RILEY}>.");
+    bot.becomes(&works, &says).await;
+}
+
+#[tokio::test]
+async fn a_merge_and_a_limit_work_in_discord() {
+    let github = BotGitHub::start().await;
+    let shop = github
+        .add(SHOP, &[("AGENTS.md", "Always run the tests.\n")])
+        .await;
+    let bot = Fern::with(&[("SWARM_TEST_GITHUB", &github.address)]).await;
+    bot.place.home.use_image(git::IMAGE).await;
+    let bot = bot.set_up().await;
+    let discord = &bot.discord;
+    let new = json!({ "organization": "greenhouse-team" });
+    let form = done(bot.riley().post(&bot.path("/github"), new).await).await;
+    let page = "/organizations/greenhouse-team/settings/apps/new";
+    let next = bot.riley().open(&github.create(&form, page)).await;
+    bot.riley().open(&github.allow(&next)).await;
+    github.install(true);
+    let chosen = json!({ "repositories": [shop] });
+    done(bot.put("/repositories", chosen).await).await;
+    bot.change(json!({ "code": "merge" })).await;
+
+    let steps = format!("\n{OPEN}\nshell: cd shop && {CHANGE}\n{PROPOSE}\n{MERGE}\nsay: Fixed");
+    let thread = bot.asks(&steps);
+    let question = bot.question(&thread, "-# Merge").await;
+    let text = question["content"].as_str().unwrap();
+    assert!(
+        text.contains("greenhouse-team/shop\\#1](<https://"),
+        "{text}"
+    );
+    assert!(text.contains("Fix the total"), "{text}");
+    let is_merged = || github.lock().pull_requests[0]["merged"] == true;
+    discord.press(ALEX, &question, "Merge");
+    discord.wait_for_whisper("My owner decides who can").await;
+    assert!(!is_merged());
+    discord.press(RILEY, &question, "Merge");
+    bot.becomes(&question, "Merged").await;
+    assert!(is_merged());
+    bot.answers(&thread, 1).await;
+    discord
+        .wait_for("the end", |discord| {
+            discord
+                .states(&thread)
+                .iter()
+                .any(|one| one.contains("-# Done."))
+                .then_some(())
+        })
+        .await;
+
+    bot.change(json!({ "dailyTokens": 1 })).await;
+    let other = bot.asks("say: Never");
+    discord
+        .wait_for_state(&other, "I used up all tokens for today")
+        .await;
+    assert_eq!(discord.answers(&other), [""; 0]);
 }
