@@ -100,7 +100,7 @@ pub const BEFORE_LOGINS: &str = "
     ALTER TABLE plans ADD CONSTRAINT claude_plans_id_fkey
         FOREIGN KEY (id) REFERENCES ai_connections ON DELETE CASCADE;
     CREATE VIEW usable_plans AS SELECT id FROM plans;
-    DELETE FROM _sqlx_migrations WHERE version = 94";
+    DELETE FROM _sqlx_migrations WHERE version = 96";
 
 impl TestDatabase {
     pub async fn new() -> Self {
