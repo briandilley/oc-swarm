@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile, execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import { createSocket } from "node:dgram"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer, type RequestListener, type ServerResponse } from "node:http"
 import { createServer as createSecureServer } from "node:https"
@@ -327,6 +328,17 @@ test("only what answers like a website counts as one, and it hears nothing but a
   assert.deepEqual(heard, [`GET / {"host":"${hosts[0]}","connection":"close"}`])
 })
 
+/** The address of this computer in its network. Others of its own may belong to a container network that goes away at any moment.
+ * This sends nothing, it only asks the system which one it would use. */
+const ownAddress = () =>
+  new Promise<string>((found, failed) => {
+    const socket = createSocket("udp4").on("error", failed)
+    socket.connect(9, "192.0.2.1", () => {
+      found(socket.address().address)
+      socket.close()
+    })
+  })
+
 test("in OpenCode, Alex opens a site in the browser, and hears why if that can't work", async (context) => {
   const { heard, hellos, http, https, database } = await sites(context)
   const [site, secure, data, nobody] = [await unused(), await unused(), await unused(), await unused()]
@@ -339,17 +351,16 @@ test("in OpenCode, Alex opens a site in the browser, and hears why if that can't
   const folder = await mkdtemp(join(tmpdir(), "forward-"))
   context.after(() => rm(folder, { recursive: true, force: true }))
   // Somewhere else, as far as OpenCode knows. On the swarm's own computer, it never opens the usual browser.
-  const network = Object.values(networkInterfaces()).flatMap((all) => all ?? []).find(({ family, internal }) => family === "IPv4" && !internal)
-  assert.ok(network, "this needs a network")
-  const server = createSecureServer(await certificate(folder, "swarm", `IP:${network.address}`), (request, response) => {
+  const here = await ownAddress()
+  const server = createSecureServer(await certificate(folder, "swarm", `IP:${here}`), (request, response) => {
     const { pathname } = new URL(request.url!, "http://swarm")
     if (pathname.startsWith("/api/device/forwards/") || request.method === "POST") return swarm.answer(request, response)
     response.setHeader("swarm-device-version", VERSION).end(JSON.stringify(answers[pathname] ?? []))
   })
   server.on("upgrade", swarm.upgrade)
   context.after(() => swarm.stop(server))
-  const port = await new Promise<number>((ready) => server.listen(0, network.address, () => ready((server.address() as AddressInfo).port)))
-  const address = `https://${network.address}:${port}`
+  const port = await new Promise<number>((ready) => server.listen(0, here, () => ready((server.address() as AddressInfo).port)))
+  const address = `https://${here}:${port}`
   const { fingerprint } = await lookAt(address)
   const signedIn = async (computer: Computer) => {
     context.after(() => computer.stop())
@@ -394,7 +405,8 @@ test("in OpenCode, Alex opens a site in the browser, and hears why if that can't
   await terminal.enter()
   assert.deepEqual(await laptop.opened(), [])
   assert.ok(hellos.length)
-  assert.ok(hellos.every((hello) => !/http|h2/.test(hello)))
+  // Each with its length, because the rest of a greeting is random.
+  assert.ok(hellos.every((hello) => !/\x02h2|\x08http\/1/.test(hello)))
 
   await choose(`${data}`)
   await terminal.shows(`Open port ${data} here?`)
