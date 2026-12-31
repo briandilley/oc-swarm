@@ -114,7 +114,7 @@ If you lose the bot or access to its machine, you can't open its sessions any mo
   ones the bot can't use, and whom to ask. Models from your own model servers need no switch. You only have to be
   among those who may use them.
 - **Your own Claude or ChatGPT plan,** but only while nobody else may talk to the bot. Those plans are only for you. You sign in once more on the
-  bot's page, and can't add anyone before you choose another connection.
+  bot's page, for the computer that its machine is on, and can't add anyone before you choose another connection.
 
 ## Tell it what it's for
 
@@ -156,8 +156,8 @@ The first click counts, and the message then says whose it was.
 
 ## Let it work on code
 
-The bot gets an app of its own at GitHub, which no other bot uses. Your own [Git connection](sessions.md#private-repositories-at-github) isn't used either. The
-bot never does more at GitHub than you may do there yourself.
+The bot gets an app of its own at GitHub, which no other bot uses. It never gets any of [your own accounts](sessions.md#your-repositories-at-github) either, also
+none that you use in all your sandboxes. The bot never does more at GitHub than you may do there yourself.
 
 1. Under **GitHub**, choose where the repositories are: in your own account, in an organization that you own, or in one that
    [someone else owns](#if-someone-else-owns-the-organization). Press **Connect GitHub**.

@@ -5,6 +5,8 @@
 mod background;
 #[path = "sessions/bots.rs"]
 mod bots;
+#[path = "sessions/bots_accounts.rs"]
+mod bots_accounts;
 #[path = "sessions/bots_code.rs"]
 mod bots_code;
 #[path = "sessions/bots_limits.rs"]

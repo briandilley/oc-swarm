@@ -71,17 +71,25 @@ impl Bot {
 
     /// With more settings for the worker, and for the server.
     pub(super) async fn with(worker: &[(&str, &str)], server: &[(&str, &str)]) -> Self {
-        let mut bot = Self::without(worker, server).await;
-        bot.id = add_bot(&bot.place, bot.riley(), "riley", "Fern").await;
-        bot
+        Self::without("", worker, server).await.added().await
+    }
+
+    /// With more services that sandboxes can reach.
+    pub(super) async fn beside(others: &str, server: &[(&str, &str)]) -> Self {
+        Self::without(others, &[], server).await.added().await
+    }
+
+    async fn added(mut self) -> Self {
+        self.id = add_bot(&self.place, self.riley(), "riley", "Fern").await;
+        self
     }
 
     /// Before there is any.
-    async fn without(worker: &[(&str, &str)], server: &[(&str, &str)]) -> Self {
+    async fn without(others: &str, worker: &[(&str, &str)], server: &[(&str, &str)]) -> Self {
         let slack = Slack::start().await;
         let address = slack.address.clone();
         let server = [&[(slack::SETTING, &*address)], server].concat();
-        let place = Place::with_both("", worker, &server).await;
+        let place = Place::with_both(others, worker, &server).await;
         place.allow(&["model.test"]).await;
         Self {
             place,
@@ -256,7 +264,7 @@ async fn a_thread_gets_an_agent_that_answers_and_goes_on() {
 
 #[tokio::test]
 async fn an_owner_sets_it_up_and_removes_it() {
-    let mut bot = Bot::without(&[], &[]).await;
+    let mut bot = Bot::without("", &[], &[]).await;
     let new = json!({ "name": "Fern", "service": "slack" });
     assert_eq!(bot.riley().json("/bots").await["mayHaveBots"], false);
     let answer = bot.riley().post("/bots", new.clone()).await;
@@ -1339,7 +1347,7 @@ async fn a_restore_repeats_nothing_in_a_thread() {
 
 #[tokio::test]
 async fn a_server_without_a_bot_does_nothing_for_it() {
-    let bot = Bot::without(&[], &[]).await;
+    let bot = Bot::without("", &[], &[]).await;
     let database = &bot.place.home.database;
     // Not at `bots` itself. Whoever asks which machines someone can use looks there too.
     let looks = async || {
