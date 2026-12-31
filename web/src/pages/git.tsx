@@ -133,7 +133,10 @@ function Connect({ now, others }: { now: GitConnecting | null; others: number })
               <Points.Item>open, approve and merge pull requests, also in other people's projects</Points.Item>
               <Points.Item>change GitHub Actions workflows, and write gists</Points.Item>
             </Points>
-            <Text size="sm">GitHub can't limit this login to some repositories. You can end it on this page at any time.</Text>
+            <Text size="sm">
+              GitHub can't limit this login to some repositories. An agent that <b>works without asking</b> can do all of this without asking
+              you. You can end the login on this page at any time.
+            </Text>
           </>
         )}
         <Group>
@@ -421,7 +424,7 @@ function Sandboxes({ connection, several }: { connection: GitConnection; several
   return (
     <Section
       title={`Sandboxes that may use ${account}`}
-      about={`Any code in these can read and change ${whatItReaches(connection)}, and open, approve and merge pull requests there. Turning one off counts at once, also while it runs.`}
+      about={`Any code in these can read and change ${whatItReaches(connection)}, and open, approve and merge pull requests there. Agents that work without asking do so without asking you. Turning one off counts at once, also while it runs.`}
     >
       <Setting title="All my personal sandboxes" about="Also later ones, unless you turn one off below.">
         <Switch

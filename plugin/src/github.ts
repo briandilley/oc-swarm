@@ -31,6 +31,7 @@ const REACHES =
   "• read and change every repository of your account, also later ones and those of your organizations\n" +
   "• open, approve and merge pull requests, also in other people's projects\n" +
   "• change GitHub Actions workflows, and write gists\n\n" +
+  "An agent that works without asking can do all of this without asking you. " +
   "GitHub can't limit this login to some repositories, and calls it GitHub CLI. You can end it here at any time."
 
 const STILL_WORKS = "GitHub isn't answering, so a copy of the login could still work, for 8 hours at most. The server keeps trying to end it."

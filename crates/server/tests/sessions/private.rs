@@ -521,6 +521,18 @@ async fn a_session_goes_on_with_the_account_that_its_owner_chose() {
         Some("riley-example")
     );
 
+    // GitHub says the same for one that isn't there, and for an organization that wants people to sign in first.
+    let hidden = "https://github.com/greenhouse/hidden";
+    let hidden = place
+        .start_private(hidden, Some(&personal), "say: Hello")
+        .await;
+    let shown = place.wait_for_state(&hidden, "notCloned").await;
+    let problem = shown["problem"].as_str().unwrap();
+    assert!(
+        problem.contains("open github.com/orgs/greenhouse/sso"),
+        "{problem}"
+    );
+
     // Its folder has that account's name, and everything else there has the usual one.
     let there = format!("cd /workspace/{}", id(&session));
     let author = "git config user.email";

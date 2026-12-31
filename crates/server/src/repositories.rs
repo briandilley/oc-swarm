@@ -295,11 +295,12 @@ impl Inner {
             finds_own_programs: false,
         };
         let refused = if let Way::Unclear { signed_out } = way {
-            if signed_out { SIGN_IN_AGAIN } else { NO_LOGIN }
-        } else if at_github.is_some() {
-            self.git.why_refused(job.owner, job.sandbox).await?
+            if signed_out { SIGN_IN_AGAIN } else { NO_LOGIN }.into()
+        } else if let Some(address) = &at_github {
+            let why = self.git.why_refused(job.owner, job.sandbox, address);
+            why.await?
         } else {
-            NOT_PUBLIC
+            NOT_PUBLIC.into()
         };
         let end = if let Way::Impossible(why) = way {
             End::Failed(why.into())
@@ -308,7 +309,7 @@ impl Inner {
                 // The next look tries again.
                 return Ok(());
             };
-            let end = timeout(TIME_LIMIT, follow(command, &job.address, refused)).await;
+            let end = timeout(TIME_LIMIT, follow(command, &job.address, &refused)).await;
             end.unwrap_or_else(|_| End::Failed(TOO_SLOW.into()))
         };
         let end = match way {

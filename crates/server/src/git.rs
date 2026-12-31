@@ -13,6 +13,7 @@ mod cloning;
 mod connecting;
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -713,7 +714,12 @@ impl GitConnections {
     }
 
     /// What to tell someone if GitHub didn't let their sandbox clone a repository.
-    pub async fn why_refused(&self, owner: Uuid, sandbox: Uuid) -> sqlx::Result<&'static str> {
+    pub async fn why_refused(
+        &self,
+        owner: Uuid,
+        sandbox: Uuid,
+        address: &Url,
+    ) -> sqlx::Result<Cow<'static, str>> {
         let found: Option<(bool, bool, bool)> = sqlx::query_as(
             "SELECT kind = 'app', s.personal, coalesce((SELECT allowed FROM git_choices
                      WHERE connection_id = c.id AND sandbox_id = s.id), NOT s.personal OR c.personal)
@@ -726,11 +732,18 @@ impl GitConnections {
         .bind(GITHUB)
         .fetch_optional(&self.0.pool)
         .await?;
-        Ok(match found {
+        Ok(Cow::Borrowed(match found {
             Some((false, _, true)) => {
-                "None of your GitHub accounts that this sandbox may use reaches a repository at this \
-                 address. Check the address. If it belongs to an organization, that may ask you to \
-                 sign in there first. Then try again."
+                let first = address.path().trim_start_matches('/').split('/').next();
+                let is_name = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+                let whose = first.filter(|name| !name.is_empty() && name.chars().all(is_name));
+                let whose = whose.unwrap_or("NAME");
+                return Ok(Cow::Owned(format!(
+                    "None of your GitHub accounts that this sandbox may use reaches a repository at this address. \
+                     Check the address. If {whose} is an organization with a sign-in of its own, open \
+                     github.com/orgs/{whose}/sso, sign in there, and connect your account again. Its owners may also \
+                     have to allow GitHub CLI first. Then try again."
+                )));
             }
             Some((true, _, true)) => {
                 "Your GitHub connection doesn't reach a repository at this address. Check the \
@@ -750,7 +763,7 @@ impl GitConnections {
                 "There is no public repository at this address. If it is private, connect GitHub on \
                  the page \"Git connections\". Then try again."
             }
-        })
+        }))
     }
 
     /// Gets new logins where the old ones have to end or would become too old, and ends

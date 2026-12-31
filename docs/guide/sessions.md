@@ -205,7 +205,8 @@ the same.
 
 **Any code in a sandbox that has the connection can read and change every repository that your account reaches,** also those of your
 organizations and later ones. It can open, approve and merge pull requests, change GitHub Actions workflows, and write gists. GitHub can't
-limit this login to some repositories. You can turn it off for each sandbox, and a new sandbox for a single session only gets it if you say
+limit this login to some repositories. An agent that [works without asking](opencode.md#let-an-agent-work-without-asking) can do all of this without
+asking you. You can turn it off for each sandbox, and a new sandbox for a single session only gets it if you say
 so.
 
 **Only enter a code that your own swarm shows you.** Whoever sends you one wants to get into your account.

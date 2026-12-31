@@ -484,7 +484,7 @@ function StartForm(props: {
             label="The new sandbox may use my GitHub connection"
             description={`Any code in there can then read and change every repository that ${
               accounts.length > 1 ? (accounts.find(({ id }) => id === account)?.account ?? "the account below") : "it"
-            } reaches. A private repository below is copied without this too.`}
+            } reaches${how === "without" ? ", without asking you" : ""}. A private repository below is copied without this too.`}
             checked={withGit}
             onChange={(event) => setWithGit(event.currentTarget.checked)}
           />
