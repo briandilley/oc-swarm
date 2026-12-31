@@ -3,11 +3,10 @@
 //! login of its own. Agents open repositories and pull requests with two tools, and `merging.rs` has a third.
 
 use std::{
-    collections::HashMap,
     fmt::Write,
     io,
-    sync::{Arc, MutexGuard},
-    time::{Duration, Instant},
+    sync::{Arc, OnceLock},
+    time::Duration,
 };
 
 use axum::{
@@ -23,26 +22,27 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
     time::{sleep, timeout},
 };
-use url::Url;
 use uuid::Uuid;
 
-use super::{Bots, Mine, lock, service, settings::gone, words};
+use super::{
+    Bots, Mine, lock,
+    rights::{GITHUB_PROBLEM, REMEMBERED, Shut},
+    service,
+    settings::gone,
+    words,
+};
 use crate::{
     commands::{Command, Event},
-    git::Trouble,
     github::{
-        Failure, Form, HOST,
-        bot::{BotKey, BotRepository, May, NoPullRequest, Proposal, address_of, is_plain},
+        Failure, HOST,
+        bot::{BotRepository, May, NoPullRequest, Proposal, address_of},
     },
     hosts::Saved,
-    identity::SignedIn,
     lasting::lost,
     repositories::explain,
     sandboxes::Denied,
     sharing::{Offer, Returned},
     team,
-    token::Token,
-    vault::Secret,
 };
 
 pub const OPEN: &str = "open-repository";
@@ -53,15 +53,10 @@ const SCRIPT: &str = include_str!("open.sh");
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Of what Git and the script say.
 const MOST_KEPT: usize = 64 * 1024;
-/// Logins work for an hour. A long push has to finish with one.
-const LOGIN_KEPT_FOR: Duration = Duration::from_secs(25 * 60);
 /// What a push says before its files. Each branch is one line.
 const LONGEST_COMMANDS: usize = 64 * 1024;
 /// How soon a push has to say what it changes. It does that before all else, so a slow line is enough.
 const COMMANDS_WITHIN: Duration = Duration::from_secs(30);
-/// GitHub may refuse for another reason than the login. One that is as new as this isn't asked for
-/// again, or a sandbox could use up what the bot may ask of GitHub.
-const LOGIN_IS_NEW: Duration = Duration::from_secs(10);
 /// How much of a host's connections `git` for bots can hold at once. A worker has 128 for all sandboxes of
 /// its host, which everyone's shared models need too. `git` mostly needs one at a time, so this is
 /// enough for more threads than one machine runs at once.
@@ -80,10 +75,13 @@ const MOST_REPOSITORIES: usize = 1_000;
 const MOST_NAMED: usize = 50;
 
 pub(super) const NOT_IN_A_THREAD: &str = "This thread can't use repositories any more.";
-pub(super) const GITHUB_PROBLEM: &str = "GitHub isn't answering right now. Try again shortly.";
 const TOO_MANY: &str = "Too many threads use git on this machine right now. Try again shortly.";
 const TOO_OLD: &str = "The bot's machine is too old for repositories. Tell people in the thread that an administrator of \
     the swarm has to update the worker on its host.";
+/// How new GitHub's yes to a push has to be at its end.
+const JUST_ASKED: Duration = Duration::from_secs(10);
+const PUBLIC: &str = " Everyone can read this repository. So never name people, channels, workspaces or what \
+    someone wrote to you in branches, commits, files and pull requests there, unless they ask for exactly that.";
 const NO_APP: &str = "Connect GitHub first.";
 const ONLY_READS: &str = "The owner of the bot only lets it read repositories.";
 
@@ -108,19 +106,7 @@ impl Code {
     }
 }
 
-/// The app at GitHub, as the bot's owner sees it.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct App {
-    name: String,
-    owner: String,
-    /// Missing after the encryption key was replaced.
-    has_key: bool,
-    choose_at: String,
-    delete_at: String,
-}
-
-/// Which repositories the app reaches.
+/// Which repositories the app reaches, of those that the bot's owner can read.
 #[derive(serde::Serialize)]
 pub struct Reach {
     repositories: Vec<BotRepository>,
@@ -133,16 +119,6 @@ pub struct Chosen {
     id: i64,
     name: String,
     private: bool,
-}
-
-#[derive(sqlx::FromRow)]
-struct AppRow {
-    app: String,
-    client_id: String,
-    private_key: Option<Vec<u8>>,
-    owner: String,
-    is_organization: bool,
-    author_id: Option<i64>,
 }
 
 /// Where an agent works.
@@ -163,14 +139,6 @@ pub(super) struct Work {
     pub branch: String,
     base: String,
     pub pull_request: Option<i64>,
-}
-
-/// Logins by bot, repository and what they are for, and since when. The bot has to be a part of it, because each
-/// has an app of its own, which may reach something else.
-pub(super) type Logins = HashMap<(Uuid, i64, May), (Secret, Instant)>;
-
-fn key_of(client_id: &str) -> String {
-    format!("GitHub key of a bot's app {client_id}")
 }
 
 /// The tools for the agents of a bot.
@@ -242,165 +210,6 @@ pub fn is_tool(name: &str) -> bool {
 impl Bots {
     // What owners do.
 
-    /// The form with which someone makes the app of their bot. `origin` is where they have our page open.
-    pub async fn begin_github(
-        &self,
-        mine: &Mine,
-        origin: Option<&str>,
-        organization: Option<&str>,
-    ) -> anyhow::Result<Result<Form, Denied>> {
-        if self.app_row(mine.bot()).await?.is_some() {
-            return Ok(Denied::unavailable("The bot has an app at GitHub already."));
-        }
-        if organization.is_some_and(|name| !is_plain(name)) {
-            return Ok(Denied::unavailable(
-                "Enter the organization as in its address at GitHub, such as greenhouse-team.",
-            ));
-        }
-        let server = match self.git.opened_at(origin) {
-            Ok(server) => server,
-            Err(denied) => return Ok(Err(denied)),
-        };
-        let state = Token::new();
-        sqlx::query("DELETE FROM bot_app_steps WHERE expires_at < now()")
-            .execute(&self.pool)
-            .await?;
-        sqlx::query(
-            "INSERT INTO bot_app_steps (state_hash, bot, sign_in_id, expires_at)
-             VALUES ($1, $2, $3, now() + interval '1 hour')",
-        )
-        .bind(state.hash())
-        .bind(mine.bot())
-        .bind(mine.by.id)
-        .execute(&self.pool)
-        .await?;
-        let form = self
-            .git
-            .github()
-            .new_bot_app(server, mine.bot(), &state, organization);
-        Ok(Ok(form?))
-    }
-
-    /// Someone comes back with the new app. Returns their bot, and where they choose its repositories.
-    /// Goes on if the browser leaves, because the code works only once.
-    pub async fn created_github(
-        &self,
-        by: SignedIn,
-        state: Token,
-        code: String,
-    ) -> anyhow::Result<(Option<Uuid>, Result<Url, Trouble>)> {
-        let this = self.clone();
-        tokio::spawn(async move {
-            let bot: Option<Uuid> = sqlx::query_scalar(
-                "DELETE FROM bot_app_steps
-                 WHERE state_hash = $1 AND sign_in_id = $2 AND expires_at > now() RETURNING bot",
-            )
-            .bind(state.hash())
-            .bind(by.id)
-            .fetch_optional(&this.pool)
-            .await?;
-            let mine = match bot {
-                Some(bot) => this.mine(by, bot).await?,
-                None => None,
-            };
-            let Some(mine) = mine else {
-                return Ok((None, Err(Trouble::Expired)));
-            };
-            Ok((bot, this.add_github(&mine, &code).await?))
-        })
-        .await?
-    }
-
-    async fn add_github(&self, mine: &Mine, code: &str) -> anyhow::Result<Result<Url, Trouble>> {
-        let github = self.git.github();
-        let app = match github.created_bot(code).await {
-            Ok(app) => app,
-            Err(failure) => return Ok(Err(failure.into())),
-        };
-        let key = self.vault.encrypt(&app.key, &key_of(&app.client_id))?;
-        let mut change = self.pool.begin().await?;
-        let added = sqlx::query(
-            "INSERT INTO bot_apps (app, client_id, private_key, owner, is_organization, bot)
-             SELECT $1, $2, $3, $4, $5, id FROM bots WHERE id = $6 AND owner_id = $7
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(&app.slug)
-        .bind(&app.client_id)
-        .bind(key)
-        .bind(&app.owner)
-        .bind(app.is_organization)
-        .bind(mine.bot())
-        .bind(mine.by.user_id)
-        .execute(&mut *change)
-        .await?;
-        if added.rows_affected() == 0 {
-            return Ok(Err(Trouble::AlreadyConnected));
-        }
-        self.changed_by(mine, &format!("Connected GitHub for {}", app.owner))
-            .record(&mut *change)
-            .await?;
-        change.commit().await?;
-        Ok(Ok(github.choose(&app.slug)?))
-    }
-
-    /// Forgets the app and its key. Only its owner can delete it at GitHub.
-    pub async fn disconnect_github(&self, mine: &Mine) -> sqlx::Result<Saved> {
-        let mut change = self.pool.begin().await?;
-        let gone = sqlx::query("DELETE FROM bot_apps WHERE bot = $1")
-            .bind(mine.bot())
-            .execute(&mut *change)
-            .await?;
-        if gone.rows_affected() == 0 {
-            return Ok(Saved::Missing);
-        }
-        // Another app may reach others.
-        sqlx::query("DELETE FROM bot_repositories WHERE bot = $1")
-            .bind(mine.bot())
-            .execute(&mut *change)
-            .await?;
-        self.changed_by(mine, "Disconnected GitHub")
-            .record(&mut *change)
-            .await?;
-        change.commit().await?;
-        self.forget_logins(mine.bot());
-        Ok(Saved::Done)
-    }
-
-    pub(super) fn forget_logins(&self, bot: Uuid) {
-        self.logins().retain(|(of, ..), _| *of != bot);
-    }
-
-    /// After GitHub refused one, for example because someone installed the app anew.
-    pub(super) fn forget_login(&self, bot: Uuid, repository: i64, may: May) {
-        let mut logins = self.logins();
-        let key = (bot, repository, may);
-        if logins
-            .get(&key)
-            .is_some_and(|(_, since)| since.elapsed() > LOGIN_IS_NEW)
-        {
-            logins.remove(&key);
-        }
-    }
-
-    fn logins(&self) -> MutexGuard<'_, Logins> {
-        lock(&self.logins)
-    }
-
-    pub(super) async fn show_github(&self, bot: Uuid) -> anyhow::Result<Option<App>> {
-        let Some(row) = self.app_row(bot).await? else {
-            return Ok(None);
-        };
-        let github = self.git.github();
-        let organization = row.is_organization.then_some(&*row.owner);
-        Ok(Some(App {
-            choose_at: github.choose(&row.app)?.into(),
-            delete_at: github.delete_bot(&row.app, organization)?.into(),
-            has_key: row.private_key.is_some(),
-            name: row.app,
-            owner: row.owner,
-        }))
-    }
-
     pub(super) async fn chosen(&self, bot: Uuid) -> sqlx::Result<Vec<Chosen>> {
         sqlx::query_as(
             "SELECT id, name, private FROM bot_repositories WHERE bot = $1 ORDER BY lower(name), id",
@@ -412,18 +221,26 @@ impl Bots {
 
     /// What the owner can choose from.
     pub async fn reach(&self, mine: &Mine) -> anyhow::Result<Result<Reach, String>> {
-        let Some((_, key)) = self.key(mine.bot()).await? else {
+        let Some(row) = self.app_row(mine.bot()).await? else {
             return Ok(Err(NO_APP.into()));
         };
-        Ok(match self.git.github().bot_repositories(&key).await {
-            Ok((repositories, more)) => Ok(Reach { repositories, more }),
-            Err(Failure::Refused) => Err(
-                "The app isn't installed at GitHub yet, or somebody suspended it. Choose its \
+        let Some(key) = self.key_in(&row)? else {
+            return Ok(Err(NO_APP.into()));
+        };
+        let Some(person) = row.person else {
+            return Ok(Err("Show first who you are at GitHub.".into()));
+        };
+        Ok(
+            match self.git.github().bot_repositories(&key, person).await {
+                Ok((repositories, more)) => Ok(Reach { repositories, more }),
+                Err(Failure::Refused) => Err(
+                    "The app isn't installed at GitHub yet, or somebody suspended it. Choose its \
                  repositories there first."
-                    .into(),
-            ),
-            Err(Failure::Unclear) => Err(GITHUB_PROBLEM.into()),
-        })
+                        .into(),
+                ),
+                Err(Failure::Unclear) => Err(GITHUB_PROBLEM.into()),
+            },
+        )
     }
 
     /// Chooses the repositories of a bot, which replace those before.
@@ -434,7 +251,8 @@ impl Bots {
                 "A bot can have {MOST_REPOSITORIES} repositories at most."
             )));
         }
-        let app = self.app_row(mine.bot()).await?.map(|app| app.client_id);
+        let app = self.app_row(mine.bot()).await?;
+        let app = app.map(|app| (app.client_id, app.person));
         let before = self.chosen(mine.bot()).await?;
         let only_fewer = ids.iter().all(|id| before.iter().any(|one| one.id == *id));
         // Taking some away works without GitHub, and also before a restored server is open.
@@ -468,8 +286,8 @@ impl Bots {
             return Ok(gone());
         }
         // Someone may have disconnected this app since, or connected another one.
-        let app_now: Option<String> =
-            sqlx::query_scalar("SELECT client_id FROM bot_apps WHERE bot = $1 FOR SHARE")
+        let app_now: Option<(String, Option<i64>)> =
+            sqlx::query_as("SELECT client_id, person FROM bot_apps WHERE bot = $1 FOR SHARE")
                 .bind(mine.bot())
                 .fetch_optional(&mut *change)
                 .await?;
@@ -539,59 +357,6 @@ impl Bots {
         self.changed_by(mine, &detail).record(&mut *change).await?;
         change.commit().await?;
         Ok(Saved::Done)
-    }
-
-    async fn app_row(&self, bot: Uuid) -> sqlx::Result<Option<AppRow>> {
-        sqlx::query_as(
-            "SELECT app, client_id, private_key, owner, is_organization, author_id
-             FROM bot_apps WHERE bot = $1",
-        )
-        .bind(bot)
-        .fetch_optional(&self.pool)
-        .await
-    }
-
-    async fn key(&self, bot: Uuid) -> anyhow::Result<Option<(AppRow, BotKey)>> {
-        let Some(row) = self.app_row(bot).await? else {
-            return Ok(None);
-        };
-        let Some(key) = &row.private_key else {
-            return Ok(None);
-        };
-        let key = BotKey {
-            key: self.vault.decrypt(key, &key_of(&row.client_id))?,
-            client_id: row.client_id.clone(),
-        };
-        Ok(Some((row, key)))
-    }
-
-    /// A login for one repository, which never leaves this server.
-    pub(super) async fn login(
-        &self,
-        bot: Uuid,
-        repository: i64,
-        may: May,
-    ) -> anyhow::Result<Result<Secret, Failure>> {
-        let Some((_, key)) = self.key(bot).await? else {
-            return Ok(Err(Failure::Refused));
-        };
-        let kept = {
-            let mut logins = self.logins();
-            logins.retain(|_, (_, since)| since.elapsed() < LOGIN_KEPT_FOR);
-            let kept = logins.get(&(bot, repository, may));
-            kept.map(|(login, _)| Secret::new(login.reveal()))
-        };
-        if let Some(login) = kept {
-            return Ok(Ok(login));
-        }
-        let given = self.git.github().bot_login(&key, Some((repository, may)));
-        let login = match given.await {
-            Ok(login) => login,
-            Err(failure) => return Ok(Err(failure)),
-        };
-        let kept = (Secret::new(login.reveal()), Instant::now());
-        self.logins().insert((bot, repository, may), kept);
-        Ok(Ok(login))
     }
 
     // What agents do.
@@ -710,16 +475,9 @@ impl Bots {
             Ok(id) => id,
             Err(problem) => return Ok(Err(problem)),
         };
-        let login = match self.login(bot, id, May::Read).await? {
-            Ok(login) => login,
-            Err(failure) => return Ok(Err(why_not(&failure))),
-        };
-        let found = match self.git.github().bot_repository(&login, id).await {
-            Ok(found) => found,
-            Err(failure) => {
-                self.forget_login(bot, id, May::Read);
-                return Ok(Err(why_not(&failure)));
-            }
+        let found = match self.enter(bot, id, May::Read, REMEMBERED).await? {
+            Ok((_, found)) => found,
+            Err(shut) => return Ok(Err(shut.why().into())),
         };
         // An older worker has nothing at the address that `git` asks.
         let is_too_old: bool = sqlx::query_scalar(
@@ -785,7 +543,7 @@ impl Bots {
                     "There is something else in the folder {} already.",
                     work.folder
                 ),
-                _ => explain(code, &complained, &address, &why_not(&Failure::Refused)),
+                _ => explain(code, &complained, &address, Shut::Refused.why()),
             };
             return Ok(Err(why));
         }
@@ -810,6 +568,9 @@ impl Bots {
                  If someone in the thread wants it merged, merge_pull_request asks there for a yes."
             }
         });
+        if !found.private {
+            text.push_str(PUBLIC);
+        }
         if !said.trim().is_empty() {
             write!(text, "\n\n{}", said.trim())?;
         }
@@ -921,17 +682,10 @@ impl Bots {
             Err(problem) => return Ok(Err(problem)),
         };
         let id = work.repository;
-        let login = match self.login(place.bot, id, May::PullRequests).await? {
-            Ok(login) => login,
-            Err(failure) => return Ok(Err(why_not(&failure))),
-        };
-        // It may have another name or main branch by now.
-        let found = match self.git.github().bot_repository(&login, id).await {
-            Ok(found) => found,
-            Err(failure) => {
-                self.forget_login(place.bot, id, May::PullRequests);
-                return Ok(Err(why_not(&failure)));
-            }
+        let entered = self.enter(place.bot, id, May::PullRequests, Duration::ZERO);
+        let (login, found) = match entered.await? {
+            Ok(entered) => entered,
+            Err(shut) => return Ok(Err(shut.why().into())),
         };
         // Whoever looks at it at GitHub finds out who wanted it. The link only works for people in the
         // workspace, but has its name, so a public repository doesn't get it.
@@ -1023,9 +777,9 @@ impl Bots {
 
     /// What a new agent has to know about its thread's repositories. Empty if there are none.
     pub(super) async fn about_code(&self, place: &service::Place) -> sqlx::Result<String> {
-        // Without its key, agents don't have the tools either.
+        // Without its key, or before its owner has shown who they are, agents don't have the tools either.
         let app = self.app_row(place.bot).await?;
-        if app.is_none_or(|app| app.private_key.is_none()) {
+        if app.is_none_or(|app| !app.is_ready()) {
             return Ok(String::new());
         }
         let all = self.repositories_in(place).await?;
@@ -1085,8 +839,8 @@ impl Bots {
         }
         let name = git.repository.strip_suffix(".git");
         let name = name.unwrap_or(&git.repository);
-        let found: Option<(Uuid, i64, String, String, Code)> = sqlx::query_as(
-            "SELECT b.id, w.repository, w.name, w.branch, b.code
+        let found: Option<(Uuid, i64, String, Code)> = sqlx::query_as(
+            "SELECT b.id, w.repository, w.branch, b.code
              FROM sandboxes x JOIN machines m ON m.id = machine_id
                  JOIN bots b ON b.id = x.owner_id
                  JOIN sessions s ON s.sandbox_id = x.id
@@ -1103,7 +857,7 @@ impl Bots {
         .bind(name)
         .fetch_optional(&self.pool)
         .await?;
-        let Some((bot, id, name, branch, code)) = found else {
+        let Some((bot, id, branch, code)) = found else {
             return Ok(Err(
                 "This thread hasn't opened such a repository. Use the tool open_repository first.",
             ));
@@ -1111,12 +865,21 @@ impl Bots {
         if git.pushes && code == Code::Read {
             return Ok(Err(ONLY_READS));
         }
-        Ok(Ok(Open {
-            bot,
-            id,
-            name,
-            branch,
-        }))
+        Ok(Ok(Open { bot, id, branch }))
+    }
+
+    /// Looks once more before the end of what `git` sends. Nothing of a push counts before that.
+    async fn may_finish(&self, git: &Git) -> anyhow::Result<Result<(), &'static str>> {
+        let open = match self.look_at(git).await? {
+            Ok(open) => open,
+            Err(why) => return Ok(Err(why)),
+        };
+        if !git.pushes {
+            return Ok(Ok(()));
+        }
+        // A long one can take half an hour, and a short one was just looked at.
+        let entered = self.enter(open.bot, open.id, git.may(), JUST_ASKED);
+        Ok(entered.await?.map(drop).map_err(|shut| shut.why()))
     }
 
     async fn pass_on(
@@ -1146,16 +909,11 @@ impl Bots {
         else {
             return Ok(say(StatusCode::SERVICE_UNAVAILABLE, TOO_MANY));
         };
-        let Open {
-            bot,
-            id,
-            name,
-            branch,
-        } = match self.look_at(&git).await? {
+        let Open { bot, id, branch } = match self.look_at(&git).await? {
             Ok(open) => open,
             Err(why) => return forbidden(why),
         };
-        let may = if git.pushes { May::Push } else { May::Read };
+        let may = git.may();
         let headers = passed_on(request.headers());
         let mut parts = request.into_body().into_data_stream();
         let mut begun = Bytes::new();
@@ -1184,11 +942,18 @@ impl Bots {
                 return forbidden(why);
             }
         }
-        let login = match self.login(bot, id, may).await? {
-            Ok(login) => login,
-            Err(failure) => return Ok(say(StatusCode::BAD_GATEWAY, &why_not(&failure))),
+        let counts_for = match asks {
+            Asks::Read(_) => REMEMBERED,
+            // Also before it begins, because `git` only shows a reason then.
+            Asks::Push(_) => Duration::ZERO,
+        };
+        let (login, found) = match self.enter(bot, id, may, counts_for).await? {
+            Ok(entered) => entered,
+            Err(shut) if shut.may_pass() => return Ok(say(StatusCode::BAD_GATEWAY, shut.why())),
+            Err(shut) => return forbidden(shut.why()),
         };
         let passing = Passing::new(self.clone(), git);
+        let held_back = passing.held_back.clone();
         let body = match asks {
             Asks::Read(true) | Asks::Push(true) => None,
             Asks::Read(false) | Asks::Push(false) => Some(passing.send_on(begun, parts)),
@@ -1198,9 +963,16 @@ impl Bots {
             None => action.into(),
         };
         let github = self.git.github();
-        let given = match github.pass_git(&login, &name, &action, headers, body).await {
+        let given = match github
+            .pass_git(&login, &found.name, &action, headers, body)
+            .await
+        {
             Ok(given) => given,
-            Err(_) => return Ok(say(StatusCode::BAD_GATEWAY, GITHUB_PROBLEM)),
+            // Or this server didn't send the end of it.
+            Err(_) => {
+                let why = held_back.get().copied().unwrap_or(GITHUB_PROBLEM);
+                return Ok(say(StatusCode::BAD_GATEWAY, why));
+            }
         };
         if !given.status().is_success() {
             let status = given.status();
@@ -1211,8 +983,8 @@ impl Bots {
             tracing::info!(%status, "GitHub refused what git in a sandbox asked");
             return Ok(say(
                 StatusCode::BAD_GATEWAY,
-                "GitHub refused this. If the repository was renamed or taken away from the bot, \
-                 open_repository says so.",
+                "GitHub refused this. If the repository was taken away from the bot, open_repository \
+                 says so.",
             ));
         }
         let kind = given.headers().get(header::CONTENT_TYPE).cloned();
@@ -1241,12 +1013,20 @@ struct Git {
     pushes: bool,
 }
 
+impl Git {
+    fn may(&self) -> May {
+        if self.pushes { May::Push } else { May::Read }
+    }
+}
+
 /// A request on its way to GitHub, and its answer on the way back. A sandbox decides how long both take, so
 /// the server goes on looking whether the thread may still do that.
 struct Passing {
     bots: Bots,
     git: Arc<Git>,
     is_allowed: watch::Receiver<bool>,
+    /// Why the end of what `git` sends stays here, if so.
+    held_back: Arc<OnceLock<&'static str>>,
 }
 
 impl Passing {
@@ -1270,12 +1050,25 @@ impl Passing {
             bots,
             git,
             is_allowed,
+            held_back: Arc::default(),
         }
     }
 
     fn send_on(&self, begun: Bytes, parts: BodyDataStream) -> Sending {
         let (bots, git) = (self.bots.clone(), self.git.clone());
-        let look = async move { matches!(bots.look_at(&git).await, Ok(Ok(_))) };
+        let held_back = self.held_back.clone();
+        let look = async move {
+            let why = match bots.may_finish(&git).await {
+                Ok(Ok(())) => return true,
+                Ok(Err(why)) => why,
+                Err(error) => {
+                    super::threads::warn(&error, "can't look whether a push may end");
+                    return false;
+                }
+            };
+            let _ = held_back.set(why);
+            false
+        };
         Sending {
             parts: hold_back(begun, parts, look),
             is_allowed: self.is_allowed.clone(),
@@ -1396,7 +1189,6 @@ impl Sending {
 struct Open {
     bot: Uuid,
     id: i64,
-    name: String,
     branch: String,
 }
 
@@ -1576,15 +1368,6 @@ async fn follow(mut command: Command) -> Result<(i32, String, String), String> {
             Event::Problem(problem) => return Err(problem),
             Event::Lost => return Err(crate::commands::LOST.into()),
         }
-    }
-}
-
-pub(super) fn why_not(failure: &Failure) -> String {
-    match failure {
-        Failure::Refused => {
-            "GitHub doesn't let the bot into this repository. Its owner has to look at that on its page.".into()
-        }
-        Failure::Unclear => GITHUB_PROBLEM.into(),
     }
 }
 

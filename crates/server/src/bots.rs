@@ -4,6 +4,7 @@
 //! Nothing here knows how a service such as Slack works, see `bots/service.rs`.
 
 pub mod administrators;
+pub mod app;
 pub mod code;
 mod ears;
 mod files;
@@ -16,6 +17,7 @@ pub mod owner;
 mod plans;
 mod presence;
 pub mod questions;
+mod rights;
 pub mod service;
 pub mod settings;
 mod slack;
@@ -71,7 +73,9 @@ pub struct Parts {
     looking: Turn<()>,
     services: Services,
     /// At GitHub.
-    logins: Mutex<code::Logins>,
+    logins: Mutex<rights::Logins>,
+    rights: Mutex<rights::Rights>,
+    wrong_links: app::Wrong,
     states: Mutex<HashMap<Uuid, State>>,
     /// Says that a bot has other secrets, or is new or gone.
     changed: watched::Sender<()>,
@@ -192,6 +196,8 @@ impl Bots {
             looking: Turn::default(),
             services: Services::new()?,
             logins: Mutex::default(),
+            rights: Mutex::default(),
+            wrong_links: app::Wrong::default(),
             states: Mutex::default(),
             changed: watched::Sender::new(()),
             arrived: Notify::new(),

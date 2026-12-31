@@ -13,6 +13,8 @@ mod bots_limits;
 mod bots_models;
 #[path = "sessions/bots_owner.rs"]
 mod bots_owner;
+#[path = "sessions/bots_rights.rs"]
+mod bots_rights;
 #[path = "sessions/comeback.rs"]
 mod comeback;
 #[path = "sessions/daemons.rs"]

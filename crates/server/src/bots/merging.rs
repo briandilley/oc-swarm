@@ -9,9 +9,10 @@ use uuid::Uuid;
 
 use super::{
     Bot, Bots,
-    code::{Code, GITHUB_PROBLEM, NOT_IN_A_THREAD, Work, why_not},
+    code::{Code, NOT_IN_A_THREAD, Work},
     lock, note,
     questions::CANT_ANSWER,
+    rights::{GITHUB_PROBLEM, Shut},
     service::{Click, Content, Place, Words},
     words,
 };
@@ -59,8 +60,8 @@ struct Found {
 /// Why something isn't merged.
 enum NotMerged {
     Refused(String),
-    /// GitHub has a problem, and wasn't asked to merge yet.
-    NotNow,
+    /// GitHub has a problem, and wasn't asked to merge yet. Has what to say about that.
+    NotNow(&'static str),
     /// Its answer got lost, so it may be merged. Has the link.
     Unknown(Words),
 }
@@ -69,7 +70,16 @@ impl From<NoPullRequest> for NotMerged {
     fn from(why: NoPullRequest) -> Self {
         match why {
             NoPullRequest::Refused(why) => Self::Refused(why),
-            NoPullRequest::Unclear => Self::NotNow,
+            NoPullRequest::Unclear => Self::NotNow(GITHUB_PROBLEM),
+        }
+    }
+}
+
+impl From<Shut> for NotMerged {
+    fn from(shut: Shut) -> Self {
+        match shut.may_pass() {
+            true => Self::NotNow(shut.why()),
+            false => Self::Refused(shut.why().into()),
         }
     }
 }
@@ -125,7 +135,8 @@ impl Bots {
         {
             Ok(found) => found,
             Err(NotMerged::Refused(why)) => return Ok(Err(why)),
-            Err(NotMerged::NotNow | NotMerged::Unknown(_)) => return refused(GITHUB_PROBLEM),
+            Err(NotMerged::NotNow(why)) => return refused(why),
+            Err(NotMerged::Unknown(_)) => return refused(GITHUB_PROBLEM),
         };
         let name = &found.repository.name;
         let address = address_of(name, number);
@@ -369,7 +380,7 @@ impl Bots {
                     .then(link)
                     .text(", but GitHub didn't answer. Look there whether it is merged."),
                 // The question stays.
-                Err(NotMerged::NotNow) => return tell(GITHUB_PROBLEM).await,
+                Err(NotMerged::NotNow(why)) => return tell(why).await,
             }
         } else {
             Words::from("Not merged. ")
@@ -384,7 +395,7 @@ impl Bots {
         Ok(())
     }
 
-    /// How a pull request is at GitHub right now.
+    /// How a pull request is at GitHub right now, if the bot's owner may merge it themselves.
     async fn look(
         &self,
         bot: Uuid,
@@ -392,26 +403,14 @@ impl Bots {
         number: i64,
         branch: &str,
     ) -> Result<Found, NotMerged> {
-        let unknown = |failure: github::Failure| match failure {
-            github::Failure::Refused => NotMerged::Refused(why_not(&failure)),
-            github::Failure::Unclear => NotMerged::NotNow,
-        };
-        let login = self
-            .login(bot, repository, May::Merge)
-            .await
-            .map_err(|error| {
-                super::threads::warn(&error, "can't get a login to merge something");
-                NotMerged::NotNow
-            })?;
-        let login = login.map_err(unknown)?;
+        let entered = self
+            .enter(bot, repository, May::Merge, Duration::ZERO)
+            .await;
+        let (login, found) = entered.map_err(|error| {
+            super::threads::warn(&error, "can't get a login to merge something");
+            NotMerged::NotNow(GITHUB_PROBLEM)
+        })??;
         let github = self.git.github();
-        let found = match github.bot_repository(&login, repository).await {
-            Ok(found) => found,
-            Err(failure) => {
-                self.forget_login(bot, repository, May::Merge);
-                return Err(unknown(failure));
-            }
-        };
         let one = github
             .look_before_merge(&login, &found, number, branch)
             .await?;
@@ -472,6 +471,14 @@ impl Bots {
             // The owner may have taken it back meanwhile.
             if let Err(why) = self.question(place.bot, id, &place.channel).await? {
                 return refused(why);
+            }
+            // The first turn comes right after the look above.
+            if turn > 1 {
+                let entered =
+                    self.enter(place.bot, question.repository, May::Merge, Duration::ZERO);
+                if let Err(shut) = entered.await? {
+                    return Ok(Err(shut.into()));
+                }
             }
             let is_last = turn == TRIES;
             match github

@@ -50,6 +50,8 @@ use crate::{
 };
 
 const GITHUB: &str = "github";
+/// Where GitHub sends people back to.
+const ALLOWED: &str = "git/allowed";
 /// Of a login that a sandbox gets. A long `git push` has to finish with it.
 const LEAST_LEFT: time::Duration = time::Duration::minutes(30);
 /// If there is no new one, the old one still works for whatever takes less.
@@ -232,6 +234,8 @@ pub enum Trouble {
     Refused,
     Unclear,
     AlreadyConnected,
+    /// They made the app of a bot in another account than the link was for.
+    Elsewhere,
 }
 
 impl From<Failure> for Trouble {
@@ -341,6 +345,11 @@ impl GitConnections {
             });
         }
         Ok(all)
+    }
+
+    /// All addresses of this server.
+    pub fn addresses(&self) -> &[Url] {
+        &self.0.addresses
     }
 
     /// The address where someone has this server open. They are only signed in there, so GitHub
@@ -1122,7 +1131,8 @@ impl Inner {
             verifier: Token::received(verifier.reveal()),
         };
         let state = self.expect(by, step).await?;
-        self.github.allow(server, client, &state, &verifier)
+        self.github
+            .allow(&server.join(ALLOWED)?, client, &state, &verifier)
     }
 
     /// In a turn.
@@ -1154,7 +1164,8 @@ impl Inner {
             secret: self.vault.decrypt(&secret, &client_secret(id, owner))?,
         };
         let server = Url::parse(&server)?;
-        let signed_in = self.github.sign_in(&server, &credentials, code, verifier);
+        let back = server.join(ALLOWED)?;
+        let signed_in = self.github.sign_in(&back, &credentials, code, verifier);
         let login = match signed_in.await {
             Ok(login) => login,
             Err(failure) => return Ok(Err(failure.into())),

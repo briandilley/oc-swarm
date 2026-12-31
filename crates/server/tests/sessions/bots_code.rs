@@ -4,22 +4,23 @@
 use super::{
     bots::Bot,
     support::{
-        bot_github::{APP, BotGitHub},
+        bot_github::{APP, BotGitHub, OWNER},
         git,
         slack::{ALEX, GENERAL, OTHERS, Slack},
     },
     *,
 };
 
-const SHOP: &str = "greenhouse-team/shop";
-const NOTES: &str = "greenhouse-team/notes";
-const OPEN: &str = r#"open_repository: {"repository":"shop","topic":"Fix the total"}"#;
-const PROPOSE: &str = r#"pull_request: {"repository":"shop","title":"Fix the total","description":"It was **wrong**."}"#;
+pub(super) const SHOP: &str = "greenhouse-team/shop";
+pub(super) const NOTES: &str = "greenhouse-team/notes";
+pub(super) const OPEN: &str = r#"open_repository: {"repository":"shop","topic":"Fix the total"}"#;
+pub(super) const PROPOSE: &str = r#"pull_request: {"repository":"shop","title":"Fix the total","description":"It was **wrong**."}"#;
 
-const MERGE: &str = r#"merge_pull_request: {"repository":"shop"}"#;
+pub(super) const CANT_CHANGE: &str = "at GitHub they can't change this repository";
+pub(super) const MERGE: &str = r#"merge_pull_request: {"repository":"shop"}"#;
 
 /// Connected, but the app isn't installed yet.
-async fn with_github() -> (Bot, BotGitHub, i64, i64) {
+pub(super) async fn with_github() -> (Bot, BotGitHub, i64, i64) {
     let github = BotGitHub::start().await;
     let shop = [
         ("AGENTS.md", "Always run the tests.\n"),
@@ -30,28 +31,38 @@ async fn with_github() -> (Bot, BotGitHub, i64, i64) {
     let bot = Bot::unconnected(&[("SWARM_TEST_GITHUB", &github.address)]).await;
     bot.place.home.use_image(git::IMAGE).await;
     let bot = bot.set_up().await;
-    let new = json!({ "organization": "greenhouse-team" });
-    let form = done(bot.riley().post(&bot.path("/github"), new).await).await;
-    let path = "/organizations/greenhouse-team/settings/apps/new";
-    let back = github.create(&form, path);
+    let back = bot.makes_app(&github).await;
     let next = bot.riley().open(&back).await;
+    // Before anything else, Riley shows who they are there.
+    let shown = bot.riley().open(&github.allow(&next)).await;
     assert!(
-        next.ends_with(&format!("/apps/{APP}/installations/new")),
-        "{next}"
+        shown.ends_with(&format!("/apps/{APP}/installations/new")),
+        "{shown}"
     );
-    // Each way back works once.
+    // Nothing of that stays, except for who it was. Each way back works once.
+    assert_eq!(github.lock().ended, 1);
     let again = bot.riley().open(&back).await;
+    assert_eq!(again, "/bots?problem=expired");
+    let again = bot.riley().open(&github.allow(&next)).await;
     assert_eq!(again, "/bots?problem=expired");
     (bot, github, shop, notes)
 }
 
 impl Bot {
-    async fn use_repositories(&self, ids: &[i64]) {
+    /// Riley sends the form for the app of this bot, in the organization. Returns the way back.
+    pub(super) async fn makes_app(&self, github: &BotGitHub) -> String {
+        let new = json!({ "organization": "greenhouse-team" });
+        let form = done(self.riley().post(&self.path("/github"), new).await).await;
+        let path = "/organizations/greenhouse-team/settings/apps/new";
+        github.create(&form, path)
+    }
+
+    pub(super) async fn use_repositories(&self, ids: &[i64]) {
         let chosen = json!({ "repositories": ids });
         done(self.put("/repositories", chosen).await).await;
     }
 
-    async fn code(&self, code: &str) {
+    pub(super) async fn code(&self, code: &str) {
         self.change(json!({ "code": code })).await;
     }
 }
@@ -70,8 +81,10 @@ async fn an_agent_opens_a_repository_and_a_pull_request() {
     let page = bot.page().await;
     assert_eq!(page["repositories"][0]["name"], SHOP);
     assert_eq!(page["github"]["owner"], "greenhouse-team");
+    assert_eq!(page["github"]["person"], OWNER.1);
     assert_eq!(page["code"], "pull_requests");
-    assert!(!page.to_string().contains("PRIVATE"));
+    let shown = page.to_string();
+    assert!(!shown.contains("PRIVATE") && !shown.contains("SECRET"));
 
     let change = "echo fixed > total.txt && git add . && git commit -qm Fix && git push 2>&1";
     let thread = bot.asks(&format!(
@@ -301,19 +314,32 @@ async fn what_changes_meanwhile_counts() {
         r#"size=$(cat push | wc -c); {{ printf 'POST /git/{SHOP}/git-receive-pack HTTP/1.0\r\nContent-Type: application/x-git-receive-pack-request\r\nContent-Length: %s\r\n\r\n' $size; head -c $((size - 20)) push; sleep 15; tail -c 20 push; sleep 3; }} | nc 127.0.0.1 3129; true"#
     );
     tell(&bot, &thread, &format!("shell: {make}")).await;
-    let count = bot.slack.answers(GENERAL, &thread).len();
-    let steps = format!("shell: {send}\nsay: Tried");
-    let before_that = bot.slack.states(GENERAL, &thread).len();
-    bot.slack.write(ALEX, GENERAL, Some(&thread), &steps);
-    let begins = |slack: &Slack| (slack.states(GENERAL, &thread).len() > before_that).then_some(());
-    bot.slack.wait_for("one more state", begins).await;
-    // The agent begins a moment later.
-    sleep(Duration::from_secs(5)).await;
+    let held = async || {
+        let count = bot.slack.answers(GENERAL, &thread).len();
+        let steps = format!("shell: {send}\nsay: Tried");
+        let before_that = bot.slack.states(GENERAL, &thread).len();
+        bot.slack.write(ALEX, GENERAL, Some(&thread), &steps);
+        let begins =
+            |slack: &Slack| (slack.states(GENERAL, &thread).len() > before_that).then_some(());
+        bot.slack.wait_for("one more state", begins).await;
+        // The agent begins a moment later.
+        sleep(Duration::from_secs(5)).await;
+        count + 1
+    };
+    let count = held().await;
     bot.code("read").await;
-    bot.answers(&thread, count + 1).await;
+    bot.answers(&thread, count).await;
+    assert_eq!(commits().await, before);
+    bot.code("pull_requests").await;
+    // Nor if Riley may only read at GitHub since.
+    let count = held().await;
+    github.lock().rights.insert(shop, "read");
+    bot.answers(&thread, count).await;
+    let heard = bot.place.last_question();
+    assert!(heard.contains(CANT_CHANGE), "{heard}");
     assert_eq!(commits().await, before);
     // The same bytes work if nothing changes.
-    bot.code("pull_requests").await;
+    github.lock().rights.clear();
     let heard = tell(&bot, &thread, &format!("shell: {send}")).await;
     assert!(heard.contains("unpack ok"), "{heard}");
     assert_eq!(commits().await, format!("Held\n{before}"));
@@ -348,12 +374,13 @@ async fn what_changes_meanwhile_counts() {
     refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
 }
 
-const CHANGE: &str = "echo fixed > total.txt && git add . && git commit -qm Fix && git push 2>&1";
+pub(super) const CHANGE: &str =
+    "echo fixed > total.txt && git add . && git commit -qm Fix && git push 2>&1";
 const MERGED: &str =
     "Merged <https://github.com/greenhouse-team/shop/pull/1|greenhouse-team/shop#1>.";
 
 /// Someone lets the agent of a thread do something, and hears what became of it.
-async fn tell(bot: &Bot, thread: &str, steps: &str) -> String {
+pub(super) async fn tell(bot: &Bot, thread: &str, steps: &str) -> String {
     let count = bot.slack.answers(GENERAL, thread).len();
     let steps = format!("{steps}\nsay: Tried");
     bot.slack.write(ALEX, GENERAL, Some(thread), &steps);
@@ -362,7 +389,7 @@ async fn tell(bot: &Bot, thread: &str, steps: &str) -> String {
 }
 
 /// A thread with a pull request.
-async fn with_pull_request(bot: &Bot, shop: i64) -> String {
+pub(super) async fn with_pull_request(bot: &Bot, shop: i64) -> String {
     bot.use_repositories(&[shop]).await;
     let steps = format!("\n{OPEN}\nshell: cd shop && {CHANGE}\n{PROPOSE}\nsay: Fixed");
     let thread = bot.asks(&steps);
@@ -378,7 +405,7 @@ async fn some_time_passes(bot: &Bot) {
 }
 
 /// Has the agent ask, and answers in the thread.
-async fn press(bot: &Bot, thread: &str, label: &str) {
+pub(super) async fn press(bot: &Bot, thread: &str, label: &str) {
     some_time_passes(bot).await;
     let heard = tell(bot, thread, MERGE).await;
     assert!(heard.contains("now has a button to merge"), "{heard}");

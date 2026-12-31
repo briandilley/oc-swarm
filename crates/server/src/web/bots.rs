@@ -21,6 +21,7 @@ use crate::{
     bots::{
         Bots, Mine,
         administrators::OfAnyone,
+        app::{AskedApp, Link, NoLink},
         code::{Code, Reach},
         guests::{GuestKind, Rights},
         owner::NewCode,
@@ -74,17 +75,23 @@ pub fn router() -> Router<App> {
             "/bots/{bot}/github",
             post(begin_github).delete(disconnect_github),
         )
+        .route("/bots/{bot}/github/link", post(link_github))
+        .route("/bots/{bot}/github/confirm", post(confirm_github))
         .route("/bots/{bot}/github/repositories", get(reach))
         .route("/bots/{bot}/repositories", put(choose_repositories))
         .route(
             "/bots/{bot}/channels/{id}/repositories",
             put(choose_repositories_of),
         )
+        // For the owner of an organization, who may have no account here.
+        .route("/bot-app/{link}", get(asked_app).post(begin_with_link))
 }
 
 /// Where GitHub sends people back to. Like the ways back in `git.rs`.
 pub fn returning() -> Router<App> {
-    Router::new().route("/bots/created", get(created))
+    Router::new()
+        .route("/bots/created", get(created))
+        .route("/bots/allowed", get(allowed))
 }
 
 #[derive(Deserialize)]
@@ -404,31 +411,129 @@ async fn begin_github(
     Ok(Json(form.await??))
 }
 
+/// Makes a link for the owner of an organization.
+async fn link_github(
+    State(bots): State<Bots>,
+    mine: Mine,
+    headers: HeaderMap,
+    Body(new): Body<NewApp>,
+) -> Result<Json<Link>, Problem> {
+    let link = bots.link_github(&mine, git::origin(&headers), new.organization.trim());
+    Ok(Json(link.await??))
+}
+
+#[derive(Serialize)]
+struct GoTo {
+    address: String,
+}
+
+/// Returns where the owner of a bot shows who they are at GitHub.
+async fn confirm_github(
+    State(bots): State<Bots>,
+    mine: Mine,
+    headers: HeaderMap,
+) -> Result<Json<GoTo>, Problem> {
+    let next = bots.confirm_github(&mine, git::origin(&headers)).await??;
+    Ok(Json(GoTo {
+        address: next.into(),
+    }))
+}
+
+impl From<NoLink> for Problem {
+    fn from(why: NoLink) -> Self {
+        match why {
+            NoLink::Wrong => Self::new(
+                StatusCode::NOT_FOUND,
+                "This link is wrong, already used or too old. Ask for a new one.",
+            ),
+            NoLink::TooMany => Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many wrong links were opened. Wait a minute, then try again.",
+            ),
+        }
+    }
+}
+
+async fn asked_app(
+    State(bots): State<Bots>,
+    Path(link): Path<String>,
+) -> Result<Json<AskedApp>, Problem> {
+    Ok(Json(bots.asked_app(&Token::received(&link)).await??))
+}
+
+async fn begin_with_link(
+    State(bots): State<Bots>,
+    Path(link): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Form>, Problem> {
+    let link = Token::received(&link);
+    let form = bots.begin_with_link(&link, git::origin(&headers));
+    Ok(Json(form.await???))
+}
+
+/// Our page that says what became of it. Whoever had a link may have no account here.
+fn back(bot: Option<Uuid>, is_signed_in: bool, trouble: Trouble) -> Redirect {
+    let page = match bot {
+        Some(bot) => format!("/bots/{bot}"),
+        None if is_signed_in && !matches!(trouble, Trouble::Elsewhere) => "/bots".into(),
+        None => "/bot-app/failed".into(),
+    };
+    git::back_to(&page, trouble)
+}
+
+fn failed(error: &anyhow::Error) {
+    let error = format!("{error:#}");
+    tracing::error!(error, "can't connect GitHub for a bot");
+}
+
 async fn created(
     State(bots): State<Bots>,
     State(connections): State<GitConnections>,
     by: Result<SignedIn, Problem>,
     returned: Result<Query<git::Returned>, QueryRejection>,
 ) -> Redirect {
-    let back = |bot: Option<Uuid>, trouble| {
-        let page = bot.map_or_else(|| "/bots".into(), |bot| format!("/bots/{bot}"));
-        git::back_to(&page, trouble)
-    };
+    let by = by.ok();
+    let is_signed_in = by.is_some();
     // Has to come before anything uses the code.
     if !matches!(connections.is_closed().await, Ok(false)) {
-        return back(None, Trouble::Unclear);
+        return back(None, is_signed_in, Trouble::Unclear);
     }
-    let (Ok(by), Ok(Query(returned))) = (by, returned) else {
-        return back(None, Trouble::Expired);
+    let Ok(Query(returned)) = returned else {
+        return back(None, is_signed_in, Trouble::Expired);
     };
     let state = Token::received(&returned.state);
     match bots.created_github(by, state, returned.code).await {
         Ok((_, Ok(next))) => Redirect::to(next.as_str()),
-        Ok((bot, Err(trouble))) => back(bot, trouble),
+        Ok((bot, Err(trouble))) => back(bot, is_signed_in, trouble),
         Err(error) => {
-            let error = format!("{error:#}");
-            tracing::error!(error, "can't connect GitHub for a bot");
-            back(None, Trouble::Unclear)
+            failed(&error);
+            back(None, is_signed_in, Trouble::Unclear)
+        }
+    }
+}
+
+/// The owner of a bot comes back after they showed who they are.
+async fn allowed(
+    State(bots): State<Bots>,
+    State(connections): State<GitConnections>,
+    by: Result<SignedIn, Problem>,
+    returned: Result<Query<git::Returned>, QueryRejection>,
+) -> Redirect {
+    if !matches!(connections.is_closed().await, Ok(false)) {
+        return back(None, true, Trouble::Unclear);
+    }
+    let (Ok(by), Ok(Query(returned))) = (by, returned) else {
+        return back(None, true, Trouble::Expired);
+    };
+    let state = Token::received(&returned.state);
+    match bots.confirmed_github(by, state, returned.code).await {
+        Ok((_, Ok(Some(next)))) => Redirect::to(next.as_str()),
+        Ok((Some(bot), Ok(None))) => Redirect::to(&format!("/bots/{bot}")),
+        Ok((bot, Err(trouble))) => back(bot, true, trouble),
+        Ok((None, Ok(None))) => Redirect::to("/bots"),
+        Err(error) => {
+            failed(&error);
+            back(None, true, Trouble::Unclear)
         }
     }
 }

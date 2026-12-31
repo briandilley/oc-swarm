@@ -907,7 +907,7 @@ impl Inner {
         let code: Option<Code> = if self.bots.is_there() {
             sqlx::query_scalar(
                 "SELECT code FROM bots JOIN bot_apps ON bot = id AND private_key IS NOT NULL
-                 WHERE id = $1",
+                 WHERE id = $1 AND person IS NOT NULL",
             )
             .bind(owner)
             .fetch_optional(&self.pool)
