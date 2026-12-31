@@ -186,6 +186,8 @@ address `/swarm-details` shows, marks each command that ran that way with **Ran 
 **An agent that asks can work next to one that doesn't.** All your sessions share one sandbox on a machine, unless you start one with a
 new sandbox. So the one that doesn't ask can change a file that the other one runs.
 
+**If one works for hours without you,** such as because it goes round in circles, [OpenCode tells you](#agents-that-work-for-long).
+
 An administrator can turn this off for a machine. All agents there ask then, also those at work. If your computer was connected before the
 swarm had this, OpenCode has you approve it once more before it changes how your new sessions start.
 
@@ -200,7 +202,7 @@ The agent goes on meanwhile. To end it, press Esc twice or run `/swarm-stop`.
 - **It counts from your last prompt or answer.** What a local agent or another agent of a plan writes doesn't change that.
 - **Only work counts,** also that of subagents and of commands that the agent waits for. The time while it waits doesn't: for your answer,
   for a place on its machine, for a shared model, or at a limit of its AI service. So your last prompt can be longer ago than the hours that
-  you read.
+  you read. Only a subagent at such a limit still counts.
 - **You hear of it again** after 4 more hours.
 
 To choose other hours or **Never**, open **How your sessions work** on the web page, in the menu with your name. The line above the prompt

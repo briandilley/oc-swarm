@@ -78,6 +78,8 @@ If one of your agents [works without asking](opencode.md#let-an-agent-work-witho
 page that changes it. The app itself can't. New sessions from the phone start as you chose for all new ones. On a machine where you haven't read
 yet what that means, they ask first.
 
+If one works for hours without you, such as because it goes round in circles, your phone [can tell you](#notifications).
+
 ## Files
 
 **Send videos, PDFs and other files with a prompt**, with the plus button of the app. They arrive in the folder of the session, just like
@@ -112,6 +114,9 @@ prompt still runs, and always with **Always Notify**. It stays quiet if you sent
 the agent only waits for a command that it left in the background. An Android phone with **Only When It Needs Me** stays
 quiet too. If several of your agents reach their hours at the same moment, you get one notification for all of them,
 which opens the first one.
+
+**If an agent is interrupted** and has to be started again, your phone doesn't tell you. The session says so, and waits for
+your next prompt.
 
 They go through a service of the app's maker, because only that reaches a closed app. The server has to reach
 `opencode-notify-relay.anomalyco.workers.dev` for that. The service can't read them, but it sees which phone gets one,

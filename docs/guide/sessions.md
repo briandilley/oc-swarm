@@ -93,6 +93,7 @@ OpenCode](opencode.md#let-an-agent-work-without-asking) has the rest.
 - **If a session asks first although you chose otherwise,** its page says why. Either you haven't read yet what this means on its machine, or an
   administrator turned it off there.
 - **The conversation shows what ran without asking,** also what subagents ran. For very many commands of subagents, only the beginning of each is kept.
+- **If an agent works for hours without you,** such as because it goes round in circles, [you hear of it](#agents-that-work-for-long).
 
 ## Agents that work for long
 

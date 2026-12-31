@@ -42,6 +42,7 @@ address for each computer, also for one that never uses it.
 - An Android phone: all sessions, or only questions if its person chose that, and never a session that they muted. It
   asks for this by itself once Android allows the app notifications.
 - Nothing if the owner stopped the agent, or answered within five seconds. They are there already.
+- Nothing yet if an agent daemon ends while its agent works. The next daemon ends that work as if its owner had stopped it.
 
 **The person's OpenCode never sees any of it.** The server answers what the app sends about notifications, and takes it out
 of prompts and changes to sessions. In OpenCode itself, the address would be in the session, where each of the person's

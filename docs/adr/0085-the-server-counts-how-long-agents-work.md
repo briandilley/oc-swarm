@@ -47,7 +47,8 @@ web page, and notifications on phones ([ADR 0060](0060-phones-get-notifications-
 
 - **What was told is saved together with the time,** so a restart repeats nothing and loses nothing. Which phones still have to hear of it
   is saved too, and goes with the phone's sign-in, with the session, or once its owner writes there. If the server ends right after the
-  service took a notification, that phone can get it twice.
+  service took a notification, that phone can get it twice. Noting it before would lose it instead if the
+  server ends while it waits for the service. Twice is better than never. Other notifications aren't saved at all, so a restart loses them.
 - **Agents that reach their hours in the same look** share one notification on each phone. If the first of them ends or gets a prompt before
   it was sent, the phone hears nothing of the others. OpenCode and the web page still show them.
 - **OpenCode remembers which notices the person has seen,** for all of its windows on a computer. A session that is only on the screen of

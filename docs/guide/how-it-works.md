@@ -57,7 +57,8 @@ a session while its host is offline, and an agent goes on for a moment without t
 - **Hosts from strangers.** They open no ports. They connect to the server, and recognize it by its key.
 
 **Agents also ask before they run a command,** unless you let one [work without asking](opencode.md#let-an-agent-work-without-asking). Asking is for
-mistakes. The sandbox is what holds when code is hostile.
+mistakes. The sandbox is what holds when code is hostile. If an agent works for hours without you,
+the swarm [tells you](opencode.md#agents-that-work-for-long).
 
 ### Whom you have to trust
 
