@@ -53,8 +53,9 @@ pub struct GoesOn {
     told_at: OffsetDateTime,
 }
 
-/// The owner of a session did something there, so the time starts anew. Their session is locked. Never
-/// call this for what an agent or the server does in their place.
+/// The owner of a session did something there, so the time starts anew. In a session of a bot, anyone who may
+/// write there does that. The session is locked. Never call this for what an agent or the server does in their
+/// place.
 pub async fn begin_anew(change: &mut PgConnection, session: Uuid) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO session_work (session_id) VALUES ($1)
@@ -156,7 +157,9 @@ impl LongWork {
                      SELECT session_id,
                          coalesce(seconds + $1 - told >= long_work_hours * 3600, false) AS is_due
                      FROM sessions_at_work s JOIN session_work ON session_id = s.id
-                         JOIN users u ON u.id = owner_id
+                         -- What a bot's owner chose counts for the bot.
+                         JOIN users u ON u.id = coalesce(
+                             (SELECT b.owner_id FROM bots b WHERE b.id = s.owner_id), s.owner_id)
                      WHERE host_id = ANY($2) AND s.id <> ALL($3)
                          AND (NOT tries_again OR s.id = ANY($4))
                      FOR NO KEY UPDATE OF session_work SKIP LOCKED

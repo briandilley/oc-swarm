@@ -37,6 +37,9 @@ no prompt of a local agent, no message of another agent, no answer that the serv
 
 Older plugins don't say when a prompt is from a local agent. The server takes such a prompt for the owner's.
 
+In a session of a bot ([ADR 0079](0079-a-bot-belongs-to-a-person.md)), whoever may write in its thread starts it anew, because the bot works for
+them too. The hours that the bot's owner chose count there.
+
 Agents, daemons and hosts aren't told any of this, and no tool has a field for it. A daemon that someone took over can still hide its own
 work, by saying that it is done or waits. It could always do that.
 
@@ -55,5 +58,7 @@ web page, and notifications on phones ([ADR 0060](0060-phones-get-notifications-
   one of them doesn't count, because they may work in another. It does once they open it, or come back to that window.
 - **OpenCode asks once a minute, at an address of its own.** In the list of questions, older plugins would say that the agent needs an
   answer.
+- **Of a bot's sessions, only the web page tells its owner.** A notification on a phone would lead to a session that the phone can't open, and OpenCode
+  doesn't tell of anything else in those sessions either. A daily limit ends what costs too much, also while nobody looks.
 - **The setting is only on the web page.** From a device, it would outlive the device's sign-in, and every device would need a new approval
   for that.
