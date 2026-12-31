@@ -153,6 +153,7 @@ const shown: UsageTotals = {
   to: day(1),
   timeZone: "UTC",
   days: WORK.map(([number, , model, millions]): UsageDay => ({ day: day(number), service: model.service, model: model.model, ...used(model, millions) })),
+  bots: [],
 }
 
 const people: PersonUsage[] = [

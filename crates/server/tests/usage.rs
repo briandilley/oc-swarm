@@ -113,7 +113,8 @@ async fn administrators_and_their_owner_see_the_same_totals() {
             row(day(2).await, "other", Value::Null, rest(Value::Null, true, [1, 1, 0, 0, 0])),
             row(day(2).await, "unknown", Value::Null, rest(Value::Null, true, [1, 1, 0, 0, 0])),
             row(day(30).await, "claude-plan", "opus".into(), rest(Value::Null, false, [10, 5, 0, 0, 0])),
-        ]
+        ],
+        "bots": []
     });
     assert_eq!(seen, expected);
     let mut line = rest(json!(1.0), true, [212, 47, 10, 14, 6]);

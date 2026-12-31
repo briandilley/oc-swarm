@@ -142,6 +142,10 @@ impl Bots {
         let mut changes = self.changed.subscribe();
         let mut listening = HashMap::new();
         loop {
+            if !self.presence.is_there() {
+                // Someone deleted the last one, and its connection has its secrets.
+                listening.clear();
+            }
             self.presence.begins().await;
             changes.borrow_and_update();
             if let Err(error) = self.listen_with_all(&mut listening).await {

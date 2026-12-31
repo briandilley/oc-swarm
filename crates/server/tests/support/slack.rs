@@ -84,6 +84,8 @@ struct Kept {
     whispers: Vec<(String, String)>,
     /// What people uploaded, by name.
     files: HashMap<String, String>,
+    /// How often the bot asked for one.
+    asked_for_files: usize,
 }
 
 #[derive(Clone)]
@@ -178,6 +180,11 @@ impl Slack {
             "id": "F1", "name": name, "mode": "hosted", "size": contents.len(),
             "url_private_download": address,
         })
+    }
+
+    /// How often the bot asked for a file.
+    pub fn asked_for_files(&self) -> usize {
+        self.lock().asked_for_files
     }
 
     /// Slack says that something was written, which it may do more than once.
@@ -331,6 +338,13 @@ impl Slack {
         *sockets = Vec::from_iter(sockets.pop());
     }
 
+    /// Whether the server holds a connection for this bot right now.
+    pub fn is_connected(&self) -> bool {
+        let kept = self.lock();
+        let mut sockets = kept.sockets.get(self.bot).into_iter().flatten();
+        sockets.any(|socket| !socket.is_closed())
+    }
+
     pub fn opened(&self) -> usize {
         self.lock().opened
     }
@@ -445,7 +459,8 @@ async fn file(
     if name.starts_with("broken") {
         return Err(StatusCode::BAD_GATEWAY);
     }
-    let kept = kept.lock().unwrap();
+    let mut kept = kept.lock().unwrap();
+    kept.asked_for_files += 1;
     kept.files.get(&name).cloned().ok_or(StatusCode::NOT_FOUND)
 }
 
@@ -489,6 +504,10 @@ async fn answer(
                 answer["bot_id"] = format!("B{bot}").into();
             }
             answer
+        }
+        "bots.info" => {
+            assert_eq!(field("bot"), format!("B{bot}"));
+            json!({ "bot": { "id": format!("B{bot}"), "app_id": format!("A{bot}") } })
         }
         "users.conversations" => {
             let mut all: Vec<&String> = kept.members.keys().collect();
@@ -620,7 +639,8 @@ async fn connect(
 
 async fn serve(mut socket: WebSocket, kept: Arc<Mutex<Kept>>, bot: String) {
     let (sends, mut sent) = mpsc::unbounded_channel();
-    let hello = json!({ "type": "hello", "num_connections": 1 });
+    let about = json!({ "app_id": format!("A{bot}") });
+    let hello = json!({ "type": "hello", "num_connections": 1, "connection_info": about });
     if socket.send(Message::text(hello.to_string())).await.is_err() {
         return;
     }

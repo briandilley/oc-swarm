@@ -478,14 +478,19 @@ impl Bots {
         connection: Uuid,
         model: &str,
     ) -> sqlx::Result<Result<(), Denied>> {
-        let found = self.sessions.get(&bot.user, session).await?;
-        if found.is_none_or(|found| found.session().goes_on_with(connection, model)) {
+        let Some(found) = self.sessions.get(&bot.user, session).await? else {
+            return Ok(Ok(()));
+        };
+        let found = found.session();
+        if found.goes_on_with(connection, model) {
             return Ok(Ok(()));
         }
+        // It can also go on with the one from before, so this has to say that it knows that.
+        let seen = Some(found.choices());
         let choice = Choice { connection, model };
         let sessions = &self.sessions;
         sessions
-            .choose_connection(&bot.user, session, choice, None)
+            .choose_connection(&bot.user, session, choice, seen)
             .await
     }
 

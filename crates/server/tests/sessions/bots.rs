@@ -574,6 +574,8 @@ async fn bots_know_nothing_of_each_other() {
         })
         .await;
     done(alex.delete(&other).await).await;
+    // Slack would tell it of messages, but it hears nothing any more.
+    slack.leave(SECOND, GENERAL);
     let steps = "shell: cat notes.txt\nsay: Still here";
     bot.is_done(&thread).await;
     let count = slack.answers(GENERAL, &thread).len();
@@ -672,29 +674,108 @@ async fn another_model_counts_for_threads_that_go_on() {
     let thread = bot.asks("say: One");
     bot.answers(&thread, 1).await;
     bot.is_done(&thread).await;
+    let goes_on_with = async |count: usize, model: &str| {
+        bot.slack
+            .write(RILEY, GENERAL, Some(&thread), &format!("say: With {model}"));
+        bot.answers(&thread, count).await;
+        bot.is_done(&thread).await;
+        let last = bot.slack.posts(GENERAL, &thread).pop().unwrap();
+        let shown = &last["blocks"][1]["elements"][0]["text"];
+        assert_eq!(*shown, format!("Model: {model}"));
+    };
+    let connections = async || {
+        let all = bot.riley().json(&bot.path("/ai-connections")).await;
+        let all = all["own"].as_array().unwrap().clone().into_iter();
+        let ids = all.map(|one| (one["name"].clone(), one["id"].as_str().unwrap().to_owned()));
+        ids.collect::<Vec<_>>()
+    };
+    let id_of = async |name: &str| {
+        let found = connections().await.into_iter().find(|(one, _)| one == name);
+        found.unwrap().1
+    };
+    // The connection from before still works, so the session could go on with it.
     bot.choose_model("other-model").await;
-    let one = bot.riley().json(&bot.path("/ai-connections")).await;
-    let names = one["own"].as_array().unwrap().iter();
-    let old = names
-        .clone()
-        .find(|one| one["name"] == "test-model")
-        .unwrap();
-    let old = bot.path(&format!("/ai-connections/{}", old["id"].as_str().unwrap()));
-    done(bot.riley().delete(&old).await).await;
-    bot.slack.write(RILEY, GENERAL, Some(&thread), "say: Two");
-    bot.answers(&thread, 2).await;
-    bot.is_done(&thread).await;
-    let last = bot.slack.posts(GENERAL, &thread).pop().unwrap();
-    assert_eq!(
-        last["blocks"][1]["elements"][0]["text"],
-        "Model: other-model"
-    );
+    goes_on_with(2, "other-model").await;
+    // Another model of the same one.
+    let other = id_of("other-model").await;
+    let third = json!({ "aiConnectionId": other, "name": "third-model" });
+    bot.change(json!({ "model": third })).await;
+    goes_on_with(3, "third-model").await;
+    // And one whose connection is gone by then.
+    bot.choose_model("last-model").await;
+    let gone = bot.path(&format!("/ai-connections/{other}"));
+    done(bot.riley().delete(&gone).await).await;
+    goes_on_with(4, "last-model").await;
     // What the service answers is only for the owner.
     bot.slack
         .write(RILEY, GENERAL, Some(&thread), "reject: Too &lt;big&gt;");
     let says = "Stopped. My owner can see why on my page.";
     bot.slack.wait_for_state(GENERAL, &thread, says).await;
     bot.trouble("Too <big>").await;
+}
+
+/// Each connection has secrets of a bot, and Slack may give it events that another one waits for.
+#[tokio::test]
+async fn a_bot_only_connects_with_its_own_app_and_while_it_is_there() {
+    let bot = Bot::unconnected(&[]).await;
+    let says = async |problem: &str| {
+        let shown = async {
+            while !bot.page().await["problem"].to_string().contains(problem) {
+                sleep(Duration::from_millis(200)).await;
+            }
+        };
+        timeout(Duration::from_secs(20), shown)
+            .await
+            .expect(problem);
+    };
+    let mixed = tokens(SECOND_APP_TOKEN, BOT_TOKEN);
+    done(bot.put("/secrets", mixed).await).await;
+    says("belong to different apps").await;
+    let right = tokens(APP_TOKEN, BOT_TOKEN);
+    done(bot.put("/secrets", right).await).await;
+    bot.slack.wait_until_connected(2).await;
+    says("null").await;
+    assert!(bot.slack.is_connected());
+
+    done(bot.riley().delete(&bot.path("")).await).await;
+    let ends = async {
+        while bot.slack.is_connected() {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), ends).await.unwrap();
+}
+
+/// Its files take the place of its owner, also if nobody can hear of them.
+#[tokio::test]
+async fn a_bot_that_slack_refuses_still_loses_what_nobody_uses() {
+    let mut bot = Bot::new().await;
+    let thread = bot.asks("say: One");
+    bot.answers(&thread, 1).await;
+    bot.is_done(&thread).await;
+    bot.slack.revoke(true);
+    let mut restarts_until = async |pass: &str, what: &str| {
+        // It looks for these when it starts, and may have been at one of them just before.
+        for _ in 0..5 {
+            bot.place.home.database.run(pass).await;
+            bot.place.home.restart_server().await;
+            let done = async {
+                while bot.place.home.database.count(what).await == "0" {
+                    sleep(Duration::from_millis(200)).await;
+                }
+            };
+            if timeout(Duration::from_secs(20), done).await.is_ok() {
+                return;
+            }
+        }
+        panic!("{what} never came");
+    };
+    let old = "UPDATE sessions SET active_at = now() - interval '9 days';
+        UPDATE bot_threads SET used_at = now() - interval '9 days', status = NULL";
+    restarts_until(old, "bot_threads WHERE warned_at IS NOT NULL").await;
+    let warned = format!("{old}; UPDATE bot_threads SET warned_at = now() - interval '2 days'");
+    restarts_until(&warned, "bot_threads WHERE session_id IS NULL").await;
+    assert_eq!(bot.sessions().await, "0");
 }
 
 #[tokio::test]
@@ -1035,6 +1116,15 @@ async fn its_owner_chooses_who_allows_commands() {
     let state = slack.posts(GENERAL, &thread).remove(0);
     slack.press(outsider, GENERAL, &state);
     slack.wait_for_whisper(outsider, "Join it first").await;
+    // Also with what only the channel may do, if the owner added them by name for something else.
+    bot.guest("channel", GENERAL, json!({ "mayAllow": true }))
+        .await;
+    bot.guest("person", outsider, json!({})).await;
+    slack.choose(outsider, GENERAL, &question, "Allow once");
+    let cant = "You can't answer this. My owner decides who can.";
+    slack.wait_for_whisper(outsider, cant).await;
+    bot.remove("person", outsider).await;
+    bot.guest("channel", GENERAL, json!({})).await;
     slack.press(GUEST, GENERAL, &state);
     let cant = "You can't do this. My owner decides who can.";
     slack.wait_for_whisper(GUEST, cant).await;
@@ -1074,6 +1164,26 @@ async fn its_owner_chooses_who_allows_commands() {
     assert!(!log.contains(ALEX), "{log}");
 }
 
+/// Both touch the machine and the bot, so one would end with an error if they took them in another order.
+#[tokio::test]
+async fn a_bot_can_get_a_machine_while_someone_removes_it() {
+    let bot = Bot::new().await;
+    let database = &bot.place.home.database;
+    database.run("UPDATE bots SET machine_id = NULL").await;
+    // In the order of `remove_machine`, but slowly.
+    let removes = database.run(
+        "BEGIN; SELECT 1 FROM machines FOR UPDATE; SELECT pg_sleep(3);
+         UPDATE bots SET machine_id = NULL; COMMIT",
+    );
+    let chooses = async {
+        sleep(Duration::from_secs(1)).await;
+        let machine = json!({ "machineId": id(&bot.place.home.machine) });
+        bot.change(machine).await;
+    };
+    tokio::join!(removes, chooses);
+    assert_eq!(bot.page().await["machineId"], id(&bot.place.home.machine));
+}
+
 /// Not only when the bot gets its machine, because an administrator may change that at any time.
 #[tokio::test]
 async fn a_machine_that_opens_up_stops_its_agents() {
@@ -1102,6 +1212,14 @@ async fn a_machine_that_opens_up_stops_its_agents() {
     let states = refuses(2).await;
     assert!(states[1].contains(OWNER_KNOWS), "{states:?}");
     assert_eq!(bot.slack.answers(GENERAL, &thread), [""; 0]);
+    // Its session asks there, and isn't changed again and again for that.
+    let row = format!(
+        "SELECT string_agg(without_asking || ' ' || xmin, '') FROM sessions WHERE {of_bot}"
+    );
+    let before = database.text(&row).await;
+    assert!(before.starts_with("false"), "{before}");
+    sleep(Duration::from_secs(8)).await;
+    assert_eq!(database.text(&row).await, before);
 
     bot.place.allow(&["model.test"]).await;
     bot.slack.write(RILEY, GENERAL, Some(&thread), "say: Back");

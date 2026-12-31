@@ -357,6 +357,23 @@ impl Slack {
         self.read(token, "auth.test", &[], None).await
     }
 
+    /// The app that a bot token belongs to.
+    pub async fn app_of(&self, token: &Secret) -> Answer<String> {
+        #[derive(Deserialize)]
+        struct Found {
+            bot: Named,
+        }
+        #[derive(Deserialize)]
+        struct Named {
+            app_id: String,
+        }
+        let bot = self.myself(token).await?.bot_id.unwrap_or_default();
+        let found: Found = self
+            .read(token, "bots.info", &[("bot", &bot)], None)
+            .await?;
+        Ok(found.bot.app_id)
+    }
+
     /// Where to connect to hear what happens. Works once, and soon.
     pub async fn open(&self, app: &Secret) -> Answer<Url> {
         let answer = self

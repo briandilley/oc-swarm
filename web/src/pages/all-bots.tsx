@@ -63,7 +63,7 @@ function Row({ bot }: { bot: AnyBot }) {
               size="xs"
               variant="default"
               loading={setStopped.isPending}
-              aria-label={stopped ? `Let ${called} work again` : `Stop ${called}`}
+              aria-label={stopped ? `Let it work: ${called}` : `Stop ${called}`}
               onClick={() => (stopped ? setStopped.mutate(false) : stop())}
             >
               {stopped ? "Let it work" : "Stop"}

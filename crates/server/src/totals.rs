@@ -21,6 +21,15 @@ pub struct Totals {
     to: String,
     time_zone: String,
     days: Vec<Day>,
+    bots: Vec<BotTotal>,
+}
+
+/// What a bot of this person used in the same days.
+#[derive(Serialize)]
+struct BotTotal {
+    name: String,
+    #[serde(flatten)]
+    used: Used,
 }
 
 /// What one person used on one day, with one model of one AI service.
@@ -105,11 +114,23 @@ pub async fn of(pool: &PgPool, person: Uuid, days: i32) -> sqlx::Result<Totals> 
     .bind(days)
     .fetch_one(pool)
     .await?;
+    let mut bots = Vec::new();
+    let of_person: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, name FROM bots WHERE owner_id = $1 ORDER BY lower(name), id")
+            .bind(person)
+            .fetch_all(pool)
+            .await?;
+    for (id, name) in of_person {
+        let used = read(pool, Some(id), days).await?;
+        let used = sum(used.iter());
+        bots.push(BotTotal { name, used });
+    }
     Ok(Totals {
         from,
         to,
         time_zone,
         days: read(pool, Some(person), days).await?,
+        bots,
     })
 }
 
@@ -120,19 +141,21 @@ pub async fn of_everyone(pool: &PgPool, days: i32) -> sqlx::Result<Vec<PersonTot
             .fetch_all(pool)
             .await?;
     let all = read(pool, None, days).await?;
-    let sum = |(id, username, bot): (Uuid, String, bool)| {
-        let mut used = Used::default();
-        for day in all.iter().filter(|day| day.user_id == id) {
-            used.add(&day.used);
-        }
-        PersonTotal {
-            id,
-            username,
-            bot,
-            used,
-        }
+    let of_one = |(id, username, bot): (Uuid, String, bool)| PersonTotal {
+        id,
+        username,
+        bot,
+        used: sum(all.iter().filter(|day| day.user_id == id)),
     };
-    Ok(people.into_iter().map(sum).collect())
+    Ok(people.into_iter().map(of_one).collect())
+}
+
+fn sum<'a>(days: impl Iterator<Item = &'a Day>) -> Used {
+    let mut used = Used::default();
+    for day in days {
+        used.add(&day.used);
+    }
+    used
 }
 
 /// Someone may have reported thousands of models, or names that nobody can read. So this names

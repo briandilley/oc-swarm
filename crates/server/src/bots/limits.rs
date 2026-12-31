@@ -1,5 +1,9 @@
 //! What a bot may use in a day, all in all and in a channel.
 
+use std::time::Duration;
+
+use tokio::time::timeout;
+
 use super::{
     Bots, note,
     service::{Content, Place, Words},
@@ -9,6 +13,7 @@ use super::{
 const LARGEST: i64 = 1_000_000_000_000;
 /// When a thread hears of it, in percent.
 const WARN_AT: [i64; 2] = [90, 75];
+const WARN_WITHIN: Duration = Duration::from_secs(20);
 
 /// After "I" or "this channel".
 pub(super) const USED_UP: &str = "used up all tokens for today. Write here again tomorrow.";
@@ -125,8 +130,11 @@ impl Bots {
                 limit_in_words(Some(limit)).replace(" a day", "")
             );
             let content = Content::status(Words::from(&*words));
-            if let Err(failure) = self.post(bot, &place, &content).await {
-                note(&failure, "warn of a limit");
+            // The warnings of other bots don't wait for a service that is slow with this one.
+            match timeout(WARN_WITHIN, self.post(bot, &place, &content)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(failure)) => note(&failure, "warn of a limit"),
+                Err(_) => tracing::warn!("a service took too long to warn of a limit"),
             }
         }
         Ok(())

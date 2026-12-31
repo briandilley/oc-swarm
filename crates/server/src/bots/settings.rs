@@ -165,6 +165,15 @@ fn username(name: &str, owner: &str) -> String {
     format!("{name} (bot of {owner})")
 }
 
+/// Whoever deletes a bot begins with its row in `users`, and so does everyone who changes more than one thing of it.
+pub(super) async fn lock_bot(change: &mut PgConnection, bot: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 AND bot FOR NO KEY UPDATE")
+        .bind(bot)
+        .execute(change)
+        .await?;
+    Ok(())
+}
+
 /// Deletes a bot with everything that it has, such as its sessions, sandboxes and AI keys. Returns what that
 /// was, for the audit log.
 async fn delete(change: &mut PgConnection, bot: Uuid) -> sqlx::Result<String> {
@@ -505,6 +514,17 @@ impl Bots {
             },
         };
         let mut change = self.pool.begin().await?;
+        lock_bot(&mut change, id).await?;
+        if let Some(machine) = machine {
+            // Before the bot, in the order of whoever removes it right now.
+            let is_there = sqlx::query("SELECT 1 FROM machines WHERE id = $1 FOR KEY SHARE")
+                .bind(machine)
+                .fetch_optional(&mut *change)
+                .await?;
+            if is_there.is_none() {
+                return Ok(Saved::Missing);
+            }
+        }
         if let Some((connection, _)) = new.model {
             // In the order of whoever disconnects it right now.
             let is_its = sqlx::query(
@@ -517,7 +537,6 @@ impl Bots {
             if is_its.is_none() {
                 return Ok(Saved::Missing);
             }
-            details.push("Another model".into());
         }
         let found = sqlx::query("SELECT 1 FROM bots WHERE id = $1 AND owner_id = $2 FOR UPDATE")
             .bind(id)
@@ -592,9 +611,12 @@ impl Bots {
         .bind(new.daily_tokens.flatten())
         .execute(&mut *change)
         .await?;
-        self.changed_by(mine, &details.join(". "))
-            .record(&mut *change)
-            .await?;
+        // Nothing is said about its AI connection, as with those of people.
+        if !details.is_empty() {
+            self.changed_by(mine, &details.join(". "))
+                .record(&mut *change)
+                .await?;
+        }
         change.commit().await?;
         self.state(id, |state| state.trouble = None);
         if new.commands.is_some() {
@@ -684,11 +706,6 @@ impl Bots {
         self.forget_logins(bot);
         lock(&self.states).remove(&bot);
         lock(&self.rooms).remove(&bot);
-    }
-
-    /// Keeps in the audit log what someone changed about their bot elsewhere.
-    pub async fn note(&self, mine: &Mine, detail: &str) -> sqlx::Result<()> {
-        self.changed_by(mine, detail).record(&self.pool).await
     }
 
     /// People, channels or roles of the service, to choose from.

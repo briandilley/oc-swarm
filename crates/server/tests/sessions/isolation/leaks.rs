@@ -44,7 +44,6 @@ async fn readable(place: &Place, by: &Work, except: &[&str]) -> Vec<(String, Str
 /// What has neither names nor IDs of anyone's work.
 const NOTHING_OWN: &[&str] = &[
     "GET /api/sessions/missing",
-    "GET /api/usage/shown?days=30",
     "GET /api/model-audiences",
     "GET /api/model-hosts",
     "GET /api/hosts/{host}/machines/{settings}",
@@ -129,6 +128,11 @@ async fn nothing_shows_without_access() {
         format!("{person}/usage?days=30"),
     ] {
         let text = home.alex.json(&path).await.to_string();
+        // They know which bots there are, and see what each used next to its owner.
+        let text = match path.contains("/usage?") {
+            true => text.replace(&format!("{} bot", riley.word), ""),
+            false => text,
+        };
         if riley.shows_in(&text, &riley.ids["machine"]) {
             wrong.push(format!("{path}: {text}"));
         }

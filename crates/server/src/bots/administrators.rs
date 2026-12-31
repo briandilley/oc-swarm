@@ -3,7 +3,7 @@
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{Bots, service::Kind};
+use super::{Bots, service::Kind, settings::lock_bot};
 use crate::{
     audit::{Action, Entry},
     hosts::Saved,
@@ -35,7 +35,7 @@ pub struct OfAnyone {
     /// Missing after that person was removed.
     owner: Option<String>,
     machine: Option<String>,
-    /// What it used in the last 30 days that are over, as for people. So this doesn't say when it works.
+    /// What it used in the last 30 days that are over everywhere, as for people. So this doesn't say when it works.
     tokens: i64,
     /// Whether an administrator stopped it.
     stopped: bool,
@@ -52,7 +52,7 @@ impl Bots {
                          1000000000000000)::bigint
                      FROM usage u WHERE u.user_id = b.id AND u.day < today AND u.day >= today - 30) AS tokens
              FROM bots b
-             CROSS JOIN (SELECT (now() AT TIME ZONE time_zone)::date AS today FROM installation) d
+             CROSS JOIN (SELECT (now() AT TIME ZONE 'Etc/GMT+12')::date AS today) d
              LEFT JOIN users o ON o.id = b.owner_id LEFT JOIN machines m ON m.id = machine_id
              ORDER BY o.username, lower(b.name), b.id",
         )
@@ -90,6 +90,8 @@ impl Bots {
         stopped: bool,
     ) -> sqlx::Result<Saved> {
         let mut change = self.pool.begin().await?;
+        // Its owner may delete it right now.
+        lock_bot(&mut change, bot).await?;
         let found: Option<(String, bool)> = sqlx::query_as(
             "SELECT username, stopped FROM bots b JOIN users u USING (id) WHERE id = $1
              FOR NO KEY UPDATE OF b",

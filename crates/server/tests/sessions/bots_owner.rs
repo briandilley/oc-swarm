@@ -100,10 +100,24 @@ async fn a_bot_only_works_while_administrators_let_it() {
         "tokens": 0, "stopped": false, "allowed": true,
     }]);
     assert_eq!(all, shown);
-    let pass = "UPDATE usage SET day = day - 1";
+    // The day before may not be over everywhere yet.
+    let pass = "UPDATE usage SET day = day - 2";
     home.database.run(pass).await;
     let all = home.alex.json("/all-bots").await;
-    assert!(all[0]["tokens"].as_i64().unwrap() > 0, "{all}");
+    let tokens = all[0]["tokens"].as_i64().unwrap();
+    assert!(tokens > 0, "{all}");
+    // And their owner sees that they do.
+    let shown = riley.json("/usage/shown?days=30").await;
+    let about = format!("{}/usage?days=30", person(&home.alex, "riley").await);
+    assert_eq!(home.alex.json(&about).await, shown);
+    let of_bot = &shown["bots"][0];
+    assert_eq!(of_bot["name"], "Fern");
+    let kinds = ["input", "output", "reasoning", "cacheRead", "cacheWrite"];
+    let sum: i64 = kinds
+        .iter()
+        .map(|kind| of_bot[kind].as_i64().unwrap())
+        .sum();
+    assert_eq!(sum, tokens);
 
     // Without its owner, nobody can have it work again.
     let working = bot.asks("shell: sleep 600\nsay: Never");

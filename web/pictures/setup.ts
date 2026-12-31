@@ -149,7 +149,7 @@ export const alex: Record<string, unknown> = {
   "GET /groups": groups,
   [`GET /people/${RILEY}`]: people[1],
   [`GET /people/${RILEY}/shares`]: [],
-  [`GET /people/${RILEY}/usage`]: { from: "2026-11-28", to: "2026-12-27", timeZone: "UTC", days: [] } satisfies UsageTotals,
+  [`GET /people/${RILEY}/usage`]: { from: "2026-11-28", to: "2026-12-27", timeZone: "UTC", days: [], bots: [] } satisfies UsageTotals,
   [`POST /people/${RILEY}/link`]: { link: `${URL}/setup/${secret("link for riley")}` },
   "GET /model-servers": [],
   "GET /model-hosts": [],

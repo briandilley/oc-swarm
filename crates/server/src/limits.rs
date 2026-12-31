@@ -570,10 +570,13 @@ impl Capacity {
 
     /// In words for whoever has the sandbox. Their bots take from the same share, which they may not expect.
     fn explain(&self, reached: Reached, whose: Whose, machine: &Machine, person: Uuid) -> String {
+        // Only then, because the others count what runs, and these may all sleep.
+        let counts_all = matches!(reached, Reached::Sandboxes);
         let why = reached.explain(whose);
         let bots = self
             .of_bots
-            .get(&(machine.id, self.exceptions.whose(person)));
+            .get(&(machine.id, self.exceptions.whose(person)))
+            .filter(|_| counts_all);
         match (whose, bots) {
             (Whose::Person, Some(1)) => format!("{why} One of them is your bots'."),
             (Whose::Person, Some(count)) => format!("{why} {count} of them are your bots'."),

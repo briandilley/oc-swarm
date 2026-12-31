@@ -1,5 +1,5 @@
 //! Whether there is a bot at all. A server without one shouldn't notice any of this, so nothing here
-//! asks anyone regularly before an administrator connects it.
+//! asks anyone regularly before someone makes one.
 
 use std::sync::Arc;
 
