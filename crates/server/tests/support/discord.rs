@@ -40,6 +40,8 @@ pub const ALEX: &str = "300000000000000002";
 pub const PENDING: &str = "300000000000000003";
 /// Isn't in the server.
 pub const STRANGER: &str = "300000000000000004";
+/// Of the server in Discord, who may do everything there.
+const OWNER: &str = "300000000000000005";
 pub const GENERAL: &str = "400000000000000001";
 pub const OTHERS: &str = "400000000000000002";
 pub const FORUM: &str = "400000000000000003";
@@ -632,7 +634,7 @@ impl Kept {
         let threads = threads.into_iter();
         let threads = threads.filter(|one| one["thread_metadata"]["archived"] != true);
         json!({
-            "id": HOME, "name": "Example", "owner_id": ALEX, "roles": self.roles,
+            "id": HOME, "name": "Example", "owner_id": OWNER, "roles": self.roles,
             "channels": channels, "threads": threads.collect::<Vec<_>>(),
             "members": [self.members[BOT]], "member_count": self.members.len(),
         })

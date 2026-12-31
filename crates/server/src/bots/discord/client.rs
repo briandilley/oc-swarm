@@ -70,6 +70,7 @@ impl Body {
 
 /// Why Discord refuses, by its own numbers.
 pub mod why {
+    pub const UNKNOWN_CHANNEL: &str = "10003";
     pub const UNKNOWN_MESSAGE: &str = "10008";
     pub const ARCHIVED: &str = "50083";
     pub const HAS_THREAD: &str = "160004";
@@ -519,7 +520,7 @@ pub fn in_one_line(name: &str) -> String {
     name.replace(['\n', '\r'], " ").trim().to_owned()
 }
 
-fn member_of(member: &Value) -> Person {
+pub fn member_of(member: &Value) -> Person {
     let user = &member["user"];
     let names = [&member["nick"], &user["global_name"], &user["username"]];
     let mut names = names.into_iter().filter_map(Value::as_str).map(in_one_line);
