@@ -45,6 +45,7 @@ import {
   repeated,
   sayWho,
   type Start,
+  UNANSWERED,
   YOU_STOPPED,
 } from "./native-session.ts"
 import { fromPhone } from "./phone-files.ts"
@@ -89,6 +90,8 @@ const A_WHILE = 20_000
 const A_MOMENT = 6_000
 /** How long a question waits to know whether its agent may work without asking, in milliseconds. */
 const LONGEST_LOOK = 2_000
+/** Why a question closes that doesn't wait for an answer any more. */
+const SETTLED = "settled"
 /** Above a question that comes back. */
 const LOST_ANSWER = "Your answer didn't arrive, so the agent still waits."
 /** How often to look whether there are other models to choose from. */
@@ -1453,7 +1456,7 @@ class Native {
     const finish = async (until: number) => {
       seen = until
       await save({ done: true })
-      over.abort()
+      over.abort(SETTLED)
     }
     const take = async (entry: Entry) => {
       const number = entry.number ?? 0
@@ -1503,7 +1506,7 @@ class Native {
           if (!written.has(item.id)) say(out, changeOf(item, forPhones && page), item.id)
           written.set(item.id, Infinity)
         } else if (item.kind !== "question") partOf(item, written, open, emit, page)
-        else if (item.settled) forms.get(item.id)?.abort()
+        else if (item.settled) forms.get(item.id)?.abort(SETTLED)
         else if (!forms.has(item.id)) {
           const settled = new AbortController()
           forms.set(item.id, settled)
@@ -1912,7 +1915,9 @@ async function filledIn(
   const { id } = await form.create({ sessionID: local, title, metadata, fields } as never)
   const at = { sessionID: local, formID: id } as never
   for (;;) {
-    if (over.aborted) return void (await form.cancel(at))
+    // The terminal has to know whether the question still waits.
+    const about = over.reason === SETTLED ? {} : { message: UNANSWERED }
+    if (over.aborted) return void (await form.cancel({ ...(at as object), ...about } as never))
     const { state } = await form.get(at)
     if (state.status !== "pending") return state.status === "answered" ? (state.answer as Record<string, unknown>) : {}
     await sleep(300)

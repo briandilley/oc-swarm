@@ -108,6 +108,11 @@ answer again, and the question comes back. So the plugin gives no notice while O
 settings of our model name the plugin that was loaded, because OpenCode keeps a model while its settings stay the same.
 It would go on asking the one of the plugin that it closed.
 
+OpenCode's form of a question closes before the server has the answer. A list of what waits that comes in between still has the
+question, so the terminal leaves it out for 15 seconds, or until its form opens again. Then it soon asks for a new list, because one
+answer can settle several questions, and only the server knows which. A form that the plugin closes without an answer says so, and
+its question still counts as waiting.
+
 After a restart, OpenCode asks again for each answer that it didn't finish. The plugin then sends the prompt again with
 the ID that comes from the session and the message, and the server takes each ID once. OpenCode also tells its AI to
 continue. That line isn't a prompt of Alex's, so it never leaves.

@@ -1,4 +1,4 @@
-import type { SessionInfo } from "@opencode/client"
+import type { FormState, SessionInfo } from "@opencode/client"
 import type { Context, Destination } from "@opencode/plugin/tui/context"
 import { randomUUID } from "node:crypto"
 import { hostname } from "node:os"
@@ -21,7 +21,7 @@ import { detailsOf } from "./details.ts"
 import { type Dropped, keepWhole, onDrop } from "./drop.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
-import { agentOf, type Asks, folderOf, prepareFolder, PROVIDER, type Start, State } from "./native-session.ts"
+import { agentOf, type Asks, folderOf, prepareFolder, PROVIDER, type Start, State, UNANSWERED } from "./native-session.ts"
 import { aboutStart } from "./new-session.ts"
 import { checkPlace } from "./place.ts"
 import { choosePlan, waits } from "./planned.ts"
@@ -101,6 +101,12 @@ const OFTEN = 5_000
 /** How long a question may take until it opens in OpenCode. */
 const OPENS_WITHIN = 8_000
 const SELDOM = 60_000
+/** How long the server may still name a question after its answer, in milliseconds. That is longer than an answer may take to get
+ * there. If it never does, the question waits again. */
+const ON_ITS_WAY = 15_000
+/** How soon to ask again what waits after an answer, in milliseconds, until the server has it. One answer can be about more than
+ * its own question, and only the server says which. */
+const CATCHES_UP = 1_000
 /** The same while the person waits for something. */
 const LONGEST_WAIT = 15_000
 /** How often to look for machines that the person could set up. */
@@ -175,8 +181,10 @@ export class Swarm {
   private readonly opened = new Set<string>()
   /** The answers on their way, so that no second one can overtake the first. */
   private readonly sending = new Set<string>()
-  /** Grows when questions were settled here. A list from before that is out of date. */
-  private settledTimes = 0
+  /** The questions that just got an answer here, and until when a list that still has them is out of date. */
+  private readonly answered = new Map<string, { until: number; one: Asking | undefined }>()
+  /** Aborted once the server has something new about what waits, or will have it in a moment. */
+  private news = new AbortController()
   /** When the person last used the keyboard. */
   private typed = 0
   /** Whether the person heard that something needs an update. */
@@ -246,9 +254,16 @@ export class Swarm {
     this.link.watchClock(this.stopped.signal)
     const forget = this.context.data.on("form.created", ({ data }) => {
       const { asks } = (data.form.metadata?.swarm ?? {}) as { asks?: Asks }
-      if (asks) this.opened.add(`${asks.remote}/${asks.question}`)
+      if (!asks) return
+      this.opened.add(`${asks.remote}/${asks.question}`)
+      this.asksAgain(asks)
     })
     this.stopped.signal.addEventListener("abort", forget)
+    // Also those of sessions that aren't on the screen, whoever answers them there.
+    for (const what of ["form.replied", "form.cancelled"] as const) {
+      const ended = this.context.data.on(what, ({ data }) => void this.closed(data.sessionID, data.id))
+      this.stopped.signal.addEventListener("abort", ended)
+    }
     void this.tellProblem()
     void load().then(async (account) => this.setOutside(!account && (await isMissing())))
     this.seen = seenIn(this.context)
@@ -382,6 +397,12 @@ export class Swarm {
     const session = route.type === "session" ? this.context.data.session.get(route.sessionID) : undefined
     const start = session?.metadata?.swarm as Start | undefined
     return start && session ? { local: session.id, remote: start.remote, machine: start.machine } : undefined
+  }
+
+  /** The session of OpenCode that is on the screen, also while a page of ours covers it to show a long question. */
+  localHere = () => {
+    const page = this.context.ui.router.current()
+    return (page.type === "plugin" && page.id === ID ? page.data?.local : this.native()?.local) ?? ""
   }
 
   /** Has OpenCode list what the machine of a session can use now, and returns whether that is anything. Without the
@@ -532,6 +553,7 @@ export class Swarm {
       (unread) => this.dialogs.askToRead(this.context, LET_IT, unread),
     )
     this.setHowChanged(this.howChanged() + 1)
+    this.news.abort()
     return done !== undefined
   }
 
@@ -923,7 +945,7 @@ export class Swarm {
       const { keyInput } = this.context.renderer
       keyInput.on("keypress", notice)
       try {
-        const asking = await this.patiently(this.ask((access) => this.look(access)))
+        const asking = this.stillAsking(await this.patiently(this.ask((access) => this.look(access))))
         this.setAsking(asking)
         const [first] = asking
         if (!first) return this.context.ui.toast.show({ message: "No remote agent waits for your answer." })
@@ -957,24 +979,54 @@ export class Swarm {
         },
         NOT_ANSWERED,
       )
-      this.settled(session, (id) => id === question)
+      this.settled({ remote: session, question })
     } finally {
       this.sending.delete(key)
     }
   }
 
-  /** Stops saying that these questions wait, without asking the server first. */
-  settled(session: string, which: (question: string) => boolean) {
-    this.settledTimes += 1
-    this.setAsking(this.asking().filter(({ id, sessionId }) => sessionId !== session || !which(id)))
+  /** Finds out whether a question got an answer when its form closed. OpenCode keeps that for a while. If it doesn't know, such
+   * as after a restart, or if the plugin closed it, only the server knows what waits. */
+  async closed(local: string, form: string) {
+    const at = { sessionID: local, formID: form } as never
+    const found = await this.context.client.session.form.get(at).catch(() => undefined)
+    const { asks } = (found?.metadata?.swarm ?? {}) as { asks?: Asks }
+    if (!found || !asks || !hasAnswer(found.state)) return
+    // It may have come back meanwhile.
+    const isBack = this.formsOf(local)?.some(({ id, metadata }) => {
+      const other = (metadata?.swarm as { asks?: Asks } | undefined)?.asks
+      return id !== form && other?.question === asks.question && other.remote === asks.remote
+    })
+    if (!isBack) this.settled(asks)
   }
+
+  /** Stops saying that a question waits, before the server knows its answer. */
+  private settled({ remote, question }: Asks) {
+    const now = Date.now()
+    for (const [key, { until }] of this.answered) if (until <= now) this.answered.delete(key)
+    const key = `${remote}/${question}`
+    const one = this.asking().find((one) => keyOf(one) === key) ?? this.answered.get(key)?.one
+    this.answered.set(key, { until: now + ON_ITS_WAY, one })
+    this.setAsking(this.stillAsking(this.asking()))
+    this.news.abort()
+  }
+
+  /** A question is there again, such as because its answer got lost. */
+  asksAgain({ remote, question }: Asks) {
+    const key = `${remote}/${question}`
+    const one = this.answered.get(key)?.one
+    this.answered.delete(key)
+    if (one && !this.asking().some((other) => keyOf(other) === key)) this.setAsking([...this.asking(), one])
+  }
+
+  /** Leaves out what has an answer that may still be on its way to the server. */
+  private stillAsking = (asking: Asking[]) =>
+    asking.filter((one) => (this.answered.get(keyOf(one))?.until ?? 0) <= Date.now())
 
   /** Asks what waits. Nothing does for someone who signed out meanwhile. */
   private async look(access: Access, signal?: AbortSignal): Promise<Asking[]> {
-    const before = this.settledTimes
     const asking = await questions(access, signal)
-    if ((await load())?.token !== access.token) return []
-    return before === this.settledTimes ? asking : this.look(access, signal)
+    return (await load())?.token === access.token ? asking : []
   }
 
   /**
@@ -990,7 +1042,11 @@ export class Swarm {
     let nextMachines = 0
     while (!signal.aborted) {
       // First, so that OpenCode can start.
-      await pace.rest(worked, signal)
+      await pace.rest(worked, AbortSignal.any([signal, this.news.signal]))
+      if (this.news.signal.aborted) {
+        this.news = new AbortController()
+        await this.link.rest(CATCHES_UP, signal)
+      }
       const account = await load()
       // Another OpenCode may have signed in or out. A file that can't be read says neither.
       const isOutside = !account && (await isMissing())
@@ -1029,7 +1085,9 @@ export class Swarm {
   }
 
   /** Once for each question, in the way the person chose for OpenCode's own. */
-  private tellAbout(asking: Asking[]) {
+  private tellAbout(all: Asking[]) {
+    const asking = this.stillAsking(all)
+    if (asking.length < all.length) this.news.abort()
     this.setAsking(asking)
     const fresh = asking.filter((one) => !this.told.has(keyOf(one)))
     for (const one of fresh) this.told.add(keyOf(one))
@@ -1597,6 +1655,10 @@ const deviceName = () => hostname().replace(/\.local$/, "")
 const commandFor = ({ again }: Waiting) => (again ? `/${HOW.slash}` : "/swarm")
 
 const isSignedOut = (error: unknown) => error instanceof Problem && error.status === 401
+
+/** Whether a form closed with an answer. Closing it is one too, because that refuses. */
+const hasAnswer = (state: FormState) =>
+  state.status === "answered" ? state.answer.answer !== "read" : state.status === "cancelled" && state.message !== UNANSWERED
 
 /** Names a question among those of all sessions. */
 const keyOf = ({ id, sessionId }: Asking) => `${sessionId}/${id}`

@@ -1630,6 +1630,113 @@ test("nothing says that a remote agent needs an answer once Alex gave it", async
   await terminal.close()
 })
 
+/** Has the terminal hear once more from the server what waits, now. */
+async function hearsWhatWaits() {
+  const letGo = await cable.hold("GET /api/device/questions")
+  letGo()
+  await sleep(500)
+}
+
+test("a list from before Alex's answer doesn't bring the notice back, and the next question still shows", async () => {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  let remote = ""
+  /** Presses a key for the question on the screen. Returns how the answer gets to the server. */
+  const answers = async (key: string) => {
+    await terminal.shows("Allow once")
+    remote = await session.remote()
+    const leaves = cable.hold(`POST /api/device/sessions/${remote}/questions`)
+    await terminal.answer(key)
+    return leaves
+  }
+  // Allowed, and refused with esc. The agent is done long before the terminal asks again.
+  for (const key of ["\r", "\x1b"]) {
+    await terminal.command("$ echo one\nDone")
+    const letGo = await answers(key)
+    await hearsWhatWaits()
+    letGo()
+    await terminal.neverShows("needs your answer", becomes(remote, "idle").then(() => sleep(6_000)))
+  }
+
+  await terminal.command("$ echo first ‖ echo second")
+  const waiting = async () =>
+    (await questions(JSON.parse(await readFile(laptop.account, "utf8")))).filter(({ sessionId }) => sessionId === remote).length
+  await until("both questions", async () => (await waiting()) === 2)
+  const letGo = await answers("\r")
+  await terminal.command("/new")
+  await hearsWhatWaits()
+  assert.equal(await waiting(), 2)
+  await terminal.shows("A remote agent needs your answer")
+  letGo()
+  await terminal.close()
+})
+
+test("the notice stays if a question closes without an answer, and comes back if the answer never arrives", async () => {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await terminal.command("$ echo one\nDone")
+  await terminal.shows("Allow once")
+  const remote = await session.remote()
+  await hearsWhatWaits()
+  // Alex only looks at something else.
+  await terminal.control("x")
+  await terminal.type("n")
+  await terminal.shows("A remote agent needs your answer")
+  await terminal.control("y")
+  await terminal.shows("Allow once")
+
+  // It leaves, and never gets there.
+  const leaves = cable.hold(`POST /api/device/sessions/${remote}/questions`)
+  await terminal.answer("\r")
+  await leaves
+  await terminal.command("/new")
+  await terminal.hides("needs your answer")
+  await hearsWhatWaits()
+  assert.doesNotMatch(terminal.line(), /needs your answer/)
+  await terminal.shows("A remote agent needs your answer", 40_000)
+  await terminal.control("y")
+  await terminal.shows(/Your answer didn't arrive, so the agent still waits\. .*Allow once/)
+  await terminal.answer("\r")
+  await session.ends("Agent: [shell one\n] | Done")
+  await terminal.close()
+})
+
+test("once an agent works without asking, only what still needs Alex waits, also of several questions", async () => {
+  swarm.database("DELETE FROM read_warnings")
+  const session = await onMachine()
+  const terminal = await laptop.opencode()
+  await terminal.shows("ctrl+p commands")
+  await session.send("$ echo first ‖ echo second ‖ echo third")
+  const form = await session.form()
+  const remote = await session.remote()
+  const { question } = form.metadata.swarm.asks as { question: string }
+  const waiting = async () =>
+    (await questions(JSON.parse(await readFile(laptop.account, "utf8")))).filter(({ sessionId }) => sessionId === remote).map(({ id }) => id)
+  await until("all questions", async () => (await waiting()).length === 3)
+  // As one about a tool that Alex shares. The setting doesn't answer those.
+  const shared = (await waiting()).find((id) => id !== question)!
+  swarm.database(`UPDATE session_questions SET device = (SELECT id FROM sign_ins LIMIT 1) WHERE id = '${shared}'`)
+  await terminal.shows("Remote agents wait for 3 answers")
+
+  // From another app. It says what that means first, and the question waits until Alex agrees.
+  const reply = (id: string, answer: object) => api("POST", `${session.at}/form/${id}/reply`, { answer })
+  await reply(form.id, { answer: "all" })
+  const confirm = await until("what it means", async () => {
+    const now = await session.form()
+    return now.id !== form.id && now
+  })
+  // Soon after a list, so that the next usual one is far away.
+  await hearsWhatWaits()
+  await reply(confirm.id, { how: "without" })
+  await terminal.shows(/A remote agent needs your answer: /, 4_000)
+  assert.deepEqual(await waiting(), [shared])
+  await sleep(6_000)
+  await terminal.shows(/A remote agent needs your answer: /, 100)
+  await terminal.close()
+  // Nothing else would end it, because no tool waits for it.
+  swarm.database(`UPDATE session_questions SET device = NULL WHERE id = '${shared}'`)
+})
+
 test("ctrl+b leaves a remote agent alone, although OpenCode offers it", async () => {
   const session = await onMachine()
   const terminal = await laptop.opencode("project", "--session", session.id)

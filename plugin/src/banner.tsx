@@ -11,19 +11,23 @@ import { titleOf } from "./text.ts"
 export function Banner(props: { swarm: Swarm }) {
   const { swarm } = props
   const context = usePlugin()
-  // OpenCode's own form sends the answer to the plugin's other part, so the list here would only hear of it later.
-  const forms = () => {
-    const { local = "" } = swarm.native() ?? {}
-    return { local, open: [...(swarm.formsOf(local) ?? [])] }
-  }
+  const formsIn = (local: string) => ({ local, open: [...(swarm.formsOf(local) ?? [])] })
+  const forms = () => formsIn(swarm.native()?.local ?? "")
+  // OpenCode's own form sends the answer to the plugin's other part, so the list here would only hear of it later. OpenCode 2.6.7
+  // has no event for a form that a plugin made or closed, but its list of them is right.
   createEffect(
-    on(forms, (now, before) => {
-      if (before?.local !== now.local) return
-      for (const { id, metadata } of before.open) {
-        const { asks } = (metadata?.swarm ?? {}) as { asks?: Asks }
-        if (asks && !now.open.some((one) => one.id === id)) swarm.settled(asks.remote, (question) => question === asks.question)
-      }
-    }),
+    on(
+      () => formsIn(swarm.localHere()),
+      (now, before) => {
+        if (before?.local !== now.local) return
+        const isIn = (all: typeof now.open, id: string) => all.some((one) => one.id === id)
+        for (const { id } of before.open) if (!isIn(now.open, id)) void swarm.closed(now.local, id)
+        for (const { id, metadata } of now.open) {
+          const { asks } = (metadata?.swarm ?? {}) as { asks?: Asks }
+          if (asks && !isIn(before.open, id)) swarm.asksAgain(asks)
+        }
+      },
+    ),
   )
   /** OpenCode shows it instead of the prompt, so it waits while someone types there. */
   const isHeld = () => {
