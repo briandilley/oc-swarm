@@ -829,7 +829,7 @@ flowchart LR
 - `app.rs` makes a bot's app at GitHub, also with a link for the owner of an organization, and finds out who the bot's owner is there.
 - `rights.rs` asks GitHub what the bot's owner may do, and only then gives out a login. Nothing else can.
 - `code.rs` has the tools `open_repository`, `pull_request` and `merge_pull_request`, and what `git` in its sandboxes may do.
-- `merging.rs` asks a thread before each merge, and merges after the click. `bot_merges` has what waits, each for one commit, and the last answer.
+- `merging.rs` asks a thread before each merge, and merges after the click. `bot_merges` has what waits, each for one commit, and the last answer until the thread has heard it.
 - `limits.rs` has the daily limits. The view `bot_today` says what each bot and channel used. `bot_spent` keeps the tokens of deleted sessions and which warnings a thread heard.
 - `plans.rs` keeps an owner's own Claude or ChatGPT plan away from everyone else.
 - `owned.rs` lets owners use the sessions of their bots, from OpenCode or a browser. `bot_written` keeps what they wrote until the thread shows it, and `bot_told_of_owner` who heard that they can read along.

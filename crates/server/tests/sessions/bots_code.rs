@@ -651,3 +651,61 @@ async fn a_yes_merges_if_github_and_the_owner_still_allow_it() {
     assert!(heard.contains("is merged already"), "{heard}");
     assert!(!heard.contains("ghs_SECRET"), "{heard}");
 }
+
+#[tokio::test]
+async fn whoever_may_not_merge_any_more_does_not_and_a_thread_always_hears_of_a_merge() {
+    let (mut bot, github, shop, _) = with_github().await;
+    github.install(true);
+    let thread = with_pull_request(&bot, shop).await;
+    bot.code("merge").await;
+    let is_merged = || github.lock().pull_requests[0]["merged"] == true;
+
+    // GitHub refuses again and again, so there is time to take it from Alex, but not from the bot.
+    let not_yet = (StatusCode::METHOD_NOT_ALLOWED, "Not mergeable yet");
+    github.lock().refusals = vec![not_yet; 3];
+    press(&bot, &thread, "Merge").await;
+    while github.lock().refusals.len() == 3 {
+        sleep(Duration::from_millis(50)).await;
+    }
+    let rights = json!({ "mayAllow": true, "mayMerge": false });
+    bot.guest("channel", GENERAL, rights).await;
+    let why = "allowed it. They can't do that any more.";
+    bot.slack.wait_for_state(GENERAL, &thread, why).await;
+    assert!(!is_merged());
+    bot.turn_on(GENERAL).await;
+
+    // The server ends while it tries, and nobody knows what GitHub did last.
+    github.lock().refusals = vec![not_yet; 3];
+    press(&bot, &thread, "Merge").await;
+    while github.lock().refusals.len() == 3 {
+        sleep(Duration::from_millis(50)).await;
+    }
+    bot.place.home.restart_server().await;
+    let why = "but my server restarted meanwhile. Look there whether it is merged.";
+    bot.slack.wait_for_state(GENERAL, &thread, why).await;
+    assert!(!is_merged());
+
+    // Slack takes no change of a message, and the server ends before it could say it in another way.
+    github.lock().refusals = Vec::new();
+    bot.slack.break_down(Some("chat.update"));
+    press(&bot, &thread, "Merge").await;
+    let unsaid = "bot_merges WHERE unsaid IS NOT NULL AND answered_at IS NOT NULL";
+    let is_noted = async {
+        while bot.place.home.database.count(unsaid).await == "0" {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), is_noted).await.unwrap();
+    assert!(is_merged());
+    bot.place.home.restart_server().await;
+    let by = format!("{MERGED} <@UALEX> allowed it.");
+    bot.slack.wait_for_state(GENERAL, &thread, &by).await;
+    let states = bot.slack.states(GENERAL, &thread);
+    assert_eq!(states.iter().filter(|one| **one == by).count(), 1);
+    let is_said = async {
+        while bot.place.home.database.count(unsaid).await != "0" {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), is_said).await.unwrap();
+}

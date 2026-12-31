@@ -913,18 +913,31 @@ impl Sessions {
         .fetch_all(&self.pool)
         .await?;
         for (id, machine, host) in all {
-            let mut change = self.pool.begin().await?;
-            without_asking::hold_machine(&mut change, machine).await?;
-            if !lock_session(&mut change, id).await? {
-                continue;
+            // The others don't wait for this one.
+            if let Err(error) = self.follow_bot(id, machine, host).await {
+                tracing::warn!(%error, "can't change whether a session of a bot works without asking");
             }
-            let added = without_asking::follow_bot(&mut change, id).await?;
-            usage::wait(&mut change, id).await?;
-            change.commit().await?;
-            self.agents.live().tell(id, added);
-            if let Some(host) = host {
-                self.agents.look(host).await?;
-            }
+        }
+        Ok(())
+    }
+
+    async fn follow_bot(
+        &self,
+        id: Uuid,
+        machine: Option<Uuid>,
+        host: Option<Uuid>,
+    ) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        without_asking::hold_machine(&mut change, machine).await?;
+        if !lock_session(&mut change, id).await? {
+            return Ok(());
+        }
+        let added = without_asking::follow_bot(&mut change, id).await?;
+        usage::wait(&mut change, id).await?;
+        change.commit().await?;
+        self.agents.live().tell(id, added);
+        if let Some(host) = host {
+            self.agents.look(host).await?;
         }
         Ok(())
     }

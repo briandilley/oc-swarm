@@ -9,6 +9,7 @@ use uuid::Uuid;
 use super::{
     Bot, Bots, note,
     service::{Click, Content, Failure, Place},
+    threads::warn,
     words::{self, Asked},
 };
 use crate::sessions::{Answer, Unanswered};
@@ -141,7 +142,13 @@ impl Bots {
     /// Answers what needs nobody, for example since the owner of a bot changed its rules. Asks nothing
     /// of any service.
     pub(super) async fn answer_all(&self) -> anyhow::Result<()> {
-        self.sessions.follow_bots().await?;
+        // One that fails doesn't hold up the others.
+        if let Err(error) = self.sessions.follow_bots().await {
+            warn(
+                &error.into(),
+                "can't look for bots that work without asking",
+            );
+        }
         let asking: Vec<Uuid> = sqlx::query_scalar(
             "SELECT DISTINCT b.id FROM bots b JOIN sessions s ON s.owner_id = b.id
                  JOIN session_questions q ON q.session_id = s.id WHERE q.answer IS NULL",
@@ -149,18 +156,27 @@ impl Bots {
         .fetch_all(&self.pool)
         .await?;
         for bot in asking {
-            let (Some(user), Some(rules)) = (self.user(bot).await?, self.rules(bot).await?) else {
+            if let Err(error) = self.answer_by_rules(bot).await {
+                warn(&error, "can't answer what the agents of a bot ask");
+            }
+        }
+        Ok(())
+    }
+
+    async fn answer_by_rules(&self, bot: Uuid) -> anyhow::Result<()> {
+        let (Some(user), Some(rules)) = (self.user(bot).await?, self.rules(bot).await?) else {
+            return Ok(());
+        };
+        for one in self.sessions.unanswered(&user, None).await? {
+            let Decision::Now(answer, reason) = rules.decide(&one) else {
                 continue;
             };
-            for one in self.sessions.unanswered(&user, None).await? {
-                let Decision::Now(answer, reason) = rules.decide(&one) else {
-                    continue;
-                };
-                let sessions = &self.sessions;
-                let answered = sessions.answer(&user, one.session, &one.id, answer, reason);
+            let sessions = &self.sessions;
+            let answered = sessions.answer(&user, one.session, &one.id, answer, reason);
+            match answered.await {
                 // The agent may not wait for it any more.
-                _ = answered.await?;
-                self.happened.notify_one();
+                Ok(_) => self.happened.notify_one(),
+                Err(error) => warn(&error.into(), "can't answer what an agent of a bot asks"),
             }
         }
         Ok(())
@@ -284,7 +300,7 @@ impl Bots {
                     Some(asked) => asked.ended(one.id, words),
                     None => Content::status(words),
                 };
-                self.change_message(bot, place, message, &content).await?;
+                self.changes(bot, place, message, &content).await?;
             }
             sqlx::query("DELETE FROM bot_questions WHERE id = $1")
                 .bind(one.id)

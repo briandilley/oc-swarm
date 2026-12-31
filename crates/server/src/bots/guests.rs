@@ -15,6 +15,9 @@ use super::{
 use crate::hosts::Saved;
 
 const MOST_GUESTS: i64 = 200;
+/// The service didn't say who someone is.
+pub(super) const UNKNOWN: &str =
+    "I can't find out right now whether you may do this. Try again shortly.";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -318,8 +321,6 @@ impl Bots {
         who: &str,
         place: &Place,
     ) -> anyhow::Result<Result<LetIn, &'static str>> {
-        const UNKNOWN: &str =
-            "I can't find out right now whether you may do this. Try again shortly.";
         const NOT_YOU: &str = "You can't do this. My owner decides who can.";
         let direct: Option<bool> = sqlx::query_scalar(
             "SELECT direct FROM bot_threads WHERE bot = $1 AND channel = $2 AND thread = $3",
