@@ -542,7 +542,10 @@ export class Swarm {
       server.on("error", () => {})
       const say = (answer: object) => server.write(`${JSON.stringify(answer)}\n`)
       const last = (answer: object) => server.end(`${JSON.stringify(answer)}\n`)
-      createInterface({ input: server }).once("line", (line) => {
+      const lines = createInterface({ input: server })
+      // It passes on every error of the connection. The server may be gone by the time that this answers.
+      lines.on("error", () => {})
+      lines.once("line", (line) => {
         const asked = JSON.parse(line)
         switch (asked.ask) {
           case "signIn":
