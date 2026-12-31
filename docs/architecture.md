@@ -315,6 +315,9 @@ sequenceDiagram
   way, without the first step.
 - The server never saves or logs contents or names. It reads the next part only once the browser
   took the last one.
+- Only a folder's listing, a file that is shown and the changes of a session are in memory as a
+  whole. Each has a limit, and `places.rs` limits how many of them each person gets at the same
+  time. The next one waits for its turn.
 - Whatever watches a person's access, in `lasting.rs`, also ends their downloads and uploads.
 - The page shows text as text and only certain pictures. Nothing from a sandbox opens as a page on
   the server's address. See [ADR 0029](adr/0029-files-pass-through-the-server.md).

@@ -14,12 +14,13 @@ use uuid::Uuid;
 
 use super::{
     App, Problem,
+    files::large,
     request::{Body, FromDevice, Ids},
     sandboxes::as_they_happen,
 };
 use crate::{
     agent_text::Told,
-    agents::{Agents, Changes},
+    agents::Agents,
     comeback,
     identity::SignedIn,
     lasting::Lasting,
@@ -392,8 +393,9 @@ pub async fn changes(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
-) -> Result<Json<Changes>, Problem> {
-    Ok(Json(sessions.changes(&by, id).await??))
+) -> Result<Response, Problem> {
+    let (changes, places) = sessions.changes(&by, id).await??;
+    large(&changes, places)
 }
 
 #[derive(Deserialize)]

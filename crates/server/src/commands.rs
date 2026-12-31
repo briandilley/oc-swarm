@@ -13,6 +13,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::{
+    files::visible,
     hosts::Hosts,
     identity::SignedIn,
     sandboxes::{Denied, Sandboxes},
@@ -26,6 +27,30 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 pub const LOST_HOST: &str = "The connection to this machine was lost. Try again.";
 const SILENT: &str = "This machine isn't answering.";
 pub const LOST: &str = "The connection to the sandbox was lost, so the command was stopped.";
+
+/// In characters.
+const LONGEST_PROBLEM: usize = 300;
+const LONGEST_FROM_WORKER: usize = 1000;
+
+/// What a helper says went wrong, for people, the log and the database. Any program in a sandbox may
+/// have written it.
+pub fn short(problem: &str) -> String {
+    start_of(problem, LONGEST_PROBLEM)
+}
+
+/// The same for what the worker itself says. Errors of other programs in there can have several lines,
+/// which become one.
+fn from_worker(problem: &str) -> String {
+    start_of(
+        &problem.replace(['\r', '\n', '\t'], " "),
+        LONGEST_FROM_WORKER,
+    )
+}
+
+fn start_of(problem: &str, most: usize) -> String {
+    let start: String = problem.chars().take(most).collect();
+    visible(start.as_bytes())
+}
 
 /// A running command. Dropping it stops the command and everything it started.
 pub struct Command(Stream);
@@ -47,9 +72,7 @@ impl Command {
             Some(helper_reply::Body::Stdout(bytes)) => Event::Stdout(bytes),
             Some(helper_reply::Body::Stderr(bytes)) => Event::Stderr(bytes),
             Some(helper_reply::Body::Exit(code)) => Event::Exit(code),
-            Some(helper_reply::Body::Problem(problem)) => {
-                Event::Problem(problem.chars().take(300).collect())
-            }
+            Some(helper_reply::Body::Problem(problem)) => Event::Problem(short(&problem)),
             _ => Event::Lost,
         }
     }
@@ -210,7 +233,8 @@ impl Hosts {
         };
         match timeout(OPEN_TIMEOUT, start).await {
             Ok(Ok(problem)) if problem.is_empty() => Ok(stream),
-            Ok(Ok(problem)) => Err(problem),
+            // From the worker itself, which may have more to explain.
+            Ok(Ok(problem)) => Err(from_worker(&problem)),
             Ok(Err(_)) => Err(LOST_HOST.into()),
             Err(_) => Err(silent.into()),
         }
@@ -244,10 +268,29 @@ pub async fn only_answer(
 ) -> Result<helper_reply::Body, String> {
     match timeout(ANSWER_TIMEOUT, answer).await {
         Ok(Ok(HelperReply { body: Some(body) })) => match body {
-            helper_reply::Body::Problem(problem) => Err(problem.chars().take(300).collect()),
+            helper_reply::Body::Problem(problem) => Err(short(&problem)),
             body => Ok(body),
         },
         Ok(_) => Err(LOST_HOST.into()),
         Err(_) => Err(SILENT.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_problem_that_a_helper_names_is_short() {
+        let said = short(&format!("no\0 room\n{}", "x".repeat(100_000)));
+        assert!(said.starts_with("no[U+0000] room[U+000A]xxx"), "{said}");
+        assert!(said.len() < 350);
+    }
+
+    #[test]
+    fn a_workers_explanation_is_one_line() {
+        let said = from_worker("Node can't start:\nno room\u{202e}");
+        assert_eq!(said, "Node can't start: no room[U+202E]");
+        assert_eq!(from_worker(&"x".repeat(2000)).len(), LONGEST_FROM_WORKER);
     }
 }

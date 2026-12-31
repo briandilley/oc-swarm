@@ -46,6 +46,7 @@ mod password;
 mod people;
 mod phones;
 mod picture;
+mod places;
 mod plans;
 mod ports;
 mod previews;
