@@ -8,6 +8,7 @@ pub mod browser;
 pub mod builder;
 pub mod building;
 pub mod commands;
+pub mod discord;
 pub mod git;
 pub mod github;
 pub mod home;
