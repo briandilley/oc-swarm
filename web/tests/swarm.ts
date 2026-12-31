@@ -309,7 +309,10 @@ export class Swarm {
       const last = messages.findLastIndex(isPrompt)
       const done = messages.slice(last).filter((message: { role: string }) => message.role === "tool").length
       const { content } = messages[last]
-      const all: string[] = (typeof content === "string" ? content : content[0].text).split("\n")
+      const text: string[] = (typeof content === "string" ? content : content[0].text).split("\n")
+      // What people write to a bot is quoted, below who it was.
+      const quoted = text.findLastIndex((line) => /^\[.* wrote\]$/.test(line)) + 1
+      const all = quoted ? text.slice(quoted).map((line) => line.replace(/^> ?/, "")) : text
       // OpenCode writes something above what another agent should do.
       const lines = all.slice(Math.max(0, all.findIndex((line) => /^[$&@] /.test(line))))
       const whole: string = tools ? (lines[done] ?? "Nothing left") : this.title

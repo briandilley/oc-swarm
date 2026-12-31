@@ -3,22 +3,24 @@ import type { PanelInput } from "@opencode/plugin/tui/context"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, Show } from "solid-js"
 
+import { titleWithBot } from "./bots.ts"
 import { Keys, Lost, Notice, useCurrent, useTone } from "./parts.tsx"
-import { sessions } from "./server.ts"
+import type { Session } from "./server.ts"
 import { stateOf } from "./state.ts"
 import type { Swarm } from "./swarm.ts"
-import { titleOf } from "./text.ts"
 
-/** The person's remote sessions, on a page of its own or next to a local session. */
+/** The person's remote sessions and those of their bots, on a page of its own or next to a local session. */
 export function Sessions(props: { swarm: Swarm; panel?: PanelInput }) {
   const { swarm } = props
   const context = usePlugin()
   const tone = useTone()
-  const { current } = useCurrent(swarm.link, () => swarm.ask(sessions), 5, swarm.known)
+  const { current } = useCurrent(swarm.link, swarm.every, 5, swarm.known)
   const [chosen, setChosen] = createSignal(swarm.latest)
   let list: ScrollBoxRenderable | undefined
 
-  const all = () => current.value ?? []
+  const own = () => current.value?.own ?? []
+  const all = (): Session[] => [...own(), ...(current.value?.ofBots.sessions ?? [])]
+  const mayNotUse = () => current.value?.ofBots.hasBots && !current.value.ofBots.mayUse
   const index = () => Math.max(0, all().findIndex(({ id }) => id === chosen()))
   const move = (by: number) => {
     const next = all()[Math.min(Math.max(index() + by, 0), all().length - 1)]
@@ -68,27 +70,37 @@ export function Sessions(props: { swarm: Swarm; panel?: PanelInput }) {
         <scrollbox ref={(it) => (list = it)} flexGrow={1} focusable={false}>
           <For each={all()}>
             {(session, at) => (
-              <box
-                id={session.id}
-                flexDirection="column"
-                paddingX={1}
-                backgroundColor={at() === index() ? context.theme.background.raised.high : undefined}
-                onMouseUp={() => {
-                  setChosen(session.id)
-                  open()
-                }}
-              >
-                <text fg={context.theme.text.base} wrapMode="none" truncate height={1}>
-                  {titleOf(session)}
-                </text>
-                <text fg={context.theme.text.muted} wrapMode="none" truncate height={1}>
-                  <span style={{ fg: tone(stateOf(session).tone) }}>● {stateOf(session).label}</span> · {session.machineName}
-                  {session.withoutAsking && !session.endedBecause ? " · without asking" : ""}
-                </text>
-              </box>
+              <>
+                <Show when={at() === own().length}>
+                  <text fg={context.theme.text.muted} paddingLeft={1} paddingTop={at() ? 1 : 0}>
+                    Sessions of your bots
+                  </text>
+                </Show>
+                <box
+                  id={session.id}
+                  flexDirection="column"
+                  paddingX={1}
+                  backgroundColor={at() === index() ? context.theme.background.raised.high : undefined}
+                  onMouseUp={() => {
+                    setChosen(session.id)
+                    open()
+                  }}
+                >
+                  <text fg={context.theme.text.base} wrapMode="none" truncate height={1}>
+                    {titleWithBot(session)}
+                  </text>
+                  <text fg={context.theme.text.muted} wrapMode="none" truncate height={1}>
+                    <span style={{ fg: tone(stateOf(session).tone) }}>● {stateOf(session).label}</span> · {session.machineName}
+                    {session.withoutAsking && !session.endedBecause && !session.bot ? " · without asking" : ""}
+                  </text>
+                </box>
+              </>
             )}
           </For>
         </scrollbox>
+      </Show>
+      <Show when={mayNotUse()}>
+        <text fg={context.theme.text.muted}>To see the sessions of your bots here too, run /swarm and approve this device again.</text>
       </Show>
       <Keys
         keys={[

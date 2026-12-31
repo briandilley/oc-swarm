@@ -7,6 +7,8 @@ A **session** is a conversation with one agent. It works in a **sandbox** of you
 **To write code, use [OpenCode](opencode.md).** The web page has the same sessions, for when you're on your phone or away from your
 computer, and it's where you look after your sandboxes. This guide explains both.
 
+If you have a [bot](bots.md#follow-its-work-from-opencode), **Sessions** also has **Sessions of your bots**, below your own.
+
 ## Your sandbox on a machine
 
 **Set up your machines** on the first page lists every machine that you may use. Choose one or more

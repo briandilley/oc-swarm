@@ -251,7 +251,8 @@ export default Plugin.define({
               palette: true,
               slash: { name: "models" },
               run: () => {
-                const { local } = swarm.native()!
+                const { local, bot } = swarm.native()!
+                if (bot) return void swarm.changeModel()
                 choice.begin(local)
                 void swarm.refreshModels(local).catch(() => {})
                 // OpenCode's own list opens then.

@@ -136,4 +136,15 @@ const EMPTY: Story = {
   ],
 }
 
-export const STORIES = { FLAKY, CHARTS, SENSORS, FROST, PLAN, HUMIDITY, SHOW_HUMIDITY, EMPTY }
+/** In Slack, where someone asks Riley's bot. */
+const THREAD: Story = {
+  prompt: "The sensor by the door has sent nothing since this morning. What can I check before I climb up there?",
+  title: "Silent sensor by the door",
+  replies: [
+    {
+      says: "Check these from below first:\n\n1. Is its light on? If not, the battery is empty.\n2. Does the sensor beside it still send? If neither does, restart the receiver.\n\nIf the light is on and the other one sends, pair this sensor again: hold its button until the light blinks.",
+    },
+  ],
+}
+
+export const STORIES = { FLAKY, CHARTS, SENSORS, FROST, PLAN, HUMIDITY, SHOW_HUMIDITY, EMPTY, THREAD }

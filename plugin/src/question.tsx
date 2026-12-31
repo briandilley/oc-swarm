@@ -43,7 +43,7 @@ export function QuestionView(props: {
   const open = () => ready() && !props.question.settled && !props.question.unknown && !answered() && !over() && !props.unsure
 
   // Shared tools ask either way.
-  const mayAllowAll = () => !props.question.shared && props.session?.mayWorkWithoutAsking === true
+  const mayAllowAll = () => !props.question.shared && !props.session?.bot && props.session?.mayWorkWithoutAsking === true
 
   const send = (answer: Answer, reason: string) =>
     during(async () => {

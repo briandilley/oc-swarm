@@ -165,6 +165,7 @@ const standIn = (handle: RequestListener) =>
     response.setHeader("swarm-device-version", VERSION)
     // The plugin asks for these at any time.
     if (request.url === "/api/device/shared-models") return void response.end("[]")
+    if (request.url === "/api/device/bots/sessions") return void response.end('{"mayUse":true,"hasBots":false,"sessions":[]}')
     handle(request, response)
   })
 

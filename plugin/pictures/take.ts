@@ -13,6 +13,8 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
+import { addBot } from "../../web/tests/a-bot.ts"
+import { Slack } from "../../web/tests/slack.ts"
 import { Swarm } from "../../web/tests/swarm.ts"
 import { agentOf } from "../src/native-session.ts"
 import { type Access, aiConnections, machines, progress, start } from "../src/server.ts"
@@ -44,6 +46,7 @@ const folder = await mkdtemp(join(tmpdir(), "swarm-pictures-"))
 const servers: Server[] = []
 const computers: Computer[] = []
 let swarm: Swarm
+const slack = await Slack.start()
 /** Nothing until it runs. */
 let stopSwarm = async () => {}
 const git = (at: string, ...args: string[]) => {
@@ -126,7 +129,7 @@ async function laptop(repository: string, localAi: number) {
   })
   await writeFile(join(computer.home, ".config/opencode/cli.json"), JSON.stringify({ attention: { notifications: false } }))
   const started = await start({ server: swarm.url }, "laptop")
-  await riley("POST", "/device-requests/answer", { code: started.code, approve: true })
+  await riley("POST", "/device-requests/answer", { code: started.code, approve: true, page: 11 })
   const answer = await progress({ server: swarm.url }, started.secret)
   assert.ok(answer.state === "approved")
   await mkdir(dirname(computer.account), { recursive: true, mode: 0o700 })
@@ -197,7 +200,10 @@ async function setUp(localAi: number) {
   stopSwarm = () => swarm.stop()
   swarm.askModel = (_path, body, response) => void ai.answer(body, response)
   await alex("POST", new URL(swarm.setupLink).pathname, { username: "alex", password: PASSWORD })
+  // Now, because the first start prints the link for that.
+  await swarm.restart({ SWARM_TEST_SLACK: slack.address })
   const { id: person } = await alex("POST", "/people", { username: "riley" })
+  await alex("PATCH", `/people/${person}`, { mayHaveBots: true })
   const { link } = await alex("POST", `/people/${person}/link`)
   await riley("POST", new URL(link).pathname, { username: "", password: PASSWORD })
 
@@ -431,11 +437,30 @@ try {
   await usage.take("opencode-usage")
   await usage.save()
   await first.closeAll()
+
+  // A thread of Riley's bot.
+  await addBot(swarm!, slack, riley, ids[TOWER]!, QWEN)
+  swarm!.database("UPDATE ai_connections SET address = 'http://ai.test/v1' WHERE name = 'Key for Fern'")
+  const thread = slack.write("U1", `<@UBOT> ${STORIES.THREAD.prompt}`, { channel: "C1" })
+  await until("the answer in the thread", () => slack.in(thread).some((text) => text.includes("Check these from below first")))
+  const bot = new Scene("bot", first)
+  await bot.ready()
+  await bot.terminal.command("/swarm")
+  await bot.terminal.shows("Remote sessions")
+  await bot.terminal.type("Fern")
+  await bot.terminal.shows(`Fern: ${STORIES.THREAD.title}`)
+  await bot.terminal.enter()
+  await bot.terminal.shows("until the light blinks")
+  await bot.terminal.shows("Everyone in the Slack thread reads what you write here.")
+  await bot.take("opencode-bot")
+  await bot.save()
+  await first.closeAll()
   assert.deepEqual(ai.unknown, [])
 } finally {
   if (ai.unknown.length) console.error("The AI didn't know:", ai.unknown)
   for (const computer of computers) await computer.stop().catch(console.error)
   await stopSwarm()
+  await slack.stop()
   for (const server of servers) {
     server.closeAllConnections()
     server.close()

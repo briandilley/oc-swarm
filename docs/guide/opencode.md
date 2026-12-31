@@ -75,6 +75,8 @@ web page.
 **Or choose a session to go on with it.** Either way it opens as a normal session of OpenCode, in a tab of its own, with everything
 that happened so far. `/new` starts a local one again.
 
+If you have a [bot](bots.md#follow-its-work-from-opencode), its sessions are below yours. Others read what you write there.
+
 ![A remote session, with a question of its agent](../pictures/opencode-session.png)
 
 Type what the agent should do. Its reply and the tools it uses appear as they happen, and Esc twice stops it. A prompt that

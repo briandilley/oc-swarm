@@ -10,6 +10,7 @@ import { openAccounts, signInThere } from "./accounts.ts"
 import { openGitHub } from "./github.ts"
 import { type Account, forget, isMissing, load, prepare, save } from "./account.ts"
 import { allow } from "./allowed.ts"
+import { type OfBot, ON_ITS_PAGE, pathOfBot, titleWithBot } from "./bots.ts"
 import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
 import { partsOf, whyFixed } from "./change-model.ts"
@@ -24,7 +25,7 @@ import { detailsOf } from "./details.ts"
 import { type Dropped, keepWhole, onDrop } from "./drop.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
-import { agentOf, type Asks, folderOf, prepareFolder, PROVIDER, type Start, State, UNANSWERED } from "./native-session.ts"
+import { agentOf, type Asks, folderOf, prepareFolder, PROVIDER, type Start, State, stillAsks, UNANSWERED } from "./native-session.ts"
 import { aboutStart } from "./new-session.ts"
 import { checkPlace } from "./place.ts"
 import { choosePlan, waits } from "./planned.ts"
@@ -58,6 +59,7 @@ import {
   needsApproval,
   newSessions,
   NO_PLANS,
+  type OfBots,
   type NewConnection,
   parseAddress,
   type Plan,
@@ -70,6 +72,7 @@ import {
   type Session,
   session,
   sessions,
+  sessionsOfBots,
   signOut,
   start,
   type Started,
@@ -139,6 +142,7 @@ const SHORTEST_TITLE = 20
 const HEARS_WITHIN = 5_000
 /** While the person searches, OpenCode shows this where the state was. */
 const REMOTE = "Remote sessions"
+const OF_BOTS = "Sessions of your bots"
 const EMPTY_FOLDER: Repository = { address: "", branch: "" }
 /** What a session uses, or used last. The first one is suggested. */
 type Used = Pick<Session, "aiConnectionId" | "model">
@@ -147,6 +151,9 @@ const NEW_KEY: Choice = { id: "", name: "" }
 
 /** Where a new session can work: one of the person's sandboxes, or a machine without any. */
 type Place = { machine: Machine; id?: string; name?: string; direct?: boolean; unavailable?: string | null }
+
+/** The person's own sessions, and those of their bots. */
+export type Every = { own: Session[]; ofBots: OfBots }
 
 /** A code that waits for the person to approve it in their browser. */
 type Waiting = Started & Server & {
@@ -178,7 +185,7 @@ export class Swarm {
   /** Where the person was before one of our pages. */
   private before: Destination = { type: "home" }
   /** The sessions as they were last, to have something to show at once. */
-  known: Session[] = []
+  known: Every | undefined
   /** The remote session that was opened last. */
   latest = ""
   /** Where the person is signed in. */
@@ -339,27 +346,30 @@ export class Swarm {
   }
 
   /** Lets the person choose a machine or a remote session, and opens it as a session of OpenCode. */
-  private async pick() {
+  private async pick(): Promise<void> {
     // The other part of the plugin may still start, or never does.
     const missing = await this.patiently(this.problemHere(), "Looking whether remote sessions can open here…")
     if (missing) return this.openOnWeb("/sessions", missing)
-    const [all, earlier] = await this.patiently(Promise.all([this.ask(machines), this.ask(sessions)]))
-    if (!all.length && !earlier.length) return this.tell(...NO_MACHINES)
+    const [all, { own: earlier, ofBots }] = await this.patiently(Promise.all([this.ask(machines), this.every()]))
+    if (!all.length && !earlier.length && !ofBots.hasBots) return this.tell(...NO_MACHINES)
     const waits = (one: Session) => stateOf(one).tone === "warning"
     const { dialog } = this.context.ui
     const row = (one: Session) => {
       const { label } = stateOf(one)
+      // Its thread calls people already, so what a bot asks stays with its other sessions.
+      const category = one.bot ? OF_BOTS : waits(one) ? "Needs you" : REMOTE
       // OpenCode would cut off what comes after a long title.
-      const room = ROW - one.machineName.length - Math.max(label.length, REMOTE.length) - 2
+      const room = ROW - one.machineName.length - Math.max(label.length, (one.bot ? OF_BOTS : REMOTE).length) - 2
       return {
-        title: shortened(titleOf(one), Math.max(room, SHORTEST_TITLE)),
+        title: shortened(titleWithBot(one), Math.max(room, SHORTEST_TITLE)),
         value: { session: one },
         description: one.machineName,
         footer: label,
-        category: waits(one) ? "Needs you" : REMOTE,
+        category,
       }
     }
-    const choice = dialog.select<{ session: Session } | Place>({
+    const approve = { title: "Approve this device again", value: "approve" as const, description: "to use them here", category: OF_BOTS }
+    const choice = dialog.select<{ session: Session } | Place | "approve">({
       title: "Remote agents",
       placeholder: "Search machines and sessions",
       options: [
@@ -375,11 +385,14 @@ export class Swarm {
           })
         }),
         ...earlier.filter((one) => !waits(one)).map(row),
+        ...ofBots.sessions.map(row),
+        ...(ofBots.hasBots && !ofBots.mayUse ? [approve] : []),
       ],
     })
     dialog.set({ size: "large" })
     const chosen = await choice
     if (!chosen) return
+    if (chosen === "approve") return this.approveForBots()
     if ("session" in chosen) return this.openNative(chosen.session)
     const { machine, id, unavailable } = chosen
     const problem = machine.unavailable ?? unavailable
@@ -429,11 +442,11 @@ export class Swarm {
       )
 
   /** The machine's session that is on the screen as one of OpenCode's. */
-  native = (): { local: string; remote?: string; machine?: string } | undefined => {
+  native = (): { local: string; remote?: string; machine?: string; bot?: OfBot } | undefined => {
     const route = this.context.ui.router.current()
     const session = route.type === "session" ? this.context.data.session.get(route.sessionID) : undefined
     const start = session?.metadata?.swarm as Start | undefined
-    return start && session ? { local: session.id, remote: start.remote, machine: start.machine } : undefined
+    return start && session ? { local: session.id, remote: start.remote, machine: start.machine, bot: start.bot } : undefined
   }
 
   /** The session of OpenCode that is on the screen, also while a page of ours covers it to show a long question. */
@@ -456,6 +469,7 @@ export class Swarm {
       const here = this.native()
       const elsewhere = "This works in a remote session. Run /models to change the model here."
       if (!here) return this.context.ui.toast.show({ message: elsewhere })
+      if (here.bot) return this.onItsPage("The model of a bot", here.bot)
       const { local, remote } = here
       const [now, earlier] = await this.patiently(
         Promise.all([remote ? this.ask((access) => session(access, remote)) : undefined, this.ask(sessions)]),
@@ -525,9 +539,16 @@ export class Swarm {
     return this.onPage() || (local && this.context.data.session.status(local) === "running" ? remote : "")
   }
 
+  /** Says where the person chooses what counts for all sessions of a bot. */
+  private async onItsPage(title: string, bot: OfBot) {
+    this.server = (await load())?.server ?? this.server
+    await this.openPage(pathOfBot(bot), { title, why: ON_ITS_PAGE, what: "choose it there", then: "" })
+  }
+
   /** Shows what the agent of the session on the screen changed. */
   showChanges = () => {
-    const id = this.native()?.remote
+    const { remote: id, bot } = this.native() ?? {}
+    if (bot) return this.context.ui.toast.show({ message: "What a bot's agent changed doesn't open here. Ask the agent to show it." })
     if (id) return this.show("changes", { id })
     this.context.ui.toast.show({ message: "This opens in a remote session, once its agent has a prompt." })
   }
@@ -568,6 +589,7 @@ export class Swarm {
         Promise.all([id ? this.ask((access) => session(access, id)) : undefined, this.ask(newSessions)]),
       )
       if (!now || now.endedBecause) return this.changeUsual()
+      if (now.bot) return this.onItsPage("When the agents of a bot ask", now.bot)
       const { mayWorkWithoutAsking: may, withoutAskingMeans, asksBecause } = now
       const chosen = await this.dialogs.askHow<"ask" | "without" | "usual">(
         this.context,
@@ -633,6 +655,14 @@ export class Swarm {
     await this.showCode(this.waiting)
   }
 
+  approveForBots = () => this.approveAgain({ slash: "swarm", such: "using the sessions of your bots", page: "/sessions", then: () => this.pick() })
+
+  /** The person's own sessions, and those of their bots. */
+  every = async (): Promise<Every> => {
+    const [own, ofBots] = await Promise.all([this.ask(sessions), this.ask(sessionsOfBots)])
+    return { own, ofBots }
+  }
+
   /** Asks the plugin's other part, which OpenCode starts for each folder when it is first needed. */
   private async inServer<T>(ask: (state: ReturnType<typeof this.stateRpc>) => Promise<T>): Promise<T> {
     const end = Date.now() + STARTS_WITHIN
@@ -682,7 +712,9 @@ export class Swarm {
       this.goTo(known.id)
       return this.follow(known.id, remote.machineName)
     }
-    const id = await this.createNative(remote.machineName, { remote: remote.id, ...(remote.machineId && { machine: remote.machineId }) }, model, remote.title.trim() && titleOf(remote))
+    const { bot, machineId } = remote
+    const start = { remote: remote.id, ...(machineId && { machine: machineId }), ...(bot && { bot }) }
+    const id = await this.createNative(remote.machineName, start, model, remote.title.trim() && titleWithBot(remote))
     await this.follow(id, remote.machineName)
   }
 
@@ -788,7 +820,8 @@ export class Swarm {
     const id = this.remoteHere()
     if (!id) return
     const now = await this.ask((access) => session(access, id))
-    return now.sandboxId ? { id: now.sandboxId, name: `${titleOf(now)} on ${now.machineName}` } : undefined
+    // Nobody opens ports of a bot's sandbox.
+    return now.sandboxId && !now.bot ? { id: now.sandboxId, name: `${titleOf(now)} on ${now.machineName}` } : undefined
   }
 
   /** Where the person works on this computer. In a remote session, OpenCode names the empty folder of its machine, so
@@ -1076,9 +1109,8 @@ export class Swarm {
         key,
         async (access) => (await answer(access, session, question, decision, reason), true),
         async (access) => {
-          const waits = (await questions(access)).some((one) => one.sessionId === session && one.id === question)
-          // Otherwise the conversation says who answered what.
-          return waits ? undefined : true
+          // If not, the conversation says who answered what.
+          return (await stillAsks(access, session, question, this.stopped.signal)) ? undefined : true
         },
         NOT_ANSWERED,
       )
@@ -1342,7 +1374,7 @@ export class Swarm {
 
   private async showSessions() {
     // Before anything opens, so that a problem doesn't leave an empty page.
-    this.known = await this.patiently(this.ask(sessions))
+    this.known = await this.patiently(this.every())
     // Next to a local session if there is one.
     const { router, panel } = this.context.ui
     if (router.current().type !== "session" || !panel.open(SESSIONS)) this.show(SESSIONS)
@@ -1577,7 +1609,7 @@ export class Swarm {
     this.setOutside(true)
     this.ports.closeAll()
     void this.sharing?.signIns.endOf(accountOf(account)).catch(() => {})
-    this.known = []
+    this.known = undefined
     this.latest = ""
     this.toldUpdate = false
     this.setAsking([])
