@@ -301,7 +301,9 @@ async fn set_secrets(
         }
         new.push((field.name, Secret::new(text)));
     }
-    bots.set_secrets(&mine, new).await?.or_problem("bot", "")
+    let saved = bots.set_secrets(&mine, new).await?;
+    let saved = saved.map_err(|unfit| Problem::mistake(unfit.why).with_link(unfit.link))?;
+    saved.or_problem("bot", "")
 }
 
 #[derive(Deserialize)]

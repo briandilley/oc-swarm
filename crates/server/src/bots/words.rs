@@ -2,11 +2,9 @@
 
 use serde_json::Value;
 
-use super::service::{Button, Content, Words};
+use super::service::{Button, Content, Limits, Words};
 use crate::{github::bot::Mergeable, sessions::Answer};
 
-/// Of what an agent wants to do. Anything longer isn't asked, because nobody could check it.
-const LONGEST_SHOWN: usize = 2_900;
 /// The most people whom a question calls.
 const MOST_CALLED: usize = 5;
 /// Of a whole thread, for a new session.
@@ -189,8 +187,8 @@ pub struct Asked {
 }
 
 impl Asked {
-    /// Nothing if it is too long to show all of it, because then nobody knows what they allow.
-    pub fn of(entry: &Value) -> Option<Self> {
+    /// Nothing if the service can't show all of it, because then nobody sees all that they allow.
+    pub fn of(entry: &Value, limits: &Limits) -> Option<Self> {
         let input = entry["input"].as_object()?;
         let command = input.get("command").and_then(Value::as_str);
         let mut parts: Vec<String> = command.map(visible).into_iter().collect();
@@ -214,8 +212,9 @@ impl Asked {
             what: parts.join("\n"),
             similar: similar.join("\n"),
         };
-        let length = asked.what.chars().count() + asked.similar.chars().count();
-        (length > 0 && length <= LONGEST_SHOWN).then_some(asked)
+        let is_empty = asked.what.is_empty() && asked.similar.is_empty();
+        let fits = limits.can_show(&[&asked.what, &asked.similar]);
+        (fits && !is_empty).then_some(asked)
     }
 
     /// The message that asks for it. `id` is what the buttons are about, and `calls` are people who can answer.
@@ -260,9 +259,15 @@ fn call(words: Words, people: &[String]) -> Words {
         .fold(words, |words, one| words.text(" ").person(one))
 }
 
-/// Asks whether to merge. `what` says which one, and `title` is as someone wrote it.
-pub fn merge_question(what: Words, one: &Mergeable, id: uuid::Uuid, calls: &[String]) -> Content {
-    let title: String = visible(&one.title).chars().take(LONGEST_SHOWN).collect();
+/// Asks whether to merge. `what` says which one. Its title is as someone wrote it, up to `longest` characters.
+pub fn merge_question(
+    what: Words,
+    one: &Mergeable,
+    id: uuid::Uuid,
+    calls: &[String],
+    longest: usize,
+) -> Content {
+    let title: String = visible(&one.title).chars().take(longest).collect();
     let mut words = Words::from("Merge ").then(what).text("?");
     if one.keeps_messages() {
         words = words.text(

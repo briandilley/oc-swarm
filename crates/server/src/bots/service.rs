@@ -140,6 +140,19 @@ pub struct Myself {
     pub home_name: String,
 }
 
+/// Why a service won't do for a bot yet, with what its owner can do.
+pub struct Unfit {
+    pub why: String,
+    /// Where they can do it, if there is such a place.
+    pub link: Option<String>,
+}
+
+impl From<String> for Unfit {
+    fn from(why: String) -> Self {
+        Self { why, link: None }
+    }
+}
+
 /// Where people talk with a bot.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, sqlx::FromRow)]
 pub struct Place {
@@ -303,6 +316,8 @@ pub enum Content {
         part: Part,
         /// Which model wrote it. Only the last part says that.
         model: Option<String>,
+        /// Something about the conversation that people should know. Also only with the last part.
+        hint: Option<Words>,
         /// Without any form, because the service didn't take it before.
         plain: bool,
     },
@@ -332,6 +347,12 @@ impl Content {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Part {
     Words(String),
+    /// A whole answer that is too long even for several messages, as a file, and how it begins.
+    #[expect(dead_code, reason = "Slack takes long answers, but Discord doesn't")]
+    File {
+        begins: String,
+        whole: String,
+    },
 }
 
 /// Who someone is right now.
@@ -376,6 +397,17 @@ pub struct Channel {
 pub struct Limits {
     /// Of a file that the bot fetches, and of all those of a message together.
     pub bytes: i64,
+    /// How many characters a question can show as they are.
+    pub shown: usize,
+    /// How many of those a text needs, with what the service puts into it.
+    pub needed: fn(&str) -> usize,
+}
+
+impl Limits {
+    /// Whether a question can show all of this.
+    pub fn can_show(&self, texts: &[&str]) -> bool {
+        texts.iter().map(|text| (self.needed)(text)).sum::<usize>() <= self.shown
+    }
 }
 
 /// What a service refused lately, so that it isn't asked again and again.
@@ -436,8 +468,20 @@ pub trait Service: Send + Sync {
 
     fn limits(&self) -> Limits;
 
-    /// Looks whose secrets these are. Otherwise says what the bot's owner can do.
-    fn check<'a>(&'a self, secrets: &'a Secrets) -> Soon<'a, Result<Myself, String>>;
+    /// Whether people have roles there, which can also decide who reaches a channel. Someone can lose one at any
+    /// time, so work that goes on because of that is looked at again and again.
+    fn has_roles(&self) -> bool {
+        false
+    }
+
+    /// Whether direct messages have threads. Otherwise, all of them are one conversation, until someone starts
+    /// another one.
+    fn has_direct_threads(&self) -> bool {
+        true
+    }
+
+    /// Looks whose secrets these are.
+    fn check<'a>(&'a self, secrets: &'a Secrets) -> Soon<'a, Result<Myself, Unfit>>;
 
     /// What the bot's owner can do about a failure.
     fn explain(&self, failure: &Failure) -> String;

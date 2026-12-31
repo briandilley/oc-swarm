@@ -174,7 +174,8 @@ impl Bots {
             .text(", as of commit ")
             .link(shown(commit), &at);
         let calls = self.callers(&place, true).await?;
-        let question = words::merge_question(what, &found.one, id, &calls);
+        let longest = self.of(&bot).limits().shown;
+        let question = words::merge_question(what, &found.one, id, &calls, longest);
         match self.post(&bot, &place, &question).await {
             Ok(message) => {
                 sqlx::query("UPDATE bot_merges SET message = $2 WHERE id = $1")

@@ -21,7 +21,7 @@ use super::{
     Bot, Bots,
     guests::LetIn,
     lock,
-    messages::OWNER_KNOWS,
+    messages::{OWNER_KNOWS, Waiting},
     note,
     service::{Content, Failure, Part, Place, Words},
 };
@@ -171,12 +171,14 @@ impl Bots {
         place: &Place,
         part: Part,
         model: Option<String>,
+        hint: Option<Words>,
     ) -> anyhow::Result<Result<(), String>> {
         let mut posted = Ok(String::new());
         for plain in [false, true] {
             let content = Content::Answer {
                 part: part.clone(),
                 model: model.clone(),
+                hint: hint.clone(),
                 plain,
             };
             posted = self.post(bot, place, &content).await;
@@ -202,8 +204,10 @@ impl Bots {
         place: &Place,
         part: Part,
         model: Option<String>,
+        hint: Option<Words>,
     ) -> anyhow::Result<()> {
-        let Err(why) = self.post_formed(bot, place, part, model).await? else {
+        let posted = self.post_formed(bot, place, part, model, hint);
+        let Err(why) = posted.await? else {
             return Ok(());
         };
         let service = self.of(bot).name();
@@ -404,9 +408,16 @@ impl Bots {
                     if closed.is_some() {
                         break;
                     }
-                    let model = (at + 1 == count).then(|| model.to_owned());
-                    self.post_part(bot, place, part, model).await?;
-                    self.note_part(place).await?;
+                    let is_last = at + 1 == count;
+                    let model = is_last.then(|| model.to_owned());
+                    let hint = if is_last {
+                        self.hint(bot, place).await?
+                    } else {
+                        None
+                    };
+                    let hints = hint.is_some();
+                    self.post_part(bot, place, part, model, hint).await?;
+                    self.note_part(place, hints).await?;
                 }
             }
             said_parts = 0;
@@ -517,14 +528,15 @@ impl Bots {
         Ok(())
     }
 
-    async fn note_part(&self, place: &Place) -> sqlx::Result<()> {
+    async fn note_part(&self, place: &Place, hints: bool) -> sqlx::Result<()> {
         sqlx::query(
-            "UPDATE bot_threads SET parts = parts + 1
+            "UPDATE bot_threads SET parts = parts + 1, told_new = told_new OR $4
              WHERE bot = $1 AND channel = $2 AND thread = $3",
         )
         .bind(place.bot)
         .bind(&place.channel)
         .bind(&place.thread)
+        .bind(hints)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -536,13 +548,13 @@ impl Bots {
         &self,
         bot: &Bot,
         place: &Place,
-        direct: bool,
+        about: &Waiting,
         let_in: &LetIn,
         title: &str,
     ) -> anyhow::Result<bool> {
         // Before anything is there to read, because this decides whether the work may go on.
         let status: Option<Option<String>> = sqlx::query_scalar(
-            "UPDATE bot_threads SET let_in_by = $4, let_in_id = $5
+            "UPDATE bot_threads SET let_in_by = $4, let_in_id = $5, asked_by = $6
              WHERE bot = $1 AND channel = $2 AND thread = $3 RETURNING status",
         )
         .bind(place.bot)
@@ -550,6 +562,7 @@ impl Bots {
         .bind(&place.thread)
         .bind(&let_in.because)
         .bind(&let_in.id)
+        .bind(&about.author)
         .fetch_optional(&self.pool)
         .await?;
         if status.flatten().is_some() {
@@ -561,16 +574,18 @@ impl Bots {
         };
         // Not if someone just deleted the bot.
         sqlx::query(
-            "INSERT INTO bot_threads (bot, channel, thread, direct, let_in_by, let_in_id, status)
-             SELECT id, $2, $3, $4, $5, $6, $7 FROM bots WHERE id = $1
+            "INSERT INTO bot_threads
+                 (bot, channel, thread, direct, let_in_by, let_in_id, asked_by, status)
+             SELECT id, $2, $3, $4, $5, $6, $7, $8 FROM bots WHERE id = $1
              ON CONFLICT (bot, channel, thread) DO UPDATE SET status = excluded.status",
         )
         .bind(place.bot)
         .bind(&place.channel)
         .bind(&place.thread)
-        .bind(direct)
+        .bind(about.direct)
         .bind(&let_in.because)
         .bind(&let_in.id)
+        .bind(&about.author)
         .bind(posted)
         .execute(&self.pool)
         .await?;

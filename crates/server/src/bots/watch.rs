@@ -82,7 +82,7 @@ impl Bots {
         Ok(())
     }
 
-    /// Warns of limits, and deletes what nobody uses. Neither waits for the other.
+    /// Warns of limits, deletes what nobody uses, and looks who may still have work done. None waits for another.
     pub async fn watch_always(self) {
         let warns = async {
             loop {
@@ -102,6 +102,6 @@ impl Bots {
                 sleep(CLEAN_EVERY).await;
             }
         };
-        tokio::join!(warns, cleans);
+        tokio::join!(warns, cleans, self.clone().look_at_roles_always());
     }
 }
