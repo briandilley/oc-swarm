@@ -6,6 +6,7 @@ use std::{
     collections::HashMap,
     fmt::Write,
     io,
+    sync::{Arc, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -15,11 +16,11 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use futures_util::{StreamExt, stream};
+use futures_util::{Stream, StreamExt, stream};
 use serde_json::{Value, json};
 use swarm_protocol::{MODELS_PORT, v1::Run};
 use tokio::{
-    sync::mpsc,
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
     time::{sleep, timeout},
 };
 use url::Url;
@@ -36,6 +37,7 @@ use crate::{
     },
     hosts::Saved,
     identity::SignedIn,
+    lasting::lost,
     repositories::explain,
     sandboxes::Denied,
     sharing::{Offer, Returned},
@@ -61,6 +63,14 @@ const COMMANDS_WITHIN: Duration = Duration::from_secs(30);
 /// GitHub may refuse for another reason than the login. One that is as new as this isn't asked for
 /// again, or a sandbox could use up what the bot may ask of GitHub.
 const LOGIN_IS_NEW: Duration = Duration::from_secs(10);
+/// How much of a host's connections `git` for this bot can hold at once. A worker has 128 for all sandboxes of
+/// its host, which everyone's shared models need too. `git` mostly needs one at a time, so this is
+/// enough for more threads than one machine runs at once.
+const MOST_ON_A_HOST: usize = 32;
+/// How long `git` waits for one of those.
+const WAIT_FOR_PLACE: Duration = Duration::from_secs(20);
+/// `git` in a sandbox that takes nothing of an answer for this long loses it.
+const TAKES_NOTHING: Duration = Duration::from_secs(60);
 /// How long the server goes on listening to a push that it refuses, so that `git` hears why.
 const LISTEN_FOR: Duration = Duration::from_secs(60);
 const LONGEST_TITLE: usize = 200;
@@ -72,6 +82,9 @@ const MOST_NAMED: usize = 50;
 
 pub(super) const NOT_IN_A_THREAD: &str = "This thread can't use repositories any more.";
 pub(super) const GITHUB_PROBLEM: &str = "GitHub isn't answering right now. Try again shortly.";
+const TOO_MANY: &str = "Too many threads use git on this machine right now. Try again shortly.";
+const TOO_OLD: &str = "The bot's machine needs an update first. The worker on its host is too old for \
+    repositories. Tell people in the thread that an administrator of the swarm has to update it.";
 const NO_APP: &str = "Connect GitHub first.";
 
 /// What the bot may do in repositories.
@@ -681,6 +694,17 @@ impl SlackBot {
                 return Ok(Err(why_not(&failure)));
             }
         };
+        // An older worker has nothing at the address that `git` asks.
+        let is_too_old: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sandboxes x JOIN machines m ON m.id = machine_id
+                 JOIN hosts h ON h.id = m.host_id WHERE x.id = $1 AND reaches_models IS FALSE)",
+        )
+        .bind(place.sandbox_id)
+        .fetch_one(&self.pool)
+        .await?;
+        if is_too_old {
+            return Ok(Err(TOO_OLD.into()));
+        }
         let topic = input["topic"].as_str().unwrap_or_default();
         let work = self.begin_work(&place, &found, topic).await?;
         let (name, email) = self.author().await?;
@@ -998,6 +1022,13 @@ impl SlackBot {
 
     // What `git` in their sandboxes does.
 
+    /// The connections that `git` for this bot can still have on a host.
+    fn places_on(&self, host: Uuid) -> Arc<Semaphore> {
+        let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        let new = || Arc::new(Semaphore::new(MOST_ON_A_HOST));
+        places.entry(host).or_insert_with(new).clone()
+    }
+
     /// Answers one request of `git` in a sandbox. The host says which one it is, and can only do that
     /// for its own.
     pub async fn answer_git(
@@ -1016,14 +1047,12 @@ impl SlackBot {
     }
 
     /// What `git` in a sandbox may use right now, or why not.
-    async fn look_at(&self, git: &Git<'_>) -> anyhow::Result<Result<Open, &'static str>> {
+    async fn look_at(&self, git: &Git) -> sqlx::Result<Result<Open, &'static str>> {
         if self.hosts().are_closed().await? {
             return Ok(Err("The swarm's server is closed right now."));
         }
-        let name = git
-            .repository
-            .strip_suffix(".git")
-            .unwrap_or(git.repository);
+        let name = git.repository.strip_suffix(".git");
+        let name = name.unwrap_or(&git.repository);
         let found: Option<(i64, String, String, Code)> = sqlx::query_as(
             "SELECT w.repository, w.name, w.branch, u.code
              FROM sandboxes x JOIN machines m ON m.id = machine_id
@@ -1072,8 +1101,13 @@ impl SlackBot {
         let git = Git {
             host,
             sandbox,
-            repository,
+            repository: repository.into(),
             pushes: matches!(asks, Asks::Push(_)),
+        };
+        // Until all of the answer is there, or nobody takes it any more.
+        let Ok(Ok(place)) = timeout(WAIT_FOR_PLACE, self.places_on(host).acquire_owned()).await
+        else {
+            return Ok(say(StatusCode::SERVICE_UNAVAILABLE, TOO_MANY));
         };
         let Open { id, name, branch } = match self.look_at(&git).await? {
             Ok(open) => open,
@@ -1112,9 +1146,10 @@ impl SlackBot {
             Ok(login) => login,
             Err(failure) => return Ok(say(StatusCode::BAD_GATEWAY, &why_not(&failure))),
         };
+        let passing = Passing::new(self.clone(), git);
         let body = match asks {
             Asks::Read(true) | Asks::Push(true) => None,
-            Asks::Read(false) | Asks::Push(false) => Some(sent_on(begun, parts)),
+            Asks::Read(false) | Asks::Push(false) => Some(passing.send_on(begun, parts)),
         };
         let action = match request_query(asks) {
             Some(query) => format!("{action}?{query}"),
@@ -1139,9 +1174,10 @@ impl SlackBot {
             ));
         }
         let kind = given.headers().get(header::CONTENT_TYPE).cloned();
-        let parts = stream::unfold(given, |mut given| async {
-            let part = given.chunk().await.transpose()?;
-            Some((part.map_err(io::Error::other), given))
+        let parts = passing.give(given, place);
+        let parts = stream::unfold(parts, |mut parts| async {
+            let part = parts.recv().await?;
+            Some((part, parts))
         });
         let mut answer = Body::from_stream(parts).into_response();
         if let Some(kind) = kind {
@@ -1156,11 +1192,162 @@ impl SlackBot {
 }
 
 /// A request of `git` in a sandbox.
-struct Git<'a> {
+struct Git {
     host: Uuid,
     sandbox: Uuid,
-    repository: &'a str,
+    repository: String,
     pushes: bool,
+}
+
+/// A request on its way to GitHub, and its answer on the way back. A sandbox decides how long both take, so
+/// the server goes on looking whether the thread may still do that.
+struct Passing {
+    bot: SlackBot,
+    git: Arc<Git>,
+    is_allowed: watch::Receiver<bool>,
+}
+
+impl Passing {
+    fn new(bot: SlackBot, git: Git) -> Self {
+        let git = Arc::new(git);
+        let (say, is_allowed) = watch::channel(true);
+        let (this, asks) = (bot.clone(), git.clone());
+        tokio::spawn(async move {
+            let ends = lost(this.hosts().changes(), || async {
+                Ok(this.look_at(&asks).await?.err())
+            });
+            tokio::select! {
+                // Then nobody needs to know any more.
+                () = say.closed() => {}
+                _ = ends => {
+                    say.send_replace(false);
+                }
+            }
+        });
+        Self {
+            bot,
+            git,
+            is_allowed,
+        }
+    }
+
+    fn send_on(&self, begun: Bytes, parts: BodyDataStream) -> Sending {
+        let (bot, git) = (self.bot.clone(), self.git.clone());
+        let look = async move { matches!(bot.look_at(&git).await, Ok(Ok(_))) };
+        Sending {
+            parts: hold_back(begun, parts, look),
+            is_allowed: self.is_allowed.clone(),
+        }
+    }
+
+    fn give(
+        self,
+        given: reqwest::Response,
+        place: OwnedSemaphorePermit,
+    ) -> mpsc::Receiver<io::Result<Bytes>> {
+        let parts = stream::unfold(given, |mut given| async {
+            let part = given.chunk().await.transpose()?;
+            Some((part, given))
+        });
+        // Looks for as long as something is sent, which this ends.
+        pass_on(parts, self.is_allowed, place)
+    }
+}
+
+/// Sends what there is already, and then the rest while it arrives. The last part only leaves after one more
+/// look, and an error takes its place if the thread may not do this any more. GitHub needs all of
+/// a push, so it then takes nothing.
+fn hold_back(
+    begun: Bytes,
+    mut parts: BodyDataStream,
+    look: impl Future<Output = bool> + Send + 'static,
+) -> mpsc::Receiver<io::Result<Bytes>> {
+    let (give, take) = mpsc::channel(1);
+    tokio::spawn(async move {
+        let mut last = begun;
+        loop {
+            let next = tokio::select! {
+                () = give.closed() => return,
+                next = parts.next() => next,
+            };
+            let part = match next {
+                Some(Ok(part)) if part.is_empty() => continue,
+                Some(Ok(part)) => part,
+                Some(Err(error)) => {
+                    let _ = give.send(Err(io::Error::other(error))).await;
+                    return;
+                }
+                None => break,
+            };
+            let before = std::mem::replace(&mut last, part);
+            if !before.is_empty() && give.send(Ok(before)).await.is_err() {
+                return;
+            }
+        }
+        let last = if look.await {
+            Ok(last)
+        } else {
+            Err(not_any_more())
+        };
+        let _ = give.send(last).await;
+    });
+    take
+}
+
+/// Passes an answer on, and keeps its place until that is over. Nothing in here waits for a sandbox that takes
+/// nothing.
+fn pass_on<E: Into<Box<dyn std::error::Error + Send + Sync>> + Send>(
+    parts: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
+    mut is_allowed: watch::Receiver<bool>,
+    place: OwnedSemaphorePermit,
+) -> mpsc::Receiver<io::Result<Bytes>> {
+    let (give, take) = mpsc::channel(1);
+    tokio::spawn(async move {
+        let _place = place;
+        let work = async {
+            let mut parts = std::pin::pin!(parts);
+            while let Some(part) = parts.next().await {
+                let part = part.map_err(io::Error::other);
+                let is_broken = part.is_err();
+                let sent = timeout(TAKES_NOTHING, give.send(part)).await;
+                if is_broken || !matches!(sent, Ok(Ok(()))) {
+                    // Otherwise this could look like all of it.
+                    let _ = give.try_send(Err(io::Error::other("the answer ended early")));
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            () = give.closed() => {}
+            // Also if nobody could look for a while.
+            _ = is_allowed.wait_for(|is_allowed| !is_allowed) => {
+                let _ = give.try_send(Err(not_any_more()));
+            }
+            () = work => {}
+        }
+    });
+    take
+}
+
+fn not_any_more() -> io::Error {
+    io::Error::other("this thread may not do that any more")
+}
+
+/// The parts of a request, for as long as the thread may send them. Looks at that when GitHub takes the next
+/// one, so nothing that already waits here goes out after a change.
+pub struct Sending {
+    parts: mpsc::Receiver<io::Result<Bytes>>,
+    is_allowed: watch::Receiver<bool>,
+}
+
+impl Sending {
+    pub async fn next(&mut self) -> Option<io::Result<Bytes>> {
+        tokio::select! {
+            biased;
+            _ = self.is_allowed.wait_for(|is_allowed| !is_allowed) => Some(Err(not_any_more())),
+            part = self.parts.recv() => part,
+        }
+    }
 }
 
 /// A repository that a thread has open, and the branch that it may push.
@@ -1196,24 +1383,6 @@ fn say(status: StatusCode, why: &str) -> Response {
     // `git` shows this form to whoever runs it.
     let kind = [(header::CONTENT_TYPE, "text/plain; charset=utf-8")];
     (status, kind, format!("OpenCode Swarm: {why}\n")).into_response()
-}
-
-/// Sends what there is already, and then the rest while it arrives.
-fn sent_on(begun: Bytes, mut parts: BodyDataStream) -> mpsc::Receiver<io::Result<Bytes>> {
-    let (give, take) = mpsc::channel(4);
-    tokio::spawn(async move {
-        if !begun.is_empty() && give.send(Ok(begun)).await.is_err() {
-            return;
-        }
-        while let Some(part) = parts.next().await {
-            let is_broken = part.is_err();
-            let part = part.map_err(io::Error::other);
-            if give.send(part).await.is_err() || is_broken {
-                return;
-            }
-        }
-    });
-    take
 }
 
 /// One branch or tag that a push changes.
@@ -1404,6 +1573,100 @@ fn slug(topic: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The body of a request whose parts come one by one.
+    fn arriving() -> (mpsc::Sender<Result<Bytes, io::Error>>, BodyDataStream) {
+        let (give, take) = mpsc::channel(1);
+        let parts = stream::unfold(take, |mut take: mpsc::Receiver<_>| async {
+            Some((take.recv().await?, take))
+        });
+        (give, Body::from_stream(parts).into_data_stream())
+    }
+
+    fn part(text: &'static str) -> Bytes {
+        Bytes::from_static(text.as_bytes())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_a_push_waits_until_someone_looked_again() {
+        for is_allowed in [true, false] {
+            let (give, parts) = arriving();
+            let (answer, asked) = tokio::sync::oneshot::channel();
+            let mut sent = hold_back(part("begins"), parts, async { asked.await.unwrap() });
+            give.send(Ok(part("goes on"))).await.unwrap();
+            // Only once more came, so this wasn't the end.
+            assert_eq!(sent.recv().await.unwrap().unwrap(), "begins");
+            assert!(timeout(TAKES_NOTHING, sent.recv()).await.is_err());
+            drop(give);
+            assert!(timeout(TAKES_NOTHING, sent.recv()).await.is_err());
+            answer.send(is_allowed).unwrap();
+            let last = sent.recv().await.unwrap();
+            if is_allowed {
+                assert_eq!(last.unwrap(), "goes on");
+            } else {
+                assert!(last.is_err());
+            }
+            assert!(sent.recv().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_that_waits_goes_out_after_a_change() {
+        let (say, is_allowed) = watch::channel(true);
+        let (give, parts) = mpsc::channel(1);
+        let mut sending = Sending { parts, is_allowed };
+        give.send(Ok(part("before"))).await.unwrap();
+        assert_eq!(sending.next().await.unwrap().unwrap(), "before");
+        give.send(Ok(part("after"))).await.unwrap();
+        say.send_replace(false);
+        assert!(sending.next().await.unwrap().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sandbox_that_takes_nothing_loses_its_answer_and_its_place() {
+        let places = Arc::new(Semaphore::new(1));
+        let parts = || stream::repeat_with(|| Ok::<_, io::Error>(part("more")));
+        let place = || places.clone().try_acquire_owned().unwrap();
+        let (say, is_allowed) = watch::channel(true);
+
+        let mut taken = pass_on(parts(), is_allowed.clone(), place());
+        for _ in 0..3 {
+            // Slow is fine.
+            sleep(TAKES_NOTHING / 2).await;
+            assert_eq!(taken.recv().await.unwrap().unwrap(), "more");
+        }
+        assert_eq!(places.available_permits(), 0);
+        sleep(TAKES_NOTHING * 2).await;
+        assert_eq!(places.available_permits(), 1);
+
+        // The same as soon as nobody listens, or the thread may not go on.
+        let taken = pass_on(parts(), is_allowed.clone(), place());
+        drop(taken);
+        sleep(Duration::from_millis(1)).await;
+        assert_eq!(places.available_permits(), 1);
+        let _taken = pass_on(parts(), is_allowed, place());
+        say.send_replace(false);
+        sleep(Duration::from_millis(1)).await;
+        assert_eq!(places.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_breaks_off_never_looks_like_all_of_it() {
+        let places = Arc::new(Semaphore::new(1));
+        let place = || places.clone().try_acquire_owned().unwrap();
+        // While this is there, the thread may go on.
+        let (_say, is_allowed) = watch::channel(true);
+        let parts = [Ok(part("half")), Err(io::Error::other("lost"))];
+        let mut taken = pass_on(stream::iter(parts), is_allowed.clone(), place());
+        assert_eq!(taken.recv().await.unwrap().unwrap(), "half");
+        assert!(taken.recv().await.unwrap().is_err());
+        drop(taken);
+        sleep(Duration::from_millis(100)).await;
+        let whole = [Ok::<_, io::Error>(part("whole"))];
+        let mut taken = pass_on(stream::iter(whole), is_allowed, place());
+        assert_eq!(taken.recv().await.unwrap().unwrap(), "whole");
+        assert!(taken.recv().await.is_none());
+    }
 
     const OLD: &str = "1111111111111111111111111111111111111111";
     const NEW: &str = "2222222222222222222222222222222222222222";

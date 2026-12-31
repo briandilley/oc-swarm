@@ -59,6 +59,8 @@ pub struct Known {
     pub refusals: Vec<(StatusCode, &'static str)>,
     /// Whether it can't show any pull request.
     pub is_away: bool,
+    /// The main branch of all, if it isn't `main`.
+    pub main: Option<&'static str>,
 }
 
 impl Shared {
@@ -224,9 +226,10 @@ async fn login(
     (StatusCode::CREATED, Json(json!({ "token": login }))).into_response()
 }
 
-fn shown((id, name): &(i64, String)) -> Value {
+fn shown((id, name): &(i64, String), main: Option<&str>) -> Value {
     json!({
-        "id": id, "full_name": name, "private": true, "default_branch": "main", "archived": false,
+        "id": id, "full_name": name, "private": true, "archived": false,
+        "default_branch": main.unwrap_or("main"),
         "allow_merge_commit": true, "allow_squash_merge": true
     })
 }
@@ -236,7 +239,11 @@ async fn repositories(State(shared): State<Shared>, headers: HeaderMap) -> Respo
     if !known.logins.contains_key(bearer(&headers)) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let all: Vec<Value> = known.repositories.iter().map(shown).collect();
+    let all: Vec<Value> = known
+        .repositories
+        .iter()
+        .map(|one| shown(one, known.main))
+        .collect();
     Json(json!({ "total_count": all.len(), "repositories": all })).into_response()
 }
 
@@ -249,7 +256,7 @@ async fn repository(
     let found = known.repositories.iter().find(|(one, _)| *one == id);
     match found {
         Some(one) if known.may(bearer(&headers), &one.1, "contents", "read") => {
-            Json(shown(one)).into_response()
+            Json(shown(one, known.main)).into_response()
         }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
@@ -318,7 +325,7 @@ async fn rules(
     headers: HeaderMap,
 ) -> Response {
     let known = shared.lock();
-    if branch != "main"
+    if branch != known.main.unwrap_or("main")
         || !known.may(
             bearer(&headers),
             &format!("{owner}/{name}"),
@@ -401,6 +408,8 @@ async fn merge(
         (&ask["sha"], &ask["merge_method"]),
         (&one["head"]["sha"], &json!("squash"))
     );
+    // What everyone who can read the main branch sees of it.
+    one["commit"] = json!([ask["commit_title"], ask["commit_message"]]);
     one["merged"] = true.into();
     one["state"] = "closed".into();
     Json(json!({ "merged": true })).into_response()

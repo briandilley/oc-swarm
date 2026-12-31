@@ -813,14 +813,14 @@ the tables:
 - `threads.rs` follows the history and posts answers.
 - `questions.rs` decides which commands someone has to allow, asks the thread, and answers with the first click. `slack_questions` has the messages of what waits.
 - `code.rs` has the bot's app at GitHub, the tools `open_repository`, `pull_request` and `merge_pull_request`, and what `git` in the bot's sandboxes may do.
-- `merging.rs` asks a thread before each merge, and merges after the click. `slack_merges` has what waits, each for one commit.
+- `merging.rs` asks a thread before each merge, and merges after the click. `slack_merges` has what waits, each for one commit, and the last answer.
 - `limits.rs` has the daily limits and the settings of single channels. `slack_settings` has those, also of channels that are off. The view `slack_rules` says what counts in each channel, and `slack_today` what it used. `slack_spent` keeps the
   tokens of deleted sessions and which warnings a channel heard.
 - `files.rs` fetches what people attach, and gives it to the next prompt like any [file of a prompt](adr/0032-files-of-a-prompt-wait-on-the-server.md).
 - `watch.rs` ends work in channels that are off, have a guest or used up their tokens, and allows what needs nobody. That asks nothing of Slack, so it goes on while Slack is slow.
   Another loop there looks who is in a channel after someone joined, and deletes sandboxes that nobody used for 7 days.
 
-All of them read the tables again every few seconds. So a restart loses nothing, and what the loops tell each other in memory only makes them faster.
+All of them read the tables again every few seconds. So a restart loses nothing, and what the loops tell each other in memory only makes them faster. On a server without a bot, they wait in `presence.rs` until there is one.
 Whoever handles or shows a thread holds its lock in memory, because there is one server. Stopping an agent doesn't wait for it. None works while the server is closed after a restore.
 
 ```mermaid
@@ -839,7 +839,7 @@ sequenceDiagram
   H-->>G: files, passed on while they arrive
   A->>G: git push
   G->>V: reads which branches change, before any files
-  V->>H: only if all are the thread's own
+  V->>H: only if all are the thread's own, and the last part after one more look
   A->>V: pull_request
   V->>H: opens it, or changes the one that is there
   A->>V: merge_pull_request
@@ -847,7 +847,7 @@ sequenceDiagram
   V->>H: merges that commit, once someone pressed Merge
 ```
 
-The way of `git` is the one of [shared models](#how-models-are-shared), so workers needed no change. The worker says which sandbox asks, and a host can only do that for its own.
+The way of `git` is the one of [shared models](#how-models-are-shared), so every worker that knows those also passes this on. With an older one, `open_repository` says that it is too old. The worker says which sandbox asks, and a host can only do that for its own.
 
 See [ADR 0079](adr/0079-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md), for the questions [ADR 0080](adr/0080-people-in-slack-answer-what-its-agents-ask.md), and
 for repositories [ADR 0081](adr/0081-the-server-passes-on-git-for-the-bot-in-slack.md), for limits [ADR 0082](adr/0082-usage-limits-the-bot-in-slack.md),

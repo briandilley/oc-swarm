@@ -1,9 +1,8 @@
 //! What the server asks GitHub for the bot in Slack. Nobody signs in as that, so it works with the
 //! private key of its app. Each login is only for what one request needs, and never leaves the server.
 
-use std::{io, time::Duration};
+use std::time::Duration;
 
-use axum::body::Bytes;
 use base64::prelude::BASE64_STANDARD;
 use futures_util::{StreamExt, stream};
 use http_body_util::StreamBody;
@@ -12,9 +11,9 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Map;
 use time::OffsetDateTime;
-use tokio::sync::mpsc;
 
 use super::*;
+use crate::slack::code::Sending;
 
 /// GitHub allows 10 minutes, by its own clock.
 const SIGNED_FOR: i64 = 8 * 60;
@@ -140,6 +139,8 @@ pub struct Mergeable {
     pub is_merged: bool,
     /// As whoever changed it last wrote it.
     pub title: String,
+    /// The branch that it goes into.
+    pub base: String,
     was_draft: bool,
     /// GitHub's other ID, which is needed to end a draft.
     node: String,
@@ -424,6 +425,7 @@ impl GitHub {
         Ok(Mergeable {
             is_merged,
             title: text(&found["title"]).unwrap_or_default(),
+            base: text(&found["base"]["ref"]).unwrap_or_default(),
             was_draft: found["draft"] == true,
             is_new: found["draft"] == true || found["mergeable"].is_null(),
             way,
@@ -503,7 +505,13 @@ impl GitHub {
         is_last: bool,
     ) -> Result<bool, NoPullRequest> {
         let path = format!("repos/{}/pulls/{number}/merge", repository.name);
-        let ask = json!({ "sha": one.commit, "merge_method": one.way });
+        // Otherwise GitHub takes the words itself, and some of those can change without anyone in the
+        // thread seeing them. They can close issues or keep checks from running.
+        let ask = json!({
+            "sha": one.commit, "merge_method": one.way,
+            "commit_title": format!("{} (#{number})", one.title),
+            "commit_message": "Someone allowed this merge in Slack.",
+        });
         let asked = self.ask_as(login, Method::PUT, &path, Some(ask));
         let (status, said) = asked.await?;
         if status.is_success() && said["merged"] == true {
@@ -550,13 +558,18 @@ impl GitHub {
         repository: &str,
         action: &str,
         headers: Vec<(&'static str, String)>,
-        body: Option<mpsc::Receiver<io::Result<Bytes>>>,
+        body: Option<Sending>,
     ) -> Answer<Response> {
         let address = self.web.join(&format!("{repository}.git/{action}"));
         let address = address.map_err(|_| Failure::Unclear)?;
         let mut request = match body {
-            Some(mut body) => {
-                let parts = stream::poll_fn(move |context| body.poll_recv(context));
+            Some(body) => {
+                let parts = stream::unfold(Some(body), |body| async {
+                    let mut body = body?;
+                    let part = body.next().await?;
+                    let more = part.is_ok().then_some(body);
+                    Some((part, more))
+                });
                 let parts = parts.map(|part| part.map(Frame::data));
                 let body = reqwest::Body::wrap(StreamBody::new(parts));
                 self.client.post(address).body(body)

@@ -28,6 +28,11 @@ const BETWEEN_TRIES: Duration = Duration::from_secs(2);
 /// How much of a commit's name people see.
 const SHOWN_OF_A_COMMIT: usize = 7;
 
+/// How soon an agent can have a thread asked again about what someone just decided. In minutes.
+const ANSWER_COUNTS_FOR: i32 = 5;
+/// After this, a question may be far up, or someone may have deleted its message. Also in minutes.
+const QUESTION_COUNTS_FOR: i32 = 60;
+
 const MAY_NOT: &str = "An administrator doesn't let the bot merge in this channel.";
 
 /// What a thread was asked.
@@ -36,6 +41,8 @@ struct Question {
     repository: i64,
     pull_request: i64,
     commit: String,
+    title: String,
+    base: String,
     message: Option<String>,
     /// Where it can be pushed from.
     branch: String,
@@ -130,28 +137,26 @@ impl SlackBot {
         let commit = &found.one.commit;
         // Two calls at once would both ask.
         let _turn = self.turn_of(&place).lock_owned().await;
+        if let Some(why) = self.is_asked(&place, &work, &found.one).await? {
+            return refused(why);
+        }
         let asked = format!(
             "The thread now has a button to merge {address}. You don't hear whether someone presses \
              it, so don't wait for that. If you push again, use this tool again, because the button is \
              only for what is there now."
         );
-        let Some(id) = self.new_question(&bot, &place, &work, commit).await? else {
+        let Some(id) = self.new_question(&bot, &place, &work, &found.one).await? else {
             return refused("Someone in the thread is just answering that. Look again shortly.");
         };
         let what = format!(
             "<{address}|{name}#{number}> into `{}`, as of commit <https://{}/{name}/commit/{commit}|{}>",
-            text::escape(&found.repository.base),
+            text::escape(&found.one.base),
             github::HOST,
             shown(commit),
         );
         let only = rules.allow_for.as_deref();
         let (words, blocks) = text::merge_question(&what, &found.one.title, id, only);
-        let (channel, thread) = &place;
-        let posted = self
-            .slack
-            .post(&bot.token, channel, thread, &words, &blocks)
-            .await;
-        match posted {
+        match self.post(&bot, &place, &words, &blocks).await {
             Ok(message) => {
                 sqlx::query("UPDATE slack_merges SET message = $2 WHERE id = $1")
                     .bind(id)
@@ -168,6 +173,46 @@ impl SlackBot {
         }
     }
 
+    /// Why a thread isn't asked again, if so. Each question calls people, and an agent that was tricked could ask
+    /// until someone gives in.
+    async fn is_asked(
+        &self,
+        (channel, thread): &Place,
+        work: &Work,
+        one: &Mergeable,
+    ) -> sqlx::Result<Option<&'static str>> {
+        let before: Option<bool> = sqlx::query_scalar(
+            "SELECT answered_at IS NOT NULL FROM slack_merges
+             WHERE channel = $1 AND thread = $2 AND repository = $3 AND pull_request = $4
+                 AND commit = $5 AND (answered_at > now() - make_interval(mins => $8)
+                     OR answered_at IS NULL AND message IS NOT NULL
+                         -- With other words or another branch, the thread has to see those soon.
+                         AND asked_at > now() - make_interval(mins =>
+                             CASE WHEN title = $6 AND base = $7 THEN $9 ELSE $8 END))",
+        )
+        .bind(channel)
+        .bind(thread)
+        .bind(work.repository)
+        .bind(work.pull_request)
+        .bind(&one.commit)
+        .bind(&one.title)
+        .bind(&one.base)
+        .bind(ANSWER_COUNTS_FOR)
+        .bind(QUESTION_COUNTS_FOR)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(before.map(|is_answered| match is_answered {
+            true => {
+                "Someone in the thread just answered this for the same commit, and the thread shows how that \
+                 went. Don't ask again now. That works in a few minutes, or after another push."
+            }
+            false => {
+                "The thread has a button for this already. You don't hear whether someone presses it, so \
+                 don't wait for that, and don't ask again."
+            }
+        }))
+    }
+
     /// Notes what a thread is asked, and ends an older question about the same repository, because
     /// nobody knows whether its buttons are still there. Returns nothing while someone answers that.
     async fn new_question(
@@ -175,7 +220,7 @@ impl SlackBot {
         bot: &Bot,
         (channel, thread): &Place,
         work: &Work,
-        commit: &str,
+        one: &Mergeable,
     ) -> anyhow::Result<Option<Uuid>> {
         let before: Option<(Uuid, Option<String>)> = sqlx::query_as(
             "SELECT id, message FROM slack_merges
@@ -190,24 +235,26 @@ impl SlackBot {
             let Some(_answering) = self.answering(id) else {
                 return Ok(None);
             };
-            self.end_merge(
-                bot,
-                channel,
-                id,
-                message,
-                "There is a newer question below.",
-            )
-            .await?;
+            let words = "There is a newer question below.";
+            self.end_merge(bot, channel, id, message, words).await?;
+            // Last, so that no question with buttons is forgotten.
+            sqlx::query("DELETE FROM slack_merges WHERE id = $1")
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
         }
         let id = sqlx::query_scalar(
-            "INSERT INTO slack_merges (channel, thread, repository, pull_request, commit)
-             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+            "INSERT INTO slack_merges
+                 (channel, thread, repository, pull_request, commit, title, base)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
         )
         .bind(channel)
         .bind(thread)
         .bind(work.repository)
         .bind(work.pull_request)
-        .bind(commit)
+        .bind(&one.commit)
+        .bind(&one.title)
+        .bind(&one.base)
         .fetch_one(&self.pool)
         .await?;
         Ok(Some(id))
@@ -233,8 +280,7 @@ impl SlackBot {
                 Err(failure) => note(&failure, "say how a question about a merge ended"),
             }
         }
-        // Last, so that no question with buttons is forgotten.
-        sqlx::query("DELETE FROM slack_merges WHERE id = $1")
+        sqlx::query("UPDATE slack_merges SET message = NULL, answered_at = now() WHERE id = $1")
             .bind(id)
             .execute(&self.pool)
             .await?;
@@ -251,9 +297,10 @@ impl SlackBot {
             return Ok(Err(NOT_IN_A_THREAD));
         }
         let found: Option<Question> = sqlx::query_as(
-            "SELECT repository, m.pull_request, commit, message, branch
+            "SELECT repository, m.pull_request, commit, title, m.base, message, branch
              FROM slack_merges m JOIN slack_work w USING (channel, thread, repository)
-             WHERE m.id = $1 AND channel = $2 AND m.pull_request = w.pull_request",
+             WHERE m.id = $1 AND channel = $2 AND m.pull_request = w.pull_request
+                 AND answered_at IS NULL",
         )
         .bind(id)
         .bind(channel)
@@ -279,9 +326,10 @@ impl SlackBot {
         &self,
         id: Uuid,
         yes: bool,
-        (channel, thread): &Place,
+        place: &Place,
         by: &str,
     ) -> anyhow::Result<()> {
+        let (channel, thread) = place;
         let (Some(bot), Some(rules)) = (self.bot().await?, self.rules_in(channel).await?) else {
             return Ok(());
         };
@@ -319,11 +367,7 @@ impl SlackBot {
         let ended = self.end_merge(&bot, channel, id, question.message, &how);
         if !ended.await? {
             // Everyone has to hear of a merge.
-            let blocks = text::status(&how, None);
-            let posted = self.slack.post(&bot.token, channel, thread, &how, &blocks);
-            if let Err(failure) = posted.await {
-                note(&failure, "say whether something is merged");
-            }
+            self.insist(&bot, place, &how).await;
         }
         Ok(())
     }
@@ -384,6 +428,16 @@ impl SlackBot {
         if one.commit != question.commit {
             return refused(
                 "Something else was pushed since the question. Ask for the merge again.",
+            );
+        }
+        if one.base != question.base {
+            return refused(
+                "It goes into another branch than in the question. The agent can ask again in a few minutes.",
+            );
+        }
+        if one.title != question.title {
+            return refused(
+                "It has another title than in the question. The agent can ask again in a few minutes.",
             );
         }
         let github = self.git.github();

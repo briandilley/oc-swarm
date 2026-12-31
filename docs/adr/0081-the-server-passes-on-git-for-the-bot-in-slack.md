@@ -10,8 +10,14 @@ That login is for one repository, for an hour, and only for reading, pushing or 
 
 **A push says which branches it changes before its files, and the server reads that.** It passes a push on only if every line is the thread's own branch, and none
 deletes it. It reads strictly, because GitHub mustn't understand anything else than we did: no signed pushes, no compression, no push options, no unknown
-lines. That part has to arrive within 30 seconds, and then the server looks at the settings again, so nobody can hold a push open until after a change.
-The files after that are passed on while they arrive.
+lines. That part has to arrive within 30 seconds, and then the server looks at the settings again.
+
+**The files after that are passed on while they arrive, but not the last part.** A sandbox decides how long that takes, so the server goes on looking at the settings meanwhile. It holds
+the last part back until it looked once more. If something changed, GitHub gets an error in its place and changes nothing, because it needs all of a push. The same
+goes for what a sandbox reads.
+
+**All of the bot's `git` on a host gets 32 connections at once.** The worker has 128, which everyone's shared models need too. Whoever takes nothing for a minute loses
+theirs, so a few sandboxes can't block the others.
 
 **Each thread has one branch in each repository,** which the server names and keeps in `slack_work`. A later sandbox goes on with it.
 
@@ -19,7 +25,7 @@ The files after that are passed on while they arrive.
 nobody signs in as the bot. Whoever takes over the server can change all repositories that its app reaches.
 
 **Opening a repository and a pull request are tools that the server answers itself,** like those that [agents of a plan](0051-the-server-starts-the-agents-of-a-plan.md) have. So they
-work with every worker and need nothing in the sandbox. `open_repository` also returns what `AGENTS.md` says, because the daemon only reads that when a
+need nothing in the sandbox. The worker has to be new enough to pass on `git`, and otherwise `open_repository` says so. It also returns what `AGENTS.md` says, because the daemon only reads that when a
 session starts ([ADR 0020](0020-repositories-only-give-agents-text.md)).
 
 **A public repository doesn't get the link to the thread,** because it has the name of the workspace and the ID of the channel.
