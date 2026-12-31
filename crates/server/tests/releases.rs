@@ -4,11 +4,13 @@
 use std::{
     cell::Cell,
     fs,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::TcpListener,
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread::sleep,
+    time::Duration,
 };
 
 use sha2::{Digest, Sha256};
@@ -375,7 +377,19 @@ fn run(command: Command) -> String {
 }
 
 fn ended(mut command: Command) -> Ended {
-    let output = command.stderr(Stdio::piped()).output().unwrap();
+    command.stderr(Stdio::piped());
+    let mut tries = 0;
+    let output = loop {
+        match command.output() {
+            // Another test may just have started a program while this one was written. Until that runs, it
+            // has the file open too.
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy && tries < 100 => {
+                tries += 1;
+                sleep(Duration::from_millis(20));
+            }
+            output => break output.unwrap(),
+        }
+    };
     Ended {
         worked: output.status.success(),
         text: String::from_utf8([output.stdout, output.stderr].concat()).unwrap(),
