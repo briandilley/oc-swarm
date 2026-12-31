@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::{
     Bot, Bots,
+    conversations::starts_another,
     service::{Event, Place, Said},
 };
 
@@ -21,8 +22,8 @@ const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// Where a service says what happened to one bot.
 #[derive(Clone)]
 pub struct Ears {
-    bots: Bots,
-    bot: Arc<Bot>,
+    pub(super) bots: Bots,
+    pub(super) bot: Arc<Bot>,
 }
 
 impl Ears {
@@ -36,6 +37,13 @@ impl Ears {
                 calls,
                 direct,
             } => {
+                let service = self.bots.of(&self.bot);
+                let thread = if direct && !service.has_direct_threads() && !starts_another(&said) {
+                    let last = self.last_conversation(&channel, &said.at).await?;
+                    last.unwrap_or(thread)
+                } else {
+                    thread
+                };
                 let place = Place {
                     bot: self.bot.user.user_id,
                     channel,

@@ -79,7 +79,7 @@ impl LetIn {
     }
 
     /// Whether that is because of where they write.
-    fn is_by_place(&self) -> bool {
+    pub(super) fn is_by_place(&self) -> bool {
         self.because == "channel"
     }
 }

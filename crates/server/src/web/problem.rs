@@ -13,6 +13,8 @@ use crate::hosts::Saved;
 pub struct Problem {
     status: StatusCode,
     text: Cow<'static, str>,
+    /// Where they can do something about it, if there is such a place.
+    link: Option<String>,
 }
 
 impl Problem {
@@ -48,6 +50,7 @@ impl Problem {
         Self {
             status,
             text: Cow::Borrowed(text),
+            link: None,
         }
     }
 
@@ -57,6 +60,7 @@ impl Problem {
             status: StatusCode::FORBIDDEN,
             text: format!("Open the swarm at {swarm} instead. This name is only for previews.")
                 .into(),
+            link: None,
         }
     }
 
@@ -65,6 +69,7 @@ impl Problem {
         Self {
             status: StatusCode::CONFLICT,
             text: text.into(),
+            link: None,
         }
     }
 
@@ -73,6 +78,7 @@ impl Problem {
         Self {
             status: StatusCode::BAD_GATEWAY,
             text: text.into(),
+            link: None,
         }
     }
 
@@ -81,7 +87,12 @@ impl Problem {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             text: text.into(),
+            link: None,
         }
+    }
+
+    pub fn with_link(self, link: Option<String>) -> Self {
+        Self { link, ..self }
     }
 
     pub fn status(&self) -> StatusCode {
@@ -99,8 +110,11 @@ impl Problem {
 
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
-        let body = Json(serde_json::json!({ "error": self.text }));
-        (self.status, body).into_response()
+        let mut body = serde_json::json!({ "error": self.text });
+        if let Some(link) = self.link {
+            body["link"] = link.into();
+        }
+        (self.status, Json(body)).into_response()
     }
 }
 

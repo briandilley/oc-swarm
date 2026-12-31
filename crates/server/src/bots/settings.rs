@@ -15,7 +15,7 @@ use super::{
     owner::Claim,
     plans::{ONLY_FOR_OWNER, has_guests, is_own_plan},
     questions::{Commands, checked_commands, commands_in_words},
-    service::{Choosable, Kind, SecretField, Secrets, Words},
+    service::{Choosable, Kind, SecretField, Secrets, Unfit, Words},
     works_as,
 };
 use crate::{
@@ -399,8 +399,8 @@ impl Bots {
         &self,
         mine: &Mine,
         new: Vec<(&'static str, Secret)>,
-    ) -> anyhow::Result<Saved> {
-        let refused = |reason: String| Ok(Saved::Refused(reason));
+    ) -> anyhow::Result<Result<Saved, Unfit>> {
+        let refused = |reason: String| Ok(Err(reason.into()));
         let service = self.service(mine.kind);
         let mut secrets = Secrets::default();
         if let Some(bot) = self.bot(mine.bot()).await? {
@@ -418,7 +418,7 @@ impl Bots {
         }
         let myself = match service.check(&secrets).await {
             Ok(myself) => myself,
-            Err(why) => return refused(why),
+            Err(unfit) => return Ok(Err(unfit)),
         };
         let encrypted = self
             .vault
@@ -432,7 +432,7 @@ impl Bots {
         .fetch_optional(&mut *change)
         .await?;
         let Some(before) = before else {
-            return Ok(Saved::Missing);
+            return Ok(Ok(Saved::Missing));
         };
         // Its channels, people and threads are of the other one.
         if before.is_some_and(|before| before != myself.identity) {
@@ -469,7 +469,7 @@ impl Bots {
             .await?;
         change.commit().await?;
         self.changed.send_replace(());
-        Ok(Saved::Done)
+        Ok(Ok(Saved::Done))
     }
 
     /// For the audit log, which administrators read. So it never says what the owner wrote, or whom they chose.

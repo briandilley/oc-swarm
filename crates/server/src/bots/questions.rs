@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{
     Bot, Bots, note,
-    service::{Click, Content, Failure, Place},
+    service::{Click, Content, Failure, Kind, Limits, Place},
     threads::warn,
     words::{self, Asked},
 };
@@ -108,7 +108,8 @@ pub(super) fn commands_in_words(commands: Commands) -> &'static str {
 }
 
 impl Rules {
-    fn decide(&self, one: &Unanswered) -> Decision {
+    /// `limits` are those of the service that would ask.
+    fn decide(&self, one: &Unanswered, limits: &Limits) -> Decision {
         let Some(entry) = one.entry.as_ref().filter(|_| !one.is_special) else {
             return Decision::Now(Answer::Refuse, NOBODY_CAN);
         };
@@ -124,7 +125,7 @@ impl Rules {
         if one.is_old {
             return Decision::Now(Answer::Refuse, NOBODY_DID);
         }
-        match Asked::of(&entry.0) {
+        match Asked::of(&entry.0, limits) {
             Some(asked) => Decision::Ask(asked),
             None => Decision::Now(Answer::Refuse, TOO_LONG),
         }
@@ -149,26 +150,27 @@ impl Bots {
                 "can't look for bots that work without asking",
             );
         }
-        let asking: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT DISTINCT b.id FROM bots b JOIN sessions s ON s.owner_id = b.id
+        let asking: Vec<(Uuid, Kind)> = sqlx::query_as(
+            "SELECT DISTINCT b.id, service FROM bots b JOIN sessions s ON s.owner_id = b.id
                  JOIN session_questions q ON q.session_id = s.id WHERE q.answer IS NULL",
         )
         .fetch_all(&self.pool)
         .await?;
-        for bot in asking {
-            if let Err(error) = self.answer_by_rules(bot).await {
+        for (bot, kind) in asking {
+            let limits = self.service(kind).limits();
+            if let Err(error) = self.answer_by_rules(bot, &limits).await {
                 warn(&error, "can't answer what the agents of a bot ask");
             }
         }
         Ok(())
     }
 
-    async fn answer_by_rules(&self, bot: Uuid) -> anyhow::Result<()> {
+    async fn answer_by_rules(&self, bot: Uuid, limits: &Limits) -> anyhow::Result<()> {
         let (Some(user), Some(rules)) = (self.user(bot).await?, self.rules(bot).await?) else {
             return Ok(());
         };
         for one in self.sessions.unanswered(&user, None).await? {
-            let Decision::Now(answer, reason) = rules.decide(&one) else {
+            let Decision::Now(answer, reason) = rules.decide(&one, limits) else {
                 continue;
             };
             let sessions = &self.sessions;
@@ -205,9 +207,10 @@ impl Bots {
         let Some(session) = session else {
             return Ok(false);
         };
+        let limits = self.of(bot).limits();
         let mut waits = false;
         for one in self.sessions.unanswered(&bot.user, Some(session)).await? {
-            let Decision::Ask(asked) = rules.decide(&one) else {
+            let Decision::Ask(asked) = rules.decide(&one, &limits) else {
                 continue;
             };
             waits = true;
@@ -292,11 +295,16 @@ impl Bots {
         .fetch_all(&self.pool)
         .await?;
         drop(noted);
+        let limits = self.of(bot).limits();
         for one in over {
             if let Some(message) = &one.message {
                 let by = one.answered_by.as_deref();
                 let words = words::how_it_ended(one.answer.zip(by), one.allowed);
-                let content = match one.entry.as_ref().and_then(|entry| Asked::of(&entry.0)) {
+                let content = match one
+                    .entry
+                    .as_ref()
+                    .and_then(|entry| Asked::of(&entry.0, &limits))
+                {
                     Some(asked) => asked.ended(one.id, words),
                     None => Content::status(words),
                 };

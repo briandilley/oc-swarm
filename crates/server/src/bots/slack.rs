@@ -17,7 +17,7 @@ use super::{
     Ears,
     service::{
         Answer, Channel, Choosable, Click, Content, Failure, Limits, Login, Myself, Part, Person,
-        Place, Refusal, Said, SecretField, Secrets, Service, Soon,
+        Place, Refusal, Said, SecretField, Secrets, Service, Soon, Unfit,
     },
 };
 use crate::vault::Secret;
@@ -146,24 +146,25 @@ impl Service for Slack {
     fn limits(&self) -> Limits {
         Limits {
             bytes: LARGEST_FILES,
+            // It takes 3,000 there.
+            shown: 2_900,
+            needed: |text| text.chars().count(),
         }
     }
 
-    fn check<'a>(&'a self, secrets: &'a Secrets) -> Soon<'a, Result<Myself, String>> {
+    fn check<'a>(&'a self, secrets: &'a Secrets) -> Soon<'a, Result<Myself, Unfit>> {
         Box::pin(async {
             let opened = async { self.open(secrets.get(APP)?).await };
             if let Err(failure) = opened.await {
-                return Err(format!("App-level token: {}", explain(&failure)));
+                return Err(format!("App-level token: {}", explain(&failure)).into());
             }
             let myself = async { self.myself(secrets.get(BOT)?).await };
             let myself = myself.await;
             let myself = myself.map_err(|why| format!("Bot token: {}", explain(&why)))?;
             if myself.bot_id.is_none() {
-                return Err(
-                    "This is the token of a person. The bot needs the one that begins with \
-                            xoxb-."
-                        .into(),
-                );
+                let why =
+                    "This is the token of a person. The bot needs the one that begins with xoxb-.";
+                return Err(why.to_owned().into());
             }
             Ok(Myself {
                 identity: format!("{} {}", myself.team_id, myself.user_id),

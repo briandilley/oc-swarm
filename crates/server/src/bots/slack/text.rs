@@ -175,8 +175,10 @@ pub fn message(content: &Content) -> (String, Value) {
             }
             (words, json!(blocks))
         }
-        Content::Answer { part, model, plain } => {
-            let Part::Words(text) = part;
+        Content::Answer {
+            part, model, plain, ..
+        } => {
+            let (Part::Words(text) | Part::File { begins: text, .. }) = part;
             let mut blocks = if *plain {
                 plainly(text)
             } else {
@@ -292,6 +294,7 @@ mod tests {
             message(&Content::Answer {
                 part,
                 model: Some("Small".into()),
+                hint: None,
                 plain: false,
             })
         });
@@ -388,6 +391,7 @@ mod tests {
                 let (text, blocks) = message(&Content::Answer {
                     part,
                     model: None,
+                    hint: None,
                     plain,
                 });
                 let blocks = blocks.to_string();
@@ -407,6 +411,7 @@ mod tests {
         let (text, plain) = message(&Content::Answer {
             part,
             model: None,
+            hint: None,
             plain: true,
         });
         assert!(text.starts_with("**A** &lt;b&gt;"), "{text}");

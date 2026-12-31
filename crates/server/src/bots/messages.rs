@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::{
     Bot, Bots,
     administrators::OFF,
+    conversations::starts_another,
     files::Files,
     limits::USED_UP,
     lock, note,
@@ -67,11 +68,11 @@ impl Later {
 }
 
 #[derive(sqlx::FromRow)]
-struct Waiting {
-    message: String,
-    direct: bool,
+pub(super) struct Waiting {
+    pub message: String,
+    pub direct: bool,
     calls: bool,
-    author: String,
+    pub author: String,
     text: String,
     #[sqlx(json)]
     files: Vec<Attached>,
@@ -348,6 +349,13 @@ impl Bots {
         if one.direct && let_in.because != "owner" && !self.tell_of_owner(bot, place, one).await? {
             return refused(&no_way_to_write(service));
         }
+        if one.direct && !service.has_direct_threads() && starts_another(&one.said()) {
+            if self.is_off(place.bot).await? {
+                return refused(OFF);
+            }
+            self.start_another(bot, place, one, &let_in).await?;
+            return Ok(Handled::Ignored);
+        }
         let Work {
             machine,
             connection,
@@ -367,7 +375,7 @@ impl Bots {
         let session = self.session_in(place).await?;
         // The name of a new conversation, if its service needs one.
         let title = service.in_words(&bot.login, &one.text, &HashMap::new());
-        if !self.begin(bot, place, one.direct, &let_in, &title).await? {
+        if !self.begin(bot, place, one, &let_in, &title).await? {
             // Nobody could read there what an agent does. The service may still take this.
             return refused(&no_way_to_write(service));
         }
@@ -395,8 +403,14 @@ impl Bots {
                         Err(Failure::Refused(_)) => Vec::new(),
                         Err(unclear) => return Err(unclear.into()),
                     };
-                    // Later ones come as prompts of their own.
-                    let before = all.into_iter().filter(|other| other.at < one.message);
+                    // Later ones come as prompts of their own. Whoever starts another conversation wrote nothing
+                    // for an agent with that.
+                    let begins = |other: &Said| {
+                        let is_alone = one.direct && !service.has_direct_threads();
+                        is_alone && other.at == place.thread && starts_another(other)
+                    };
+                    let before = all.into_iter();
+                    let before = before.filter(|other| other.at < one.message && !begins(other));
                     said = before.chain(said).collect();
                 }
                 let again = said.iter().any(|one| one.author == bot.login.account);
@@ -774,13 +788,13 @@ fn prompt(id: Uuid, text: String, files: Vec<Uuid>) -> NewPrompt {
 
 /// Tests don't wait that long.
 #[cfg(debug_assertions)]
-fn try_for() -> Duration {
+pub(super) fn try_for() -> Duration {
     let seconds = std::env::var("SWARM_TEST_BOT_PATIENCE").ok();
     let seconds = seconds.and_then(|seconds| seconds.parse().ok());
     seconds.map_or(TRY_FOR, Duration::from_secs)
 }
 
 #[cfg(not(debug_assertions))]
-fn try_for() -> Duration {
+pub(super) fn try_for() -> Duration {
     TRY_FOR
 }

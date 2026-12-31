@@ -1589,7 +1589,8 @@ async fn add_prompt(
         // As if they had written in the thread. This decides whether the work may go on, also after whoever asked
         // for it before may not have it any more.
         sqlx::query(
-            "UPDATE bot_threads SET let_in_by = 'owner', let_in_id = $2 WHERE session_id = $1",
+            "UPDATE bot_threads SET let_in_by = 'owner', let_in_id = $2, asked_by = $2
+             WHERE session_id = $1",
         )
         .bind(session)
         .bind(account)

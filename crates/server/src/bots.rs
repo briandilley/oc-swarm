@@ -6,6 +6,7 @@
 pub mod administrators;
 pub mod app;
 pub mod code;
+mod conversations;
 mod ears;
 mod files;
 pub mod guests;
@@ -19,6 +20,7 @@ mod plans;
 mod presence;
 pub mod questions;
 mod rights;
+mod roles;
 pub mod service;
 pub mod settings;
 mod slack;
@@ -102,6 +104,7 @@ pub struct Parts {
     unclear: Mutex<HashMap<u64, (u32, Uuid)>>,
     /// The threads whose messages can't be handled yet.
     later: Mutex<HashMap<Place, messages::Later>>,
+    silent: Mutex<roles::Silent>,
 }
 
 impl std::ops::Deref for Bots {
@@ -215,6 +218,7 @@ impl Bots {
             places_in: Mutex::default(),
             unclear: Mutex::default(),
             later: Mutex::default(),
+            silent: Mutex::default(),
         })))
     }
 

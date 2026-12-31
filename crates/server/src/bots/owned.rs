@@ -374,7 +374,7 @@ impl Bots {
                 if self.closed(place).await? != Some(None) {
                     return Ok(());
                 }
-                if let Err(why) = self.post_formed(bot, place, part, None).await? {
+                if let Err(why) = self.post_formed(bot, place, part, None, None).await? {
                     let service = self.of(bot).name();
                     self.has_trouble(
                         place.bot,
