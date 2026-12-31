@@ -32,8 +32,8 @@ stand-ins for services that need someone's own account. This page says which is 
 - The service that starts the worker on that Mac, also again after a crash
 - [macOS's question about the local network](mac.md#if-macos-keeps-the-host-out-of-the-network), in a virtual machine with macOS 15.6.1, with the server in
   another one: a new host, the first update from the published beta.14, the next one without a question, going back from a version that doesn't start,
-  **Don't Allow** and turning it on later in System Settings, a second account at the screen, and a restart. Docker was a stand-in, and the newer versions
-  were made up
+  **Don't Allow** and turning it on later in System Settings, a restart with beta.14, and another account at the screen while the host's user
+  wasn't signed in. Docker was a stand-in, the newer versions were made up, and their script ran directly instead of through `oc-swarm update`
 - OpenCode 2.6.7 on Linux and macOS, with the plugin. 2.7.0 only in automatic tests on Linux
 - Installing the plugin with one command, from npm on a Mac and on Linux, and from GitHub on Linux. The one from npm on Linux also connected to
   a server with the same published version
@@ -80,7 +80,8 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - `oc-swarm host` on Fedora and other systems with SELinux, and with Docker as a snap
 - A restart of a real Mac that is a host, with Docker and its sandboxes. Also sandboxes on a Mac whose server is on another computer, and `oc-swarm host` on
   a Mac with a published version
-- How macOS 26 and later ask about the local network
+- How macOS 26 and later ask about the local network. Also a restart of a Mac after somebody allowed beta.16 or newer, and two accounts
+  signed in at once
 - A database's client through the proxy, with a Mac as the host
 - OpenCode Mobile on Android
 - Files from OpenCode Mobile on a real phone. Our tests play the app, whose requests are known from its source

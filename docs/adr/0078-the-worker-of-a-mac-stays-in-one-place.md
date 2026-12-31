@@ -25,7 +25,6 @@ we tried it on macOS 15.6.1, in a virtual machine:
 - **macOS only keeps a program out while the program's own user is signed in at the screen.** Before that, it asks nothing and lets everything through, also if
   somebody else is signed in. If the worker then tries its server while the user is just signing in, macOS can't show the question yet, and
   writes down a refusal that nobody gave. So `deploy/host` says at its end what to do if this user isn't signed in.
-- What was allowed stays allowed, whoever is signed in.
 - System Settings has an entry for each place and name, so older versions leave several with the name `swarm-worker`. Turning on the right one works at once,
   without a restart.
 

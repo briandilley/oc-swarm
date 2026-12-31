@@ -112,14 +112,17 @@ Otherwise, their files stay too.
 
 ## What we tried
 
-We did all of this on one Mac Studio with Apple silicon, macOS 15 and Docker Desktop 4.15: a new host, an agent that worked in a sandbox, an update,
+We did this on one Mac Studio with Apple silicon, macOS 15 and Docker Desktop 4.15: a new host, an agent that worked in a sandbox, an update,
 an update to a version that doesn't start, and the removal. The server ran on the same Mac, and the AI was a stand-in. **Nobody has restarted
-a Mac with it yet.**
+a real Mac with it yet.**
 
 - Through the [proxy](hosts.md#choose-how-sandboxes-connect), Git got files from GitHub over HTTPS, and SSH reached GitHub. Nobody has tried a
   database's client there.
 - Older versions of Docker, such as 20, have no IPv6 in containers. Programs in there can't listen on `::1`, as some development
   servers do.
+
+We only tried [what macOS asks about the local network](#if-macos-keeps-the-host-out-of-the-network) in a virtual machine with macOS 15.6.1, with a
+stand-in for Docker and the server in another virtual machine.
 
 **To build the worker yourself,** run `./deploy/host` in a copy of the source instead, with `--build`. That needs Apple's command line tools
 (`xcode-select --install`), Rust with `rustup`, and Node 24 or newer. We haven't tried that whole way yet.
