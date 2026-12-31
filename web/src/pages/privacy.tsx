@@ -26,7 +26,7 @@ export function ChatgptPrivacy() {
         <Items
           items={[
             "On the computer where your agents run with it, in a container that is only yours: your login for ChatGPT. It is two secret codes from OpenAI, never your password. Next to it are an ID that OpenAI gave this app for you, a code that recognizes your account without naming it, and a random number that tells OpenAI which container this is.",
-            "On this server: the name that you give the account, the computer it is on, its models, and whether it works or has reached a limit. Never your login.",
+            "On this server: the name that you give the account, the computers where you signed in to it, and for each of them its models, and whether it works or has reached a limit. Never your login.",
             "In both places: the conversations with your agents, and how many tokens they used.",
             "OpenAI also sends your email address, and maybe your name. You see the address once, shortened like r…@example.com. Neither is kept.",
           ]}
@@ -38,6 +38,7 @@ export function ChatgptPrivacy() {
             "Other people here see none of it. On their pages, administrators see how many tokens you used each day with ChatGPT and with which model, but not your account, your login or your conversations.",
             "Whoever has full control of the computer with your container could read your login and the conversations there.",
             "Whoever runs this server could read the names of your accounts and your conversations in its database. When you sign in, the link and OpenAI's answer pass through this server. They are of no use to it, unless someone changed the server to get your login. So only sign in if you trust whoever runs it.",
+            "If you sign in to the same account on another of your computers, or put two entries together, your containers check whether it really is the same one. For that, the code that recognizes your account and the random number of one container pass through this server to the other. Neither this server nor the other container keeps them. Nobody can sign in with them, and they contain neither your name nor your email address.",
           ]}
         />
       </Part>
@@ -67,7 +68,7 @@ export function ChatgptPrivacy() {
       <Part title="How to sign out, and how long things stay">
         <Items
           items={[
-            "Sign out under AI connections at any time. Your agents then stop using the account, your login is ended at OpenAI and deleted, and this server forgets the account's name. If its computer is offline, that happens once it is back.",
+            "Sign out under AI connections at any time, on one computer or on all of them. Your agents there then stop using the account, and your login there is ended at OpenAI and deleted. After the last one, this server forgets the account's name. If a computer is offline, that happens once it is back.",
             "The same happens when you can't use any machine on that computer any more.",
             "If OpenAI doesn't confirm the end, your login is deleted anyway. This server then keeps the account's name to remind you, until you say that you ended the login in ChatGPT.",
             "If an administrator removes you or that computer from here, your login is deleted with your container, once its computer is connected. But nobody ends it at OpenAI. Do that in ChatGPT.",
