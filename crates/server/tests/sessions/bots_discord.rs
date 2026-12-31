@@ -6,7 +6,8 @@ use super::{
     bots_code::{CHANGE, MERGE, OPEN, PROPOSE, SHOP},
     support::bot_github::BotGitHub,
     support::discord::{
-        self, ALEX, APP, BOT, DIRECT, Discord, FORUM, GENERAL, HOME, OWN_ROLE, RILEY, TEAM, TOKEN,
+        self, ALEX, APP, BOT, DIRECT, Discord, FORUM, GENERAL, HIDDEN, HOME, OTHERS, OWN_ROLE,
+        PENDING, RILEY, STRANGER, SUPPORT, TEAM, TOKEN, VOICE,
     },
     support::git,
     *,
@@ -702,4 +703,191 @@ async fn a_merge_and_a_limit_work_in_discord() {
         .wait_for_state(&other, "I used up all tokens for today")
         .await;
     assert_eq!(discord.answers(&other), [""; 0]);
+}
+
+/// Looks each second whether someone still has their role.
+async fn with_roles(more: &[(&str, &str)]) -> Fern {
+    let looks = ("SWARM_TEST_BOT_ROLE_LOOKS", "1");
+    let bot = Fern::with(&[&[looks], more].concat()).await.set_up().await;
+    bot.guest("role", TEAM, json!({ "mayAllow": true })).await;
+    bot
+}
+
+impl Fern {
+    /// Alex has the bot begin something long. Returns the thread.
+    async fn works_for_alex(&self) -> String {
+        let text = format!("<@{BOT}> shell: sleep 600\nsay: Never");
+        let thread = self.discord.write(ALEX, GENERAL, &text);
+        self.discord.wait_for_state(&thread, "1 step").await;
+        thread
+    }
+
+    async fn still_works(&self, thread: &str) {
+        sleep(Duration::from_secs(5)).await;
+        let states = self.discord.states(thread);
+        assert!(states.last().unwrap().contains("1 step"), "{states:?}");
+    }
+}
+
+#[tokio::test]
+async fn whoever_loses_the_role_cant_go_on() {
+    const NO_ROLE: &str = "whoever asked me doesn't have the role for it any more";
+    let bot = with_roles(&[]).await;
+    let discord = &bot.discord;
+    // Nobody with another role, who hasn't accepted the rules of the server, or from elsewhere.
+    discord.give_role(ALEX, SUPPORT);
+    discord.give_role(PENDING, TEAM);
+    for who in [ALEX, PENDING, STRANGER] {
+        let thread = discord.write(who, GENERAL, &format!("<@{BOT}> say: Never"));
+        let says = "I only work for people whom my owner added.";
+        discord.wait_for_state(&thread, says).await;
+    }
+
+    // What runs stops soon.
+    discord.give_role(ALEX, TEAM);
+    let thread = bot.works_for_alex().await;
+    bot.still_works(&thread).await;
+    discord.take_role(ALEX, TEAM);
+    discord.wait_for_state(&thread, NO_ROLE).await;
+    // Neither a message nor a button counts any more.
+    discord.write(ALEX, &thread, &format!("<@{BOT}> say: Never"));
+    let says = "I only work for people whom my owner added.";
+    discord.wait_for_state(&thread, says).await;
+    bot.change(json!({ "commands": "always" })).await;
+    let asks = bot.asks("shell: touch it\nsay: Never");
+    let question = bot.question(&asks, "touch it").await;
+    discord.press(ALEX, &question, "Allow once");
+    discord.wait_for_whisper("My owner decides who can").await;
+    bot.change(json!({ "commands": "never" })).await;
+
+    // Another role is enough, until that is gone too.
+    discord.give_role(ALEX, TEAM);
+    bot.guest("role", SUPPORT, json!({})).await;
+    let thread = bot.works_for_alex().await;
+    discord.take_role(ALEX, TEAM);
+    bot.still_works(&thread).await;
+    discord.take_role(ALEX, SUPPORT);
+    discord.wait_for_state(&thread, NO_ROLE).await;
+
+    // Whoever asked last counts.
+    discord.give_role(ALEX, TEAM);
+    let thread = bot.works_for_alex().await;
+    let by_riley = format!("bot_threads WHERE asked_by = '{RILEY}' AND let_in_by = 'owner'");
+    let before = bot.count(&by_riley).await;
+    discord.write(RILEY, &thread, "say: Never");
+    while bot.count(&by_riley).await == before {
+        sleep(Duration::from_millis(100)).await;
+    }
+    discord.leave(ALEX);
+    bot.still_works(&thread).await;
+}
+
+#[tokio::test]
+async fn whoever_loses_the_channel_cant_go_on() {
+    let bot = with_roles(&[]).await;
+    let discord = &bot.discord;
+    bot.guest("channel", GENERAL, json!({})).await;
+    let thread = bot.works_for_alex().await;
+    bot.still_works(&thread).await;
+    // They may still read it, but not write there.
+    let rules = json!([discord::rule(ALEX, true, 0, discord::SEND_IN_THREADS)]);
+    discord.set_rules(GENERAL, rules.clone());
+    let says = "whoever asked me can't write in this channel any more";
+    discord.wait_for_state(&thread, says).await;
+
+    // A role that counts everywhere is enough.
+    discord.set_rules(GENERAL, json!([]));
+    discord.give_role(ALEX, TEAM);
+    let thread = bot.works_for_alex().await;
+    discord.set_rules(GENERAL, rules);
+    bot.still_works(&thread).await;
+}
+
+#[tokio::test]
+async fn work_ends_if_discord_doesnt_say_for_long_who_has_the_role() {
+    let patience = ("SWARM_TEST_BOT_PATIENCE", "12");
+    let bot = with_roles(&[patience]).await;
+    let discord = &bot.discord;
+    discord.give_role(ALEX, TEAM);
+    let thread = bot.works_for_alex().await;
+    let own = bot.asks("shell: sleep 600\nsay: Never");
+    discord.wait_for_state(&own, "1 step").await;
+    // Not after a short while, and what was before doesn't count.
+    for _ in 0..2 {
+        discord.break_down(Some("members/3"));
+        bot.still_works(&thread).await;
+        discord.break_down(None);
+        bot.still_works(&thread).await;
+    }
+    discord.break_down(Some("members/3"));
+    let says = "I couldn't find out for a while whether whoever asked me may still do that";
+    discord.wait_for_state(&thread, says).await;
+    // The owner needs no role.
+    bot.still_works(&own).await;
+    discord.break_down(None);
+}
+
+#[tokio::test]
+async fn the_page_says_who_can_read_a_channel() {
+    let bot = Fern::new().await;
+    let discord = &bot.discord;
+    let get = async |what: &str| -> Value {
+        let path = bot.path(what);
+        done(bot.riley().get(&path).await).await
+    };
+    let names = |all: &Value| -> Vec<String> {
+        let all = all.as_array().unwrap().iter();
+        all.map(|one| one["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // No voice, and nothing that the bot can't see.
+    let channels = get("/channels").await;
+    assert_eq!(names(&channels), ["forum", "general", "others"]);
+    let reads = async |id: &str| get(&format!("/channels/{id}")).await["warnings"].clone();
+    let everyone = "Everyone in the server can read this channel, about 1,200 people.";
+    assert_eq!(reads(GENERAL).await, json!([everyone]));
+    let (view, send) = (discord::VIEW, discord::SEND);
+    let rules = json!([
+        discord::rule(HOME, false, 0, view),
+        discord::rule(TEAM, false, view, 0),
+        discord::rule(OWN_ROLE, false, view, send),
+        discord::rule(RILEY, true, view, 0),
+    ]);
+    discord.set_rules(OTHERS, rules);
+    let closed = json!([
+        "These roles can read it: Team (12).",
+        "1 person can read it by name.",
+        "Administrators of the server can always read it.",
+    ]);
+    assert_eq!(reads(OTHERS).await, closed);
+    // It also says what the bot lacks there, and doesn't add it.
+    let lacks = "The bot lacks \"Send Messages\" in this channel.";
+    let channel = get(&format!("/channels/{OTHERS}")).await;
+    assert_eq!(channel["problem"], lacks);
+    for (id, why) in [
+        (OTHERS, lacks),
+        (VOICE, "Bots can only work in"),
+        (HIDDEN, ""),
+    ] {
+        let refused = bot.put(&format!("/guests/channel/{id}"), json!({})).await;
+        assert!(!refused.status().is_success());
+        let refused: Value = refused.json().await.unwrap();
+        assert!(
+            refused["error"].as_str().unwrap().contains(why),
+            "{refused}"
+        );
+    }
+
+    // Neither the role of a bot nor the one that everyone has.
+    assert_eq!(names(&get("/roles").await), ["Support", "Team"]);
+    for id in [HOME, OWN_ROLE] {
+        let refused = bot.put(&format!("/guests/role/{id}"), json!({})).await;
+        assert!(!refused.status().is_success());
+    }
+    // Discord finds people by how their name begins. Not bots, and not whoever hasn't accepted the rules.
+    assert_eq!(names(&get("/people?name=al").await), ["Alex"]);
+    for name in ["lex", "fern", "pend"] {
+        let nobody: [&str; 0] = [];
+        assert_eq!(names(&get(&format!("/people?name={name}")).await), nobody);
+    }
 }

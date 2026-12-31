@@ -315,26 +315,24 @@ impl Service for Discord {
         Box::pin(async { Discord::people(self, by(login)?, ids).await })
     }
 
-    fn find_people<'a>(&'a self, _: &'a Login, _: &'a str) -> Soon<'a, Answer<Vec<Choosable>>> {
-        later()
+    fn find_people<'a>(
+        &'a self,
+        login: &'a Login,
+        name: &'a str,
+    ) -> Soon<'a, Answer<Vec<Choosable>>> {
+        Box::pin(async move { Discord::find_people(self, by(login)?, name).await })
     }
 
-    fn channels<'a>(&'a self, _: &'a Login) -> Soon<'a, Answer<Vec<Channel>>> {
-        later()
+    fn channels<'a>(&'a self, login: &'a Login) -> Soon<'a, Answer<Vec<Channel>>> {
+        Box::pin(async { Discord::channels(self, by(login)?).await })
     }
 
     fn channel<'a>(&'a self, login: &'a Login, id: &'a str) -> Soon<'a, Answer<Channel>> {
-        Box::pin(async move {
-            let channel = self
-                .get(by(login)?, &format!("channels/{}", client::digits(id)?))
-                .await?;
-            Ok(Channel {
-                id: id.into(),
-                name: client::in_one_line(channel["name"].as_str().unwrap_or("channel")),
-                problem: None,
-                warnings: Vec::new(),
-            })
-        })
+        Box::pin(async move { Discord::channel(self, by(login)?, id).await })
+    }
+
+    fn roles<'a>(&'a self, login: &'a Login) -> Soon<'a, Answer<Vec<Choosable>>> {
+        Box::pin(async { Discord::roles(self, by(login)?).await })
     }
 
     fn file<'a>(&'a self, login: &'a Login, address: &'a str) -> Soon<'a, Answer<Response>> {
@@ -356,9 +354,4 @@ impl Service for Discord {
     fn parts(&self, answer: &str) -> Vec<Part> {
         form::parts(answer)
     }
-}
-
-/// Bots can't do this in Discord yet.
-fn later<'a, T: Send + 'a>() -> Soon<'a, Answer<T>> {
-    Box::pin(async { Err(Failure::Refused("not yet".into())) })
 }

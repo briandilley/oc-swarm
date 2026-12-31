@@ -39,6 +39,19 @@ pub fn missing(rights: u64) -> Option<String> {
     (!missing.is_empty()).then(|| missing.join(", "))
 }
 
+/// The first one that is missing in a channel, in words for the owner of a bot.
+pub fn missing_there(rights: u64) -> Option<&'static str> {
+    let missing = NEEDED.iter().find(|(bit, _)| rights & bit == 0);
+    missing.map(|(bit, _)| match *bit {
+        VIEW => "The bot can't see this channel.",
+        SEND => "The bot lacks \"Send Messages\" in this channel.",
+        MAKE_THREADS => "The bot lacks \"Create Public Threads\" in this channel.",
+        SEND_IN_THREADS => "The bot lacks \"Send Messages in Threads\" in this channel.",
+        READ_BEFORE => "The bot lacks \"Read Message History\" in this channel.",
+        _ => "The bot lacks \"Attach Files\" in this channel.",
+    })
+}
+
 /// A server with its roles.
 pub struct Home {
     /// Also the ID of the role that everyone has.
