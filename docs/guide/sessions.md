@@ -155,7 +155,7 @@ They see that you shared it and what a preview can do, and then choose **Open pr
 
 Choose **Shared** and then **Stop sharing** to end it. The sandbox's page also lists what you share under **Shared ports**, even while
 the sandbox doesn't run. That closes it for everyone at once, and your own preview goes on. It also ends
-after 7 days, or if you lose access to the machine. It only works while your sandbox and the site run. Visitors can't start
+after 7 days, if you lose access to the machine, or if you reset or delete the sandbox. It only works while your sandbox and the site run. Visitors can't start
 your sandbox, and don't keep it from falling asleep.
 
 If you need a new link, stop sharing and share again. Administrators don't get a list of what you share.

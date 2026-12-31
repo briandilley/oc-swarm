@@ -18,6 +18,40 @@ pub struct Access {
     hosts: Hosts,
 }
 
+/// Holds on to a person's access to the machine of a sandbox, so that nobody takes it away before `change` is done.
+/// Returns false if they have none. Needs [`crate::people::lock_owner`] first.
+///
+/// For what has to end together with that access. Whoever takes it away deletes one of these rows before they look
+/// for what ends, so they either wait and find it, or this waits and finds no access. The rows are in the order in
+/// which removing a machine or a group deletes them, so that none wait for each other.
+pub async fn hold_access(
+    change: &mut PgConnection,
+    user: Uuid,
+    sandbox: Uuid,
+) -> sqlx::Result<bool> {
+    let machine: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM machines
+         WHERE id = (SELECT machine_id FROM sandboxes WHERE id = $1) FOR KEY SHARE",
+    )
+    .bind(sandbox)
+    .fetch_optional(&mut *change)
+    .await?;
+    sqlx::query("SELECT 1 FROM group_members WHERE user_id = $1 ORDER BY group_id FOR SHARE")
+        .bind(user)
+        .execute(&mut *change)
+        .await?;
+    let grants = sqlx::query(
+        "SELECT 1 FROM runner_grants WHERE machine_id = $1 AND (user_id = $2
+             OR group_id IN (SELECT group_id FROM group_members WHERE user_id = $2))
+         FOR SHARE",
+    )
+    .bind(machine)
+    .bind(user)
+    .execute(change)
+    .await?;
+    Ok(grants.rows_affected() > 0)
+}
+
 /// Someone who can be given the Runner role.
 #[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
 #[serde(try_from = "String", into = "String")]

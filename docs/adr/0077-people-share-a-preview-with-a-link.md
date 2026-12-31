@@ -40,7 +40,8 @@ If Riley opens their own link, they get their own preview.
 | --- | --- |
 | Riley stops sharing, also while the sandbox doesn't run | All visitors, at once |
 | 7 days are over | All visitors, within seconds |
-| Riley loses access to the machine or their account, or the sandbox is deleted | All visitors, for good. It isn't shared again if Riley gets access back |
+| Riley loses access to the machine or their account | All visitors, for good. It isn't shared again if Riley gets access back, also if they shared it in the same instant |
+| Riley resets or deletes the sandbox | All visitors, for good. The new sandbox after a reset shares nothing |
 | The sandbox stops, sleeps or loses its host | All visitors. The link works again once it runs |
 | Alex signs out or loses their account | Alex |
 | Alex doesn't use it for a day | Alex. They can open it again |
@@ -66,3 +67,7 @@ are. Whoever runs the server can still find out in its database, as with everyth
 - A visitor can do with the site what Riley can, and see what it shows. If it has a page that deletes everything, so can they.
 - A site that a visitor opened can do in their browser what ADR 0038 names under what remains, also in their home network.
 - What the site learns about its visitors, Riley's sandbox learns, such as what they type.
+- **An old tab can read some cookies of the next preview, and that may now be someone else's code.** ADR 0038 accepted this when all previews of
+  a browser were Riley's own. If Alex leaves the tab of Riley's site open and then opens a preview of their own sandbox, scripts in the old tab
+  can read those cookies of Alex's site that scripts may read, change them and send them away. It works the other way around too. Cookies
+  that scripts can't read are safe, and so is the swarm's own. The page tells people to close old previews first, and nothing enforces that.

@@ -8,6 +8,7 @@ use std::time::Duration;
 use reqwest::{Client, Response, StatusCode, redirect::Policy};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sqlx::{Connection, Executor, PgConnection};
 use support::{
     browser::{Browser, PASSWORD, done, person, refused, set_access},
     home::Home,
@@ -934,6 +935,95 @@ async fn a_shared_port_ends_with_what_it_depends_on() {
     done(riley.delete(&sandbox).await).await;
     cut(busy).await;
     leads_nowhere(alex, &secret).await;
+}
+
+/// Until a connection to the database is like this, such as one that waits for another.
+async fn until(home: &Home, activity: &str) {
+    let count = format!(
+        "SELECT count(*)::text FROM pg_stat_activity
+         WHERE datname = current_database() AND pid <> pg_backend_pid() AND {activity}"
+    );
+    let comes = async {
+        while home.database.text(&count).await == "0" {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, comes).await.expect(activity);
+}
+
+#[tokio::test]
+async fn whoever_loses_access_meanwhile_shares_nothing() {
+    let (home, sandbox) = place().await;
+    let (riley, alex) = (&home.riley, &home.alex);
+    let account = person(alex, "riley").await;
+
+    // Riley is first. This holds their change until the one that takes the machine away waits for it, or for ten
+    // seconds if that one doesn't wait.
+    let hold = "CREATE FUNCTION hold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            FOR i IN 1..100 LOOP
+                PERFORM pg_sleep(0.1), pg_stat_clear_snapshot();
+                EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock'
+                        AND query LIKE 'DELETE FROM runner_grants%');
+            END LOOP;
+            RETURN NULL;
+        END $$;
+        CREATE TRIGGER hold AFTER INSERT ON shared_previews FOR EACH ROW EXECUTE FUNCTION hold()";
+    home.database.run(hold).await;
+    let (secret, ()) = tokio::join!(share(riley, &sandbox, 3000), async {
+        until(&home, "wait_event = 'PgSleep'").await;
+        set_access(alex, &home.settings, &account, false).await;
+    });
+    home.database.run("DROP FUNCTION hold CASCADE").await;
+    set_access(alex, &home.settings, &account, true).await;
+    leads_nowhere(alex, &secret).await;
+    assert_eq!(riley.json("/shared-previews").await, json!([]));
+
+    // Alex is first.
+    home.wait_until(&sandbox, "stopped").await;
+    done(riley.patch(&sandbox, json!({ "running": true })).await).await;
+    home.wait_until(&sandbox, "running").await;
+    let mut database = PgConnection::connect(&home.database.url()).await.unwrap();
+    let mut taken = database.begin().await.unwrap();
+    taken
+        .execute(
+            "DELETE FROM runner_grants WHERE user_id = (SELECT id FROM users WHERE username = 'riley')",
+        )
+        .await
+        .unwrap();
+    let shares = format!("{sandbox}/shared-previews");
+    let (answer, ()) = tokio::join!(riley.post(&shares, json!({ "port": 3000 })), async {
+        until(&home, "wait_event_type = 'Lock'").await;
+        taken.commit().await.unwrap();
+    });
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let shared = "SELECT count(*)::text FROM shared_previews";
+    assert_eq!(home.database.text(shared).await, "0");
+}
+
+#[tokio::test]
+async fn a_reset_ends_sharing() {
+    let home = Home::with_both(&[], PORTS).await;
+    home.use_image("alpine:3.20").await;
+    let (riley, alex) = (&home.riley, &home.alex);
+    let set_up = format!("{}/set-up", home.machine);
+    let id = |made: &Value| format!("/sandboxes/{}", made["id"].as_str().unwrap());
+    let sandbox = id(&done(riley.post(&set_up, Value::Null).await).await);
+    home.wait_until(&sandbox, "running").await;
+    listen(&home, &sandbox, 3000).await;
+    let secret = share(riley, &sandbox, 3000).await;
+    let visiting = visit(alex, &secret).await;
+    let busy = visiting.busy().await;
+
+    let reset = format!("{sandbox}/reset");
+    let new = id(&done(riley.post(&reset, json!({ "sessions": [] })).await).await);
+    cut(busy).await;
+    visiting.is_closed().await;
+    // Not even with the same port in the new sandbox.
+    home.wait_until(&new, "running").await;
+    listen(&home, &new, 3000).await;
+    leads_nowhere(alex, &secret).await;
+    assert_eq!(riley.json("/shared-previews").await, json!([]));
 }
 
 #[tokio::test]

@@ -306,7 +306,7 @@ function Panel({ preview, session }: { preview: Preview; session: OpenSession })
       <TabTrouble tabs={tabs} previews={preview} m="xs" />
       {frame ? (
         <>
-          <Late key={frame.url} preview={preview} frame={frame} />
+          <Late key={frame.url} preview={preview} frame={frame} isCovered={preview.asks !== undefined || sharing.isOpen} />
           {ports.data && !ports.error && !ports.data.more && !isListed && (
             <Alert color="yellow" m="xs" title={`Nothing answers on port ${frame.port} now`}>
               <Stack gap="xs" align="flex-start">
@@ -364,7 +364,7 @@ const Icon = (props: { name: string; busy?: boolean; onClick: () => void; childr
 )
 
 /** The page itself. Says so if it never arrives, because nobody can see why from outside of it. */
-function Late({ preview, frame }: { preview: Preview; frame: NonNullable<Preview["frame"]> }) {
+function Late({ preview, frame, isCovered }: { preview: Preview; frame: NonNullable<Preview["frame"]>; isCovered: boolean }) {
   const { known, named, show } = preview
   const [late, setLate] = useState(false)
   const [loaded, setLoaded] = useState(false)
@@ -423,8 +423,8 @@ function Late({ preview, frame }: { preview: Preview; frame: NonNullable<Preview
         sandbox={MAY}
         allow="focus-without-user-activation 'none'"
         onLoad={() => setLoaded(true)}
-        // Not behind a question about another one either.
-        style={{ flex: 1, width: "100%", minHeight: 0, border: 0, ...(preview.asks && { display: "none" }) }}
+        // Never behind a dialog of ours, which it could take the keyboard from.
+        style={{ flex: 1, width: "100%", minHeight: 0, border: 0, ...(isCovered && { display: "none" }) }}
       />
     </>
   )

@@ -92,7 +92,7 @@ export function useSharing(sandbox: string | undefined) {
       )}
     </Modal>
   )
-  return { all, ask: setPort, dialog }
+  return { all, ask: setPort, dialog, isOpen: port !== undefined }
 }
 
 export function ShareButton({ sharing, port, size = "compact-xs" }: { sharing: Sharing; port: number; size?: string }) {

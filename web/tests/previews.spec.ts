@@ -370,6 +370,11 @@ test("a browser that may let any page take the keyboard shows the preview or the
   await expect(works).toBeHidden()
   await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click()
   await expect(works).toBeVisible()
+  await page.getByRole("button", { name: /^Share port/ }).click()
+  await expect(page.getByRole("dialog").getByRole("button", { name: "Share" })).toBeVisible()
+  await expect(works).toBeHidden()
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click()
+  await expect(works).toBeVisible()
 
   // Without the protection, being a Chromium isn't enough.
   const older = await context.newPage()
