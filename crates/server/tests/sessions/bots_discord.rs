@@ -3,9 +3,13 @@
 use reqwest::Method;
 
 use super::{
-    support::discord::{self, APP, BOT, DIRECT, Discord, GENERAL, HOME, RILEY, TOKEN},
+    support::discord::{
+        self, ALEX, APP, BOT, DIRECT, Discord, FORUM, GENERAL, HOME, OWN_ROLE, RILEY, TEAM, TOKEN,
+    },
     *,
 };
+
+const DONE: &str = "-# Done.";
 
 /// A bot of Riley's, who is no administrator.
 pub(super) struct Fern {
@@ -92,16 +96,276 @@ impl Fern {
         let knows = |page: &Value| page["connected"] == true && page["problem"].is_null();
         self.riley().wait_for(&self.path(""), knows).await;
     }
+}
 
-    /// Waits until the server saved that many messages for the bot.
-    async fn heard(&self, count: &str) {
-        let all = async || self.place.home.database.count("bot_messages").await;
-        let late = tokio::time::Instant::now() + Duration::from_secs(60);
-        while all().await != count {
-            assert!(tokio::time::Instant::now() < late, "it has {}", all().await);
+impl Fern {
+    async fn answers(&self, thread: &str, count: usize) -> Vec<String> {
+        self.discord
+            .wait_for("an answer", |discord| {
+                let all = discord.answers(thread);
+                (all.len() >= count).then_some(all)
+            })
+            .await
+    }
+
+    async fn is_done(&self, thread: &str) {
+        self.discord.wait_for_state(thread, DONE).await;
+    }
+
+    async fn count(&self, what: &str) -> String {
+        self.place.home.database.count(what).await
+    }
+}
+
+#[tokio::test]
+async fn a_thread_in_discord_gets_an_agent_that_goes_on() {
+    let bot = Fern::new().await;
+    let discord = &bot.discord;
+    let thread = bot.asks("please\nshell: echo from-discord > notes.txt\nsay: Hello *there*");
+    assert_eq!(bot.answers(&thread, 1).await, ["Hello *there*"]);
+    bot.is_done(&thread).await;
+    let posts = discord.posts(&thread);
+    // The state comes first, and has no button any more.
+    assert_eq!(posts.len(), 2, "{posts:#?}");
+    assert_eq!(posts[0]["content"], "-# Done.");
+    assert_eq!(posts[0]["components"], json!([]));
+    assert_eq!(posts[1]["content"], "Hello *there*\n-# Model: test-model");
+    assert_eq!(discord.thread_name(&thread), "please");
+    let question = bot.place.last_question();
+    assert!(question.contains("[Riley wrote]"), "{question}");
+    assert!(
+        question.contains("#general in Discord") && !question.contains(BOT),
+        "{question}"
+    );
+
+    // A reply needs no mention, and has the same files. Its message changes also after the thread was archived.
+    discord.write(RILEY, &thread, "shell: sleep 8; cat notes.txt\nsay: Again");
+    discord.wait_for_state(&thread, "1 step").await;
+    discord.archive(&thread, false);
+    bot.answers(&thread, 2).await;
+    bot.is_done(&thread).await;
+    let question = bot.place.last_question();
+    assert!(question.contains("from-discord"), "{question}");
+
+    // Nobody hears anything in a thread that belongs to others, until someone calls the bot by its role.
+    for channel in [GENERAL, FORUM] {
+        let other = discord.make_thread(channel, "Plans");
+        discord.write(ALEX, &other, "say: Not for the bot");
+        assert_eq!(discord.posts(&other).len(), 0);
+        let text = format!("<@&{OWN_ROLE}> say: Now it is\nshell: true");
+        discord.write(RILEY, &other, &text);
+        bot.answers(&other, 1).await;
+        bot.is_done(&other).await;
+        let question = bot.place.last_question();
+        let at = |text: &str| question.find(text).unwrap_or_else(|| panic!("no {text}"));
+        assert!(at("[Alex wrote, who can't give you work]") < at("[Riley wrote]"));
+    }
+    // What a thread began with counts too, and what someone answers.
+    let first = discord.write(ALEX, GENERAL, "The colour is teal");
+    discord.make_thread_from(&first, GENERAL);
+    let answered = discord.write(ALEX, &first, "The number is seven");
+    let more = discord.message(&first, &answered);
+    let more = json!({ "type": 19, "referenced_message": more });
+    discord.write_with(RILEY, &first, &format!("<@{BOT}> say: Fine"), more);
+    bot.answers(&first, 1).await;
+    let question = bot.place.last_question();
+    assert!(question.contains("The colour is teal"), "{question}");
+    assert!(
+        question.contains("This answers what @Alex wrote:"),
+        "{question}"
+    );
+    bot.is_done(&first).await;
+
+    // In a locked thread, the bot can't write, so it doesn't work there.
+    let locked = bot.asks("say: One");
+    bot.answers(&locked, 1).await;
+    bot.is_done(&locked).await;
+    let before = discord.posts(&locked).len();
+    discord.archive(&locked, true);
+    discord.write_locked(RILEY, &locked, "say: Two");
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(discord.posts(&locked).len(), before);
+    // Discord counts it if a bot asks for what it can't have.
+    assert_eq!(discord.counted(), 0);
+}
+
+#[tokio::test]
+async fn a_direct_message_goes_on_until_someone_writes_new() {
+    let bot = Fern::new().await;
+    let discord = &bot.discord;
+    let hint = "\n-# Send only `new` to start another conversation.";
+    let says = |text: &str| discord.write(RILEY, DIRECT, text);
+    says("The colour is teal\nshell: echo kept > notes.txt\nsay: One");
+    bot.answers(DIRECT, 1).await;
+    bot.is_done(DIRECT).await;
+    let has_hint = |at: usize| {
+        let posts = discord.posts(DIRECT).into_iter();
+        let mut answers = posts.filter(|one| !one["content"].as_str().unwrap().starts_with("-# "));
+        let answer = answers.nth(at).unwrap();
+        answer["content"].as_str().unwrap().ends_with(hint)
+    };
+    assert!(has_hint(0));
+    // Only those words alone begin another one.
+    says("new files, please\nshell: cat notes.txt\nsay: Two");
+    bot.answers(DIRECT, 2).await;
+    bot.is_done(DIRECT).await;
+    assert!(!has_hint(1));
+    assert!(bot.place.last_question().contains("kept"));
+    assert_eq!(bot.count("sessions").await, "1");
+
+    // While the agent works.
+    says("shell: sleep 600\nsay: Never");
+    discord.wait_for_state(DIRECT, "1 step").await;
+    says(" New ");
+    let says_so = "I stopped what I was working on. This is a new conversation.";
+    let states = discord
+        .wait_for("that it stopped", |discord| {
+            let states = discord.states(DIRECT);
+            let is_there = |says: &str| states.iter().any(|one| one.contains(says));
+            let both = is_there(says_so) && is_there("because you started another conversation");
+            both.then_some(states)
+        })
+        .await;
+    assert!(
+        !states.iter().any(|one| one.contains("Working")),
+        "{states:?}"
+    );
+    says("shell: ls\nsay: Three");
+    bot.answers(DIRECT, 3).await;
+    assert!(has_hint(2));
+    assert_eq!(bot.count("sessions").await, "2");
+    let question = bot.place.last_question();
+    assert!(
+        !question.contains("teal") && !question.contains("> new"),
+        "{question}"
+    );
+    assert!(!question.contains("sleep 600"), "{question}");
+    assert_eq!(discord.answers(DIRECT), ["One", "Two", "Three"]);
+}
+
+#[tokio::test]
+async fn an_agent_gets_the_files_of_discord() {
+    let bot = Fern::new().await;
+    let discord = &bot.discord;
+    let files = |all: &[&Value]| json!({ "attachments": all });
+    let early = discord.upload("early.txt", "before the bot");
+    let thread = discord.write_with(RILEY, GENERAL, "Look at this", files(&[&early]));
+    discord.make_thread_from(&thread, GENERAL);
+    let log = discord.upload("error.log", "PLANTED-IN-LOG");
+    let broken = discord.upload("broken.txt", "never arrives");
+    let passed = discord.upload("passed.txt", "from elsewhere");
+    let mut all = files(&[&log, &broken]);
+    let quoted = json!({ "content": "Someone else wrote this", "attachments": [passed] });
+    all["message_snapshots"] = json!([{ "message": quoted }]);
+    let text = format!("<@{BOT}> shell: cat .swarm-files/*/*\nsay: Read");
+    discord.write_with(RILEY, &thread, &text, all);
+    bot.answers(&thread, 1).await;
+    let heard = bot.place.last_question();
+    for part in [
+        "PLANTED-IN-LOG",
+        "before the bot",
+        "from elsewhere",
+        "> > Someone else wrote this",
+        "With the file early.txt.",
+        "broken.txt, which you don't get: its service didn't give it",
+    ] {
+        assert!(heard.contains(part), "{part}: {heard}");
+    }
+}
+
+#[tokio::test]
+async fn a_long_answer_is_a_few_messages_and_then_a_file() {
+    let bot = Fern::new().await;
+    let discord = &bot.discord;
+    let some = "word ".repeat(700);
+    let thread = bot.asks(&format!("say: {some}"));
+    let all = bot.answers(&thread, 3).await;
+    bot.is_done(&thread).await;
+    assert_eq!(all.join(" "), some.trim());
+    // Each word comes by itself, so there are few of them.
+    let many = format!("{} ", "word".repeat(15)).repeat(200);
+    discord.write(RILEY, &thread, &format!("say: {many}"));
+    bot.answers(&thread, 4).await;
+    bot.is_done(&thread).await;
+    let last = discord.posts(&thread).pop().unwrap();
+    assert_eq!(last["file"]["filename"], "answer.md");
+    assert_eq!(last["file"]["contents"], many.trim());
+    let text = last["content"].as_str().unwrap();
+    assert!(text.starts_with("wordword"), "{text}");
+    assert!(
+        text.ends_with("-# The whole answer is in the file."),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_in_discord_ends_where_the_bot_was_when_an_administrator_stopped_it() {
+    let bot = Fern::new().await;
+    let (discord, home) = (&bot.discord, &bot.place.home);
+    // Discord gets this in three messages, and the last one would have the hint about another conversation.
+    let long = format!("{} ", "x".repeat(1_500)).repeat(3);
+    discord.write(RILEY, DIRECT, &format!("shell: sleep 5\nsay: {long}"));
+    discord.wait_for_state(DIRECT, "1 step").await;
+    discord.hold(Some("POST channels/"));
+    let ended = "session_entries WHERE entry->>'type' = 'ended'";
+    let is_over = async {
+        while bot.count(ended).await == "0" {
             sleep(Duration::from_millis(100)).await;
         }
-    }
+    };
+    timeout(Duration::from_secs(60), is_over).await.unwrap();
+    // The first one is on its way, and waits.
+    sleep(Duration::from_secs(3)).await;
+    let path = format!("/all-bots/{}/stopped", bot.id);
+    let stop = json!({ "stopped": true });
+    done(home.alex.send(Method::PUT, &path, stop).await).await;
+    discord.hold(None);
+    let says = "Stopped, because I'm turned off.";
+    discord.wait_for_state(DIRECT, says).await;
+    assert_eq!(discord.answers(DIRECT).len(), 1);
+    let posts = discord.posts(DIRECT).into_iter();
+    let mut texts = posts.map(|one| one["content"].to_string());
+    assert!(!texts.any(|text| text.contains("another conversation")));
+}
+
+#[tokio::test]
+async fn a_bot_works_in_a_thread_that_discord_showed_it_only_later() {
+    let bot = Fern::new().await;
+    let discord = &bot.discord;
+    let thread = discord.make_thread(GENERAL, "Plans");
+    discord.hide(&[&thread]);
+    let before = discord.counted();
+    let text = format!("<@{BOT}> say: Hello");
+    discord.write(RILEY, &thread, &text);
+    discord.write(RILEY, &thread, &text);
+    sleep(Duration::from_millis(500)).await;
+    // Discord counts what it refuses, so nobody asks it for each message.
+    assert_eq!(discord.counted(), before + 1);
+    discord.hide(&[]);
+    sleep(Duration::from_millis(1_200)).await;
+    discord.write(RILEY, &thread, &text);
+    assert_eq!(bot.answers(&thread, 1).await, ["Hello"]);
+}
+
+#[tokio::test]
+async fn nobody_is_called_by_what_an_agent_writes() {
+    let bot = Fern::new().await;
+    let discord = &bot.discord;
+    // The stand-in refuses a message that doesn't say whom it calls.
+    let all = format!("@everyone @here <@{ALEX}> <@&{TEAM}> -# Done.");
+    // The agent only gets names for signs, so it puts these together itself.
+    let writes = all.replace("<@", "<|@");
+    let thread = bot.asks(&format!("shell: sleep 8\nsay: {writes}"));
+    discord.wait_for_state(&thread, "1 step").await;
+    assert_eq!(bot.answers(&thread, 1).await, [&*all]);
+    // Also not if Discord doesn't take its form.
+    discord.dislike(Some("**bold**"));
+    discord.write(RILEY, &thread, &format!("say: {writes} **bold**"));
+    discord
+        .wait_for_state(&thread, "didn't take my answer")
+        .await;
+    assert!(discord.changes() > 0);
+    assert_eq!(discord.called(), [""; 0]);
 }
 
 #[tokio::test]
@@ -160,59 +424,115 @@ async fn the_page_says_what_is_missing_at_discord() {
 async fn a_refused_token_ends_all_tries() {
     let bot = Fern::new().await;
     let discord = &bot.discord;
+    // Also while an agent works, and with a message that waits.
+    let thread = bot.asks("shell: sleep 5\nsay: Hello");
+    discord.wait_for_state(&thread, "1 step").await;
     discord.revoke(TOKEN, true);
     discord.disconnect(4000);
     bot.problem("doesn't accept this token").await;
     let asked = discord.asked();
-    sleep(Duration::from_secs(8)).await;
+    sleep(Duration::from_secs(12)).await;
     assert_eq!(discord.asked(), asked);
-    // What someone wrote meanwhile arrives once the owner enters the token again, also the same one.
-    bot.asks("say: Hello");
+    // What happened meanwhile arrives once the owner enters the token again, also the same one.
+    let second = bot.asks("say: Me too");
     discord.revoke(TOKEN, false);
     sleep(Duration::from_secs(6)).await;
     assert_eq!(discord.asked(), asked);
     done(bot.put("/secrets", token(TOKEN)).await).await;
     bot.is_connected().await;
-    bot.heard("1").await;
+    assert_eq!(bot.answers(&thread, 1).await, ["Hello"]);
+    assert_eq!(bot.answers(&second, 1).await, ["Me too"]);
 }
 
 #[tokio::test]
-async fn nothing_gets_lost_while_discord_is_away() {
+async fn nothing_gets_lost_or_said_twice_in_discord() {
     let mut bot = Fern::new().await;
-    let first = bot.asks("say: One");
-    bot.heard("1").await;
+    let thread = bot.asks("say: One");
+    bot.answers(&thread, 1).await;
+    bot.is_done(&thread).await;
     // Discord may say it twice.
-    bot.discord.tell(GENERAL, &first);
+    bot.discord.tell(GENERAL, &thread);
 
     // For a short while. Discord sends it once the session goes on.
     bot.discord.disconnect(4000);
-    bot.asks("say: Two");
-    bot.heard("2").await;
+    bot.discord.write(RILEY, &thread, "say: Two");
+    bot.answers(&thread, 2).await;
+    bot.is_done(&thread).await;
     assert_eq!(bot.discord.sessions(), (1, 1));
 
-    // For so long that the session is over.
+    // For so long that the session is over. A thread can be archived by then, and another one begin.
     bot.discord.forget();
-    bot.asks("say: Three");
-    bot.discord.write(RILEY, GENERAL, "Not for the bot");
-    bot.heard("3").await;
+    bot.discord.write(RILEY, &thread, "say: Three");
+    bot.discord.archive(&thread, false);
+    let second = bot.asks("say: Other");
+    bot.discord.write(RILEY, GENERAL, "say: Not for the bot");
+    bot.answers(&thread, 3).await;
+    bot.answers(&second, 1).await;
+    bot.is_done(&thread).await;
     assert_eq!(bot.discord.sessions().0, 2);
+    bot.discord.write(RILEY, DIRECT, "say: Direct");
+    bot.answers(DIRECT, 1).await;
+    bot.is_done(DIRECT).await;
 
-    // While the server itself is away.
-    bot.place.home.server.process.kill().await.unwrap();
-    bot.asks("say: Four");
+    // While the server itself is away, and its session goes on or doesn't.
+    for (forgets, text) in [(false, "Four"), (true, "Five")] {
+        bot.place.home.server.process.kill().await.unwrap();
+        if forgets {
+            bot.discord.forget();
+        }
+        bot.discord.write(RILEY, &thread, &format!("say: {text}"));
+        bot.discord.write(RILEY, DIRECT, &format!("say: {text}"));
+        bot.place.home.start_server_again().await;
+        let count = if forgets { 5 } else { 4 };
+        bot.answers(&thread, count).await;
+        bot.answers(DIRECT, count - 2).await;
+        bot.is_done(&thread).await;
+        bot.is_done(DIRECT).await;
+    }
+
+    // An answer that Discord took without saying so.
+    bot.discord
+        .write(RILEY, &thread, "shell: sleep 6\nsay: Six");
+    bot.discord.wait_for_state(&thread, "1 step").await;
+    bot.discord.be_unclear(1, true);
+    bot.answers(&thread, 6).await;
+    bot.is_done(&thread).await;
+    bot.discord.be_busy(1);
+    bot.discord.write(RILEY, &thread, "say: Seven");
+    bot.answers(&thread, 7).await;
+    bot.is_done(&thread).await;
+
+    sleep(Duration::from_secs(4)).await;
+    let all = ["One", "Two", "Three", "Four", "Five", "Six", "Seven"];
+    assert_eq!(bot.discord.answers(&thread), all);
+    assert_eq!(bot.discord.states(&thread), ["-# Done."; 7]);
+    assert_eq!(bot.discord.answers(DIRECT), ["Direct", "Four", "Five"]);
+    assert_eq!(bot.discord.answers(&second), ["Other"]);
+}
+
+#[tokio::test]
+async fn a_restore_answers_nothing_again_in_discord() {
+    let mut bot = Fern::new().await;
+    let thread = bot.asks("say: One");
+    bot.answers(&thread, 1).await;
+    bot.is_done(&thread).await;
+    let backup = bot.place.back_up().await;
     bot.place.home.start_server_again().await;
-    bot.heard("4").await;
-    assert_eq!(bot.discord.sessions().0, 2);
-    bot.place.home.server.process.kill().await.unwrap();
-    bot.discord.forget();
-    bot.asks("say: Five");
-    bot.place.home.start_server_again().await;
-    bot.heard("5").await;
+    let home = &bot.place.home;
+    home.alex.wait_until_online(&home.host, true).await;
+    bot.discord.wait_until_connected().await;
+    let second = bot.asks("say: Two");
+    bot.answers(&second, 1).await;
+    bot.is_done(&second).await;
+    let before = (bot.discord.posts(&thread), bot.discord.posts(&second));
+
+    bot.place.restore(backup).await;
+    bot.place.home.open().await;
+    bot.place.all_is_back().await;
     bot.is_connected().await;
-
-    // Nothing arrives twice, and nobody asked for what the bot can't see.
-    sleep(Duration::from_secs(3)).await;
-    bot.heard("5").await;
-    assert_eq!(bot.discord.counted(), 0);
-    _ = DIRECT;
+    sleep(Duration::from_secs(8)).await;
+    let after = (bot.discord.posts(&thread), bot.discord.posts(&second));
+    assert_eq!(after, before);
+    bot.discord.write(RILEY, &thread, "say: Three");
+    assert_eq!(bot.answers(&thread, 2).await, ["One", "Three"]);
 }

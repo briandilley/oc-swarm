@@ -144,7 +144,7 @@ pub fn in_parts(text: &str, longest: usize, without_calls: impl Fn(&str) -> Stri
 
 /// Splits an answer into parts with at most `longest` characters, and some more for the end of a block of code that
 /// goes on in the next part. Splits between lines if it can. A block of code that is cut goes on as one.
-fn split(text: &str, longest: usize) -> Vec<String> {
+pub fn split(text: &str, longest: usize) -> Vec<String> {
     let mut parts = Vec::new();
     let mut part = String::new();
     let mut length = 0;

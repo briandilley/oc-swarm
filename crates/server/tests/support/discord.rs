@@ -292,6 +292,23 @@ impl Discord {
         id
     }
 
+    /// The same from a message.
+    pub fn make_thread_from(&self, message: &str, channel: &str) {
+        self.lock().make_thread(channel, message, "Thread");
+    }
+
+    pub fn message(&self, channel: &str, id: &str) -> Value {
+        self.lock().messages[&(channel.to_owned(), sorted(id))].clone()
+    }
+
+    /// Someone who may do that writes in a locked thread, which stays as it is.
+    pub fn write_locked(&self, by: &str, thread: &str, text: &str) {
+        let before = self.lock().channels[thread]["thread_metadata"].clone();
+        self.write(by, thread, text);
+        let mut kept = self.lock();
+        kept.channels.get_mut(thread).unwrap()["thread_metadata"] = before;
+    }
+
     pub fn thread_name(&self, thread: &str) -> String {
         let kept = self.lock();
         kept.channels[thread]["name"].as_str().unwrap().into()
@@ -639,6 +656,14 @@ impl Kept {
         };
         for file in message["attachments"].as_array_mut().into_iter().flatten() {
             sign(self, file);
+        }
+        let passed_on = message["message_snapshots"].as_array_mut();
+        for one in passed_on.into_iter().flatten() {
+            let files = one["message"]["attachments"].as_array_mut();
+            files
+                .into_iter()
+                .flatten()
+                .for_each(|file| sign(self, file));
         }
         message
     }

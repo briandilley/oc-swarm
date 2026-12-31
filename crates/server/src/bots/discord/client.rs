@@ -2,7 +2,7 @@
 //! answers have people's messages in them.
 
 use std::{
-    collections::{HashMap, VecDeque, hash_map::RandomState},
+    collections::{HashMap, HashSet, VecDeque, hash_map::RandomState},
     fmt,
     hash::BuildHasher,
     sync::{Mutex, MutexGuard, PoisonError},
@@ -13,6 +13,7 @@ use reqwest::{Client, Method, Response, StatusCode, header, redirect};
 use serde_json::{Value, json};
 use tokio::time::sleep;
 use url::Url;
+use uuid::Uuid;
 
 use crate::{
     bots::service::{Answer, Failure, Person, Refusal, Refusals},
@@ -36,14 +37,48 @@ const REFUSED_COUNT_FOR: Duration = Duration::from_secs(10 * 60);
 /// Someone can have another name at any time. Whether they may do something is always asked anew.
 const KNOWN_FOR: Duration = Duration::from_secs(10 * 60);
 
+/// What is sent, with how it is written.
+pub struct Body {
+    kind: String,
+    bytes: Vec<u8>,
+}
+
+impl Body {
+    pub fn of(fields: &Value) -> Self {
+        Self {
+            kind: "application/json".into(),
+            bytes: fields.to_string().into_bytes(),
+        }
+    }
+
+    /// With a file. Its name has to be one of ours.
+    pub fn with_file(fields: &Value, name: &str, contents: &str) -> Self {
+        // Nobody can guess it, so nothing in the file can end its part.
+        let border = Uuid::new_v4().simple();
+        let bytes = format!(
+            "--{border}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n\
+             Content-Type: application/json\r\n\r\n{fields}\r\n\
+             --{border}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"{name}\"\r\n\
+             Content-Type: text/markdown; charset=utf-8\r\n\r\n{contents}\r\n--{border}--\r\n"
+        );
+        Self {
+            kind: format!("multipart/form-data; boundary={border}"),
+            bytes: bytes.into_bytes(),
+        }
+    }
+}
+
 /// Why Discord refuses, by its own numbers.
 pub mod why {
+    pub const UNKNOWN_MESSAGE: &str = "10008";
+    pub const ARCHIVED: &str = "50083";
+    pub const HAS_THREAD: &str = "160004";
     pub const UNKNOWN_MEMBER: &str = "10007";
     pub const UNKNOWN_USER: &str = "10013";
 }
 
 pub struct Discord {
-    client: Client,
+    pub(super) client: Client,
     pub(super) address: Url,
     pub(super) refusals: Refusals,
     paces: Mutex<HashMap<u64, Pace>>,
@@ -52,6 +87,8 @@ pub struct Discord {
     refused: Mutex<Refused>,
     /// By server and by who it is.
     people: Mutex<HashMap<(String, String), Known>>,
+    /// Threads that are there for sure.
+    pub(super) threads: Mutex<HashSet<String>>,
     /// The role that Discord made for each bot, which people can mention in its place.
     roles: Mutex<OwnRoles>,
 }
@@ -207,6 +244,7 @@ impl Discord {
             keys: RandomState::new(),
             refused: Mutex::default(),
             people: Mutex::default(),
+            threads: Mutex::default(),
             roles: Mutex::default(),
         })
     }
@@ -231,7 +269,7 @@ impl Discord {
         by: As<'_>,
         method: Method,
         path: &str,
-        body: Option<&Value>,
+        body: Option<&Body>,
     ) -> Answer<Value> {
         let route = route(&method, path.split('?').next().unwrap_or_default());
         for tried in 0.. {
@@ -254,8 +292,9 @@ impl Discord {
 
     /// Answers a click with what came along with it. Nobody else could, so this needs no token. How often a bot asks
     /// doesn't count here.
-    pub async fn ask_openly(&self, path: &str, body: &Value) -> Answer<Value> {
-        let answer = self.send(None, Method::POST, path, Some(body)).await?;
+    pub async fn ask_openly(&self, path: &str, fields: &Value) -> Answer<Value> {
+        let body = Body::of(fields);
+        let answer = self.send(None, Method::POST, path, Some(&body)).await?;
         self.understand(None, path, answer).await
     }
 
@@ -264,7 +303,7 @@ impl Discord {
         by: Option<As<'_>>,
         method: Method,
         path: &str,
-        body: Option<&Value>,
+        body: Option<&Body>,
     ) -> Answer<Response> {
         let url = self.address.join(path);
         let url = url.map_err(|error| unclear(path, &error))?;
@@ -277,8 +316,8 @@ impl Discord {
             request = request.header(header::AUTHORIZATION, token);
         }
         if let Some(body) = body {
-            request = request.header(header::CONTENT_TYPE, "application/json");
-            request = request.body(body.to_string());
+            request = request.header(header::CONTENT_TYPE, &body.kind);
+            request = request.body(body.bytes.clone());
         }
         request.send().await.map_err(|error| {
             let never_left = error.is_connect();
