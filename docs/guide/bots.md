@@ -1,6 +1,6 @@
 # Bots
 
-You can have a bot in Slack. People mention it in a channel, and one of its agents answers in the thread:
+You can have a bot in Slack or Discord. People mention it in a channel, and one of its agents answers in the thread:
 
 > **Riley:** @Fern which of these three CSV libraries for Python still get updates?
 >
@@ -9,7 +9,7 @@ You can have a bot in Slack. People mention it in a channel, and one of its agen
 When the agent is done, its answer comes as a new message in the thread, with the name of the model. A reply in the thread goes to the
 same agent, without another mention.
 
-People who write to a bot need no account in the swarm and no VPN, only Slack. The bot is yours: you choose who may talk to it, where its
+People who write to a bot need no account in the swarm and no VPN, only Slack or Discord. The bot is yours: you choose who may talk to it, where its
 sandboxes run and what it answers with, and you pay for its model. You can have several, each with its own job, such as one that knows
 your web shop and one that helps with SQL.
 
@@ -17,9 +17,9 @@ your web shop and one that helps with SQL.
 
 ```mermaid
 flowchart TD
-  riley["Riley mentions the bot in a channel"] --> slack["Slack"]
+  riley["Riley mentions the bot in a channel"] --> slack["Slack or Discord"]
   slack -->|"through a connection that<br/>the server opened"| save["The server saves the message"]
-  save --> may{"Did the owner add Riley,<br/>or this channel?"}
+  save --> may{"Did the owner add Riley, this<br/>channel, or a role of Riley's?"}
   may -->|"no"| why["The bot says once that it<br/>only works for people<br/>whom its owner added"]
   may -->|"yes"| known{"Does this thread<br/>have a session?"}
   known -->|"no"| new["A new session, with a new sandbox.<br/>The agent reads the thread"]
@@ -30,34 +30,59 @@ flowchart TD
   agent -->|"its answer"| answer["A new message in the thread"]
 ```
 
-The server connects to Slack, and Slack never connects to the server. So your server can stay in a private network, without an open
-port. It only has to reach `slack.com` and its subdomains, such as `files.slack.com`.
+The server connects to Slack or Discord, and they never connect to the server. So your server can stay in a private network, without an open
+port. It only has to reach:
+
+- **For Slack:** `slack.com` and its subdomains, such as `files.slack.com`
+- **For Discord:** `discord.com`, `cdn.discordapp.com` and the subdomains of `discord.gg`, also with WebSockets
+
+Most of this page counts for both. [What is different in Discord](#what-is-different-in-discord) has the rest.
 
 ## Set one up
 
 An administrator first has to [let you have bots](people.md#let-someone-have-bots). Then **Bots** is in the menu of the web page. In Slack, you
-have to be allowed to add apps to your workspace. Some workspaces want one of their administrators to approve each.
+have to be allowed to add apps to your workspace. Some workspaces want one of their administrators to approve each. In Discord, you need the right to
+manage the server that the bot is for.
 
 ```mermaid
 flowchart TD
-  new["Press New bot and<br/>give it a name"] --> app["1. Create its app in Slack,<br/>and enter its two tokens"]
+  new["Press New bot, give it a name,<br/>and choose Slack or Discord"] --> app["1. Create its app there,<br/>and enter its tokens"]
   app --> you["2. Send it a code,<br/>so that it knows you"]
   you --> machine["3. Choose a machine<br/>that uses the proxy"]
   machine --> model["4. Give it a model"]
-  model --> works["Write to it in Slack"]
+  model --> works["Write to it"]
   works --> others["Add people and channels,<br/>and a daily limit"]
 ```
 
-1. Press **New bot**. Its page then shows one step after the other. Under **Create its app in Slack**, you copy a text that tells Slack what
-   the app needs, and Slack gives you two tokens. Enter them under **Connect it**.
-2. Under **Your account**, press **Make a code**. Send the code to the bot in a direct message in Slack. The page then asks **Is this you?** and
+1. Press **New bot**. Its page then shows one step after the other, and the first one is to create its app:
+   - **In Slack,** you copy a text that tells Slack what the app needs, and Slack gives you two tokens. Enter them under **Connect it**.
+   - **In Discord,** follow [the steps below](#create-its-app-in-discord).
+2. Under **Your account**, press **Make a code**. Send the code to the bot in a direct message. The page then asks **Is this you?** and
    shows who sent it. Until you say yes, the bot works for nobody. The code works once, for ten minutes, and never in a channel.
 3. Under **Machine**, choose where its sandboxes run. The machine has to [connect through the proxy](hosts.md), because people who
    write to the bot may be nobody in your network. One that runs sandboxes directly on the host doesn't work either.
 4. Under **Model**, press **Add connection** and enter an API key for the bot. Then choose the connection and a model, and press
    **Save model**. See [what it can answer with](#what-it-answers-with).
 
-Each bot needs an app of its own in Slack, and a free workspace can have 10 apps.
+Each bot needs an app of its own. A free workspace in Slack can have 10 apps.
+
+### Create its app in Discord
+
+```mermaid
+flowchart TD
+  portal["Create the app in Discord's<br/>Developer Portal, and copy its token"] --> connect["Enter the token on the bot's<br/>page and press Connect"]
+  connect --> missing{"Is something<br/>missing?"}
+  missing -->|"yes"| says["The page says what, with a button<br/>to where you can correct it"]
+  says --> connect
+  missing -->|"no"| code["It is connected, and<br/>you go on with step 2"]
+```
+
+1. Open [Discord's Developer Portal](https://discord.com/developers/applications), press **New Application**, and give it the bot's name.
+2. Under **Installation**, choose **None** as **Install Link**, and save. Otherwise, Discord doesn't let you do the next step.
+3. Under **Bot**, turn off **Public Bot**, so that nobody else can add it to their server. Turn on **Message Content Intent**, so that it can read what people write
+   to it. Then save.
+4. There, press **Reset Token** and copy the token. Discord shows it only once.
+5. Enter it on the bot's page and press **Connect**. The page says that the bot is in no server yet. Press **Add it to your server** and choose yours. Then press **Connect** again.
 
 ## Choose who may talk to it
 
@@ -68,15 +93,17 @@ At first, only you can. Under **Who may talk to it**, you add others:
 | | Where they can give it work |
 | --- | --- |
 | **Add person** | In every channel that the bot is in, and in direct messages |
-| **Add channel** | Everyone in that channel can, but only there. First invite the bot in Slack, with `/invite @Fern` |
+| **Add channel** | Everyone in that channel can, but only there. In Slack, first invite the bot with `/invite @Fern`. In Discord, everyone who can write there can. If the channel is private, first add the bot's role to it |
+| **Add role** (only in Discord) | Everyone with that role can, in every channel that the bot is in, but not in direct messages. Whoever may give the role in Discord decides who can use your bot |
 
-- **Before you add a channel,** the page says who can read along: whether anyone can join it, and whether it has guests or people from
-  other workspaces. The bot's answers can have what is in your files, and everyone in the channel sees them.
-- **Guests of your workspace, people from others and other bots** can't give it work, wherever they are.
+- **Before you add a channel,** the page says who can read along. In Slack, that is whether anyone can join it, and whether it has guests or people from
+  other workspaces. In Discord, it is whether everyone in the server can read it, or which roles can. The bot's answers can have what is in your files, and everyone in the channel sees them.
+- **Guests of your workspace, people from others and other bots** can't give it work, wherever they are. In Discord, neither can people who haven't accepted the
+  rules of the server yet.
 - **Everyone who may talk to it** can also press **Stop**. The message then says who it was. Only you can answer what its agents ask, until you press
   **Change** next to someone and turn on **Allow commands**.
 - **Taking someone away counts at once.** What the bot does for them right now stops, also in threads that are open. But if someone else who may talk to it
-  wrote in a thread after them, the work there goes on.
+  wrote in a thread after them, the work there goes on. If someone [loses a role](#what-is-different-in-discord) in Discord, that takes up to a minute.
 - **Only the thread is read,** not the rest of the channel. It goes to the AI service that you chose.
 
 You always hear why the bot can't work on its page. A thread only hears that its owner can see why, so nobody there learns anything about
@@ -153,7 +180,7 @@ The first click counts, and the message then says whose it was.
 - **On the list,** enter how commands begin, one on each line. `npm test` also covers `npm test -- --watch`, but not `npm test; ls`, because that is
   more than one command. The list saves clicks, but doesn't protect: `npm test` runs whatever the files say.
 - **"Allow for this thread"** counts until the thread gets a new sandbox, also if you choose **Always ask** later. The question shows what else it covers.
-- **A command that is too long** to show in Slack is refused, because nobody could check it. The agent is told to put it into a file.
+- **A command that is too long** to show is refused, because nobody could check it. In Discord, that is from about 1,500 characters, and in Slack from about 2,900. The agent is told to put it into a file.
 
 ## Let it work on code
 
@@ -196,7 +223,7 @@ Under **What its agents may do there**, you choose between:
   minutes. If GitHub doesn't answer, nothing is changed there, and the thread says that the bot couldn't find out.
 - **GitHub's answer doesn't cover everything.** It doesn't say whether you signed in to your organization, or which rules a branch has. GitHub applies those rules to the app itself.
 - **The server keeps no login of yours,** only your name and number at GitHub. The one with which you show who you are is ended at once.
-- **Pull requests** come from the app and begin as drafts, with a link to the thread. In a public repository, they name no people and don't mention Slack. On GitHub's free plans, private repositories have no drafts, so there they are
+- **Pull requests** come from the app and begin as drafts, with a link to the thread. In a public repository, they name no people and don't mention where the thread is. On GitHub's free plans, private repositories have no drafts, so there they are
   ordinary ones. If someone writes in the thread again, the agent goes on with the same branch and pull request, also after its sandbox was deleted.
   What it didn't push is gone then.
 - **A pushed branch can start GitHub Actions,** with what your workflows are allowed to do. The app can't change the workflows themselves, but one that runs `npm test`
@@ -287,6 +314,37 @@ Whoever attaches a log, a table or a screenshot to a message gives it to the age
 One message brings up to 10 files with 20 MB together, the newest first. The agent hears which ones it didn't get, and why. Files that only link to
 somewhere else, such as Google Drive, stay there.
 
+## What is different in Discord
+
+![Riley's bot in Discord, with Alex, a channel and a role who may talk to it](../pictures/bot-discord.png)
+
+- **One server.** Each bot works in one server. If its app is in several, the page asks you to remove it from the others.
+- **Threads.** If someone mentions the bot in a channel, it starts a thread from that message. In a thread or a forum post that is there already, it answers right there. In a locked thread, it can't write.
+  Voice and media channels don't work.
+- **Direct messages** have no threads, so everything there is one conversation. To start another one, send only the word `new`. If the bot is still working then, it stops. Its first answer reminds you of that.
+- **Long answers** come in up to 5 messages. If one is longer, the thread gets its beginning, and all of it as the file `answer.md`.
+- **Nobody is called** by what an agent writes, also not with `@everyone` or the name of a role. Only the bot's own questions call those who may answer.
+- **If you press a button and Discord says that it failed,** nothing happened. Press it again.
+
+```mermaid
+flowchart TD
+  works["The bot works for someone,<br/>because of a role or a channel"] --> look{"Each minute: may<br/>they still do that?"}
+  look -->|"yes"| works
+  look -->|"no"| stops["It stops, and the<br/>thread hears why"]
+  look -->|"Discord doesn't say"| long{"For 10 minutes<br/>already?"}
+  long -->|"no"| works
+  long -->|"yes"| unknown["It stops, and the thread hears<br/>that it couldn't find out"]
+```
+
+**What it can't do:**
+
+- **Whoever loses a role** can't send the bot anything or press anything from then on. But what it already does for them goes on for up to a minute. Discord would only tell us sooner if it also told us
+  of every change to every member of your server, and we don't want to know that.
+- **For the same reason,** the page only shows which roles can read a channel and how many people have each, but not who they are. It counts people whom the channel lets in by name.
+- **After an outage,** the bot reads what people wrote meanwhile, up to about two days back. It can't find two things: the very first direct message that someone ever sent it, and a mention in someone
+  else's thread that was archived before the bot was back. Then write again.
+- **An answer can come twice,** if Discord takes some minutes to tell the server that it posted it. That is rare.
+
 ## What it takes from your machine
 
 - **Its sandboxes count toward your own limits** on the machine, like the ones of your other agents. If there is no room, a thread waits for its turn.
@@ -301,9 +359,11 @@ If you lose access to the machine, or an administrator doesn't let you have bots
 
 | What you see | What to do |
 | --- | --- |
-| Nothing at all | Look at the bot's page. If it can't connect, it says why. Check that the bot is in the channel |
+| Nothing at all | Look at the bot's page. If it can't connect, it says why. Check that the bot is in the channel, or in Discord, that its role can see it |
 | "First, send me the code from my page here." | Do step 2 above |
-| "I only work for people whom my owner added." | Add the person or the channel |
+| "I only work for people whom my owner added." | Add the person, the channel or the role |
+| "whoever asked me doesn't have the role for it any more" | Someone took the role away in Discord. Give it back, or add the person by name |
+| "I couldn't find out for a while whether whoever asked me may still do that." | Discord didn't answer for 10 minutes. Write again later |
 | "My owner can see why on my page." | Open the bot's page, which has the reason |
 | "Waiting until someone answers below." | Someone who may has to press a button under the question in the thread |
 | "used up all tokens for today" | Wait until tomorrow, or enter a higher number under **Daily limit** or for the channel |
@@ -313,21 +373,24 @@ If you lose access to the machine, or an administrator doesn't let you have bots
 | "GitHub doesn't let the bot into this repository" | Press **Change its access at GitHub** and add it there |
 | The agent says that Slack didn't give it a file | In Slack's settings of the app, look whether it has the scope `files:read`, and install it again |
 
-If the page says that Slack doesn't accept a token, press **Change tokens**. Answers from before then still come.
+If the page says that Slack or Discord doesn't accept a token, press **Change tokens** or **Change token**. Answers from before then still come. In Discord, the bot asks nothing any more until you
+enter a token, also if it is the same one. Discord could otherwise block your whole server's address.
+
+If the page says **Look at this in Discord**, the bot works, but you should still change something there, such as turn off **Public Bot**. The note goes away by itself after a minute or so.
 
 If something is missing later, such as an AI connection that you disconnected, the page shows it at the top. Everything else stays below, so you can still take
 people away.
 
 If the bot's machine is offline, a message waits about a minute for it, such as while the swarm is updated. After that, the thread hears that the bot can't begin.
 
-After an outage of the server, Slack may not send again what people wrote meanwhile. They can just write again.
+After an outage of the server, Slack may not send again what people wrote meanwhile. They can just write again. In Discord, the bot [reads most of it](#what-is-different-in-discord) by itself.
 
-If the swarm [loses its encryption key](backups.md#if-you-lose-the-encryption-key), enter both tokens again at the top of the bot's page, and then add its AI connection again. Under **GitHub**, press
+If the swarm [loses its encryption key](backups.md#if-you-lose-the-encryption-key), enter its tokens again at the top of the bot's page, and then add its AI connection again. Under **GitHub**, press
 **Disconnect** and connect it again, with a new app.
 
 After a [restore](backups.md), bots stay away until an administrator opens the server. Everything that you chose is then as it was when the backup was made. If you
 took someone away since, they are back, and can give the bot work as soon as the server opens. Only administrators can sign in before that. So if it matters, ask one to press
 **Stop** at your bot first, under **People** > **All bots**. Then look at **Who may talk to it**, and at the repositories under **GitHub**, before they let it work again.
 
-To delete a bot, press **Delete** on its page. That deletes its sandboxes, keys and tokens in the swarm. What it wrote in Slack stays, and so does
-the app, until you delete it there. Its app at GitHub stays too.
+To delete a bot, press **Delete** on its page. That deletes its sandboxes, keys and tokens in the swarm. What it wrote stays, and so does
+the app, until you delete it in Slack or Discord. Its app at GitHub stays too.

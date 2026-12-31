@@ -63,7 +63,7 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
   That was on Intel. On ARM, only the script itself was run by hand, in a container with the same rights on a Mac with Docker 20.10.21
 - Installing system packages of Alpine and Fedora in a sandbox. Real ones were tried in containers with the same rights on Linux, but not in
   the swarm. Neither was one of Debian on a Mac
-- [Bots](bots.md). Nobody has connected one to a real Slack workspace or a real GitHub yet. That GitHub says what a bot's owner may do is
+- [Bots](bots.md). Nobody has connected one to a real Slack workspace, a real Discord server or a real GitHub yet. How Slack and Discord work is from their documentation. That GitHub says what a bot's owner may do is
   from its documentation
 - Moving a server to another computer with a backup. Our tests do that with real servers and Docker, but on one computer
 - Going back by itself if a new version of the server or of a host can't start. These versions were made up for the test

@@ -9,10 +9,10 @@ People use their own AI accounts and share computing capacity.
 **User**: A person with an individual identity on the platform. A **Bot** counts as one too.
 _Avoid_: Account, client
 
-**Bot**: A **User** that is no person and that nobody can sign in as. It belongs to one person, its **owner**, who chooses what it uses and who may give it work in a chat such as Slack. Each thread there has one **Session** at a time, which belongs to the bot.
+**Bot**: A **User** that is no person and that nobody can sign in as. It belongs to one person, its **owner**, who chooses what it uses and who may give it work in a chat, which is Slack or Discord. Each thread there has one **Session** at a time, which belongs to the bot. A direct message in Discord counts as one thread, until someone starts another conversation.
 _Avoid_: Swarm Tag (a working title), service account
 
-**Guest** (of a bot): Someone whom a bot's owner lets give it work, by name, by a channel or by a role. They need no account here. A guest of a Slack workspace is something else, and can't be one.
+**Guest** (of a bot): Someone whom a bot's owner lets give it work, by name, by a channel or by a role. They need no account here. A guest of a Slack workspace is something else, and can't be one. Only Discord has roles.
 
 **Sign-in**: One browser, **Device** or **Phone** where a **User** is signed in. They can end it from any browser.
 _Avoid_: Session
