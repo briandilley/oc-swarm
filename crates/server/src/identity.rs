@@ -100,7 +100,11 @@ pub enum Client<'a> {
     /// With its name, and the version of the page where its owner approved it.
     Device { name: &'a str, agreed_to: i32 },
     /// OpenCode Mobile, with a name for the phone.
-    Phone { name: &'a str, unencrypted: bool },
+    Phone {
+        name: &'a str,
+        unencrypted: bool,
+        agreed_to: Option<i32>,
+    },
 }
 
 /// What a token was given to. None of them can use what is for the others.
@@ -854,6 +858,7 @@ pub async fn start_sign_in(
     let phone = matches!(client, Client::Phone { .. });
     let agreed_to = match client {
         Client::Device { agreed_to, .. } => Some(agreed_to),
+        Client::Phone { agreed_to, .. } => agreed_to,
         _ => None,
     };
     let unencrypted = matches!(

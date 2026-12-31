@@ -69,9 +69,20 @@ We could have let the worker do it. Then the host would have the login of a whol
 later,** because every program on a person's computer can use the token of OpenCode there. The switches are on the web page.
 
 **A device can only do this since its owner agreed to it.** That is version 10 of the page where people approve devices
-([ADR 0017](0017-devices-sign-in-with-a-code.md)). One that was approved for less gets no list of accounts, can't connect or disconnect any, and can't
-choose one for a session. If a session needs that choice, it hears so without the names. As before, it can start sessions from every
-repository that its owner's sandboxes and connections reach. The server takes the account for those by itself.
+([ADR 0017](0017-devices-sign-in-with-a-code.md)). One that was approved for less reaches nothing through an account that was connected with a code:
+
+- It gets no list of accounts, can't connect or disconnect any, and can't choose one for a session.
+- A session that it starts, or a plan that it approves, never gets such an account for its repository. The server doesn't even ask GitHub, so the
+  answer doesn't say whether there is such a repository.
+- It can't start or tell an agent anything, or allow it something, in a sandbox that has the login. A prompt there reaches as much as an
+  address does. It can still read, stop and refuse.
+
+We first let it start sessions from private repositories, as it could before. But a connection with an app only reached the repositories that
+its owner had chosen, and an account reaches all of them. So the old approval would have meant more than it said. What it could do through a
+connection with an app stays.
+
+**Phones are the same,** and the page where people add them says it. All phones of a person work through one OpenCode, so the server can't tell
+them apart. It only lets them use accounts once each of them was added since then. People sign out the older ones, and add them again.
 
 ## What was seen at the real GitHub
 
@@ -88,4 +99,5 @@ toward GitHub's limit of ten logins for each account and program.
 - If `gh` says things in other words one day, connecting stops with a message, and logins that exist go on until they end.
 - Connections with an app go on. Their owners can connect the same account with a code, which keeps their switches and their name in
   commits. No page offers new ones any more. We remove the code for them in a later version.
-- Devices from before stay signed in, and do what they did. For all of the above, their owner has to approve them once more.
+- Devices and phones from before stay signed in. But as soon as someone connects an account with a code for their personal sandboxes, these
+  devices can't work there until their owner approves them once more. We chose that over an approval that means more than it said.

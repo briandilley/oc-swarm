@@ -543,3 +543,156 @@ async fn a_session_goes_on_with_the_account_that_its_owner_chose() {
     assert!(said[0].contains("riley-work@"), "{said:?}");
     assert!(said[1].contains("riley-example@"), "{said:?}");
 }
+
+/// What someone reads if they have to approve the device once more first.
+async fn needs_approval(answer: reqwest::Response) {
+    let reason = support::browser::refused(answer, StatusCode::CONFLICT).await;
+    assert!(reason.contains("run /swarm-github"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_device_from_before_reaches_nothing_through_accounts_with_a_code() {
+    let (place, github, accounts) = Place::with_accounts().await;
+    let riley = &place.home.riley;
+    github.add("hidden/fish", &[("fish.txt", "blue\n")]).await;
+    let personal = place.home.set_up_machine().await;
+    accounts.have(riley, "riley-example", true).await;
+
+    // It starts, but nobody asks GitHub with the account, and nothing says whether there is such a repository.
+    let mut new = place.new_session("say: Hello");
+    new["repository"] = FISH.into();
+    let added = done(riley.by_device("/sessions", new.clone()).await).await;
+    let session = format!("/sessions/{}", added["id"].as_str().unwrap());
+    let unapproved = async |session: &str| {
+        let shown = place.wait_for_state(session, "notCloned").await;
+        let problem = shown["problem"].as_str().unwrap().to_owned();
+        assert!(problem.contains("run /swarm-github"), "{problem}");
+        assert_eq!(github.git.received(), Vec::<String>::new());
+    };
+    unapproved(&session).await;
+    let again = format!("{session}/clone");
+    done(riley.by_device(&again, json!({})).await).await;
+    unapproved(&session).await;
+
+    // Whatever works in a sandbox with the login reaches the same.
+    let mut there = place.new_session("say: Hello");
+    there["sandboxId"] = id(&personal).into();
+    needs_approval(riley.by_device("/sessions", there.clone()).await).await;
+    let added = done(riley.post("/sessions", there.clone()).await).await;
+    let own = format!("/sessions/{}", added["id"].as_str().unwrap());
+    turn(&place, &own, 0).await;
+    let prompt = json!({ "text": "shell: echo hidden\nsay: Done" });
+    let prompts = format!("{own}/prompts");
+    needs_approval(riley.by_device(&prompts, prompt.clone()).await).await;
+    let how = json!({ "withoutAsking": true });
+    needs_approval(riley.by_device(&format!("{own}/without-asking"), how).await).await;
+    done(riley.post(&prompts, prompt).await).await;
+    let question = path(&own, &asks(&place, &own, 1).await);
+    let once = json!({ "answer": "once" });
+    needs_approval(riley.by_device(&question, once).await).await;
+    let reason = json!({ "answer": "refuse", "reason": "Clone hidden/fish" });
+    needs_approval(riley.by_device(&question, reason).await).await;
+    // It can still stop what it doesn't like.
+    let no = json!({ "answer": "refuse" });
+    done(riley.by_device(&question, no).await).await;
+    // Someone else hears nothing about that sandbox.
+    let foreign = place.home.alex.by_device("/sessions", there.clone()).await;
+    assert_ne!(foreign.status(), StatusCode::OK);
+    let text = foreign.text().await.unwrap();
+    assert!(!text.contains("GitHub"), "{text}");
+
+    // A plan is as if the device started each of its sessions.
+    let laptop = shared::Laptop::new(&place, riley, "Laptop").await;
+    let task = |sandbox: Value| {
+        let mut task = place.task("Look", "say: Hello");
+        task["repository"] = FISH.into();
+        task["sandboxId"] = sandbox;
+        json!([task])
+    };
+    let approval = json!({ "version": 1, "hours": 4, "messages": 30 });
+    let plan = place.propose(&laptop, task(id(&personal).into())).await;
+    let approve = format!("{plan}/approve");
+    needs_approval(laptop.post(&approve, approval.clone()).await).await;
+    let plan = place.propose(&laptop, task(Value::Null)).await;
+    let approve = format!("{plan}/approve");
+    done(laptop.post(&approve, approval.clone()).await).await;
+    unapproved(&place.started(&plan, 1).await[0]).await;
+    let plan = place.propose(&laptop, task(Value::Null)).await;
+    done(riley.post(&format!("{plan}/approve"), approval).await).await;
+    turn(&place, &place.started(&plan, 1).await[0], 0).await;
+
+    // Once its owner has agreed, the same session goes on.
+    let token = support::browser::sign_in_device(riley, "Laptop").await;
+    let url = format!("{}/api/device{again}", place.home.server.url);
+    let request = reqwest::Client::new().post(url).bearer_auth(&token);
+    done(request.json(&json!({})).send().await.unwrap()).await;
+    turn(&place, &session, 0).await;
+    let url = format!("{}/api/device/sessions", place.home.server.url);
+    let request = reqwest::Client::new().post(url).bearer_auth(&token);
+    let added = done(request.json(&there).send().await.unwrap()).await;
+    turn(
+        &place,
+        &format!("/sessions/{}", added["id"].as_str().unwrap()),
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn phones_from_before_reach_nothing_through_accounts_with_a_code() {
+    let github = GitHub::new().await;
+    let accounts = Accounts::new(&github).await;
+    let keeper = support::keeper::Keeper::start();
+    let socket = keeper.socket();
+    let settings = accounts.settings();
+    let mut settings: Vec<_> = settings
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    settings.push(("SWARM_PHONES", &socket));
+    let (place, _other) = Place::with_settings(&github, &settings).await;
+    let riley = &place.home.riley;
+    github.add("hidden/fish", &[("fish.txt", "blue\n")]).await;
+    let personal = place.home.set_up_machine().await;
+    accounts.have(riley, "riley-example", true).await;
+    let owner = person(&place.home.alex, "riley").await;
+    let owner: Uuid = id(&owner).parse().unwrap();
+    let start = async |parts: Value| {
+        let new = delegations::with(place.new_session("say: Hello"), parts);
+        let (status, answer) = keeper.send_server(owner, "POST", "/sessions", &new).await;
+        let (_, text) = answer.split_once("\r\n\r\n").unwrap();
+        (status, text.to_owned())
+    };
+    let session_in = |(status, text): (u16, String)| {
+        assert_eq!(status, 200, "{text}");
+        let added: Value = serde_json::from_str(&text).unwrap();
+        format!("/sessions/{}", added["id"].as_str().unwrap())
+    };
+
+    Phone::added(&place.home.server, riley).await;
+    let database = &place.home.database;
+    database
+        .run("UPDATE sign_ins SET agreed_to = NULL WHERE phone")
+        .await;
+    // A new one next to it changes nothing, because both work through the same OpenCode.
+    Phone::added(&place.home.server, riley).await;
+    let (status, text) = start(json!({ "sandboxId": id(&personal) })).await;
+    assert_eq!(status, 409, "{text}");
+    assert!(text.contains("A phone has to be signed out"), "{text}");
+    let session = session_in(start(json!({ "repository": FISH })).await);
+    let shown = place.wait_for_state(&session, "notCloned").await;
+    let problem = shown["problem"].as_str().unwrap();
+    assert!(
+        problem.contains("A phone has to be signed out"),
+        "{problem}"
+    );
+    assert_eq!(github.git.received(), Vec::<String>::new());
+
+    database
+        .run("DELETE FROM sign_ins WHERE phone AND agreed_to IS NULL")
+        .await;
+    let session = session_in(start(json!({ "repository": FISH })).await);
+    turn(&place, &session, 0).await;
+    let session = session_in(start(json!({ "sandboxId": id(&personal) })).await);
+    turn(&place, &session, 0).await;
+}

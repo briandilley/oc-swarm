@@ -196,6 +196,10 @@ Enter the code there, and allow **GitHub CLI**. That is the name of GitHub's own
 this is your account. Choose **Yes, for all my personal sandboxes**. If your computer was connected before the swarm had this, OpenCode has
 you approve it once more first.
 
+**Approve your other computers again too.** Until then, they can't start or continue sessions in sandboxes that have the login, or start from your
+private repositories. Run `/swarm-github` on each. Phones from before have to be signed out under **Where you're signed in**, and
+[added again](phone.md), all of them.
+
 On the web page, open **Git connections** in the menu under your name, and press **Connect GitHub**. The steps are the same: **Copy code**, **Open
 GitHub**, and in the end **Yes, use it**. Both also work if GitHub can't reach your server.
 

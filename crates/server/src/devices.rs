@@ -2,7 +2,7 @@
 //! terminal. It works like OAuth's device flow (RFC 8628): the device shows a short
 //! code, and a person enters it in a browser where they are already signed in.
 
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::{
@@ -24,13 +24,18 @@ const MOST_WAITING: i64 = 1000;
 /// and nobody has to sign it out for that. It has nothing to do with the version that devices speak.
 ///
 /// Everything until 8 came before there was a number. 9 lets a device change how new sessions work. 10 lets it
-/// connect and disconnect accounts at GitHub, and choose which of them a session works with.
-const PAGE: i32 = 10;
+/// connect and disconnect accounts at GitHub, and use them: in sandboxes that have their login, and for private
+/// repositories.
+pub const PAGE: i32 = 10;
 const PAGE_WITHOUT_NUMBER: i32 = 8;
 /// From this page on, a device can have all new sessions work without asking.
 const MAY_CHANGE_NEW_SESSIONS: i32 = 9;
 /// From this page on, a device can use its owner's accounts at GitHub.
 const MAY_USE_GITHUB: i32 = 10;
+/// Why someone can't work in a sandbox from there.
+pub const APPROVE_FOR_SANDBOX: &str = "This sandbox has your GitHub login, and you haven't allowed this device to use that yet. In \
+     OpenCode, run /swarm-github, approve the device again, and then try again. A phone has to be signed out and added \
+     again. It also works on the web page.";
 /// In ten minutes, for each person.
 const MOST_WRONG_CODES: i32 = 10;
 
@@ -127,6 +132,43 @@ pub enum Progress {
     Gone,
 }
 
+/// Whether someone can use the accounts at GitHub that they connected with a code, from where they are signed in.
+/// Browsers always can, and devices since their owner agreed to it. All phones of a person work through the same
+/// OpenCode, so one that was added before that keeps the others from it too.
+pub async fn may_use_github(from: impl PgExecutor<'_>, by: &SignedIn) -> sqlx::Result<bool> {
+    let may: Option<bool> = sqlx::query_scalar(
+        "SELECT CASE WHEN phone THEN NOT EXISTS (SELECT 1 FROM sign_ins o
+                     WHERE o.user_id = s.user_id AND o.phone AND coalesce(o.agreed_to, 0) < $2
+                         AND id IN (SELECT id FROM current_sign_ins))
+                 ELSE device IS NULL OR coalesce(agreed_to >= $2, false) END
+         FROM sign_ins s WHERE id = $1",
+    )
+    .bind(by.id)
+    .bind(MAY_USE_GITHUB)
+    .fetch_optional(from)
+    .await?;
+    // The server itself has no sign-in, when it starts what someone approved.
+    Ok(may.unwrap_or(false))
+}
+
+/// Whether someone can have agents work in these sandboxes from there. Whatever runs in one with a login for GitHub
+/// reaches everything that the account does.
+pub async fn may_work_in(
+    change: &mut PgConnection,
+    by: &SignedIn,
+    sandboxes: &[Uuid],
+) -> sqlx::Result<bool> {
+    let has_login: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM git_access a JOIN git_connections c ON c.id = connection_id
+             WHERE sandbox_id = ANY($1) AND owner_id = $2 AND kind = 'gh')",
+    )
+    .bind(sandboxes)
+    .bind(by.user_id)
+    .fetch_one(&mut *change)
+    .await?;
+    Ok(!has_login || may_use_github(change, by).await?)
+}
+
 impl Devices {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -145,12 +187,12 @@ impl Devices {
         self.agreed(device, MAY_CHANGE_NEW_SESSIONS).await
     }
 
-    /// Whether its owner agreed that this device connects their accounts at GitHub and chooses among them.
-    pub async fn may_use_github(&self, device: &SignedIn) -> sqlx::Result<bool> {
-        self.agreed(device, MAY_USE_GITHUB).await
+    /// The same as the function below.
+    pub async fn may_use_github(&self, by: &SignedIn) -> sqlx::Result<bool> {
+        may_use_github(&self.pool, by).await
     }
 
-    /// Whether its owner has allowed this device what a version of the page says. Phones never have.
+    /// Whether its owner has allowed this device what a version of the page says.
     async fn agreed(&self, device: &SignedIn, page: i32) -> sqlx::Result<bool> {
         sqlx::query_scalar("SELECT coalesce(agreed_to >= $2, false) FROM sign_ins WHERE id = $1")
             .bind(device.id)

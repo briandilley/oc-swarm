@@ -146,6 +146,8 @@ struct Wanted {
     on_this_phone: bool,
     #[serde(default)]
     unencrypted: bool,
+    /// Which version of what a phone can do the person saw there.
+    page: Option<i32>,
 }
 
 #[derive(Serialize)]
@@ -177,7 +179,7 @@ async fn offer(
         ));
     }
     let urls = urls(&app, unencrypted).ok_or(STARTING)?;
-    let (id, code) = phones.offer(&by, !wanted.on_this_phone, unencrypted);
+    let (id, code) = phones.offer(&by, !wanted.on_this_phone, unencrypted, wanted.page);
     Ok(Json(Offered {
         id,
         code: code.reveal().to_owned(),

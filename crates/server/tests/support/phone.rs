@@ -96,6 +96,7 @@ impl Phone {
 }
 
 pub async fn code(by: &Browser, on_this_phone: bool) -> Value {
-    let wanted = json!({ "onThisPhone": on_this_phone });
+    // As the page sends it, with the number of what it says.
+    let wanted = json!({ "onThisPhone": on_this_phone, "page": 10 });
     done(by.post("/phones/code", wanted).await).await
 }

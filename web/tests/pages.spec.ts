@@ -3922,6 +3922,8 @@ test("Riley connects a device", async () => {
   await expect(question.getByText("Add an AI connection with a key from this device. It stays")).toBeVisible()
   await expect(question.getByText(/own AI plans on a machine's host.* They stay when you sign the device out/)).toBeVisible()
   await expect(question.getByText("Connect your accounts at GitHub, let your personal sandboxes use them, and disconnect them.")).toBeVisible()
+  await expect(question.getByText("Start sessions from every repository that those accounts reach, also private ones")).toBeVisible()
+  await expect(question.getByText("Have agents work in sandboxes with their login")).toBeVisible()
   await expect(question.getByText("Share MCP servers that you choose on this device, such as a browser")).toBeVisible()
   await expect(question.getByText("which can then act outside their sandbox")).toBeVisible()
   await expect(question.getByText("See your AI keys, or rename or disconnect the connections")).toBeVisible()
@@ -3950,7 +3952,7 @@ test("Riley connects a device", async () => {
   await expect(grows).toContainText("It's signed in as you already.")
   // Only what Riley hasn't agreed to yet is new.
   await expect(grows.getByRole("listitem").filter({ hasText: "Connect your accounts at GitHub" })).toContainText("New")
-  await expect(grows.getByText("New", { exact: true })).toHaveCount(2)
+  await expect(grows.getByText("New", { exact: true })).toHaveCount(3)
   await riley.screenshot({ path: "test-results/device-renew.png", fullPage: true })
   await press(riley, "Allow")
   await expect(riley.getByRole("status")).toContainText("Allowed")

@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::{
     audit::{Action, Entry},
-    devices::DeviceName,
+    devices::{DeviceName, PAGE},
     identity::{Client, Identity, SignedIn, start_sign_in},
     token::Token,
 };
@@ -88,6 +88,8 @@ struct Code {
     asks: bool,
     /// Whether it is for a phone without encryption. It works for no other.
     unencrypted: bool,
+    /// Which version of the page its owner saw, as for devices.
+    page: Option<i32>,
     state: State,
 }
 
@@ -271,7 +273,13 @@ impl Phones {
 
     /// Makes a code that lets one phone in as this person. Their last one ends, also if a phone
     /// waits with it.
-    pub fn offer(&self, by: &SignedIn, asks: bool, unencrypted: bool) -> (Uuid, Token) {
+    pub fn offer(
+        &self,
+        by: &SignedIn,
+        asks: bool,
+        unencrypted: bool,
+        page: Option<i32>,
+    ) -> (Uuid, Token) {
         let (id, token) = (Uuid::new_v4(), Token::new());
         let code = Code {
             id,
@@ -279,6 +287,7 @@ impl Phones {
             until: Instant::now() + CODE_WORKS_FOR,
             asks,
             unencrypted,
+            page: page.map(|page| page.min(PAGE)),
             state: State::Unused {
                 hash: token.digest(),
             },
@@ -346,7 +355,7 @@ impl Phones {
         name: DeviceName,
         unencrypted: bool,
     ) -> anyhow::Result<Option<Token>> {
-        let Some((by, waits)) = self.use_up(given.digest(), unencrypted) else {
+        let Some((by, page, waits)) = self.use_up(given.digest(), unencrypted) else {
             return Ok(None);
         };
         let name = match waits {
@@ -361,10 +370,14 @@ impl Phones {
                 Ok(Err(_)) | Err(_) => return Ok(None),
             },
         };
-        self.let_in(&by, &name, unencrypted).await
+        self.let_in(&by, &name, unencrypted, page).await
     }
 
-    fn use_up(&self, given: [u8; 32], unencrypted: bool) -> Option<(SignedIn, Option<Waits>)> {
+    fn use_up(
+        &self,
+        given: [u8; 32],
+        unencrypted: bool,
+    ) -> Option<(SignedIn, Option<i32>, Option<Waits>)> {
         let mut codes = self.codes();
         let now = Instant::now();
         let code = codes.values_mut().find(|code| {
@@ -386,7 +399,7 @@ impl Phones {
                 answer,
             }
         });
-        Some((code.by.clone(), waits))
+        Some((code.by.clone(), code.page, waits))
     }
 
     /// Only if the browser that showed the code is still signed in. A new password, a removed person
@@ -396,6 +409,7 @@ impl Phones {
         by: &SignedIn,
         name: &DeviceName,
         unencrypted: bool,
+        agreed_to: Option<i32>,
     ) -> anyhow::Result<Option<Token>> {
         let mut change = self.pool.begin().await?;
         let username: Option<String> =
@@ -420,6 +434,7 @@ impl Phones {
         let client = Client::Phone {
             name: name.as_str(),
             unencrypted,
+            agreed_to,
         };
         let token = start_sign_in(&mut change, by.user_id, &username, client).await?;
         change.commit().await?;
@@ -569,13 +584,13 @@ mod tests {
     async fn a_code_works_once_and_for_five_minutes() {
         let (phones, by) = phones();
         let state = || phones.shown(&by).map(|shown| shown.state);
-        let (_, late) = phones.offer(&by, false, false);
+        let (_, late) = phones.offer(&by, false, false, None);
         tokio::time::advance(CODE_WORKS_FOR).await;
         assert!(phones.use_up(late.digest(), false).is_none());
         assert_eq!(state(), Some("expired"));
 
-        let (_, first) = phones.offer(&by, false, false);
-        let (_, second) = phones.offer(&by, false, false);
+        let (_, first) = phones.offer(&by, false, false, None);
+        let (_, second) = phones.offer(&by, false, false, None);
         assert!(phones.use_up(first.digest(), false).is_none());
         assert_eq!(state(), Some("unused"));
         assert!(phones.use_up(second.digest(), false).is_some());
@@ -590,11 +605,11 @@ mod tests {
     async fn a_code_that_came_in_another_way_is_used_up() {
         let (phones, by) = phones();
         for unencrypted in [false, true] {
-            let (_, code) = phones.offer(&by, false, unencrypted);
+            let (_, code) = phones.offer(&by, false, unencrypted, None);
             assert!(phones.use_up(code.digest(), !unencrypted).is_none());
             assert_eq!(phones.shown(&by).unwrap().state, "used");
             assert!(phones.use_up(code.digest(), unencrypted).is_none());
-            let (_, code) = phones.offer(&by, false, unencrypted);
+            let (_, code) = phones.offer(&by, false, unencrypted, None);
             assert!(phones.use_up(code.digest(), unencrypted).is_some());
         }
     }
@@ -603,8 +618,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn nobody_is_asked_about_a_phone_that_is_gone() {
         let (phones, by) = phones();
-        let (id, code) = phones.offer(&by, true, false);
-        let (_, waits) = phones.use_up(code.digest(), false).unwrap();
+        let (id, code) = phones.offer(&by, true, false, None);
+        let (_, _, waits) = phones.use_up(code.digest(), false).unwrap();
         assert_eq!(phones.shown(&by).unwrap().state, "asking");
         drop(waits);
         assert_eq!(phones.shown(&by).unwrap().state, "used");

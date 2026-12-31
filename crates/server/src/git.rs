@@ -263,6 +263,12 @@ enum Current {
     Unclear,
 }
 
+/// It doesn't say whether there is such a repository. Nobody asked GitHub about it.
+const UNAPPROVED: &str = "There is no public repository at this address. If it is private: this session was started on a \
+     device that you haven't allowed to use your GitHub accounts yet. In OpenCode, run /swarm-github, approve the device \
+     again, and then run /swarm-clone here. Or choose \"Try again\" on the web page. A phone has to be signed out and added \
+     again.";
+
 impl GitConnections {
     pub fn new(
         pool: PgPool,
@@ -716,10 +722,24 @@ impl GitConnections {
     /// What to tell someone if GitHub didn't let their sandbox clone a repository.
     pub async fn why_refused(
         &self,
+        session: Uuid,
         owner: Uuid,
         sandbox: Uuid,
         address: &Url,
     ) -> sqlx::Result<Cow<'static, str>> {
+        let is_unapproved: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sessions s JOIN sandboxes b ON b.id = s.sandbox_id
+                 JOIN git_connections c ON c.owner_id = s.owner_id
+                 LEFT JOIN git_choices o ON o.connection_id = c.id AND o.sandbox_id = b.id
+                 WHERE s.id = $1 AND without_github AND kind = 'gh' AND confirmed
+                     AND NOT b.personal AND coalesce(o.allowed, true))",
+        )
+        .bind(session)
+        .fetch_one(&self.0.pool)
+        .await?;
+        if is_unapproved {
+            return Ok(Cow::Borrowed(UNAPPROVED));
+        }
         let found: Option<(bool, bool, bool)> = sqlx::query_as(
             "SELECT kind = 'app', s.personal, coalesce((SELECT allowed FROM git_choices
                      WHERE connection_id = c.id AND sandbox_id = s.id), NOT s.personal OR c.personal)

@@ -297,7 +297,8 @@ impl Inner {
         let refused = if let Way::Unclear { signed_out } = way {
             if signed_out { SIGN_IN_AGAIN } else { NO_LOGIN }.into()
         } else if let Some(address) = &at_github {
-            let why = self.git.why_refused(job.owner, job.sandbox, address);
+            let git = &self.git;
+            let why = git.why_refused(job.session, job.owner, job.sandbox, address);
             why.await?
         } else {
             NOT_PUBLIC.into()

@@ -188,7 +188,7 @@ pub async fn create(
     if device.is_some() && new.git_connection_id.is_some() {
         return Err(Problem::mistake("Choose this on the web page instead."));
     }
-    let may_use_github = device.is_none() || devices.may_use_github(&by).await?;
+    let may_use_github = devices.may_use_github(&by).await?;
     if new.git_account_id.is_some() && !may_use_github {
         return Err(Problem::APPROVE_FOR_GITHUB);
     }

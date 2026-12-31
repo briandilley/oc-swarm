@@ -11,6 +11,9 @@ import { QrCode } from "./qr-code"
 import { Card } from "./sign-in"
 import { AddUnencrypted } from "./unencrypted-phones"
 
+/** Raise it together with `PAGE` in `crates/server/src/devices.rs` when a phone can do more, and say so in the list below. */
+const PAGE = 10
+
 type Wanted = { onThisPhone: boolean; unencrypted: boolean }
 
 /** Where someone adds a phone with OpenCode Mobile. Only there if the server has what that needs. */
@@ -20,7 +23,7 @@ export function AddPhone({ status }: { status: Status }) {
   const phones = useApi<PhonesState>("/phones", 10)
   const certificate = phones.data?.certificate
   const make = useChange(
-    async (wanted: Wanted) => ({ ...(await request<PhoneCode>("POST", "/phones/code", wanted)), ...wanted }),
+    async (wanted: Wanted) => ({ ...(await request<PhoneCode>("POST", "/phones/code", { ...wanted, page: PAGE })), ...wanted }),
     { quiet: true, done: setCode },
   )
   if (!status.phones) return <NotFound />
@@ -67,6 +70,9 @@ export function AddPhone({ status }: { status: Status }) {
                 <List.Item>Read all your sessions, including what agents did and wrote</List.Item>
                 <List.Item>Start agents on your machines, tell them what to do, and stop them</List.Item>
                 <List.Item>Allow what agents ask before they do it, such as running a command</List.Item>
+                <List.Item>
+                  Use your GitHub accounts: start from every repository that they reach, and work in sandboxes that have their login
+                </List.Item>
                 <List.Item>Choose which of your AI connections agents use, which can cost you money</List.Item>
               </List>
             </div>

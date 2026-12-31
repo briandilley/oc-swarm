@@ -905,7 +905,8 @@ const BEFORE: &str = "
     DROP TABLE left_folders;
     DROP INDEX sessions_sandbox;
     ALTER TABLE deleted_sessions DROP COLUMN folder;
-    ALTER TABLE sessions DROP COLUMN folder, DROP COLUMN git_connection_id;
+    ALTER TABLE sessions DROP COLUMN folder, DROP COLUMN git_connection_id, DROP COLUMN without_github;
+    ALTER TABLE delegations DROP COLUMN may_use_github;
     ALTER TABLE sandboxes DROP COLUMN personal;
     DELETE FROM _sqlx_migrations WHERE version IN (27, 35, 98, 99)";
 

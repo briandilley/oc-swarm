@@ -240,14 +240,27 @@ impl GitConnections {
     /// The account that the session works with, for good. It may have none yet, such as if a plan began it, or
     /// if its owner has just connected one. `among` is a personal sandbox, where only some accounts may be on.
     async fn settle(&self, waiting: &Waiting<'_>, among: Option<Uuid>) -> anyhow::Result<Settled> {
-        let own: Option<Uuid> =
-            sqlx::query_scalar("SELECT git_connection_id FROM sessions WHERE id = $1")
+        let session: Option<(Option<Uuid>, bool)> =
+            sqlx::query_as("SELECT git_connection_id, without_github FROM sessions WHERE id = $1")
                 .bind(waiting.session)
                 .fetch_optional(&self.0.pool)
-                .await?
-                .flatten();
+                .await?;
+        let (own, without_github) = session.unwrap_or((None, true));
         if let Some(own) = own {
             return Ok(Settled::With(own));
+        }
+        if without_github {
+            // It was started from where only connections with an app may be used, as ever.
+            let app = "SELECT id FROM git_connections c
+                 WHERE owner_id = $1 AND kind = 'app' AND account IS NOT NULL AND confirmed
+                     AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM git_access
+                         WHERE connection_id = c.id AND sandbox_id = $2))";
+            let app: Option<Uuid> = sqlx::query_scalar(app)
+                .bind(waiting.owner)
+                .bind(among)
+                .fetch_optional(&self.0.pool)
+                .await?;
+            return Ok(app.map_or(Settled::Without, Settled::With));
         }
         let address = waiting.address.as_str();
         // Nobody can choose here any more.

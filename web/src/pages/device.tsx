@@ -186,7 +186,10 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
               Connect your accounts at GitHub, let your personal sandboxes use them, and disconnect them. They stay when you sign the
               device out {since(10)}
             </List.Item>
-            <List.Item>See the names of those accounts, and choose which one a session works with {since(10)}</List.Item>
+            <List.Item>
+              Start sessions from every repository that those accounts reach, also private ones, and choose the account {since(10)}
+            </List.Item>
+            <List.Item>Have agents work in sandboxes with their login, which can read and change all of that {since(10)}</List.Item>
             <List.Item>Use the self-hosted models that others share with you, which can make them wait</List.Item>
           </List>
         </div>

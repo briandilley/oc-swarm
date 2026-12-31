@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::{
     access::usable_machine,
     agent_models,
+    devices::{self, APPROVE_FOR_SANDBOX},
     history::lock_session,
     identity::SignedIn,
     people::lock_owner,
@@ -637,6 +638,11 @@ impl Delegations {
                 task.title
             ))));
         }
+        let sandboxes: Vec<_> = tasks.iter().filter_map(|task| task.sandbox_id).collect();
+        if !devices::may_work_in(&mut change, by, &sandboxes).await? {
+            return Ok(Denied::unavailable(APPROVE_FOR_SANDBOX));
+        }
+        let may_use_github = devices::may_use_github(&mut *change, by).await?;
         for chosen in &approval.without_asking {
             let Some(task) = tasks.iter().find(|task| task.id == *chosen) else {
                 return Ok(Denied::unavailable(CHANGED));
@@ -653,13 +659,14 @@ impl Delegations {
         }
         sqlx::query(
             "UPDATE delegations SET approved = $2, hours = $3, messages = $4, approved_at = now(),
-                 ends_at = now() + make_interval(hours => $3)
+                 ends_at = now() + make_interval(hours => $3), may_use_github = $5
              WHERE id = $1",
         )
         .bind(id)
         .bind(approval.version)
         .bind(approval.hours)
         .bind(approval.messages)
+        .bind(may_use_github)
         .execute(&mut *change)
         .await?;
         change.commit().await?;
@@ -962,12 +969,20 @@ impl Delegations {
         if !host.is_some_and(|host| self.sessions.sandboxes.hosts.is_online(host)) {
             return self.note(id, State::Waiting, OFFLINE).await;
         }
+        let may_use_github: bool = sqlx::query_scalar(
+            "SELECT may_use_github FROM delegation_tasks t JOIN delegation_versions v ON v.id = version_id
+                 JOIN delegations d ON d.id = delegation_id WHERE t.id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(false);
         let new = NewSession {
             machine,
             sandbox: task.sandbox_id,
             git_connection: None,
             git_account: None,
-            may_use_github: false,
+            may_use_github,
             ai_connection,
             model: task.model,
             prompt: NewPrompt {

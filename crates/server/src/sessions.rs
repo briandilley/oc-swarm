@@ -14,6 +14,7 @@ use crate::{
     agents::{Agents, Changes, KeyHolder, delete_unneeded},
     background,
     delegations::{self, Counted},
+    devices::{self, APPROVE_FOR_SANDBOX},
     direct, folders,
     follower::Follower,
     git,
@@ -72,7 +73,7 @@ pub struct NewSession {
     pub git_connection: Option<Uuid>,
     /// The account at GitHub that it works with, if its owner chose one.
     pub git_account: Option<Uuid>,
-    /// Whether whoever starts it may choose one, and hear which there are.
+    /// Whether whoever starts it may use those that they connected with a code. Without it, the session never gets one.
     pub may_use_github: bool,
     pub ai_connection: Uuid,
     pub model: String,
@@ -315,6 +316,12 @@ impl Sessions {
         if let Some(session) = self.with_prompt(by, new.prompt.id).await? {
             return Ok(Ok(session));
         }
+        if let Some(sandbox) = new.sandbox
+            && !new.may_use_github
+            && !self.may_work_in(by, sandbox).await?
+        {
+            return Ok(Denied::unavailable(APPROVE_FOR_SANDBOX));
+        }
         let account = match self.account_for(by, new).await? {
             Ok(account) => account,
             Err(denied) => return Ok(Err(denied)),
@@ -393,14 +400,14 @@ impl Sessions {
                  RETURNING id)
              INSERT INTO sessions (id, owner_id, agent_id, machine_id, machine_name, sandbox_id,
                  folder, ai_connection_id, model, repository, branch, clone, waits_for,
-                 waits_since, title, app_session, git_connection_id)
+                 waits_since, title, app_session, git_connection_id, without_github)
              SELECT $11, $2, id, $4, $5, $6, $12, $7, $8, $9, $10,
                  CASE WHEN $9 IS NOT NULL THEN 'waiting' END, $13,
                  CASE WHEN $13 IS NOT NULL THEN now() END,
                  -- Its owner knows it by that. All others get one from the AI later.
                  coalesce((SELECT title FROM delegation_tasks WHERE id = $14), ''), $15,
                  -- It may have been disconnected just now.
-                 (SELECT id FROM git_connections WHERE id = $16 AND owner_id = $2 FOR KEY SHARE)
+                 (SELECT id FROM git_connections WHERE id = $16 AND owner_id = $2 FOR KEY SHARE), $17
              FROM agent",
         )
         .bind(host)
@@ -419,6 +426,7 @@ impl Sessions {
         .bind(new.task)
         .bind(&new.app_session)
         .bind(account)
+        .bind(!new.may_use_github)
         .execute(&mut *change)
         .await?;
         // The change holds its host, so nobody changes the machine meanwhile.
@@ -467,7 +475,7 @@ impl Sessions {
         }
         // Nobody can ask there, and a plan mustn't wait for GitHub while others wait for it. So the best one is taken
         // before the clone.
-        if new.app_session.is_some() || new.task.is_some() {
+        if new.app_session.is_some() || new.task.is_some() || !new.may_use_github {
             return Ok(Ok(None));
         }
         let Some(repository) = &new.repository else {
@@ -482,13 +490,6 @@ impl Sessions {
                 Some(chosen) => self.can_work_with(new, chosen).await,
                 None => Ok(Ok(None)),
             };
-        }
-        if !new.may_use_github {
-            return Ok(Denied::unavailable(
-                "Several of your GitHub accounts reach this repository, and this device may not choose one yet. Start this \
-                 session on the web page. Or run /swarm-github in OpenCode to approve the device again, and then start a \
-                 new session.",
-            ));
         }
         let names: Vec<_> = choices.accounts.iter().map(|one| &*one.account).collect();
         Ok(Err(Denied::Unavailable(format!(
@@ -539,6 +540,10 @@ impl Sessions {
         self.go_on(by, id, None).await
     }
 
+    async fn may_work_in(&self, by: &SignedIn, sandbox: Uuid) -> sqlx::Result<bool> {
+        devices::may_work_in(&mut *self.pool.acquire().await?, by, &[sandbox]).await
+    }
+
     async fn go_on(
         &self,
         by: &SignedIn,
@@ -554,6 +559,12 @@ impl Sessions {
         };
         let mut change = self.pool.begin().await?;
         let author = new.map_or(&Author::Owner, |new| &new.author);
+        // What agents of a plan write to each other was allowed with the plan.
+        if !matches!(author, Author::Agent(_))
+            && !devices::may_work_in(&mut change, by, &[sandbox]).await?
+        {
+            return Ok(Denied::unavailable(APPROVE_FOR_SANDBOX));
+        }
         let counted = match author {
             Author::Owner => Counted::Free,
             Author::LocalAgent => delegations::count_message(&mut change, id).await?,
@@ -663,13 +674,17 @@ impl Sessions {
         .bind(waits)
         .execute(&mut *change)
         .await?;
-        // The agent needs it for a new prompt as well.
+        // The agent needs it for a new prompt as well. If its owner agreed to it by now, it can have an account that
+        // it couldn't when it started.
+        let may_use_github = devices::may_use_github(&mut *change, by).await?;
         let again = sqlx::query(
             "UPDATE sessions SET clone = 'waiting', clone_tries = 0, clone_problem = '',
-                 active_at = now()
+                 active_at = now(), without_github = without_github AND NOT $2,
+                 git_connection_id = CASE WHEN NOT (without_github AND $2) THEN git_connection_id END
              WHERE id = $1 AND clone = 'failed'",
         )
         .bind(id)
+        .bind(may_use_github)
         .execute(&mut *change)
         .await?;
         if let Some(prompt) = new {
@@ -711,6 +726,14 @@ impl Sessions {
             Ok(row) => row,
             Err(denied) => return Ok(Err(denied)),
         };
+        // Only a plain no is always fine. What comes with it tells the agent what to do.
+        let is_no = matches!(answer, Answer::Refuse) && reason.is_empty();
+        if let Some(sandbox) = row.sandbox_id
+            && !is_no
+            && !self.may_work_in(by, sandbox).await?
+        {
+            return Ok(Denied::unavailable(APPROVE_FOR_SANDBOX));
+        }
         let mut change = self.pool.begin().await?;
         lock_session(&mut change, id).await?;
         if !shared_calls::may_answer(&mut change, by, id, question, answer).await? {
@@ -764,6 +787,12 @@ impl Sessions {
             Ok(row) => row,
             Err(denied) => return Ok(Err(denied)),
         };
+        if let Some(sandbox) = row.sandbox_id
+            && on
+            && !self.may_work_in(by, sandbox).await?
+        {
+            return Ok(Denied::unavailable(APPROVE_FOR_SANDBOX));
+        }
         let mut change = self.pool.begin().await?;
         lock_owner(&mut change, by.user_id).await?;
         without_asking::remember(&mut change, by.user_id, read).await?;
