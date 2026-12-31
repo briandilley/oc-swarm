@@ -250,6 +250,30 @@ impl Home {
         output.trim().to_owned()
     }
 
+    /// Waits until a program in a sandbox, the newest with this name, gets no further, because nobody takes
+    /// what it says.
+    pub async fn wait_until_stuck(&self, sandbox: &str, program: &str) {
+        // How much it wrote, three times.
+        let looks = format!(
+            "wrote() {{ sed -n 's/^wchar: //p' /proc/$(pgrep -n -x {program})/io; }}; \
+             first=$(wrote); sleep 1; second=$(wrote); sleep 1; echo \"$first $second $(wrote)\""
+        );
+        let is_stuck = async {
+            loop {
+                let wrote = self.inside(sandbox, &looks).await;
+                let all: Vec<u64> = wrote
+                    .split(' ')
+                    .filter_map(|one| one.parse().ok())
+                    .collect();
+                if all.len() == 3 && all[0] > 0 && all.iter().all(|one| *one == all[0]) {
+                    return;
+                }
+            }
+        };
+        let stuck = timeout(Duration::from_secs(60), is_stuck).await;
+        stuck.expect("it goes on");
+    }
+
     /// Whether anything of a sandbox is on the host.
     pub async fn exists(&self, sandbox: &str) -> bool {
         if on_qemu() {

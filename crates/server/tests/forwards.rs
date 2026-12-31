@@ -314,3 +314,32 @@ async fn losing_the_sandbox_closes_ports_at_once_and_says_why() {
     assert_ne!(because, "");
     cut(stream).await;
 }
+
+#[tokio::test]
+async fn a_port_closes_at_once_while_nobody_reads() {
+    let (home, sandbox) = place(&[(3000, "exec yes"), (3001, "exec cat")]).await;
+    let mut laptop = Device::of(&home.riley).await;
+    for by_closing in [true, false] {
+        let id = laptop.open(&sandbox, 3000).await;
+        let mut stream = laptop.reach(&id).await;
+        stream.read_u8().await.unwrap();
+        home.wait_until_stuck(&sandbox, "yes").await;
+        let status = if by_closing {
+            laptop.close(&id).await
+        } else {
+            laptop.post("/sign-out", json!({})).await.status()
+        };
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        if !by_closing {
+            laptop = Device::of(&home.riley).await;
+        }
+        // It gave its place back, although nobody reads from it. So all places are free.
+        let other = laptop.open(&sandbox, 3001).await;
+        let mut all = Vec::new();
+        for _ in 0..64 {
+            all.push(laptop.reach(&other).await);
+        }
+        laptop.close(&other).await;
+        drop(stream);
+    }
+}

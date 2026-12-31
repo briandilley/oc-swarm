@@ -38,7 +38,13 @@ say() { printf '%s\r\n' "$@"; }
 case $all in
   *[Uu]pgrade:\ websocket*)
     say "HTTP/1.1 101 Switching Protocols" "Connection: Upgrade" "Upgrade: websocket" ""
+    case $all in
+      "GET /flood "*) exec yes ;;
+    esac
     exec cat ;;
+  "GET /flood "*)
+    say "HTTP/1.1 200 OK" "Connection: close" ""
+    exec yes ;;
   "GET /endless "*)
     say "HTTP/1.1 200 OK" "Connection: close" ""
     while echo tick; do sleep 0.1; done ;;
@@ -187,10 +193,14 @@ impl Preview {
 
     /// A connection that goes on in both directions.
     async fn web_socket(&self, origin: &str) -> (TcpStream, String) {
+        self.web_socket_at("/live", origin).await
+    }
+
+    async fn web_socket_at(&self, path: &str, origin: &str) -> (TcpStream, String) {
         let host = self.origin.strip_prefix("http://").unwrap();
         let mut stream = TcpStream::connect(host).await.unwrap();
         let request = format!(
-            "GET /live HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive, Upgrade\r\n\
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive, Upgrade\r\n\
              Upgrade: websocket\r\nOrigin: {origin}\r\nCookie: {}\r\n\r\n",
             self.cookie
         );
@@ -754,6 +764,47 @@ async fn losing_the_sandbox_cuts_previews_at_once() {
     done(riley.post("/sign-out", Value::Null).await).await;
     cut(busy).await;
     preview.is_closed().await;
+}
+
+#[tokio::test]
+async fn a_preview_closes_at_once_while_nobody_reads() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    for what in ["a WebSocket", "an answer"] {
+        let preview = Preview::open(riley, &sandbox, 3000).await;
+        let (mut stream, mut answer) = (None, None);
+        if what == "a WebSocket" {
+            let (mut opened, status) = preview.web_socket_at("/flood", &preview.origin).await;
+            assert!(status.contains("101"), "{status}");
+            opened.read_u8().await.unwrap();
+            stream = Some(opened);
+        } else {
+            let mut flood = preview.get("/flood", &[]).await;
+            assert!(flood.chunk().await.unwrap().is_some());
+            answer = Some(flood);
+        }
+        home.wait_until_stuck(&sandbox, "yes").await;
+        done(riley.delete(&format!("/previews/{}", preview.id)).await).await;
+        eprintln!("closed while nobody reads {what}");
+        // It gave its place back, although nobody reads from it. So all places are free.
+        let again = Preview::open(riley, &sandbox, 3000).await;
+        let mut all = Vec::new();
+        for _ in 0..64 {
+            all.push(again.echoing().await);
+        }
+        done(riley.delete(&format!("/previews/{}", again.id)).await).await;
+        drop(stream);
+        if let Some(mut answer) = answer {
+            // It breaks off, and never looks complete. What still waited in the server is only seen from
+            // inside, as in `closing_a_port_cuts_the_answer_of_a_program`.
+            let rest = async {
+                while answer.chunk().await?.is_some() {}
+                Ok::<_, reqwest::Error>(())
+            };
+            let rest = timeout(PATIENCE, rest).await.expect("it goes on");
+            assert!(rest.is_err(), "it ended well");
+        }
+    }
 }
 
 /// Returns the end of the link, which is its secret.

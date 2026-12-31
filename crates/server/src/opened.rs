@@ -11,6 +11,8 @@ use std::{
     time::Duration,
 };
 
+use axum::BoxError;
+use hyper::body::{self, Frame, SizeHint};
 use swarm_protocol::{
     own_port,
     streams::{self, Stream},
@@ -295,6 +297,25 @@ impl Opened {
         self.because.get().cloned()
     }
 
+    /// Drops `work` as soon as this is closed, with every connection that it has. On its own, `work` may only
+    /// learn that from a [`Connection`], and not while it waits for a browser that takes nothing more.
+    pub async fn while_open(&self, work: impl Future) {
+        tokio::select! {
+            // Looked at first, because `work` may always have something to do.
+            biased;
+            () = self.closed.cancelled() => {}
+            _ = work => {}
+        }
+    }
+
+    /// What a program answers, for as long as this is open.
+    pub fn answer<B>(&self, body: B) -> Answer<B> {
+        Answer {
+            body,
+            closed: Box::pin(self.closed.clone().cancelled_owned()),
+        }
+    }
+
     fn use_now(&self) {
         *lock(&self.used) = Instant::now();
     }
@@ -394,6 +415,10 @@ impl Connection {
         }
     }
 
+    pub fn port(&self) -> Arc<Opened> {
+        self.port.clone()
+    }
+
     fn check(&mut self, direction: usize, context: &mut Context) -> io::Result<()> {
         match self.closed[direction].as_mut().poll(context) {
             Poll::Ready(()) => Err(io::ErrorKind::ConnectionAborted.into()),
@@ -441,6 +466,42 @@ impl AsyncWrite for Connection {
     }
 }
 
+/// The body of an answer that came through a connection. Fails as soon as its port is closed, so that it
+/// never looks complete.
+pub struct Answer<B> {
+    body: B,
+    closed: Pin<Box<WaitForCancellationFutureOwned>>,
+}
+
+impl<B> body::Body for Answer<B>
+where
+    B: body::Body + Unpin,
+    B::Error: Into<BoxError>,
+{
+    type Data = B::Data;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context,
+    ) -> Poll<Option<Result<Frame<B::Data>, BoxError>>> {
+        if self.closed.as_mut().poll(context).is_ready() {
+            let closed = io::Error::from(io::ErrorKind::ConnectionAborted);
+            return Poll::Ready(Some(Err(closed.into())));
+        }
+        let next = ready!(Pin::new(&mut self.body).poll_frame(context));
+        Poll::Ready(next.map(|part| part.map_err(Into::into)))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -449,6 +510,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use std::future::pending;
 
+    use http_body_util::{BodyExt, Empty};
+    use hyper::{Request, body::Bytes, client::conn::http1};
+    use hyper_util::rt::TokioIo;
     use swarm_protocol::streams::{End, connect, refuse};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt, duplex, split},
@@ -520,6 +584,52 @@ mod tests {
         // The program hears it too.
         let rest = async { far.read_to_end(&mut Vec::new()).await };
         let _ = timeout(Duration::from_secs(1), rest).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn closing_a_port_cuts_the_answer_of_a_program() {
+        for closes in [true, false] {
+            let all = All::default();
+            let id = all.open(port(RILEY), pending()).unwrap();
+            let opened = all.get(id).unwrap();
+            let (connection, mut far) = connection(&all, id).await;
+            let handshake = http1::handshake::<_, Empty<Bytes>>(TokioIo::new(connection));
+            let (mut program, work) = handshake.await.unwrap();
+            tokio::spawn(work);
+            let asked = program.send_request(Request::new(Empty::new()));
+            let part = [b"8000\r\n", &*vec![b'.'; 0x8000], b"\r\n"].concat();
+            let answers = async {
+                let start = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+                far.write_all(start).await.unwrap();
+                for _ in 0..300 {
+                    far.write_all(&part).await?;
+                }
+                far.write_all(b"0\r\n\r\n").await?;
+                far.flush().await
+            };
+            let reads = async {
+                let mut answer = opened.answer(asked.await.unwrap().into_body());
+                let first = answer.frame().await.unwrap().unwrap();
+                let mut length = first.into_data().unwrap().len();
+                // Whoever takes nothing more for a while. The next part waits here now.
+                sleep(Duration::from_millis(100)).await;
+                if closes {
+                    opened.close("It was closed.");
+                    let next = answer.frame().await.unwrap();
+                    let error = next.expect_err("it goes on");
+                    let error = error.downcast::<io::Error>().unwrap();
+                    assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+                    return;
+                }
+                while let Some(part) = answer.frame().await {
+                    length += part.unwrap().into_data().unwrap().len();
+                }
+                assert_eq!(length, 300 * 0x8000);
+            };
+            let both = async { tokio::join!(answers, reads) };
+            let (sent, ()) = timeout(Duration::from_secs(20), both).await.unwrap();
+            assert_eq!(sent.is_err(), closes);
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -104,10 +104,14 @@ async fn connect(
         Some(Err(NoConnection::Closed)) | None => return Err(Problem::NOT_FOUND),
     };
     let device = upgrade::on(&mut request);
+    let port = program.port();
     tokio::spawn(async move {
-        if let Ok(device) = device.await {
-            forwards::pass_on(TokioIo::new(device), program).await;
-        }
+        let passes_on = async {
+            if let Ok(device) = device.await {
+                forwards::pass_on(TokioIo::new(device), program).await;
+            }
+        };
+        port.while_open(passes_on).await;
     });
     let headers = [
         (header::CONNECTION, HeaderValue::from_static("Upgrade")),

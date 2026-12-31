@@ -473,10 +473,12 @@ async fn pass_on(State(place): State<Place>, mut request: Request) -> Response {
         }
         Err(NoConnection::Problem(problem)) => return trouble(&problem),
     };
+    let port = connection.port();
     let sent = async {
         let (mut program, connection) = http1::handshake(TokioIo::new(connection)).await?;
         // Ends with the answer, or once the preview is closed.
-        tokio::spawn(connection.with_upgrades());
+        let port = port.clone();
+        tokio::spawn(async move { port.while_open(connection.with_upgrades()).await });
         program.send_request(to_program).await
     };
     let Ok(mut answer) = sent.await else {
@@ -488,16 +490,20 @@ async fn pass_on(State(place): State<Place>, mut request: Request) -> Response {
             return trouble("The program gave an answer that makes no sense.");
         };
         let program = upgrade::on(&mut answer);
+        let port = port.clone();
         tokio::spawn(async move {
-            let (Ok(browser), Ok(program)) = tokio::join!(browser, program) else {
-                return;
+            let passes_on = async {
+                let (Ok(browser), Ok(program)) = tokio::join!(browser, program) else {
+                    return;
+                };
+                let (mut browser, mut program) = (TokioIo::new(browser), TokioIo::new(program));
+                let _ = copy_bidirectional(&mut browser, &mut program).await;
             };
-            let (mut browser, mut program) = (TokioIo::new(browser), TokioIo::new(program));
-            let _ = copy_bidirectional(&mut browser, &mut program).await;
+            port.while_open(passes_on).await;
         });
     }
     for_browser(
-        answer.map(Contents::new),
+        answer.map(|body| Contents::new(port.answer(body))),
         &place,
         &target,
         &ancestors,
