@@ -46,8 +46,9 @@ const TESTS: [(&str, &[&str]); 7] = [
         &[
             // There is no address for shared models.
             "--skip=logins_never_wait_for_models",
-            // Only root can install the `gh` of this test.
+            // Only root can install the `gh` of these tests.
             "--skip=gh_gets_the_login_unless_it_has_its_own",
+            "--skip=gh_says_which_repository_it_wants_a_login_for",
             // Needs containers.
             "--skip=git_finds_its_login_and_a_name_in_folders_elsewhere",
         ],

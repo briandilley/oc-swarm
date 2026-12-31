@@ -510,6 +510,8 @@ async fn sessions_can_have_other_names_and_say_what_they_want_a_login_for() {
         ("x\"]\n[core]", author("Bad")),
     ];
     home.want_all(Some(author("Alex")), &folders, &[]);
+    // Directly on a host, its folders are only known once it runs.
+    home.run("true").await;
     let workspace = home.folders().workspace;
     home.run(&format!(
         "cd {workspace} && git init -q {one} && git init -q {two} && git init -q three"
@@ -534,29 +536,36 @@ async fn sessions_can_have_other_names_and_say_what_they_want_a_login_for() {
     let left = home.run("ls -A ~ | grep swarm-git").await;
     assert_eq!(left, ".swarm-git\n.swarm-git-0\n");
 
-    // The server hears the repository and the folder, whatever Git itself says.
+    // The server hears the folder and the account, although Git itself doesn't say them.
     home.give("ghu_first");
     home.wanted.lock().unwrap().clear();
     home.run(&format!(
-        "cd {workspace}/{one} && git remote add origin git@github.com:alex/shop.git &&
+        "cd {workspace}/{one} &&
          printf 'protocol=https\\nhost=github.com\\n\\n' | SWARM_GITHUB=work git credential fill"
     ))
     .await;
+    let expected = [(String::new(), one.to_owned(), "work".to_owned())];
+    assert_eq!(*home.wanted.lock().unwrap(), expected);
+}
+
+#[tokio::test]
+async fn gh_says_which_repository_it_wants_a_login_for() {
+    let home = Home::new().await;
+    home.want(None);
+    home.run("true").await;
     home.install_gh().await;
+    home.give("ghu_first");
+    let workspace = home.folders().workspace;
+    let folder = "3f0c0000-0000-4000-8000-000000000001";
     home.run(&format!(
-        "cd {workspace}/{one} && gh pr list; gh pr list -R alex/other"
+        "cd {workspace} && git init -q {folder} && cd {folder} &&
+         git remote add origin git@github.com:alex/shop.git &&
+         gh pr list; gh pr list -R alex/other"
     ))
     .await;
-    let wanted = home.wanted.lock().unwrap().clone();
-    let expected = [
-        ("", one, "work"),
-        ("alex/shop", one, ""),
-        ("alex/other", one, ""),
-    ];
-    let expected = expected.map(|(repository, folder, account)| {
-        (repository.to_owned(), folder.to_owned(), account.to_owned())
-    });
-    assert_eq!(wanted, expected);
+    let expected = ["alex/shop", "alex/other"]
+        .map(|repository| (repository.to_owned(), folder.to_owned(), String::new()));
+    assert_eq!(*home.wanted.lock().unwrap(), expected);
 }
 
 /// It looks up its user before anything else.

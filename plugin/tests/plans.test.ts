@@ -425,7 +425,8 @@ test("a server from before plans says that it needs an update", async () => {
     "/api/device/sessions": [],
   }
   const old = createServer((request, response) => {
-    const answer = answers[request.url!]
+    // Such a server leaves out what it doesn't know in the rest of the address.
+    const answer = answers[request.url!.split("?")[0]!]
     response.writeHead(answer ? 200 : 404, { [VERSION_HEADER]: VERSION, "content-type": "application/json" })
     response.end(JSON.stringify(answer ?? {}))
   })
