@@ -133,8 +133,8 @@ pub fn in_words(text: &str, people: &HashMap<String, Person>, bot: &str) -> Stri
 }
 
 /// What an agent hears about repositories, or nothing. `before` are those that the thread worked on
-/// already.
-pub fn repositories(names: &str, before: &str) -> String {
+/// already. `may_propose` is whether an administrator lets them open pull requests.
+pub fn repositories(names: &str, before: &str, may_propose: bool) -> String {
     let mut text = match names {
         "" => return String::new(),
         names => format!(
@@ -142,6 +142,13 @@ pub fn repositories(names: &str, before: &str) -> String {
              open_repository first."
         ),
     };
+    // The text that all agents of the swarm get tells them to ask before each of these.
+    if may_propose {
+        text.push_str(
+            " You may commit, push your branch and open a pull request without asking, if the task \
+             is to change something.",
+        );
+    }
     if !before.is_empty() {
         text.push_str(&format!(
             " You already have a branch from before in {before}, and opening it goes on there."
