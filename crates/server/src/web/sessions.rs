@@ -22,6 +22,7 @@ use crate::{
     agent_text::Told,
     agents::Agents,
     comeback,
+    devices::Devices,
     identity::SignedIn,
     lasting::Lasting,
     next_model::Choice,
@@ -169,6 +170,7 @@ pub enum Added {
 pub async fn create(
     State(sessions): State<Sessions>,
     State(files): State<PromptFiles>,
+    State(devices): State<Devices>,
     by: SignedIn,
     device: Option<Extension<FromDevice>>,
     phone: Option<Extension<PhonesOf>>,
@@ -186,11 +188,16 @@ pub async fn create(
     if device.is_some() && new.git_connection_id.is_some() {
         return Err(Problem::mistake("Choose this on the web page instead."));
     }
+    let may_use_github = device.is_none() || devices.may_use_github(&by).await?;
+    if new.git_account_id.is_some() && !may_use_github {
+        return Err(Problem::APPROVE_FOR_GITHUB);
+    }
     let new = NewSession {
         machine: new.machine_id,
         sandbox: new.sandbox_id,
         git_connection: new.git_connection_id,
         git_account: new.git_account_id,
+        may_use_github,
         ai_connection: new.ai_connection_id,
         model: model(&new.model)?,
         prompt: NewPrompt {

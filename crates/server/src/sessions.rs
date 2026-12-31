@@ -72,6 +72,8 @@ pub struct NewSession {
     pub git_connection: Option<Uuid>,
     /// The account at GitHub that it works with, if its owner chose one.
     pub git_account: Option<Uuid>,
+    /// Whether whoever starts it may choose one, and hear which there are.
+    pub may_use_github: bool,
     pub ai_connection: Uuid,
     pub model: String,
     pub prompt: NewPrompt,
@@ -480,6 +482,13 @@ impl Sessions {
                 Some(chosen) => self.can_work_with(new, chosen).await,
                 None => Ok(Ok(None)),
             };
+        }
+        if !new.may_use_github {
+            return Ok(Denied::unavailable(
+                "Several of your GitHub accounts reach this repository, and this device may not choose one yet. Start this \
+                 session on the web page. Or run /swarm-github in OpenCode to approve the device again, and then start a \
+                 new session.",
+            ));
         }
         let names: Vec<_> = choices.accounts.iter().map(|one| &*one.account).collect();
         Ok(Err(Denied::Unavailable(format!(

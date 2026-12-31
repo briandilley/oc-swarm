@@ -68,6 +68,11 @@ We could have let the worker do it. Then the host would have the login of a whol
 `/swarm-github` connects and disconnects accounts, and says once whether a new one gets into all personal sandboxes. **It can't change that
 later,** because every program on a person's computer can use the token of OpenCode there. The switches are on the web page.
 
+**A device can only do this since its owner agreed to it.** That is version 10 of the page where people approve devices
+([ADR 0017](0017-devices-sign-in-with-a-code.md)). One that was approved for less gets no list of accounts, can't connect or disconnect any, and can't
+choose one for a session. If a session needs that choice, it hears so without the names. As before, it can start sessions from every
+repository that its owner's sandboxes and connections reach. The server takes the account for those by itself.
+
 ## What was seen at the real GitHub
 
 On December 29, 2026, with `gh` 2.108.0, one account and none of our code: the login ended after 8 hours, and had the rights `gist`, `read:org`,
@@ -83,4 +88,4 @@ toward GitHub's limit of ten logins for each account and program.
 - If `gh` says things in other words one day, connecting stops with a message, and logins that exist go on until they end.
 - Connections with an app go on. Their owners can connect the same account with a code, which keeps their switches and their name in
   commits. No page offers new ones any more. We remove the code for them in a later version.
-- Devices from before have to be approved again, because they can do more now.
+- Devices from before stay signed in, and do what they did. For all of the above, their owner has to approve them once more.

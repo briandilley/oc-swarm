@@ -58,7 +58,8 @@ session. The answer is for one exact command, and OpenCode shows all of it first
 - **For some things, only the new part needs an approval.** The server notes for each device which version of the approval page its person
   agreed to. A device from before stays signed in, and has its person approve it again once it wants to do something that a later page added. It
   keeps its sign-in and the tools that it shares. The first of these is changing how all new sessions work
-  ([ADR 0074](0074-the-server-answers-for-agents-that-work-without-asking.md)).
+  ([ADR 0074](0074-the-server-answers-for-agents-that-work-without-asking.md)). The second is using accounts at GitHub
+  ([ADR 0084](0084-githubs-own-gh-connects-accounts.md)). The page marks what is new for that device.
 - Devices and the server update at different times, so both say which version they speak and
   refuse one that is too old. An old plugin must never allow a question that it can't fully
   show, so it leaves alone every kind of question it doesn't know.

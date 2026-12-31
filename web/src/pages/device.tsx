@@ -11,10 +11,12 @@ type Asked = {
   name: string
   /** Whether it is signed in already, and asks to do what is new. */
   again?: boolean
+  /** The version of this page that they agreed to then. */
+  agreedTo?: number
 }
 
 /** The version of what a person agrees to here. `PAGE` in `devices.rs` says when it goes up. */
-const PAGE = 9
+const PAGE = 10
 
 /** Where someone lets OpenCode on their computer sign in, using the code it shows. */
 export function ConnectDevice() {
@@ -94,7 +96,8 @@ function EnterCode({ done }: { done: (asked: Asked) => void }) {
 }
 
 function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel: () => void }) {
-  const { code, name, again } = props.asked
+  const { code, name, again, agreedTo = 0 } = props.asked
+  const since = (page: number) => again && agreedTo < page && <New />
   const answer = useChange(
     async (approve: boolean) => {
       await request("POST", "/device-requests/answer", { code, approve, page: PAGE })
@@ -148,12 +151,7 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
             </List.Item>
             <List.Item>
               Let your agents work without asking, also as the default for new sessions. That stays when you sign the
-              device out{" "}
-              {again && (
-                <Badge size="sm" variant="light">
-                  New
-                </Badge>
-              )}
+              device out {since(9)}
             </List.Item>
             <List.Item>Stop agents, and see every file they changed</List.Item>
             <List.Item>
@@ -186,8 +184,9 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
             </List.Item>
             <List.Item>
               Connect your accounts at GitHub, let your personal sandboxes use them, and disconnect them. They stay when you sign the
-              device out
+              device out {since(10)}
             </List.Item>
+            <List.Item>See the names of those accounts, and choose which one a session works with {since(10)}</List.Item>
             <List.Item>Use the self-hosted models that others share with you, which can make them wait</List.Item>
           </List>
         </div>
@@ -218,6 +217,12 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
     </Section>
   )
 }
+
+const New = () => (
+  <Badge size="sm" variant="light">
+    New
+  </Badge>
+)
 
 function Answered({ name, approved, again }: { name: string; approved: boolean; again: () => void }) {
   return (

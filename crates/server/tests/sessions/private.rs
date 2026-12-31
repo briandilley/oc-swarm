@@ -497,6 +497,11 @@ async fn a_session_goes_on_with_the_account_that_its_owner_chose() {
         reason.contains("riley-example, riley-work"),
         "nobody knows between which to choose: {reason}"
     );
+    // A device from before may not choose, and hears no names either.
+    let unclear = riley.by_device("/sessions", new.clone()).await;
+    let reason = support::browser::refused(unclear, StatusCode::CONFLICT).await;
+    assert!(reason.contains("approve the device again"), "{reason}");
+    assert!(!reason.contains("riley-"), "{reason}");
     new["gitAccountId"] = id(&work).into();
     let added = done(riley.post("/sessions", new).await).await;
     let session = format!("/sessions/{}", added["id"].as_str().unwrap());

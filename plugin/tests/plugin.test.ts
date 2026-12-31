@@ -90,8 +90,8 @@ async function connectAi(person: typeof alex, name: string) {
 let shared: Promise<string> | undefined
 const work = () => (shared ??= connectAi(alex, "Work"))
 
-async function signIn(terminal: Terminal, address = swarm.url) {
-  await alex("POST", "/device-requests/answer", { code: await askForCode(terminal, address), approve: true })
+async function signIn(terminal: Terminal, address = swarm.url, page = 10) {
+  await alex("POST", "/device-requests/answer", { code: await askForCode(terminal, address), approve: true, page })
   // By itself, without another command.
   await terminal.shows("Remote agents")
   await terminal.escape()
@@ -1372,9 +1372,21 @@ test("Alex connects accounts at GitHub, and says whose they are", async () => {
   type Account = { id: string; account: string; confirmed: boolean; personal: boolean }
   const accounts = () => alex("GET", "/git-connections") as Promise<Account[]>
   const terminal = await laptop.opencode()
-  await signIn(terminal)
+  // Alex approved this device before it could do that.
+  await signIn(terminal, undefined, 9)
   await terminal.escape()
   await laptop.opened()
+  await terminal.command("/swarm-github")
+  await terminal.shows("Approve this device again")
+  await terminal.shows("such as connecting your accounts at GitHub")
+  await terminal.capture("github-approve-again")
+  await terminal.enter()
+  const [, again] = await terminal.shows(/Your code is ([A-Z]{4}-[A-Z]{4})/)
+  await terminal.shows("/swarm-github shows the code again.")
+  await alex("POST", "/device-requests/answer", { code: again, approve: true, page: 10 })
+  // It goes on where it was.
+  await terminal.shows("read and change every repository of your account")
+  await terminal.escape()
   const getCode = async () => {
     await terminal.shows("read and change every repository of your account")
     await terminal.enter()

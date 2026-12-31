@@ -23,11 +23,14 @@ const MOST_WAITING: i64 = 1000;
 /// something there allows more than before. A device from before can't do that until it's approved again,
 /// and nobody has to sign it out for that. It has nothing to do with the version that devices speak.
 ///
-/// Everything until 8 came before there was a number. 9 lets a device change how new sessions work.
-const PAGE: i32 = 9;
+/// Everything until 8 came before there was a number. 9 lets a device change how new sessions work. 10 lets it
+/// connect and disconnect accounts at GitHub, and choose which of them a session works with.
+const PAGE: i32 = 10;
 const PAGE_WITHOUT_NUMBER: i32 = 8;
 /// From this page on, a device can have all new sessions work without asking.
 const MAY_CHANGE_NEW_SESSIONS: i32 = 9;
+/// From this page on, a device can use its owner's accounts at GitHub.
+const MAY_USE_GITHUB: i32 = 10;
 /// In ten minutes, for each person.
 const MOST_WRONG_CODES: i32 = 10;
 
@@ -96,6 +99,8 @@ pub struct Waiting {
     pub name: String,
     /// Whether it is signed in as them already, and asks to do what is new.
     pub again: bool,
+    /// Which version of the page its owner agreed to before.
+    pub agreed_to: Option<i32>,
 }
 
 /// What a person entered a code for.
@@ -137,9 +142,19 @@ impl Devices {
 
     /// Whether its owner agreed that this device changes how their new sessions work.
     pub async fn may_change_new_sessions(&self, device: &SignedIn) -> sqlx::Result<bool> {
+        self.agreed(device, MAY_CHANGE_NEW_SESSIONS).await
+    }
+
+    /// Whether its owner agreed that this device connects their accounts at GitHub and chooses among them.
+    pub async fn may_use_github(&self, device: &SignedIn) -> sqlx::Result<bool> {
+        self.agreed(device, MAY_USE_GITHUB).await
+    }
+
+    /// Whether its owner has allowed this device what a version of the page says. Phones never have.
+    async fn agreed(&self, device: &SignedIn, page: i32) -> sqlx::Result<bool> {
         sqlx::query_scalar("SELECT coalesce(agreed_to >= $2, false) FROM sign_ins WHERE id = $1")
             .bind(device.id)
-            .bind(MAY_CHANGE_NEW_SESSIONS)
+            .bind(page)
             .fetch_one(&self.pool)
             .await
     }
@@ -212,7 +227,7 @@ impl Devices {
             return Ok(Entered::TooManyWrong);
         }
         let found = waiting(&mut change, code).await?;
-        let Some((name, owner)) = found else {
+        let Some((name, owner, agreed_to)) = found else {
             count_wrong_code(&mut change, by.user_id).await?;
             change.commit().await?;
             return Ok(Entered::Wrong);
@@ -223,6 +238,7 @@ impl Devices {
         Ok(Entered::Found(Waiting {
             name,
             again: owner.is_some(),
+            agreed_to,
         }))
     }
 
@@ -238,7 +254,7 @@ impl Devices {
         if !may_enter_code(&mut change, by.user_id).await? {
             return Ok(Entered::TooManyWrong);
         }
-        if let Some((_, Some(owner))) = waiting(&mut change, code).await?
+        if let Some((_, Some(owner), _)) = waiting(&mut change, code).await?
             && owner != by.user_id
         {
             return Ok(Entered::Others);
@@ -326,13 +342,13 @@ impl Devices {
     }
 }
 
-/// The name of the device that shows this code, and whose it is if it's signed in already.
+/// The name of the device that shows this code, and if it's signed in already, whose it is and what they agreed to.
 async fn waiting(
     change: &mut PgConnection,
     code: &Code,
-) -> sqlx::Result<Option<(String, Option<Uuid>)>> {
+) -> sqlx::Result<Option<(String, Option<Uuid>, Option<i32>)>> {
     sqlx::query_as(
-        "SELECT name, user_id FROM device_requests LEFT JOIN sign_ins s ON s.id = renews
+        "SELECT name, user_id, s.agreed_to FROM device_requests LEFT JOIN sign_ins s ON s.id = renews
          WHERE code_hash = $1 AND expires_at > now() AND approved_by IS NULL AND NOT refused",
     )
     .bind(code.hash())

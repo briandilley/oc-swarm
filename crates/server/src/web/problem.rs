@@ -29,6 +29,11 @@ impl Problem {
         StatusCode::FORBIDDEN,
         "This request came from another site.",
     );
+    /// The plugin has the person do that when it gets this status.
+    pub const APPROVE_FOR_GITHUB: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        "Approve this device again to use your GitHub accounts here, or do this on the web page.",
+    );
     /// Someone entered the swarm's own address as that of a model server.
     pub const IS_THE_SWARM: Self = Self::new(
         StatusCode::LOOP_DETECTED,

@@ -3942,12 +3942,15 @@ test("Riley connects a device", async () => {
 
   // Signed in already, it can ask for what is new. Its sign-in stays the same.
   await press(riley, "Connect another device")
+  swarm.database("UPDATE sign_ins SET agreed_to = 9 WHERE device IS NOT NULL")
   const { answer: more } = await device("/start", { name: "Riley's laptop" }, token)
   await code.fill(more.code)
   await press(riley, "Continue")
   const grows = riley.getByRole("region", { name: "Let this device do more?" })
   await expect(grows).toContainText("It's signed in as you already.")
-  await expect(grows.getByRole("listitem").filter({ hasText: "Let your agents work without asking" })).toContainText("New")
+  // Only what Riley hasn't agreed to yet is new.
+  await expect(grows.getByRole("listitem").filter({ hasText: "Connect your accounts at GitHub" })).toContainText("New")
+  await expect(grows.getByText("New", { exact: true })).toHaveCount(2)
   await riley.screenshot({ path: "test-results/device-renew.png", fullPage: true })
   await press(riley, "Allow")
   await expect(riley.getByRole("status")).toContainText("Allowed")

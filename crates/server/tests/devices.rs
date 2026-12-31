@@ -6,7 +6,7 @@ use support::{
     Server,
     browser::{
         Browser, PASSWORD, add_machine, audit, choice, create_link, done, invite, person, refused,
-        set_access, set_up,
+        set_access, set_up, sign_in_device,
     },
     home::{Home, id},
     worker::add_host,
@@ -214,7 +214,8 @@ async fn a_device_from_before_can_be_approved_once_more() {
     };
     let (code, secret) = again(&laptop).await;
     let found = done(find(&riley, &code).await).await;
-    assert_eq!(found, json!({ "name": "laptop", "again": true }));
+    let expected = json!({ "name": "laptop", "again": true, "agreedTo": 8 });
+    assert_eq!(found, expected);
     // Nobody else can, also not an administrator, and that isn't a wrong code.
     for answer in [find(&alex, &code).await, allow(&alex, &code, 9).await] {
         let reason = refused(answer, StatusCode::CONFLICT).await;
@@ -1257,13 +1258,80 @@ async fn devices_connect_again_after_a_restore() {
     refused(laptop.machines().await, StatusCode::UNAUTHORIZED).await;
 }
 
+/// Its owner agreed to less, whatever else the device could do before.
+#[tokio::test]
+async fn a_device_uses_accounts_at_github_only_since_its_owner_agreed_to_that() {
+    let (_database, server, alex) = set_up().await;
+    let laptop = Device::signed_in(&server, &alex, "laptop").await;
+    let one = format!("/git-connections/{}", Uuid::new_v4());
+    let answers = async || {
+        let ask = async |method: Method, path: &str, body: Value| {
+            let request = laptop
+                .client
+                .request(method, format!("{}{path}", laptop.url));
+            let request = request.bearer_auth(&laptop.token).json(&body);
+            request.send().await.unwrap()
+        };
+        let new = json!({
+            "machineId": Uuid::new_v4(), "aiConnectionId": Uuid::new_v4(), "gitAccountId": Uuid::new_v4(),
+            "model": "test-model", "text": "Hello"
+        });
+        let list = "/git-connections";
+        [
+            ask(Method::GET, list, Value::Null).await,
+            ask(
+                Method::GET,
+                "/git-connections/for?repository=x",
+                Value::Null,
+            )
+            .await,
+            ask(Method::GET, "/git-connections/new", Value::Null).await,
+            ask(Method::POST, "/git-connections/new", json!({})).await,
+            ask(Method::DELETE, "/git-connections/new", Value::Null).await,
+            ask(Method::DELETE, &one, Value::Null).await,
+            ask(
+                Method::POST,
+                &format!("{one}/yes"),
+                json!({ "personal": true }),
+            )
+            .await,
+            ask(Method::POST, "/sessions", new).await,
+        ]
+    };
+    // 0 stands for a page without a number, and 9 only allowed what came before this.
+    for page in [0, 9] {
+        let started = done(laptop.post("/start", json!({ "name": "" })).await).await;
+        let body = json!({ "code": started["code"], "approve": true, "page": page });
+        done(alex.post("/device-requests/answer", body).await).await;
+        for answer in answers().await {
+            let reason = refused(answer, StatusCode::FORBIDDEN).await;
+            assert!(
+                reason.starts_with("Approve this device again"),
+                "{page}: {reason}"
+            );
+        }
+    }
+    let may_turn_on = done(laptop.get("/new-sessions").await).await["mayTurnOn"].clone();
+    assert_eq!(may_turn_on, true);
+    let started = done(laptop.post("/start", json!({ "name": "" })).await).await;
+    let code = started["code"].as_str().unwrap();
+    assert_eq!(done(find(&alex, code).await).await["agreedTo"], 9);
+    let body = json!({ "code": code, "approve": true, "page": 10 });
+    done(alex.post("/device-requests/answer", body).await).await;
+    for answer in answers().await {
+        assert_ne!(answer.status(), StatusCode::FORBIDDEN, "{}", answer.url());
+    }
+}
+
 /// Any program on a device can use its token, so it can't open more sandboxes to an account later.
 #[tokio::test]
 async fn a_device_only_says_once_whose_an_account_is() {
     let (database, server, alex) = set_up().await;
     let (_, riley) = invite(&server, &alex, "riley").await;
-    let laptop = Device::signed_in(&server, &alex, "laptop").await;
-    let others = Device::signed_in(&server, &riley, "Riley's laptop").await;
+    let mut laptop = Device::start(&server, "laptop").await.device;
+    let mut others = Device::start(&server, "Riley's laptop").await.device;
+    laptop.token = sign_in_device(&alex, "laptop").await;
+    others.token = sign_in_device(&riley, "Riley's laptop").await;
     let id = Uuid::new_v4();
     let add = format!(
         "INSERT INTO git_connections (id, owner_id, provider, kind, name, account, account_id, confirmed,

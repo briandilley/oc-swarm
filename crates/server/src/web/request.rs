@@ -100,6 +100,10 @@ impl Cookies {
 #[derive(Clone, Copy)]
 pub struct FromDevice;
 
+/// Marks what a device can only do since its owner agreed that it uses their accounts at GitHub. Browsers always can.
+#[derive(Clone, Copy)]
+pub struct NeedsGitHub;
+
 /// Marks the requests of the OpenCode that serves a person's phones. The server knows whose it is
 /// from the connection, so there is no token, and nothing in the request counts.
 #[derive(Clone, Copy)]
@@ -121,10 +125,14 @@ impl FromRequestParts<App> for SignedIn {
             let token = cookie.map(|cookie| Token::received(cookie.value()));
             (Kind::Browser, token)
         };
-        app.identity
-            .signed_in(&token.ok_or(Problem::SIGN_IN)?, kind)
-            .await?
-            .ok_or(Problem::SIGN_IN)
+        let token = token.ok_or(Problem::SIGN_IN)?;
+        let by = app.identity.signed_in(&token, kind).await?;
+        let by = by.ok_or(Problem::SIGN_IN)?;
+        let needs_github = parts.extensions.get::<NeedsGitHub>().is_some();
+        if needs_github && !app.devices.may_use_github(&by).await? {
+            return Err(Problem::APPROVE_FOR_GITHUB);
+        }
+        Ok(by)
     }
 }
 

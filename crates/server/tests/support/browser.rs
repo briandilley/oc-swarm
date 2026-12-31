@@ -51,7 +51,8 @@ impl Browser {
         request.send().await.unwrap()
     }
 
-    /// Asks like the plugin does, from a new device that this person approves first.
+    /// Asks like the plugin does, from a new device that this person approves first, on the page from before it had
+    /// a number.
     pub async fn by_device(&self, path: &str, body: Value) -> Response {
         let client = Client::new();
         let post = |path: &str, body: Value| {
@@ -326,7 +327,8 @@ pub async fn sign_in_device(owner: &Browser, name: &str) -> String {
         done(request.json(&body).send().await.unwrap()).await
     };
     let start = ask("/start", json!({ "name": name })).await;
-    let approve = json!({ "code": start["code"], "approve": true });
+    // The newest version of the page allows everything that a device can do.
+    let approve = json!({ "code": start["code"], "approve": true, "page": 999 });
     done(owner.post("/device-requests/answer", approve).await).await;
     let told = ask("/token", json!({ "secret": start["secret"] })).await;
     told["token"].as_str().unwrap().to_owned()

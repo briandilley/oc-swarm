@@ -149,7 +149,17 @@ type Waiting = Started & Server & {
   /** Whether the dialog with the code is open. */
   shown: boolean
   /** What to go on with, if this device is signed in and only has to be approved again. */
-  again?: () => Promise<void>
+  again?: More
+}
+/** Something that this device can only do once the person has approved it again. */
+type More = {
+  /** The command for it. */
+  slash: string
+  /** Such as this, as devices can do more now. */
+  such: string
+  /** Where they can do it in their browser instead. */
+  page: string
+  then: () => Promise<void>
 }
 /** What our own dialogs ask. They come from outside, because Node runs the tests of this file and can't load a .tsx. */
 export type Dialogs = { askForServer: typeof askForServer; askHow: typeof askHow; askToRead: typeof askToRead }
@@ -589,7 +599,9 @@ export class Swarm {
     ])
     const withoutAsking = wanted === "without"
     if (!wanted || withoutAsking === now) return
-    if (withoutAsking && !mayTurnOn) return this.approveAgain(this.changeUsual)
+    if (withoutAsking && !mayTurnOn) {
+      return this.approveAgain({ slash: HOW.slash, such: "changing how all your new sessions work", page: "/new-sessions", then: this.changeUsual })
+    }
     const done = await onceRead(
       (read) => this.patiently(this.ask((access) => changeNewSessions(access, { withoutAsking, read }))),
       (unread) => this.dialogs.askToRead(this.context, "Let your new agents work without asking?", unread),
@@ -598,7 +610,7 @@ export class Swarm {
   }
 
   /** Has the person allow what devices couldn't do yet when they approved this one. Its sign-in stays. */
-  private async approveAgain(then: () => Promise<void>) {
+  private async approveAgain(more: More) {
     if (this.waiting) return this.showCode(this.waiting)
     const account = await load()
     if (!account) return
@@ -606,13 +618,13 @@ export class Swarm {
     const wants = await this.context.ui.dialog.confirm({
       title: "Approve this device again",
       message:
-        "Devices can do more now, such as changing how all your new sessions work. Nobody allowed that for this device yet. " +
-        `Approve it once more in your browser, or change this at\n\n${server}/new-sessions\n\nYou stay signed in meanwhile.`,
+        `Devices can do more now, such as ${more.such}. Nobody allowed that for this device yet. ` +
+        `Approve it once more in your browser, or do this at\n\n${server}${more.page}\n\nYou stay signed in meanwhile.`,
       label: { confirm: "Get a code", cancel: "Not now" },
     })
     if (!wants) return
     const started = await this.patiently(start(account, deviceName()))
-    this.waiting = { ...started, ...whereIs(account), shown: false, again: then }
+    this.waiting = { ...started, ...whereIs(account), shown: false, again: more }
     void this.explain(() => this.wait(this.waiting!))
     await this.showCode(this.waiting)
   }
@@ -797,17 +809,20 @@ export class Swarm {
     )
 
   /** Shows the person's accounts at GitHub, or connects one. */
-  github = () =>
-    this.signedInFirst(() =>
-      openGitHub({
-        context: this.context,
-        ask: (request) => this.ask(request),
-        patiently: (answer, message) => this.patiently(answer, message),
-        tell: (title, message) => this.tell(title, message),
-        page: () => `${this.server}/git`,
-        signal: this.stopped.signal,
-      }),
-    )
+  github = () => this.signedInFirst(this.showGitHub)
+
+  private showGitHub = (): Promise<void> =>
+    openGitHub({
+      context: this.context,
+      ask: (request) => this.ask(request),
+      patiently: (answer, message) => this.patiently(answer, message),
+      tell: (title, message) => this.tell(title, message),
+      page: () => `${this.server}/git`,
+      signal: this.stopped.signal,
+    }).catch((error) => {
+      if (!(error instanceof Problem && error.needsApproval)) throw error
+      return this.approveAgain({ slash: "swarm-github", such: "connecting your accounts at GitHub", page: "/git", then: this.showGitHub })
+    })
 
   /** Asks which account at GitHub a session should work with, if several fit its repository equally well. Returns
    * `null` if nobody has to choose, and nothing if the person changed their mind. */
@@ -819,7 +834,7 @@ export class Swarm {
       return accounts && accounts.length > 1 ? gitChoices(access, address, sandbox) : undefined
     }
     const choices = await this.patiently(this.ask(fitting)).catch((error) => {
-      // An older server, or it can't say right now. It says so itself if it has to know.
+      // An older server, this device may not ask yet, or it can't say right now. It says so itself if it has to know.
       if (error instanceof Problem && !isSignedOut(error)) return undefined
       throw error
     })
@@ -1674,9 +1689,9 @@ export class Swarm {
 
   /** Goes on with what needed it, unless the person does something else by now. */
   private async renewed({ shown, again }: Waiting) {
-    if (!shown) return this.context.ui.toast.show({ message: `This device can do more now. Run /${HOW.slash} to go on.`, variant: "success" })
+    if (!shown) return this.context.ui.toast.show({ message: `This device can do more now. Run /${again?.slash} to go on.`, variant: "success" })
     this.context.ui.dialog.clear()
-    await again?.()
+    await again?.then()
   }
 
   private async signedIn({ server, fingerprint, shown }: Waiting, { token, username }: { token: string; username: string }) {
@@ -1762,7 +1777,7 @@ export const placeOf = ({ address, branch }: Repository) => (branch ? `${address
 const GONE = "If this server is gone for good, run /swarm-sign-out. Then /swarm connects to another one."
 
 const deviceName = () => hostname().replace(/\.local$/, "")
-const commandFor = ({ again }: Waiting) => (again ? `/${HOW.slash}` : "/swarm")
+const commandFor = ({ again }: Waiting) => (again ? `/${again.slash}` : "/swarm")
 
 const isSignedOut = (error: unknown) => error instanceof Problem && error.status === 401
 

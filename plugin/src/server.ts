@@ -39,6 +39,7 @@ const APPROVED_SINCE = 7
 export const VERSION_HEADER = "swarm-device-version"
 const FINGERPRINT_HEADER = "swarm-fingerprint"
 const TOO_OLD = 426
+const UNAPPROVED = 403
 
 const PATIENCE = 10_000
 /** The server asks the AI service first. */
@@ -327,6 +328,10 @@ export class Problem extends Error {
   /** Whether the same request may work later. */
   get passes() {
     return this.status === 0 || this.status >= 500
+  }
+  /** Whether the person has to approve this device again before it can do this. */
+  get needsApproval() {
+    return this.status === UNAPPROVED
   }
   /** Whether the plugin or the server needs an update first. */
   get needsUpdate() {

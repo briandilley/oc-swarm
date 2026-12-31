@@ -2,7 +2,7 @@
 //! exist here.
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode, header},
     response::Redirect,
@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{
     App, Problem,
-    request::{Body, Ids},
+    request::{Body, Ids, NeedsGitHub},
 };
 use crate::{
     git::{Change, Choices, Connection, GitConnections, Now, Shown, Trouble},
@@ -44,7 +44,8 @@ pub fn router() -> Router<App> {
 }
 
 /// What devices can do: connect accounts, say that they are theirs, and disconnect them. Which sandboxes may use one is only
-/// for the web page after that, because every program on a device can use its token.
+/// for the web page after that, because every program on a device can use its token. None of this works on a device
+/// whose owner hasn't agreed to it, see `PAGE` in `devices.rs`.
 pub fn device_router() -> Router<App> {
     Router::new()
         .route("/git-connections", get(list_for_device))
@@ -55,6 +56,7 @@ pub fn device_router() -> Router<App> {
         )
         .route("/git-connections/{id}", delete(disconnect))
         .route("/git-connections/{id}/yes", post(yes))
+        .layer(Extension(NeedsGitHub))
 }
 
 async fn list_for_device(

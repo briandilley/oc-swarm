@@ -418,12 +418,16 @@ struct Typed {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Found {
     /// What the device calls itself, which may not be true.
     name: String,
     /// Whether it is signed in as them already, and asks to do what is new.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     again: bool,
+    /// Which version of the page they agreed to then, to show what is new since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agreed_to: Option<i32>,
 }
 
 async fn find(
@@ -432,8 +436,16 @@ async fn find(
     Body(typed): Body<Typed>,
 ) -> Result<Json<Found>, Problem> {
     let found = devices.find(&by, &Code::typed(&typed.code)).await?;
-    let Waiting { name, again } = found.or_problem()?;
-    Ok(Json(Found { name, again }))
+    let Waiting {
+        name,
+        again,
+        agreed_to,
+    } = found.or_problem()?;
+    Ok(Json(Found {
+        name,
+        again,
+        agreed_to,
+    }))
 }
 
 #[derive(Deserialize)]

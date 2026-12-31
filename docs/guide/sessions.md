@@ -193,7 +193,8 @@ If you need a new link, stop sharing and share again. Administrators don't get a
 
 Run `/swarm-github` in OpenCode and choose **Get a code**. OpenCode shows a short code, copies it, and opens GitHub's page in your browser.
 Enter the code there, and allow **GitHub CLI**. That is the name of GitHub's own tool, which gets the login for the swarm. OpenCode then asks whether
-this is your account. Choose **Yes, for all my personal sandboxes**.
+this is your account. Choose **Yes, for all my personal sandboxes**. If your computer was connected before the swarm had this, OpenCode has
+you approve it once more first.
 
 On the web page, open **Git connections** in the menu under your name, and press **Connect GitHub**. The steps are the same: **Copy code**, **Open
 GitHub**, and in the end **Yes, use it**. Both also work if GitHub can't reach your server.
