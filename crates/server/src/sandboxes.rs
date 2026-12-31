@@ -933,6 +933,13 @@ impl Sandboxes {
         let mut change = self.pool.begin().await?;
         stop_without_access(&mut change).await?;
         change.commit().await?;
+        // Before the sandboxes. A new network stops some of those together with the change, so a host never
+        // hears of the network without that.
+        let query = format!("{MACHINE} WHERE host_id = $1");
+        let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(host)
+            .fetch_all(&self.pool)
+            .await?;
         let query = format!("{SANDBOX} WHERE host_id = $1 ORDER BY s.created_at");
         let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(host)
@@ -976,11 +983,6 @@ impl Sandboxes {
             root_anyway: row.root_anyway,
             setup: row.setup,
         };
-        let query = format!("{MACHINE} WHERE host_id = $1");
-        let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))
-            .bind(host)
-            .fetch_all(&self.pool)
-            .await?;
         let agents = agents::wanted_on(&self.pool, host).await?;
         let limits: Option<Limits> = sqlx::query_as("SELECT * FROM hosts WHERE id = $1")
             .bind(host)

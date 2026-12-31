@@ -9,7 +9,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::{
-    Bot, NO_ACCESS, Place, SlackBot,
+    Bot, Place, SlackBot, cant_use_machine,
     client::{ALLOW, ALLOW_ALL, DONT_MERGE, Failure, MERGE, REFUSE, STOP},
     files::Attached,
     limits::USED_UP,
@@ -17,7 +17,6 @@ use super::{
     questions::may,
     text::{self, Said, mentions},
     threads::warn,
-    why_not_on,
 };
 use crate::{
     next_model::Choice,
@@ -304,12 +303,8 @@ impl SlackBot {
             );
         };
         // Its administrator may have changed it since.
-        let usable = self.access.machine(bot.user.user_id, machine).await?;
-        if let Some(problem) = usable.as_ref().map_or(Some(NO_ACCESS), why_not_on) {
-            return Ok(Handled::Refused(format!(
-                "I can't use my machine. An administrator of the swarm has to look at that. \
-                 {problem}"
-            )));
+        if let Some(problem) = self.why_not_at(bot.user.user_id, machine).await? {
+            return Ok(Handled::Refused(cant_use_machine(problem)));
         }
         let session = self.session_of(bot, place).await?;
         if !self.begin(bot, place).await? {

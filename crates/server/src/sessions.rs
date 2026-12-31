@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use futures_util::{Stream, stream::unfold};
 use sqlx::{Connection, PgExecutor, PgPool, types::Json};
-use swarm_protocol::capacity::Need;
+use swarm_protocol::{ACCOUNTS, capacity::Need};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -59,6 +59,9 @@ const NOT_WITH_LOGIN: &str = "That agent's sandbox has the GitHub login of the p
 /// The server starts these later, so approving the device wouldn't change anything any more.
 const PLAN_WITHOUT_LOGIN: &str = "This sandbox has your GitHub login now, and you approved the plan on a device that you \
     hadn't allowed to use that. End this plan, have your agent propose it again, and approve it on the web page.";
+/// Its agents ask nobody before commands, and work for people who may be nobody in the swarm.
+pub const BOT_NOT_ON_HOST: &str = "The bot's agent would run directly on this machine's host, because that \
+    can't run containers right now. Choose a machine whose host can.";
 const UNREAD: &str = "That agent has unread messages already. Write again once it has read them.";
 
 #[derive(Clone)]
@@ -430,6 +433,9 @@ impl Sessions {
             Ok(place) => place,
             Err(reason) => return Ok(Err(Denied::Unavailable(reason))),
         };
+        if place == ACCOUNTS && is_bot(&mut *change, by.user_id).await? {
+            return Ok(Denied::unavailable(BOT_NOT_ON_HOST));
+        }
         if let Some(connection) = new.git_connection {
             // A personal one has its own switch.
             let is_new = new.sandbox.is_none();
@@ -1250,6 +1256,14 @@ impl Sessions {
         let follower = Follower::new(self.pool.clone(), self.agents.clone(), id, after);
         Ok(Some(unfold(follower, Follower::next)))
     }
+}
+
+/// Whether this is the bot in Slack.
+async fn is_bot(from: impl PgExecutor<'_>, user: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND bot)")
+        .bind(user)
+        .fetch_one(from)
+        .await
 }
 
 /// What the person's agent daemon takes on this host, unless it runs already. One that starts

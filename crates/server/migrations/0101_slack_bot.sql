@@ -5,6 +5,21 @@ ALTER TABLE users
         NOT bot OR password_hash IS NULL AND NOT administrator AND NOT may_add_models);
 CREATE UNIQUE INDEX users_one_bot ON users (bot) WHERE bot;
 
+-- Whoever writes in Slack may be nobody in the swarm. So a bot only works on machines where its agents can't
+-- reach the network of the host, however an administrator changes them later. Everything that starts, wakes or
+-- goes on with a sandbox looks here, and whatever runs elsewhere stops like without access.
+CREATE OR REPLACE VIEW runners AS
+SELECT machine_id, user_id FROM (
+    SELECT machine_id, user_id FROM runner_grants WHERE user_id IS NOT NULL
+    UNION
+    SELECT g.machine_id, m.user_id FROM runner_grants g JOIN group_members m USING (group_id)) granted
+WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = user_id AND bot)
+    OR EXISTS (SELECT 1 FROM machines m WHERE m.id = machine_id
+        AND network = 'proxy' AND backend IS NOT NULL AND backend <> 'accounts'
+        -- Nor may its agent daemon run directly on the host.
+        AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.host_id = m.host_id
+            AND a.owner_id = granted.user_id AND a.backend = 'accounts'));
+
 -- The bot in Slack, if an administrator connected one.
 CREATE TABLE slack_bot (
     only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),

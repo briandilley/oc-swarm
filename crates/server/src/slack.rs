@@ -31,7 +31,7 @@ use crate::{
     identity::SignedIn,
     limits::Share,
     prompt_files::PromptFiles,
-    sessions::Sessions,
+    sessions::{BOT_NOT_ON_HOST, Sessions},
     vault::{Secret, Vault},
 };
 use client::{Failure, Slack};
@@ -204,6 +204,8 @@ fn why_not_on(machine: &Machine) -> Option<&'static str> {
         Some("Choose how this machine runs sandboxes first.")
     } else if machine.network.network != Some(NetworkKind::Proxy) {
         Some("Its sandboxes don't use the proxy, so they could reach your own network.")
+    } else if machine.puts_agents_on_host() {
+        Some(BOT_NOT_ON_HOST)
     } else {
         None
     }
@@ -336,13 +338,35 @@ impl SlackBot {
             shown.state.problem = Some(format!("Bot token: {problem}"));
         }
         if let Some(id) = shown.machine_id {
-            let machine = self.access.machine(shown.user_id, id).await?;
-            shown.machine_problem = match &machine {
-                Some(machine) => why_not_on(machine),
-                None => Some(NO_ACCESS),
-            };
+            shown.machine_problem = self.why_not_at(shown.user_id, id).await?;
         }
         Ok(Some(shown))
+    }
+
+    /// Why the bot can't work on its machine right now, if so. On one that doesn't fit, it counts as
+    /// without access, see the view `runners`.
+    async fn why_not_at(&self, user: Uuid, id: Uuid) -> sqlx::Result<Option<&'static str>> {
+        if let Some(machine) = self.access.machine(user, id).await? {
+            return Ok(why_not_on(&machine));
+        }
+        let machine = self.hosts().machine(id).await?;
+        if let Some(why) = machine.as_ref().and_then(why_not_on) {
+            return Ok(Some(why));
+        }
+        // From before, when all agents of this host ran like that.
+        let is_on_host: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM agents a JOIN machines m USING (host_id)
+             WHERE m.id = $1 AND a.owner_id = $2 AND a.backend = 'accounts')",
+        )
+        .bind(id)
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(Some(if is_on_host {
+            BOT_NOT_ON_HOST
+        } else {
+            NO_ACCESS
+        }))
     }
 
     pub async fn machines(&self) -> sqlx::Result<Vec<MachineToChoose>> {
@@ -731,6 +755,11 @@ impl SlackBot {
 }
 
 const NO_ACCESS: &str = "The bot has no access to this machine any more. Choose it again.";
+
+/// For a thread.
+fn cant_use_machine(why: &str) -> String {
+    format!("I can't use my machine. An administrator of the swarm has to look at that. {why}")
+}
 
 fn works_as(user_id: Uuid) -> SignedIn {
     SignedIn {

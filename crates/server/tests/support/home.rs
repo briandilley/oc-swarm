@@ -54,8 +54,13 @@ pub struct Home {
     server_settings: Vec<(String, String)>,
 }
 
-/// As if the server had been older until now, which couldn't let machines have a network.
+/// As if the server had been older until now, which couldn't let machines have a network. The rule for bots
+/// needs that, and there is none here.
 pub const BEFORE_NETWORKS: &str = "
+    CREATE OR REPLACE VIEW runners AS
+    SELECT machine_id, user_id FROM runner_grants WHERE user_id IS NOT NULL
+    UNION
+    SELECT g.machine_id, m.user_id FROM runner_grants g JOIN group_members m USING (group_id);
     ALTER TABLE sandboxes DROP COLUMN network, DROP COLUMN network_unknown;
     ALTER TABLE machines DROP COLUMN network;
     ALTER TABLE hosts DROP COLUMN tells_networks;
