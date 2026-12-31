@@ -3313,7 +3313,10 @@ test("Riley reads a session while its host is offline, and deletes it", async ()
   const before = alex.url()
   await alex.goto("/audit")
   await expect(alex.getByRole("row", { name: /riley Deleted a sandbox/ }).first()).toBeVisible()
-  await expect(alex.getByRole("row", { name: /session/i })).toHaveCount(0)
+  // Riley's default is about all new ones, and doesn't say that there is one.
+  const chose = /riley Chose to have new sessions (work without asking|ask first)/
+  await expect(alex.getByRole("row", { name: chose })).toHaveCount(2)
+  await expect(alex.getByRole("row", { name: /session/i })).toHaveCount(2)
   await expect(alex.getByText("Penguins")).toHaveCount(0)
   await alex.screenshot({ path: "test-results/audit-log.png" })
   await alex.goto(before)
