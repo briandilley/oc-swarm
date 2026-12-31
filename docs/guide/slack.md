@@ -11,8 +11,8 @@ same agent, without another mention.
 
 People who use the bot need no account in the swarm and no VPN, only Slack. An administrator sets it up once.
 
-**The bot can't open repositories yet,** so it is for questions, research and small scripts. Working on code with it, and pull requests,
-[come later](../research/slack-bot.md).
+It can answer questions and write small scripts. If an administrator [connects GitHub](#let-it-work-on-code), it can also work on your code and open
+pull requests.
 
 ## What happens with a message
 
@@ -75,7 +75,55 @@ flowchart TD
 - **Only the thread is read,** not the rest of the channel. It goes to the AI service that you chose. Files in Slack aren't read yet,
   and the agent hears that there was one.
 - **Sessions of the bot** show on nobody's page, also not for administrators. **Usage of everyone** counts its tokens as "Slack bot".
+- **Everyone in a channel can read all of its repositories** through the bot, also without access at GitHub.
 - Changes on the page show in the [audit log](people.md).
+
+## Let it work on code
+
+The bot has an app of its own at GitHub. Nobody's own [Git connection](sessions.md#private-repositories-at-github) is used.
+
+1. Under **GitHub**, choose whether the repositories are in an organization that you own or in your own account, and press **Connect GitHub**.
+2. GitHub asks you to create the app, and then which repositories it may use. After that, you are back on the page.
+3. Under **Channels**, press **Choose repositories** below a channel that is on. You can search, or take all with **Select all**. That selects those that are
+   there now. Ones that you create later have to be added, so that nobody opens them to a channel by accident.
+
+Then someone can write "@swarm the total in the shop is wrong, please fix it". The agent finds the repository by its name, reads its `AGENTS.md`, and works on
+a branch of its own. When it is done, the thread has a link to the pull request.
+
+```mermaid
+flowchart TD
+  sandbox["git in the thread's sandbox,<br/>without a login"] -->|"fetches or pushes"| server["Your server"]
+  server --> mine{"Is the repository chosen<br/>for this channel?"}
+  mine -->|"no"| refused["Refused, with the reason"]
+  mine -->|"yes"| push{"Is it a push?"}
+  push -->|"no"| github["GitHub"]
+  push -->|"yes"| branch{"Only to the<br/>thread's own branch?"}
+  branch -->|"no"| refused
+  branch -->|"yes, with a login that<br/>only the server has"| github
+  agent["The agent asks for<br/>a pull request"] --> server
+```
+
+Under **What agents may do**, you choose between:
+
+| | |
+| --- | --- |
+| **Open pull requests** | Each thread can push one branch of its own in each repository, such as `swarm/fix-the-total-3f2a1c`. It can't push to others, delete any, add tags or merge. The bot starts out like this |
+| **Only read** | Agents can look at the code, and change only their copy |
+
+Both count at once, also for threads that are at work. Only a push that is already on its way to GitHub still gets there.
+
+- **Pull requests** come from the app and begin as drafts, with a link to the thread. In a public repository they only say that they came from Slack, because the link has the name of your workspace. On GitHub's free plans, private repositories have no drafts, so there they are
+  ordinary ones. If someone writes in the thread again, the agent goes on with the same branch and pull request, also after its sandbox was deleted.
+  What it didn't push is gone then.
+- **A pushed branch can start GitHub Actions,** with what your workflows are allowed to do. The app can't change the workflows themselves, but one that runs `npm test`
+  runs the agent's code. So protect secrets there as from anyone who can push.
+- **Choose a machine that doesn't allow `github.com`** or other Git hosts. The bot's `git` doesn't need them, and a tricked agent could otherwise send code
+  there with a login that somebody else gave it.
+- **Don't mix private and public repositories** in a channel. Private code could end up in a public pull request. The page warns about that.
+- `gh` doesn't work in the bot's sandboxes, because it needs a login. Files in Git LFS stay as small text files that only point to them.
+- **Change its access at GitHub** leads to the app's own page there. For repositories of another organization, you would need another app, and a swarm's bot has one.
+
+To end all of that, press **Disconnect GitHub**, and then follow the link to delete the app at GitHub too.
 
 ## Have it ask before commands
 
@@ -128,6 +176,8 @@ A thread that waits for an answer counts as at work, so it holds one of the bot'
 | "I can't use my machine" | The machine's network or sandboxes were changed. Change them back, or choose another one |
 | "Waiting until someone answers below" | Someone has to press a button under the question in the thread |
 | "I only work for people whom an administrator chose" | Add them under **People** |
+| The agent says that a channel has no repositories | Press **Choose repositories** below that channel |
+| "GitHub doesn't let the bot into this repository" | Press **Change its access at GitHub** and add it there |
 | "Waiting" with a reason | It goes on by itself, for example once another thread is done |
 | "I can't begin with this" with a reason | Write again once that is over, for example when the host is online |
 
@@ -135,10 +185,11 @@ If the page says that Slack doesn't accept the bot token, press **Change tokens*
 
 After an outage of the server, Slack may not send again what people wrote meanwhile. They can just write again.
 
-If you [lose the encryption key](backups.md#if-you-lose-the-encryption-key), press **Change tokens** and enter both again.
+If you [lose the encryption key](backups.md#if-you-lose-the-encryption-key), press **Change tokens** and enter both again. Then press **Disconnect GitHub** and connect it
+again, because the key of its app is lost too.
 
 After a [restore](backups.md), the bot stays away until you open the server. Until then, you can turn off channels that shouldn't be on any more, and
-choose again under **Commands** whether it asks. Look at **People** too. If someone is back there who was taken off since, turn off the channels first,
+choose again under **Commands** whether it asks and under **GitHub** what agents may do. Repositories that you took from a channel since are back too. Take them away again with **Choose repositories**, which works before you open the server. So does **Disconnect GitHub**. Look at **People** too. If someone is back there who was taken off since, turn off the channels first,
 and change that after you open the server.
 
 To remove the bot, press **Remove**. That deletes its sandboxes, keys and tokens in the swarm. What it wrote in Slack stays, and so does

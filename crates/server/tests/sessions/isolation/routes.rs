@@ -16,6 +16,7 @@ pub const OPEN: &[&str] = &[
     "GET /worker",
     // Where GitHub sends people back to. Without a sign-in, they only lead to a page.
     "GET /git/created",
+    "GET /slack-bot/created",
     "GET /git/allowed",
     "GET /git/installed",
     // The same for the sign-in provider.
@@ -206,7 +207,12 @@ pub const ADMINISTRATORS: &[&str] = &[
     "GET /api/slack-bot/channels",
     "PUT /api/slack-bot/channels/{channel}",
     "DELETE /api/slack-bot/channels/{channel}",
+    "PUT /api/slack-bot/channels/{channel}/repositories",
+    "PUT /api/slack-bot/code",
     "PUT /api/slack-bot/commands",
+    "POST /api/slack-bot/github",
+    "DELETE /api/slack-bot/github",
+    "GET /api/slack-bot/github/repositories",
     "PUT /api/slack-bot/machine",
     "PUT /api/slack-bot/model",
     "GET /api/slack-bot/people",

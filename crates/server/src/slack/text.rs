@@ -124,8 +124,26 @@ pub fn in_words(text: &str, people: &HashMap<String, Person>, bot: &str) -> Stri
     words.replace("&amp;", "&").trim().to_owned()
 }
 
+/// What an agent hears about repositories, or nothing. `before` are those that the thread worked on
+/// already.
+pub fn repositories(names: &str, before: &str) -> String {
+    let mut text = match names {
+        "" => return String::new(),
+        names => format!(
+            " This channel has the repositories {names}. If the task needs one, get it with \
+             open_repository first."
+        ),
+    };
+    if !before.is_empty() {
+        text.push_str(&format!(
+            " You already have a branch from before in {before}, and opening it goes on there."
+        ));
+    }
+    text
+}
+
 /// What an agent reads when a session begins.
-pub fn introduction(channel: &str, starts_again: bool) -> String {
+pub fn introduction(channel: &str, starts_again: bool, repositories: &str) -> String {
     let again = if starts_again {
         " You worked in this thread before, but your files from then are deleted."
     } else {
@@ -134,7 +152,7 @@ pub fn introduction(channel: &str, starts_again: bool) -> String {
     format!(
         "You answer in a thread in the Slack channel #{channel}. Everyone there \
          reads the last thing that you write, so keep that short. Markdown works. You start \
-         in an empty folder without a repository.{again} Each message below begins with who wrote \
+         in an empty folder.{repositories}{again} Each message below begins with who wrote \
          it. Do what the last one asks.\n\n"
     )
 }

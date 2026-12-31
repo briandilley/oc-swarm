@@ -391,7 +391,7 @@ async fn follow(mut command: Command, address: &str, refused: &str) -> End {
 /// Why a clone failed, in words to show the session's owner. What Git said comes from the
 /// sandbox and the Git host, so it only picks one of these, or is quoted shortly.
 /// `refused` is for a host that didn't let the sandbox in.
-fn explain(code: i32, said: &str, address: &str, refused: &str) -> String {
+pub fn explain(code: i32, said: &str, address: &str, refused: &str) -> String {
     let url = Url::parse(address).ok();
     let host = url.as_ref().and_then(Url::host_str).unwrap_or("The host");
     let has = |parts: &[&str]| parts.iter().any(|part| said.contains(part));
