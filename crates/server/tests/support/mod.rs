@@ -23,6 +23,7 @@ pub mod programs;
 pub mod provider;
 pub mod registry;
 pub mod second;
+pub mod slack;
 pub mod terminals;
 pub mod worker;
 

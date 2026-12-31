@@ -4402,7 +4402,7 @@ test("everyone can read what happens with their data, also before they sign in",
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/new-sessions", "/usage", "/hosts", "/hosts/opencode", "/hosts/agent-text", "/shared-models", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/ai/chatgpt", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
+  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/new-sessions", "/usage", "/hosts", "/hosts/opencode", "/hosts/agent-text", "/shared-models", "/slack-bot", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/ai/chatgpt", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
   let on = "/hosts"
   for (const name of ["Home server", "Tower", "Coder"]) {
     if (name === "Tower") on = "/shared-models"

@@ -24,6 +24,7 @@ New here? **[Set up a swarm, step by step](setup.md)** goes from an empty comput
   - [Use a Mac as a host](mac.md)
   - [Sandboxes directly on a host](directly-on-a-host.md)
 - [Shared models](shared-models.md): your own Ollama, vLLM or llama.cpp for everyone
+- [A bot in Slack](slack.md): people mention it in a channel, and an agent answers
 - [Back up and restore](backups.md)
 - [Update the swarm](updates.md), and OpenCode in it
 - [Run it from a copy of the source](from-source.md): build it yourself, or use it without the internet

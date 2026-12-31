@@ -195,6 +195,19 @@ pub const ADMINISTRATORS: &[&str] = &[
     "POST /api/sign-in-provider",
     "PATCH /api/sign-in-provider",
     "DELETE /api/sign-in-provider",
+    "GET /api/slack-bot",
+    "POST /api/slack-bot",
+    "PATCH /api/slack-bot",
+    "DELETE /api/slack-bot",
+    "GET /api/slack-bot/ai-connections",
+    "POST /api/slack-bot/ai-connections",
+    "DELETE /api/slack-bot/ai-connections/{ai}",
+    "GET /api/slack-bot/ai-connections/{ai}/models",
+    "GET /api/slack-bot/channels",
+    "PUT /api/slack-bot/channels/{channel}",
+    "DELETE /api/slack-bot/channels/{channel}",
+    "PUT /api/slack-bot/machine",
+    "PUT /api/slack-bot/model",
 ];
 
 const TITLE: &str = r#"{"name":"Mine now"}"#;
@@ -685,6 +698,9 @@ const IDS: &[&str] = &[
     "sharing Asking.window",
     "sharing Leaving.window",
     "sharing Older.before",
+    // Administrators choose these for the bot in Slack, which `slack.rs` tries.
+    "slack ChosenMachine.machine_id",
+    "slack ChosenModel.ai_connection_id",
     // Of administrators: the people who lose their way to sign in.
     "sign_in_provider Removal.losing",
 ];

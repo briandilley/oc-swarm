@@ -34,10 +34,12 @@ const LONGEST_WAKE: Duration = Duration::from_secs(45);
 const CHECK_EVERY: Duration = Duration::from_millis(300);
 
 /// Sandboxes that nobody used for long enough, as `b`. What only goes through opened ports counts
-/// for as long as people can keep one running.
+/// for as long as people can keep one running. The bot in Slack only has shared ones, one for each
+/// thread, and nobody could stop those by hand.
 const UNUSED: &str = "FROM sandboxes b JOIN sandbox_uses u ON u.id = b.id
         JOIN machines m ON m.id = b.machine_id JOIN hosts h ON h.id = m.host_id
-    WHERE b.personal AND b.wanted = 'running' AND b.reported = 'running'
+    WHERE (b.personal OR EXISTS (SELECT 1 FROM users o WHERE o.id = b.owner_id AND o.bot))
+        AND b.wanted = 'running' AND b.reported = 'running'
         AND greatest(u.last_used_at, least(coalesce(b.previewed_at, u.last_used_at),
                 u.last_used_at + make_interval(hours => h.most_awake_hours)))
             < now() - make_interval(mins => h.idle_minutes)";

@@ -38,7 +38,7 @@ const WORD = /^[a-z]+(?:[-_.][a-z]+)*[-_.]?\d{0,4}$/i
 const LONGEST_WORD = 30
 const looksLikeAWord = (key: string) => key.length >= SHORTEST_REMOVED && key.length <= LONGEST_WORD && WORD.test(key)
 
-const find = (provider: Provider) => PROVIDERS.find(({ value }) => value === provider)
+export const find = (provider: Provider) => PROVIDERS.find(({ value }) => value === provider)
 
 export function AiConnections() {
   const connections = useApi<AiConnection[]>("/ai-connections", 30)
@@ -727,7 +727,8 @@ function Result({ check }: { check: { isPending: boolean; data?: { works: boolea
   )
 }
 
-function AddForm({ added }: { added: (id: string) => void }) {
+/** `path` leads to those of the person, or of the bot in Slack. */
+export function AddForm({ added, path = "/ai-connections" }: { added: (id: string) => void; path?: string }) {
   const [provider, setProvider] = useState<Provider>("anthropic")
   const [name, setName] = useState("")
   const [address, setAddress] = useState("")
@@ -735,7 +736,7 @@ function AddForm({ added }: { added: (id: string) => void }) {
   const [noKey, setNoKey] = useState(false)
   const needsNoKey = provider === "compatible" && noKey
   const save = useChange(
-    () => request<{ id: string }>("POST", "/ai-connections", { name, provider, address, key: needsNoKey ? "" : key, needsNoKey }),
+    () => request<{ id: string }>("POST", path, { name, provider, address, key: needsNoKey ? "" : key, needsNoKey }),
     {
       quiet: true,
       done: ({ id }) => {
@@ -821,7 +822,7 @@ function AddForm({ added }: { added: (id: string) => void }) {
         )}
         <Group justify="flex-end">
           <Button type="submit" loading={save.isPending}>
-            Add and check
+            {path === "/ai-connections" ? "Add and check" : "Add"}
           </Button>
         </Group>
       </Stack>

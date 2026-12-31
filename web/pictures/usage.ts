@@ -156,11 +156,11 @@ const shown: UsageTotals = {
 }
 
 const people: PersonUsage[] = [
-  { id: id(111), username: "alex", ...add(shown.days) },
-  { id: id(112), username: "kim", ...add([used(KEY, 2.3), used(LOCAL, 1.8)]) },
+  { id: id(111), username: "alex", bot: false, ...add(shown.days) },
+  { id: id(112), username: "kim", bot: false, ...add([used(KEY, 2.3), used(LOCAL, 1.8)]) },
   // Also with a service that has no known prices.
-  { id: id(113), username: "riley", ...add([used(KEY, 18.6), used(CLAUDE, 31.9), used(LOCAL, 9.3), { ...used(KEY, 4.2), cost: null, unpriced: true }]) },
-  { id: id(114), username: "sam", ...used(LOCAL, 14.7) },
+  { id: id(113), username: "riley", bot: false, ...add([used(KEY, 18.6), used(CLAUDE, 31.9), used(LOCAL, 9.3), { ...used(KEY, 4.2), cost: null, unpriced: true }]) },
+  { id: id(114), username: "sam", bot: false, ...used(LOCAL, 14.7) },
 ]
 
 /** What the server answers about it, by the method and path of a request. */
