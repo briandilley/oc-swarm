@@ -740,9 +740,30 @@ test("Alex hears once that an agent has worked for hours, and gets to its sessio
   await terminal.type("a")
   await other.shows(/An agent has worked for 16 hours: /)
   await other.close()
+
+  // Without notifications in OpenCode, only the line says so.
+  await terminal.close()
+  await laptop.notifies(false)
+  try {
+    terminal = await laptop.opencode()
+    await terminal.leave()
+    for (const { session } of two) swarm.hasWorked(24, session)
+    await terminal.shows("2 agents have worked for 24 hours", 90_000)
+    await sleep(3_000)
+    assert.deepEqual(about(terminal), [])
+  } finally {
+    await laptop.closeAll()
+    await laptop.notifies(true)
+  }
+  terminal = await laptop.opencode()
+  await terminal.leave()
+  for (const { session } of two) swarm.hasWorked(32, session)
+  await terminal.shows("2 agents have worked for 32 hours", 90_000)
+  for (const end = Date.now() + 5_000; !about(terminal).length && Date.now() < end; ) await sleep(100)
+  assert.deepEqual(about(terminal), ["2 agents have worked for 32 hours"])
   for (const { finish } of two) finish()
   // The plugin only asks for this once a minute.
-  for (const end = Date.now() + 90_000; terminal.line().includes("An agent has worked for"); await sleep(200))
+  for (const end = Date.now() + 90_000; terminal.text().includes("worked for"); await sleep(200))
     assert.ok(Date.now() < end, "the line stays although no agent works")
   await terminal.close()
 })

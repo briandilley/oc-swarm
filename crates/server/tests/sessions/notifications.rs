@@ -468,6 +468,18 @@ async fn phones_hear_of_agents_that_work_for_hours() {
     all.wait_until_none_is_left().await;
     all.service.stays_quiet(4).await;
 
+    // Neither does an agent that is done, and works again after its daemon ended.
+    all.place.asked.hold(false);
+    let ended = all.service.wait_for(2).await;
+    let own = ended.iter().find(|one| iphone.is_for(one)).unwrap();
+    assert_eq!(iphone.open(own).unwrap()["body"], DONE);
+    docker(&["kill", &all.place.daemon().await]).await;
+    all.place.asked.hold(true);
+    let laptop = shared::Laptop::new(&all.place, &all.place.home.riley, "Laptop").await;
+    all.place.wake(&laptop, &session, "say: Half |way").await;
+    all.service.stays_quiet(4).await;
+    assert_eq!(all.left().await, "0");
+
     // Several agents at once are one notification for each phone.
     let other = all.long().await;
     all.place.prompt(&session, "say: More").await;
@@ -488,6 +500,31 @@ async fn phones_hear_of_agents_that_work_for_hours() {
     assert_eq!(shown(&android)["body"], "2 agents have worked for 4 hours");
     assert_eq!(shown(&android)["sessionID"], copied(&other));
     all.service.stays_quiet(4).await;
+
+    // Nobody hears of a session that they muted there.
+    let muted = android.mute(&second, &copied(&session)).await;
+    assert_eq!(muted, StatusCode::OK);
+    all.service.say(Says::Status(503));
+    all.work_for(&[&session, &other], 10).await;
+    let told = all.service.wait_for(2).await;
+    let own = told.iter().find(|one| android.is_for(one)).unwrap();
+    let shown = android.open(own).unwrap();
+    assert_eq!(shown["body"], "The agent has worked for 10 hours");
+    assert_eq!(shown["sessionID"], copied(&other));
+
+    // An administrator turns them off, also those that are still on their way.
+    assert_eq!(all.left().await, "2");
+    let off = json!({ "on": false });
+    let turned = all.place.home.alex.patch("/phones/notifications", off);
+    done(turned.await).await;
+    assert_eq!(all.left().await, "0");
+    all.service.say(Says::Status(202));
+    all.service.heard();
+    all.work_for(&[&session, &other], 15).await;
+    let is_told = |one: &Value| one["workedHours"] == 15;
+    all.place.home.riley.wait_for(&session, is_told).await;
+    assert_eq!(all.left().await, "0");
+    all.service.stays_quiet(12).await;
 }
 
 #[tokio::test]

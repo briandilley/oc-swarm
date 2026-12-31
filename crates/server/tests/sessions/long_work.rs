@@ -17,6 +17,15 @@ impl Place {
         self.home.database.run(&set).await;
     }
 
+    /// Has an agent on its owner's computer write to it, and waits until it is at work again.
+    pub(super) async fn wake(&self, laptop: &Laptop, session: &str, steps: &str) -> Vec<Value> {
+        let after = latest_in(self, session).await;
+        let prompt = json!({ "id": Uuid::new_v4(), "text": steps, "byAgent": true });
+        done(laptop.post(&format!("{session}/prompts"), prompt).await).await;
+        let half = |entries: &[Value]| written(entries).is_some_and(|text| text == "Half ");
+        until(self, session, after, half).await
+    }
+
     async fn hold(&self, session: &str, change: &str) {
         let change = format!("UPDATE sessions SET {change} WHERE id = '{}'", id(session));
         self.home.database.run(&change).await;
@@ -292,15 +301,38 @@ async fn its_owner_hears_of_it_again_after_as_many_hours() {
     assert!(place.home.riley.json(&session).await["workedHours"].is_null());
     assert_eq!(laptop.json("/long-work").await, json!([]));
     place.set_worked(&session, 4 * 3600).await;
-    place.heard_of(&laptop, &session, 4).await;
+    let third = place.heard_of(&laptop, &session, 4).await;
 
-    // It is over with its daemon, and the time that it worked stays.
+    // It ends, and then its daemon does too. When another agent has it work again, its owner hears nothing
+    // twice. It doesn't ask any more, and they hear of that one too.
+    let is_done = |one: &Value| one["state"] == "idle" && one["waiting"] == json!([]);
+    place.asked.hold(false);
+    place.home.riley.wait_for(&session, is_done).await;
+    assert_eq!(laptop.json("/long-work").await, json!([]));
+    docker(&["kill", &place.daemon().await]).await;
+    let read = json!([{ "part": "general", "version": 1 }]);
+    let on = json!({ "withoutAsking": true, "read": read });
+    let path = format!("{session}/without-asking");
+    done(place.home.riley.post(&path, on).await).await;
+    place.asked.hold(true);
+    let steps = "shell: true\nsay: Half |way";
+    let entries = place.wake(&laptop, &session, steps).await;
+    assert_eq!(of(&entries, "unasked").len(), 1, "{entries:?}");
+    place.home.counts(&session, "after its daemon ended").await;
+    assert_eq!(place.heard_of(&laptop, &session, 4).await, third);
+    place.set_worked(&session, 8 * 3600).await;
+    assert_ne!(place.heard_of(&laptop, &session, 8).await, third);
+
+    // If its daemon ends while it works, the time stays, and only its owner can have it go on.
     let before = place.home.worked(&session).await;
     docker(&["kill", &place.daemon().await]).await;
-    place.wait_for_state(&session, "idle").await;
+    stopped_because(&place, &session).await;
     assert!(place.home.worked(&session).await >= before);
     assert!(place.home.riley.json(&session).await["workedHours"].is_null());
     assert_eq!(laptop.json("/long-work").await, json!([]));
+    let prompt = json!({ "id": Uuid::new_v4(), "text": "say: More", "byAgent": true });
+    let answer = laptop.post(&format!("{session}/prompts"), prompt).await;
+    refused(answer, StatusCode::CONFLICT).await;
 
     // Nothing of it stays without its session.
     done(place.home.riley.delete(&session).await).await;

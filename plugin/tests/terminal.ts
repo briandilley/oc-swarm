@@ -68,7 +68,7 @@ export class Computer {
     await symlink(opencode, join(computer.home, "bin/opencode"))
     // What someone gets from the repository, without anything installed.
     for (const part of ["package.json", "src"]) await cp(join(plugin, part), join(computer.home, "plugin", part), { recursive: true })
-    await writeFile(join(config, "cli.json"), JSON.stringify({ attention: { notifications: true } }))
+    await computer.notifies(true)
     await computer.configure()
     // The usual port may belong to the person who runs the tests.
     computer.run("service", "set", "port", String(await freePort()))
@@ -99,11 +99,17 @@ export class Computer {
     return writeFile(this.settings, JSON.stringify({ ...SETTINGS, plugins: [join(this.home, "plugin")], ...more }))
   }
 
+  /** Whether OpenCode shows notifications of the system. It reads this when it starts. */
+  notifies(notifications: boolean) {
+    return writeFile(join(this.home, ".config/opencode/cli.json"), JSON.stringify({ attention: { notifications } }))
+  }
+
   /** Closes everything, and gives OpenCode its usual settings again. Not the other way round: OpenCode 2.6.7 takes a
    * lock when any file next to its settings changes. If it ends just then, the lock stays, and OpenCode can't start for
    * a minute. */
   async reset() {
     await this.closeAll()
+    await this.notifies(true)
     await this.configure()
   }
 
