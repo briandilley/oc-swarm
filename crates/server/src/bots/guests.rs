@@ -363,9 +363,11 @@ impl Bots {
                     found.may_merge = found.own_merge;
                 }
                 Ok(false) => {
-                    return Ok(Err(
-                        "Only people in this channel can do this. Join it first.",
-                    ));
+                    return Ok(Err(if service.has_roles() {
+                        "Only people who can write in this channel can do this."
+                    } else {
+                        "Only people in this channel can do this. Join it first."
+                    }));
                 }
                 Err(failure) => return failed(failure),
             }

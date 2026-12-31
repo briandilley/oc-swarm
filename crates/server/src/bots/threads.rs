@@ -701,7 +701,8 @@ impl Bots {
         }
     }
 
-    /// Deletes the sandboxes of threads that nobody used for long, a day after they heard of it.
+    /// Deletes the sandboxes of threads that nobody used for long, a day after they heard of it. Those of conversations
+    /// that ended go at once.
     pub(super) async fn clean_up(&self) -> anyhow::Result<()> {
         if self.hosts().are_closed().await? {
             return Ok(());
@@ -712,7 +713,7 @@ impl Bots {
             .await?;
         let threads: Vec<Place> = sqlx::query_as(
             "SELECT bot, channel, thread FROM bot_threads WHERE session_id IS NOT NULL
-                 AND used_at < now() - make_interval(days => $1 - 1)",
+                 AND (ended OR used_at < now() - make_interval(days => $1 - 1))",
         )
         .bind(KEPT_FOR_DAYS)
         .fetch_all(&self.pool)
@@ -793,12 +794,13 @@ impl Bots {
     /// ago.
     async fn unused(&self, place: &Place) -> sqlx::Result<Option<(Uuid, bool)>> {
         sqlx::query_as(
-            "SELECT session_id, warned_at IS NOT NULL
+            "SELECT session_id, ended OR warned_at IS NOT NULL
              FROM bot_threads t JOIN sessions s ON s.id = session_id
              WHERE bot = $2 AND channel = $3 AND thread = $4
-                 AND greatest(used_at, active_at) < now() - make_interval(days => $1 - 1)
+                 AND (greatest(used_at, active_at) < now() - make_interval(days => $1 - 1)
+                         AND (warned_at IS NULL OR warned_at < now() - interval '1 day')
+                     OR ended AND (lost OR NOT (working OR helping OR stopping)))
                  AND status IS NULL
-                 AND (warned_at IS NULL OR warned_at < now() - interval '1 day')
                  AND NOT EXISTS (SELECT 1 FROM bot_messages m WHERE m.bot = t.bot
                      AND m.channel = t.channel AND m.thread = t.thread AND NOT handled)",
         )

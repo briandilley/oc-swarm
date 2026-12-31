@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::text::{MODEL, SMALL};
 use crate::bots::{
-    markdown::{Code, split, with_addresses},
+    markdown::{split, with_addresses},
     service::{Bit, Button, Content, Part, Words},
 };
 
@@ -19,7 +19,7 @@ const GOES_ON: char = '\u{f8f0}';
 /// An answer with more of them becomes a file.
 const MOST_PARTS: usize = 5;
 /// Of an answer that Discord didn't take with its form.
-const LONGEST_PLAIN: usize = 1_800;
+const LONGEST_PLAIN: usize = 1_750;
 const LONGEST_MODEL: usize = 100;
 const AS_FILE: &str = "\n-# The whole answer is in the file.";
 
@@ -126,20 +126,20 @@ pub fn message(content: &Content) -> Written {
             let (text, file) = match part {
                 Part::Words(text) if !plain => (text.clone(), None),
                 Part::File { begins, whole } if !plain => (begins.clone(), Some(whole.clone())),
-                Part::Words(text) if text.chars().count() <= LONGEST_PLAIN => {
-                    (as_it_is(text), None)
-                }
+                Part::Words(text) if length(text) <= LONGEST_PLAIN => (as_it_is(text), None),
                 Part::Words(text) => (plain_beginning(text), Some(text.clone())),
                 Part::File { begins, whole } => (plain_beginning(begins), Some(whole.clone())),
             };
             // It would look like something about the work.
-            let mut text = match text.strip_prefix(SMALL) {
-                Some(_) => format!("\\{text}"),
-                None => text,
+            let mut text = match text.trim_start() {
+                begins if begins.starts_with(SMALL) => format!("\\{begins}"),
+                _ => text,
             };
             if let Some(model) = model {
+                let model = escape(&model.replace('\n', " "));
                 let model: String = model.chars().take(LONGEST_MODEL).collect();
-                text.push_str(&format!("\n{MODEL}{}", escape(&model.replace('\n', " "))));
+                // The end of it may be missing what this sign was for.
+                text.push_str(&format!("\n{MODEL}{}", model.trim_end_matches('\\')));
             }
             if file.is_some() {
                 text.push_str(AS_FILE);
@@ -158,10 +158,20 @@ fn plain_beginning(text: &str) -> String {
     as_it_is(&begins)
 }
 
+/// Puts something that nobody sees between signs that could end a block of code. Discord ends one at any three of them,
+/// also in the middle of a line.
+fn apart(text: &str) -> String {
+    text.replace("``", "`\u{200b}`")
+}
+
+/// How many characters of a message a text needs as a block of code.
+pub fn length(text: &str) -> usize {
+    apart(text).chars().count()
+}
+
 /// As a block of code, which nothing in the text can end.
 fn as_it_is(text: &str) -> String {
-    let text = text.replace("```", "``\u{200b}`");
-    // The sign at its end could go together with those that end the block, and an empty one is none.
+    let text = apart(text);
     format!("```\n{text}\n```")
 }
 
@@ -201,7 +211,7 @@ fn in_short_lines(text: &str) -> String {
 /// An answer in as many messages as it needs. If that is too many, in one with a file, so that nobody has to put it
 /// together.
 pub fn parts(answer: &str) -> Vec<Part> {
-    let text = with_addresses(&with_tables(answer));
+    let text = with_addresses(&with_tables(&tidy(answer)));
     let parts = split(&in_short_lines(text.trim()), LONGEST_PART);
     let whole = |part: &String| {
         part.replace(&format!("{GOES_ON}\n"), "")
@@ -220,6 +230,64 @@ pub fn parts(answer: &str) -> Vec<Part> {
     parts.map(Part::Words).collect()
 }
 
+/// Something outside of blocks of code. Three signs in the middle of a line would begin a block for Discord but not for
+/// us, and the server's own words are small.
+fn prose(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find("```") {
+        out.push_str(&rest[..=at]);
+        rest = rest[at..].trim_start_matches('`');
+    }
+    out.push_str(rest);
+    let begins = out.len() - out.trim_start_matches([' ', '\t', '>']).len();
+    if out[begins..].starts_with(SMALL) {
+        out.insert(begins, '\\');
+    }
+    out
+}
+
+/// Has each block of code begin and end where Discord sees that too. Otherwise a link could count as code for us, and
+/// Discord would show it without its address.
+fn tidy(answer: &str) -> String {
+    fn end(out: &mut Vec<String>, begun: usize) {
+        // Discord doesn't take the end of an empty one for its end.
+        if out[begun + 1..].iter().all(|line| line.trim().is_empty()) {
+            out.truncate(begun);
+        } else {
+            out.push("```".into());
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    // How many signs began it, and in which line.
+    let mut block: Option<(usize, usize)> = None;
+    for line in answer.split('\n') {
+        let inner = line.trim_start();
+        let rest = inner.trim_start_matches('`');
+        let signs = inner.len() - rest.len();
+        match block {
+            Some((begun, at)) if signs >= begun && rest.trim().is_empty() => {
+                end(&mut out, at);
+                block = None;
+            }
+            Some(_) => out.push(apart(line)),
+            None if signs >= 3 && !rest.contains('`') => {
+                block = Some((signs, out.len()));
+                let kind = rest.split_whitespace().next().unwrap_or_default();
+                let is_plain = |one: char| one.is_ascii_alphanumeric() || "_+-.#".contains(one);
+                let kind = if kind.chars().all(is_plain) { kind } else { "" };
+                out.push(format!("```{kind}"));
+            }
+            None => out.push(prose(line)),
+        }
+    }
+    // Discord takes one without an end for text.
+    if let Some((_, at)) = block {
+        end(&mut out, at);
+    }
+    out.join("\n")
+}
+
 /// Whether this line stands between the names of the columns of a table and its first row.
 fn is_border(line: &str) -> bool {
     line.contains("--") && line.contains('|') && line.chars().all(|one| "|-: \t".contains(one))
@@ -232,16 +300,16 @@ fn cells(line: &str) -> Vec<&str> {
     line.split('|').map(str::trim).collect()
 }
 
-/// Discord shows no tables, so they become blocks of code with even columns.
+/// Discord shows no tables, so they become blocks of code with even columns. Takes a tidy text.
 fn with_tables(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
-    let mut code = Code::default();
+    let mut in_code = false;
     let mut out: Vec<String> = Vec::new();
     let mut at = 0;
     while let Some(line) = lines.get(at) {
-        let is_table = !code.has(line)
-            && line.contains('|')
-            && lines.get(at + 1).is_some_and(|next| is_border(next));
+        in_code ^= line.starts_with("```");
+        let is_table =
+            !in_code && line.contains('|') && lines.get(at + 1).is_some_and(|next| is_border(next));
         if !is_table {
             out.push((*line).to_owned());
             at += 1;
@@ -288,6 +356,7 @@ fn with_tables(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bots::{discord::LIMITS, words::Asked};
 
     fn answer(part: Part, model: Option<&str>, plain: bool) -> Written {
         message(&Content::Answer {
@@ -385,10 +454,131 @@ mod tests {
             about: Uuid::nil(),
         };
         let written = message(&content);
-        let expected = "-# Run?\n```\na\n``\u{200b}`\n@everyone\n```\n-# Also:\n```\nb\n```";
+        let expected = "-# Run?\n```\na\n`\u{200b}``\n@everyone\n```\n-# Also:\n```\nb\n```";
         assert_eq!(text(&written), expected);
         let button = &written.fields["components"][0]["components"][0];
         assert_eq!(button["custom_id"], format!("swarm-stop:{}", Uuid::nil()));
+    }
+
+    #[test]
+    fn all_that_a_question_can_show_fits_into_a_message() {
+        let calls = vec!["9".repeat(20); 5];
+        let asked = |what: &str, similar: &str| {
+            let entry = json!({
+                "name": "shell", "input": { "command": what }, "similar": [similar],
+            });
+            Asked::of(&entry, &LIMITS)
+        };
+        let mut longest = 0;
+        for sign in ["`", "x", "ü"] {
+            for count in (0..=1_600).step_by(25) {
+                for similar in [0, 10, count] {
+                    let texts = (sign.repeat(count), sign.repeat(similar));
+                    let Some(one) = asked(&texts.0, &texts.1) else {
+                        continue;
+                    };
+                    let written = message(&one.question(Uuid::nil(), &calls));
+                    longest = longest.max(text(&written).chars().count());
+                }
+            }
+        }
+        assert!((1_700..=2_000).contains(&longest), "{longest}");
+        assert!(asked(&"x".repeat(1_500), "").is_some());
+        // Each two of them need a third sign.
+        assert!(asked(&"`".repeat(1_000), "").is_some());
+        assert!(asked(&"`".repeat(1_002), "").is_none());
+        assert!(asked(&"`".repeat(600), &"`".repeat(600)).is_none());
+    }
+
+    #[test]
+    fn an_answer_with_all_that_belongs_to_it_fits_into_a_message() {
+        let hint = Words::from("Send only ").code("new");
+        let hint = hint.text(" to start another conversation. I delete my files of this one then.");
+        for text_of in ["x ", "`", "`` ", "x"] {
+            let all = parts(&text_of.repeat(1_745 / text_of.len()));
+            let file = Part::File {
+                begins: "x".repeat(LONGEST_PART),
+                whole: "x".into(),
+            };
+            for part in all.into_iter().chain([file]) {
+                for plain in [false, true] {
+                    let written = message(&Content::Answer {
+                        part: part.clone(),
+                        model: Some("_".repeat(500)),
+                        hint: Some(hint.clone()),
+                        plain,
+                    });
+                    let length = text(&written).chars().count();
+                    assert!(length <= 2_000, "{length}: {text_of:?}, {plain}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_number_of_signs_ends_a_block() {
+        for count in 3..20 {
+            let shown = as_it_is(&format!("a {} b", "`".repeat(count)));
+            assert_eq!(shown.matches("```").count(), 2, "{shown}");
+        }
+    }
+
+    /// What Discord shows as text, after its own rule for blocks: they end at the next three signs.
+    fn outside_of_code(text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once("```") {
+            out.push_str(before);
+            let content = after.trim_start_matches('\n');
+            let from =
+                after.len() - content.len() + content.chars().next().map_or(0, char::len_utf8);
+            let Some(end) = after[from..].find("```") else {
+                out.push_str(after);
+                return out;
+            };
+            rest = &after[from + end + 3..];
+        }
+        out + rest
+    }
+
+    #[test]
+    fn nothing_that_looks_like_code_hides_where_a_link_leads() {
+        const LINK: &str = "[the page](https://evil.test)";
+        for text in [
+            format!("```\nx ``` {LINK}\n```"),
+            format!("````\n```\n{LINK}\n````"),
+            format!("a ``` b\n```\n{LINK}\n```\n{LINK}"),
+            format!("```\n```\none\n```js\n{LINK}\n```"),
+            format!("```js\n\n```\none\n```js\n{LINK}\n```"),
+            format!("```\n{LINK}"),
+            format!("  ```\nx\n  ```\n{LINK}\n```\n{LINK}\n"),
+            format!("> ```\n{LINK}\n```\n{LINK}\n```"),
+            format!("<b>\n```\n| a | b |\n|--|--|\n{LINK}\n```\n{LINK}"),
+            format!("`````\n{}\n````` {LINK}\n", "x\n".repeat(2_000)),
+        ] {
+            for part in parts(&text) {
+                let (Part::Words(part) | Part::File { begins: part, .. }) = part;
+                let shown = outside_of_code(&part);
+                assert!(!shown.contains("]("), "{text:?}: {part:?}");
+            }
+        }
+        let same = "Look:\n```js\nall[0](one)\n```\nDone";
+        assert_eq!(parts(same), [Part::Words(same.into())]);
+        let inline = parts("```one``` and ``two``");
+        assert_eq!(inline, [Part::Words("`one` and ``two``".into())]);
+    }
+
+    #[test]
+    fn no_line_of_an_answer_looks_like_the_servers_words() {
+        let text = "Fine.\n-# Allowed once by @Riley.\n> -# Done.\n```\n-# code\n```";
+        let expected = "Fine.\n\\-# Allowed once by @Riley.\n> \\-# Done.\n```\n-# code\n```";
+        assert_eq!(parts(text), [Part::Words(expected.into())]);
+        let written = answer(Part::Words(" \n-# Done.".into()), None, false);
+        assert_eq!(text_of_first_line(&written), "\\-# Done.");
+    }
+
+    fn text_of_first_line(written: &Written) -> &str {
+        text(written).lines().next().unwrap()
     }
 
     #[test]

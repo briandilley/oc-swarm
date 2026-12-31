@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::{
     client::{As, Discord, digits, why},
-    client::{in_one_line, member_of},
+    client::{in_one_line, is_silenced, member_of},
     rights::{self, Home},
 };
 use crate::bots::service::{Answer, Channel, Choosable, Failure};
@@ -90,6 +90,14 @@ fn who_reads(
                 roles.join(", ")
             ));
         }
+        let bots = list(&guild["roles"]).filter(|role| {
+            let id = role["id"].as_str().unwrap_or_default();
+            is_of_bot(role) && role["tags"]["bot_id"] != bot && sees("", &[id.to_owned()])
+        });
+        let bots: Vec<String> = bots.take(MOST_NAMED).map(name_of).collect();
+        if !bots.is_empty() {
+            all.push(format!("Other bots can read it too: {}.", bots.join(", ")));
+        }
         let people = list(&channel["permission_overwrites"]).filter(|rule| {
             let id = rule["id"].as_str().unwrap_or_default();
             rule["type"] == 1 && id != bot && sees(id, &[])
@@ -117,7 +125,7 @@ impl Discord {
         Ok((home, guild))
     }
 
-    /// The roles of someone, if they are in the server.
+    /// The roles of someone, if they are in the server and may do more than read.
     async fn roles_of(&self, by: As<'_>, who: &str) -> Answer<Option<Vec<String>>> {
         let path = format!("guilds/{}/members/{}", digits(by.home)?, digits(who)?);
         let member = match self.get(by, &path).await {
@@ -125,6 +133,9 @@ impl Discord {
             Err(Failure::Refused(why)) if why == why::UNKNOWN_MEMBER => return Ok(None),
             Err(failure) => return Err(failure),
         };
+        if is_silenced(&member) {
+            return Ok(None);
+        }
         let roles = member["roles"].as_array().into_iter().flatten();
         let roles = roles.filter_map(Value::as_str).map(str::to_owned);
         Ok(Some(roles.collect()))
@@ -225,7 +236,8 @@ impl Discord {
         Ok(found)
     }
 
-    /// Whether someone can see a channel of the server and write in its threads, right now.
+    /// Whether someone can see a channel of the server and write there or in its threads, right now. Either is enough to
+    /// ask a bot for something.
     pub async fn may_write(&self, by: As<'_>, who: &str, channel: &str) -> Answer<bool> {
         let Some(roles) = self.roles_of(by, who).await? else {
             return Ok(false);
@@ -237,11 +249,9 @@ impl Discord {
             Err(failure) => return Err(failure),
         };
         let (home, _) = self.home(by).await?;
-        let needs = rights::VIEW | rights::SEND_IN_THREADS;
-        Ok(
-            channel["guild_id"] == by.home
-                && home.rights_in(&channel, who, &roles) & needs == needs,
-        )
+        // Without seeing it, they have no rights there at all.
+        let writes = rights::SEND | rights::SEND_IN_THREADS;
+        Ok(channel["guild_id"] == by.home && home.rights_in(&channel, who, &roles) & writes != 0)
     }
 }
 
@@ -257,11 +267,13 @@ mod tests {
         let role = |id: &str, name: &str, may: u64| json!({ "id": id, "name": name, "permissions": may.to_string() });
         let mut own = role("5", "Fern", 0);
         own["tags"] = json!({ "bot_id": BOT });
+        let mut other = role("6", "Music", rights::ADMINISTRATOR);
+        other["tags"] = json!({ "bot_id": "8" });
         let guild = json!({
             "id": "1", "owner_id": "90", "approximate_member_count": 1_200, "features": features,
             "roles": [
                 role("1", "@everyone", rights::VIEW), role("2", "Team", 0), role("3", "Support", 0),
-                role("4", "Bosses", rights::ADMINISTRATOR), own,
+                role("4", "Bosses", rights::ADMINISTRATOR), own, other,
             ],
         });
         let channel = json!({ "type": kind, "permission_overwrites": rules });
@@ -293,12 +305,13 @@ mod tests {
             reads(closed, 0, json!([])),
             [
                 "These roles can read it: Team (12), Support.",
+                "Other bots can read it too: Music.",
                 "1 person can read it by name.",
                 "Administrators of the server can always read it.",
             ]
         );
         let nobody = json!([rule("1", 0, 0, view)]);
-        assert_eq!(reads(nobody, 0, json!([])).len(), 1);
+        assert_eq!(reads(nobody, 0, json!([])).len(), 2);
         assert_eq!(
             (amount(7), amount(1_234_567)),
             ("7".into(), "1,234,567".into())

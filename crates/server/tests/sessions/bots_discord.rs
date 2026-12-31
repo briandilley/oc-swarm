@@ -192,6 +192,12 @@ async fn a_thread_in_discord_gets_an_agent_that_goes_on() {
     );
     bot.is_done(&first).await;
 
+    // In a private thread too.
+    let private = discord.make_private_thread(GENERAL, "Secret");
+    discord.write(RILEY, &private, &format!("<@{BOT}> say: Fine"));
+    bot.answers(&private, 1).await;
+    bot.is_done(&private).await;
+
     // In a locked thread, the bot can't write, so it doesn't work there.
     let locked = bot.asks("say: One");
     bot.answers(&locked, 1).await;
@@ -207,9 +213,10 @@ async fn a_thread_in_discord_gets_an_agent_that_goes_on() {
 
 #[tokio::test]
 async fn a_direct_message_goes_on_until_someone_writes_new() {
-    let bot = Fern::new().await;
-    let discord = &bot.discord;
-    let hint = "\n-# Send only `new` to start another conversation.";
+    let mut bot = Fern::new().await;
+    let discord = &bot.discord.clone();
+    let hint =
+        "\n-# Send only `new` to start another conversation. I delete my files of this one then.";
     let says = |text: &str| discord.write(RILEY, DIRECT, text);
     says("The colour is teal\nshell: echo kept > notes.txt\nsay: One");
     bot.answers(DIRECT, 1).await;
@@ -233,7 +240,8 @@ async fn a_direct_message_goes_on_until_someone_writes_new() {
     says("shell: sleep 600\nsay: Never");
     discord.wait_for_state(DIRECT, "1 step").await;
     says(" New ");
-    let says_so = "I stopped what I was working on. This is a new conversation.";
+    let says_so = "I stopped what I was working on. This is a new conversation. I don't look at what we wrote before, \
+                   and I delete my files from then.";
     let states = discord
         .wait_for("that it stopped", |discord| {
             let states = discord.states(DIRECT);
@@ -257,6 +265,26 @@ async fn a_direct_message_goes_on_until_someone_writes_new() {
     );
     assert!(!question.contains("sleep 600"), "{question}");
     assert_eq!(discord.answers(DIRECT), ["One", "Two", "Three"]);
+
+    // The files of the first one go, and nobody hears of that.
+    bot.is_done(DIRECT).await;
+    let before = discord.posts(DIRECT);
+    bot.place.home.restart_server().await;
+    let gone = async {
+        while bot.count("sessions").await != "1" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(40), gone).await.unwrap();
+    let home = &bot.place.home;
+    home.alex.wait_until_online(&home.host, true).await;
+    bot.is_connected().await;
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(discord.posts(DIRECT), before);
+    // This one still has its own.
+    discord.write(RILEY, DIRECT, "shell: ls\nsay: Four");
+    bot.answers(DIRECT, 4).await;
+    assert_eq!(bot.count("sessions").await, "1");
 }
 
 #[tokio::test]
@@ -554,6 +582,93 @@ async fn nothing_gets_lost_or_said_twice_in_discord() {
 }
 
 #[tokio::test]
+async fn a_bot_reads_all_that_it_missed_but_nothing_twice() {
+    let bot = Fern::new().await;
+    let discord = &bot.discord;
+    // The bot reads the first message with the thread, so it's no work of its own when the server reads it again.
+    let thread = discord.make_thread(GENERAL, "Plans");
+    discord.write(RILEY, &thread, "The colour is teal");
+    discord.write(RILEY, &thread, &format!("<@{BOT}> say: One"));
+    bot.answers(&thread, 1).await;
+    bot.is_done(&thread).await;
+
+    // More than Discord says at once, with something for the bot at both ends.
+    discord.forget();
+    let first = bot.asks("say: First");
+    for number in 0..250 {
+        discord.write(ALEX, GENERAL, &format!("Talk {number}"));
+    }
+    let last = bot.asks("say: Last");
+    for asked in [&first, &last] {
+        bot.answers(asked, 1).await;
+        bot.is_done(asked).await;
+    }
+
+    // If it can't read them, it doesn't try all the time.
+    let sessions = || {
+        let (began, resumed) = discord.sessions();
+        began + resumed
+    };
+    discord.break_down(Some("/messages"));
+    discord.forget();
+    let late = bot.asks("say: Late");
+    let before = sessions();
+    let begins = discord.wait_for("a try", |_| (sessions() > before).then_some(()));
+    begins.await;
+    sleep(Duration::from_secs(15)).await;
+    let tried = sessions() - before;
+    assert!((1..=8).contains(&tried), "{tried}");
+    discord.break_down(None);
+    bot.answers(&late, 1).await;
+    bot.is_done(&late).await;
+    assert_eq!(discord.answers(&thread), ["One"]);
+    assert_eq!(bot.count("bot_messages").await, "4");
+}
+
+#[tokio::test]
+async fn nothing_from_another_server_counts() {
+    let bot = Fern::new().await;
+    let discord = &bot.discord;
+    bot.change(json!({ "commands": "always" })).await;
+    let thread = bot.asks("shell: touch it\nsay: Never");
+    let question = bot.question(&thread, "touch it").await;
+    let button = &question["components"][0]["components"][0]["custom_id"];
+    let elsewhere = "200000000000000009";
+    let person = json!({ "id": RILEY, "username": "riley" });
+    // With a real button, by someone who may press it. Discord would hear if the server took it.
+    let click = json!({
+        "id": "900000000000000001", "application_id": APP, "type": 3, "token": "click",
+        "guild_id": elsewhere, "channel_id": thread,
+        "channel": { "id": thread, "parent_id": GENERAL }, "member": { "user": person },
+        "data": { "component_type": 2, "custom_id": button },
+    });
+    discord.happens("INTERACTION_CREATE", &click);
+    let message = json!({
+        "id": "900000000000000002", "channel_id": GENERAL, "guild_id": elsewhere, "type": 0,
+        "content": format!("<@{BOT}> say: Never"), "author": person,
+        "mentions": [{ "id": BOT }], "mention_roles": [], "attachments": [],
+    });
+    discord.happens("MESSAGE_CREATE", &message);
+    // What comes after them is handled, so they were too.
+    let next = bot.asks("say: Fine");
+    bot.answers(&next, 1).await;
+    assert_eq!(bot.count("bot_messages").await, "2");
+    let same = bot.question(&thread, "touch it").await;
+    assert_eq!(same["components"], question["components"]);
+}
+
+#[tokio::test]
+async fn a_bot_waits_before_discord_resets_its_token() {
+    let bot = Fern::new().await;
+    bot.discord.set_left(49);
+    let before = bot.discord.sessions();
+    bot.discord.forget();
+    bot.problem("This bot began too many connections to Discord today.")
+        .await;
+    assert_eq!(bot.discord.sessions(), before);
+}
+
+#[tokio::test]
 async fn a_restore_answers_nothing_again_in_discord() {
     let mut bot = Fern::new().await;
     let thread = bot.asks("say: One");
@@ -674,6 +789,19 @@ async fn people_answer_questions_in_discord() {
     discord.write(RILEY, &thread, &format!("shell: ls {long}\nsay: Four"));
     bot.answers(&thread, 4).await;
     assert!(bot.place.last_question().contains("too long for a person"));
+    // Discord needs a sign more between two of these, so that they don't end what it shows.
+    let signs = |count: usize| format!("echo '{}'", "`".repeat(count));
+    discord.write(
+        RILEY,
+        &thread,
+        &format!("shell: {}\nsay: Five", signs(1_100)),
+    );
+    bot.answers(&thread, 5).await;
+    assert!(bot.place.last_question().contains("too long for a person"));
+    discord.write(RILEY, &thread, &format!("shell: {}\nsay: Six", signs(700)));
+    let question = bot.question(&thread, "echo '").await;
+    discord.press(RILEY, &question, "Allow once");
+    bot.answers(&thread, 6).await;
 
     // In a direct message, and with the button that stops the agent.
     bot.change(json!({ "commands": "never" })).await;
@@ -823,8 +951,12 @@ async fn whoever_loses_the_channel_cant_go_on() {
     bot.guest("channel", GENERAL, json!({})).await;
     let thread = bot.works_for_alex().await;
     bot.still_works(&thread).await;
+    // Whoever can write in the channel can ask there, also without its threads.
+    let rule = |denied| json!([discord::rule(ALEX, true, 0, denied)]);
+    discord.set_rules(GENERAL, rule(discord::SEND_IN_THREADS));
+    bot.still_works(&thread).await;
     // They may still read it, but not write there.
-    let rules = json!([discord::rule(ALEX, true, 0, discord::SEND_IN_THREADS)]);
+    let rules = rule(discord::SEND | discord::SEND_IN_THREADS);
     discord.set_rules(GENERAL, rules.clone());
     let says = "whoever asked me can't write in this channel any more";
     discord.wait_for_state(&thread, says).await;

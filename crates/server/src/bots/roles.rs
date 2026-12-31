@@ -3,11 +3,15 @@
 
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use futures_util::{StreamExt, stream};
-use tokio::time::sleep;
+use tokio::{
+    task::{AbortHandle, JoinSet},
+    time::{sleep, timeout},
+};
 use uuid::Uuid;
 
 use super::{
@@ -21,10 +25,13 @@ use super::{
 };
 
 const LOOK_EVERY: Duration = Duration::from_secs(60);
-/// How many bots are looked at at once.
+/// How many threads of a bot are looked at at once.
 const AT_ONCE: usize = 8;
+/// After that, the service counts as one that doesn't say it.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(30);
 
-const NO_ROLE: &str = "Stopped, because whoever asked me doesn't have the role for it any more.";
+const NO_ROLE: &str = "Stopped, because whoever asked me doesn't have the role for it any more, or can't write \
+                       right now.";
 const NO_CHANNEL: &str = "Stopped, because whoever asked me can't write in this channel any more.";
 const UNKNOWN: &str =
     "Stopped, because I couldn't find out for a while whether whoever asked me may still do that.";
@@ -44,16 +51,24 @@ struct Working {
 
 impl Bots {
     pub(super) async fn look_at_roles_always(self) {
+        // Each bot by itself, so one whose service is slow doesn't hold up the others. All end with this.
+        let mut tasks = JoinSet::new();
+        let mut looking = HashMap::new();
         loop {
             self.presence.begins().await;
-            if let Err(error) = self.look_at_roles().await {
+            while tasks.try_join_next().is_some() {}
+            if let Err(error) = self.look_at_roles(&mut tasks, &mut looking).await {
                 warn(&error, "can't look who may still have a bot work");
             }
             sleep(look_every()).await;
         }
     }
 
-    async fn look_at_roles(&self) -> anyhow::Result<()> {
+    async fn look_at_roles(
+        &self,
+        tasks: &mut JoinSet<()>,
+        looking: &mut HashMap<Uuid, AbortHandle>,
+    ) -> anyhow::Result<()> {
         if self.hosts().are_closed().await? {
             return Ok(());
         }
@@ -80,30 +95,34 @@ impl Bots {
         for one in working {
             of_each.entry(one.place.bot).or_default().push(one);
         }
-        // One whose service is slow doesn't hold up the others.
-        stream::iter(of_each)
-            .for_each_concurrent(AT_ONCE, |(id, all)| {
-                let bot = bots.get(&id).filter(|bot| self.of(bot).has_roles());
-                async move {
-                    let Some(bot) = bot else { return };
-                    for one in all {
-                        if let Err(error) = self.look_at_role(bot, &one).await {
-                            warn(
-                                &error,
-                                "can't look whether someone may still have a bot work",
-                            );
-                        }
-                    }
-                }
-            })
-            .await;
+        looking.retain(|_, task| !task.is_finished());
+        for (id, all) in of_each {
+            let bot = bots.get(&id).filter(|bot| self.of(bot).has_roles());
+            if let Some(bot) = bot
+                && !looking.contains_key(&id)
+            {
+                let task = tasks.spawn(self.clone().look_at_roles_of(bot.clone(), all));
+                looking.insert(id, task);
+            }
+        }
         Ok(())
+    }
+
+    async fn look_at_roles_of(self, bot: Arc<Bot>, all: Vec<Working>) {
+        let look = async |one: Working| {
+            if let Err(error) = self.look_at_role(&bot, &one).await {
+                let what = "can't look whether someone may still have a bot work";
+                warn(&error, what);
+            }
+        };
+        stream::iter(all).for_each_concurrent(AT_ONCE, look).await;
     }
 
     /// Stops the work in a thread if whoever asked for it may not do that any more, or if nobody can say so for long.
     async fn look_at_role(&self, bot: &Bot, one: &Working) -> anyhow::Result<()> {
         let key = (one.session_id, one.asked_by.clone());
-        let why = match self.still_let_in(bot, one).await? {
+        let asking = timeout(ANSWERS_WITHIN, self.still_let_in(bot, one));
+        let why = match asking.await.unwrap_or(Ok(Err(Failure::Away)))? {
             Ok(Some(let_in)) => {
                 lock(&self.silent).remove(&key);
                 // Such as another role. Someone else may have written there since.

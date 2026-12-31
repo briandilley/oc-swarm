@@ -13,7 +13,7 @@ use super::{
 
 /// The whole message that starts another one.
 const ANOTHER: &str = "new";
-const NEW: &str = "This is a new conversation. I don't look at what we wrote before.";
+const NEW: &str = "This is a new conversation. I don't look at what we wrote before, and I delete my files from then.";
 const STOPPED_OLD: &str = "I stopped what I was working on. ";
 const STOPPED: &str = "Stopped, because you started another conversation.";
 
@@ -60,7 +60,7 @@ impl Bots {
         .await?;
         let words = || {
             let words = Words::from("Send only ").code(ANOTHER);
-            words.text(" to start another conversation.")
+            words.text(" to start another conversation. I delete my files of this one then.")
         };
         Ok(is_missing.then(words))
     }
@@ -134,6 +134,15 @@ impl Bots {
         if let Some(session) = working {
             self.stop(&bot.user, session, &STOPPED.into()).await?;
         }
+        // Its files go once nothing runs there any more and the conversation says so.
+        sqlx::query(
+            "UPDATE bot_threads SET ended = true WHERE bot = $1 AND channel = $2 AND thread = $3",
+        )
+        .bind(old.bot)
+        .bind(&old.channel)
+        .bind(&old.thread)
+        .execute(&self.pool)
+        .await?;
         Ok(working.is_some() || dropped.rows_affected() > 0)
     }
 }

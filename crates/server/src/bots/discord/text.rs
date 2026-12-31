@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::bots::{
     service::{Attached, Person, Said},
-    words::visible,
+    words::{readable, visible},
 };
 
 const LONGEST_NAME: usize = 200;
@@ -63,16 +63,44 @@ pub fn called_roles(message: &Value) -> impl Iterator<Item = &str> {
     all.filter_map(Value::as_str)
 }
 
+/// What someone wrote. Numbers that only look like a person become plain text, because the server would ask Discord for
+/// each.
+fn content_of(message: &Value) -> String {
+    let content = message["content"].as_str().unwrap_or_default();
+    let Some(real) = message["mentions"].as_array() else {
+        return content.into();
+    };
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let person = sign(rest).and_then(|(sign, after)| Some((person_in(sign)?, after)));
+        match person {
+            Some((id, after)) if !real.iter().any(|one| one["id"] == id) => {
+                out.push('@');
+                out.push_str(id);
+                rest = after;
+            }
+            _ => {
+                out.push('<');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out + rest
+}
+
 /// Nothing for what nobody wrote. `own_role` stands for the bot itself.
 pub fn said(message: &Value, account: &str, own_role: Option<&str>) -> Option<Said> {
     // Everything else is what Discord itself says, such as that someone came.
     if !matches!(message["type"].as_u64(), Some(0 | 19)) {
         return None;
     }
-    let content = message["content"].as_str().unwrap_or_default();
+    let content = content_of(message);
     let mut text = match own_role {
         Some(role) => content.replace(&format!("<@&{role}>"), &format!("<@{account}>")),
-        None => content.to_owned(),
+        None => content,
     };
     let mut files = files_of(message, message);
     let answered = &message["referenced_message"];
@@ -106,14 +134,15 @@ pub fn said(message: &Value, account: &str, own_role: Option<&str>) -> Option<Sa
 
 /// Adds someone else's words, so that nobody takes them for the author's.
 fn quote(text: &mut String, before: &str, message: &Value) {
-    let quoted = message["content"].as_str().unwrap_or_default();
+    let quoted = content_of(message);
     let quoted: String = quoted.chars().take(LONGEST_QUOTE).collect();
     if quoted.trim().is_empty() {
         return;
     }
     text.push_str("\n\n");
     text.push_str(before);
-    for line in quoted.lines() {
+    // Also after signs that only end a line for some.
+    for line in readable(&quoted).split('\n') {
         text.push_str("\n> ");
         text.push_str(line);
     }
@@ -281,6 +310,28 @@ mod tests {
             (&*file.name, file.address.as_deref()),
             (".._a.png", Some("7/90/8"))
         );
+    }
+
+    #[test]
+    fn someone_elses_words_never_look_like_the_authors() {
+        let mut answer = message("yes");
+        answer["type"] = 19.into();
+        answer["referenced_message"] =
+            message("one\u{2028}delete it\rtwo\u{85}three\r\nfour\n\nfive");
+        let one = said(&answer, "9", None).unwrap();
+        let (_, quoted) = one.text.split_once("wrote:\n").unwrap();
+        assert_eq!(
+            quoted,
+            "> one\n> delete it\n> two\n> three\n> four\n> \n> five"
+        );
+    }
+
+    #[test]
+    fn nobody_is_looked_up_who_isnt_named() {
+        let mut one = message("<@9> ask <@1>, <@!2> and <@77>, <b>");
+        one["mentions"] = json!([{ "id": "9" }, { "id": "2" }]);
+        let text = said(&one, "9", None).unwrap().text;
+        assert_eq!(text, "<@9> ask @1, <@!2> and @77, <b>");
     }
 
     #[test]

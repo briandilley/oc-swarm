@@ -130,6 +130,25 @@ impl Ears {
         .await
     }
 
+    /// Whether something is kept that was written later in a thread.
+    pub async fn has_later(
+        &self,
+        channel: &str,
+        thread: &str,
+        message: &str,
+    ) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM bot_messages
+                 WHERE bot = $1 AND channel = $2 AND thread = $3 AND message > $4)",
+        )
+        .bind(self.bot.user.user_id)
+        .bind(channel)
+        .bind(thread)
+        .bind(message)
+        .fetch_one(&self.bots.pool)
+        .await
+    }
+
     /// Keeps a message if it is for the bot. The service may send the same one again.
     async fn keep(
         &self,

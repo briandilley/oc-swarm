@@ -3,4 +3,6 @@ ALTER TABLE bot_threads
     -- that while the agent works.
     ADD COLUMN asked_by text,
     -- Whether people heard there how to start another conversation, if its service has no threads in direct messages.
-    ADD COLUMN told_new boolean NOT NULL DEFAULT false;
+    ADD COLUMN told_new boolean NOT NULL DEFAULT false,
+    -- Whether someone started another conversation after this one. Nobody can write here any more.
+    ADD COLUMN ended boolean NOT NULL DEFAULT false;
