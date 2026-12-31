@@ -367,6 +367,9 @@ the server keeps them encrypted. See
   because a command in the background can wake an agent.
 - If the daemon no longer has a session, that ends. The server's copy stays readable, and
   says that its end may be missing if the agent was working.
+- `live.rs` tells open pages what is new. A large entry waits there only as its number, and
+  `follower.rs` gets it from the database when its turn comes. So a page that reads late takes little
+  memory, and still gets everything once and in order.
 - The daemon takes out the AI keys it holds. The server does it again with all keys that the
   owner saved or just disconnected, because it doesn't trust daemons. It holds back the end
   of an unfinished text while that could be the start of a key.
