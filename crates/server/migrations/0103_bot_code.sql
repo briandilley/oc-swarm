@@ -93,10 +93,12 @@ CREATE TABLE bot_merges (
     thread text NOT NULL,
     repository bigint NOT NULL,
     pull_request bigint NOT NULL,
-    -- A yes is only for these three, as people saw them.
+    -- A yes is only for these, as people saw them.
     commit text NOT NULL,
     title text NOT NULL,
     base text NOT NULL,
+    -- Whether the messages of all commits come along.
+    keeps_messages boolean NOT NULL,
     -- Missing until the service has it, and once nobody can answer any more.
     message text,
     asked_at timestamptz NOT NULL DEFAULT now(),

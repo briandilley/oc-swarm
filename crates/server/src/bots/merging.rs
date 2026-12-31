@@ -44,6 +44,7 @@ struct Question {
     commit: String,
     title: String,
     base: String,
+    keeps_messages: bool,
     message: Option<String>,
     /// Where it can be pushed from.
     branch: String,
@@ -171,7 +172,7 @@ impl Bots {
             .text(", as of commit ")
             .link(shown(commit), &at);
         let calls = self.callers(&place, true).await?;
-        let question = words::merge_question(what, &found.one.title, id, &calls);
+        let question = words::merge_question(what, &found.one, id, &calls);
         match self.post(&bot, &place, &question).await {
             Ok(message) => {
                 sqlx::query("UPDATE bot_merges SET message = $2 WHERE id = $1")
@@ -204,7 +205,7 @@ impl Bots {
                      OR answered_at IS NULL AND message IS NOT NULL
                          -- With other words or another branch, the thread has to see those soon.
                          AND asked_at > now() - make_interval(mins =>
-                             CASE WHEN title = $6 AND base = $7 THEN $9 ELSE $8 END))",
+                             CASE WHEN title = $6 AND base = $7 AND keeps_messages = $11 THEN $9 ELSE $8 END))",
         )
         .bind(&place.channel)
         .bind(&place.thread)
@@ -216,6 +217,7 @@ impl Bots {
         .bind(ANSWER_COUNTS_FOR)
         .bind(QUESTION_COUNTS_FOR)
         .bind(place.bot)
+        .bind(one.keeps_messages())
         .fetch_optional(&self.pool)
         .await?;
         Ok(before.map(|is_answered| match is_answered {
@@ -263,8 +265,9 @@ impl Bots {
         }
         let id = sqlx::query_scalar(
             "INSERT INTO bot_merges
-                 (bot, channel, thread, repository, pull_request, commit, title, base)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+                 (bot, channel, thread, repository, pull_request, commit, title, base,
+                  keeps_messages)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
         )
         .bind(place.bot)
         .bind(&place.channel)
@@ -274,6 +277,7 @@ impl Bots {
         .bind(&one.commit)
         .bind(&one.title)
         .bind(&one.base)
+        .bind(one.keeps_messages())
         .fetch_one(&self.pool)
         .await?;
         Ok(Some(id))
@@ -315,7 +319,8 @@ impl Bots {
             return Ok(Err(NOT_IN_A_THREAD));
         }
         let found: Option<Question> = sqlx::query_as(
-            "SELECT repository, m.pull_request, commit, title, m.base, message, branch, thread
+            "SELECT repository, m.pull_request, commit, title, m.base, keeps_messages, message,
+                 branch, thread
              FROM bot_merges m JOIN bot_work w USING (bot, channel, thread, repository)
              WHERE m.id = $1 AND bot = $2 AND channel = $3 AND m.pull_request = w.pull_request
                  AND answered_at IS NULL",
@@ -457,6 +462,12 @@ impl Bots {
         if one.title != question.title {
             return refused(
                 "It has another title than in the question. The agent can ask again in a few minutes.",
+            );
+        }
+        if one.keeps_messages() && !question.keeps_messages {
+            return refused(
+                "The messages of all its commits would come along now, and the question didn't say that. \
+                 The agent can ask again in a few minutes.",
             );
         }
         let github = self.git.github();

@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use super::service::{Button, Content, Words};
-use crate::sessions::Answer;
+use crate::{github::bot::Mergeable, sessions::Answer};
 
 /// Of what an agent wants to do. Anything longer isn't asked, because nobody could check it.
 const LONGEST_SHOWN: usize = 2_900;
@@ -261,10 +261,17 @@ fn call(words: Words, people: &[String]) -> Words {
 }
 
 /// Asks whether to merge. `what` says which one, and `title` is as someone wrote it.
-pub fn merge_question(what: Words, title: &str, id: uuid::Uuid, calls: &[String]) -> Content {
-    let title: String = visible(title).chars().take(LONGEST_SHOWN).collect();
+pub fn merge_question(what: Words, one: &Mergeable, id: uuid::Uuid, calls: &[String]) -> Content {
+    let title: String = visible(&one.title).chars().take(LONGEST_SHOWN).collect();
+    let mut words = Words::from("Merge ").then(what).text("?");
+    if one.keeps_messages() {
+        words = words.text(
+            " This repository doesn't allow squashing, so the messages of all commits come along. They can \
+             close issues, so read them first.",
+        );
+    }
     Content::Question {
-        words: call(Words::from("Merge ").then(what).text("?"), calls),
+        words: call(words, calls),
         shown: (!title.is_empty())
             .then_some((None, title))
             .into_iter()

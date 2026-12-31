@@ -122,6 +122,17 @@ impl Bots {
                 return Ok(Err(failure.into()));
             }
         };
+        // Agents hear this name, and give it back.
+        sqlx::query(
+            "UPDATE bot_repositories SET name = $3, private = $4
+             WHERE bot = $1 AND id = $2 AND (name, private) IS DISTINCT FROM ($3, $4)",
+        )
+        .bind(bot)
+        .bind(repository)
+        .bind(&found.name)
+        .bind(found.private)
+        .execute(&self.pool)
+        .await?;
         let of = (bot, repository, person);
         let known = self.rights().get(&of).copied();
         let is_known = known

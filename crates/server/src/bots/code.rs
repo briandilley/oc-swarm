@@ -4,6 +4,7 @@
 
 use std::{
     fmt::Write,
+    future::pending,
     io,
     sync::{Arc, OnceLock},
     time::Duration,
@@ -61,10 +62,16 @@ const COMMANDS_WITHIN: Duration = Duration::from_secs(30);
 /// its host, which everyone's shared models need too. `git` mostly needs one at a time, so this is
 /// enough for more threads than one machine runs at once.
 const MOST_ON_A_HOST: usize = 32;
+/// The same for one sandbox, so that a few can't take all of them.
+const MOST_IN_A_SANDBOX: usize = 4;
 /// How long `git` waits for one of those.
 const WAIT_FOR_PLACE: Duration = Duration::from_secs(20);
 /// `git` in a sandbox that takes nothing of an answer for this long loses it.
 const TAKES_NOTHING: Duration = Duration::from_secs(60);
+/// The same for one that sends nothing of what it began.
+const SENDS_NOTHING: Duration = Duration::from_secs(60);
+/// How often GitHub is asked during a push whether the bot's owner may still do that.
+const ASK_AGAIN_EVERY: Duration = Duration::from_secs(30);
 /// How long the server goes on listening to a push that it refuses, so that `git` hears why.
 const LISTEN_FOR: Duration = Duration::from_secs(60);
 const LONGEST_TITLE: usize = 200;
@@ -687,6 +694,16 @@ impl Bots {
             Ok(entered) => entered,
             Err(shut) => return Ok(Err(shut.why().into())),
         };
+        // The owner may have changed something until GitHub answered.
+        match self.place_of(session).await? {
+            None => return refused(NOT_IN_A_THREAD),
+            Some(now) if now.code == Code::Read => return refused(ONLY_READS),
+            Some(_) => {}
+        }
+        let still = self.repositories_in(place).await?;
+        if !still.iter().any(|(one, _)| *one == id) {
+            return refused("This thread can't use this repository any more.");
+        }
         // Whoever looks at it at GitHub finds out who wanted it. The link only works for people in the
         // workspace, but has its name, so a public repository doesn't get it.
         let link = match self.bot(place.bot).await? {
@@ -815,6 +832,20 @@ impl Bots {
         places.entry(host).or_insert_with(new).clone()
     }
 
+    fn places_in(&self, sandbox: Uuid) -> Arc<Semaphore> {
+        let mut places = lock(&self.places_in);
+        // Whoever holds or waits for one of its places has it too.
+        places.retain(|_, places| Arc::strong_count(places) > 1);
+        let new = || Arc::new(Semaphore::new(MOST_IN_A_SANDBOX));
+        places.entry(sandbox).or_insert_with(new).clone()
+    }
+
+    async fn place_for(&self, host: Uuid, sandbox: Uuid) -> Option<Places> {
+        let in_sandbox = self.places_in(sandbox).acquire_owned().await.ok()?;
+        let on_host = self.places_on(host).acquire_owned().await.ok()?;
+        Some((in_sandbox, on_host))
+    }
+
     /// Answers one request of `git` in a sandbox. The host says which one it is, and can only do that
     /// for its own.
     pub async fn answer_git(
@@ -905,8 +936,7 @@ impl Bots {
             pushes: matches!(asks, Asks::Push(_)),
         };
         // Until all of the answer is there, or nobody takes it any more.
-        let Ok(Ok(place)) = timeout(WAIT_FOR_PLACE, self.places_on(host).acquire_owned()).await
-        else {
+        let Ok(Some(place)) = timeout(WAIT_FOR_PLACE, self.place_for(host, sandbox)).await else {
             return Ok(say(StatusCode::SERVICE_UNAVAILABLE, TOO_MANY));
         };
         let Open { bot, id, branch } = match self.look_at(&git).await? {
@@ -981,6 +1011,9 @@ impl Bots {
             }
             // What GitHub says to a login is nothing for the sandbox.
             tracing::info!(%status, "GitHub refused what git in a sandbox asked");
+            if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+                return Ok(say(StatusCode::BAD_GATEWAY, GITHUB_PROBLEM));
+            }
             return Ok(say(
                 StatusCode::BAD_GATEWAY,
                 "GitHub refused this. If the repository was taken away from the bot, open_repository \
@@ -1004,6 +1037,9 @@ impl Bots {
         Ok(answer)
     }
 }
+
+/// One of its sandbox, and one of its host.
+type Places = (OwnedSemaphorePermit, OwnedSemaphorePermit);
 
 /// A request of `git` in a sandbox.
 struct Git {
@@ -1034,7 +1070,29 @@ impl Passing {
         let git = Arc::new(git);
         let (say, is_allowed) = watch::channel(true);
         let (this, asks) = (bots.clone(), git.clone());
+        let held_back = Arc::new(OnceLock::new());
+        let why = held_back.clone();
         tokio::spawn(async move {
+            // What is held back at the end may be more than the push itself, which GitHub then has already.
+            let refused = async {
+                if !asks.pushes {
+                    return pending().await;
+                }
+                loop {
+                    sleep(ASK_AGAIN_EVERY).await;
+                    match this.may_finish(&asks).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(refusal)) => {
+                            let _ = why.set(refusal);
+                            return;
+                        }
+                        Err(error) => {
+                            super::threads::warn(&error, "can't look whether a push may go on");
+                            return;
+                        }
+                    }
+                }
+            };
             let ends = lost(this.hosts().changes(), || async {
                 Ok(this.look_at(&asks).await?.err())
             });
@@ -1044,13 +1102,16 @@ impl Passing {
                 _ = ends => {
                     say.send_replace(false);
                 }
+                () = refused => {
+                    say.send_replace(false);
+                }
             }
         });
         Self {
             bots,
             git,
             is_allowed,
-            held_back: Arc::default(),
+            held_back,
         }
     }
 
@@ -1075,11 +1136,7 @@ impl Passing {
         }
     }
 
-    fn give(
-        self,
-        given: reqwest::Response,
-        place: OwnedSemaphorePermit,
-    ) -> mpsc::Receiver<io::Result<Bytes>> {
+    fn give(self, given: reqwest::Response, place: Places) -> mpsc::Receiver<io::Result<Bytes>> {
         let parts = stream::unfold(given, |mut given| async {
             let part = given.chunk().await.transpose()?;
             Some((part, given))
@@ -1090,8 +1147,8 @@ impl Passing {
 }
 
 /// Sends what there is already, and then the rest while it arrives. The last part only leaves after one more
-/// look, and an error takes its place if the thread may not do this any more. GitHub needs all of
-/// a push, so it then takes nothing.
+/// look, and an error takes its place if the thread may not do this any more. An ordinary push then changes
+/// nothing at GitHub, because that needs all of it. For others, [`Passing`] looks again and again.
 fn hold_back(
     begun: Bytes,
     mut parts: BodyDataStream,
@@ -1103,7 +1160,13 @@ fn hold_back(
         loop {
             let next = tokio::select! {
                 () = give.closed() => return,
-                next = parts.next() => next,
+                next = timeout(SENDS_NOTHING, parts.next()) => match next {
+                    Ok(next) => next,
+                    Err(_) => {
+                        let _ = give.send(Err(io::Error::other("the sandbox sends nothing"))).await;
+                        return;
+                    }
+                },
             };
             let part = match next {
                 Some(Ok(part)) if part.is_empty() => continue,
@@ -1134,7 +1197,7 @@ fn hold_back(
 fn pass_on<E: Into<Box<dyn std::error::Error + Send + Sync>> + Send>(
     parts: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
     mut is_allowed: watch::Receiver<bool>,
-    place: OwnedSemaphorePermit,
+    place: Places,
 ) -> mpsc::Receiver<io::Result<Bytes>> {
     let (give, take) = mpsc::channel(1);
     tokio::spawn(async move {
@@ -1411,6 +1474,25 @@ mod tests {
         Bytes::from_static(text.as_bytes())
     }
 
+    fn place_in(host: &Arc<Semaphore>) -> Places {
+        let sandbox = Arc::new(Semaphore::new(1));
+        let one = |places: &Arc<Semaphore>| places.clone().try_acquire_owned().unwrap();
+        (one(&sandbox), one(host))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_push_that_stops_arriving_ends() {
+        let (give, parts) = arriving();
+        let mut sent = hold_back(part("begins"), parts, async { true });
+        sleep(SENDS_NOTHING / 2).await;
+        // Slow is fine.
+        give.send(Ok(part("goes on"))).await.unwrap();
+        assert_eq!(sent.recv().await.unwrap().unwrap(), "begins");
+        // Never what was held back, although nobody refused it.
+        assert!(sent.recv().await.unwrap().is_err());
+        assert!(sent.recv().await.is_none());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_end_of_a_push_waits_until_someone_looked_again() {
         for is_allowed in [true, false] {
@@ -1420,7 +1502,7 @@ mod tests {
             give.send(Ok(part("goes on"))).await.unwrap();
             // Only once more came, so this wasn't the end.
             assert_eq!(sent.recv().await.unwrap().unwrap(), "begins");
-            assert!(timeout(TAKES_NOTHING, sent.recv()).await.is_err());
+            assert!(timeout(SENDS_NOTHING / 2, sent.recv()).await.is_err());
             drop(give);
             assert!(timeout(TAKES_NOTHING, sent.recv()).await.is_err());
             answer.send(is_allowed).unwrap();
@@ -1450,7 +1532,7 @@ mod tests {
     async fn a_sandbox_that_takes_nothing_loses_its_answer_and_its_place() {
         let places = Arc::new(Semaphore::new(1));
         let parts = || stream::repeat_with(|| Ok::<_, io::Error>(part("more")));
-        let place = || places.clone().try_acquire_owned().unwrap();
+        let place = || place_in(&places);
         let (say, is_allowed) = watch::channel(true);
 
         let mut taken = pass_on(parts(), is_allowed.clone(), place());
@@ -1477,7 +1559,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_that_breaks_off_never_looks_like_all_of_it() {
         let places = Arc::new(Semaphore::new(1));
-        let place = || places.clone().try_acquire_owned().unwrap();
+        let place = || place_in(&places);
         // While this is there, the thread may go on.
         let (_say, is_allowed) = watch::channel(true);
         let parts = [Ok(part("half")), Err(io::Error::other("lost"))];
