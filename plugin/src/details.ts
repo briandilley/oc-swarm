@@ -21,7 +21,7 @@ export function detailsOf(now: OpenSession, server: string, swarm: Versions = {}
     ["OpenCode Swarm", swarm.isMissing ? `${versions}. npm doesn't have the server's version` : versions],
   ]
   const links = [
-    ["This session on the web", `${server}/sessions/${now.id}`],
+    ["This session on the web, with what its agent was told about where it works", `${server}/sessions/${now.id}`],
     now.sandboxId &&
       !now.endedBecause && ["Its sandbox, with files and terminals", `${server}/sandboxes/${now.sandboxId}`],
     now.machineId && ["Your sandboxes on this machine", `${server}/machines/${now.machineId}`],

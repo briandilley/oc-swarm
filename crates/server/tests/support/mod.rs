@@ -25,20 +25,22 @@ pub mod terminals;
 pub mod worker;
 
 use std::{
-    path::Path,
+    fs,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
 use sqlx::{Connection, Executor, PgConnection};
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::{Child, Command},
+    task::AbortHandle,
     time::{sleep, timeout},
 };
 
@@ -99,6 +101,18 @@ impl TestDatabase {
         Self { name }
     }
 
+    /// Where its server keeps the contents of files that wait.
+    pub fn waiting_files(&self) -> PathBuf {
+        waiting_files(&self.url())
+    }
+
+    /// As servers from before left it, which kept these files in the database.
+    pub async fn keep_files_inside(&self) {
+        for sql in files_inside(&self.waiting_files()) {
+            self.run(&sql).await;
+        }
+    }
+
     /// Does what `deploy/restore` does with the database.
     pub async fn restore(&self, backup: Self) {
         let drop = format!("DROP DATABASE {} WITH (FORCE)", self.name);
@@ -149,6 +163,35 @@ fn encryption_key() -> &'static Path {
     KEY.path()
 }
 
+/// The same folder for each server with this database.
+fn waiting_files(database_url: &str) -> PathBuf {
+    static FOLDER: LazyLock<TempDir> = LazyLock::new(|| tempfile::tempdir().unwrap());
+    let name = database_url.rsplit('/').next().unwrap();
+    FOLDER.path().join(name.split('?').next().unwrap())
+}
+
+/// What brings a database back to when it had the files that wait, and takes them from this folder.
+pub fn files_inside(folder: &Path) -> Vec<String> {
+    let before = "ALTER TABLE prompt_files DROP COLUMN waits_until,
+             ADD COLUMN created_at timestamptz NOT NULL DEFAULT now();
+         DELETE FROM _sqlx_migrations WHERE version = 87";
+    let mut all = vec![before.to_owned()];
+    for file in fs::read_dir(folder).unwrap() {
+        let path = file.unwrap().path();
+        let attempt = path.file_name().unwrap().to_str().unwrap();
+        // 1 MB each, and what makes them longer when they are encrypted.
+        for (number, part) in fs::read(&path).unwrap().chunks((1 << 20) + 29).enumerate() {
+            let part: String = part.iter().map(|byte| format!("{byte:02x}")).collect();
+            all.push(format!(
+                "INSERT INTO prompt_file_parts SELECT id, {number}, '\\x{part}' FROM prompt_files
+                 WHERE attempt = '{attempt}'"
+            ));
+        }
+        fs::remove_file(&path).unwrap();
+    }
+    all
+}
+
 pub fn command(database_url: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_swarm-server"));
     command
@@ -156,6 +199,7 @@ pub fn command(database_url: &str) -> Command {
         .env("SWARM_LISTEN", "127.0.0.1:0")
         .env("DATABASE_URL", database_url)
         .env("SWARM_ENCRYPTION_KEY_FILE", encryption_key())
+        .env("SWARM_WAITING_FILES", waiting_files(database_url))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -206,6 +250,37 @@ impl Output {
     /// Forgets what was printed, to wait for something to be printed again.
     pub fn clear(&self) {
         self.0.lock().unwrap().clear();
+    }
+}
+
+/// The most memory that a program had since this began, in bytes.
+pub struct Peak(Arc<AtomicU64>, AbortHandle);
+
+impl Peak {
+    pub fn of(process: &Child) -> Self {
+        let id = process.id().unwrap().to_string();
+        let most = Arc::new(AtomicU64::new(0));
+        let seen = most.clone();
+        let looks = tokio::spawn(async move {
+            loop {
+                let asked = Command::new("ps").args(["-o", "rss=", "-p", &id]).output();
+                let said = String::from_utf8(asked.await.unwrap().stdout).unwrap();
+                let now = said.trim().parse::<u64>().unwrap_or(0) * 1024;
+                seen.fetch_max(now, Ordering::Relaxed);
+                sleep(Duration::from_millis(50)).await;
+            }
+        });
+        Self(most, looks.abort_handle())
+    }
+
+    pub fn so_far(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Peak {
+    fn drop(&mut self) {
+        self.1.abort();
     }
 }
 

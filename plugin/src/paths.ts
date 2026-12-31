@@ -144,5 +144,5 @@ export async function contentsOf(file: Found, room: number): Promise<Uint8Array<
 const tooLarge = (name: string, size: number) => `${size > LARGEST ? `${name} has ${bytes(size)}. ` : ""}${TOO_LARGE}`
 
 export const TOO_LARGE =
-  "The files of a prompt can have up to 20 MB together. " +
-  "Upload larger ones to the sandbox on the server's web pages, and tell the agent where they are."
+  "The files of a prompt can have up to 20 MB together in OpenCode. " +
+  "On the server's web pages, you can add up to 200 MB."

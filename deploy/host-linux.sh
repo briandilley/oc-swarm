@@ -237,6 +237,21 @@ other_sandboxes() {
   echo $(($(workers run-vm | wc -l) + $(systemctl list-units --no-legend 'swarm-accounts@*' | wc -l)))
 }
 
+# What host-macos.sh does for sandboxes directly on a Mac. On Linux, an administrator does it by hand.
+check_accounts() {
+  [ -z "$macos_sandboxes" ] || fail "--macos-sandboxes is only for Macs. Nothing was changed. How this computer can have sandboxes directly on it:
+https://github.com/briandilley/oc-swarm/blob/main/docs/guide/directly-on-a-host.md"
+}
+install_accounts() {
+  :
+}
+remove_accounts() {
+  :
+}
+say_what_accounts_stay() {
+  :
+}
+
 say_at_the_end() {
   :
 }

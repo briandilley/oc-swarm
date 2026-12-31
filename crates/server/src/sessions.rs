@@ -26,6 +26,7 @@ use crate::{
     next_model::{self, Choice},
     own_usage::{self, SessionUsage},
     people::lock_owner,
+    places::{Places, Taken},
     prompt_files::{self, LISTED, Listed},
     redact::Keys,
     repositories::{Clones, DISCONNECTED, Repository, STOPPED},
@@ -38,6 +39,9 @@ use crate::{
 };
 
 const MOST_LISTED: i64 = 200;
+/// How many sessions of each person can be compared at the same time. The whole answer to each is in
+/// memory.
+const MOST_COMPARED: usize = 8;
 /// What an agent hears that writes to such a session, so that it can tell the person.
 const ONLY_OWNER: &str = "This agent was stopped. Only the person you work for can continue it, by \
     writing to it in its session, on the web page or in OpenCode.";
@@ -53,6 +57,8 @@ pub struct Sessions {
     pub(crate) sandboxes: Sandboxes,
     pub(crate) agents: Agents,
     pub(crate) clones: Clones,
+    /// For each person.
+    comparing: Places<Uuid>,
 }
 
 pub struct NewSession {
@@ -144,6 +150,12 @@ pub struct Shown {
     answered: Vec<Answered>,
 }
 
+impl Shown {
+    pub fn machine(&self) -> &str {
+        &self.session.machine_name
+    }
+}
+
 impl Sessions {
     pub fn new(pool: PgPool, sandboxes: Sandboxes, agents: Agents, clones: Clones) -> Self {
         Self {
@@ -151,6 +163,7 @@ impl Sessions {
             sandboxes,
             agents,
             clones,
+            comparing: Places::default(),
         }
     }
 
@@ -909,12 +922,13 @@ impl Sessions {
     }
 
     /// What changed in the sandbox of one of the person's own sessions since it started.
-    /// Starts the agent daemon if it stopped, because only that knows.
+    /// Starts the agent daemon if it stopped, because only that knows. The answer can be large, so it
+    /// has to keep the places until it was sent.
     pub async fn changes(
         &self,
         by: &SignedIn,
         id: Uuid,
-    ) -> anyhow::Result<Result<Changes, Denied>> {
+    ) -> anyhow::Result<Result<(Changes, Taken), Denied>> {
         let row = match self.find_open(by, id).await? {
             Ok(row) => row,
             Err(denied) => return Ok(Err(denied)),
@@ -980,9 +994,21 @@ impl Sessions {
         if asleep {
             self.sandboxes.hosts.sync(host);
         }
+        // Only once the sandbox is awake, because that can take longer than anyone waits here.
+        let full = format!(
+            "The changes of {MOST_COMPARED} of your sessions are being compared already. Try again \
+             shortly."
+        );
+        let places = self.comparing.take([(by.user_id, MOST_COMPARED, full)]);
+        let places = match places.await {
+            Ok(places) => places,
+            Err(full) => return Ok(Err(Denied::Unavailable(full))),
+        };
         let folder = row.folder.as_deref();
         Ok(match self.agents.changes(id, sandbox, folder).await {
-            Ok(changes) => changes.map_err(Denied::Unavailable),
+            Ok(changes) => changes
+                .map(|changes| (changes, places))
+                .map_err(Denied::Unavailable),
             Err(error) => {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "can't compare");
                 Denied::unavailable("The changes couldn't be compared. Try again.")

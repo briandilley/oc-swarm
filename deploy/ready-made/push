@@ -9,7 +9,7 @@ set -- "$folder"/oc-swarm-worker-linux-*.tar.gz
 [ $# = 1 ] && [ -f "$1" ] || { echo "There has to be exactly one worker in $folder." >&2; exit 1; }
 arch=${1##*-linux-}
 arch=${arch%.tar.gz}
-for name in server builder phones tools; do
+for name in server builder phones; do
   image=oci-archive:$folder/$name.tar
   about=$(skopeo inspect --raw "$image")
   digest=$(printf %s "$about" | sha256sum | cut -d ' ' -f 1)

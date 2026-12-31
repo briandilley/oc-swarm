@@ -88,7 +88,8 @@ it allows nothing.
   ![Remote sessions beside a local chat](../pictures/opencode-list.png)
 
 - **`/swarm-details`** shows the state of the session, its repository, its model and what it used, with links to its web pages.
-  It also says which version of the swarm the server and your plugin have.
+  It also says which version of the swarm the server and your plugin have. The session's page has what its agent
+  [was told about where it works](hosts.md#what-agents-are-told).
 
   ![The details of a remote session, with its tokens and their estimated cost](../pictures/opencode-usage.png)
 
@@ -113,6 +114,8 @@ If it breaks while you send a prompt or an answer, OpenCode finds out whether th
 for you to send. Files on their way go on by themselves, followed by their prompt. After more than two minutes, nothing goes by
 itself any more.
 
+If the server is gone for good, run `/swarm-sign-out`. Then `/swarm` connects to another one.
+
 ### System notifications
 
 OpenCode can show one while you use another window. Turn that on for OpenCode and the swarm together, in `~/.config/opencode/cli.json`:
@@ -126,7 +129,7 @@ OpenCode can show one while you use another window. Turn that on for OpenCode an
 Drop a file on the prompt. `[File 1: error.log]` appears there, and the file goes with your prompt. Delete that
 to leave it out, or drop the file again if you meant its path. You can also paste a picture that you copied. A prompt takes up
 to 10 files, 20 MB together, and no folders. If a file can't be sent, your prompt isn't sent either. It stays in the session with
-the reason, and the up arrow gets it back. For larger files, use **Files** on the [web page](sessions.md#files).
+the reason, and the up arrow gets it back. On the [web page](sessions.md#files), a prompt can have 200 MB.
 
 If a name often belongs to secrets, such as `.env` or `id_ed25519`, OpenCode asks before anything leaves your computer. It keeps no copy
 of the files in such a session, except that its terminal keeps pictures you paste from the clipboard as long as your prompt is in its history. It
@@ -182,7 +185,7 @@ For work that several agents can do side by side, ask for that:
 > Have one agent fix the parser on the Linux tower, and another one test it in the VMs.
 
 1. **Your local agent proposes a plan,** and nothing starts yet.
-2. **You read it** with `/swarm-plan`, or open its link on your phone. You see what each agent is told, word for word, where it
+2. **You read it** with `/swarm-plan`, or open its link on your phone. You see the prompt of each agent, word for word, where it
    works, and what it may use. Press `a` to approve it or `r` to refuse it. If the plan changes, you read it again.
 3. **The server starts the agents by itself,** also if you close the laptop right after. They can write to each other, up to the number
    of messages in the plan, and still ask you before they run commands.

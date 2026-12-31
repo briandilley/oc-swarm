@@ -402,7 +402,13 @@ async fn another_host_has_nothing(two: &Two) {
     );
     let said = connected().await.ask_models(theirs, list).await;
     assert!(said.starts_with("HTTP/1.0 403 "), "{said}");
-    assert_eq!(said, connected().await.ask_models(&nobodys, list).await);
+    let unknown = connected().await.ask_models(&nobodys, list).await;
+    // The clock goes on between the two.
+    let without_time = |said: &str| {
+        let lines = said.lines().filter(|line| !line.starts_with("date: "));
+        lines.collect::<Vec<_>>().join("\n")
+    };
+    assert_eq!(without_time(&said), without_time(&unknown));
 
     let request = || LoginRequest {
         host: git_hub::NAME.into(),

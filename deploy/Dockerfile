@@ -112,8 +112,9 @@ FROM scratch
 COPY --from=build /src/target/release/swarm-server /swarm-server
 COPY --from=agent /agent-daemon.mjs.gz /agent-daemon.mjs.gz
 COPY --from=build /licenses.txt /licenses.txt
-# A new volume gets the owner of this folder, and the server makes a socket there.
+# New volumes get the owner of these folders, and the server writes there. Both are empty.
 COPY --from=builder-files --chown=65532:65532 /run/builder /run/builder
+COPY --from=builder-files --chown=65532:65532 /run/builder /run/waiting-files
 ENV SWARM_AGENT_PROGRAM=/agent-daemon.mjs.gz
 # `./upgrade` reads from these which source fits the server that runs.
 ARG SWARM_VERSION=

@@ -28,6 +28,7 @@ import type {
   SharedModel,
   Status,
 } from "../src/api.ts"
+import { agentText, preview } from "./agent-text.ts"
 
 /** When all pictures are taken. */
 export const NOW = "2026-12-28T14:20:00Z"
@@ -194,6 +195,7 @@ const open: OpenSession = {
   used: { input: 29_800, output: 1_240, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0.014, unpriced: false, plan: false },
   waiting: [],
   answered: [],
+  phoneFile: null,
 }
 
 const ANSWER = `The code is fine, but the test depends on the clock. The test and \`lastHour\` each read the time. If a millisecond passes in between, the oldest reading is just over an hour old and gets left out.
@@ -374,8 +376,12 @@ export const machineOn = (hostId: string, id: string, name: string, backend: str
   taken: nothing,
   stillNormal: 0,
   unknownNetworks: 0,
+  root: "auto",
+  stillRoot: 0,
+  notRootYet: 0,
+  noRootByImage: 0,
   backend,
-  image: "debian:stable",
+  image: "debian:13",
   cpuMillis: 2000,
   memoryMb: 4096,
   network: "proxy",
@@ -397,7 +403,9 @@ export const host = (number: number, name: string, used: { processors: number; c
   mayWorkUntil: used ? null : ago(16 * HOUR - 10),
   needsUpdate: null,
   tellsNetworks: true,
+  setupsBytes: null,
   reachesModels: true,
+  tellsRoot: true,
   untestedOpenCode: null,
   draining: false,
   revoked: false,
@@ -460,6 +468,7 @@ const machinePages = Object.fromEntries(
     `GET /hosts/${machine.hostId}/machines/${machine.id}`,
     {
       ...machine,
+      setup: { script: "", standard: { image: machine.image, script: "" }, standardChanged: false, progress: null, usesEarlier: false, needsUpdate: false },
       host: hosts.find(({ id }) => id === machine.hostId)!,
       access: people.map(({ id, username }) => ({ holder: `person-${id}`, name: username })),
       people,
@@ -531,6 +540,8 @@ const both = {
   "GET /hosts": hosts,
   ...machinePages,
   "GET /programs": programs,
+  "GET /agent-text": agentText,
+  "POST /agent-text/preview": preview,
 }
 export const riley: Record<string, unknown> = { ...both, "GET /status": status("riley", false) }
 export const alex: Record<string, unknown> = { ...both, "GET /status": status("alex", true) }

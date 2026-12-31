@@ -273,7 +273,8 @@ impl Terminal {
             .args([SUPERVISE, kind])
             .args(command)
             .current_dir(&folder)
-            .envs(crate::environment())
+            // Signing in runs a program that we chose, and gets a password.
+            .envs(crate::environment(start.command.is_empty()))
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
             // It ends everything once the other end closes, however that happens.

@@ -8,7 +8,7 @@
 	<!-- Runs once for each connection, which is its standard input and output. -->
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/local/libexec/swarm-accounts</string>
+		<string>/Library/PrivilegedHelperTools/swarm-accounts</string>
 	</array>
 	<key>inetdCompatibility</key>
 	<dict>
@@ -30,6 +30,11 @@
 			<integer>384</integer>
 		</dict>
 	</dict>
+
+	<!-- Each connection gets a security session of its own, and so does each sandbox. In the one of root, codesign doesn't
+	     find the keys of the sandbox's account. -->
+	<key>SessionCreate</key>
+	<true/>
 
 	<!-- Otherwise macOS slows down its processor and disk use, and that of the sandboxes. -->
 	<key>ProcessType</key>

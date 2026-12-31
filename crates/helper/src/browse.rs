@@ -45,7 +45,7 @@ use tokio::{
 
 use crate::{
     DONE, Replies, Stop,
-    files::{Unfinished, explain, not_a_file},
+    files::{Unfinished, explain, keep_owner, not_a_file},
     workspace,
 };
 
@@ -509,6 +509,7 @@ pub async fn upload(request: Upload, from: &mut ReadHalf<Stream>) -> Result<Body
     if let Some(existing) = &existing
         && !request.keep_both
     {
+        keep_owner(&file, existing);
         let permissions = existing.permissions();
         file.set_permissions(permissions).await.map_err(failed)?;
     }

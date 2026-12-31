@@ -14,7 +14,8 @@ const PATIENCE = 90_000
 test("an agent works on a Mac without Docker", async ({ browser }) => {
   test.setTimeout(300_000)
   const accounts = await Accounts.start()
-  const swarm = await Swarm.start()
+  // With a database of its own, because the pages after this one need theirs empty.
+  const swarm = await Swarm.start(false, "mac")
   const context = await browser.newContext({ baseURL: swarm.url })
   const page = await context.newPage()
   const send = async (method: string, path: string, data?: object) => {

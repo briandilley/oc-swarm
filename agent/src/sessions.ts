@@ -11,7 +11,7 @@ import { type Changes, Starts } from "./changes"
 import type { ChatGPT } from "./chatgpt"
 import { PROVIDER as CLAUDE } from "./claude-context"
 import type { ClaudePlans } from "./claude-plans"
-import { Background, type Commands, isOfCommand, isQuiet, type Notice, type Running, wakesFor } from "./commands"
+import { Background, type Commands, isOfCommand, isQuiet, type Notice, QUIET, type Running, wakesFor } from "./commands"
 import { type Connections, connectionOf, model, name } from "./connections"
 import { type Entry, type Message, type Problem, type Question, type Settled, keepOpen, toEntry } from "./entries"
 import type { Attached, Files, PromptFile } from "./files"
@@ -43,6 +43,10 @@ export type Prompt = Place & {
   first: boolean
   /** What its owner calls the session already. Older servers don't say. */
   title?: string | null
+  /** What a new session's agent is told about where it works. Older servers don't say. */
+  told?: string | null
+  /** Says what the sandbox can reach now, if its agent was told something else. Older servers don't. */
+  network?: string | null
 }
 
 export type Stop = {
@@ -334,7 +338,7 @@ export class Sessions {
       }
       if (!found) {
         const start = yield* Effect.promise(() => this.starts.at(id, prompt))
-        yield* Effect.promise(() => this.guidances.record(prompt, start))
+        yield* Effect.promise(() => this.guidances.record(prompt, start, prompt.told))
         // Another session may have done so before, and may be at work there. It notices nothing.
         const provider = providerOf(yield* Effect.promise(() => foldersOf(prompt.sandbox)))
         const attached = yield* workspace.attach({
@@ -355,6 +359,11 @@ export class Sessions {
           yield* sessions.switchModel({ sessionID: session, model: chosen })
       }
       yield* this.background.sayEnded(session)
+      // With an ID of its own, the agent hears of it once, also if the server sends this prompt again.
+      if (prompt.network) {
+        const said = SessionMessage.ID.make(`${prompt.id}_network`)
+        yield* sessions.synthetic({ sessionID: session, id: said, text: prompt.network, metadata: QUIET, resume: false })
+      }
       // Last, because a stop can come while all of this happens.
       if (this.takenBack.has(prompt.id)) return true
       this.interrupted.expectPrompt(id)

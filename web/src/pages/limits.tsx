@@ -1,13 +1,13 @@
-import { Alert, Anchor, Badge, Button, Group, NumberInput, Stack, Table, Text } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Divider, Group, NumberInput, SimpleGrid, Stack, Table, Text } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { useState } from "react"
 import { Link } from "react-router"
 
 import { type AgentSize, type Limits, type MachineShares, type OwnShare, type PersonOn, request, type Share, type Taken, useApi, useChange } from "../api"
-import { bytes, Empty, Gauge, List, Loaded, openForm, Section } from "../parts"
+import { bytes, cores, CoresInput, Empty, Gauge, List, Loaded, openForm, Section } from "../parts"
 
 const MB = 1024 ** 2
-const cpu = (millis: number) => String(Math.round(millis / 100) / 10)
+const tenths = (millis: number) => Math.round(millis / 100) / 10
 
 /** Only what the administrator changed, so that another one can change the rest at the same time. */
 const changed = <T extends object>(now: T, before: T) =>
@@ -16,11 +16,12 @@ const changed = <T extends object>(now: T, before: T) =>
 /** What sandboxes take together, and how much is free. Only machines are shared out. */
 export function Capacity(props: { limits: Limits; shares?: MachineShares; taken: Taken; path: string; about: string }) {
   const { limits, shares, taken } = props
-  const row = (label: string, used: number | null, most: number | null, show: (amount: number) => string) => {
+  /** `whole` also says what it counts, once in each line. */
+  const row = (label: string, used: number | null, most: number | null, show: (amount: number) => string, whole = show) => {
     if (used === null) return <Amount key={label} label={label} about="Unknown while offline" />
-    if (most === null) return <Amount key={label} label={label} about={`${show(used)}, no limit`} />
+    if (most === null) return <Amount key={label} label={label} about={`${whole(used)}, no limit`} />
     const free = `${show(Math.max(most - used, 0))} free`
-    return <Gauge key={label} label={label} used={used} total={most} about={`${show(used)} of ${show(most)}, ${free}`} />
+    return <Gauge key={label} label={label} used={used} total={most} about={`${show(used)} of ${whole(most)}, ${free}`} />
   }
   return (
     <Section
@@ -39,7 +40,7 @@ export function Capacity(props: { limits: Limits; shares?: MachineShares; taken:
       <Stack>
         {shares && row("Sandboxes", taken.sandboxes, shares.maxSandboxes, String)}
         {row("Running sandboxes", taken.running, limits.maxRunning, String)}
-        {row("CPU", taken.cpuMillis, limits.maxCpuMillis, cpu)}
+        {row("CPU", taken.cpuMillis, limits.maxCpuMillis, (millis) => String(tenths(millis)), (millis) => cores(tenths(millis)))}
         {row("Memory", taken.memoryMb * MB, limits.maxMemoryMb && limits.maxMemoryMb * MB, bytes)}
         {row("Storage", taken.storageBytes, limits.maxStorageMb && limits.maxStorageMb * MB, bytes)}
         {shares && (
@@ -83,7 +84,7 @@ export function AgentDaemons({ size, path, isDirect }: { size: AgentSize; path: 
       }
     >
       <Stack>
-        <Amount label="CPU for each person" about={cpu(size.agentCpuMillis)} />
+        <Amount label="CPU for each person" about={cores(tenths(size.agentCpuMillis))} />
         <Amount label="Memory for each person" about={bytes(size.agentMemoryMb * MB)} />
         <Text size="sm" c="dimmed">
           {room(size.agentMemoryMb)}
@@ -118,7 +119,7 @@ function SizeForm({ size, path }: { size: AgentSize; path: string }) {
           </Alert>
         )}
         <Group grow align="start">
-          <NumberInput label="CPU" min={0.1} step={0.5} value={processors} onChange={setProcessors} required />
+          <CoresInput label="CPU" min={0.1} step={0.5} value={processors} onChange={setProcessors} required />
           <NumberInput label="Memory" suffix=" GB" min={LEAST_MB / 1024} step={0.5} value={memory} onChange={setMemory} required />
         </Group>
         {megabytes >= LEAST_MB && <Text size="sm">{room(megabytes)}</Text>}
@@ -185,6 +186,8 @@ function LimitsForm({ limits, shares, path }: { limits: Limits; shares: MachineS
     { quiet: true, done: () => modals.closeAll() },
   )
   const field = { placeholder: "No limit", min: 0 }
+  const isZero = (amount: string | number) => amount !== "" && Number(amount) === 0
+  const all = shares ? "all sandboxes on this machine" : "all sandboxes and agents on this host"
   return (
     <form
       onSubmit={(event) => {
@@ -198,18 +201,20 @@ function LimitsForm({ limits, shares, path }: { limits: Limits; shares: MachineS
             {save.error.message}
           </Alert>
         )}
+        <Text size="sm">These limits are for {all} together, not for each one. An empty field means no limit.</Text>
         <Group grow align="start">
           {shares && <NumberInput {...field} label="All sandboxes" value={sandboxes} onChange={setSandboxes} allowDecimal={false} />}
           <NumberInput {...field} label="Running sandboxes" value={running} onChange={setRunning} allowDecimal={false} />
-          {!shares && <NumberInput {...field} label="CPU" value={processors} onChange={setProcessors} />}
+          {!shares && <CoresInput {...field} label="CPU" value={processors} onChange={setProcessors} />}
         </Group>
-        <Group grow align="start">
-          {shares && <NumberInput {...field} label="CPU" value={processors} onChange={setProcessors} />}
+        <SimpleGrid cols={shares ? { base: 2, xs: 3 } : 2}>
+          {shares && <CoresInput {...field} label="CPU" value={processors} onChange={setProcessors} />}
           <NumberInput {...field} label="Memory" suffix=" GB" value={memory} onChange={setMemory} />
           <NumberInput {...field} label="Storage" suffix=" GB" value={storage} onChange={setStorage} />
-        </Group>
+        </SimpleGrid>
         {shares && (
           <>
+            <Divider label="For each person, and for each sandbox" labelPosition="left" />
             <ShareFields sandboxes={each} running={eachRunning} setSandboxes={setEach} setRunning={setEachRunning} each />
             <NumberInput
               label="Agents at work in one sandbox"
@@ -222,6 +227,13 @@ function LimitsForm({ limits, shares, path }: { limits: Limits; shares: MachineS
             />
           </>
         )}
+        <AboutZero
+          running={[running, processors, memory].some(isZero)}
+          agents={!shares && [processors, memory].some(isZero)}
+          fresh={[sandboxes, storage].some(isZero)}
+          each={shares && isZero(each)}
+          eachRunning={shares && isZero(eachRunning)}
+        />
         <Text size="sm" c="dimmed">
           Existing sandboxes stay as they are. A full storage limit only stops new ones, so these can still grow past it.
         </Text>
@@ -232,6 +244,22 @@ function LimitsForm({ limits, shares, path }: { limits: Limits; shares: MachineS
         </Group>
       </Stack>
     </form>
+  )
+}
+
+/** What it does to enter 0, which some people take for "no limit". */
+function AboutZero(props: { running: boolean; agents: boolean; fresh: boolean; each?: boolean; eachRunning?: boolean }) {
+  const effects = [
+    props.running && (props.agents ? "No sandbox and no agent can start here." : "No sandbox can start here."),
+    props.fresh && "Nobody can make a new sandbox here.",
+    props.each && !props.fresh && "Only people with an exception can make a sandbox here.",
+    props.eachRunning && !props.running && "Only people with an exception can start a sandbox here.",
+  ].filter(Boolean)
+  if (effects.length === 0) return null
+  return (
+    <Alert color="yellow" role="status" title="0 doesn't mean “no limit”">
+      {effects.join(" ")}
+    </Alert>
   )
 }
 

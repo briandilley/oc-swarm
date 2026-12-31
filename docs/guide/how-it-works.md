@@ -48,8 +48,8 @@ a session while its host is offline, and an agent goes on for a moment without t
 
 | Sandboxes are | Kept apart by | Choose it for |
 | --- | --- | --- |
-| Containers (Docker) | Linux, which they share with the host | Everyday work |
-| [Virtual machines](virtual-machines.md) (QEMU) | Their own Linux and the processor | Code you trust less |
+| Containers (Docker) | Linux, which they share with the host. Agents are root in them, [unless you turn that off](hosts.md#let-agents-install-system-packages) | Everyday work, with people who trust each other |
+| [Virtual machines](virtual-machines.md) (QEMU) | Their own Linux and the processor | Code you trust less, and people who don't trust each other |
 | [Directly on the host](directly-on-a-host.md) | Only an account of the computer | People and projects you trust completely |
 
 - **Sandboxes from your network.** With [the proxy](hosts.md#choose-how-sandboxes-connect), they only reach approved sites, or the public

@@ -1,4 +1,4 @@
-# Builds what people download for a version: the server's images, the image swarm-tools, the hosts' program, and oc-swarm.
+# Builds what people download for a version: the server's images, the hosts' program, and oc-swarm.
 # publish.yml calls it before the version has a tag. ADR 0066 says what proves that people get exactly this.
 #
 # Building runs programs from all the packages that we use, so those jobs may write nowhere. The one that may write
@@ -244,7 +244,7 @@ jobs:
       - run: |
           while read -r _ name arch digest _; do
             # The others are files of the release.
-            case $name in server | builder | phones | tools) ;; *) continue ;; esac
+            case $name in server | builder | phones) ;; *) continue ;; esac
             skopeo inspect --raw "docker://$REGISTRY/$name@$digest" > /dev/null || {
               echo "::error::The image $name for $arch can't be downloaded without a login. If it is new, make the package public at GitHub, and run the failed jobs again. See docs/releasing.md."
               exit 1

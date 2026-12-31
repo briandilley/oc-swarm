@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react"
 import { sendFile } from "./send-file"
 
 const MOST = 10
-const LARGEST = 20 * 1024 ** 2
+const LARGEST = 200 * 1024 ** 2
 /** A little less than the server keeps them. */
 const KEPT_FOR = 55 * 60_000
 
@@ -55,7 +55,7 @@ export function usePromptFiles() {
       if (all.length > MOST) return setProblem(`A prompt can have up to ${MOST} files.`)
       if (all.reduce((total, { size }) => total + size, 0) > LARGEST)
         return setProblem(
-          "The files of a prompt can have up to 20 MB together. Upload larger ones to the sandbox, and tell the agent where they are.",
+          "The files of a prompt can have up to 200 MB together. Upload larger ones to the sandbox, and tell the agent where they are.",
         )
       setProblem("")
       setFiles((all) => [

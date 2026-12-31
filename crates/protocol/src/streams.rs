@@ -2,6 +2,7 @@
 //! slow or busy one doesn't hold up the others. Either side can open them.
 
 use std::{
+    any::TypeId,
     collections::VecDeque,
     future::poll_fn,
     io,
@@ -27,7 +28,7 @@ use tokio_util::{
 };
 use yamux::{Config, Connection, Mode};
 
-use crate::LARGEST_MESSAGE;
+use crate::{LARGEST_MESSAGE, lists, v1::HelperReply};
 
 /// How much one stream may receive before anyone reads it.
 const WINDOW: usize = 256 * 1024;
@@ -261,14 +262,21 @@ pub async fn write<M: Message>(to: &mut (impl AsyncWrite + Unpin), message: &M) 
     to.flush().await
 }
 
-/// Fails if the stream ends first, and with `InvalidData` if it has something else.
-pub async fn read<M: Message + Default>(from: &mut (impl AsyncRead + Unpin)) -> io::Result<M> {
+/// Fails if the stream ends first, and with `InvalidData` if it has something else, or a longer list than
+/// any helper sends.
+pub async fn read<M: Message + Default + 'static>(
+    from: &mut (impl AsyncRead + Unpin),
+) -> io::Result<M> {
     let length = from.read_u32().await? as usize;
     if length > LARGEST_MESSAGE {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = vec![0; length];
     from.read_exact(&mut bytes).await?;
+    // Here, so that no reader can forget it. Nothing else that comes from a sandbox has lists.
+    if TypeId::of::<M>() == TypeId::of::<HelperReply>() && !lists::are_short(&bytes) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     M::decode(bytes.as_slice()).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 

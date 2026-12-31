@@ -41,6 +41,14 @@ Phones then have to be added again anyway if the address changed, because the ap
 last used before that see it on the pages. A new address next to the usual one, such as that of a VPN, isn't worth it.
 Codes don't name it, and phones can't use it.
 
+**The certificate is for all addresses, and a code only has a few.** The app sends a code to all of its addresses at once,
+keeps the one where it got in, and later uses whichever answers first. If none answers, it explains only one of them. A
+computer can have dozens on one network card, and once a code even had those of sandbox networks, so the app explained one of
+these and not the missing certificate. So `deploy/start` tells the server which ones phones get: the usual one and one for each
+other network card, up to three, or only the one in `SWARM_ADDRESS` if somebody chose an address there. Names always
+come along. An old certificate still counts, and addresses that the server doesn't have any more never get into a code. One code that
+arrives several times still lets one phone in, and the page asks once.
+
 ## A port of its own
 
 A connection to an address doesn't say who asks, so the server can't choose between two certificates on one port. If everyone
@@ -94,7 +102,8 @@ does that by itself. This is why the certificate stays the default.
 
 ## Consequences
 
-- `deploy/start` opens one more port, and stops before anything changes if another program has it.
+- `deploy/start` opens one more port. If another program has it, the server runs without phones, or stops before anything
+  changes if somebody chose `SWARM_PHONES=on`.
 - If only the server's own computer can open it, there are no phones, because none could get there. `deploy/start` says so and
   keeps what they had.
 - The app tells computers apart by address and port. Two people of one swarm can't both be in the same app.

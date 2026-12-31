@@ -8,8 +8,10 @@ set -eu
 tests=$(cd "$(dirname "$0")" && pwd)
 here=$(cd "$(mktemp -d)" && pwd -P)
 lib=$here/lib/swarm-worker state=$here/state unit=$here/daemons/swarm-worker.plist
+accounts=$here/helpers/swarm-accounts accounts_unit=$here/daemons/swarm-accounts.plist accounts_settings=$here/accounts.conf
 log=$state/worker.log said=$here/said server=https://192.168.1.20:8080
-mkdir "$here/bin" "$here/lib" "$here/daemons" "$here/launchd" "$here/tmp" "$here/images" "$here/containers" "$here/folder" "$here/home"
+: > "$here/numbers"
+mkdir "$here/bin" "$here/daemons" "$here/launchd" "$here/tmp" "$here/images" "$here/containers" "$here/folder" "$here/home"
 echo "unix://$here/docker.sock" > "$here/context"
 echo 0123456789012345678901234567890123456789 > "$here/commit"
 finish() {
@@ -36,12 +38,16 @@ instead() { printf '#!/bin/sh\n%s\n' "$2" > "$here/bin/$1" && chmod +x "$here/bi
 as_usual() { for name; do rm "$here/bin/$name"; done; }
 
 cp "$tests/launchctl" "$tests/docker" "$here/bin/"
-# Notes what runs as root, and can't really give files to anyone.
-instead sudo "echo \"\$*\" >> '$here/as-root'
+# Notes what runs as root, and can't really give files to anyone. Its umask is as strict as some computers have it for sudo.
+instead sudo "umask 077
+run='exec \"\$@\"'
+[ \"\$1 \$2\" != 'sh -c' ] || { run=\$3; shift 4; }
+echo \"\$*\" >> '$here/as-root'
 if [ \"\$1\" = install ]; then
-  shift; [ \"\$1 \$2 \$3 \$4 \$5 \$6\" != '-m 644 -o root -g wheel' ] || { shift 6; set -- -m 644 \"\$@\"; }; set -- install \"\$@\"
+  shift; folder=; [ \"\$1\" != -d ] || { folder=-d; shift; }
+  [ \"\$1 \$3 \$4 \$5 \$6\" != '-m -o root -g wheel' ] || { rights=\$2; shift 6; set -- -m \"\$rights\" \"\$@\"; }; set -- install \$folder \"\$@\"
 fi
-AS_ROOT=yes exec \"\$@\""
+AS_ROOT=yes exec sh -c \"\$run\" sh \"\$@\""
 server_answers() {
   instead curl "case \"\$*\" in *$server/api/status*) exit 0 ;; *https://*) exit 7 ;; esac; exec /usr/bin/curl \"\$@\""
 }
@@ -53,7 +59,7 @@ version=$2; shift 2; exec "$(dirname "$0")/../versions/$version/deploy/host" "$@
 silicon() { instead uname '[ "$1" = -s ] && echo Darwin || echo arm64'; }
 silicon
 # This Mac may be a host itself.
-instead ps "case \"\$*\" in -axww*) /bin/ps \"\$@\" | grep -F '$here/' ;; *) exec /bin/ps \"\$@\" ;; esac"
+instead ps "case \"\$*\" in -axww*) /bin/ps \"\$@\" | grep -F '$here/' ;; '-axo uid=') cat '$here/numbers' ;; *) exec /bin/ps \"\$@\" ;; esac"
 
 # A version as the program has it: its scripts, and the lines about its downloads. $2 is how its worker behaves.
 version() {
@@ -63,26 +69,28 @@ version() {
   cp -R "$tests/.." "$folder/deploy"
   for file in "$folder/deploy/host" "$folder/deploy/host-macos.sh"; do
     sed -i '' -e "s|/usr/local/lib/swarm-worker|$lib|g" -e "s|/var/lib/swarm-worker|$state|g" -e "s|/Library/Launch|$here/launch|g" \
-      -e "s|$here/launchDaemons|$here/daemons|g" -e "s|\$(getconf DARWIN_USER_TEMP_DIR)|$here/tmp/|" "$file"
+      -e "s|$here/launchDaemons|$here/daemons|g" -e "s|\$(getconf DARWIN_USER_TEMP_DIR)|$here/tmp/|" \
+      -e "s|/Library/PrivilegedHelperTools|$here/helpers|" -e "s|/etc/swarm-accounts.conf|$accounts_settings|" -e "s|/Library/Logs|$here|" "$file"
   done
   sed -e "s|/usr/local/lib/swarm-worker|$lib|" -e "s|/var/lib/swarm-worker|$state|" "$tests/../../crates/worker/launchd/swarm-worker.plist" \
     > "$folder/crates/worker/launchd/swarm-worker.plist"
   rm -rf "$here/worker"; mkdir "$here/worker"
   cc -DVERSION="\"$1\"" -DHOW="\"$2\"" -DHERE="\"$here\"" "$tests/worker.c" -o "$here/worker/swarm-worker"
   cp "$folder/crates/worker/launchd/swarm-worker.plist" "$here/worker/"
+  sed "s|/Library/PrivilegedHelperTools|$here/helpers|" "$tests/../../crates/accounts/launchd/swarm-accounts.plist" > "$here/worker/swarm-accounts.plist"
+  echo "accounts $1" > "$here/worker/swarm-accounts"
   echo "what agents run" > "$here/worker/agent-daemon.mjs"
   packed=$here/release/v$1/oc-swarm-worker-macos-arm64.tar.gz
   (cd "$here/worker" && COPYFILE_DISABLE=1 tar -czf "$packed" *)
   printf 'version %s\ncommit %s\n' "$1" "$(cat "$here/commit")" > "$folder/deploy/release.txt"
   echo "download macworker arm64 sha256:$(shasum -a 256 < "$packed" | cut -d ' ' -f 1) $(wc -c < "$packed" | tr -d ' ')" >> "$folder/deploy/release.txt"
-  echo "download tools arm64 sha256:$(printf '%064d' 7) 1000" >> "$folder/deploy/release.txt"
   now=$1
 }
 # What someone types, and then the arguments of `oc-swarm host`.
 host() {
   typed=$1 && shift
-  printf '%s' "$typed" | env HOME="$here/home" PATH="$here/bin:$PATH" SWARM_FOLDER="$here/folder" \
-    SWARM_FILES_FROM="file://$here/release" SWARM_PROGRAM="$here/bin/oc-swarm" "$here/versions/$now/deploy/host" "$@" > "$said" 2>&1
+  printf '%s' "$typed" | (umask "${mask:-022}" && exec env HOME="$here/home" PATH="$here/bin:$PATH" SWARM_FOLDER="$here/folder" \
+    SWARM_FILES_FROM="file://$here/release" SWARM_PROGRAM="$here/bin/oc-swarm" "$here/versions/$now/deploy/host" "$@") > "$said" 2>&1
 }
 works() { host "$@" || wrong "failed: host $*"; }
 fails() {
@@ -101,6 +109,10 @@ is_at() {
   is "service" "$(cmp "$unit" "$lib/$(dirname "$(readlink "$lib/swarm-worker")")/service.plist" && echo same)" same
   is "versions that are here" "$(ls "$lib" | grep -c '^20')" 1
   [ "$(runs)" != nothing ] || wrong "no worker runs"
+  # On a Mac, a link has rights too. The worker finds its files through this one, and isn't root.
+  is "what not everyone may read" "$(find "${lib%/*}" "$unit" ! -perm -444)" ''
+  is "folders that not everyone may enter" "$(find "${lib%/*}" -type d ! -perm -111)" ''
+  is "what others may read in the worker's folder" "$(find "$state" ! -name '*.plist' -perm +077)" ''
 }
 nothing_here() {
   [ ! -e "$lib" ] && [ ! -e "$state" ] && [ ! -e "$unit" ] && [ ! -e "$here/as-root" ] || wrong "something was changed already"
@@ -135,7 +147,7 @@ mkdir -p "$here/tmp/swarm-worker.host"; sleep 300 & other=$!; echo $other > "$he
 instead ps "case \"\$*\" in *\"-p $other\"*) echo /bin/sh ./deploy/host ;; -axww*) ;; *) exec /bin/ps \"\$@\" ;; esac"
 fails "This runs already" '' $server
 kill $other
-instead ps "case \"\$*\" in -axww*) /bin/ps \"\$@\" | grep -F '$here/' ;; *) exec /bin/ps \"\$@\" ;; esac"
+instead ps "case \"\$*\" in -axww*) /bin/ps \"\$@\" | grep -F '$here/' ;; '-axo uid=') cat '$here/numbers' ;; *) exec /bin/ps \"\$@\" ;; esac"
 nothing_here
 
 step "what somebody made by hand"
@@ -167,6 +179,8 @@ is "how often it asked for the password" "$(grep -c x "$here/declined")" 1
 is "folders with a download" "$(folders)" "$before"
 mv "$here/sudo" "$here/bin/sudo"
 nothing_here
+# As some people have it for themselves.
+mask=077
 fails "This computer didn't join, and nothing runs here yet" 'wrong
 ' $server --no-tools
 is "service" "$(runs)" nothing
@@ -180,7 +194,9 @@ is "its Docker" "$(plutil -extract EnvironmentVariables.DOCKER_HOST raw "$unit")
 is "its folder" "$(stat -f '%Su %Lp' "$state")" "$(id -un) 700"
 is "its log" "$(stat -f '%Su %Lp' "$log")" "$(id -un) 600"
 is "the service's file" "$(stat -f %Lp "$unit")" 644
-[ -e "$here/images/swarm-tools" ] || wrong "there is no image swarm-tools"
+[ ! -e "$here/images/swarm-tools" ] || wrong "it still gets the image swarm-tools"
+
+mask=
 
 step "again, without anything new"
 before=$(runs)
@@ -212,11 +228,68 @@ kill -9 "$before"
 tries=0
 while [ "$(runs)" = "$before" ] || [ "$(runs)" = nothing ]; do tries=$((tries + 1)); [ $tries -lt 20 ] || wrong "it stays away"; sleep 0.5; done
 
+step "sandboxes directly on this Mac"
+no_accounts() {
+  [ ! -e "$accounts" ] && [ ! -e "$accounts_unit" ] && [ ! -e "$accounts_settings" ] && [ ! -e "$here/launchd/accounts" ] ||
+    wrong "there is something for sandboxes directly on this Mac"
+}
+# The program for accounts of this version, with the service that has it.
+accounts_are() {
+  is "program for accounts" "$(cat "$accounts")" "accounts $1"
+  is "its rights" "$(stat -f %Mp%Lp "$accounts" "$accounts_unit" "$accounts_settings" "$here/helpers" | tr '\n' ' ')" "0755 0644 0644 1755 "
+  is "where the service has it" "$(plutil -extract ProgramArguments.0 raw "$accounts_unit")" "$accounts"
+  is "who may ask it" "$(plutil -extract Sockets.Listeners.SockPathOwner raw "$accounts_unit")" "$(id -u)"
+}
+accounts_run() {
+  cmp -s "$accounts_unit" "$here/launchd/accounts" || wrong "the service for accounts doesn't run"
+  [ ! -e "$lib/accounts-start" ] || wrong "the service for accounts would start anew"
+}
+starts_are() { is "starts of the service for accounts" "$(wc -l < "$here/launchd/accounts-starts" | tr -d ' ')" "$1"; }
+instead sysctl 'case "$2" in hw.memsize) echo 137438953472 ;; hw.ncpu) echo 20 ;; kern.maxproc) echo 16000 ;; *) echo 1 ;; esac'
+# So far, nobody has asked for them.
+no_accounts
+echo 70001 > "$here/numbers"
+works ''
+says_not "sandboxes directly on this"
+no_accounts
+: > "$here/numbers"
+cp "$tests/../../crates/accounts/launchd/swarm-accounts.plist" "$accounts_unit"
+fails "Somebody has set up $accounts_unit by hand" '' --macos-sandboxes
+works ''
+cmp -s "$tests/../../crates/accounts/launchd/swarm-accounts.plist" "$accounts_unit" || wrong "what somebody made by hand was changed"
+rm "$accounts_unit"
+echo "worker = 4242" > "$accounts_settings"
+fails "is for a worker of the user with the number 4242" '' --macos-sandboxes
+rm "$accounts_settings"
+no_accounts
+before=$(runs)
+works '' --macos-sandboxes
+is "process" "$(runs)" "$before"
+says "There can be 20 sandboxes directly on this Mac. Together, those that run get 48 GB of memory and 10 cores."
+says "half of the 128 GB here without the 31 GB that Docker may use, and half of the 20 cores"
+says "press \"Turn on\" at"
+accounts_are 1.2.4
+accounts_run
+starts_are 1
+is "settings" "$(grep -v '^#' "$accounts_settings" | grep . | tr '\n' ';')" "worker = $(id -u);folder = /private/var/swarm-sandboxes;most-accounts = 20;\
+all-memory = 49507;all-processes = 8000;all-processors = 1000;"
+sed -i '' 's/^most-accounts = 20/most-accounts = 7/' "$accounts_settings"
+works '' --macos-sandboxes
+says "stay as they are: $accounts_settings"
+starts_are 1
+fails "not only its sandboxes directly on this Mac" '' --remove --macos-sandboxes
+is_at 1.2.4
+
 step "a version that doesn't start"
 version 1.2.5 broken
+printf '0\n501\n70001\n70001\n70002\n99999\n' > "$here/numbers"
 fails "The update failed, as it says above. The worker from before runs again, and this host is online." ''
 says "worker 1.2.5 is broken"
+says "Virtual machines and sandboxes directly on this host start again."
 is_at 1.2.4
+# Its program fits the worker that runs.
+accounts_are 1.2.4
+: > "$here/numbers"
 
 step "a version that the server doesn't answer"
 version 1.2.6 deaf
@@ -233,6 +306,34 @@ works ''
 says "it isn't connected, as before"
 is_at 1.2.7
 rm "$here/server-away"
+says "The program for sandboxes directly on this Mac has the worker's version now."
+accounts_are 1.2.7
+grep -q '^most-accounts = 7' "$accounts_settings" || wrong "the settings for accounts were changed"
+accounts_run
+# Only another file of the service needs that, because launchd starts the program for each connection.
+starts_are 1
+echo "<!-- older -->" >> "$accounts_unit"
+touch "$here/launchd/accounts-stay"
+fails "macOS doesn't start the program for its sandboxes" ''
+starts_are 1
+rm "$here/launchd/accounts-stay"
+works ''
+accounts_run
+starts_are 2
+# Something ended an update between stopping and starting.
+rm "$here/launchd/accounts"; touch "$lib/accounts-start"
+works ''
+accounts_run
+starts_are 3
+# Whoever turns it off keeps it off until they ask again.
+rm "$here/launchd/accounts"; echo older > "$accounts"
+works ''
+says "is turned off, and stays off"
+accounts_are 1.2.7
+[ ! -e "$here/launchd/accounts" ] || wrong "the service for accounts was turned on again"
+works '' --macos-sandboxes
+accounts_run
+starts_are 4
 
 step "changes that somebody made"
 sed -i '' 's|<integer>90<|<integer>91<|' "$unit"
@@ -272,8 +373,11 @@ fails "can't say which version it has" 'right
 is_at 1.2.7
 # It never gets a newer one than the server, and nobody types the code twice.
 echo 1.2.7 > "$here/server-version"
+rm "$here/launchd/accounts"
 works 'right
 ' $server --join-again --no-tools
+# Nobody typed --macos-sandboxes, so the other version doesn't get it either.
+[ ! -e "$here/launchd/accounts" ] || wrong "the service for accounts was turned on again"
 says "The server has version 1.2.7, and this program has 1.2.8."
 says "The worker has version 1.2.7."
 is_at 1.2.7
@@ -287,17 +391,35 @@ says "nobody can use them any more: 1 in containers"
 is_at 1.2.7
 rm "$here/containers/one"
 echo "the server has removed this host" >> "$log"
-# Older images of swarm-tools: one that nothing uses, one that a sandbox uses, one that somebody gave a name, and one that is gone.
+(umask 077 && mkdir -p "$state/accounts/sandboxes/host-1/one")
+fails "0 in containers, and 1 directly on this computer" 'no
+' --remove
+is_at 1.2.7
+rm -r "$state/accounts/sandboxes/host-1/one"
+# Images that earlier versions replaced: one that nothing uses, one that a sandbox uses, one that somebody gave a name, and one that is gone.
 old_tools() {
   for one in free used; do echo 0 > "$here/images/sha256_$one"; done
   touch "$here/images/sha256_used.used"; echo 1 > "$here/images/sha256_named"
   printf 'sha256:%s\n' free used named gone > "$lib/tools-before"
 }
 old_tools
+instead dscl 'printf "alex\nswarm-70001\nswarm-70002\nswarm-try-70003\n"'
+echo x > "$here/swarm-accounts.log"
+echo 70002 > "$here/numbers"
+(sleep 6; [ -e "$accounts" ] || touch "$here/too-early"; : > "$here/numbers") &
 works '' --remove
+wait $!
+[ ! -e "$here/too-early" ] || wrong "the program for accounts went while a sandbox still ran"
+[ ! -e "$accounts" ] && [ ! -e "$accounts_unit" ] && [ ! -e "$here/launchd/accounts" ] && [ ! -e "$here/swarm-accounts.log" ] ||
+  wrong "something for sandboxes directly on this Mac is still there"
+says "sudo rm $accounts_settings"
+says "because macOS lets no program delete them: 2."
+rm "$accounts_settings"
+as_usual sysctl
 says "docker image rm swarm-tools sha256:used "
 [ ! -e "$here/images/sha256_free" ] && [ -e "$here/images/sha256_used" ] && [ -e "$here/images/sha256_named" ] || wrong "not the right images are gone"
 says "The worker and its service are gone from this computer."
+says "docker images --quiet swarm-setup-host-1 | xargs"
 says "docker ps --all --filter label=swarm.host=host-1"
 [ ! -e "$lib" ] && [ ! -e "$unit" ] && [ ! -d "$here/launchd/service" ] || wrong "something is still there"
 [ -f "$state/key" ] || wrong "what the host knew is gone"
@@ -326,6 +448,6 @@ says "docker image rm swarm-tools sha256:free sha256:used sha256:named sha256:go
 
 step "what ran as root"
 cut -d ' ' -f 1,2 "$here/as-root" | sed "s|$here|…|" | sort | uniq -c
-! grep -vE '^(mkdir|chmod|chown|install|cp|mv|ln|rm|launchctl) ' "$here/as-root" || wrong "something else ran as root"
+! grep -vE '^(mkdir|touch|chmod|chown|install|cp|mv|ln|rm|launchctl) ' "$here/as-root" || wrong "something else ran as root"
 is "left in the folder for temporary files" "$(ls "$here/tmp")" swarm-worker.host
 echo "All of it works."

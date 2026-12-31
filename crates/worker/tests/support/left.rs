@@ -63,7 +63,7 @@ fn try_to_remove(host: &str) -> Result<(), String> {
             }
         } else {
             let ids = left.iter().filter_map(|one| one.split(' ').next());
-            let remove: Vec<_> = ["rm", "-f"].into_iter().chain(ids).collect();
+            let remove: Vec<_> = ["rm", "-f", "-v"].into_iter().chain(ids).collect();
             // The last one is a kill that Docker hasn't finished after ten seconds.
             let normal = [
                 "is already in progress",

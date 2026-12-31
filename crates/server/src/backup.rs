@@ -184,14 +184,19 @@ const NOT_CLONED: &str = "The server was restored from a backup before the repos
 ///
 /// Also stops everything, and closes the server until an administrator opens it. What was removed
 /// since the backup is back, so someone has to look through it first. Prompts that wait for a
-/// place keep it, because no agent has started on them.
+/// place keep it, because no agent has started on them. Only those with files don't, because a
+/// backup has no files.
 pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Result<()> {
     let waiting: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT id, owner_id FROM sessions s
          -- Without the key, nobody has an AI connection any more.
          WHERE (waits_since IS NULL OR ai_connection_id IS NULL
                  -- Its plan ends below.
-                 OR id IN (SELECT session_id FROM running_tasks))
+                 OR id IN (SELECT session_id FROM running_tasks)
+                 -- Backups from before version 0087 of the database still have their files.
+                 OR EXISTS (SELECT 1 FROM session_prompts p JOIN prompt_files f ON f.prompt_id = p.id
+                     WHERE p.session_id = s.id AND f.saved_as IS NULL AND f.bytes > 0
+                         AND NOT EXISTS (SELECT 1 FROM prompt_file_parts WHERE file_id = f.id)))
              AND (waits_since IS NOT NULL OR clone = 'waiting'
                  OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))",
     )
@@ -245,6 +250,8 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
              after_restore = 'sessions'",
         // An administrator may have changed these since.
         "UPDATE sandboxes SET network_unknown = true",
+        // Agents may have heard something else about it since, so they hear it once more.
+        "UPDATE sessions SET told_internet = NULL",
         // Nobody waits for these any more. Otherwise the page wouldn't say who isn't signed in.
         "UPDATE plans SET signing_in_until = NULL",
     ] {
