@@ -16,6 +16,7 @@ use super::{
     files::Files,
     limits::USED_UP,
     lock,
+    owner::SEND_CODE,
     service::{Attached, Button, Click, Failure, Place, Said, Words},
     threads::warn,
     words::{self, Shown},
@@ -244,7 +245,7 @@ impl Bots {
             match &handled {
                 Handled::Given | Handled::Ignored => {}
                 Handled::Refused(why) => self.refuse(bot, place, why).await?,
-                Handled::TurnedAway => self.turn_away(bot, place).await?,
+                Handled::TurnedAway => self.turn_away(bot, place, one.direct).await?,
             }
             sqlx::query(
                 "UPDATE bot_messages SET handled = true, text = '', files = '[]', turned_away = $4
@@ -261,14 +262,17 @@ impl Bots {
     }
 
     /// Says once in a thread that the bot isn't for everyone. Otherwise people could have it write without end.
-    async fn turn_away(&self, bot: &Bot, place: &Place) -> anyhow::Result<()> {
+    async fn turn_away(&self, bot: &Bot, place: &Place, direct: bool) -> anyhow::Result<()> {
         let knows: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM bot_messages
-                 WHERE bot = $1 AND channel = $2 AND thread = $3 AND turned_away)",
+                 WHERE bot = $1 AND channel = $2 AND turned_away
+                     -- In a direct message, everyone can begin as many threads as they like.
+                     AND (thread = $3 OR $4 AND received_at > now() - interval '10 minutes'))",
         )
         .bind(place.bot)
         .bind(&place.channel)
         .bind(&place.thread)
+        .bind(direct)
         .fetch_one(&self.pool)
         .await?;
         if knows {
@@ -283,6 +287,18 @@ impl Bots {
         // One that came right after a mention that nobody could work on.
         if !one.calls && !self.has_thread(place).await? {
             return Ok(Handled::Ignored);
+        }
+        let knows_owner: bool =
+            sqlx::query_scalar("SELECT owner_account IS NOT NULL FROM bots WHERE id = $1")
+                .bind(place.bot)
+                .fetch_one(&self.pool)
+                .await?;
+        if !knows_owner {
+            return if one.direct {
+                refused(SEND_CODE)
+            } else {
+                Ok(Handled::Ignored)
+            };
         }
         // Anew for each message, because anyone can become a guest, or lose a role.
         let person = service.person(&bot.login, &one.author).await?;

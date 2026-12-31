@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{
     Bot, Bots,
-    service::{Event, Said},
+    service::{Event, Place, Said},
 };
 
 /// How often to look for a change if nobody says so.
@@ -35,7 +35,18 @@ impl Ears {
                 said,
                 calls,
                 direct,
-            } => self.keep(&channel, &thread, &said, calls, direct).await,
+            } => {
+                let place = Place {
+                    bot: self.bot.user.user_id,
+                    channel,
+                    thread,
+                };
+                let (bots, about) = (&self.bots, place.clone());
+                if bots.heard_code(&self.bot, about, &said, direct).await? {
+                    return Ok(());
+                }
+                self.keep(&place, &said, calls, direct).await
+            }
             Event::Clicked(click) => {
                 let (bots, bot) = (self.bots.clone(), self.bot.clone());
                 // If this gets lost, they press it again.
@@ -78,8 +89,7 @@ impl Ears {
     /// Keeps a message if it is for the bot. The service may send the same one again.
     async fn keep(
         &self,
-        channel: &str,
-        thread: &str,
+        place: &Place,
         said: &Said,
         calls: bool,
         direct: bool,
@@ -94,10 +104,10 @@ impl Ears {
                      WHERE bot = $1 AND channel = $2 AND thread = $4 AND NOT handled))
              ON CONFLICT DO NOTHING",
         )
-        .bind(self.bot.user.user_id)
-        .bind(channel)
+        .bind(place.bot)
+        .bind(&place.channel)
         .bind(&said.at)
-        .bind(thread)
+        .bind(&place.thread)
         .bind(direct)
         .bind(calls)
         .bind(&said.author)

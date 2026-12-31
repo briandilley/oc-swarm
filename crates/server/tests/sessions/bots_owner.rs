@@ -1,10 +1,10 @@
-//! What administrators and the share of its owner allow a bot.
+//! What administrators and the share of its owner allow a bot, and how it gets to know its owner.
 
 use reqwest::Method;
 
 use super::{
     bots::Bot,
-    support::slack::{GENERAL, RILEY},
+    support::slack::{ALEX, DIRECT, GENERAL, GUEST, RILEY},
     *,
 };
 
@@ -161,4 +161,153 @@ async fn a_bot_takes_from_the_share_of_its_owner() {
         bot.id()
     );
     assert_eq!(home.database.count(&given).await, "0");
+}
+
+#[tokio::test]
+async fn an_owner_shows_with_a_code_who_they_are() {
+    let bot = Bot::new().await;
+    let (riley, slack, own) = (bot.riley(), &bot.slack, bot.path(""));
+    let database = &bot.place.home.database;
+    bot.is_owned_by("NULL").await;
+    // Whoever is added has to wait for that too, and only a direct message says so.
+    let thread = bot.asks("say: Hello");
+    let send = "First, send me the code from my page";
+    let refuses = async |text: &str| {
+        let thread = slack.write(RILEY, DIRECT, None, text);
+        slack.wait_for_state(DIRECT, &thread, send).await;
+    };
+    refuses("say: Hello").await;
+    assert!(slack.posts(GENERAL, &thread).is_empty());
+
+    let new = async || {
+        let new = done(riley.post(&bot.path("/code"), json!({})).await).await;
+        let code = new["code"].as_str().unwrap().to_owned();
+        assert_eq!(code.len(), 9, "{code}");
+        code
+    };
+    // Someone else could have read it in a channel, also if it wasn't for the bot.
+    let code = new().await;
+    slack.write(ALEX, GENERAL, None, &format!("It is {code}, I think"));
+    bot.trouble("in a channel").await;
+    refuses(&code).await;
+    // An earlier one, one that is too old, and that of another bot.
+    let earlier = new().await;
+    let code = new().await;
+    refuses(&earlier).await;
+    database
+        .run("UPDATE bot_codes SET expires_at = now()")
+        .await;
+    refuses(&code).await;
+    let code = new().await;
+    let other = json!({ "name": "Moss", "service": "slack" });
+    let other = done(riley.post("/bots", other).await).await;
+    let other = other["id"].as_str().unwrap();
+    let unconnected = riley.post(&format!("/bots/{other}/code"), json!({})).await;
+    refused(unconnected, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let moves = format!("UPDATE bot_codes SET bot = '{other}'");
+    database.run(&moves).await;
+    refuses(&code).await;
+    // Nobody can try for long, and doesn't hear when that ends.
+    let code = new().await;
+    for _ in 0..5 {
+        refuses("BCDF-GHJK").await;
+    }
+    refuses(&code).await;
+    assert_eq!(bot.page().await["claim"], Value::Null);
+
+    // The right one, however it is written.
+    let code = new().await;
+    let text = format!("Here: {}", code.to_lowercase().replace('-', " "));
+    let sent = slack.write(RILEY, DIRECT, None, &text);
+    slack.wait_for_state(DIRECT, &sent, "say on my page").await;
+    slack.tell(DIRECT, &sent);
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(slack.states(DIRECT, &sent).len(), 1);
+    assert_eq!(
+        bot.page().await["claim"],
+        json!({ "account": RILEY, "name": "RILEY" })
+    );
+    // Only for one account, and only once the owner says so.
+    let late = slack.write(ALEX, DIRECT, None, &code);
+    slack.wait_for_state(DIRECT, &late, send).await;
+    refuses("say: Hello").await;
+    let confirm = async |account: &str| {
+        let account = json!({ "account": account });
+        bot.put("/account", account).await
+    };
+    refused(confirm(ALEX).await, StatusCode::UNPROCESSABLE_ENTITY).await;
+    done(confirm(RILEY).await).await;
+    let page = bot.page().await;
+    assert_eq!(
+        (&page["claim"], &page["ownerAccount"]),
+        (&Value::Null, &json!(RILEY))
+    );
+    let thread = slack.write(RILEY, DIRECT, None, "say: Hello");
+    slack.wait_for_state(DIRECT, &thread, "Done.").await;
+    assert_eq!(slack.answers(DIRECT, &thread), ["Hello"]);
+    let why = refused(confirm(RILEY).await, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(why.contains("didn't send the code"), "{why}");
+
+    // Another account, which can't be one of a guest. What works for the one before stops then.
+    let code = new().await;
+    slack.write(GUEST, DIRECT, None, &code);
+    let claimed = |page: &Value| page["claim"]["account"] == GUEST;
+    riley.wait_for(&own, claimed).await;
+    let reason = refused(confirm(GUEST).await, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(reason.contains("can't use a bot"), "{reason}");
+    done(riley.delete(&bot.path("/code")).await).await;
+    assert_eq!(bot.page().await["claim"], Value::Null);
+    let working = slack.write(RILEY, DIRECT, None, "shell: sleep 600\nsay: Never");
+    slack.wait_for_state(DIRECT, &working, "1 step").await;
+    let code = new().await;
+    slack.write(ALEX, DIRECT, None, &code);
+    riley
+        .wait_for(&own, |page| page["claim"]["account"] == ALEX)
+        .await;
+    done(confirm(ALEX).await).await;
+    let says = "Stopped, because my owner changed who I work for.";
+    slack.wait_for_state(DIRECT, &working, says).await;
+    let log = bot.place.home.alex.json("/audit").await.to_string();
+    assert!(!log.contains(RILEY) && !log.contains(&code), "{log}");
+    assert!(!bot.place.home.server.log().contains(&code));
+}
+
+#[tokio::test]
+async fn direct_messages_are_only_for_people_added_by_name() {
+    let bot = Bot::new().await;
+    let slack = &bot.slack;
+    let says = "I only work for people whom my owner added.";
+    let first = slack.write(ALEX, DIRECT, None, "say: Hello");
+    slack.wait_for_state(DIRECT, &first, says).await;
+    // Everyone can begin threads there without end, and one answer is enough for a while.
+    let second = slack.write(ALEX, DIRECT, None, "say: Hello");
+    sleep(Duration::from_secs(4)).await;
+    assert!(slack.posts(DIRECT, &second).is_empty());
+
+    bot.guest("person", ALEX, json!({})).await;
+    let thread = slack.write(ALEX, DIRECT, None, "say: For you");
+    slack.wait_for_state(DIRECT, &thread, "Done.").await;
+    assert_eq!(slack.answers(DIRECT, &thread), ["For you"]);
+    let heard = bot.place.last_question();
+    assert!(
+        heard.contains("a direct message with one person in Slack"),
+        "{heard}"
+    );
+    // A reply there goes on, and each message begins something of its own.
+    slack.write(ALEX, DIRECT, Some(&thread), "say: Again");
+    slack
+        .wait_for("another answer", |slack| {
+            (slack.answers(DIRECT, &thread).len() == 2).then_some(())
+        })
+        .await;
+    slack.wait_for_state(DIRECT, &thread, "Done.").await;
+    let working = slack.write(ALEX, DIRECT, None, "shell: sleep 600\nsay: Never");
+    slack.wait_for_state(DIRECT, &working, "1 step").await;
+    assert_eq!(bot.sessions().await, "2");
+    bot.remove("person", ALEX).await;
+    let closed = "Stopped, because my owner changed who I work for.";
+    slack.wait_for_state(DIRECT, &working, closed).await;
+    slack.write(ALEX, DIRECT, Some(&thread), "say: Still");
+    sleep(Duration::from_secs(4)).await;
+    assert_eq!(slack.answers(DIRECT, &thread).len(), 2);
 }

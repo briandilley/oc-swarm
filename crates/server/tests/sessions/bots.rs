@@ -111,6 +111,8 @@ impl Bot {
         let answer = self.put("/secrets", tokens(APP_TOKEN, BOT_TOKEN)).await;
         done(answer).await;
         self.slack.wait_until_connected(1).await;
+        // Someone who isn't there, because an owner may do more than others.
+        self.is_owned_by("'UOWNER'").await;
     }
 
     pub(super) async fn choose(&self) {
@@ -149,8 +151,16 @@ impl Bot {
 
     /// Says who Riley is in Slack.
     pub(super) async fn is_rileys(&self) {
-        let change = "UPDATE bots SET owner_account = 'URILEY'";
-        self.place.home.database.run(change).await;
+        self.is_owned_by("'URILEY'").await;
+    }
+
+    /// Without a code, see `bots_owner.rs`.
+    pub(super) async fn is_owned_by(&self, account: &str) {
+        let change = format!(
+            "UPDATE bots SET owner_account = {account} WHERE id = '{}'",
+            self.id
+        );
+        self.place.home.database.run(&change).await;
     }
 
     /// Riley mentions the bot in a new thread.
@@ -177,7 +187,7 @@ impl Bot {
         self.place.home.database.count(&of_bot).await
     }
 
-    async fn trouble(&self, says: &str) {
+    pub(super) async fn trouble(&self, says: &str) {
         let knows = |page: &Value| page["trouble"].as_str().is_some_and(|it| it.contains(says));
         self.riley().wait_for(&self.path(""), knows).await;
     }
@@ -507,6 +517,8 @@ async fn bots_know_nothing_of_each_other() {
     let path = format!("{other}/secrets");
     done(alex.send(Method::PUT, &path, secrets).await).await;
     slack.wait_until_connected(2).await;
+    let owned = "UPDATE bots SET owner_account = 'UOWNER'";
+    bot.place.home.database.run(owned).await;
     slack.join(SECOND, GENERAL);
     let machine = json!({ "machineId": super::id(&bot.place.home.machine) });
     done(alex.patch(&other, machine).await).await;

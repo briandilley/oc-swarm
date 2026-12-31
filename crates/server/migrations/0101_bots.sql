@@ -68,6 +68,23 @@ CREATE TABLE bot_guests (
     CHECK (kind = 'channel' OR daily_tokens IS NULL AND NOT own_repositories)
 );
 
+-- The code that shows which account in the service is that of a bot's owner. Only its hash is here.
+CREATE TABLE bot_codes (
+    bot uuid PRIMARY KEY REFERENCES bots ON DELETE CASCADE,
+    code_hash bytea NOT NULL,
+    expires_at timestamptz NOT NULL,
+    -- Who sent it. Stays until the owner says whether that was them.
+    account text
+);
+
+-- Accounts that sent a wrong one.
+CREATE TABLE bot_code_tries (
+    bot uuid NOT NULL REFERENCES bot_codes ON DELETE CASCADE,
+    account text NOT NULL,
+    wrong int NOT NULL DEFAULT 1,
+    PRIMARY KEY (bot, account)
+);
+
 -- Those that may work: their owner is still there and may have bots, and no administrator stopped them.
 CREATE VIEW working_bots AS
 SELECT b.id, owner_id FROM bots b JOIN users o ON o.id = owner_id WHERE may_have_bots AND NOT stopped;
