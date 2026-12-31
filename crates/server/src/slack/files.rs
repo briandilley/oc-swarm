@@ -23,6 +23,8 @@ const LONGEST_NAME: usize = 200;
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(3);
 /// After that many files without an answer, the others of a message aren't asked for either.
 const MOST_UNANSWERED: usize = 3;
+/// The same for all together. Slack may refuse each one, and a long thread can have hundreds.
+const MOST_TRIED: usize = 20;
 const NOT_GIVEN: &str = "Slack didn't give it to the bot";
 
 /// A file in a message.
@@ -63,7 +65,7 @@ impl SlackBot {
         said: &mut [Said],
     ) -> anyhow::Result<Vec<Uuid>> {
         let (mut given, mut total, mut place) = (Vec::new(), 0, 0);
-        let mut unanswered = 0;
+        let (mut unanswered, mut tried) = (0, 0);
         for one in said.iter_mut().rev() {
             // In the order in which people sent them.
             let mut first = 0;
@@ -74,8 +76,11 @@ impl SlackBot {
                     Some(_) if is_too_much => {
                         Some("only 10 files with 20 MB together fit into a message")
                     }
-                    Some(_) if unanswered >= MOST_UNANSWERED => Some(NOT_GIVEN),
+                    Some(_) if unanswered >= MOST_UNANSWERED || tried >= MOST_TRIED => {
+                        Some(NOT_GIVEN)
+                    }
                     Some(address) => {
+                        tried += 1;
                         place += 1;
                         let id = Uuid::from_u128(prompt.as_u128().wrapping_add(place));
                         let why_not = self.fetch(bot, id, &file, address, &mut unanswered).await?;
