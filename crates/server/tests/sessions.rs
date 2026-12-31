@@ -3407,10 +3407,13 @@ async fn a_stop_that_names_a_prompt_always_stops_it() {
     all_stopped(&entries);
 }
 
-/// Nothing was said, and each turn that began was stopped.
+/// Each turn that began was stopped. If the stop came while the agent already wrote, OpenCode keeps what it
+/// has until then, which is never more than what comes before the `|`.
 fn all_stopped(entries: &[Value]) {
-    assert!(of(entries, "text").is_empty(), "{entries:?}");
+    let said = of(entries, "text");
     let ended = of(entries, "ended");
+    assert!(said.len() <= ended.len(), "{entries:?}");
+    assert!(said.iter().all(|one| one["text"] == "Not "), "{entries:?}");
     assert_eq!(of(entries, "started").len(), ended.len(), "{entries:?}");
     assert!(ended.iter().all(|one| one["stopped"] == true), "{ended:?}");
 }
