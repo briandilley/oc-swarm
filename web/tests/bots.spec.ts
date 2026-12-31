@@ -178,6 +178,23 @@ test("Alex sets up a bot step by step, and chooses who may talk to it", async ({
   await expect(page.getByRole("row", { name: "Fern Slack, Alex's greenhouse Works 0" })).toBeVisible()
   await pictures(page, "list")
 
+  // Administrators see everyone's bots, and can stop each.
+  await page.goto("/people")
+  await page.getByRole("link", { name: "All bots" }).click()
+  await expect(page.getByRole("row", { name: "Fern alex Slack Linux 0 May work" })).toBeVisible()
+  await press(page, "Stop Fern of alex")
+  await dialog.getByRole("button", { name: "Stop" }).click()
+  await expect(page.getByText("Stopped", { exact: true })).toBeVisible()
+  await pictures(page, "all")
+  await page.goto("/bots")
+  await expect(page.getByText("Turned off")).toBeVisible()
+  await page.getByRole("link", { name: "Fern" }).click()
+  await expect(page.getByText("An administrator stopped this bot.")).toBeVisible()
+  await page.goto("/people/bots")
+  await press(page, "Let Fern of alex work again")
+  await expect(page.getByText("May work")).toBeVisible()
+
+  await page.goto("/bots")
   await page.getByRole("link", { name: "Fern" }).click()
   await press(page, "Delete")
   await dialog.getByRole("button", { name: "Delete" }).click()

@@ -607,6 +607,19 @@ export type Bot = {
   tokens: number
   guests: BotGuest[]
 } & BotState
+/** One of anyone, as administrators see it. */
+export type AnyBot = {
+  id: string
+  name: string
+  service: BotService
+  owner: string | null
+  machine: string | null
+  /** In the last 30 days that are over. */
+  tokens: number
+  stopped: boolean
+  /** Whether its owner is there and may have bots. */
+  allowed: boolean
+}
 export type BotCode = { code: string; expiresAt: string }
 /** A channel, with what to know before it is added. */
 export type BotChannel = { id: string; name: string; problem: string | null; warnings: string[] }

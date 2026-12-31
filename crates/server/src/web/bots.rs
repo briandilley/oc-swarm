@@ -20,6 +20,7 @@ use crate::{
     ai::{AiConnection, AiConnections},
     bots::{
         Bots, Mine,
+        administrators::OfAnyone,
         code::{Code, Reach},
         guests::{GuestKind, Rights},
         owner::NewCode,
@@ -50,6 +51,8 @@ pub fn router() -> Router<App> {
         .route("/bots", get(list).post(add))
         .route("/bots/{bot}", get(show).patch(change).delete(remove))
         .route("/bots/{bot}/secrets", put(set_secrets))
+        .route("/all-bots", get(list_all))
+        .route("/all-bots/{id}", delete(remove_any))
         .route("/all-bots/{id}/stopped", put(set_stopped))
         .route("/bots/{bot}/code", post(new_code).delete(drop_code))
         .route("/bots/{bot}/account", put(confirm_account))
@@ -137,6 +140,21 @@ async fn list(State(bots): State<Bots>, by: SignedIn) -> Result<Json<List>, Prob
         may_have_bots: bots.may_have_some(&by).await?,
         bots: bots.list(&by).await?,
     }))
+}
+
+async fn list_all(
+    State(bots): State<Bots>,
+    _: Administrator,
+) -> Result<Json<Vec<OfAnyone>>, Problem> {
+    Ok(Json(bots.all().await?))
+}
+
+async fn remove_any(
+    State(bots): State<Bots>,
+    Administrator(by): Administrator,
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    bots.remove_any(&by, id).await?.or_problem("bot", "")
 }
 
 #[derive(Deserialize)]

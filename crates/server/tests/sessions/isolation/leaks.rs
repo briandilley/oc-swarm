@@ -14,6 +14,7 @@ async fn readable(place: &Place, by: &Work, except: &[&str]) -> Vec<(String, Str
     let mut all = Vec::new();
     let own = [OWN, MODEL_ADDERS].into_iter().flatten();
     let of_administrators = [
+        "GET /api/all-bots",
         "GET /api/audit",
         "GET /api/groups",
         "GET /api/hosts",
@@ -93,8 +94,8 @@ async fn nothing_shows_without_access() {
             let (mut left, mut known) = (text.clone(), String::new());
             if by.word == ALEX {
                 // Administrators give people machines, and manage everyone's models, see ADR 0039. They also know
-                // which bots there are.
-                for what in ["model", "server", "bot"] {
+                // which bots there are, and where they work.
+                for what in ["model", "server", "bot", "machine"] {
                     left = left.replace(&format!("{} {what}", other.word), "");
                 }
                 known = ["machine", "model", "server", "bot"]
