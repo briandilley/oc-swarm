@@ -1366,7 +1366,7 @@ impl Hosts {
     ) -> sqlx::Result<Saved> {
         let mut change = self.pool.begin().await?;
         let name: Option<String> =
-            sqlx::query_scalar("SELECT username FROM users WHERE id = $1 FOR SHARE")
+            sqlx::query_scalar("SELECT username FROM users WHERE id = $1 AND NOT bot FOR SHARE")
                 .bind(person)
                 .fetch_optional(&mut *change)
                 .await?;

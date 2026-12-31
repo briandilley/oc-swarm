@@ -49,7 +49,6 @@ const NOTHING_OWN: &[&str] = &[
     "GET /api/hosts/{host}/machines/{settings}",
     "GET /api/groups",
     "GET /api/people",
-    "GET /api/people/usage?days=30",
     // Only whether their own phones wait. `tests/phones.rs` has Alex's wait, and Riley sees nothing of it.
     "GET /api/phones",
     // Nobody connects an account here. `tests/git_accounts.rs` has Riley do that, and Alex sees nothing of it.
@@ -98,7 +97,7 @@ async fn nothing_shows_without_access() {
                 for what in ["model", "server", "bot"] {
                     left = left.replace(&format!("{} {what}", other.word), "");
                 }
-                known = ["machine", "model", "server"]
+                known = ["machine", "model", "server", "bot"]
                     .map(|what| other.ids[what].clone())
                     .join(" ");
             }

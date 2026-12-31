@@ -1066,7 +1066,7 @@ async fn someone_can_have_several_and_choose_between_them() {
     let names: Vec<_> = names.iter().map(|one| &one["name"]).collect();
     assert_eq!(names, ["Personal sandbox", "Games"]);
     let share = json!({ "sandboxes": 2, "running": 2, "exception": false, "takenSandboxes": 2,
-        "takenRunning": 2 });
+        "takenRunning": 2, "botSandboxes": 0 });
     assert_eq!(machine["share"], share);
 
     // Each has its own files. Asking to set up the machine again doesn't add one.

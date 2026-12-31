@@ -1974,6 +1974,21 @@ test("Alex lets Riley add model servers", async () => {
   await alex.goto(before)
 })
 
+test("Alex lets Riley have bots", async () => {
+  const before = alex.url()
+  await go(alex, "People")
+  await alex.getByRole("link", { name: "riley", exact: true }).click()
+  await press(alex, "Give")
+  await expect(dialog(alex)).toContainText("count toward this person's limits")
+  await dialog(alex).getByRole("button", { name: "Give" }).click()
+  await expect(alex.getByText("They can have bots in Slack")).toBeVisible()
+  await press(alex, "Take away")
+  await expect(dialog(alex)).toContainText("Their bots stop working at once.")
+  await dialog(alex).getByRole("button", { name: "Take away" }).click()
+  await expect(alex.getByText("They can't have bots.")).toBeVisible()
+  await alex.goto(before)
+})
+
 test("Riley works with an agent", async () => {
   await go(riley, "Sessions")
   await expect(riley.getByText("No sessions yet.")).toBeVisible()

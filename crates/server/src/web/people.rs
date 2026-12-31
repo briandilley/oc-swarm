@@ -113,6 +113,7 @@ async fn add(
 struct PersonChange {
     administrator: Option<bool>,
     may_add_models: Option<bool>,
+    may_have_bots: Option<bool>,
 }
 
 async fn change(
@@ -126,6 +127,9 @@ async fn change(
     }
     if let Some(may) = change.may_add_models {
         or_problem(people.set_may_add_models(&by, id, may).await?)?;
+    }
+    if let Some(may) = change.may_have_bots {
+        or_problem(people.set_may_have_bots(&by, id, may).await?)?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use super::{
     Bot, Bots, Mine,
+    administrators::OFF,
     limits::why_not_limit,
     service::{Failure, Person, Place},
     settings::gone,
@@ -325,6 +326,10 @@ impl Bots {
         else {
             return Ok(Err(NOT_YOU));
         };
+        // Such as a merge that it asked about before.
+        if self.is_off(id).await? {
+            return Ok(Err(OFF));
+        }
         // Whoever only looks at a channel may see the buttons too.
         if found.is_by_place() {
             match service.is_in(&bot.login, who, &place.channel).await {

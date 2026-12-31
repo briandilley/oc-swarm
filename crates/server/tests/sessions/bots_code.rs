@@ -529,6 +529,16 @@ async fn a_yes_merges_if_github_and_the_owner_still_allow_it() {
     sleep(Duration::from_secs(3)).await;
     let is_merged = || github.lock().pull_requests[0]["merged"] == true;
 
+    // Not while the bot is turned off.
+    tell(&bot, &thread, MERGE).await;
+    let question = bot.slack.wait_for_state(GENERAL, &thread, "Merge <").await;
+    bot.may_have_bots(false).await;
+    bot.slack.choose(ALEX, GENERAL, &question, "Merge");
+    bot.slack
+        .wait_for_whisper(ALEX, "doesn't let it merge")
+        .await;
+    bot.may_have_bots(true).await;
+
     // The rules of GitHub count, and it isn't tried again if that can't help.
     github.lock().refusals = vec![(StatusCode::CONFLICT, "Head branch was modified")];
     press(&bot, &thread, "Merge").await;

@@ -10,7 +10,7 @@ use super::{
     Bots,
     limits::USED_UP,
     service::Words,
-    threads::{news, warn},
+    threads::{news, warn, why_closed},
     works_as,
 };
 
@@ -50,10 +50,10 @@ impl Bots {
     /// Ends the work of threads whose owner changed who may talk to the bot, or that used up their tokens. It looks
     /// at what is there each time, so it also finds what only began while someone changed that.
     async fn stop_where_closed(&self) -> anyhow::Result<()> {
-        // Whether it is a limit, and then whether it is that of a channel.
+        // Whether it is a limit. Then whether it is that of a channel, or else whether the bot is turned off.
         let working: Vec<(Uuid, String, Uuid, bool, bool)> = sqlx::query_as(
-            "SELECT x.bot, username, session_id, is_limit, is_channel FROM (
-                 SELECT bot, session_id, false AS is_limit, false AS is_channel
+            "SELECT x.bot, username, session_id, is_limit, which FROM (
+                 SELECT bot, session_id, false AS is_limit, turned_off AS which
                  FROM closed_bot_threads
                  UNION ALL
                  SELECT t.bot, session_id, true, d.channel <> ''
@@ -68,9 +68,9 @@ impl Bots {
         )
         .fetch_all(&self.pool)
         .await?;
-        for (bot, username, session, is_limit, is_channel) in working {
-            let why = match (is_limit, is_channel) {
-                (false, _) => super::threads::CLOSED.to_owned(),
+        for (bot, username, session, is_limit, which) in working {
+            let why = match (is_limit, which) {
+                (false, off) => why_closed(off).to_owned(),
                 (true, true) => format!("Stopped, because this channel {USED_UP}"),
                 (true, false) => format!("Stopped, because I {USED_UP}"),
             };

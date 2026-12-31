@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{
     App, Problem, ai, git,
-    request::{Body, Ids},
+    request::{Administrator, Body, Ids},
 };
 use crate::{
     agent_models::Offered,
@@ -49,6 +49,7 @@ pub fn router() -> Router<App> {
         .route("/bots", get(list).post(add))
         .route("/bots/{bot}", get(show).patch(change).delete(remove))
         .route("/bots/{bot}/secrets", put(set_secrets))
+        .route("/all-bots/{id}/stopped", put(set_stopped))
         .route("/bots/{bot}/people", get(people))
         .route("/bots/{bot}/roles", get(roles))
         .route("/bots/{bot}/channels", get(channels))
@@ -121,6 +122,21 @@ async fn list(State(bots): State<Bots>, by: SignedIn) -> Result<Json<List>, Prob
         may_have_bots: bots.may_have_some(&by).await?,
         bots: bots.list(&by).await?,
     }))
+}
+
+#[derive(Deserialize)]
+struct Stopped {
+    stopped: bool,
+}
+
+async fn set_stopped(
+    State(bots): State<Bots>,
+    Administrator(by): Administrator,
+    Ids(id): Ids<Uuid>,
+    Body(Stopped { stopped }): Body<Stopped>,
+) -> Result<StatusCode, Problem> {
+    let saved = bots.set_stopped(&by, id, stopped).await?;
+    saved.or_problem("bot", "")
 }
 
 #[derive(Deserialize)]

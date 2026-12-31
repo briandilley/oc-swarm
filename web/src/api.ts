@@ -50,7 +50,7 @@ export type Machine = { id: string; name: string; computer: string; system: Syst
 /** Where all of the person's sessions on a machine work, once they set it up. */
 export type Personal = { id: string; name: string; direct: boolean; unavailable: string | null; full: Full | null }
 /** What the person may have on a machine, and has. */
-export type OwnShare = Share & { exception: boolean; takenSandboxes: number; takenRunning: number }
+export type OwnShare = Share & { exception: boolean; takenSandboxes: number; takenRunning: number; botSandboxes: number }
 /** How many sandboxes someone may have on a machine, and run at once. */
 export type Share = { sandboxes: number; running: number }
 /** Why a sandbox can't run now. A session waits for a place, which may be the person's own. */
@@ -379,6 +379,7 @@ export type Person = {
   administrator: boolean
   /** Can add model servers without being an administrator. */
   mayAddModels: boolean
+  mayHaveBots: boolean
   active: boolean
   linkExpiresAt: string | null
 }

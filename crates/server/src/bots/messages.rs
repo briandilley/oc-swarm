@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::{
     Bot, Bots,
+    administrators::OFF,
     files::Files,
     limits::USED_UP,
     lock,
@@ -301,6 +302,9 @@ impl Bots {
                 Handled::Ignored
             });
         };
+        if self.is_off(place.bot).await? {
+            return refused(OFF);
+        }
         if let Some(whose) = self.is_used_up(place).await? {
             return refused(&format!("I can't work on this, because {whose} {USED_UP}"));
         }

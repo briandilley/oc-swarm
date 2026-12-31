@@ -195,6 +195,7 @@ function PersonDetails({ person }: { person: Person }) {
   const cancelLink = useChange(() => request("DELETE", `${path}/link`))
   const setAdministrator = useChange((administrator: boolean) => request("PATCH", path, { administrator }))
   const setMayAddModels = useChange((mayAddModels: boolean) => request("PATCH", path, { mayAddModels }))
+  const setMayHaveBots = useChange((mayHaveBots: boolean) => request("PATCH", path, { mayHaveBots }))
   const remove = useChange(() => request("DELETE", path), { done: () => navigate("/people") })
 
   let aboutLink
@@ -309,6 +310,37 @@ function PersonDetails({ person }: { person: Person }) {
           )}
         </Setting>
         <Divider />
+        <Setting
+          title="Bots"
+          about={
+            person.mayHaveBots
+              ? "They can have bots in Slack that work on their machines, and choose who gives them work."
+              : "They can't have bots."
+          }
+        >
+          <Button
+            size="xs"
+            variant="default"
+            onClick={() =>
+              person.mayHaveBots
+                ? confirm({
+                    title: `Take bots away from ${person.username}?`,
+                    text: "Their bots stop working at once. They stay, with all their settings, and can work again if you give the permission back.",
+                    action: "Take away",
+                    run: () => setMayHaveBots.mutate(false),
+                  })
+                : confirm({
+                    title: `Let ${person.username} have bots?`,
+                    text: "People without an account here can then have agents work on this person's machines, if this person lets them. A bot only works where sandboxes use the proxy and don't run directly on the host. Its sandboxes count toward this person's limits. Each bot at work also takes about 1 GB of memory on the host.",
+                    action: "Give",
+                    run: () => setMayHaveBots.mutate(true),
+                  })
+            }
+          >
+            {person.mayHaveBots ? "Take away" : "Give"}
+          </Button>
+        </Setting>
+        <Divider />
         <Setting title="Remove" about="This signs them out everywhere and removes their access and sandboxes.">
           <Button
             size="xs"
@@ -317,7 +349,7 @@ function PersonDetails({ person }: { person: Person }) {
             onClick={() =>
               confirm({
                 title: `Remove ${person.username}?`,
-                text: "This also deletes their sandboxes and all files in them, and can't be undone. If you invite them again, they start from nothing. Model servers that they added stay, and you can remove them under Shared models.",
+                text: "This also deletes their sandboxes and all files in them, and can't be undone. If you invite them again, they start from nothing. Model servers that they added stay, and you can remove them under Shared models. Their bots stay too, but can't work any more.",
                 action: "Remove",
                 run: remove.mutate,
               })

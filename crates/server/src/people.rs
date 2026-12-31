@@ -33,6 +33,7 @@ pub struct Person {
     pub administrator: bool,
     /// May add model servers without being an administrator.
     pub may_add_models: bool,
+    pub may_have_bots: bool,
     /// Can sign in at the address that the server has now.
     pub active: bool,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -61,7 +62,7 @@ pub enum Changed {
     LastAdministrator,
 }
 
-const PERSON: &str = "SELECT u.id, username, administrator, may_add_models,
+const PERSON: &str = "SELECT u.id, username, administrator, may_add_models, may_have_bots,
         u.id IN (SELECT id FROM able_to_sign_in) AS active,
         l.expires_at AS link_expires_at
     FROM users u LEFT JOIN setup_links l ON l.user_id = u.id AND l.expires_at > now()
@@ -226,6 +227,43 @@ impl People {
         Ok(Changed::Done)
     }
 
+    /// Lets someone have bots, or stops that. Their bots stay, and just can't work until they may again.
+    pub async fn set_may_have_bots(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        may: bool,
+    ) -> sqlx::Result<Changed> {
+        let mut change = self.pool.begin().await?;
+        let Some((username, _)) = lock_person(&mut change, id).await? else {
+            return Ok(Changed::Missing);
+        };
+        let changed = sqlx::query(
+            "UPDATE users SET may_have_bots = $2 WHERE id = $1 AND may_have_bots <> $2",
+        )
+        .bind(id)
+        .bind(may)
+        .execute(&mut *change)
+        .await?;
+        if changed.rows_affected() == 0 {
+            return Ok(Changed::Done);
+        }
+        let action = if may {
+            Action::BotsAllowed
+        } else {
+            Action::BotsNotAllowed
+        };
+        Entry::new(action)
+            .by(&by.username)
+            .about(&username)
+            .record(&mut *change)
+            .await?;
+        stop_without_access(&mut change).await?;
+        change.commit().await?;
+        self.hosts.sync_all();
+        Ok(Changed::Done)
+    }
+
     /// Removes a person along with their sign-ins, access and sandboxes.
     pub async fn remove(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Changed> {
         let mut change = self.pool.begin().await?;
@@ -253,6 +291,21 @@ impl People {
             id,
         )
         .await?;
+        let bots = names(
+            &mut change,
+            "SELECT name FROM bots WHERE owner_id = $1 ORDER BY lower(name)",
+            id,
+        )
+        .await?;
+        // Someone else may get this username, and call a bot the same.
+        sqlx::query(
+            "UPDATE users u
+             SET username = format('%s (bot without an owner, %s)', b.name, left(b.id::text, 8))
+             FROM bots b WHERE b.id = u.id AND owner_id = $1",
+        )
+        .bind(id)
+        .execute(&mut *change)
+        .await?;
         // Before their sandboxes and sessions, like everywhere else.
         sqlx::query(
             "SELECT 1 FROM hosts WHERE id IN (
@@ -274,6 +327,9 @@ impl People {
         if administrator && !stays_managed(&mut change, managed).await? {
             return Ok(Changed::LastAdministrator);
         }
+        if !bots.is_empty() {
+            stop_without_access(&mut change).await?;
+        }
         let role = if administrator { "Administrator" } else { "" };
         Entry::new(Action::PersonRemoved)
             .by(&by.username)
@@ -283,6 +339,7 @@ impl People {
                 listed("Groups", &groups),
                 listed("Machines", &machines),
                 listed("Model servers, which stay", &model_servers),
+                listed("Bots, which stay but can't work", &bots),
                 sandboxes,
             ]))
             .record(&mut *change)
