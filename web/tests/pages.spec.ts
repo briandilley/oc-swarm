@@ -2745,7 +2745,8 @@ test("Riley approves a plan for two agents, and ends it", async () => {
   await expect(riley.getByRole("alert")).toContainText("This plan was just changed", { timeout: 10_000 })
   await expect(approve).toBeDisabled()
   await expect(parser.getByText("The parser is **fixed**. <img src=x>⟨U+202E⟩⟨U+200B⟩", { exact: true })).toBeVisible()
-  await expect(parser.getByRole("img")).toHaveCount(0)
+  // By its element, because the arrow of a list counts as a picture too.
+  await expect(parser.locator("img")).toHaveCount(0)
   await expect(parser.getByText("test-model from “Work”")).toBeVisible()
   await expect(approve).toBeEnabled()
   await riley.screenshot({ path: "test-results/plan.png", fullPage: true })
