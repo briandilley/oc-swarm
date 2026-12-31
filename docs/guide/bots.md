@@ -315,6 +315,8 @@ If the page says that Slack doesn't accept a token, press **Change tokens**. Ans
 If something is missing later, such as an AI connection that you disconnected, the page shows it at the top. Everything else stays below, so you can still take
 people away.
 
+If the bot's machine is offline, a message waits about a minute for it, such as while the swarm is updated. After that, the thread hears that the bot can't begin.
+
 After an outage of the server, Slack may not send again what people wrote meanwhile. They can just write again.
 
 If the swarm [loses its encryption key](backups.md#if-you-lose-the-encryption-key), enter both tokens again at the top of the bot's page, and then add its AI connection again. Under **GitHub**, press

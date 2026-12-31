@@ -1228,6 +1228,11 @@ async fn a_machine_that_opens_up_stops_its_agents() {
     let row = format!(
         "SELECT string_agg(without_asking || ' ' || xmin, '') FROM sessions WHERE {of_bot}"
     );
+    // Its end is noted a little later than the thread hears of it.
+    let ended = format!("sessions WHERE NOT (stopping OR working OR helping) AND {of_bot}");
+    while database.count(&ended).await != "1" {
+        sleep(Duration::from_millis(50)).await;
+    }
     let before = database.text(&row).await;
     assert!(before.starts_with("false"), "{before}");
     sleep(Duration::from_secs(8)).await;
@@ -1247,6 +1252,37 @@ async fn a_machine_that_opens_up_stops_its_agents() {
     assert!(states[3].contains(OWNER_KNOWS), "{states:?}");
     bot.trouble("run directly on").await;
     assert_eq!(bot.slack.answers(GENERAL, &thread).len(), 1);
+}
+
+#[tokio::test]
+async fn a_message_waits_a_little_for_a_machine_that_is_away() {
+    let server = [("SWARM_TEST_BOT_PATIENCE", "25")];
+    let mut bot = Bot::with(&[], &server).await.set_up().await;
+    let offline = async |bot: &mut Bot| {
+        let home = &mut bot.place.home;
+        home.kill_worker().await;
+        home.alex.wait_until_online(&home.host, false).await;
+    };
+    offline(&mut bot).await;
+    let thread = bot.asks("say: One");
+    // Long enough for the first try.
+    sleep(Duration::from_secs(3)).await;
+    bot.place.home.start_worker_again().await;
+    assert_eq!(bot.answers(&thread, 1).await, ["One"]);
+    bot.is_done(&thread).await;
+    let states = bot.slack.states(GENERAL, &thread);
+    assert!(
+        !states.iter().any(|one| one.contains(OWNER_KNOWS)),
+        "{states:?}"
+    );
+
+    // If it stays away, the thread hears that.
+    offline(&mut bot).await;
+    let thread = bot.asks("say: Two");
+    bot.slack
+        .wait_for_state(GENERAL, &thread, OWNER_KNOWS)
+        .await;
+    bot.trouble("offline").await;
 }
 
 #[tokio::test]

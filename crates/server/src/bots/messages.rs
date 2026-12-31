@@ -41,11 +41,29 @@ const MOST_NAMED: usize = 100;
 /// After that, the thread hears that nobody works on it.
 const TRY_FOR: Duration = Duration::from_secs(10 * 60);
 
+/// How long a message waits for a machine that is offline. It comes back later than the bot after a restart of the
+/// server, and a host is away for a moment while it is updated.
+const WAIT_FOR_MACHINE: Duration = Duration::from_secs(60);
+
 /// When to try again with what waits in a thread.
 pub(super) struct Later {
     tried: usize,
     since: Instant,
     next: Instant,
+    /// Since when the bot's machine is offline, as far as this server knows.
+    machine_away: Option<Instant>,
+}
+
+impl Later {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            tried: 0,
+            since: now,
+            next: now,
+            machine_away: None,
+        }
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -196,11 +214,7 @@ impl Bots {
         }
         let now = Instant::now();
         let mut later = self.later();
-        let one = later.entry(place.clone()).or_insert(Later {
-            tried: 0,
-            since: now,
-            next: now,
-        });
+        let one = later.entry(place.clone()).or_insert_with(Later::new);
         let last = TRY_AGAIN_AFTER.len() - 1;
         one.next = now + Duration::from_secs(TRY_AGAIN_AFTER[one.tried.min(last)]);
         one.tried += 1;
@@ -347,6 +361,9 @@ impl Bots {
                 return refused(&not.for_thread);
             }
         };
+        if self.may_come_back(place, machine).await? {
+            anyhow::bail!("its machine is offline");
+        }
         let session = self.session_in(place).await?;
         // The name of a new conversation, if its service needs one.
         let title = service.in_words(&bot.login, &one.text, &HashMap::new());
@@ -439,6 +456,26 @@ impl Bots {
                 ))
             }
         }
+    }
+
+    /// Whether the machine for a message is offline, but not for as long as somebody has to hear that.
+    async fn may_come_back(&self, place: &Place, machine: Uuid) -> sqlx::Result<bool> {
+        let host: Option<Uuid> = sqlx::query_scalar("SELECT host_id FROM machines WHERE id = $1")
+            .bind(machine)
+            .fetch_optional(&self.pool)
+            .await?;
+        let is_there = host.is_none_or(|host| self.hosts().is_online(host));
+        let mut later = self.later();
+        if is_there {
+            if let Some(one) = later.get_mut(place) {
+                one.machine_away = None;
+            }
+            return Ok(false);
+        }
+        // Since this server found that out, because it may have been away itself.
+        let one = later.entry(place.clone()).or_insert_with(Later::new);
+        let since = one.machine_away.get_or_insert_with(Instant::now);
+        Ok(since.elapsed() < WAIT_FOR_MACHINE.min(try_for()))
     }
 
     /// Whether a bot can work in a thread right now, and with what.
