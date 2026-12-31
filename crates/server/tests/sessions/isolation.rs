@@ -391,6 +391,13 @@ impl Work {
         let port = json!({ "port": 3000 });
         let preview = done(by.post(&format!("{sandbox}/previews"), port.clone()).await).await;
         ids.insert("preview", text(&preview["id"]));
+        done(
+            by.post(&format!("{sandbox}/shared-previews"), port.clone())
+                .await,
+        )
+        .await;
+        let shared = by.json("/shared-previews").await;
+        ids.insert("share", text(&shared[0]["id"]));
 
         let device = sign_in_device(by, &format!("{word} phone")).await;
         let forwards = format!("POST /api/device{sandbox}/forwards");
@@ -789,6 +796,8 @@ async fn still_works(work: &mut Work) {
     );
     let previews = by.json("/previews").await.to_string();
     assert!(previews.contains(&work.ids["preview"]), "{previews}");
+    let shared = by.json("/shared-previews").await.to_string();
+    assert!(shared.contains(&work.ids["share"]), "{shared}");
     for route in [
         "GET /api/device/forwards/{forward}/connection",
         "GET /api/sandboxes/{sandbox}/downloads/{download}",

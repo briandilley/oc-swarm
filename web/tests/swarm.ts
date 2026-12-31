@@ -222,6 +222,13 @@ export class Swarm {
     }
   }
 
+  /** Tells the script that sets up an image right now, which waits for this file. */
+  letScriptGoOn() {
+    const filters = [`label=swarm.host=${this.host}`, "label=swarm.setting-up"].flatMap((one) => ["--filter", one])
+    const script = execFileSync("docker", ["ps", "-q", ...filters], { encoding: "utf8" }).trim()
+    execFileSync("docker", ["exec", "-u", "0", script, "touch", "/go-on"])
+  }
+
   /** Has the next virtual machine stand still as it starts, like on a very busy host.
    * Returns once it does. The function it returns lets it go on. */
   async holdNextVirtualMachine() {

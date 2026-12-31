@@ -1117,6 +1117,7 @@ test("Alex has an image set up with a script", async () => {
   const settings = alex.getByRole("region", { name: "Settings" })
   const change = async (script: string) => {
     await press(alex, "Set up sandboxes")
+    await expect(dialog(alex)).toContainText("Existing ones keep their image and settings until someone resets them.")
     await dialog(alex).getByLabel("Image").fill("alpine:3.20")
     await fill(alex, "Script", script, "Save", "textbox")
     await expect(dialog(alex)).toHaveCount(0)
@@ -1129,15 +1130,23 @@ test("Alex has an image set up with a script", async () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
     if (size) await page.setViewportSize(size)
   }
-  await change("echo of-the-script; echo made > /made")
+  // The page may take a while to ask again, so the script waits for this test. Without those files, no program knows whom to
+  // trust, like in Debian's own image.
+  const certificates = "/etc/ssl/cert.pem /etc/ssl/certs/ca-certificates.crt"
+  await change(`echo of-the-script; until [ -e /go-on ]; do sleep 0.2; done; rm -f /go-on ${certificates}; echo made > /made`)
   await expect(settings.getByText("The host sets it up once you choose a network.")).toBeVisible()
   await press(alex, "Choose network")
   await dialog(alex).getByRole("radio", { name: "Through the proxy" }).check()
   await dialog(alex).getByRole("button", { name: "Save" }).click()
-  await expect(settings.getByText(/^Ready since .*\. That took \d+ s, and it has \d+/)).toBeVisible({ timeout: 90_000 })
+  const ready = settings.getByText(/^Ready since .*\. That took \d+ s, and it has \d+/)
+  await expect(settings.getByText(/^Its script runs since .*\. That can take several minutes\. New sandboxes wait for that\.$/)).toBeVisible({ timeout: 90_000 })
+  await alex.screenshot({ path: "test-results/image-running.png", fullPage: true })
+  swarm.letScriptGoOn()
+  await expect(ready).toBeVisible({ timeout: 90_000 })
   // Alpine has no Git, which most sessions need.
-  const noGit = settings.getByRole("alert").filter({ hasText: "This image has no git" })
-  await expect(noGit).toContainText("Sessions can't clone repositories or show changes without git.")
+  const missing = settings.getByRole("alert").filter({ hasText: "This image has no git and no ca-certificates" })
+  await expect(missing).toContainText("Sessions can't clone repositories or show changes without git.")
+  await expect(missing).toContainText("Most programs can't connect to anything with HTTPS without ca-certificates. Add both in the script.")
   await alex.screenshot({ path: "test-results/image-ready.png", fullPage: true })
 
   // The script counts for new sandboxes, and a failed one leaves the last image that worked.
@@ -1184,32 +1193,73 @@ test("Alex has an image set up with a script", async () => {
 
   // Run again helps if only something outside was broken.
   await press(alex, "Set up the image again")
+  await expect(dialog(alex)).toContainText("Existing ones stay as they are until someone resets them.")
   await alex.waitForTimeout(400)
   await alex.screenshot({ path: "test-results/image-again.png" })
   await dialog(alex).getByRole("button", { name: "Run again" }).click()
   await expect(failed).toBeVisible({ timeout: 90_000 })
 
-  // After an update that brought another standard script.
+  // The page asks again all the time, and then shows this instead. What it changes goes to the server.
   const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\/[^/]+$/.test(url.pathname)
-  await alex.route(isMachine, async (route) => {
-    const response = await route.fetch()
-    const machine = await response.json()
-    const script = "set -e\napt-get update\napt-get install -y git"
-    const progress = { ...machine.setup?.progress, state: "ready", problem: "", output: "", missing: [] }
-    const setup = { ...machine.setup, script, usesEarlier: false, standardChanged: true, standard: { image: "debian:13", script: `${script} jq` }, progress }
-    await route.fulfill({ response, json: { ...machine, setup } })
-  })
-  await alex.reload()
+  const showAs = async (setup: object, image?: string) => {
+    await alex.unrouteAll({ behavior: "ignoreErrors" })
+    await alex.route(isMachine, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback()
+      const response = await route.fetch()
+      const machine = await response.json()
+      await route.fulfill({ response, json: { ...machine, image: image ?? machine.image, setup: { ...machine.setup, usesEarlier: false, ...setup } } })
+    })
+    await alex.reload()
+  }
+  // These are over too soon here.
+  const progress = { state: "ready", since: new Date().toISOString(), problem: "", output: "", madeAt: null, seconds: null, sizeBytes: null, missing: null }
+  const madeBefore = { madeAt: progress.since, seconds: 5, sizeBytes: 9_000_000, missing: [] }
+  const [first, again] = ["New sandboxes wait for that.", "Until then, new sandboxes get the one from before."]
+  for (const [state, words] of [
+    ["waiting", /^Waits to be set up\. /],
+    ["downloading", /^The host downloads it since .+\. /],
+    ["running", /^Its script runs since .+\. That can take several minutes\. /],
+    ["saving", /^The host saves what the script added\. /],
+  ] as const) {
+    await showAs({ progress: { ...progress, state } })
+    await expect(settings.getByText(words)).toContainText(first)
+    await showAs({ progress: { ...progress, ...madeBefore, state } })
+    await expect(settings.getByText(words)).toContainText(again)
+  }
+
+  // After an update that brought another standard script.
+  const script = "set -e\napt-get update\napt-get install -y git"
+  await showAs({ script, standardChanged: true, standard: { image: "debian:13", script: `${script} jq` }, progress: { ...progress, ...madeBefore } })
   const changed = settings.getByRole("alert").filter({ hasText: "The standard script has changed since" })
   await changed.getByRole("button", { name: "Show the difference" }).click()
   await expect(changed.getByRole("region", { name: "The difference" })).toHaveText("  set -e\n  apt-get update\n- apt-get install -y git\n+ apt-get install -y git jq")
   await alex.waitForTimeout(400)
   await alex.screenshot({ path: "test-results/image-standard-changed.png", fullPage: true })
   await onPhone(alex, "image-standard-changed")
-  // The page asks again all the time.
-  await alex.unrouteAll({ behavior: "ignoreErrors" })
 
+  // A machine from before scripts, with the image that hosts got then. The real standard setup would download much.
+  await showAs({ script: "", standard: { image: "alpine:3.20", script: "echo made by the standard > /made" }, progress: { ...progress, ...madeBefore } }, "swarm-tools")
+  const old = settings.getByRole("alert").filter({ hasText: "There is a newer setup" })
+  await expect(old).toContainText("The swarm doesn't update the image swarm-tools any more.")
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/image-from-before.png", fullPage: true })
+  await onPhone(alex, "image-from-before")
+  await choose(old, "Use the standard setup")
+  await expect(dialog(alex)).toContainText("Existing sandboxes stay as they are until someone resets them.")
+  await choose(dialog(alex), "Use the standard setup")
+  await expect(dialog(alex)).toHaveCount(0)
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
   await alex.reload()
+  await expect(ready).toBeVisible({ timeout: 90_000 })
+  await expect(settings.getByText("Docker, alpine:3.20.")).toBeVisible()
+  await expect(old).toHaveCount(0)
+  // Now only Git is missing.
+  await expect(settings.getByRole("alert").filter({ hasText: "This image has no git" })).toContainText("Add it in the script.")
+  await press(alex, "Set up sandboxes")
+  await expect(dialog(alex).getByRole("textbox", { name: "Script" })).toHaveValue(/^echo made by the standard > \/made\s*$/)
+  await alex.keyboard.press("Escape")
+  await expect(dialog(alex)).toHaveCount(0)
+
   await settings.getByRole("button", { name: "Remove", exact: true }).click()
   await dialog(alex).getByRole("button", { name: "Remove" }).click()
   await expect(alex.getByRole("link", { name: "With tools" })).toHaveCount(0)
@@ -3281,7 +3331,7 @@ test("Riley uses their own Claude plan", async () => {
   test.setTimeout(240_000)
   await go(alex, "Hosts")
   await alex.getByRole("link", { name: "Home server" }).click()
-  await expect(alex.getByText("Online")).toBeVisible({ timeout: 60_000 })
+  await expect(alex.getByText("Online", { exact: true })).toBeVisible({ timeout: 60_000 })
   // Administrators don't decide about it. They only read how much memory it needs.
   await expect(alex.getByRole("region", { name: "Settings" })).toBeVisible()
   await expect(alex.getByText("Claude")).toHaveCount(1)
@@ -3777,6 +3827,73 @@ test("Riley sees exactly what administrators see about their usage", async () =>
   await alex.goto("/hosts")
   await alex.getByRole("link", { name: "Home server" }).click()
   await alex.getByRole("link", { name: "Linux containers" }).click()
+})
+
+test("Alex sees all hosts on a map, or in a table", async () => {
+  await alex.goto("/hosts")
+  const map = alex.getByRole("list", { name: "Hosts", exact: true })
+  await expect(map.getByRole("link", { name: "Home server" })).toBeVisible()
+  await expect(map.getByText("Online", { exact: true })).toBeVisible()
+  await expect(alex.getByText("1 of 1 host online")).toBeVisible()
+  await expect(map.getByRole("list", { name: "Machines on Home server" }).getByRole("link", { name: "Linux containers" })).toBeVisible()
+
+  // The page only asks who is there once Alex wants to know.
+  const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\//.test(url.pathname)
+  let asked = 0
+  await alex.route(isMachine, (route) => {
+    asked++
+    return route.fallback()
+  })
+  const people = alex.getByRole("list", { name: "People on Linux containers" })
+  await expect(people).toBeHidden()
+  expect(asked).toBe(0)
+  await press(alex, "People on Linux containers")
+  await expect(people.getByRole("link", { name: "riley", exact: true })).toBeVisible()
+  expect(asked).toBeGreaterThan(0)
+  await alex.screenshot({ path: "test-results/hosts-map.png", fullPage: true })
+
+  // Many people don't fill the page. Nothing tells who of them works right now, not even their order or a color.
+  await alex.route(isMachine, async (route) => {
+    const response = await route.fetch()
+    const machine = await response.json()
+    const many = Array.from({ length: 12 }, (_, n) => ({ ...machine.people[0], id: `${n}`, username: `person-${n}`, takenSandboxes: n, takenRunning: n, access: n < 11 }))
+    await route.fulfill({ response, json: { ...machine, people: many } })
+  })
+  await expect(people.getByRole("link")).toHaveText(Array.from({ length: 8 }, (_, n) => `person-${n}`), { timeout: 15_000 })
+  await people.getByRole("button", { name: "Show 4 more" }).click()
+  await expect(people.getByRole("link")).toHaveCount(12)
+  await expect(people.getByRole("listitem")).toHaveText(Array.from({ length: 12 }, (_, n) => (n < 11 ? `person-${n}` : "person-11No access")))
+  const colors = await people.getByRole("link").evaluateAll((links) => links.map((link) => getComputedStyle(link.parentElement!).borderLeftColor))
+  expect(new Set(colors).size).toBe(1)
+  // Everything fits on a phone.
+  await alex.setViewportSize({ width: 375, height: 700 })
+  await expect(alex.getByRole("navigation")).not.toBeInViewport()
+  await alex.screenshot({ path: "test-results/hosts-map-phone.png", fullPage: true })
+  expect(await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await alex.setViewportSize({ width: 1280, height: 720 })
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
+
+  // Nobody knows what runs on a host without a connection.
+  const isHosts = (url: URL) => url.pathname === "/api/hosts"
+  await alex.route(isHosts, async (route) => {
+    const response = await route.fetch()
+    const [host] = await response.json()
+    const machines = host.machines.map((machine: object) => ({ ...machine, taken: { sandboxes: 3, running: 2, cpuMillis: 0, memoryMb: 0, storageBytes: null } }))
+    await route.fulfill({ response, json: [{ ...host, online: false, usage: null, machines }] })
+  })
+  await expect(map.getByText("Offline", { exact: true })).toBeVisible({ timeout: 15_000 })
+  await expect(map.getByText("3 sandboxes", { exact: true }).first()).toBeVisible()
+  await expect(map.getByText("2 of 3 sandboxes running")).toHaveCount(0)
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
+
+  // The browser remembers the choice.
+  await alex.getByText("Table", { exact: true }).click()
+  await expect(alex.getByRole("columnheader", { name: "Disk" })).toBeVisible()
+  await expect(map).toBeHidden()
+  await alex.reload()
+  await expect(alex.getByRole("columnheader", { name: "Disk" })).toBeVisible()
+  await alex.getByText("Map", { exact: true }).click()
+  await expect(map).toBeVisible()
 })
 
 test("Alex opens the server after a restore", async () => {

@@ -17,7 +17,10 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::{delegations::fail_without_access, plans::sign_out_without_access, sessions::Author};
+use crate::{
+    delegations::fail_without_access, plans::sign_out_without_access, sessions::Author,
+    shared_previews,
+};
 
 /// For a change of sessions `s` whose agents stop or may have stopped. Notes what ends along with
 /// them, those that they wait for first. `by` is where the statement has the [`Because`].
@@ -156,6 +159,7 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
     .execute(&mut *change)
     .await?;
     fail_without_access(change).await?;
+    shared_previews::end_without_access(change).await?;
     sign_out_without_access(change).await
 }
 
