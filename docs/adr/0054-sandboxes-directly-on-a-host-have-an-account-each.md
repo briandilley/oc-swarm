@@ -8,7 +8,7 @@ first. The [prototype](../research/directly-on-the-host.md) shows what we tried 
 because two sandboxes of one person can belong to different projects and hold different logins. And
 never the account of whoever owns the computer, whose files, keys and logins agents could then read.
 
-It is another backend ([ADR 0007](0007-one-sandbox-backend-interface.md)). Sessions, terminals, files, ports
+It is another backend ([ADR 0007](0007-generic-sandbox-backends.md)). Sessions, terminals, files, ports
 and logins for Git work as with the others, and the same tests run on it.
 
 ## Why a program with root rights

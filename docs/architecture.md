@@ -784,18 +784,19 @@ sequenceDiagram
   hosts and everything after that. See
   [ADR 0051](adr/0051-the-server-starts-the-agents-of-a-plan.md).
 
-## How the bot in Slack works
+## How bots work
 
 ```mermaid
 sequenceDiagram
-  participant S as Slack
+  participant S as Slack, or another service
   participant V as Server
   participant A as The bot's agent daemon
-  V->>S: opens a WebSocket (Socket Mode)
+  V->>S: opens a WebSocket for each bot
   S->>V: a message in a channel
   V->>V: saves it, if it is for the bot
   V->>S: confirms it
-  V->>S: asks who is in the channel
+  V->>S: asks who wrote it
+  V->>V: may they talk to this bot, right now?
   V->>S: posts "Getting ready…"
   V->>A: a new session, or a prompt for the thread's session
   A->>V: entries of the history, and questions
@@ -804,23 +805,38 @@ sequenceDiagram
   V->>S: posts the answer, then "Done."
 ```
 
-The bot is a row in `users` that nobody can sign in as. `slack_threads` says which session a thread has, which message shows its state, and
-up to which entry of the history the thread has heard everything. `slack_messages` holds what waits for a session. These loops in `slack/` work on
-the tables:
+Each bot is a row in `users` that nobody can sign in as, and a row in `bots` that says whose it is and what they chose. `bot_guests` has who may talk to it besides its owner. `bot_threads` says which session a thread has,
+which message shows its state, and up to which entry of the history the thread has heard everything. `bot_messages` holds what waits for a session. Three views decide what goes on: `working_bots` has the bots that
+may work at all, `runners` the machines that they can use, and `closed_bot_threads` the threads whose work has to end.
 
-- `socket.rs` keeps the connection, and saves what arrives.
+```mermaid
+flowchart LR
+  slack["bots/slack/<br/>one module for each service"] -->|"what happened"| ears["ears.rs<br/>saves it"]
+  ears --> messages["messages.rs<br/>gives it to agents"]
+  messages --> sessions["Sessions, like<br/>those of people"]
+  sessions --> threads["threads.rs<br/>posts answers"]
+  threads -->|"what to post"| slack
+  guests["guests.rs<br/>who may talk"] --> messages
+```
+
+- `service.rs` is the interface to a service such as Slack. Nothing outside of `slack.rs` and `slack/` knows how Slack works.
+- `ears.rs` keeps one connection for each bot, and saves what arrives. A code from the bot's page goes to `owner.rs`.
+- `guests.rs` decides who may talk to a bot, for each message and each click.
 - `messages.rs` takes what waits. Messages in a thread go one after the other, and threads don't wait for each other.
 - `threads.rs` follows the history and posts answers.
-- `questions.rs` decides which commands someone has to allow, asks the thread, and answers with the first click. `slack_questions` has the messages of what waits.
-- `code.rs` has the bot's app at GitHub, the tools `open_repository`, `pull_request` and `merge_pull_request`, and what `git` in the bot's sandboxes may do.
-- `merging.rs` asks a thread before each merge, and merges after the click. `slack_merges` has what waits, each for one commit, and the last answer.
-- `limits.rs` has the daily limits and the settings of single channels. `slack_settings` has those, also of channels that are off. The view `slack_rules` says what counts in each channel, and `slack_today` what it used. `slack_spent` keeps the
-  tokens of deleted sessions and which warnings a channel heard.
+- `questions.rs` asks the thread about commands, and answers with the first click. `bot_questions` has the messages of what waits. If nobody has to be asked, sessions of a bot [work without
+  asking](adr/0074-the-server-answers-for-agents-that-work-without-asking.md) like those of people.
+- `code.rs` has a bot's app at GitHub, the tools `open_repository`, `pull_request` and `merge_pull_request`, and what `git` in its sandboxes may do.
+- `merging.rs` asks a thread before each merge, and merges after the click. `bot_merges` has what waits, each for one commit, and the last answer.
+- `limits.rs` has the daily limits. The view `bot_today` says what each bot and channel used. `bot_spent` keeps the tokens of deleted sessions and which warnings a thread heard.
+- `plans.rs` keeps an owner's own Claude or ChatGPT plan away from everyone else.
 - `files.rs` fetches what people attach, and gives it to the next prompt like any [file of a prompt](adr/0032-files-of-a-prompt-wait-on-the-server.md).
-- `watch.rs` ends work in channels that are off, have a guest or used up their tokens, and allows what needs nobody. That asks nothing of Slack, so it goes on while Slack is slow.
-  Another loop there looks who is in a channel after someone joined, and deletes sandboxes that nobody used for 7 days.
+- `watch.rs` ends work that may not go on any more. That asks nothing of any service, so it goes on while one is slow. Another loop there deletes sandboxes that nobody used for 7 days.
+- `settings.rs` is what the owner sees and changes, and `administrators.rs` the little that administrators do.
 
-All of them read the tables again every few seconds. So a restart loses nothing, and what the loops tell each other in memory only makes them faster. On a server without a bot, they wait in `presence.rs` until there is one.
+On the web, everything about a bot is below `/bots/{bot}`. Those routes ask for a `Mine`, which only `Bots::mine` makes, and only for the owner.
+
+All loops read the tables again every few seconds. So a restart loses nothing, and what the loops tell each other in memory only makes them faster. On a server without bots, they wait in `presence.rs` until there is one.
 Whoever handles or shows a thread holds its lock in memory, because there is one server. Stopping an agent doesn't wait for it. None works while the server is closed after a restore.
 
 ```mermaid
@@ -831,7 +847,7 @@ sequenceDiagram
   participant V as Server
   participant H as GitHub
   A->>V: open_repository, a tool that the server answers
-  V->>V: is it one of the channel's? Notes the thread's branch in slack_work
+  V->>V: is it one of the bot's? Notes the thread's branch in bot_work
   V->>G: runs open.sh, which clones
   G->>W: http://127.0.0.1:3129/git/owner/name
   W->>V: the same, with the ID of the sandbox
@@ -843,15 +859,14 @@ sequenceDiagram
   A->>V: pull_request
   V->>H: opens it, or changes the one that is there
   A->>V: merge_pull_request
-  V->>V: asks the thread, and notes the commit in slack_merges
+  V->>V: asks the thread, and notes the commit in bot_merges
   V->>H: merges that commit, once someone pressed Merge
 ```
 
 The way of `git` is the one of [shared models](#how-models-are-shared), so every worker that knows those also passes this on. With an older one, `open_repository` says that it is too old. The worker says which sandbox asks, and a host can only do that for its own.
 
-See [ADR 0079](adr/0079-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md), for the questions [ADR 0080](adr/0080-people-in-slack-answer-what-its-agents-ask.md), and
-for repositories [ADR 0081](adr/0081-the-server-passes-on-git-for-the-bot-in-slack.md), for limits [ADR 0082](adr/0082-usage-limits-the-bot-in-slack.md),
-and for merging [ADR 0083](adr/0083-the-server-merges-for-the-bot-in-slack.md).
+See [ADR 0079](adr/0079-a-bot-belongs-to-a-person.md), for the questions [ADR 0080](adr/0080-threads-answer-what-the-agents-of-a-bot-ask.md), for repositories
+[ADR 0081](adr/0081-the-server-passes-on-git-for-bots.md), for limits [ADR 0082](adr/0082-usage-limits-bots.md), and for merging [ADR 0083](adr/0083-the-server-merges-for-bots.md).
 
 ## How a preview travels
 
@@ -1174,11 +1189,11 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [The server starts the agents of a plan, after one approval](adr/0051-the-server-starts-the-agents-of-a-plan.md)
 - [Hosts bring back sessions that are newer than a backup](adr/0044-hosts-bring-back-newer-sessions.md)
 - [Unused personal sandboxes sleep](adr/0045-unused-sandboxes-sleep.md)
-- [A bot in Slack is a user that nobody signs in as](adr/0079-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md)
-- [People in Slack answer what its agents ask](adr/0080-people-in-slack-answer-what-its-agents-ask.md)
-- [The server passes on Git for the bot in Slack](adr/0081-the-server-passes-on-git-for-the-bot-in-slack.md)
-- [Usage limits the bot in Slack](adr/0082-usage-limits-the-bot-in-slack.md)
-- [The server merges for the bot in Slack](adr/0083-the-server-merges-for-the-bot-in-slack.md)
+- [A bot belongs to a person](adr/0079-a-bot-belongs-to-a-person.md)
+- [Threads answer what the agents of a bot ask](adr/0080-threads-answer-what-the-agents-of-a-bot-ask.md)
+- [The server passes on Git for bots](adr/0081-the-server-passes-on-git-for-bots.md)
+- [Usage limits bots](adr/0082-usage-limits-bots.md)
+- [The server merges for bots](adr/0083-the-server-merges-for-bots.md)
 - [Hosts fetch the agent daemon from the server](adr/0055-hosts-fetch-the-agent-daemon-from-the-server.md)
 - [An agent daemon changes when nobody's work is lost](adr/0059-an-agent-daemon-changes-when-nobodys-work-is-lost.md)
 - [Other OpenCode versions are built beside the server, without a network](adr/0062-other-opencode-versions-are-built-beside-the-server.md)

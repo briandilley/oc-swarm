@@ -6,10 +6,12 @@ People use their own AI accounts and share computing capacity.
 
 ### Identity and access
 
-**User**: A person with an individual identity on the platform. The **Slack bot** counts as one too.
+**User**: A person with an individual identity on the platform. A **Bot** counts as one too.
 _Avoid_: Account, client
 
-**Slack bot**: A **User** that is no person and that nobody can sign in as. People in Slack give it work, and an **Administrator** chooses what it uses. Each thread in Slack has one **Session** at a time, which belongs to everyone in its channel.
+**Bot**: A **User** that is no person and that nobody can sign in as. It belongs to one person, its **owner**, who chooses what it uses and who may give it work in a chat such as Slack. Each thread there has one **Session** at a time, which belongs to the bot.
+
+**Guest** (of a bot): Someone whom a bot's owner lets give it work, by name, by a channel or by a role. They need no account here. A guest of a Slack workspace is something else, and can't be one.
 _Avoid_: Swarm Tag (a working title), service account
 
 **Sign-in**: One browser, **Device** or **Phone** where a **User** is signed in. They can end it from any browser.

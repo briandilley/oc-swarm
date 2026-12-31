@@ -29,7 +29,7 @@ using OpenCode on personal computers and a shared pool of machines. See the
   address only as "Other service". Everyone sees on their own usage page exactly what
   administrators see about them.
 - Never limit anyone by these numbers, because they come from people's own agent daemons.
-  Only the bot in Slack has a limit, because its daemons belong to nobody.
+  Only bots have limits, because nobody controls their daemons.
 - Administrators cannot start, resume, or retry work as another user, use another
   user's AI or Git connections, or reveal stored credentials through the application.
   The deployment trusts host administrators with root access.

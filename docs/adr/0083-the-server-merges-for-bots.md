@@ -1,18 +1,18 @@
-# The server merges for the bot in Slack
+# The server merges for bots
 
-Some teams want to finish small changes in the thread. So an administrator can choose **Merge too**, for the bot or for one channel. It is off at first.
+Some teams want to finish small changes in the thread. So the owner of a [bot](0079-a-bot-belongs-to-a-person.md) can choose **Merge too**. It is off at first.
 The whole design is in [its own document](../research/slack-bot.md).
 
-**The agent asks with a tool, `merge_pull_request`, and the server does it.** Nothing about [how Git travels](0081-the-server-passes-on-git-for-the-bot-in-slack.md) changes: The
+**The agent asks with a tool, `merge_pull_request`, and the server does it.** Nothing about [how Git travels](0081-the-server-passes-on-git-for-bots.md) changes: The
 sandbox has no login, and a push only goes to the thread's own branch. Only the server ever has the login that can merge, for one repository.
 
-**The agent only names the repository.** Which pull request that is comes from `slack_work`, where the server noted it. At GitHub, it also has to be open, and from the thread's
+**The agent only names the repository.** Which pull request that is comes from `bot_work`, where the server noted it. At GitHub, it also has to be open, and from the thread's
 branch in the same repository, into the main branch.
 
 **Someone in the thread presses a button before each merge,** whatever is chosen for commands, and also if they just asked for it in words. What an agent reads could otherwise trick it into
-a merge. Those who can allow commands can answer. The question comes from the server and not from the daemon, because nobody should be able to turn it off, or allow it for a whole thread.
+a merge. Only the owner can answer, until they let others do it too. The question comes from the server and not from the daemon, because nobody should be able to turn it off, or allow it for a whole thread.
 
-**A yes is for what the question shows: one commit, a title and a branch that it goes into.** `slack_merges` keeps all three. GitHub gets the commit with the merge, so nothing that is
+**A yes is for what the question shows: one commit, a title and a branch that it goes into.** `bot_merges` keeps all three. GitHub gets the commit with the merge, so nothing that is
 pushed later gets in. If the title or the branch changed, nothing is merged. A new question replaces the one before.
 
 **The server writes the message of the merge.** It has the title that people saw, and nothing else from the agent. Otherwise an agent's text would be in the history of the main branch without
@@ -24,8 +24,8 @@ after an answer, or an hour after a question that nobody answered. That one may 
 **The agent doesn't wait for the answer.** People may take a day, and a waiting agent would hold a place of the bot. So it only hears that the thread was asked. The thread hears how it ended,
 from the server.
 
-**The server looks at the settings again right before each try.** Ending a draft takes a moment, and GitHub refuses until it has looked at the pull request again. An
-administrator can take the permission back until then.
+**The server looks at the settings again right before each try.** Ending a draft takes a moment, and GitHub refuses until it has looked at the pull request again. The
+owner can take the permission back until then.
 
 **GitHub's rules decide the rest.** Reviews and checks are set up there already, and the bot's app follows them like anyone. We don't look at checks ourselves, because
 we can't know which ones matter. The server only reads which ways to merge the rules allow, because GitHub refuses the others. Whoever presses the button may not have read the code, or may have no access

@@ -23,6 +23,19 @@ there stop.
 run at once, and how many agents can work in one sandbox. For single people, you can choose other numbers. If there is no
 room, prompts wait for their turn.
 
+## Let someone have bots
+
+With a [bot](bots.md), people in Slack who have no account here can have agents work on someone's machines, if that person lets them. So nobody can have one at first.
+Open someone's page under **People**, and press **Give** next to "Bots". That also goes for yourself. **Take away** stops all bots of that person at once. They keep their settings, and
+can work again later.
+
+**People** > **All bots** shows every bot with its owner, its machine and what it used, but never what it is told or where it answers. There, you can stop a single bot or delete it.
+
+- **A bot can only do what its owner can.** It only works on machines that its owner may use, and only if they connect through the proxy and don't
+  run sandboxes directly on the host. Its sandboxes count toward its owner's limits.
+- **Each bot that works takes about 1 GB of memory** on the host for its agents, besides its sandboxes, and none after 15 minutes without work. If you add up the memory of a host, count them too.
+- **If you remove someone,** their bots stop, and nobody can have them work again. You can only delete them.
+
 ## See what is used
 
 **Usage** shows each person what their own agents used in the last 7, 30 or 90 days: tokens, an estimated cost, and time.
