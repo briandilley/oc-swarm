@@ -35,7 +35,8 @@ export type Status = {
   backupMadeAt: string | null
   /** Which version of the swarm the server is. Missing until someone is signed in. */
   version?: string
-  user: { username: string; administrator: boolean; mayAddModels: boolean } | null
+  /** `bots` says whether they may have some, or have one. */
+  user: { username: string; administrator: boolean; mayAddModels: boolean; bots: boolean } | null
 }
 /** `computer` is the same for all of the person's machines on one host. `direct` says whether new sandboxes there run
  * directly on the host. */
@@ -549,6 +550,66 @@ export type ClaudePlan = {
   problem: string | null
   limitedUntil: string | null
 }
+export type BotService = "slack" | "discord"
+/** How a bot is right now. */
+type BotState = {
+  connected: boolean
+  /** Why it can't connect. */
+  problem: string | null
+  /** What went wrong last, which its threads don't hear. */
+  trouble: string | null
+  /** Why it may not work, if an administrator doesn't let it. */
+  turnedOff: string | null
+}
+/** One of the person's own bots. */
+export type BotListed = {
+  id: string
+  name: string
+  service: BotService
+  homeName: string
+  /** What its owner has to do next, before it can work. */
+  missing: "secrets" | "account" | "machine" | "model" | null
+  tokens: number
+} & BotState
+/** What someone may do besides giving a bot work. */
+export type BotRights = {
+  mayAllow: boolean
+  mayMerge: boolean
+  /** Only of a channel, like the next one. */
+  dailyTokens: number | null
+  ownRepositories: boolean
+}
+export type BotGuest = { kind: "person" | "channel" | "role"; id: string; name: string; tokens: number | null } & BotRights
+export type Bot = {
+  id: string
+  name: string
+  instructions: string
+  service: BotService
+  serviceName: string
+  /** The workspace that it is in. */
+  homeName: string
+  hasSecrets: boolean
+  secretFields: { name: string; label: string; begins: string }[]
+  /** What its service needs to make it. */
+  setup: unknown
+  ownerAccount: string | null
+  ownerAccountName: string
+  /** Who sent the code, until the owner says whether that was them. */
+  claim: { account: string; name: string } | null
+  machineId: string | null
+  machineProblem: string | null
+  machines: { id: string; name: string; problem: string | null }[]
+  aiConnectionId: string | null
+  model: string
+  commands: "always" | "listed" | "never"
+  allowedCommands: string[]
+  dailyTokens: number | null
+  tokens: number
+  guests: BotGuest[]
+} & BotState
+export type BotCode = { code: string; expiresAt: string }
+/** A channel, with what to know before it is added. */
+export type BotChannel = { id: string; name: string; problem: string | null; warnings: string[] }
 /** The person's own way to their repositories at a Git host. */
 export type GitConnection = {
   id: string

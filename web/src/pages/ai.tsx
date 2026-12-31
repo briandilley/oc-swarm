@@ -227,9 +227,9 @@ export function AccountState({ plan }: { plan: ChatgptPlan }) {
 }
 
 /** Signs out on one computer, or removes what nobody signed in to. `where` is set if the plan is on several. */
-function SignOutOfChatgpt({ plan, where }: { plan: ChatgptPlan; where: string }) {
+export function SignOutOfChatgpt({ plan, where, service = CHATGPT }: { plan: ChatgptPlan; where: string; service?: Service }) {
   const { name, signedIn } = plan
-  const signOut = useChange(() => request("DELETE", `/chatgpt-plans/${plan.id}${on(plan.machines[0]?.id)}`))
+  const signOut = useChange(() => request("DELETE", `${service.path}/${plan.id}${on(plan.machines[0]?.id)}`))
   return (
     <Button
       size="xs"
@@ -266,7 +266,7 @@ type PlanProps<One> = {
 }
 
 /** A plan with a line for each of the person's computers. */
-function Plan<One extends AnyPlan>({ service, plan, all, computers, state, end }: PlanProps<One>) {
+export function Plan<One extends AnyPlan>({ service, plan, all, computers, state, end }: PlanProps<One>) {
   const { id, name, logins } = plan
   // Nothing new begins with one that is on its way out.
   const without = logins.some(({ signingOut }) => !signingOut) ? computersWithout(plan, computers) : []
@@ -361,6 +361,9 @@ function MoreFor({ service, plan, all }: { service: Service; plan: PlanOf<AnyPla
   const signOut = useChange(() =>
     Promise.all(there.map(({ machines }) => request("DELETE", `${service.path}/${id}${on(machines[0]?.id)}`))),
   )
+  // Its owner names a bot's plan when they sign in.
+  const canRename = !service.bot
+  if (!canRename && !others.length && there.length < 2) return null
   return (
     <Menu position="bottom-start">
       <Menu.Target>
@@ -369,7 +372,7 @@ function MoreFor({ service, plan, all }: { service: Service; plan: PlanOf<AnyPla
         </Button>
       </Menu.Target>
       <Menu.Dropdown>
-        <Menu.Item onClick={() => rename(plan)}>Rename</Menu.Item>
+        {canRename && <Menu.Item onClick={() => rename(plan)}>Rename</Menu.Item>}
         {others.length > 0 && (
           <Menu.Item onClick={() => openForm(`Is ${name} the same account as another plan?`, <SameAccount {...{ service, plan, others }} />)}>
             Same account as another plan
@@ -386,7 +389,7 @@ function MoreFor({ service, plan, all }: { service: Service; plan: PlanOf<AnyPla
             onClick={() =>
               confirm({
                 title: `Sign out of ${name} everywhere?`,
-                text: `Agents that use it stop on all your computers, and what they were doing isn't finished. You can choose another AI connection for their sessions. This deletes your logins on ${inList(there.flatMap(({ machines }) => machines.map(({ name }) => name)))}${service === CLAUDE ? ", with everything else that Claude Code kept for them." : ", and ends them at OpenAI."}`,
+                text: `Agents that use it stop on all your computers, and what they were doing isn't finished. You can choose another AI connection for their sessions. This deletes your logins on ${inList(there.flatMap(({ machines }) => machines.map(({ name }) => name)))}${service.is === "claude" ? ", with everything else that Claude Code kept for them." : ", and ends them at OpenAI."}`,
                 action: "Sign out everywhere",
                 run: () => signOut.mutate(),
               })
@@ -443,7 +446,7 @@ function SameAccount({ service, plan, others }: { service: Service; plan: PlanOf
       </Radio.Group>
       <Text size="sm">
         They become one plan. Sessions, tasks and usage of both belong to it, and nothing stops.{" "}
-        {service === CLAUDE
+        {service.is === "claude"
           ? "We can't check this. Only go on if you signed in to both with the same Claude account."
           : "Your agents check first that it's the same account, which can take a minute. Both computers have to be online for that."}
       </Text>
@@ -569,8 +572,8 @@ export function PlanState({ plan }: { plan: ClaudePlan }) {
 export const machinesOf = (plan: { machines: { name: string }[] }) => inList(plan.machines.map(({ name }) => name))
 
 /** Signs out on one computer, or gives up a sign-in that has no login yet. `where` is set if the plan is on several. */
-export function SignOutOfClaude({ plan, where = "" }: { plan: ClaudePlan; where?: string }) {
-  const signOut = useChange(() => request("DELETE", `/claude-plans/${plan.id}${on(plan.machines[0]?.id)}`))
+export function SignOutOfClaude({ plan, where = "", service = CLAUDE }: { plan: ClaudePlan; where?: string; service?: Service }) {
+  const signOut = useChange(() => request("DELETE", `${service.path}/${plan.id}${on(plan.machines[0]?.id)}`))
   const there = where && ` on ${where}`
   if (!plan.login)
     return (

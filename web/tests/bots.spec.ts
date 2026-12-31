@@ -1,0 +1,186 @@
+import { expect, type Page, test } from "@playwright/test"
+
+import { APP_TOKEN, BOT_TOKEN, Slack } from "./slack"
+import { Swarm } from "./swarm"
+
+const PASSWORD = "correct horse battery"
+
+let swarm: Swarm
+let slack: Slack
+
+test.beforeAll(async () => {
+  slack = await Slack.start()
+  swarm = await Swarm.start(false, "bots")
+})
+test.afterAll(async () => {
+  await swarm?.stop()
+  await slack?.stop()
+})
+
+const press = (page: Page, name: string) => page.getByRole("button", { name, exact: true }).click()
+const part = (page: Page, name: string) => page.getByRole("region", { name, exact: true })
+
+/** On a computer and a phone, in light and dark mode. */
+async function pictures(page: Page, name: string) {
+  const before = page.viewportSize()!
+  for (const [device, size] of [["computer", before], ["phone", { width: 390, height: 844 }]] as const) {
+    await page.setViewportSize(size)
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme })
+      const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      await expect.poll(overflow, `${name} on a ${device}`).toBeLessThanOrEqual(0)
+      await page.waitForTimeout(300)
+      await page.screenshot({ path: `test-results/bots-${name}-${device}-${colorScheme}.png`, fullPage: true, animations: "disabled" })
+    }
+  }
+  await page.setViewportSize(before)
+  await page.emulateMedia({ colorScheme: null })
+}
+
+test("Alex sets up a bot step by step, and chooses who may talk to it", async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: swarm.url })
+  const page = await context.newPage()
+  const problems: string[] = []
+  page.on("pageerror", (error) => problems.push(error.message))
+  await page.goto(swarm.setupLink)
+  await page.getByLabel("Username").fill("alex")
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD)
+  await page.getByLabel("Repeat password").fill(PASSWORD)
+  await press(page, "Create administrator")
+  const send = (path: string, data: object) =>
+    page.evaluate(
+      async ([path, data]) => {
+        const answer = await fetch(`/api${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) })
+        const text = await answer.text()
+        if (!answer.ok) throw new Error(`${path}: ${text}`)
+        return text && JSON.parse(text)
+      },
+      [path, data] as const,
+    )
+  await expect(page.getByRole("heading", { name: "Your machines" })).toBeVisible()
+  const host = await send("/hosts", { name: "Tower" })
+  for (const name of ["Linux", "Old machine"]) await send(`/hosts/${host.id}/machines`, { name, system: "linux" })
+  swarm.database("UPDATE machines SET backend = 'docker', network = CASE name WHEN 'Linux' THEN 'proxy' ELSE 'normal' END")
+  swarm.database("INSERT INTO runner_grants (machine_id, user_id) SELECT m.id, u.id FROM machines m, users u")
+  // Now, because each start prints another setup link until there is an account.
+  await swarm.restart({ SWARM_TEST_SLACK: slack.address })
+
+  // Nobody may have bots before an administrator says so, and nothing shows them.
+  await page.goto("/people")
+  await expect(page.getByRole("link", { name: "Bots", exact: true })).toHaveCount(0)
+  await page.getByRole("link", { name: "alex", exact: true }).click()
+  await press(page, "Give")
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("button", { name: "Give" }).click()
+  await page.getByRole("link", { name: "Bots", exact: true }).click()
+  await expect(page.getByText("No bots yet.")).toBeVisible()
+  await press(page, "New bot")
+  await dialog.getByLabel("Name").fill("Fern")
+  await dialog.getByRole("button", { name: "Continue" }).click()
+  await expect(page.getByRole("heading", { name: "Fern", level: 1 })).toBeVisible()
+
+  await expect(page.getByText("Step 1 of 4")).toBeVisible()
+  await expect(page.getByText('"socket_mode_enabled": true')).toBeVisible()
+  await pictures(page, "connect")
+  await page.getByLabel("App-level token").fill("xapp-wrong")
+  await page.getByLabel("Bot token").fill(BOT_TOKEN)
+  await press(page, "Connect")
+  await expect(page.getByRole("alert")).toContainText("Slack doesn't accept this token")
+  await page.getByLabel("App-level token").fill(APP_TOKEN)
+  await press(page, "Connect")
+
+  await expect(page.getByText("Step 2 of 4")).toBeVisible()
+  await press(page, "Make a code")
+  const code = page.getByText(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
+  await expect(code).toBeVisible()
+  await pictures(page, "code")
+  const connected = "SELECT 1 / count(*) FROM bots WHERE home_name <> ''"
+  await expect(() => swarm.database(connected)).toPass()
+  await expect(async () => slack.write("U2", (await code.textContent())!)).toPass()
+  await expect(page.getByText("riley (U2) sent the code in Slack.")).toBeVisible({ timeout: 20_000 })
+  await pictures(page, "is-this-you")
+  await press(page, "No, that's someone else")
+  await press(page, "Make a code")
+  await expect(code).toBeVisible()
+  slack.write("U1", (await code.textContent())!)
+  await press(page, "Yes, that's me")
+
+  await expect(page.getByText("Step 3 of 4")).toBeVisible()
+  const machine = part(page, "Machine")
+  await expect(machine.getByText("Old machine: Its sandboxes don't use the proxy")).toBeVisible()
+  await machine.getByRole("combobox").click()
+  await expect(page.getByRole("option", { name: "Old machine" })).toHaveAttribute("data-combobox-disabled", "true")
+  await page.getByRole("option", { name: "Linux" }).click()
+
+  await expect(page.getByText("Step 4 of 4")).toBeVisible()
+  const model = part(page, "Model")
+  await press(page, "Add connection")
+  await dialog.getByLabel("Name").fill("Key for Fern")
+  await dialog.getByLabel("API key").fill("sk-planted-0123456789")
+  await dialog.getByRole("button", { name: "Add", exact: true }).click()
+  await expect(model.getByRole("cell", { name: "Key for Fern", exact: true })).toBeVisible()
+  await expect(model.getByRole("combobox", { name: "AI connection" })).toHaveValue("Key for Fern")
+  await model.getByRole("combobox", { name: "Model" }).fill("some-model")
+  await pictures(page, "model")
+  await press(page, "Save model")
+
+  await expect(part(page, "Alex's greenhouse").getByText("Connected", { exact: true })).toBeVisible({ timeout: 30_000 })
+  const guests = part(page, "Who may talk to it")
+  await expect(guests.getByRole("row", { name: "alex You" })).toBeVisible()
+  // With only its owner there, a plan of theirs is possible.
+  await expect(model.getByRole("button", { name: "Sign in to Claude" })).toBeEnabled()
+  await press(page, "Add person")
+  await dialog.getByRole("combobox").fill("ri")
+  await page.getByRole("option", { name: "riley" }).click()
+  await dialog.getByRole("button", { name: "Add", exact: true }).click()
+  await expect(guests.getByRole("row", { name: "riley Person" })).toBeVisible()
+  await expect(model.getByRole("button", { name: "Sign in to Claude" })).toBeDisabled()
+
+  await press(page, "Add channel")
+  await dialog.getByRole("combobox").click()
+  await page.getByRole("option", { name: "#greenhouse" }).click()
+  await expect(dialog.getByText("Anyone in the workspace can read this channel, and join it.")).toBeVisible()
+  await expect(dialog.getByText("This channel has 1 guest, who can read what the bot writes.")).toBeVisible()
+  await pictures(page, "channel")
+  await dialog.getByRole("button", { name: "Add", exact: true }).click()
+  await expect(guests.getByRole("row", { name: "#greenhouse Everyone in this channel" })).toBeVisible()
+  await press(page, "Change #greenhouse")
+  await dialog.getByLabel("Tokens in a day").fill("500000")
+  await dialog.getByLabel("Allow commands").click()
+  await dialog.getByRole("button", { name: "Save" }).click()
+  await expect(guests.getByText("allow commands, use 500K tokens a day")).toBeVisible()
+
+  await page.getByRole("textbox", { name: "Instructions" }).fill("Help with the web shop.")
+  await press(page, "Save instructions")
+  const commands = part(page, "Commands")
+  await commands.getByLabel("Ask outside a list").click()
+  await commands.getByLabel("Commands that need nobody").fill("npm test; ls")
+  await press(page, "Save commands")
+  await expect(commands.getByRole("alert")).toContainText("can't be on the list")
+  await commands.getByLabel("Commands that need nobody").fill("npm test\nls")
+  await press(page, "Save commands")
+  await expect(page.getByRole("button", { name: "Save commands" })).toBeDisabled()
+  const limit = part(page, "Daily limit")
+  await expect(limit.getByText("There is no limit yet")).toBeVisible()
+  await limit.getByLabel("Tokens in a day").fill("2000000")
+  await press(page, "Save limit")
+  await expect(page.getByText("0 of 2M")).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole("textbox", { name: "Instructions" })).toHaveValue("Help with the web shop.")
+  await expect(commands.getByLabel("Commands that need nobody")).toHaveValue("npm test\nls")
+  await expect(model.getByRole("combobox", { name: "Model" })).toHaveValue("some-model")
+  await pictures(page, "ready")
+
+  await press(page, "Remove riley")
+  await dialog.getByRole("button", { name: "Remove" }).click()
+  await expect(guests.getByRole("row", { name: "riley Person" })).toHaveCount(0)
+  await page.getByRole("link", { name: "Bots", exact: true }).first().click()
+  await expect(page.getByRole("row", { name: "Fern Slack, Alex's greenhouse Works 0" })).toBeVisible()
+  await pictures(page, "list")
+
+  await page.getByRole("link", { name: "Fern" }).click()
+  await press(page, "Delete")
+  await dialog.getByRole("button", { name: "Delete" }).click()
+  await expect(page.getByText("No bots yet.")).toBeVisible()
+  expect(problems).toEqual([])
+})

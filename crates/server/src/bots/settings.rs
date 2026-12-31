@@ -37,6 +37,17 @@ pub(super) const NO_SECRETS: &str = "Connect the bot first.";
 const NO_ACCESS: &str = "You can't use this machine any more. Choose another one.";
 const NOT_YOURS: &str = "Someone just deleted this bot.";
 
+/// In the order in which its page asks for them.
+#[derive(Clone, Copy, Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+enum Missing {
+    Secrets,
+    Account,
+    Machine,
+    Model,
+}
+
 /// A bot, as its owner sees it in a list.
 #[derive(sqlx::FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +56,10 @@ pub struct Listed {
     name: String,
     service: Kind,
     home_name: String,
+    /// The first that its owner has to do before it can work, if so.
+    missing: Option<Missing>,
+    /// What it used today.
+    tokens: i64,
     #[serde(skip)]
     stopped: bool,
     /// Why it may not work, if so.
@@ -199,10 +214,25 @@ impl Bots {
             .await
     }
 
+    /// Whether someone may have bots, or still has one from when they could.
+    pub async fn shows_bots_to(&self, by: &SignedIn) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT may_have_bots OR EXISTS (SELECT 1 FROM bots WHERE owner_id = $1)
+             FROM users WHERE id = $1",
+        )
+        .bind(by.user_id)
+        .fetch_one(&self.pool)
+        .await
+    }
+
     pub async fn list(&self, by: &SignedIn) -> sqlx::Result<Vec<Listed>> {
         let mut all: Vec<Listed> = sqlx::query_as(
-            "SELECT id, name, service, home_name, stopped FROM bots WHERE owner_id = $1
-             ORDER BY lower(name), id",
+            "SELECT b.id, name, service, home_name, stopped, tokens,
+                 CASE WHEN secrets IS NULL THEN 'secrets' WHEN owner_account IS NULL THEN 'account'
+                     WHEN machine_id IS NULL THEN 'machine'
+                     WHEN ai_connection_id IS NULL THEN 'model' END AS missing
+             FROM bots b JOIN bot_today t ON t.bot = b.id AND channel = ''
+             WHERE owner_id = $1 ORDER BY lower(name), b.id",
         )
         .bind(by.user_id)
         .fetch_all(&self.pool)

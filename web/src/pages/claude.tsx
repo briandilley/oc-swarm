@@ -4,32 +4,34 @@ import { type ReactNode, useEffect, useState } from "react"
 import { type ClaudePlan, request, useApi, useChange } from "../api"
 import { confirm, Page } from "../parts"
 import { BeforeSigningIn, SignOutOfClaude } from "./ai"
-import { type Answer, ChooseComputers, CLAUDE, Done, getNextReady, Instead, IsItTheSame, on, Over, SameAsThere, SignInPage, type Step, useGoOn, useKept, useWayBack } from "./plan-sign-in"
+import { type Answer, ChooseComputers, CLAUDE, Done, getNextReady, Instead, IsItTheSame, on, Over, SameAsThere, SignInPage, type Step, useGoOn, useKept, useWayBack, useWhose } from "./plan-sign-in"
 import { isAt, Shown } from "./terminals"
 
 /** The daemon looks at a new login within a second, and then asks Claude Code about it. */
 const LONGEST_CHECK = 15_000
 
 export function NewClaudeSignIn() {
+  const service = useWhose(CLAUDE)
   return (
-    <Page title={CLAUDE.title} up={[useWayBack()]} about={CLAUDE.about}>
+    <Page title={service.title} up={[useWayBack()]} about={service.about}>
       <BeforeSigningIn />
-      <ChooseComputers service={CLAUDE} />
+      <ChooseComputers service={service} />
     </Page>
   )
 }
 
 /** One plan's sign-in, from the download to the end, on one computer after the other. */
 export function ClaudeSignInPage() {
+  const service = useWhose(CLAUDE)
   return (
-    <SignInPage<ClaudePlan> service={CLAUDE}>
-      {(step) => (step.plan ? <OnComputer key={`${step.id} ${step.machine}`} step={step} /> : <Over service={CLAUDE} />)}
+    <SignInPage<ClaudePlan> service={service}>
+      {(step) => (step.plan ? <OnComputer key={`${step.id} ${step.machine}`} step={step} /> : <Over service={service} />)}
     </SignInPage>
   )
 }
 
 function OnComputer({ step }: { step: Step<ClaudePlan> }) {
-  const { plan, login, machine, where, others, next } = step
+  const { service, plan, login, machine, where, others, next } = step
   const [answer, setAnswer] = useState<Answer>()
   const { problem } = useKept()
   const start = useGoOn(step)
@@ -38,7 +40,7 @@ function OnComputer({ step }: { step: Step<ClaudePlan> }) {
   useEffect(() => {
     if (isReady) getNextReady(step)
   }, [isReady, next?.machine])
-  if (typeof answer === "object") return <Done step={{ ...step, offer: undefined, summary: "" }} text={`Your agents on ${where} can use ${answer.name} now.`} />
+  if (typeof answer === "object") return <Done step={{ ...step, offer: undefined, summary: "" }} text={`${service.agents} on ${where} can use ${answer.name} now.`} />
   if (login?.signedIn && !login.signingOut)
     return login.unsure && !answer ? (
       <IsItTheSame
@@ -47,7 +49,7 @@ function OnComputer({ step }: { step: Step<ClaudePlan> }) {
         answered={setAnswer}
       />
     ) : (
-      <Done step={step} text={`Your agents on ${where} can use ${login.name} now.`} />
+      <Done step={step} text={`${service.agents} on ${where} can use ${login.name} now.`} />
     )
   const same = (
     <SameAsThere step={step} check={({ where }) => `Use the same account as on ${where}. Claude's page shows which account it is before you approve.`} />
@@ -78,8 +80,8 @@ type Account = "plan" | "sso" | "console"
 const PAYS = 64
 
 function SignIn({ step, plan, same }: { step: Step<ClaudePlan>; plan: ClaudePlan; same: ReactNode }) {
-  const { machine } = step
-  const path = `/claude-plans/${plan.id}/sign-in${on(machine)}`
+  const { machine, service } = step
+  const path = `${service.path}/${plan.id}/sign-in${on(machine)}`
   /** Counts the terminals that were shown here, because all have the same address. */
   const [shown, setShown] = useState(0)
   const found = useApi<{ running: boolean }>(plan.canSignIn && !shown ? path : undefined)
@@ -99,7 +101,7 @@ function SignIn({ step, plan, same }: { step: Step<ClaudePlan>; plan: ClaudePlan
     <Alert color="yellow" role="status">
       <Stack align="flex-start" gap="sm">
         {plan.problem}
-        <SignOutOfClaude plan={plan} where={there} />
+        <SignOutOfClaude plan={plan} where={there} service={service} />
       </Stack>
     </Alert>
   )
@@ -191,7 +193,7 @@ function SignIn({ step, plan, same }: { step: Step<ClaudePlan>; plan: ClaudePlan
         <Button disabled={!machine} loading={again.isPending} onClick={() => machine && again.mutate({ machine, login: plan })}>
           Start again
         </Button>
-        <SignOutOfClaude plan={plan} where={there} />
+        <SignOutOfClaude plan={plan} where={there} service={service} />
       </Group>
     </Stack>
   )

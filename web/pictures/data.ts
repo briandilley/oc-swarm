@@ -75,7 +75,7 @@ export const status = (username: string, administrator: boolean): Status => ({
   signInProvider: null,
   closed: false,
   backupMadeAt: null,
-  user: { username, administrator, mayAddModels: administrator },
+  user: { username, administrator, mayAddModels: administrator, bots: false },
 })
 
 const machine = (id: string, name: string, share: [taken: number, sandboxes: number, running: number, atOnce: number], personal: Personal[]): Machine => ({
