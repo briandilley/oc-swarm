@@ -13,7 +13,7 @@ use swarm_protocol::{
     AGENT_REQUESTS, GIT_AUTHOR, HOST_AGENT_REQUESTS, HOST_MODEL_REQUESTS, LOGINS, MODELS,
     PROGRAM_CONNECTIONS, SANDBOX_CONNECTIONS, SANDBOX_MODEL_REQUESTS, SANDBOX_QUESTIONS,
     SANDBOX_REQUESTS,
-    streams::{self, CantOpen, End, Opener, Stream},
+    streams::{self, CantOpen, End, Opener, Rests, Stream},
     v1::{Author, FolderAuthor, FromSandbox, NetworkKind},
 };
 use tokio::{
@@ -333,6 +333,7 @@ impl Links {
             (SANDBOX_MODEL_REQUESTS, Asks::Model)
         };
         let models = Arc::new(Semaphore::new(places_here));
+        let rests = Arc::new(Rests::new(places_here));
         let (network, id) = (self.network.clone(), about.clone());
         // Weak, because this connection belongs to them.
         let links = Arc::downgrade(self);
@@ -341,6 +342,7 @@ impl Links {
             let links = links.clone();
             let (owner, from) = (owner.clone(), id.clone());
             let (questions, models) = (questions.clone(), models.clone());
+            let rests = rests.clone();
             let inside: Inside = Box::new(move |name: &str| {
                 if agent && name != MODELS {
                     let id = name.strip_suffix(agents::SUFFIX)?;
@@ -362,7 +364,7 @@ impl Links {
                         let mut stream = links.ask_server(Asker::Sandbox(&from, asks)).await?;
                         stream.hold(own);
                         stream.hold(shared);
-                        Ok(Within::Server(stream))
+                        Ok(Within::Server(stream, rests))
                     }));
                 }
                 if name != LOGINS {
@@ -376,7 +378,7 @@ impl Links {
                     let place = questions.acquire_owned().await;
                     let mut stream = links.ask_server(Asker::Sandbox(&from, Asks::Login)).await?;
                     stream.hold(place.map_err(|_| NO_SERVER)?);
-                    Ok(Within::Server(stream))
+                    Ok(Within::Server(stream, rests))
                 }))
             });
             // The helper should keep to this by itself, but may be hostile.
@@ -624,6 +626,90 @@ mod tests {
                 assert!(refused.contains(NO_PROXY_HERE), "{refused}");
             }
             assert_eq!(*reached.lock().unwrap(), 0);
+        }
+    }
+
+    /// What some sandboxes do doesn't keep others from shared models.
+    #[tokio::test]
+    async fn answers_that_nobody_reads_give_their_places_back() {
+        for leaves in [true, false] {
+            let (mut helpers, mut running, mut work) = (Vec::new(), HashMap::new(), JoinSet::new());
+            for id in 0..=HOST_MODEL_REQUESTS / SANDBOX_MODEL_REQUESTS {
+                let (ours, theirs) = duplex(64 * 1024);
+                let sandbox = Running {
+                    owner: format!("person-{id}"),
+                    backend: Arc::new(Hostile(Mutex::new(Some(theirs)))),
+                    agent: false,
+                    authors: Authors::default(),
+                    network: NetworkKind::Proxy,
+                    ending: false,
+                };
+                running.insert(id.to_string(), sandbox);
+                let end = End::Far(SANDBOX_REQUESTS, SANDBOX_CONNECTIONS);
+                let (helper, serving) = streams::connect(ours, end, streams::refuse);
+                work.spawn(serving);
+                helpers.push(helper);
+            }
+            let (_running, watch) = watch::channel(running);
+            let network = Arc::new(Network::with_rule(1000, |_| true));
+            let links = Arc::new(Links::new(network, watch));
+
+            // Goes on until the program is gone, or the server has enough.
+            let (enough, until) = watch::channel(false);
+            let answer = move |stream: Stream| {
+                let mut until = until.clone();
+                async move {
+                    let (mut from, mut to) = tokio::io::split(stream);
+                    let _: FromSandbox = streams::read(&mut from).await.unwrap();
+                    let endless = async { while to.write_all(&[7; 4096]).await.is_ok() {} };
+                    let mut rest = Vec::new();
+                    tokio::select! {
+                        () = endless => {}
+                        _ = from.read_to_end(&mut rest) => {}
+                        _ = until.wait_for(|&enough| enough) => {}
+                    }
+                }
+            };
+            let (server, worker) = duplex(64 * 1024);
+            let most = HOST_MODEL_REQUESTS + 1;
+            work.spawn(streams::connect(server, End::Near(1, most), answer).1);
+            let (opener, asking) = streams::connect(worker, End::Far(1, most), streams::refuse);
+            work.spawn(asking);
+            links.reach_server(opener);
+
+            let ask = async |helper: &Opener| {
+                let mut stream = helper.open().await.unwrap();
+                let head = format!("CONNECT {MODELS}:80 HTTP/1.1\r\n\r\n");
+                stream.write_all(head.as_bytes()).await.unwrap();
+                let mut said = [0; 12];
+                stream.read_exact(&mut said).await.unwrap();
+                (String::from_utf8_lossy(&said).into_owned(), stream)
+            };
+            for id in 0..helpers.len() {
+                links.connect(&id.to_string()).await.unwrap();
+            }
+            let other = helpers.pop().unwrap();
+            let mut stuck = Vec::new();
+            for helper in &helpers {
+                for _ in 0..SANDBOX_MODEL_REQUESTS {
+                    let (said, stream) = ask(helper).await;
+                    assert_eq!(said, "HTTP/1.1 200");
+                    stuck.push(stream);
+                }
+            }
+            assert_eq!(ask(&other).await.0, "HTTP/1.1 502");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if leaves {
+                for mut stream in stuck.drain(..) {
+                    stream.shutdown().await.unwrap();
+                }
+            }
+            enough.send_replace(!leaves);
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            assert_eq!(ask(&other).await.0, "HTTP/1.1 200", "leaves: {leaves}");
+            for helper in &helpers {
+                assert_eq!(ask(helper).await.0, "HTTP/1.1 200", "leaves: {leaves}");
+            }
         }
     }
 

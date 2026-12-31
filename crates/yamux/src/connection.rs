@@ -37,7 +37,7 @@ use std::collections::VecDeque;
 use std::task::{Context, Waker};
 use std::{fmt, sync::Arc, task::Poll};
 
-pub use stream::{Packet, State, Stream};
+pub use stream::{Packet, Remote, State, Stream};
 
 /// Next connection identifier, used for debug logging.
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
@@ -293,6 +293,10 @@ struct Active<T> {
     next_id: u32,
 
     streams: IntMap<StreamId, Arc<Mutex<stream::Shared>>>,
+    /// How much the remote may still send on streams that we closed and then dropped, see the README.
+    left: IntMap<StreamId, u32>,
+    /// Those of them where it has done so, and has to hear that nobody reads it.
+    resets: VecDeque<StreamId>,
     stream_receivers: SelectAll<TaggedStream<StreamId, mpsc::Receiver<StreamCommand>>>,
     no_streams_waker: Option<Waker>,
 
@@ -353,6 +357,12 @@ impl<T> fmt::Display for Active<T> {
     }
 }
 
+fn reset(stream_id: StreamId) -> Frame<Data> {
+    let mut header = Header::data(stream_id, 0);
+    header.rst();
+    Frame::new(header)
+}
+
 impl<T: AsyncRead + AsyncWrite + Unpin> Active<T> {
     /// Create a new `Connection` from the given I/O resource.
     fn new(socket: T, cfg: Config, mode: Mode) -> Self {
@@ -365,6 +375,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Active<T> {
             config: Arc::new(cfg),
             socket,
             streams: IntMap::default(),
+            left: IntMap::default(),
+            resets: VecDeque::new(),
             stream_receivers: SelectAll::default(),
             no_streams_waker: None,
             next_id: match mode {
@@ -414,6 +426,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Active<T> {
                 if let Some(frame) = self
                     .pending_read_frame
                     .take()
+                    .or_else(|| self.resets.pop_front().map(|id| reset(id).into()))
                     .or_else(|| self.pending_write_frame.take())
                 {
                     self.socket.start_send_unpin(frame)?;
@@ -522,30 +535,29 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Active<T> {
             let frame = match shared.update_state(self.id, stream_id, State::Closed) {
                 // The stream was dropped without calling `poll_close`.
                 // We reset the stream to inform the remote of the closure.
-                State::Open { .. } => {
-                    let mut header = Header::data(stream_id, 0);
-                    header.rst();
-                    Some(Frame::new(header))
-                }
+                State::Open { .. } => Some(reset(stream_id).into()),
                 // The stream was dropped without calling `poll_close`.
                 // We have already received a FIN from remote and send one
                 // back which closes the stream for good.
                 State::RecvClosed => {
                     let mut header = Header::data(stream_id, 0);
                     header.fin();
-                    Some(Frame::new(header))
+                    Some(Frame::new(header).into())
                 }
                 // The stream was properly closed. We already sent our FIN frame.
                 // The remote may be out of credit though and blocked on
                 // writing more data. We may need to reset the stream.
                 State::SendClosed => {
-                    // The remote has either still credit or will be given more
-                    // due to an enqueued window update or we already have
-                    // inbound frames in the socket buffer which will be
-                    // processed later. In any case we will reply with an RST in
-                    // `Connection::on_data` because the stream will no longer
-                    // be known.
-                    None
+                    // Then it hears of that, but only once it has sent another window of data.
+                    // Before, a reset could make it drop what it hasn't read yet. See the README.
+                    if self.left.len() >= self.config.max_num_streams {
+                        Some(reset(stream_id).into())
+                    } else {
+                        let credit = shared.receive_window();
+                        let more = DEFAULT_CREDIT.saturating_sub(credit);
+                        self.left.insert(stream_id, credit + more);
+                        (more > 0).then(|| Frame::window_update(stream_id, more).into())
+                    }
                 }
                 // The stream was properly closed. We already have sent our FIN frame. The
                 // remote end has already done so in the past.
@@ -559,7 +571,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Active<T> {
             }
             frame
         };
-        frame.map(Into::into)
+        frame
     }
 
     /// Process the result of reading from the socket.
@@ -599,6 +611,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Active<T> {
 
         if frame.header().flags().contains(header::RST) {
             // stream reset
+            self.left.remove(&stream_id);
             if let Some(s) = self.streams.get_mut(&stream_id) {
                 let mut shared = s.lock();
                 shared.update_state(self.id, stream_id, State::Closed);
@@ -677,6 +690,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Active<T> {
             shared.buffer.push(frame.into_body());
             if let Some(w) = shared.reader.take() {
                 w.wake()
+            }
+        } else if let Some(credit) = self.left.get_mut(&stream_id) {
+            *credit = credit.saturating_sub(frame.body_len());
+            let is_used_up = *credit == 0;
+            if is_finish || is_used_up {
+                self.left.remove(&stream_id);
+            }
+            if is_used_up && !is_finish {
+                self.resets.push_back(stream_id);
             }
         } else {
             log::trace!(

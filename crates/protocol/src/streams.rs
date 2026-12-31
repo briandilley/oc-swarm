@@ -8,7 +8,7 @@ use std::{
     io,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering::Relaxed},
     },
     task::{Context, Poll},
@@ -49,7 +49,7 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// Gives this back once the stream is over.
+    /// Gives this back once the stream is over, or in [`pass_answer_of`] already once whoever answers is done.
     pub fn hold(&mut self, place: OwnedSemaphorePermit) {
         self.places.push(place);
     }
@@ -233,6 +233,164 @@ pub async fn pass_answer(
     }
 }
 
+/// The same for an answer that comes on a stream of ours. Once whoever answers is done, everything that the
+/// stream holds is given back, even if whoever asked takes nothing more. A slow one still gets the rest.
+pub async fn pass_answer_of(
+    asks: impl AsyncRead + AsyncWrite + Unpin,
+    mut answers: Stream,
+    rests: &Rests,
+) {
+    let (mut request, mut to_asker) = split(asks);
+    let rest = {
+        // All but its place on the connection, which it needs until it is dropped.
+        let mut held = answers.places.split_off(answers.places.len().min(1));
+        let remote = answers.inner.get_ref().remote();
+        let (mut answer, mut to_answerer) = split(answers);
+        let asking = async {
+            let _ = copy(&mut request, &mut to_answerer).await;
+            // This is also how the other side hears that nobody waits any more.
+            let _ = to_answerer.shutdown().await;
+            std::future::pending::<()>().await;
+        };
+        let answering = async {
+            let mut bytes = vec![0; 8 * 1024];
+            let mut is_flushed = true;
+            // Since whoever answers is done.
+            let mut waits: Option<(Waits, oneshot::Receiver<()>)> = None;
+            loop {
+                let read = tokio::select! {
+                    biased;
+                    read = answer.read(&mut bytes) => read,
+                    // Only while nothing more is here, because each time takes a while.
+                    flushed = to_asker.flush(), if !is_flushed => {
+                        flushed.ok()?;
+                        is_flushed = true;
+                        continue;
+                    }
+                };
+                let Ok(count @ 1..) = read else { break };
+                is_flushed = false;
+                let mut left = &bytes[..count];
+                while !left.is_empty() {
+                    let is_waiting = waits.is_some();
+                    let cut_off = async {
+                        match &mut waits {
+                            Some((_, cut_off)) => drop(cut_off.await),
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        taken = to_asker.write(left) => {
+                            let Ok(count @ 1..) = taken else { return None };
+                            left = &left[count..];
+                            if let Some((place, _)) = &waits {
+                                place.moved();
+                            }
+                        }
+                        () = cut_off => return None,
+                        () = poll_fn(|cx| remote.poll_closed(cx)), if !is_waiting => {
+                            held.clear();
+                            waits = Some(rests.wait());
+                        }
+                    }
+                    if waits.is_some() && remote.unread() <= WINDOW {
+                        let mut rest = Vec::with_capacity(left.len() + remote.unread());
+                        rest.extend(left);
+                        // All of it is here already.
+                        let _ = answer.read_to_end(&mut rest).await;
+                        return Some((rest, waits));
+                    }
+                }
+            }
+            Some((Vec::new(), waits))
+        };
+        tokio::select! {
+            () = asking => return,
+            rest = answering => rest,
+        }
+    };
+    // Otherwise whoever asked has left, or was cut off.
+    let Some((rest, waits)) = rest else { return };
+    let Some((place, cut_off)) = waits else {
+        let _ = to_asker.shutdown().await;
+        return;
+    };
+    let passing = async {
+        let mut left = &rest[..];
+        while !left.is_empty() {
+            let count = to_asker.write(left).await?;
+            if count == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            left = &left[count..];
+            place.moved();
+        }
+        to_asker.shutdown().await
+    };
+    tokio::select! {
+        _ = passing => {}
+        _ = cut_off => {}
+    }
+}
+
+/// The ends of answers that wait for slow programs in one sandbox. Nearly all take at most as much memory as
+/// fits into a stream at first.
+pub struct Rests {
+    most: usize,
+    /// The one that has moved last is at the end.
+    waiting: Mutex<Vec<(Arc<()>, oneshot::Sender<()>)>>,
+}
+
+impl Rests {
+    /// More would take too much memory of a host with many sandboxes.
+    pub fn new(most: usize) -> Self {
+        Self {
+            most,
+            waiting: Mutex::default(),
+        }
+    }
+
+    /// Also hands out how it hears that it is cut off. If there are too many, that happens to the one that
+    /// hasn't moved for the longest time.
+    fn wait(&self) -> (Waits<'_>, oneshot::Receiver<()>) {
+        let (keep, cut_off) = oneshot::channel();
+        let place = Arc::new(());
+        let mut waiting = self.waiting();
+        if waiting.len() >= self.most {
+            waiting.remove(0);
+        }
+        waiting.push((place.clone(), keep));
+        (Waits(self, place), cut_off)
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, Vec<(Arc<()>, oneshot::Sender<()>)>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One of the [`Rests`], until it is dropped.
+struct Waits<'a>(&'a Rests, Arc<()>);
+
+impl Waits<'_> {
+    fn moved(&self) {
+        let mut waiting = self.0.waiting();
+        if let Some(at) = waiting
+            .iter()
+            .position(|(one, _)| Arc::ptr_eq(one, &self.1))
+        {
+            waiting[at..].rotate_left(1);
+        }
+    }
+}
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        let mut waiting = self.0.waiting();
+        waiting.retain(|(one, _)| !Arc::ptr_eq(one, &self.1));
+    }
+}
+
 /// A connection whose bytes travel inside other messages.
 pub struct Tunnel {
     pub arrived: Arrived,
@@ -333,9 +491,10 @@ pub async fn read<M: Message + Default + 'static>(
 mod tests {
     use std::time::Duration;
 
-    use futures_util::StreamExt;
+    use futures_util::{StreamExt, future::BoxFuture};
     use tokio::{
         io::duplex,
+        sync::watch,
         time::{sleep, timeout},
     };
 
@@ -370,6 +529,307 @@ mod tests {
         assert_eq!(opener.open().await.err(), Some(CantOpen::Busy));
         drop(stuck);
         opener.open().await.unwrap();
+    }
+
+    /// Sends without end, and says once it can't any more.
+    fn endless(ended: mpsc::UnboundedSender<()>) -> impl FnMut(Stream) -> BoxFuture<'static, ()> {
+        move |mut stream| {
+            let ended = ended.clone();
+            Box::pin(async move {
+                while stream.write_all(&[1; 4096]).await.is_ok() {}
+                let _ = ended.send(());
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn whoever_still_sends_hears_that_the_other_side_left() {
+        for shuts_down_first in [false, true] {
+            let (near, far) = duplex(1024);
+            let (opener, work) = connect(near, End::Near(3, 0), refuse);
+            tokio::spawn(work);
+            let (ended, mut end) = mpsc::unbounded_channel();
+            tokio::spawn(connect(far, End::Far(3, 0), endless(ended)).1);
+
+            let mut stream = opener.open().await.unwrap();
+            stream.write_all(b"!").await.unwrap();
+            stream.flush().await.unwrap();
+            // Until it may not send any more.
+            sleep(Duration::from_millis(500)).await;
+            if shuts_down_first {
+                stream.shutdown().await.unwrap();
+            }
+            drop(stream);
+            let heard = timeout(Duration::from_secs(3), end.recv()).await;
+            assert!(heard.is_ok(), "shut down first: {shuts_down_first}");
+        }
+    }
+
+    /// As from a program through the helper and the worker to the server.
+    async fn is_free_again(says_so_first: bool) -> bool {
+        let (worker, server) = duplex(1024);
+        let (to_server, work) = connect(worker, End::Near(3, 0), refuse);
+        tokio::spawn(work);
+        let (ended, _end) = mpsc::unbounded_channel();
+        tokio::spawn(connect(server, End::Far(3, 0), endless(ended)).1);
+
+        let places = Arc::new(Semaphore::new(1));
+        let (helper, worker) = duplex(1024);
+        let (to_worker, work) = connect(helper, End::Near(3, 0), refuse);
+        tokio::spawn(work);
+        let shared = places.clone();
+        let pass = move |stream| {
+            let (to_server, shared) = (to_server.clone(), shared.clone());
+            async move {
+                let mut server = to_server.open().await.unwrap();
+                server.hold(shared.try_acquire_owned().unwrap());
+                pass_answer(stream, server).await;
+            }
+        };
+        tokio::spawn(connect(worker, End::Far(3, 0), pass).1);
+
+        let (mut program, inside) = duplex(1024);
+        let stream = to_worker.open().await.unwrap();
+        tokio::spawn(pass_answer(inside, stream));
+        program.write_all(b"!").await.unwrap();
+        program.read_u8().await.unwrap();
+        // It takes nothing more, and then ends.
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(places.available_permits(), 0);
+        if says_so_first {
+            program.shutdown().await.unwrap();
+            sleep(Duration::from_millis(100)).await;
+        }
+        drop(program);
+        timeout(Duration::from_secs(3), places.acquire())
+            .await
+            .is_ok()
+    }
+
+    #[tokio::test]
+    async fn a_place_is_free_once_the_program_left() {
+        assert!(is_free_again(true).await, "it sent its end first");
+        let mut stuck = 0;
+        for _ in 0..20 {
+            stuck += usize::from(!is_free_again(false).await);
+        }
+        assert_eq!(stuck, 0, "of 20 that left at once");
+    }
+
+    /// Asks through someone who passes on the answer, and hands out what the program has and the only place.
+    fn asks_for(
+        rests: &Arc<Rests>,
+        answer: impl FnMut(Stream) -> BoxFuture<'static, ()> + Send + 'static,
+    ) -> (tokio::io::DuplexStream, Arc<Semaphore>) {
+        let (worker, server) = duplex(1024);
+        let (to_server, work) = connect(worker, End::Near(3, 0), refuse);
+        tokio::spawn(work);
+        tokio::spawn(connect(server, End::Far(3, 0), answer).1);
+        let (program, inside) = duplex(1024);
+        let places = Arc::new(Semaphore::new(1));
+        let place = places.clone().try_acquire_owned().unwrap();
+        let rests = rests.clone();
+        tokio::spawn(async move {
+            let mut server = to_server.open().await.unwrap();
+            server.write_all(b"!").await.unwrap();
+            server.hold(place);
+            pass_answer_of(inside, server, &rests).await;
+        });
+        (program, places)
+    }
+
+    fn sends(size: usize) -> impl FnMut(Stream) -> BoxFuture<'static, ()> {
+        move |mut stream| {
+            Box::pin(async move {
+                let _ = stream.write_all(&vec![7; size]).await;
+                let _ = stream.shutdown().await;
+            })
+        }
+    }
+
+    async fn is_free(places: &Semaphore) -> bool {
+        let place = timeout(Duration::from_secs(3), places.acquire());
+        place.await.is_ok()
+    }
+
+    #[tokio::test]
+    async fn a_slow_program_gets_the_rest_without_a_place() {
+        let rests = Arc::new(Rests::new(16));
+        // The second is more than fits into a stream, so its place only comes back once some of it is taken.
+        for size in [200_000, 600_000] {
+            let (mut program, places) = asks_for(&rests, sends(size));
+            let mut taken = vec![0; size - 200_000];
+            program.read_exact(&mut taken).await.unwrap();
+            assert!(is_free(&places).await, "{size}");
+            let mut rest = Vec::new();
+            program.read_to_end(&mut rest).await.unwrap();
+            assert_eq!(taken.len() + rest.len(), size);
+        }
+        assert!(rests.waiting().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_so_many_rests_wait() {
+        let rests = Arc::new(Rests::new(16));
+        let mut all = Vec::new();
+        for _ in 0..16 {
+            let (program, places) = asks_for(&rests, sends(200_000));
+            assert!(is_free(&places).await);
+            all.push(program);
+        }
+        // The first one goes on, so the second one has waited longest.
+        all[0].read_exact(&mut [0; 5000]).await.unwrap();
+        sleep(Duration::from_millis(50)).await;
+        let (program, places) = asks_for(&rests, sends(200_000));
+        assert!(is_free(&places).await);
+        all.push(program);
+        let mut lengths = Vec::new();
+        for program in &mut all {
+            let mut rest = Vec::new();
+            program.read_to_end(&mut rest).await.unwrap();
+            lengths.push(rest.len());
+        }
+        let cut_off = lengths.remove(1);
+        assert!(cut_off < 200_000, "{cut_off}");
+        assert_eq!(lengths.remove(0), 195_000);
+        assert!(
+            lengths.iter().all(|&length| length == 200_000),
+            "{lengths:?}"
+        );
+    }
+
+    /// Not even its connection takes anything then. How much still fits decides where it gets stuck.
+    #[tokio::test]
+    async fn an_asker_that_is_stuck_keeps_no_place() {
+        for pieces in 1..=24 {
+            let (worker, server) = duplex(1024);
+            let (to_server, work) = connect(worker, End::Near(1, 0), refuse);
+            tokio::spawn(work);
+            tokio::spawn(connect(server, End::Far(1, 0), sends(pieces * 8 * 1024)).1);
+            let (worker, _helper) = duplex(1024);
+            let (to_helper, work) = connect(worker, End::Near(1, 0), refuse);
+            tokio::spawn(work);
+
+            let places = Arc::new(Semaphore::new(1));
+            let mut server = to_server.open().await.unwrap();
+            server.hold(places.clone().try_acquire_owned().unwrap());
+            server.write_all(b"!").await.unwrap();
+            let asks = to_helper.open().await.unwrap();
+            tokio::spawn(async move { pass_answer_of(asks, server, &Rests::new(16)).await });
+            assert!(is_free(&places).await, "{pieces}");
+        }
+    }
+
+    /// Whoever refuses something doesn't read the rest of it, and the refusal still arrives.
+    #[tokio::test]
+    async fn a_refusal_arrives_while_much_is_still_sent() {
+        for round in 0..50 {
+            let (near, far) = duplex(64 * 1024);
+            let (opener, work) = connect(near, End::Near(1, 0), refuse);
+            tokio::spawn(work);
+            let refuses = move |mut stream: Stream| async move {
+                stream.read_u8().await.unwrap();
+                if round % 2 == 0 {
+                    // Until nothing more can be sent. One byte is read already.
+                    let remote = stream.inner.get_ref().remote();
+                    while remote.unread() < WINDOW - 1 {
+                        sleep(Duration::from_millis(1)).await;
+                    }
+                }
+                stream.write_all(b"no").await.unwrap();
+                stream.shutdown().await.unwrap();
+            };
+            tokio::spawn(connect(far, End::Far(1, 0), refuses).1);
+            let (program, mut inside) = duplex(8 * 1024);
+            let mut stream = opener.open().await.unwrap();
+            let passing = tokio::spawn(async move {
+                let _ = tokio::io::copy_bidirectional(&mut inside, &mut stream).await;
+            });
+            let (mut from, mut to) = split(program);
+            let sending = tokio::spawn(async move { to.write_all(&vec![1; 2_000_000]).await });
+            let mut said = Vec::new();
+            let hears = timeout(Duration::from_secs(3), from.read_to_end(&mut said)).await;
+            assert!(hears.is_ok() && said == b"no", "{said:?}");
+            // It also ends for whoever still sends.
+            let ends = timeout(Duration::from_secs(3), passing).await;
+            assert!(ends.is_ok(), "it still sends");
+            let _ = sending.await.unwrap();
+        }
+    }
+
+    /// A reset may overtake other streams, but nothing of its own.
+    #[tokio::test]
+    async fn a_refusal_arrives_from_behind_other_streams() {
+        let ((near, to_far), (to_near, far)) = (duplex(64 * 1024), duplex(1024));
+        let ((mut from_near, mut back), (mut from_far, mut on)) = (split(to_far), split(to_near));
+        tokio::spawn(async move { copy(&mut from_near, &mut on).await });
+        // Nothing comes back while this is closed.
+        let (gate, mut is_open) = watch::channel(true);
+        tokio::spawn(async move {
+            let mut bytes = [0; 1024];
+            while let Ok(count @ 1..) = from_far.read(&mut bytes).await {
+                is_open.wait_for(|&open| open).await.unwrap();
+                back.write_all(&bytes[..count]).await.unwrap();
+            }
+        });
+        let (opener, work) = connect(near, End::Near(8, 0), refuse);
+        tokio::spawn(work);
+        let (refused, mut has_refused) = mpsc::unbounded_channel();
+        let answers = move |mut stream: Stream| {
+            let refused = refused.clone();
+            async move {
+                if stream.read_u8().await.unwrap() == b'm' {
+                    stream.write_all(&[7; 200_000]).await.unwrap();
+                    return stream.shutdown().await.unwrap();
+                }
+                // Until nothing more can be sent. One byte is read already.
+                let remote = stream.inner.get_ref().remote();
+                while remote.unread() < WINDOW - 1 {
+                    sleep(Duration::from_millis(1)).await;
+                }
+                stream.write_all(&[b'n'; 4000]).await.unwrap();
+                stream.shutdown().await.unwrap();
+                drop(stream);
+                refused.send(()).unwrap();
+            }
+        };
+        tokio::spawn(connect(far, End::Far(8, 0), answers).1);
+        let much = async || {
+            let mut stream = opener.open().await.unwrap();
+            stream.write_all(b"m").await.unwrap();
+            stream.flush().await.unwrap();
+            stream
+        };
+        let all_of = async |mut stream: Stream| {
+            let mut all = Vec::new();
+            stream.read_to_end(&mut all).await.unwrap();
+            assert_eq!(all.len(), 200_000);
+        };
+        all_of(much().await).await;
+
+        gate.send_replace(false);
+        let others = [much().await, much().await, much().await, much().await];
+        sleep(Duration::from_millis(50)).await;
+        let (program, mut inside) = duplex(8 * 1024);
+        let mut stream = opener.open().await.unwrap();
+        let passing = tokio::spawn(async move {
+            let _ = tokio::io::copy_bidirectional(&mut inside, &mut stream).await;
+        });
+        let (mut from, mut to) = split(program);
+        tokio::spawn(async move { to.write_all(&vec![1; 2_000_000]).await });
+        let queued = timeout(Duration::from_secs(3), has_refused.recv()).await;
+        assert_eq!(queued, Ok(Some(())));
+        sleep(Duration::from_millis(50)).await;
+        gate.send_replace(true);
+
+        let mut said = Vec::new();
+        let hears = timeout(Duration::from_secs(3), from.read_to_end(&mut said)).await;
+        assert!(hears.is_ok() && said == [b'n'; 4000], "{}", said.len());
+        let ends = timeout(Duration::from_secs(3), passing).await;
+        assert!(ends.is_ok(), "it still sends");
+        for stream in others {
+            all_of(stream).await;
+        }
     }
 
     /// What nobody has read takes about as much memory as it has bytes, however small its pieces are.

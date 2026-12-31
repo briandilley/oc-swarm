@@ -220,7 +220,8 @@ so.
 **Only enter a code that your own swarm shows you.** Whoever sends you one wants to get into your account.
 
 - **Private repositories without the login:** a session can start from one also in a sandbox that doesn't have the connection. The server then
-  gets the repository, up to 2 GB, and the login never gets into that sandbox. The machine's rules have to allow `github.com`. This doesn't work
+  gets the repository, up to 2 GB, and the login never gets into that sandbox. Cloning fails if the sandbox takes almost nothing for
+  5 minutes. The machine's rules have to allow `github.com`. This doesn't work
   for sandboxes [directly on a host](directly-on-a-host.md).
 - **More than one account,** such as one for work: choose **Connect another account**, in OpenCode or on the page. GitHub takes the account that your browser is signed in to,
   so change that there first. For each repository, the swarm takes the account that may do the most there. A new session asks if several fit

@@ -21,7 +21,7 @@ use swarm_protocol::{
     NOT_APPROVED,
     address::is_public,
     parts::pass_on,
-    streams::{self, Stream, pass_answer},
+    streams::{self, Rests, Stream, pass_answer_of},
     v1::{Dial, Dialed, Refused, Sandboxes},
 };
 use tokio::{
@@ -66,7 +66,7 @@ pub enum Within {
     Sandbox(Stream),
     /// Over once the server has answered. Otherwise a program that just stays would keep one of
     /// the places that all sandboxes of this host share.
-    Server(Stream),
+    Server(Stream, Arc<Rests>),
 }
 
 pub struct Network {
@@ -99,6 +99,33 @@ impl Default for Sandbox {
             refused: Vec::new(),
             lookups: Arc::new(Semaphore::new(MOST_LOOKUPS_EACH)),
         }
+    }
+}
+
+/// Says that it is connected, and passes on what came with the question.
+async fn start(
+    client: &mut (impl AsyncWrite + Unpin),
+    server: &mut (impl AsyncWrite + Unpin),
+    request: &Request,
+) -> io::Result<()> {
+    if request.tunnel {
+        let ready = b"HTTP/1.1 200 Connection established\r\n\r\n";
+        client.write_all(ready).await?;
+        client.flush().await?;
+    }
+    server.write_all(&request.first).await?;
+    server.flush().await
+}
+
+/// Brings one answer of the server.
+async fn answer(
+    mut client: impl AsyncRead + AsyncWrite + Unpin,
+    mut server: Stream,
+    request: &Request,
+    rests: &Rests,
+) {
+    if start(&mut client, &mut server, request).await.is_ok() {
+        pass_answer_of(client, server, rests).await;
     }
 }
 
@@ -282,7 +309,6 @@ impl Network {
         let place = self.connections.try_acquire();
         let is_agent = inside.is_some();
         let mut allowed = None;
-        let mut one_answer = false;
         let result = match Request::parse(&head) {
             Some(_) if place.is_err() => Err(Problem::Failed(
                 "This host has too many connections open. Try again shortly.".into(),
@@ -292,9 +318,8 @@ impl Network {
                 let to: Result<Box<dyn Io>, _> = match inside {
                     Some(open) => match open.await {
                         Ok(Within::Sandbox(to)) => Ok(Box::new(to) as _),
-                        Ok(Within::Server(to)) => {
-                            one_answer = true;
-                            Ok(Box::new(to) as _)
+                        Ok(Within::Server(server, rests)) => {
+                            return answer(client, server, &request, &rests).await;
                         }
                         Err(problem) => Err(Problem::Failed(problem)),
                     },
@@ -310,29 +335,16 @@ impl Network {
         };
         let (status, text) = match result {
             Ok((request, mut server)) => {
-                let started = async {
-                    if request.tunnel {
-                        let ready = b"HTTP/1.1 200 Connection established\r\n\r\n";
-                        client.write_all(ready).await?;
-                        client.flush().await?;
-                    }
-                    server.write_all(&request.first).await?;
-                    server.flush().await
-                };
-                if started.await.is_err() {
+                if start(&mut client, &mut server, &request).await.is_err() {
                     return;
                 }
-                if one_answer {
-                    pass_answer(client, server).await;
-                } else {
-                    let copy = copy_bidirectional(&mut client, &mut server);
-                    match allowed {
-                        Some(allowed) => tokio::select! {
-                            _ = copy => {}
-                            () = allowed => {}
-                        },
-                        None => drop(copy.await),
-                    }
+                let copy = copy_bidirectional(&mut client, &mut server);
+                match allowed {
+                    Some(allowed) => tokio::select! {
+                        _ = copy => {}
+                        () = allowed => {}
+                    },
+                    None => drop(copy.await),
                 }
                 return;
             }

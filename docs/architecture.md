@@ -642,9 +642,13 @@ whenever the place in line changes. It ends as soon as the person loses access.
 Programs in a sandbox use the models of its owner at `http://127.0.0.1:3129`, which
 `SWARM_MODELS_URL` has. They need no key, and this works with every network. The helper listens there
 and passes each request to the worker, which adds the sandbox's ID and has places of its own for this,
-so that `git` never waits for a model. `web/sandbox_models.rs` finds the owner, and answers with the
-plain protocol, without lines about waiting. It also answers the lists, `GET /v1/models` and
-`GET /api/tags`. Any other path is refused there.
+so that `git` never waits for a model. It gives a place back once the server is done with the answer,
+and keeps the ends of up to 16 answers in each sandbox for programs that are slower. If a worker says
+often enough what moves, from version 49 of the protocol on, the server ends an answer once nothing of
+it has moved for 5 minutes. That is also what ends a long answer that the helper stops taking.
+`web/sandbox_models.rs` finds the owner, and answers with the plain protocol, without lines about
+waiting. It also answers the lists, `GET /v1/models` and `GET /api/tags`. Any other path is refused
+there.
 
 Remote agents use the models of their session's owner. Everyone has one AI connection of the kind
 `shared` for that, without an address or a key, so a session has such a model like any other. The server

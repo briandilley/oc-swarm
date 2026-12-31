@@ -1,14 +1,20 @@
 use std::{cmp, sync::Arc};
 
 use parking_lot::Mutex;
-use web_time::Instant;
+use web_time::{Duration, Instant};
 
 use crate::{connection::rtt::Rtt, Config, ConnectionError, DEFAULT_CREDIT};
+
+/// After this long, the remote hears of less than half a window too, see the README.
+const REPORT_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub(crate) struct FlowController {
     config: Arc<Config>,
     last_window_update: Instant,
+    /// The same, but also counts updates with less than half a window. Those say nothing about how
+    /// large the window should be.
+    last_report: Instant,
     /// See [`Connection::rtt`].
     rtt: Rtt,
     /// See [`Connection::accumulated_max_stream_windows`].
@@ -34,6 +40,7 @@ impl FlowController {
             accumulated_max_stream_windows,
             max_receive_window: DEFAULT_CREDIT,
             last_window_update: Instant::now(),
+            last_report: Instant::now(),
         }
     }
 
@@ -50,7 +57,13 @@ impl FlowController {
 
         // Don't send an update in case half or more of the window is still available to the sender.
         if next_window_update < self.max_receive_window / 2 {
-            return None;
+            if next_window_update == 0 || self.last_report.elapsed() < REPORT_AFTER {
+                return None;
+            }
+            self.last_report = Instant::now();
+            self.receive_window += next_window_update;
+            self.assert_invariants(buffer_len);
+            return Some(next_window_update);
         }
 
         log::trace!(
@@ -122,6 +135,7 @@ impl FlowController {
         }
 
         self.last_window_update = Instant::now();
+        self.last_report = self.last_window_update;
         self.receive_window += next_window_update;
 
         self.assert_invariants(buffer_len);
@@ -163,6 +177,10 @@ impl FlowController {
                 "The maximum is only increased iff an rtt measurement is available."
             );
         }
+    }
+
+    pub(crate) fn receive_window(&self) -> u32 {
+        self.receive_window
     }
 
     pub(crate) fn send_window(&self) -> u32 {
@@ -212,7 +230,6 @@ impl Drop for FlowController {
 mod tests {
     use super::*;
     use quickcheck::{GenRange, QuickCheck};
-    use web_time::Duration;
 
     #[derive(Debug)]
     struct Input {
@@ -231,6 +248,7 @@ mod tests {
                     )),
                     rtt: self.controller.rtt.clone(),
                     last_window_update: self.controller.last_window_update,
+                    last_report: self.controller.last_report,
                     receive_window: self.controller.receive_window,
                     max_receive_window: self.controller.max_receive_window,
                     send_window: self.controller.send_window,
@@ -276,6 +294,7 @@ mod tests {
                     accumulated_max_stream_windows,
                     rtt,
                     last_window_update,
+                    last_report: last_window_update,
                     config,
                     receive_window,
                     max_receive_window,

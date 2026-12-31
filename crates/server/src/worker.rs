@@ -44,6 +44,8 @@ use crate::{
     web::{agent_requests, sandbox_models},
 };
 
+/// The first version of the protocol whose workers say every few seconds what a slow reader has taken.
+const MOVES_SINCE: u32 = 49;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Workers send a heartbeat every 5 seconds.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -120,7 +122,11 @@ async fn serve(
         ),
         {
             let sandboxes = sandboxes.clone();
-            move |stream| answer(id, stream, git.clone(), models.clone(), sandboxes.clone())
+            let says_what_moves = hello.protocol_version >= MOVES_SINCE;
+            move |stream| {
+                let (git, models) = (git.clone(), models.clone());
+                answer(id, stream, git, models, sandboxes.clone(), says_what_moves)
+            }
         },
     );
     let (presence, mut changed) = hosts.connect(id, hello.protocol_version, opener);
@@ -305,6 +311,7 @@ async fn answer(
     git: GitConnections,
     models: Models,
     sandboxes: Sandboxes,
+    says_what_moves: bool,
 ) {
     let from = streams::read::<FromSandbox>(&mut stream);
     let Ok(Ok(from)) = timeout(HELLO_TIMEOUT, from).await else {
@@ -318,9 +325,18 @@ async fn answer(
         return;
     };
     if from.agent {
-        agent_requests::serve(models, host, sandbox, stream).await;
+        agent_requests::serve(models, host, sandbox, stream, says_what_moves).await;
     } else if from.models {
-        sandbox_models::serve(models, sandboxes, git, host, sandbox, stream).await;
+        sandbox_models::serve(
+            models,
+            sandboxes,
+            git,
+            host,
+            sandbox,
+            stream,
+            says_what_moves,
+        )
+        .await;
     } else {
         git.answer(host, sandbox, stream).await;
     }

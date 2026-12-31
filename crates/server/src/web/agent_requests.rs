@@ -34,7 +34,7 @@ struct From {
 }
 
 /// Answers one request of an agent daemon.
-pub async fn serve(models: Models, host: Uuid, agent: Uuid, stream: Stream) {
+pub async fn serve(models: Models, host: Uuid, agent: Uuid, stream: Stream, says_what_moves: bool) {
     let from = From {
         models,
         agent,
@@ -49,7 +49,7 @@ pub async fn serve(models: Models, host: Uuid, agent: Uuid, stream: Stream) {
             });
             router.route(protocol.path(), asks)
         });
-    answer_one(router.with_state(from), stream).await;
+    answer_one(router.with_state(from), stream, says_what_moves).await;
 }
 
 impl From {

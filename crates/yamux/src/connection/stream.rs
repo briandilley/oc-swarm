@@ -198,6 +198,11 @@ impl Stream {
         self.shared.lock()
     }
 
+    /// To look at what the remote did, also while the stream itself is in use. See the README.
+    pub fn remote(&self) -> Remote {
+        Remote(self.clone_shared())
+    }
+
     pub(crate) fn clone_shared(&self) -> Arc<Mutex<Shared>> {
         self.shared.clone()
     }
@@ -246,6 +251,27 @@ impl Stream {
             .map_err(|_| self.write_zero_err())?;
 
         Poll::Ready(Ok(()))
+    }
+}
+
+/// The remote's side of a [`Stream`]. What waits in the stream takes memory for as long as this exists.
+pub struct Remote(Arc<Mutex<Shared>>);
+
+impl Remote {
+    /// Ready once the remote has closed or dropped the stream, even if not everything is read yet. Only for
+    /// the task that also reads the stream, because both share one waker.
+    pub fn poll_closed(&self, cx: &mut Context<'_>) -> Poll<()> {
+        let mut shared = self.0.lock();
+        if shared.state().can_read() {
+            shared.reader = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
+        Poll::Ready(())
+    }
+
+    /// How many bytes have arrived that nobody has read yet.
+    pub fn unread(&self) -> usize {
+        self.0.lock().buffer.len()
     }
 }
 
@@ -529,6 +555,10 @@ impl Shared {
                 acknowledged: false
             }
         )
+    }
+
+    pub(crate) fn receive_window(&self) -> u32 {
+        self.flow_controller.receive_window()
     }
 
     pub(crate) fn send_window(&self) -> u32 {
