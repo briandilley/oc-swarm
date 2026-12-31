@@ -294,6 +294,19 @@ impl Discord {
         id
     }
 
+    /// The same that only people see who are in it, and the bot because someone called it there.
+    pub fn make_private_thread(&self, channel: &str, name: &str) -> String {
+        let id = self.make_thread(channel, name);
+        let mut kept = self.lock();
+        kept.channels.get_mut(&id).unwrap()["type"] = 12.into();
+        id
+    }
+
+    /// Something happens that this one wouldn't do by itself, such as in another server.
+    pub fn happens(&self, kind: &str, what: &Value) {
+        self.lock().happens(kind, what);
+    }
+
     /// The same from a message.
     pub fn make_thread_from(&self, message: &str, channel: &str) {
         self.lock().make_thread(channel, message, "Thread");

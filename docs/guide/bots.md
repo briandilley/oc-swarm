@@ -104,7 +104,8 @@ At first, only you can. Under **Who may talk to it**, you add others:
   **Change** next to someone and turn on **Allow commands**.
 - **Taking someone away counts at once.** What the bot does for them right now stops, also in threads that are open. But if someone else who may talk to it
   wrote in a thread after them, the work there goes on. If someone [loses a role](#what-is-different-in-discord) in Discord, that takes up to a minute.
-- **Only the thread is read,** not the rest of the channel. It goes to the AI service that you chose.
+- **Only the thread is read** by the bot's agents, not the rest of the channel. It goes to the AI service that you chose. In Discord, your server
+  itself [gets more than that](#what-is-different-in-discord).
 
 You always hear why the bot can't work on its page. A thread only hears that its owner can see why, so nobody there learns anything about
 your swarm.
@@ -321,7 +322,8 @@ somewhere else, such as Google Drive, stay there.
 - **One server.** Each bot works in one server. If its app is in several, the page asks you to remove it from the others.
 - **Threads.** If someone mentions the bot in a channel, it starts a thread from that message. In a thread or a forum post that is there already, it answers right there. In a locked thread, it can't write.
   Voice and media channels don't work.
-- **Direct messages** have no threads, so everything there is one conversation. To start another one, send only the word `new`. If the bot is still working then, it stops. Its first answer reminds you of that.
+- **Direct messages** have no threads, so everything there is one conversation. To start another one, send only the word `new`. If the bot is still working then, it stops. The files of the conversation before are
+  deleted. Its first answer reminds you of the word `new`.
 - **Long answers** come in up to 5 messages. If one is longer, the thread gets its beginning, and all of it as the file `answer.md`.
 - **Nobody is called** by what an agent writes, also not with `@everyone` or the name of a role. Only the bot's own questions call those who may answer.
 - **If you press a button and Discord says that it failed,** nothing happened. Press it again.
@@ -336,13 +338,17 @@ flowchart TD
   long -->|"yes"| unknown["It stops, and the thread hears<br/>that it couldn't find out"]
 ```
 
+**Your server gets every message in the channels that the bot can see.** Discord doesn't send only those for the bot. The server only keeps what someone writes to the bot or in a thread that it works in, and drops
+the rest at once. To leave a channel out, open its settings in Discord, choose the bot's role under **Permissions**, and turn off **View Channel**. For a whole category, do the same there.
+
 **What it can't do:**
 
 - **Whoever loses a role** can't send the bot anything or press anything from then on. But what it already does for them goes on for up to a minute. Discord would only tell us sooner if it also told us
   of every change to every member of your server, and we don't want to know that.
 - **For the same reason,** the page only shows which roles can read a channel and how many people have each, but not who they are. It counts people whom the channel lets in by name.
-- **After an outage,** the bot reads what people wrote meanwhile, up to about two days back. It can't find two things: the very first direct message that someone ever sent it, and a mention in someone
+- **After an outage,** the bot reads what people wrote meanwhile, up to about two days back. In a server where people write a lot, that can take some minutes, and new messages wait until then. It can't find two things: the very first direct message that someone ever sent it, and a mention in someone
   else's thread that was archived before the bot was back. Then write again.
+- **Someone in a timeout** can't use the bot, and what goes on because of their role or a channel stops within a minute. If you added them by name, it goes on until they or you stop it.
 - **An answer can come twice,** if Discord takes some minutes to tell the server that it posted it. That is rare.
 
 ## What it takes from your machine
@@ -362,7 +368,7 @@ If you lose access to the machine, or an administrator doesn't let you have bots
 | Nothing at all | Look at the bot's page. If it can't connect, it says why. Check that the bot is in the channel, or in Discord, that its role can see it |
 | "First, send me the code from my page here." | Do step 2 above |
 | "I only work for people whom my owner added." | Add the person, the channel or the role |
-| "whoever asked me doesn't have the role for it any more" | Someone took the role away in Discord. Give it back, or add the person by name |
+| "whoever asked me doesn't have the role for it any more, or can't write right now" | Someone took the role away in Discord, or put the person in a timeout. Give the role back, or add the person by name |
 | "I couldn't find out for a while whether whoever asked me may still do that." | Discord didn't answer for 10 minutes. Write again later |
 | "My owner can see why on my page." | Open the bot's page, which has the reason |
 | "Waiting until someone answers below." | Someone who may has to press a button under the question in the thread |

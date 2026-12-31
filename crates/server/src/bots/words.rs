@@ -85,7 +85,7 @@ fn quoted(text: &str) -> String {
 
 /// Makes every sign that ends a line the usual one, and shows characters that nobody sees, because others in
 /// the channel would never know that an agent read them.
-fn readable(text: &str) -> String {
+pub fn readable(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for one in text.replace("\r\n", "\n").chars() {
         match one {

@@ -357,6 +357,10 @@ function InDiscord({ bot }: { bot: Bot }) {
       <Text size="sm" c="dimmed">
         Each bot needs an app of its own, and works in one server.
       </Text>
+      <Text size="sm" c="dimmed">
+        Discord sends the swarm's server every message in all channels that the bot can see. The server only keeps those that are for the
+        bot. To leave a channel out, turn off "View Channel" there for the bot's role in Discord.
+      </Text>
     </Stack>
   )
 }

@@ -11,6 +11,7 @@ use std::{
 
 use reqwest::{Client, Method, Response, StatusCode, header, redirect};
 use serde_json::{Value, json};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::time::sleep;
 use url::Url;
 use uuid::Uuid;
@@ -33,6 +34,8 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 const MOST_IN_A_SECOND: usize = 40;
 /// Discord shuts out an address after 10,000 refused requests in 10 minutes, for all of its bots together.
 const MOST_REFUSED: usize = 2_000;
+/// The same for a single bot, which then waits alone.
+const MOST_REFUSED_OF_ONE: usize = 500;
 const REFUSED_COUNT_FOR: Duration = Duration::from_secs(10 * 60);
 /// Someone can have another name at any time. Whether they may do something is always asked anew.
 const KNOWN_FOR: Duration = Duration::from_secs(10 * 60);
@@ -154,7 +157,8 @@ impl Pace {
 struct Refused {
     /// When, and of which bot.
     all: VecDeque<(Instant, String)>,
-    says_so: bool,
+    /// Which bots wait because of that, or everyone's if there is no name.
+    waiting: HashSet<Option<String>>,
 }
 
 impl Refused {
@@ -162,13 +166,25 @@ impl Refused {
         self.all.push_back((now, account.to_owned()));
     }
 
-    /// Whether no bot may ask for anything.
-    fn are_too_many(&mut self, now: Instant) -> bool {
+    /// Whether this bot may not ask for anything.
+    fn are_too_many(&mut self, account: &str, now: Instant) -> bool {
         while (self.all.front()).is_some_and(|(at, _)| *at + REFUSED_COUNT_FOR <= now) {
             self.all.pop_front();
         }
+        let own = self.all.iter().filter(|(_, whose)| whose == account);
+        let of_one = own.count() >= MOST_REFUSED_OF_ONE;
+        let is_new = match of_one {
+            true => self.waiting.insert(Some(account.into())),
+            false => {
+                self.waiting.remove(&Some(account.into()));
+                false
+            }
+        };
+        if is_new {
+            tracing::error!(account, "Discord refused so much of this bot that it waits");
+        }
         let too_many = self.all.len() >= MOST_REFUSED;
-        if too_many && !self.says_so {
+        if too_many && self.waiting.insert(None) {
             let mut of_each: HashMap<&str, usize> = HashMap::new();
             for (_, account) in &self.all {
                 *of_each.entry(account).or_default() += 1;
@@ -181,8 +197,10 @@ impl Refused {
                 "Discord refused so much that all of its bots wait. This one had most of that"
             );
         }
-        self.says_so = too_many;
-        too_many
+        if !too_many {
+            self.waiting.remove(&None);
+        }
+        too_many || of_one
     }
 }
 
@@ -278,7 +296,7 @@ impl Discord {
             if let Some(refusal) = self.refusals.get(by.token) {
                 return Err(Failure::Token(refusal.why));
             }
-            if lock(&self.refused).are_too_many(Instant::now()) {
+            if lock(&self.refused).are_too_many(by.account, Instant::now()) {
                 return Err(Failure::Away);
             }
             let answer = self.send(Some(by), method.clone(), path, body).await?;
@@ -520,6 +538,13 @@ pub fn in_one_line(name: &str) -> String {
     name.replace(['\n', '\r'], " ").trim().to_owned()
 }
 
+/// Whether someone may only read for now, because a moderator chose that.
+pub fn is_silenced(member: &Value) -> bool {
+    let until = member["communication_disabled_until"].as_str();
+    let until = until.and_then(|until| OffsetDateTime::parse(until, &Rfc3339).ok());
+    until.is_some_and(|until| until > OffsetDateTime::now_utc())
+}
+
 pub fn member_of(member: &Value) -> Person {
     let user = &member["user"];
     let names = [&member["nick"], &user["global_name"], &user["username"]];
@@ -530,7 +555,12 @@ pub fn member_of(member: &Value) -> Person {
         // They haven't accepted the rules of the server yet.
         is_guest: member["pending"] == true,
         is_bot: user["bot"] == true || user["system"] == true,
-        roles: roles.filter_map(Value::as_str).map(str::to_owned).collect(),
+        // Nothing that these allow counts then.
+        roles: roles
+            .filter(|_| !is_silenced(member))
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
     }
 }
 
@@ -581,16 +611,23 @@ mod tests {
     }
 
     #[test]
-    fn all_bots_wait_after_too_much_was_refused() {
+    fn bots_wait_after_too_much_was_refused() {
         let mut refused = Refused::default();
         let now = Instant::now();
-        for _ in 1..MOST_REFUSED {
+        for _ in 0..MOST_REFUSED_OF_ONE {
+            assert!(!refused.are_too_many("1", now));
             refused.note("1", now);
         }
-        assert!(!refused.are_too_many(now));
-        refused.note("2", now);
-        assert!(refused.are_too_many(now + REFUSED_COUNT_FOR / 2));
-        assert!(!refused.are_too_many(now + REFUSED_COUNT_FOR));
+        // First only that one, and then all.
+        assert!(refused.are_too_many("1", now) && !refused.are_too_many("2", now));
+        for other in MOST_REFUSED_OF_ONE..MOST_REFUSED {
+            assert!(!refused.are_too_many("2", now));
+            refused.note(&format!("of {}", other % 100), now);
+        }
+        assert!(refused.are_too_many("2", now + REFUSED_COUNT_FOR / 2));
+        for account in ["1", "2"] {
+            assert!(!refused.are_too_many(account, now + REFUSED_COUNT_FOR));
+        }
     }
 
     #[test]
@@ -620,6 +657,13 @@ mod tests {
             ("Riley", &["5".to_owned()][..])
         );
         assert!(person.can_use_bots());
+        for (until, counts) in [
+            ("2020-01-01T00:00:00+00:00", 1),
+            ("2999-01-01T00:00:00.5+00:00", 0),
+        ] {
+            member["communication_disabled_until"] = until.into();
+            assert_eq!(member_of(&member).roles.len(), counts);
+        }
         member["nick"] = "R\nR".into();
         member["pending"] = true.into();
         let person = member_of(&member);

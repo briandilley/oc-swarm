@@ -34,6 +34,11 @@ const BOT: &str = "bot";
 /// Discord takes 2,000 characters in a message. Some are for the words around it.
 const LONGEST_SHOWN: usize = 1_500;
 const LARGEST_FILES: i64 = 20 << 20;
+const LIMITS: Limits = Limits {
+    bytes: LARGEST_FILES,
+    shown: LONGEST_SHOWN,
+    needed: form::length,
+};
 const PORTAL: &str = "https://discord.com/developers/applications";
 /// Whether an app may read what people write. There are two, because it depends on how many use it.
 const READS_MESSAGES: u64 = 1 << 18 | 1 << 19;
@@ -211,11 +216,7 @@ impl Service for Discord {
     }
 
     fn limits(&self) -> Limits {
-        Limits {
-            bytes: LARGEST_FILES,
-            shown: LONGEST_SHOWN,
-            needed: |text| text.chars().count(),
-        }
+        LIMITS
     }
 
     fn has_roles(&self) -> bool {

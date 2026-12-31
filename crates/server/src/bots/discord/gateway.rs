@@ -6,7 +6,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+    },
     time::Duration,
 };
 
@@ -52,6 +55,8 @@ const CLOSE_WITHIN: Duration = Duration::from_secs(2);
 const TAKE_CLICK_WITHIN: Duration = Duration::from_secs(3);
 /// Has all channels of a server in it.
 const LONGEST_MESSAGE: usize = 64 * 1024 * 1024;
+/// Of what arrived and isn't saved yet, in bytes. Discord keeps the rest until the connection is there again.
+const MOST_WAITING: usize = 32 * 1024 * 1024;
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 
 const FIRST_WAIT: Duration = Duration::from_secs(1);
@@ -80,8 +85,6 @@ const READ_BEFORE: u64 = 60 * 1_000;
 /// The same for how far back to read at most. After two days, nobody gets an answer any more.
 const READ_AT_MOST: u64 = 47 * 60 * 60 * 1_000;
 const PAGE: usize = 100;
-/// Of one channel. Stops at some point if people write faster than this reads.
-const MOST_PAGES: usize = 50;
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -92,6 +95,27 @@ struct Frame {
     d: Value,
     s: Option<u64>,
     t: Option<String>,
+    /// How long it was.
+    #[serde(skip)]
+    size: usize,
+}
+
+/// Something that happened, on its way from the connection to the database.
+struct Arrived {
+    number: u64,
+    kind: String,
+    what: Value,
+    size: usize,
+}
+
+/// What both ends of that way know.
+struct Way {
+    gives: mpsc::UnboundedSender<Arrived>,
+    /// The number of the last thing that is saved, or 0. Discord doesn't have to keep what we say that we have, so
+    /// it only ever hears this one.
+    saved: AtomicU64,
+    /// In bytes.
+    waiting: AtomicUsize,
 }
 
 /// Up to where the server knows what happened, as it is saved.
@@ -120,6 +144,8 @@ struct Memory<'a> {
     ears: &'a Ears,
     place: Place,
     rooms: Rooms,
+    /// Up to which message each channel is read already, while the bot catches up. So another try goes on there.
+    read: HashMap<String, String>,
 }
 
 /// Where people can write.
@@ -191,6 +217,8 @@ fn refused_for() -> Duration {
 enum End {
     /// Another one can go on where this one was.
     Lost,
+    /// The same, but this server can't keep up or can't save anything, so it shouldn't be right away.
+    Unsaved,
     /// Its session is over.
     Over,
     /// Discord doesn't take the token.
@@ -274,6 +302,7 @@ impl Discord {
             ears,
             place: place.unwrap_or_default(),
             rooms: Rooms::default(),
+            read: HashMap::new(),
         };
         let mut waits = Waits::new(FIRST_WAIT, LONGEST_WAIT);
         let mut waits_anew = Waits::new(FIRST_WAIT_ANEW, LONGEST_WAIT_ANEW);
@@ -343,20 +372,22 @@ impl Discord {
             tries += 1;
             if let Some(since) = ready {
                 tries = 0;
-                waits.begin_again();
+                if end != End::Unsaved || Instant::elapsed(&since) > LONGEST_WAIT {
+                    waits.begin_again();
+                }
                 if Instant::elapsed(&since) > WORKS_AFTER {
                     waits_anew.begin_again();
                 }
                 ears.say_state(false, None);
             }
-            if end != End::Lost || tries >= MOST_TRIES {
+            if !matches!(end, End::Lost | End::Unsaved) || tries >= MOST_TRIES {
                 memory.place.session = None;
                 tries = 0;
                 // Much can have changed until another one begins.
                 looks = true;
             }
             match end {
-                End::Lost | End::Unfit => {}
+                End::Lost | End::Unsaved | End::Unfit => {}
                 // Discord wants this.
                 End::Over => sleep(FIRST_WAIT + some_of(Duration::from_secs(4))).await,
                 End::Refused => self.refusals.note(by.token, Some("4004")),
@@ -454,10 +485,15 @@ impl Discord {
         let number = memory.place.session.as_ref().map(|session| session.number);
         let (login, by, ears) = (memory.login, memory.by, memory.ears);
         let (gives, gets) = mpsc::unbounded_channel();
+        let way = Way {
+            gives,
+            saved: number.unwrap_or_default().into(),
+            waiting: 0.into(),
+        };
         // Signs of life and clicks can't wait until something is saved.
         let end = tokio::select! {
-            end = self.hear(&mut socket, Duration::from_millis(every), number, login, ears, &gives, hint, ready) => end,
-            end = self.save(memory, gets) => end,
+            end = self.hear(&mut socket, Duration::from_millis(every), login, ears, &way, hint, ready) => end,
+            end = self.save(memory, &way, gets) => end,
             end = self.look_again(by, ears, hint) => end,
         };
         // With another number, Discord would end the session.
@@ -495,10 +531,9 @@ impl Discord {
         &self,
         socket: &mut Socket,
         every: Duration,
-        mut number: Option<u64>,
         login: &Login,
         ears: &Ears,
-        gives: &mpsc::UnboundedSender<(u64, String, Value)>,
+        way: &Way,
         hint: &Mutex<Option<Unfit>>,
         ready: &mut Option<Instant>,
     ) -> End {
@@ -523,7 +558,10 @@ impl Discord {
                     match frame.op {
                         0 => {
                             let (Some(at), Some(kind)) = (frame.s, frame.t) else { continue };
-                            number = Some(at);
+                            if way.waiting.load(Relaxed) > MOST_WAITING {
+                                tracing::warn!("more happens in Discord than the server can save");
+                                return End::Unsaved;
+                            }
                             if kind == "READY" || kind == "RESUMED" {
                                 *ready = Some(Instant::now());
                                 ears.say_state(true, None);
@@ -533,7 +571,9 @@ impl Discord {
                             if let Some((click, address)) = click {
                                 clicks.push(self.take(click, address, ears));
                             }
-                            if gives.send((at, kind, frame.d)).is_err() {
+                            way.waiting.fetch_add(frame.size, Relaxed);
+                            let arrived = Arrived { number: at, kind, what: frame.d, size: frame.size };
+                            if way.gives.send(arrived).is_err() {
                                 return End::Lost;
                             }
                         }
@@ -552,7 +592,8 @@ impl Discord {
                 }
             };
             if beats {
-                let beat = json!({ "op": 1, "d": number }).to_string();
+                let saved = Some(way.saved.load(Relaxed)).filter(|saved| *saved > 0);
+                let beat = json!({ "op": 1, "d": saved }).to_string();
                 if socket.send(Message::text(beat)).await.is_err() {
                     return End::Lost;
                 }
@@ -580,13 +621,14 @@ impl Discord {
     async fn save(
         &self,
         memory: &mut Memory<'_>,
-        mut gets: mpsc::UnboundedReceiver<(u64, String, Value)>,
+        way: &Way,
+        mut gets: mpsc::UnboundedReceiver<Arrived>,
     ) -> End {
         let mut saves = interval(SAVE_EVERY);
         let mut is_new = false;
         loop {
             tokio::select! {
-                Some((number, kind, what)) = gets.recv() => {
+                Some(Arrived { number, kind, what, size }) = gets.recv() => {
                     if kind == "GUILD_DELETE" && what["id"] == memory.by.home {
                         // Otherwise it only is away for a while.
                         if what["unavailable"] != true {
@@ -599,12 +641,14 @@ impl Discord {
                         Err(error) => {
                             let error = format!("{error:#}");
                             tracing::error!(error, "can't save what Discord sent");
-                            return End::Lost;
+                            return End::Unsaved;
                         }
                     };
                     if let Some(session) = &mut memory.place.session {
                         session.number = number;
                     }
+                    way.saved.store(number, Relaxed);
+                    way.waiting.fetch_sub(size, Relaxed);
                     is_new = !matters;
                     if matters {
                         memory.save().await;
@@ -644,13 +688,17 @@ impl Discord {
                 self.catch_up(memory, what).await?;
                 Ok(true)
             }
+            // The channels have it, and what people wrote there before comes first.
+            "MESSAGE_CREATE" if memory.place.behind && self.is_read_later(memory, what).await? => {
+                Ok(false)
+            }
             "MESSAGE_CREATE" => {
                 let matters = match what["guild_id"].as_str() {
-                    None => self.written(memory, what, None).await?,
+                    None => self.written(memory, what, None, false).await?,
                     Some(home) if home == memory.by.home => {
                         let channel = what["channel_id"].as_str().unwrap_or_default();
                         match self.room(memory, channel).await? {
-                            Some(room) => self.written(memory, what, Some(&room)).await?,
+                            Some(room) => self.written(memory, what, Some(&room), false).await?,
                             None => false,
                         }
                     }
@@ -663,6 +711,21 @@ impl Discord {
             }
             _ => Ok(false),
         }
+    }
+
+    /// Whether catching up will find this message. Nobody lists the channel of someone's very first direct message.
+    async fn is_read_later(&self, memory: &Memory<'_>, message: &Value) -> anyhow::Result<bool> {
+        if memory.place.time.is_none() {
+            return Ok(false);
+        }
+        if message["guild_id"].is_string() {
+            return Ok(true);
+        }
+        let channel = direct(message["channel_id"].as_str().unwrap_or_default());
+        let known = memory.ears.conversations().await?;
+        Ok(known
+            .iter()
+            .any(|(one, thread)| *one == channel && thread.is_none()))
     }
 
     /// What a channel is that something was written in.
@@ -689,6 +752,7 @@ impl Discord {
         memory: &Memory<'_>,
         message: &Value,
         room: Option<&Room>,
+        may_be_old: bool,
     ) -> anyhow::Result<bool> {
         let account = memory.by.account;
         if !text::is_by_person(message) {
@@ -709,6 +773,10 @@ impl Discord {
             Some(room) if room.kind == Kind::Thread => (room.parent.clone(), sorted(channel)),
             Some(_) => (channel.into(), said.at.clone()),
         };
+        // Someone called the bot into this thread only later, and it read then what was there before.
+        if may_be_old && !calls && memory.ears.has_later(&channel, &thread, &said.at).await? {
+            return Ok(false);
+        }
         let event = Event::Written {
             channel,
             thread,
@@ -780,43 +848,57 @@ impl Discord {
                 Some(_) => {}
             }
         }
-        let mut last = time;
         for (id, room) in all {
-            for message in self.read_after(memory.by, &id, bare(&after)).await? {
-                last = last.max(time_of(message["id"].as_str().unwrap_or_default()));
-                self.written(memory, &message, room.as_ref()).await?;
-            }
+            self.read_after(memory, &id, room.as_ref(), &after).await?;
         }
+        let last = memory.read.drain().map(|(_, last)| time_of(bare(&last)));
+        let last = last.max().unwrap_or_default().max(time);
         memory.knows_until(last);
         memory.place.behind = false;
         Ok(())
     }
 
-    /// What was written in a channel after some ID, the oldest first.
-    async fn read_after(&self, by: As<'_>, channel: &str, after: &str) -> Answer<Vec<Value>> {
-        let mut all = Vec::new();
-        let mut after = after.to_owned();
-        let channel = digits(channel)?;
-        for _ in 0..MOST_PAGES {
-            let path = format!("channels/{channel}/messages?limit={PAGE}&after={after}");
-            let mut page = match self.get(by, &path).await {
+    /// Goes through what was written in a channel after some ID, the oldest first. However much that is, because
+    /// nobody would hear that the bot left something out.
+    async fn read_after(
+        &self,
+        memory: &mut Memory<'_>,
+        channel: &str,
+        room: Option<&Room>,
+        after: &str,
+    ) -> anyhow::Result<()> {
+        let digits = digits(channel)?;
+        let before = memory.read.get(channel).map(String::as_str);
+        let mut after = before.unwrap_or_default().max(after).to_owned();
+        loop {
+            let from = bare(&after);
+            let path = format!("channels/{digits}/messages?limit={PAGE}&after={from}");
+            let page = match self.get(memory.by, &path).await {
                 Ok(Value::Array(page)) => page,
-                Ok(_) => return Err(Failure::Unclear),
+                Ok(_) => return Err(Failure::Unclear.into()),
                 // Nobody can read it any more.
-                Err(Failure::Refused(_)) => break,
-                Err(failure) => return Err(failure),
+                Err(Failure::Refused(_)) => return Ok(()),
+                Err(failure) => return Err(failure.into()),
             };
             let count = page.len();
-            page.sort_by_cached_key(|one| sorted(one["id"].as_str().unwrap_or_default()));
-            if let Some(last) = page.last().and_then(|one| one["id"].as_str()) {
-                after = last.into();
+            let page = page.into_iter().map(|one| {
+                let id = sorted(one["id"].as_str().unwrap_or_default());
+                (id, one)
+            });
+            let mut page: Vec<(String, Value)> = page.filter(|(id, _)| *id > after).collect();
+            page.sort_by(|(one, _), (other, _)| one.cmp(other));
+            let Some((last, _)) = page.last() else {
+                return Ok(());
+            };
+            after.clone_from(last);
+            for (_, message) in &page {
+                self.written(memory, message, room, true).await?;
             }
-            all.extend(page);
+            memory.read.insert(channel.into(), after.clone());
             if count < PAGE {
-                break;
+                return Ok(());
             }
         }
-        Ok(all)
     }
 }
 
@@ -838,8 +920,11 @@ impl Memory<'_> {
 async fn next(socket: &mut Socket) -> Result<Frame, End> {
     loop {
         match socket.next().await {
-            Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
-                Ok(frame) => return Ok(frame),
+            Some(Ok(Message::Text(text))) => match serde_json::from_str::<Frame>(&text) {
+                Ok(frame) => {
+                    let size = text.len();
+                    return Ok(Frame { size, ..frame });
+                }
                 Err(_) => tracing::warn!("Discord sent something unknown"),
             },
             Some(Ok(Message::Close(why))) => {
