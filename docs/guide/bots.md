@@ -75,7 +75,8 @@ At first, only you can. Under **Who may talk to it**, you add others:
 - **Guests of your workspace, people from others and other bots** can't give it work, wherever they are.
 - **Everyone who may talk to it** can also press **Stop**. The message then says who it was. Only you can answer what its agents ask, until you press
   **Change** next to someone and turn on **Allow commands**.
-- **Taking someone away counts at once.** What the bot does for them right now stops, also in threads that are open.
+- **Taking someone away counts at once.** What the bot does for them right now stops, also in threads that are open. But if someone else who may talk to it
+  wrote in a thread after them, the work there goes on.
 - **Only the thread is read,** not the rest of the channel. It goes to the AI service that you chose.
 
 You always hear why the bot can't work on its page. A thread only hears that its owner can see why, so nobody there learns anything about

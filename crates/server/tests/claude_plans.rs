@@ -2,6 +2,8 @@
 //! Anthropic's real package. Only the program of Claude Code is ours. The worker gets it in
 //! the same way as the real one, and what it does is in `agent/tests/claude.mjs`.
 
+#[path = "claude_plans/bots.rs"]
+mod bots;
 #[path = "claude_plans/computers.rs"]
 mod computers;
 mod support;

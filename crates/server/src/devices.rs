@@ -74,19 +74,48 @@ impl Code {
         format!("{start}-{end}")
     }
 
-    /// All that could be one in a longer text.
+    /// All in a longer text that has the form of one, with or without the line in its middle. If the text is nothing
+    /// else, that can also be a space, as people type it.
     pub fn written_in(text: &str) -> Vec<Self> {
-        let letters = text.bytes().filter(u8::is_ascii_alphanumeric);
-        let letters: Vec<u8> = letters.map(|one| one.to_ascii_uppercase()).collect();
-        let all = letters.windows(CODE_LENGTH);
-        let all = all.filter(|one| one.iter().all(|letter| LETTERS.contains(letter)));
-        all.map(|one| Self(String::from_utf8_lossy(one).into_owned()))
-            .collect()
+        let words = words_in(text);
+        if let [start, end] = words[..]
+            && let Some(code) = Self::of_halves(start, end)
+        {
+            return vec![code];
+        }
+        let codes = words.iter().filter_map(|word| match word.split_once('-') {
+            Some((start, end)) => Self::of_halves(start, end),
+            None => Self::of_halves(word.get(..CODE_LENGTH / 2)?, word.get(CODE_LENGTH / 2..)?),
+        });
+        codes.collect()
+    }
+
+    /// All that two words of a longer text could be together. Most of these are ordinary words, such as "hmmm lgtm".
+    pub fn maybe_in(text: &str) -> Vec<Self> {
+        let words = words_in(text);
+        let pairs = words.windows(2);
+        let codes = pairs.filter_map(|pair| Self::of_halves(pair[0], pair[1]));
+        codes.collect()
+    }
+
+    fn of_halves(start: &str, end: &str) -> Option<Self> {
+        let letters = format!("{start}{end}").to_ascii_uppercase();
+        let is_code = start.len() == end.len()
+            && letters.len() == CODE_LENGTH
+            && letters.bytes().all(|letter| LETTERS.contains(&letter));
+        is_code.then_some(Self(letters))
     }
 
     pub fn hash(&self) -> Vec<u8> {
         Token::received(&self.0).hash()
     }
+}
+
+/// Without what is around them, such as signs of Markdown.
+fn words_in(text: &str) -> Vec<&str> {
+    let words = text.split(|one: char| !one.is_alphanumeric() && one != '-');
+    let words = words.map(|word| word.trim_matches('-'));
+    words.filter(|word| !word.is_empty()).collect()
 }
 
 /// What a device calls itself. Strangers choose it and a person decides by it, so it
@@ -497,6 +526,37 @@ mod tests {
         ] {
             assert_eq!(Code::typed(&typed).0, code.0);
         }
+    }
+
+    #[test]
+    fn only_what_looks_like_a_code_counts_as_one() {
+        let codes = |text: &str| {
+            let all = Code::written_in(text).into_iter();
+            all.map(|code| code.0).collect::<Vec<_>>()
+        };
+        for text in [
+            "BCDF-GHJK",
+            "bcdfghjk",
+            " bcdf ghjk\n",
+            "Here it is: *BCDF-GHJK*.",
+            "- bcdf-ghjk\n",
+        ] {
+            assert_eq!(codes(text), ["BCDFGHJK"], "{text}");
+        }
+        for text in [
+            "Codes for https://x.test",
+            "hmm mmmm lgtm",
+            "BCD-FGHJK",
+            "It is BCDF GHJK",
+            "BCDF-GHJK-L",
+            "BCDF-GHJA",
+            "BCDFGHJKL",
+        ] {
+            assert!(codes(text).is_empty(), "{text}");
+        }
+        let maybe = Code::maybe_in("My code is bcdf ghjk, I think");
+        assert_eq!(maybe[0].0, "BCDFGHJK");
+        assert_eq!(maybe.len(), 1);
     }
 
     #[test]

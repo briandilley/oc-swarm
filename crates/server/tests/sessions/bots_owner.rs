@@ -39,6 +39,50 @@ impl Bot {
 }
 
 #[tokio::test]
+async fn whoever_is_removed_with_a_bot_waits_for_its_sandbox_before_locking_anything_of_theirs() {
+    let bot = Bot::new().await;
+    let database = &bot.place.home.database;
+    let own = bot.place.start("say: Own").await;
+    turn(&bot.place, &own, 0).await;
+    let thread = bot.asks("say: Hello");
+    bot.is_done(&thread).await;
+    let alex = &bot.place.home.alex;
+    let riley = person(alex, "riley").await;
+    let held = format!(
+        "SELECT 1 FROM sandboxes WHERE owner_id = '{}' FOR UPDATE",
+        bot.id()
+    );
+    let held = database.hold(&held).await;
+    let looks = async {
+        let waits = "pg_stat_activity WHERE wait_event_type = 'Lock'";
+        while database.count(waits).await == "0" {
+            sleep(Duration::from_millis(50)).await;
+        }
+        // Someone else may have these, and then wait for the sandbox.
+        let free = format!(
+            "(SELECT 1 FROM sessions WHERE owner_id = '{}' FOR UPDATE SKIP LOCKED) x",
+            id(&riley)
+        );
+        assert_eq!(database.count(&free).await, "1");
+        // An agent that goes on names the bot as its owner, and has the host already.
+        let named = format!(
+            "(SELECT 1 FROM users WHERE id = '{}' FOR KEY SHARE SKIP LOCKED) x",
+            bot.id()
+        );
+        assert_eq!(database.count(&named).await, "1");
+        drop(held);
+    };
+    let (removed, ()) = tokio::join!(alex.delete(&riley), looks);
+    done(removed).await;
+    assert_eq!(bot.sessions().await, "1");
+    let running = format!(
+        "sandboxes WHERE wanted = 'running' AND owner_id = '{}'",
+        bot.id()
+    );
+    assert_eq!(database.count(&running).await, "0");
+}
+
+#[tokio::test]
 async fn a_bot_only_works_while_administrators_let_it() {
     let bot = Bot::new().await;
     let (riley, home) = (bot.riley(), &bot.place.home);
@@ -224,10 +268,13 @@ async fn an_owner_shows_with_a_code_who_they_are() {
         code
     };
     // Someone else could have read it in a channel, also if it wasn't for the bot.
-    let code = new().await;
-    slack.write(ALEX, GENERAL, None, &format!("It is {code}, I think"));
-    bot.trouble("in a channel").await;
-    refuses(&code).await;
+    for between in ["-", " "] {
+        let code = new().await;
+        let text = format!("It is {}, I think", code.replace('-', between));
+        slack.write(ALEX, GENERAL, None, &text);
+        bot.trouble("in a channel").await;
+        refuses(&code).await;
+    }
     // An earlier one, one that is too old, and that of another bot.
     let earlier = new().await;
     let code = new().await;
@@ -255,7 +302,7 @@ async fn an_owner_shows_with_a_code_who_they_are() {
 
     // The right one, however it is written.
     let code = new().await;
-    let text = format!("Here: {}", code.to_lowercase().replace('-', " "));
+    let text = code.to_lowercase().replace('-', " ");
     let sent = slack.write(RILEY, DIRECT, None, &text);
     slack.wait_for_state(DIRECT, &sent, "say on my page").await;
     slack.tell(DIRECT, &sent);

@@ -189,7 +189,7 @@ async fn a_person_can_be_removed_while_their_agent_calls_a_shared_tool() {
         let both = async {
             waits(
                 "the removal",
-                "query LIKE '%(owner_id, machine_id)%FOR UPDATE%'",
+                "query LIKE '%FROM sessions WHERE owner_id%FOR UPDATE%'",
             )
             .await;
             drop(looks);

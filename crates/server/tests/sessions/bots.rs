@@ -848,9 +848,21 @@ async fn sessions_that_no_thread_has_go_and_a_restore_leaves_channels_to_remove(
     };
     timeout(Duration::from_secs(40), gone).await.unwrap();
 
+    // Someone may have used these since the backup.
+    let one_time = format!(
+        "INSERT INTO bot_codes (bot, code_hash, expires_at)
+             VALUES ('{0}', 'code', now() + interval '1 hour');
+         INSERT INTO bot_app_steps (state_hash, bot, organization, expires_at)
+             VALUES ('link', '{0}', 'greenhouse-team', now() + interval '1 hour')",
+        bot.id()
+    );
+    bot.place.home.database.run(&one_time).await;
     let home = &mut bot.place.home;
     home.server.process.kill().await.unwrap();
     home.database.finish_restore().await;
+    for table in ["bot_codes", "bot_app_steps"] {
+        assert_eq!(home.database.count(table).await, "0", "{table}");
+    }
     home.start_server_again().await;
     // Until the server is open, only administrators can sign in, and they may have bots too.
     let alex = &bot.place.home.alex;
@@ -1341,6 +1353,30 @@ async fn nobody_waits_for_nothing_while_slack_has_problems() {
 }
 
 #[tokio::test]
+async fn made_up_people_hold_up_nobody() {
+    let bot = Bot::new().await;
+    let slack = &bot.slack;
+    let all: String = (0..3_000).map(|one| format!("<@UNOBODY{one}> ")).collect();
+    let thread = slack.write(GUEST, GENERAL, None, &all);
+    let mention = "<@UBOT> say: Hello";
+    slack.write(RILEY, GENERAL, Some(&thread), mention);
+    assert_eq!(bot.answers(&thread, 1).await, ["Hello"]);
+    let asked = |who: &str| {
+        let all = slack.asked_about();
+        all.iter().filter(|one| one.starts_with(who)).count()
+    };
+    let before = asked("UNOBODY");
+    assert!((50..=100).contains(&before), "{before}");
+    // Slack said who they aren't.
+    let known = slack.asked_about();
+    let known = known.iter().find(|one| one.starts_with("UNOBODY")).unwrap();
+    let again = format!("<@{known}>\nsay: Again");
+    slack.write(RILEY, GENERAL, Some(&thread), &again);
+    assert_eq!(bot.answers(&thread, 2).await, ["Hello", "Again"]);
+    assert_eq!(asked("UNOBODY"), before);
+}
+
+#[tokio::test]
 async fn an_answer_that_slack_refuses_or_loses_is_not_said_forever() {
     let bot = Bot::new().await;
     let slack = &bot.slack;
@@ -1388,4 +1424,19 @@ async fn an_answer_that_slack_refuses_or_loses_is_not_said_forever() {
     says("Welcome").await;
     bot.is_done(&thread).await;
     assert_eq!((count("Unwanted"), count("Welcome")), (0, 1));
+
+    // A message about the work isn't changed forever either.
+    says("Stuck").await;
+    slack.break_down(Some("chat.update"));
+    let stuck = "bot_threads WHERE status IS NOT NULL";
+    let over = async {
+        while bot.place.home.database.count(stuck).await != "0" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), over).await.unwrap();
+    slack.break_down(None);
+    says("Free").await;
+    bot.is_done(&thread).await;
+    assert_eq!((count("Stuck"), count("Free")), (1, 1));
 }

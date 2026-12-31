@@ -1,7 +1,7 @@
 //! What becomes of each message for a bot.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::MutexGuard,
     time::{Duration, Instant},
 };
@@ -35,6 +35,9 @@ const LOOK_EVERY: Duration = Duration::from_secs(5);
 
 /// The same after it failed for the second, third and fourth time, and so on. In seconds.
 const TRY_AGAIN_AFTER: [u64; 5] = [5, 10, 20, 40, 60];
+/// How many people a service is asked about for one prompt, as long as fewer wrote something. A text can name any
+/// number, also some whom nobody knows. An agent reads the ID of the others.
+const MOST_NAMED: usize = 100;
 /// After that, the thread hears that nobody works on it.
 const TRY_FOR: Duration = Duration::from_secs(10 * 60);
 
@@ -623,10 +626,17 @@ impl Bots {
     ) -> anyhow::Result<(String, Vec<Uuid>)> {
         let service = self.of(bot);
         let Files { given, shown } = self.files_of(bot, prompt, &mut said).await?;
-        let mut ids: Vec<String> = said.iter().map(|one| one.author.clone()).collect();
-        ids.extend(said.iter().flat_map(|one| service.named(&one.text)));
-        ids.sort();
-        ids.dedup();
+        let authors: BTreeSet<_> = said.iter().map(|one| one.author.clone()).collect();
+        let mut ids: Vec<String> = authors.into_iter().collect();
+        // The newest first, because those matter most.
+        for id in said.iter().rev().flat_map(|one| service.named(&one.text)) {
+            if ids.len() >= MOST_NAMED {
+                break;
+            }
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
         let people = service.people(&bot.login, &ids).await?;
         let mut words = Vec::new();
         for (one, files) in said.iter().zip(shown) {

@@ -297,22 +297,35 @@ impl People {
             id,
         )
         .await?;
-        // Someone else may get this username, and call a bot the same.
+        // All that changes below, in the same order as everywhere else. Otherwise this and someone who writes to
+        // one of their agents could wait for each other.
+        for query in [
+            // As above, so that agents can go on until their host is locked.
+            "SELECT 1 FROM users WHERE id IN (SELECT id FROM bots WHERE owner_id = $1)
+             ORDER BY id FOR NO KEY UPDATE",
+            // Someone may be removing one of their groups.
+            "SELECT 1 FROM group_members WHERE user_id = $1 ORDER BY group_id FOR UPDATE",
+            "WITH owners AS (SELECT $1 AS id UNION SELECT id FROM bots WHERE owner_id = $1)
+             SELECT 1 FROM hosts WHERE id IN (
+                 SELECT host_id FROM agents JOIN owners o ON o.id = owner_id
+                 UNION SELECT host_id FROM sandboxes s JOIN machines m ON m.id = machine_id
+                     JOIN owners o ON o.id = owner_id)
+             ORDER BY id FOR SHARE",
+            "SELECT 1 FROM sandboxes WHERE owner_id = $1
+                 OR owner_id IN (SELECT id FROM bots WHERE owner_id = $1)
+             ORDER BY id FOR NO KEY UPDATE",
+            "SELECT 1 FROM sessions WHERE owner_id = $1
+                 OR owner_id IN (SELECT id FROM bots WHERE owner_id = $1)
+             ORDER BY id FOR UPDATE",
+        ] {
+            sqlx::query(query).bind(id).execute(&mut *change).await?;
+        }
+        // Not earlier, because this locks out everything that names a bot as its owner. Someone else may get this
+        // username, and call a bot the same.
         sqlx::query(
             "UPDATE users u
              SET username = format('%s (bot without an owner, %s)', b.name, left(b.id::text, 8))
              FROM bots b WHERE b.id = u.id AND owner_id = $1",
-        )
-        .bind(id)
-        .execute(&mut *change)
-        .await?;
-        // Before their sandboxes and sessions, like everywhere else.
-        sqlx::query(
-            "SELECT 1 FROM hosts WHERE id IN (
-                 SELECT host_id FROM agents WHERE owner_id = $1
-                 UNION SELECT host_id FROM sandboxes s JOIN machines m ON m.id = machine_id
-                     WHERE owner_id = $1)
-             ORDER BY id FOR SHARE",
         )
         .bind(id)
         .execute(&mut *change)
