@@ -231,7 +231,7 @@ impl Bots {
             .await?;
         change.commit().await?;
         // What works for the account before has to stop.
-        self.closed.notify_one();
+        self.say_closed();
         Ok(Saved::Done)
     }
 }

@@ -396,3 +396,30 @@ async fn direct_messages_are_only_for_people_added_by_name() {
     sleep(Duration::from_secs(4)).await;
     assert_eq!(slack.answers(DIRECT, &thread).len(), 2);
 }
+
+#[tokio::test]
+async fn an_answer_ends_where_the_bot_was_when_an_administrator_stopped_it() {
+    let bot = Bot::new().await;
+    let (slack, home) = (&bot.slack, &bot.place.home);
+    // Slack gets this in two messages. The AI service takes a moment for each word, so these are long.
+    let long = format!("{} ", "x".repeat(1500)).repeat(10);
+    let thread = bot.asks(&format!("shell: sleep 5\nsay: {long}"));
+    slack.wait_for_state(GENERAL, &thread, "1 step").await;
+    slack.hold(Some("chat.postMessage"));
+    let ended = "session_entries WHERE entry->>'type' = 'ended'";
+    let is_over = async {
+        while home.database.count(ended).await == "0" {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), is_over).await.unwrap();
+    // The first one is on its way, and waits.
+    sleep(Duration::from_secs(3)).await;
+    let path = format!("/all-bots/{}/stopped", bot.id());
+    let stop = json!({ "stopped": true });
+    done(home.alex.send(Method::PUT, &path, stop).await).await;
+    slack.hold(None);
+    let says = "Stopped, because I'm turned off.";
+    slack.wait_for_state(GENERAL, &thread, says).await;
+    assert_eq!(slack.answers(GENERAL, &thread).len(), 1);
+}

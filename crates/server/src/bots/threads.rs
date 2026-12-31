@@ -307,6 +307,21 @@ impl Bots {
         before.is_some_and(|(shown, at)| shown == words || at.elapsed() < every)
     }
 
+    /// Whether nothing more may be said there, and then if that is because the bot is turned off. Without a thread,
+    /// its bot was deleted.
+    pub(super) async fn closed(&self, place: &Place) -> sqlx::Result<Option<Option<bool>>> {
+        sqlx::query_scalar(
+            "SELECT (SELECT turned_off FROM closed_bot_threads c WHERE c.bot = t.bot
+                 AND c.channel = t.channel AND c.thread = t.thread)
+             FROM bot_threads t WHERE bot = $1 AND channel = $2 AND thread = $3",
+        )
+        .bind(place.bot)
+        .bind(&place.channel)
+        .bind(&place.thread)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
     async fn show_thread(&self, bot: &Bot, place: &Place, every: Duration) -> anyhow::Result<()> {
         self.say_merges(bot, place).await?;
         let asks = self.show_questions(bot, place).await?;
@@ -319,15 +334,11 @@ impl Bots {
             note: Option<Json<Words>>,
             quiet: bool,
             waits: bool,
-            /// Nothing more may be said there. True if that is because the bot is turned off.
-            closed: Option<bool>,
         }
         let row: Option<Row> = sqlx::query_as(
             "SELECT session_id, status, posted, parts, note, quiet,
                  EXISTS (SELECT 1 FROM bot_messages m WHERE m.bot = t.bot
-                     AND m.channel = t.channel AND m.thread = t.thread AND NOT handled) AS waits,
-                 (SELECT turned_off FROM closed_bot_threads c WHERE c.bot = t.bot
-                     AND c.channel = t.channel AND c.thread = t.thread) AS closed
+                     AND m.channel = t.channel AND m.thread = t.thread AND NOT handled) AS waits
              FROM bot_threads t WHERE bot = $1 AND channel = $2 AND thread = $3",
         )
         .bind(place.bot)
@@ -361,6 +372,9 @@ impl Bots {
         .bind(row.quiet)
         .fetch_all(&self.pool)
         .await?;
+        let Some(mut closed) = self.closed(place).await? else {
+            return Ok(());
+        };
         let model = session.session().model_name();
         let mut problem = None;
         let mut said_parts = usize::try_from(row.parts).unwrap_or_default();
@@ -369,7 +383,7 @@ impl Bots {
         for (number, entry) in &entries {
             turn.push(entry);
             // Before the answer to it, and after those to what came before.
-            if entry["type"] == "prompt" && row.closed.is_none() {
+            if entry["type"] == "prompt" && closed.is_none() {
                 let entry = entry["id"].as_str().unwrap_or_default();
                 self.show_written(bot, place, id, Some(entry)).await?;
             }
@@ -377,11 +391,19 @@ impl Bots {
                 continue;
             }
             problem = entry["problem"].as_str().map(str::to_owned);
-            if entry["stopped"] != true && row.closed.is_none() {
+            if entry["stopped"] != true && closed.is_none() {
                 let parts = self.of(bot).parts(&last_words(&turn));
                 let count = parts.len();
                 // Without those that it has, if the service took only some of them before.
                 for (at, part) in parts.into_iter().enumerate().skip(said_parts) {
+                    // Each one can take long, and what waited isn't for them any more after a change.
+                    let Some(closed_now) = self.closed(place).await? else {
+                        return Ok(());
+                    };
+                    closed = closed_now;
+                    if closed.is_some() {
+                        break;
+                    }
                     let model = (at + 1 == count).then(|| model.to_owned());
                     self.post_part(bot, place, part, model).await?;
                     self.note_part(place).await?;
@@ -391,7 +413,7 @@ impl Bots {
             self.note_posted(place, *number).await?;
             turn.clear();
         }
-        if row.closed.is_none() {
+        if closed.is_none() {
             self.show_written(bot, place, id, None).await?;
         }
         let why = match session.session().progress() {
@@ -448,7 +470,7 @@ impl Bots {
         .await?;
         let words = match (note.flatten(), problem, why) {
             (Some(note), ..) => note.0,
-            _ if let Some(off) = row.closed => why_closed(off).into(),
+            _ if let Some(off) = closed => why_closed(off).into(),
             (None, Some(problem), _) => {
                 // Can name models of the swarm, or have what an AI service says about its owner's account.
                 self.has_trouble(place.bot, &problem);
@@ -785,15 +807,7 @@ impl Bots {
             self.sessions.delete(user, session).await?;
             return Ok(());
         }
-        let is_closed: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM closed_bot_threads
-                 WHERE bot = $1 AND channel = $2 AND thread = $3)",
-        )
-        .bind(place.bot)
-        .bind(&place.channel)
-        .bind(&place.thread)
-        .fetch_one(&self.pool)
-        .await?;
+        let is_closed = self.closed(place).await? != Some(None);
         if let Some(bot) = bot.filter(|_| !is_closed) {
             let words = Words::from(
                 "Nobody wrote here for a while. I delete my files of this thread in a day. To keep them, \

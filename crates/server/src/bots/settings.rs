@@ -624,7 +624,7 @@ impl Bots {
             self.sessions.follow_bots().await?;
         }
         // What waits may not need anyone any more, and what works may have to stop.
-        self.closed.notify_one();
+        self.say_closed();
         Ok(Saved::Done)
     }
 
