@@ -60,6 +60,10 @@ pub fn router() -> Router<App> {
             put(show_model).delete(hide_model),
         )
         .route(
+            "/model-servers/{id}/models/{model}/for-bots",
+            put(give_bots).delete(take_from_bots),
+        )
+        .route(
             "/model-servers/{id}/models/{model}/access/{holder}",
             put(give_access).delete(take_access),
         )
@@ -348,6 +352,22 @@ async fn hide_model(
     Ids((server, id)): Ids<(Uuid, Uuid)>,
 ) -> Result<StatusCode, Problem> {
     without_name(models.set_published(&by, server, id, false).await?)
+}
+
+async fn give_bots(
+    State(models): State<Models>,
+    ModelAdder(by): ModelAdder,
+    Ids((server, id)): Ids<(Uuid, Uuid)>,
+) -> Result<StatusCode, Problem> {
+    without_name(models.set_for_bots(&by, server, id, true).await?)
+}
+
+async fn take_from_bots(
+    State(models): State<Models>,
+    ModelAdder(by): ModelAdder,
+    Ids((server, id)): Ids<(Uuid, Uuid)>,
+) -> Result<StatusCode, Problem> {
+    without_name(models.set_for_bots(&by, server, id, false).await?)
 }
 
 async fn give_access(

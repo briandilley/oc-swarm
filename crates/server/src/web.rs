@@ -71,7 +71,7 @@ use crate::{
     forwards::Forwards,
     git::GitConnections,
     hosts::Hosts,
-    identity::Identity,
+    identity::{Identity, SignedIn},
     lasting::Lasting,
     long_work::LongWork,
     model_server,
@@ -335,8 +335,8 @@ pub fn router(
         .merge(phones_api.unwrap_or_default())
         .merge(account::router())
         .merge(ai::router())
-        .merge(chatgpt::router())
-        .merge(claude::router())
+        .merge(chatgpt::router::<SignedIn>())
+        .merge(claude::router::<SignedIn>())
         .merge(delegations::router())
         .merge(devices::router())
         .nest("/device", devices::device_router())

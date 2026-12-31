@@ -89,6 +89,28 @@ CREATE TABLE bot_code_tries (
 CREATE VIEW working_bots AS
 SELECT b.id, owner_id FROM bots b JOIN users o ON o.id = owner_id WHERE may_have_bots AND NOT stopped;
 
+-- Whether bots of the people who may use a shared model may use it too.
+ALTER TABLE shared_models ADD COLUMN for_bots boolean NOT NULL DEFAULT false;
+
+-- Who may use which model right now. A bot may use what its owner may, if whoever shares it lets bots do that, or
+-- if that is the owner.
+CREATE OR REPLACE VIEW model_users AS
+SELECT model_id, g.user_id FROM model_grants g JOIN open_models s ON s.id = model_id
+WHERE g.user_id IS NOT NULL
+UNION
+SELECT model_id, m.user_id FROM model_grants g JOIN open_models s ON s.id = model_id
+    JOIN group_members m USING (group_id)
+UNION
+SELECT model_id, u.id FROM model_grants g JOIN open_models s ON s.id = model_id CROSS JOIN users u
+WHERE g.user_id IS NULL AND g.group_id IS NULL AND NOT bot
+UNION ALL
+SELECT o.id, b.id
+FROM open_models o JOIN shared_models m ON m.id = o.id JOIN model_servers s ON s.id = server_id
+    JOIN bots b ON for_bots AND b.owner_id IS NOT NULL OR s.owner_id = b.owner_id
+WHERE EXISTS (SELECT 1 FROM model_grants g WHERE g.model_id = o.id
+    AND (g.user_id = b.owner_id OR g.user_id IS NULL AND g.group_id IS NULL
+        OR g.group_id IN (SELECT group_id FROM group_members WHERE user_id = b.owner_id)));
+
 -- Which machines someone can use. A bot can use those of its owner, for as long as it may work. But whoever writes
 -- to it may be nobody in the swarm, so its agents must not be able to reach the network of the host, however an
 -- administrator changes the machine later. Everything that starts, wakes or goes on with a sandbox looks here, and

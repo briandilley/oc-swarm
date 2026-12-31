@@ -127,15 +127,27 @@ pub fn device_router() -> Router<App> {
             "/new-sessions",
             get(new_sessions::show).post(new_sessions::change),
         )
-        .route("/chatgpt-plans", get(chatgpt::list).post(chatgpt::add))
-        .route("/chatgpt-plans/{id}/start", post(chatgpt::start))
-        .route("/chatgpt-plans/{id}/link", post(chatgpt::link))
-        .route("/chatgpt-plans/{id}/finish", post(chatgpt::finish))
+        .route(
+            "/chatgpt-plans",
+            get(chatgpt::list::<SignedIn>).post(chatgpt::add::<SignedIn>),
+        )
+        .route(
+            "/chatgpt-plans/{id}/start",
+            post(chatgpt::start::<SignedIn>),
+        )
+        .route("/chatgpt-plans/{id}/link", post(chatgpt::link::<SignedIn>))
+        .route(
+            "/chatgpt-plans/{id}/finish",
+            post(chatgpt::finish::<SignedIn>),
+        )
         // Signing in itself needs a browser, so the terminal for that isn't here. See ADR 0037.
-        .route("/claude-plans", get(claude::list).post(claude::add))
-        .route("/claude-plans/{id}/start", post(claude::start))
-        .merge(plans::router("/chatgpt-plans/{id}", CHATGPT))
-        .merge(plans::router("/claude-plans/{id}", CLAUDE))
+        .route(
+            "/claude-plans",
+            get(claude::list::<SignedIn>).post(claude::add::<SignedIn>),
+        )
+        .route("/claude-plans/{id}/start", post(claude::start::<SignedIn>))
+        .merge(plans::router::<SignedIn>("/chatgpt-plans/{id}", CHATGPT))
+        .merge(plans::router::<SignedIn>("/claude-plans/{id}", CLAUDE))
         .merge(git::device_router())
         .merge(sessions)
         // Approving a plan only starts sessions, which a device can do anyway.

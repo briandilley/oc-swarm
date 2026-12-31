@@ -142,6 +142,26 @@ struct Work {
     _asking: JoinSet<()>,
 }
 
+/// What a plan has in the database that was signed in to on the only host of whoever owns it.
+fn plan_rows(id: &str, owner: &str, name: &str, provider: &str, own_folder: bool) -> String {
+    format!(
+        "INSERT INTO ai_connections (id, owner_id, name, provider)
+         VALUES ('{id}', '{owner}', '{name}', '{provider}');
+         INSERT INTO plan_logins (id, plan_id, agent_id, own_folder, login)
+         SELECT gen_random_uuid(), '{id}', id, {own_folder}, false FROM agents
+         WHERE owner_id = '{owner}';"
+    )
+}
+
+/// The names of what [`Work::gives_bot_plans`] makes.
+const OF_BOT: [&str; 5] = [
+    "bot_claude",
+    "bot_canceled",
+    "bot_chatgpt",
+    "bot_other_chatgpt",
+    "bot_sign_out",
+];
+
 /// Alex, who is the administrator, and Riley.
 struct Two {
     place: Place,
@@ -449,22 +469,22 @@ impl Work {
         ids.insert("code", text(&code["id"]));
 
         // These need a real service or a browser with a passkey, and only the rows matter here.
-        let owner = format!("'{owner_id}'");
         for (kind, name, own_folder) in [
-            ("claude", "claude-plan", "false"),
-            ("folder", "claude-plan", "true"),
+            ("claude", "claude-plan", false),
+            ("folder", "claude-plan", true),
             // Without a login, canceling its sign-in deletes the plan, as soon as the daemon has time for that.
-            ("canceled", "claude-plan", "true"),
-            ("chatgpt", "chatgpt-plan", "true"),
-            ("other_chatgpt", "chatgpt-plan", "true"),
+            ("canceled", "claude-plan", true),
+            ("chatgpt", "chatgpt-plan", true),
+            ("other_chatgpt", "chatgpt-plan", true),
             // Signed out on one computer. That ends the plan once its daemon has done it, so nothing else has these.
-            ("folder_there", "claude-plan", "true"),
-            ("canceled_there", "claude-plan", "true"),
-            ("chatgpt_there", "chatgpt-plan", "true"),
-            ("sign_out", "", ""),
-            ("passkey", "", ""),
+            ("folder_there", "claude-plan", true),
+            ("canceled_there", "claude-plan", true),
+            ("chatgpt_there", "chatgpt-plan", true),
+            ("sign_out", "", false),
+            ("passkey", "", false),
         ] {
             let new = Uuid::new_v4().to_string();
+            let owner = format!("'{owner_id}'");
             let insert = match kind {
                 "sign_out" => format!(
                     "INSERT INTO unconfirmed_sign_outs (id, owner_id, name)
@@ -475,15 +495,16 @@ impl Work {
                      VALUES ('{new}', {owner}, '{word}', 'localhost', '{word}', '{{}}')"
                 ),
                 _ => format!(
-                    "BEGIN; INSERT INTO ai_connections (id, owner_id, name, provider)
-                     VALUES ('{new}', {owner}, '{word} {kind}', '{name}');
-                     INSERT INTO plan_logins (id, plan_id, agent_id, own_folder, login)
-                     SELECT gen_random_uuid(), '{new}', id, {own_folder}, false FROM agents
-                     WHERE owner_id = {owner}; COMMIT"
+                    "BEGIN; {} COMMIT",
+                    plan_rows(&new, &owner_id, &format!("{word} {kind}"), name, own_folder)
                 ),
             };
             home.database.run(&insert).await;
             ids.insert(kind, new);
+        }
+        // Only one test needs them, see `gives_bot_plans`.
+        for kind in OF_BOT {
+            ids.insert(kind, Uuid::new_v4().to_string());
         }
         let mut work = Self {
             browser,
@@ -502,6 +523,54 @@ impl Work {
         assert_eq!(given, StatusCode::NO_CONTENT);
         work.leaves_command(place).await;
         work
+    }
+
+    /// Leaves plans of their bot behind, with an agent daemon that has them. It then sleeps.
+    async fn gives_bot_plans(&self, place: &Place) {
+        let (by, word, bot) = (&self.browser, self.word, &self.ids["bot"]);
+        let plans = format!("/bots/{bot}/claude-plans");
+        let new = json!({ "machineId": id(&place.home.machine), "name": "To start it" });
+        let first = done(by.post(&plans, new).await).await;
+        let first = first["id"].as_str().unwrap();
+        let database = &place.home.database;
+        let becomes = async |what: String, count: &str| {
+            let there = async {
+                while database.count(&what).await != count {
+                    sleep(Duration::from_millis(50)).await;
+                }
+            };
+            let is_there = timeout(Duration::from_secs(60), there).await;
+            assert!(is_there.is_ok(), "{what} isn't {count}");
+        };
+        let started = format!("agents WHERE owner_id = '{bot}' AND program IS NOT NULL");
+        becomes(started, "1").await;
+        // It would otherwise go with the first plan that someone deletes, and take the others along.
+        let stays = format!("UPDATE agents SET outlived_restore = true WHERE owner_id = '{bot}'");
+        database.run(&stays).await;
+        // It has the place of the only Claude plan without a folder.
+        done(by.delete(&format!("{plans}/{first}")).await).await;
+        becomes(format!("ai_connections WHERE id = '{first}'"), "0").await;
+        let mut rows = String::new();
+        for kind in OF_BOT {
+            let new = &self.ids[kind];
+            rows += &match kind {
+                "bot_sign_out" => format!(
+                    "INSERT INTO unconfirmed_sign_outs (id, owner_id, name)
+                     VALUES ('{new}', '{bot}', '{word}');"
+                ),
+                _ => {
+                    let provider = match kind {
+                        "bot_chatgpt" | "bot_other_chatgpt" => "chatgpt-plan",
+                        _ => "claude-plan",
+                    };
+                    let own_folder = kind != "bot_claude";
+                    plan_rows(new, bot, &format!("{word} {kind}"), provider, own_folder)
+                }
+            };
+        }
+        database.run(&format!("BEGIN; {rows} COMMIT")).await;
+        let runs = format!("agents WHERE owner_id = '{bot}' AND reported = 'running'");
+        becomes(runs, "0").await;
     }
 
     /// Has an agent of theirs leave a command in the background, which goes on after its turn.
@@ -963,6 +1032,11 @@ const HELD: &str = "SELECT 1 FROM sandboxes WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM ai_connections WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM plan_logins WHERE plan_id IN
         (SELECT id FROM ai_connections WHERE owner_id = <owner>) FOR UPDATE;
+    SELECT 1 FROM agents WHERE owner_id IN (SELECT id FROM bots WHERE owner_id = <owner>) FOR UPDATE;
+    SELECT 1 FROM ai_connections WHERE owner_id IN
+        (SELECT id FROM bots WHERE owner_id = <owner>) FOR UPDATE;
+    SELECT 1 FROM plan_logins WHERE plan_id IN (SELECT c.id FROM ai_connections c JOIN bots b
+        ON b.id = c.owner_id WHERE b.owner_id = <owner>) FOR UPDATE;
     SELECT 1 FROM git_connections WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM delegations WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM model_servers WHERE owner_id = <owner> FOR UPDATE;
@@ -1075,6 +1149,8 @@ fn changes(before: &[String], after: &[String]) -> Vec<String> {
 async fn nobody_reaches_anything_with_someone_elses_ids() {
     let mut two = Two::new().await;
     let place = &two.place;
+    two.alex.gives_bot_plans(place).await;
+    two.riley.gives_bot_plans(place).await;
     let before = [kept(place, &two.alex).await, kept(place, &two.riley).await];
     for table in [
         "ai_connections",

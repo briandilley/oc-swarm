@@ -41,6 +41,13 @@ pub struct Outdated {
     why: String,
 }
 
+/// A shared model that a person may use, but not their bot.
+#[derive(serde::Serialize)]
+pub struct NotForBot {
+    name: String,
+    why: String,
+}
+
 /// What an agent daemon has to know of the models that its sessions use.
 #[derive(PartialEq, serde::Serialize)]
 pub struct Given {
@@ -110,6 +117,29 @@ impl Models {
         .await?;
         let model = |(id, name)| Model { id, name };
         Ok(Some(all.into_iter().map(model).collect()))
+    }
+
+    /// The models that someone may use, but their bot may not, and what they can do about it.
+    pub async fn not_for_bot(&self, owner: Uuid, bot: Uuid) -> sqlx::Result<Vec<NotForBot>> {
+        let all: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT m.name, u.username FROM agent_models a JOIN shared_models m ON m.id = model_id
+                 JOIN model_servers s ON s.id = server_id LEFT JOIN users u ON u.id = s.owner_id
+             WHERE user_id = $1 AND NOT EXISTS (SELECT 1 FROM agent_models own
+                 WHERE own.user_id = $2 AND own.model_id = a.model_id)
+             ORDER BY lower(m.name)",
+        )
+        .bind(owner)
+        .bind(bot)
+        .fetch_all(&self.pool)
+        .await?;
+        let all = all.into_iter().map(|(name, shares)| {
+            let whom = shares.map_or("an administrator".into(), |one| {
+                format!("{one}, who shares it")
+            });
+            let why = format!("It is only shared with people, not with their bots. Ask {whom}.");
+            NotForBot { name, why }
+        });
+        Ok(all.collect())
     }
 
     /// Whose agents a daemon runs, while it may ask anything. A host can only ask for its own

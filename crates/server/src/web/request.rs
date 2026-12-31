@@ -243,6 +243,18 @@ impl<T: DeserializeOwned, S: Send + Sync> OptionalFromRequest<S> for Body<T> {
     }
 }
 
+/// Whose plans of AI services a request is about: the person's own, or those of one of their bots.
+pub trait Whose: FromRequestParts<App, Rejection = Problem> + Send + 'static {
+    /// Along with the person's sign-in, so that everything ends with it.
+    fn signed_in(self) -> SignedIn;
+}
+
+impl Whose for SignedIn {
+    fn signed_in(self) -> SignedIn {
+        self
+    }
+}
+
 /// The IDs in a path. Anything else can't exist.
 pub struct Ids<T>(pub T);
 

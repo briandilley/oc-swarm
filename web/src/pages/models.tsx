@@ -626,6 +626,7 @@ function SharedModelDetails({ server, model }: { server: ModelServer; model: Sha
   const navigate = useNavigate()
   const audiences = useApi<Grant[]>("/model-audiences")
   const setPublished = useChange((published: boolean) => request(published ? "PUT" : "DELETE", `${path}/published`))
+  const setForBots = useChange((may: boolean) => request(may ? "PUT" : "DELETE", `${path}/for-bots`))
   const remove = useChange(() => request("DELETE", path), { done: () => navigate(`/shared-models/${server.id}`) })
   return (
     <Page
@@ -652,7 +653,16 @@ function SharedModelDetails({ server, model }: { server: ModelServer; model: Sha
         about="Neither administrators nor you can use it without being in this list."
         access={model.access}
         choices={[EVERYONE, ...(audiences.data ?? [])]}
-      />
+      >
+        <Switch
+          mt="md"
+          label="Also for bots of these people"
+          description="Then everyone who may give work to such a bot uses this model through it, such as a whole channel in Slack. Your own bots don't need this."
+          checked={model.forBots}
+          disabled={setForBots.isPending}
+          onChange={(event) => setForBots.mutate(event.currentTarget.checked)}
+        />
+      </WhoCanUse>
       <PersonLimitsList path={path} limits={model.limits} people={(audiences.data ?? []).filter(({ holder }) => holder.startsWith("person-"))} />
       <Section title="Settings">
         <Setting title="Model" about="Its name, protocol and context, and what it can do.">

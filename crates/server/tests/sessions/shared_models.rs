@@ -21,8 +21,16 @@ pub struct Model {
 }
 
 impl Model {
+    pub fn at(path: String) -> Self {
+        Self { path }
+    }
+
     pub fn id(&self) -> &str {
         id(&self.path)
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
     }
 }
 

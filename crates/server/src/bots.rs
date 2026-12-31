@@ -13,6 +13,7 @@ mod markdown;
 mod merging;
 mod messages;
 pub mod owner;
+mod plans;
 mod presence;
 pub mod questions;
 pub mod service;

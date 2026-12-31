@@ -67,6 +67,8 @@ struct SharedModel {
     tools: bool,
     pictures: bool,
     published: bool,
+    /// Whether bots of the people below may use it too.
+    for_bots: bool,
     most_requests: Option<i32>,
     access: Vec<ModelGrant>,
     limits: Vec<PersonLimits>,
@@ -237,7 +239,7 @@ impl Models {
                  coalesce((SELECT json_agg(json_build_object(
                      'id', m.id, 'model', model, 'name', m.name, 'protocol', protocol,
                      'context', context, 'longestAnswer', longest_answer, 'tools', tools,
-                     'pictures', pictures, 'published', published,
+                     'pictures', pictures, 'published', published, 'forBots', for_bots,
                      'mostRequests', m.most_requests,
                      'access', coalesce((SELECT json_agg(json_build_object(
                          'holder', coalesce('person-' || g.user_id, 'group-' || g.group_id,
@@ -691,6 +693,41 @@ impl Models {
             Entry::new(action)
                 .by(&by.username)
                 .about(&name)
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await?;
+        self.hosts.say_changed();
+        Ok(Saved::Done)
+    }
+
+    /// Whether bots may use a model like their owners.
+    pub async fn set_for_bots(
+        &self,
+        by: &SignedIn,
+        server: Uuid,
+        id: Uuid,
+        for_bots: bool,
+    ) -> sqlx::Result<Saved> {
+        let mut change = self.pool.begin().await?;
+        let Some(name) = lock_model(&mut change, by, server, id).await? else {
+            return Ok(Saved::Missing);
+        };
+        let changed =
+            sqlx::query("UPDATE shared_models SET for_bots = $2 WHERE id = $1 AND for_bots <> $2")
+                .bind(id)
+                .bind(for_bots)
+                .execute(&mut *change)
+                .await?;
+        if changed.rows_affected() == 1 {
+            Entry::new(Action::ModelChanged)
+                .by(&by.username)
+                .about(&name)
+                .detail(if for_bots {
+                    "Also for bots"
+                } else {
+                    "Not for bots any more"
+                })
                 .record(&mut *change)
                 .await?;
         }

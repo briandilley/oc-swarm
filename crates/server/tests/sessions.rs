@@ -9,6 +9,8 @@ mod bots;
 mod bots_code;
 #[path = "sessions/bots_limits.rs"]
 mod bots_limits;
+#[path = "sessions/bots_models.rs"]
+mod bots_models;
 #[path = "sessions/bots_owner.rs"]
 mod bots_owner;
 #[path = "sessions/comeback.rs"]

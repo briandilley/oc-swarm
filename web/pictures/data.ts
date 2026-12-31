@@ -379,6 +379,7 @@ export const model = (id: string, model: string, name: string, protocol: Protoco
   tools: true,
   pictures: false,
   published: true,
+  forBots: false,
   mostRequests: null,
   access: everyone,
   limits: [],

@@ -285,6 +285,68 @@ pub const THEIRS: &[(&str, &str)] = &[
     // The bot's own models are nothing for its owner, and the other way round.
     ("GET /api/bots/{bot}/ai-connections/{ai}/models", ""),
     ("GET /api/ai-connections/{botai}/models", ""),
+    // Its logins to its owner's plans.
+    ("GET /api/bots/{bot}/claude-plans", ""),
+    (
+        "POST /api/bots/{bot}/claude-plans",
+        r#"{"machineId":"{machine}","name":"Mine"}"#,
+    ),
+    ("DELETE /api/bots/{bot}/claude-plans/{bot_claude}", ""),
+    (
+        "POST /api/bots/{bot}/claude-plans/{bot_claude}/start",
+        ON_MACHINE,
+    ),
+    ("POST /api/bots/{bot}/claude-plans/{bot_claude}/own", TITLE),
+    ("POST /api/bots/{bot}/claude-plans/{bot_claude}/same", ""),
+    (
+        "POST /api/bots/{bot}/claude-plans/{bot_claude}/together",
+        r#"{"into":"{bot_canceled}"}"#,
+    ),
+    ("GET /api/bots/{bot}/claude-plans/{bot_claude}/sign-in", ""),
+    (
+        "POST /api/bots/{bot}/claude-plans/{bot_claude}/sign-in",
+        r#"{"account":"plan","size":{"columns":80,"rows":24}}"#,
+    ),
+    (
+        "DELETE /api/bots/{bot}/claude-plans/{bot_canceled}/sign-in",
+        "",
+    ),
+    (
+        "POST /api/bots/{bot}/claude-plans/{bot_claude}/sign-in/show",
+        SHOW,
+    ),
+    ("GET /api/bots/{bot}/chatgpt-plans", ""),
+    (
+        "POST /api/bots/{bot}/chatgpt-plans",
+        r#"{"machineId":"{machine}","name":"Mine"}"#,
+    ),
+    ("DELETE /api/bots/{bot}/chatgpt-plans/{bot_chatgpt}", ""),
+    (
+        "POST /api/bots/{bot}/chatgpt-plans/{bot_chatgpt}/start",
+        ON_MACHINE,
+    ),
+    (
+        "POST /api/bots/{bot}/chatgpt-plans/{bot_chatgpt}/own",
+        TITLE,
+    ),
+    ("POST /api/bots/{bot}/chatgpt-plans/{bot_chatgpt}/same", ""),
+    (
+        "POST /api/bots/{bot}/chatgpt-plans/{bot_chatgpt}/together",
+        r#"{"into":"{bot_other_chatgpt}"}"#,
+    ),
+    (
+        "POST /api/bots/{bot}/chatgpt-plans/{bot_chatgpt}/link",
+        "{}",
+    ),
+    (
+        "POST /api/bots/{bot}/chatgpt-plans/{bot_chatgpt}/finish",
+        r#"{"address":"http://localhost/?code=1"}"#,
+    ),
+    ("GET /api/bots/{bot}/chatgpt-sign-outs", ""),
+    (
+        "DELETE /api/bots/{bot}/chatgpt-sign-outs/{bot_sign_out}",
+        "",
+    ),
     ("POST /api/bots/{bot}/github", "{}"),
     ("DELETE /api/bots/{bot}/github", ""),
     ("GET /api/bots/{bot}/github/repositories", ""),
@@ -412,6 +474,14 @@ pub const THEIRS: &[(&str, &str)] = &[
     ),
     (
         "DELETE /api/model-servers/{server}/models/{model}/published",
+        "",
+    ),
+    (
+        "PUT /api/model-servers/{server}/models/{model}/for-bots",
+        "",
+    ),
+    (
+        "DELETE /api/model-servers/{server}/models/{model}/for-bots",
         "",
     ),
     (
@@ -712,6 +782,7 @@ const IDS: &[&str] = &[
     "phones Answered.id",
     "programs Back.hosts",
     "programs Choice.hosts",
+    "plans OfPlan.id",
     "plans Together.into",
     "request At.machine_id",
     "request Leaving.machine_id",
