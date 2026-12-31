@@ -37,6 +37,9 @@ use crate::{
 
 /// A sandbox that says nothing for this long won't any more.
 const SILENCE: Duration = Duration::from_secs(30);
+/// The end of a file can still be on its way when all of it was sent. With a slow line to the host,
+/// some MB of it are.
+const LAST_PARTS: Duration = Duration::from_secs(3 * 60);
 /// Counting a large folder takes a while, and says nothing meanwhile.
 const LONGEST_COUNT: Duration = Duration::from_secs(120);
 /// Downloads and uploads end if their browser doesn't go on for this long.
@@ -689,7 +692,7 @@ pub async fn fill<E>(
                 done?;
                 sent = true;
             }
-            () = tokio::time::sleep(SILENCE), if sent => {
+            () = tokio::time::sleep(LAST_PARTS), if sent => {
                 break Err("The sandbox isn't answering.".into());
             }
         }

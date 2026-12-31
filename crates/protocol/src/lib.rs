@@ -16,7 +16,7 @@ use std::net::Ipv4Addr;
 /// server and agent daemons say to each other. Daemons and helpers come with the worker, so this
 /// one number says what all of them know. Which worker a daemon needs at least is in
 /// `agent/label.mjs`, and doesn't rise with this.
-pub const PROTOCOL_VERSION: u32 = 46;
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// In place of that number, from a worker that only asks for the server's version before it joins. No server
 /// ever lets it in, so older ones refuse it too.
@@ -92,7 +92,7 @@ pub const ONLY_PROXY: &str = "ready with only the proxy: ";
 pub const WAITING: &str = "waiting";
 
 /// Who holds the network device of a container. Nothing else there runs as this user, so nothing
-/// else can take it. Docker with user namespaces only knows numbers below 65536.
+/// else can take it, apart from root in sandboxes where agents are that. Docker with user namespaces only knows numbers below 65536.
 pub const DEVICE_USER: u32 = 64998;
 
 /// Where virtual machines ask for names. With the normal network, the worker passes that on

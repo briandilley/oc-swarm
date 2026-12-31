@@ -24,7 +24,7 @@ const HelperReply = root.lookupType("swarm.v1.HelperReply")
 type Reply = { stdout: Uint8Array } | { stderr: Uint8Array } | { exit: number }
 /** What the next command prints. Without an exit code, its connection is lost after that. */
 let replies: Reply[] = []
-type Asked = { askFolders?: object; resolve?: { path: string }; run?: { command: string[]; folder: string } }
+type Asked = { askFolders?: object; resolve?: { path: string }; run?: { command: string[]; folder: string; findsOwnPrograms: boolean } }
 /** What arrived, apart from questions about folders. */
 let requests: Asked[] = []
 /** What the helper says about them. */
@@ -103,6 +103,18 @@ test("everything arrives in order, however much there is before OpenCode asks fo
     assert.ok(all.equals(Buffer.concat(parts)), "something moved")
     assert.equal(code, 3)
   }
+})
+
+test("only commands of agents find programs in the home folder", async () => {
+  const finds = async (command: string, args: string[], env?: Record<string, string>) => {
+    ;[replies, requests] = [[{ exit: 0 }], []]
+    const start = Effect.flatMap(connect(), ({ spawner }) => spawner.spawn(ChildProcess.make(command, args, { env })))
+    await run(Effect.flatMap(start, (running) => running.exitCode))
+    return requests.at(-1)?.run?.findsOwnPrograms
+  }
+  assert.equal(await finds("/bin/sh", ["-c", "hello"], { OPENCODE_SESSION_ID: "ses_1" }), true)
+  assert.equal(await finds("git", ["status"]), false)
+  assert.equal(await finds("sh", ["-c", "cat file"], { LC_ALL: "C" }), false)
 })
 
 test("normal output and errors also arrive apart", async () => {

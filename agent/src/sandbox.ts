@@ -44,6 +44,7 @@ const spawnIn = (sandbox: string) => (command: ChildProcess.Command) =>
     )
     if (line[0] === SEARCH) line[0] = `${(yield* attempt(() => foldersOf(sandbox))).programs}/rg`
     if (yield* attempt(() => leadsAway(sandbox, line))) line.splice(0, line.length, "sh", "-c", `exit ${NOT_FOUND}`)
+    const session = String(options.env?.[SESSION] ?? "")
     const shell = typeof options.shell === "string" ? options.shell : "sh"
     const input = Stream.isStream(options.stdin) ? options.stdin : undefined
     const running = yield* Effect.acquireRelease(
@@ -55,7 +56,10 @@ const spawnIn = (sandbox: string) => (command: ChildProcess.Command) =>
             Object.entries(options.env ?? {}).filter((entry): entry is [string, string] => entry[1] !== undefined),
           ),
           input: input !== undefined,
-          group: String(options.env?.[SESSION] ?? ""),
+          group: session,
+          // Everything else is OpenCode's own, such as Git, and must not find what something in there put in
+          // the home folder.
+          findsOwnPrograms: session !== "",
         }),
       ),
       (running) => Effect.sync(running.close),

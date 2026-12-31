@@ -37,6 +37,8 @@ export type Run = {
   input: boolean
   /** To end it later, along with everything it leaves running. */
   group: string
+  /** Whether it also finds programs in the home folder, which anything in there could have put there. */
+  findsOwnPrograms?: boolean
 }
 
 export type Reply = { stdout?: Uint8Array; stderr?: Uint8Array; exit?: number; problem?: string }

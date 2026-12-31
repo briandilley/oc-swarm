@@ -10,7 +10,7 @@ mod version;
 use std::{collections::HashSet, env, fs, path::Path};
 
 /// Every server and host needs these.
-const PARTS: [&str; 5] = ["server", "builder", "phones", "tools", "worker"];
+const PARTS: [&str; 4] = ["server", "builder", "phones", "worker"];
 const PROCESSORS: [&str; 2] = ["amd64", "arm64"];
 
 fn main() {

@@ -24,7 +24,6 @@ image() {
 image server -f deploy/Dockerfile .
 image builder --target builder -f deploy/Dockerfile .
 image phones -f deploy/phones/Dockerfile .
-image tools --pull - < deploy/tools.Dockerfile
 build --target host --build-arg "SWARM_VERSION=$version" --output "type=tar,dest=$folder/worker" -f deploy/Dockerfile .
 gzip -9n < "$folder/worker" > "$folder/oc-swarm-worker-linux-$arch.tar.gz"
 rm "$folder/worker"

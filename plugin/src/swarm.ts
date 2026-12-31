@@ -64,6 +64,7 @@ import {
   showsPreviews,
   swarmVersion,
   Unknown,
+  Unreachable,
   versionAt,
   whereIs,
 } from "./server.ts"
@@ -1484,7 +1485,8 @@ export class Swarm {
       // The person already sees the question whether to sign in again.
       if (this.stopped.signal.aborted || isSignedOut(error)) return
       const reason = error instanceof Error ? error.message : String(error)
-      await this.tell("The swarm isn't available", reason)
+      const isSaved = error instanceof Unreachable && (await load().catch(() => undefined))
+      await this.tell("The swarm isn't available", isSaved ? `${reason}\n\n${GONE}` : reason)
     }
   }
 }
@@ -1509,6 +1511,9 @@ const footerOf = ({ machine: { state }, unavailable, full }: Omit<Machine["perso
 
 /** Says which repository and branch. */
 export const placeOf = ({ address, branch }: Repository) => (branch ? `${address}, branch ${branch}` : address)
+
+/** Nothing else would lead to another server, because this computer keeps the address of the old one. */
+const GONE = "If this server is gone for good, run /swarm-sign-out. Then /swarm connects to another one."
 
 const isSignedOut = (error: unknown) => error instanceof Problem && error.status === 401
 

@@ -22,11 +22,16 @@ services:
       SWARM_CERTIFICATE_NAMES:
       SWARM_CERTIFICATE_KEY_FILE: /run/secrets/certificate-key
       SWARM_BUILDER: /run/builder/server.sock
+      SWARM_WAITING_FILES: /run/waiting-files
     secrets: [database-password, encryption-key, certificate-key]
     # Only this computer can connect, unless ./start opens it to the network with HTTPS.
     ports: ["${SWARM_PUBLISH:-127.0.0.1}:${SWARM_PORT:-8080}:8080"]
     networks: [web]
-    volumes: ["database-socket:/run/database:ro", "builder-socket:/run/builder"]
+    volumes:
+      - database-socket:/run/database:ro
+      - builder-socket:/run/builder
+      # Files of prompts, encrypted, until they are in their sandbox. No backup has them.
+      - waiting-files:/run/waiting-files
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -83,6 +88,7 @@ volumes:
   database:
   database-socket:
   builder-socket:
+  waiting-files:
 
 secrets:
   database-password:

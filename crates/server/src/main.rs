@@ -1,5 +1,6 @@
 mod access;
 mod agent_models;
+mod agent_text;
 mod agents;
 mod ai;
 mod audit;
@@ -59,6 +60,7 @@ mod sandboxes;
 mod session;
 mod sessions;
 mod settings;
+mod setups;
 mod shared_calls;
 mod shared_previews;
 mod sharing;
@@ -75,6 +77,7 @@ mod updates;
 mod usage;
 mod vault;
 mod versions;
+mod waiting_files;
 mod web;
 mod worker;
 mod zip;
@@ -113,6 +116,7 @@ use packages::Registry;
 use phones::{keeper::Keeper, own_port::OwnPort};
 use previews::Addresses;
 use programs::Label;
+use prompt_files::PromptFiles;
 use settings::Settings;
 use socket2::{SockRef, TcpKeepalive};
 use time::OffsetDateTime;
@@ -131,6 +135,7 @@ use tracing_subscriber::{
 use url::Url;
 use vault::Vault;
 use versions::Versions;
+use waiting_files::Folder;
 
 const RETRY_EVERY: Duration = Duration::from_secs(1);
 /// When to find out whether the other end of a quiet connection is still there.
@@ -181,6 +186,8 @@ async fn main() -> anyhow::Result<()> {
         println!("The new encryption key is in use. Start the server again without this option.");
         return Ok(());
     }
+    let folder = Folder::open(settings.waiting_files.as_deref())?;
+    let prompt_files = PromptFiles::new(database.pool.clone(), vault.clone(), folder);
     let addresses = settings.addresses();
     let second = settings.second()?;
     let also = second.as_ref().map(|second| second.name.clone());
@@ -237,7 +244,12 @@ async fn main() -> anyhow::Result<()> {
         Some(port) if settings.phones.is_some() && fingerprint.is_some() => {
             let listener = listen_on((settings.listen.ip(), port).into())?;
             let port = listener.local_addr()?.port();
-            let own = OwnPort::new(port, &settings.certificate_names, &settings.url)?;
+            let own = OwnPort::new(
+                port,
+                &settings.certificate_names,
+                &settings.phones_addresses,
+                &settings.url,
+            )?;
             tracing::info!(port, "phones");
             Some((listener, own))
         }
@@ -262,6 +274,7 @@ async fn main() -> anyhow::Result<()> {
         database.clone(),
         vault.clone(),
         identity.clone(),
+        prompt_files.clone(),
         settings.url.clone(),
         settings.time_zone,
         settings.agent_program,
@@ -277,12 +290,13 @@ async fn main() -> anyhow::Result<()> {
     let for_phones = for_phones.map(|own| own.prepare(database.pool.clone(), vault.clone()));
     let keep_up = git.clone().keep_up();
     let versions = Versions::new(database.pool.clone(), builder.clone());
-    let outside = web::Outside {
+    let parts = web::Parts {
         ai,
         git,
         versions: versions.clone(),
+        prompt_files: prompt_files.clone(),
     };
-    let app = web::router(database.clone(), identity, hosts, outside, vault, address)?;
+    let app = web::router(database.clone(), identity, hosts, parts, vault, address)?;
     let (delegations, asked_by_agents) = (app.delegations, app.asked_by_agents);
     let phones = app.phones;
     let prepared = tokio::spawn(async move {
@@ -299,6 +313,7 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(delegations.clone().answer_agents(asked_by_agents));
         tokio::spawn(delegations.look_after());
         tokio::spawn(versions.look_daily());
+        tokio::spawn(prompt_files.look_after());
         phones.map(tokio::spawn);
         for_phones.map(tokio::spawn);
         anyhow::Ok(())
@@ -515,6 +530,7 @@ async fn prepare(
     database: Database,
     vault: Arc<Vault>,
     identity: Identity,
+    prompt_files: PromptFiles,
     url: Url,
     time_zone: String,
     agent_program: Option<PathBuf>,
@@ -528,6 +544,7 @@ async fn prepare(
             usage::set_time_zone(&database.pool, &time_zone).await?;
             shared_calls::close_all(&database.pool).await?;
             versions::end_left(&database.pool).await?;
+            prompt_files.move_here().await?;
             let own = programs::save_own(&database.pool, agent_program.as_deref()).await?;
             identity.remember_name().await?;
             print_setup_link(&identity, &url).await?;

@@ -27,6 +27,8 @@ RUN mkdir -p /image/usr/share/doc /image/usr/share/common-licenses && \
       libc6 libgcc-s1 libstdc++6; echo; } > /opencode.txt
 COPY plugin/package.json /image/swarm/plugin/
 COPY plugin/src /image/swarm/plugin/src
+# Each person has a Linux user there, and a copy of the source can have stricter rights.
+RUN chmod -R a+rX /image
 
 FROM rust:1.95-alpine AS keeper
 RUN apk add --no-cache musl-dev

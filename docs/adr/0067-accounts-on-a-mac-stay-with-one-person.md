@@ -6,7 +6,7 @@ doesn't work there.
 
 **So on a Mac, an account is made once and emptied after each sandbox. It is only ever used again for the same person.** Two
 sandboxes that exist at the same time still never share one. The program with root rights has made, started, stopped and emptied
-such accounts on a Mac. It still refuses to do that for a worker, because some of what is under "Still open" can change this.
+such accounts on a Mac. It does that for sandboxes, and still refuses it for agents.
 
 ## What we tried
 
@@ -45,6 +45,20 @@ With scripts that launchd ran as root, on one Mac with Apple silicon and macOS 1
   folders in there. In four of five rounds it then deleted everything where the link led. As root, that would be other people's files. So the
   program doesn't use `rm`. In folders for everybody, it also leaves what isn't the account's own. With root rights, it deleted such a
   folder while we put a link into it 751 times. Nothing was deleted where the links led.
+
+## What Xcode does there
+
+With Xcode 26.3 and its simulator for iOS 26.2, in one such account that nobody had signed in to:
+
+- **It builds and tests an app.** `xcodebuild` built a small one with an icon, a picture, a color and a storyboard, for a simulator and for an iPhone
+  without signing. A unit test passed, and so did a test that taps through the app.
+- **It needs the simulator that belongs to it.** Without that, it refuses every build for iPhones. Another build with the same version number
+  doesn't count.
+- **Signing needs a security session of its own.** In the session of root, `codesign` didn't find the key in the account's keychain. So launchd gives
+  each connection to the program one, with `SessionCreate`. Two connections at the same time got different ones. The background domain
+  of the account also works, but the program would then lose sight of the helper, and macOS starts more there.
+- **The keychain is locked after each start,** and opens with its password.
+- **It takes a lot of the Mac.** One test at a time in a simulator got the load of a Mac with 20 cores to 29, with a virtual machine running beside it.
 
 ## Why only for the same person
 
@@ -102,7 +116,5 @@ before somebody turns this on for a Mac.
 - Whether everything still fits after the Mac restarts, or while it runs out of memory.
 - Running an app with Apple's App Sandbox, and removing accounts by hand.
 - Whether simulators also work after a restart, before anybody signs in at the screen.
-- Building with Xcode itself, and tests that press buttons. Xcode 26.3 refused both because its simulator for iOS 26.2 wasn't installed. So
-  far only its compiler and an older simulator were tried.
-- Signing with a real development certificate. With one that we made ourselves, `codesign` didn't find the key.
+- Signing with a certificate from Apple, and a real iPhone.
 - Whether other versions of macOS and Xcode leave the same folders. The list has to be checked for each one.

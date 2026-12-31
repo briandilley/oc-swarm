@@ -34,7 +34,7 @@ async fn riley_creates_stops_and_deletes_a_private_sandbox() {
     let list = format!("{}/sandboxes", home.machine);
     let body = json!({ "name": "Tests" });
     let reason = refused(riley.post(&list, body.clone()).await, StatusCode::CONFLICT).await;
-    assert!(reason.contains("hasn't chosen"), "{reason}");
+    assert!(reason.contains("isn't chosen yet"), "{reason}");
     assert_eq!(riley.json(&home.machine).await["unavailable"], reason);
 
     home.use_image(IMAGE).await;
@@ -283,7 +283,7 @@ async fn nothing_runs_until_alex_chooses_a_network() {
     let reason = refused(response, StatusCode::CONFLICT).await;
     assert_eq!(
         reason,
-        "An administrator hasn't chosen this machine's network yet."
+        "An administrator has to set up this machine first. Its network isn't chosen yet."
     );
     let machine = home.riley.json(&home.machine).await;
     assert_eq!(machine["unavailable"], reason);
@@ -513,6 +513,175 @@ async fn a_reset_sandbox_gets_the_network_that_is_chosen_now() {
         let count = "env | grep -ic _proxy || true";
         assert_eq!(home.inside(&sandbox, count).await, variables);
     }
+}
+
+async fn set_root(home: &Home, root: bool) {
+    let root = if root { "on" } else { "off" };
+    done(
+        home.alex
+            .patch(&home.settings, json!({ "root": root }))
+            .await,
+    )
+    .await;
+}
+
+/// How many sandboxes still have root, and how many don't yet.
+async fn wait_for_roots(home: &Home, still: u32, not_yet: u32) {
+    let counted =
+        |machine: &Value| machine["stillRoot"] == still && machine["notRootYet"] == not_yet;
+    home.alex.wait_for(&home.settings, counted).await;
+}
+
+async fn personal(home: &Home) -> String {
+    let set_up = format!("{}/set-up", home.machine);
+    let made = done(home.riley.post(&set_up, Value::Null).await).await;
+    format!("/sandboxes/{}", made["id"].as_str().unwrap())
+}
+
+async fn reset(home: &Home, sandbox: &str) -> String {
+    let reset = format!("{sandbox}/reset");
+    let new = done(home.riley.post(&reset, json!({ "sessions": [] })).await).await;
+    format!("/sandboxes/{}", new["id"].as_str().unwrap())
+}
+
+/// Whether programs in it run as root, and what its page says.
+async fn has_root(home: &Home, sandbox: &str) -> bool {
+    let known = |one: &Value| one["state"] == "running" && !one["root"].is_null();
+    let shown = home.riley.wait_for(sandbox, known).await["root"] == true;
+    let is_root = home.inside(sandbox, "id -u").await == "0";
+    assert_eq!(shown, is_root);
+    is_root
+}
+
+async fn stop_and_start(home: &Home, sandbox: &str) {
+    for (running, state) in [(false, "stopped"), (true, "running")] {
+        done(
+            home.riley
+                .patch(sandbox, json!({ "running": running }))
+                .await,
+        )
+        .await;
+        home.wait_until(sandbox, state).await;
+    }
+}
+
+#[tokio::test]
+async fn a_switch_of_root_counts_for_new_sandboxes_and_after_a_reset() {
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = personal(&home).await;
+    if on_qemu() {
+        assert!(!has_root(&home, &sandbox).await);
+        return;
+    }
+    assert!(has_root(&home, &sandbox).await);
+    wait_for_roots(&home, 0, 0).await;
+
+    set_root(&home, false).await;
+    wait_for_roots(&home, 1, 0).await;
+    assert_eq!(home.riley.json(&sandbox).await["resetChangesRoot"], true);
+    stop_and_start(&home, &sandbox).await;
+    assert!(has_root(&home, &sandbox).await);
+    let new = home.create("Later").await;
+    assert!(!has_root(&home, &new).await);
+    let sandbox = reset(&home, &sandbox).await;
+    assert!(!has_root(&home, &sandbox).await);
+    wait_for_roots(&home, 0, 0).await;
+
+    set_root(&home, true).await;
+    // Once more changes nothing.
+    set_root(&home, true).await;
+    wait_for_roots(&home, 0, 2).await;
+    stop_and_start(&home, &sandbox).await;
+    assert!(!has_root(&home, &sandbox).await);
+    let said = audit(&home.alex).await;
+    let said = said.iter().filter(|entry| entry[3].contains("root in new"));
+    let said: Vec<_> = said.map(|entry| &*entry[3]).collect();
+    let host = home.alex.json(&home.host).await;
+    let mut backends = host["backends"].as_array().unwrap().iter();
+    let docker = backends.find(|one| one["name"] == "docker").unwrap();
+    let on = match docker["rootWarning"].as_str().unwrap() {
+        "" => "Agents are root in new containers",
+        _ => "Agents are root in new containers, despite the host's warning",
+    };
+    assert_eq!(said, ["Agents aren't root in new containers", on]);
+}
+
+/// Its container only comes once there is room.
+#[tokio::test]
+async fn a_sandbox_that_waits_for_room_gets_no_root_after_that_was_turned_off() {
+    if on_qemu() {
+        return;
+    }
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let most = async |running: u32| {
+        let change = json!({ "limits": only(json!({ "maxRunning": running })) });
+        done(home.alex.patch(&home.settings, change).await).await;
+    };
+    most(0).await;
+    let sandbox = home.create("Waits").await;
+    home.wait_until(&sandbox, "stopped").await;
+    assert_eq!(home.container(&sandbox).await, "");
+    set_root(&home, false).await;
+    most(1).await;
+    done(home.riley.patch(&sandbox, json!({ "running": true })).await).await;
+    assert!(!has_root(&home, &sandbox).await);
+}
+
+/// Whoever wants no containers any more still has to know about those with root.
+#[tokio::test]
+async fn root_counts_on_after_a_machine_changes_to_virtual_machines() {
+    if on_qemu() {
+        return;
+    }
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = personal(&home).await;
+    assert!(has_root(&home, &sandbox).await);
+    let change = "UPDATE machines SET backend = 'qemu'";
+    home.database.run(change).await;
+    wait_for_roots(&home, 1, 0).await;
+    assert_eq!(home.riley.json(&sandbox).await["resetChangesRoot"], true);
+}
+
+/// Those that are there when the update comes. Nothing about them changes by itself.
+#[tokio::test]
+async fn sandboxes_from_before_only_get_root_with_a_reset() {
+    if on_qemu() {
+        return;
+    }
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    set_root(&home, false).await;
+    let sandbox = personal(&home).await;
+    assert!(!has_root(&home, &sandbox).await);
+    home.inside(&sandbox, "echo kept > file").await;
+    home.server.process.kill().await.unwrap();
+    let before = "ALTER TABLE machines DROP COLUMN root;
+        ALTER TABLE sandboxes DROP COLUMN root, DROP COLUMN has_root, DROP COLUMN root_problem;
+        ALTER TABLE hosts DROP COLUMN tells_root;
+        DELETE FROM _sqlx_migrations WHERE version = 88";
+    home.database.run(before).await;
+    home.start_server_again().await;
+    home.alex.wait_until_online(&home.host, true).await;
+
+    assert_eq!(home.alex.json(&home.settings).await["root"], "auto");
+    set_root(&home, true).await;
+    wait_for_roots(&home, 0, 1).await;
+    stop_and_start(&home, &sandbox).await;
+    assert!(!has_root(&home, &sandbox).await);
+    assert_eq!(home.riley.json(&sandbox).await["resetChangesRoot"], true);
+    set_root(&home, false).await;
+    assert_eq!(home.riley.json(&sandbox).await["resetChangesRoot"], false);
+    set_root(&home, true).await;
+    assert_eq!(home.inside(&sandbox, "cat file").await, "kept");
+    let sandbox = reset(&home, &sandbox).await;
+    assert!(has_root(&home, &sandbox).await);
+    assert_eq!(home.riley.json(&sandbox).await["resetChangesRoot"], false);
+    wait_for_roots(&home, 0, 0).await;
+    let left = "ls /workspace; whoami; echo $HOME";
+    assert_eq!(home.inside(&sandbox, left).await, "root\n/home/agent");
 }
 
 #[tokio::test]
@@ -1794,7 +1963,10 @@ async fn problems_are_explained() {
         "containers": true, "agentsProblem": null, "warning": "", "leastMemoryMb": 64, "networks": ["proxy"],
         // Nobody has checked there.
         "normalNetworkProblem": host_with["backends"][0]["normalNetworkProblem"],
-        "normalNetworkWarning": "", "proxyOnlyImages": [], "deviceProblem": ""
+        "normalNetworkWarning": "", "proxyOnlyImages": [], "deviceProblem": "",
+        // It depends on the version of Docker here.
+        "rootProblem": host_with["backends"][0]["rootProblem"],
+        "rootWarning": host_with["backends"][0]["rootWarning"]
     });
     assert_eq!(host_with["backends"][0], docker);
     // Also where it can't work, such as on a Mac, because it says why.

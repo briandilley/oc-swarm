@@ -467,6 +467,7 @@ test("a server that is offline or never answers doesn't get in the way", async (
     await terminal.shows("typed meanwhile", 2_000)
     await terminal.shows("Can't reach http://127.0.0.1")
     await terminal.shows("Your local work isn't affected.")
+    await terminal.shows("If this server is gone for good, run /swarm-sign-out.")
     await terminal.close()
 
     await signedInTo(await freePort())
@@ -506,7 +507,7 @@ test("Alex works with a remote agent next to local work", async () => {
   await terminal.capture("machines")
   await terminal.command("Not set")
   await terminal.shows("Not set up can't be used")
-  await terminal.shows("An administrator hasn't chosen")
+  await terminal.shows("An administrator has to set up this machine first")
   await terminal.capture("machine-unavailable")
   await terminal.enter()
   await terminal.hides("can't be used")

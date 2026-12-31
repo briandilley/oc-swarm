@@ -19,7 +19,8 @@ It also shows whether your npm and `gh` logins in the sandbox still work, and le
 If it can't tell, it says so, and the login may still work. For any other tool, open a terminal.
 
 All your sessions on the machine can work in this sandbox, each in a folder of its own with its own
-copy of the code. Tools that you install and sign-ins such as `gh` are then there for every session.
+copy of the code. Tools that you install and sign-ins such as `gh` are then there for every session. In containers, you and your agents
+can also [install system packages](hosts.md#let-agents-install-system-packages), if the host's Docker is new enough and no administrator turned that off.
 
 **The folders only keep work apart. They don't protect it.** Code that one session runs can read
 and change the files of your other sessions there, and use everything you signed in to. For code
@@ -31,7 +32,7 @@ need one for longer, choose **Keep running** on the page of the sandbox.
 
 **Reset** replaces your sandbox with a new, empty one. The page first lists the sessions that
 work in it and what they haven't committed or pushed. It doesn't list files that Git ignores,
-such as `.env`, but those go too, with your sign-ins, installed tools and settings there. You
+such as `.env`, but those go too, with your sign-ins, installed tools, system packages and settings there. You
 can still read those sessions, but they can't go on. To use a changed image or size of the
 machine, reset your sandbox.
 
@@ -51,13 +52,16 @@ says why and lets you try again.
 
 - The clone has the last 50 commits. An agent that needs more can run `git fetch --unshallow`.
 - Submodules and files in Git LFS aren't downloaded.
-- The machine's image needs Git and `ca-certificates`. `swarm-tools` has both, and `debian:stable` has neither.
+- The machine's image needs Git and `ca-certificates`. [The standard setup](hosts.md#the-image-and-its-script) has both.
 - If the machine uses the proxy, the Git host has to be among its approved sites.
 
 **Agents follow the repository's `AGENTS.md`,** and can use the skills in its `.agents/skills`
 and `.opencode/skills` folders. They ignore its `opencode.json`, and the agents, commands,
 plugins and MCP servers in `.opencode`, because those could run programs or change what an
 agent is allowed to do.
+
+**Agents also know where they work,** such as how to install software in their sandbox and what they can reach. Your administrators
+[can change that text](hosts.md#what-agents-are-told). To read what one got, press **What this agent was told** on the session's page.
 
 ## Answer an agent
 
@@ -77,11 +81,15 @@ the session's files with how they were when it started.
 ## Files
 
 **Add files** sends files along with a prompt, such as a screenshot or a log. You can also drop
-them anywhere on the page or paste them. A prompt can have up to 10 files with 20 MB together.
+them anywhere on the page or paste them. A prompt can have up to 10 files with 200 MB together.
 The agent finds them in the `.swarm-files` folder of its session, which Git and **Show changes**
-leave out. The AI also sees PNG, JPEG, GIF and WebP pictures, if its model can. The conversation
-says whether it did. On an iPhone, choose **Pictures** for photos, because **Any files** gives the
+leave out. Files from [OpenCode Mobile](phone.md#files) get there too. The AI also sees PNG, JPEG, GIF
+and WebP pictures, if its model can. The conversation says whether it did. On an iPhone, choose **Pictures** for photos, because **Any files** gives the
 agent a format that the AI can't see. The server keeps files encrypted until the agent has them, and then deletes them.
+
+If the host's connection is slow, a large file needs its time: 200 MB take about 14 minutes with 2 Mbit/s. The prompt waits
+for it. If the connection breaks, the file that was on its way starts over. Up to 400 MB of your files can wait at once. If the
+server's disk has less than 2 GB free, it takes none until an administrator makes room. Prompts without files still work.
 
 **Files** on the page of a sandbox or a session shows what is in it. You can read text and look
 at pictures there, download files and folders, and upload files of up to 1 GB. A folder arrives
@@ -153,7 +161,7 @@ If you need a new link, stop sharing and share again. Administrators don't get a
 ## Private repositories at GitHub
 
 Open **Git connections** in the menu under your name and connect GitHub once. `git` and `gh` then
-work in all your personal sandboxes, also in later ones, if the machine's image has them, as `swarm-tools` does.
+work in all your personal sandboxes, also in later ones, if the machine's image has them, as [the standard setup](hosts.md#the-image-and-its-script) does.
 **Set up your machines** has a switch for each machine. GitHub leads you through three pages, where you create
 an app that belongs only to you, allow it to act for you, and choose the repositories that it
 may use. This also works if GitHub can't reach your server.

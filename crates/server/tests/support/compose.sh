@@ -31,6 +31,7 @@ program() {
     DATABASE_URL="$(echo "$url" | sed "s|@[^/]*/|@$database/|")" \
     DATABASE_PASSWORD_FILE=secrets/database-password \
     SWARM_ENCRYPTION_KEY_FILE="$key" SWARM_CERTIFICATE_KEY_FILE=secrets/certificate-key \
+    SWARM_WAITING_FILES="$STAND_IN/waiting-files" \
     "$(cat "$images/$image")" "$@"
 }
 url=postgres://swarm@socket/swarm
@@ -141,7 +142,10 @@ case $command in
     esac
     # The containers beside the server only say which version they are from.
     case " $* " in *" builder "*) cp "$STAND_IN/next" "$images/$SWARM_BUILDER_IMAGE" ;; esac
-    case " $* " in *" phones "*) cp "$STAND_IN/next" "$images/$SWARM_PHONES_IMAGE" ;; esac ;;
+    case " $* " in *" phones "*)
+      [ ! -f "$STAND_IN/no-phones-part" ] || { echo "failed to solve: no internet" >&2; exit 1; }
+      cp "$STAND_IN/next" "$images/$SWARM_PHONES_IMAGE" ;;
+    esac ;;
   exec)
     if [ "$2" = server ]; then
       shift 3
@@ -163,7 +167,10 @@ case $command in
     done
     shift
     program "$@" ;;
-  ps) [ ! -f "$STAND_IN/process" ] || echo server ;;
+  ps)
+    # Also one that is only stopped.
+    [ "$1" != -aq ] || [ ! -f "$STAND_IN/zone" ] || { echo server; exit; }
+    [ ! -f "$STAND_IN/process" ] || echo server ;;
   up)
     [ "${2-}" != database ] || exit 0
     if [ "${2-}" = builder ]; then
@@ -199,7 +206,8 @@ case $command in
     echo "${SWARM_TIME_ZONE-}$phones$phones_port" > "$STAND_IN/zone"
     echo "${SWARM_URL:-http://localhost:${SWARM_PORT:-8080}}" > "$STAND_IN/url"
     echo "$now" > "$STAND_IN/runs" ;;
-  stop | down) stop ;;
+  stop) stop ;;
+  down) stop; rm -f "$STAND_IN/zone" ;;
   restart) stop; "$0" compose ${previews:+-f previews.yaml} ${name:+-f preview-name.yaml} ${phones:+-f phones.yaml} \
     ${phones_port:+-f phones-port.yaml} up -d ;;
   logs) cat "$STAND_IN/log" ;;
