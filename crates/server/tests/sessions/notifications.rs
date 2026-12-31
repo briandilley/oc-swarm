@@ -22,9 +22,18 @@ struct Notified {
 
 impl Notified {
     async fn new() -> Self {
+        Self::with(&[]).await
+    }
+
+    async fn with(more: &[(&str, &str)]) -> Self {
         let (keeper, service) = (Keeper::start(), Service::start().await);
         let (socket, address) = (keeper.socket(), service.address.clone());
-        let server = [("SWARM_PHONES", &*socket), (notify::SETTING, &*address)];
+        let mut server = vec![
+            ("SWARM_PHONES", &*socket),
+            (notify::SETTING, &*address),
+            (long_work::SETTING, "1"),
+        ];
+        server.extend(more);
         Self {
             place: Place::with_both("", &[], &server).await,
             keeper,
@@ -372,4 +381,180 @@ async fn a_build_for_tests_ends_before_it_sends_anything_real() {
     assert_eq!(ended.await.unwrap().unwrap().code(), Some(101));
     let line = "about to send a real notification";
     place.home.server.wait_for_line(line).await;
+}
+
+impl Notified {
+    /// Starts a session whose agent writes until replies aren't held any more.
+    async fn long(&self) -> String {
+        let session = self.place.start("say: Half |way").await;
+        being_written(&self.place, &session, "Half ").await;
+        session
+    }
+
+    /// Has agents reach this at the same moment.
+    async fn work_for(&self, sessions: &[&String], hours: i64) {
+        let ids: Vec<_> = sessions
+            .iter()
+            .map(|one| format!("'{}'", id(one)))
+            .collect();
+        let set = format!(
+            "UPDATE session_work SET seconds = {hours} * 3600 WHERE session_id IN ({})",
+            ids.join(", ")
+        );
+        self.place.home.database.run(&set).await;
+    }
+
+    async fn left(&self) -> String {
+        self.place.home.database.count("phones_to_tell").await
+    }
+
+    async fn wait_until_none_is_left(&self) {
+        let none = async {
+            while self.left().await != "0" {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(Duration::from_secs(10), none).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn phones_hear_of_agents_that_work_for_hours() {
+    let mut all = Notified::new().await;
+    let server = &all.place.home.server;
+    let (first, iphone) = all.phone(&all.place.home.riley).await;
+    let [second, third] = [
+        Phone::added(server, &all.place.home.riley).await,
+        Phone::added(server, &all.place.home.riley).await,
+    ];
+    let android = Pair::on_android(&second, "all").await;
+    // This one only wants to hear of questions, and Alex has no such session.
+    Pair::on_android(&third, "attention").await;
+    let alexs = Phone::added(server, &all.place.home.alex).await;
+    Pair::on_android(&alexs, "all").await;
+    all.place.asked.hold(true);
+    let session = all.long().await;
+    iphone.always(&first, &copied(&session), true).await;
+    let named = |one: &Value| one["title"] != "";
+    let title = all.place.home.riley.wait_for(&session, named).await["title"].clone();
+
+    all.work_for(&[&session], 4).await;
+    let told = all.service.wait_for(2).await;
+    for pair in [&iphone, &android] {
+        let own = told.iter().find(|one| pair.is_for(one)).unwrap();
+        let shown = pair.open(own).unwrap();
+        assert_eq!(shown["body"], "The agent has worked for 4 hours");
+        assert_eq!(shown["title"], title);
+        assert_eq!(shown["sessionID"], copied(&session));
+        assert_eq!(own.len(), told[0].len());
+    }
+    // Once.
+    all.service.stays_quiet(4).await;
+    assert_eq!(all.left().await, "0");
+
+    // A restart loses none that is still on its way, and repeats none.
+    all.service.say(Says::Status(503));
+    all.work_for(&[&session], 8).await;
+    all.service.wait_for(2).await;
+    assert_eq!(all.left().await, "2");
+    all.place.home.server.process.kill().await.unwrap();
+    all.service.say(Says::Status(202));
+    all.service.heard();
+    all.place.home.start_server_again().await;
+    let told = all.service.wait_for(2).await;
+    let own = told.iter().find(|one| iphone.is_for(one)).unwrap();
+    let body = iphone.open(own).unwrap()["body"].clone();
+    assert_eq!(body, "The agent has worked for 8 hours");
+    all.wait_until_none_is_left().await;
+    all.service.stays_quiet(4).await;
+
+    // Several agents at once are one notification for each phone.
+    let other = all.long().await;
+    all.place.prompt(&session, "say: More").await;
+    // The other one has worked longer, so it comes first. In one change, because the server looks every second.
+    let both = format!(
+        "UPDATE session_work SET told = 0, seconds = CASE session_id WHEN '{}' THEN 18000 ELSE 14400 END",
+        id(&other)
+    );
+    all.place.home.database.run(&both).await;
+    let told = all.service.wait_for(2).await;
+    let shown = |pair: &Pair| {
+        let own = told.iter().find(|one| pair.is_for(one)).unwrap();
+        pair.open(own).unwrap()
+    };
+    // That phone only follows one of them.
+    assert_eq!(shown(&iphone)["body"], "The agent has worked for 4 hours");
+    assert_eq!(shown(&iphone)["sessionID"], copied(&session));
+    assert_eq!(shown(&android)["body"], "2 agents have worked for 4 hours");
+    assert_eq!(shown(&android)["sessionID"], copied(&other));
+    all.service.stays_quiet(4).await;
+}
+
+#[tokio::test]
+async fn nothing_stays_of_what_a_phone_never_heard() {
+    let all = Notified::new().await;
+    let (place, service) = (&all.place, &all.service);
+    let riley = &place.home.riley;
+    let (phone, pair) = all.phone(riley).await;
+    place.asked.hold(true);
+    service.say(Says::Status(503));
+    let session = all.long().await;
+    pair.always(&phone, &copied(&session), true).await;
+    let is_late = async |hours: i64| {
+        service.heard();
+        all.work_for(&[&session], hours).await;
+        service.wait_for(1).await;
+        assert_eq!(all.left().await, "1");
+    };
+
+    // Whoever writes to it is there already.
+    is_late(4).await;
+    place.prompt(&session, "say: More").await;
+    assert_eq!(all.left().await, "0");
+    service.say(Says::Status(202));
+    service.heard();
+    service.stays_quiet(12).await;
+
+    service.say(Says::Status(503));
+    is_late(4).await;
+    let sign_ins = riley.json("/sign-ins").await;
+    let mut sign_ins = sign_ins.as_array().unwrap().iter();
+    let own = sign_ins.find(|one| one["phone"] == true).unwrap();
+    let own = format!("/sign-ins/{}", own["id"].as_str().unwrap());
+    done(riley.delete(&own).await).await;
+    assert_eq!(all.left().await, "0");
+
+    let (phone, pair) = all.phone(riley).await;
+    pair.always(&phone, &copied(&session), true).await;
+    is_late(8).await;
+    done(riley.delete(&session).await).await;
+    assert_eq!(all.left().await, "0");
+}
+
+#[tokio::test]
+async fn a_phone_hears_of_long_work_once_the_service_is_back() {
+    // It gives up after the first try, and the next look begins again.
+    let all = Notified::with(&[("SWARM_TEST_NOTIFY_FOR", "1")]).await;
+    let (phone, pair) = all.phone(&all.place.home.riley).await;
+    all.place.asked.hold(true);
+    all.service.say(Says::Status(503));
+    let session = all.long().await;
+    pair.always(&phone, &copied(&session), true).await;
+    all.work_for(&[&session], 4).await;
+    all.service.wait_for(3).await;
+    assert_eq!(all.left().await, "1");
+    all.service.say(Says::Status(202));
+    all.wait_until_none_is_left().await;
+    all.service.heard();
+    all.service.stays_quiet(4).await;
+
+    // After an hour, it's no news any more.
+    all.service.say(Says::Status(503));
+    all.work_for(&[&session], 8).await;
+    all.service.wait_for(2).await;
+    let old = "UPDATE phones_to_tell SET since = since - interval '61 minutes'";
+    all.place.home.database.run(old).await;
+    all.wait_until_none_is_left().await;
+    all.service.heard();
+    all.service.stays_quiet(4).await;
 }

@@ -11,7 +11,12 @@ use time::OffsetDateTime;
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 
-use crate::{hosts::Hosts, identity::SignedIn, live::Live};
+use crate::{
+    hosts::Hosts,
+    identity::SignedIn,
+    live::Live,
+    phones::notifications::{self, Notifications},
+};
 
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// What one look counts at most. The computer may have slept since the last one.
@@ -25,6 +30,14 @@ pub struct LongWork {
     pool: PgPool,
     hosts: Hosts,
     live: Arc<Live>,
+    notifications: Notifications,
+}
+
+/// A session that people hear of now.
+#[derive(sqlx::FromRow)]
+pub struct Due {
+    pub session: Uuid,
+    pub hours: i32,
 }
 
 /// One whose owner heard of it, and whose agent still goes on.
@@ -48,14 +61,28 @@ pub async fn begin_anew(change: &mut PgConnection, session: Uuid) -> sqlx::Resul
          ON CONFLICT (session_id) DO UPDATE SET seconds = 0, told = 0, told_at = NULL",
     )
     .bind(session)
+    .execute(&mut *change)
+    .await?;
+    // Whoever holds one of these right now deletes it, such as for a phone that is signed out.
+    sqlx::query(
+        "DELETE FROM phones_to_tell WHERE (sign_in_id, session_id) IN (
+             SELECT sign_in_id, session_id FROM phones_to_tell
+             WHERE session_id = $1 FOR UPDATE SKIP LOCKED)",
+    )
+    .bind(session)
     .execute(change)
     .await?;
     Ok(())
 }
 
 impl LongWork {
-    pub fn new(pool: PgPool, hosts: Hosts, live: Arc<Live>) -> Self {
-        Self { pool, hosts, live }
+    pub fn new(pool: PgPool, hosts: Hosts, live: Arc<Live>, notifications: Notifications) -> Self {
+        Self {
+            pool,
+            hosts,
+            live,
+            notifications,
+        }
     }
 
     /// After how many hours someone hears of it, or nothing if they never do.
@@ -105,6 +132,8 @@ impl LongWork {
             if let Err(error) = self.look(counts_for(passed)).await {
                 tracing::warn!(%error, "can't count how long agents work");
             }
+            // Also if nothing is new, because some may be left from before a restart.
+            self.notifications.tell_long_work();
         }
     }
 
@@ -113,27 +142,34 @@ impl LongWork {
         if online.is_empty() || self.hosts.are_closed().await? {
             return Ok(());
         }
-        // Whoever holds a row right now sets it back or deletes it. So this never waits, and nobody ever
-        // waits for this for long.
-        sqlx::query(
-            "UPDATE session_work w SET seconds = seconds + $1,
-                 told = CASE WHEN is_due THEN seconds + $1 ELSE told END,
-                 told_at = CASE WHEN is_due THEN now() ELSE told_at END
-             FROM (
-                 SELECT session_id,
-                     coalesce(seconds + $1 - told >= long_work_hours * 3600, false) AS is_due
-                 FROM sessions_at_work s JOIN session_work ON session_id = s.id
-                     JOIN users u ON u.id = owner_id
-                 WHERE host_id = ANY($2) AND s.id <> ALL($3)
-                 FOR NO KEY UPDATE OF session_work SKIP LOCKED
-             ) found
-             WHERE w.session_id = found.session_id",
+        let mut change = self.pool.begin().await?;
+        // Whoever holds a row right now sets it back or deletes it. So this never waits, and nobody waits
+        // for this for long.
+        let due: Vec<Due> = sqlx::query_as(
+            "WITH counted AS (
+                 UPDATE session_work w SET seconds = seconds + $1,
+                     told = CASE WHEN is_due THEN seconds + $1 ELSE told END,
+                     told_at = CASE WHEN is_due THEN now() ELSE told_at END
+                 FROM (
+                     SELECT session_id,
+                         coalesce(seconds + $1 - told >= long_work_hours * 3600, false) AS is_due
+                     FROM sessions_at_work s JOIN session_work ON session_id = s.id
+                         JOIN users u ON u.id = owner_id
+                     WHERE host_id = ANY($2) AND s.id <> ALL($3)
+                     FOR NO KEY UPDATE OF session_work SKIP LOCKED
+                 ) found
+                 WHERE w.session_id = found.session_id
+                 RETURNING w.session_id, told, is_due)
+             SELECT session_id AS session, told / 3600 AS hours FROM counted
+             WHERE is_due ORDER BY told DESC, session_id",
         )
         .bind(seconds)
         .bind(online)
         .bind(self.live.in_line())
-        .execute(&self.pool)
+        .fetch_all(&mut *change)
         .await?;
+        notifications::note_long_work(&mut change, &due).await?;
+        change.commit().await?;
         Ok(())
     }
 }

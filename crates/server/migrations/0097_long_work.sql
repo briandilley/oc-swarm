@@ -30,3 +30,16 @@ WHERE NOT lost AND NOT stopping AND waits_since IS NULL AND a.reported = 'runnin
             WHERE e.session_id = s.id AND source IS NOT NULL
             ORDER BY source DESC LIMIT 1) IS DISTINCT FROM 'retry')
     AND NOT EXISTS (SELECT 1 FROM session_questions q WHERE q.session_id = s.id AND answer IS NULL);
+
+-- Phones that still have to hear of it, so that a restart loses none. A phone that hears of several
+-- agents at once gets one notification, which leads to this session.
+CREATE TABLE phones_to_tell (
+    sign_in_id uuid NOT NULL REFERENCES phone_notifications ON DELETE CASCADE,
+    session_id uuid NOT NULL REFERENCES session_work ON DELETE CASCADE,
+    agents integer NOT NULL,
+    hours integer NOT NULL,
+    since timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (sign_in_id, session_id)
+);
+
+CREATE INDEX phones_to_tell_session ON phones_to_tell (session_id);

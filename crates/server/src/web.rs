@@ -232,10 +232,16 @@ pub fn router(
         clones.clone(),
     );
     let delegations = Delegations::new(database.pool.clone(), sessions.clone());
-    let long_work = LongWork::new(database.pool.clone(), hosts.clone(), agents.live().clone());
+    let notifications = Notifications::new(database.pool.clone(), vault.clone())?;
+    let long_work = LongWork::new(
+        database.pool.clone(),
+        hosts.clone(),
+        agents.live().clone(),
+        notifications.clone(),
+    );
     let app = App {
         long_work: long_work.clone(),
-        notifications: Notifications::new(database.pool.clone(), vault.clone())?,
+        notifications,
         previews: previews.clone(),
         forwards,
         sessions,

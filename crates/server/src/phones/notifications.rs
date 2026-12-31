@@ -1,4 +1,4 @@
-//! Tells phones that an agent asks something or is done, while the app is closed.
+//! Tells phones that an agent asks something, is done or goes on for hours, while the app is closed.
 //!
 //! Only a service of the app's maker can reach a closed app. It gets a box that only the phone can
 //! open, and nothing else. ADR 0060 says what it learns anyway. These are hints: nothing waits for
@@ -23,7 +23,7 @@ use reqwest::{Client, StatusCode, header, redirect};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use tokio::{
     sync::{broadcast, watch},
     task::AbortHandle,
@@ -35,6 +35,7 @@ use crate::{
     audit::{Action, Entry},
     identity::{Identity, SignedIn},
     live::{Happened, Live},
+    long_work::Due,
     providers::public_tls,
     vault::{Secret, Vault},
 };
@@ -71,6 +72,7 @@ pub struct Notifications {
     waiting: Arc<Mutex<Vec<Waiting>>>,
     turns: Turns,
     turned_off: watch::Sender<()>,
+    long_work: watch::Sender<()>,
 }
 
 /// When each phone got its last ones.
@@ -105,7 +107,7 @@ struct Waiting {
     id: Uuid,
     phone: Uuid,
     session: Uuid,
-    question: Option<String>,
+    news: News,
     task: AbortHandle,
 }
 
@@ -114,21 +116,38 @@ enum News {
     Asks(String),
     Done,
     Failed,
+    /// It has worked for so long without its owner. If others reached that at the same moment, this is
+    /// about all of them.
+    GoesOn {
+        agents: i32,
+        hours: i32,
+    },
 }
 
 impl News {
-    fn text(&self) -> &'static str {
+    fn text(&self) -> String {
         match self {
-            Self::Asks(_) => "The agent has a question",
-            Self::Done => "The agent is done",
-            Self::Failed => "The agent stopped with an error",
+            Self::Asks(_) => "The agent has a question".into(),
+            Self::Done => "The agent is done".into(),
+            Self::Failed => "The agent stopped with an error".into(),
+            Self::GoesOn { agents, hours } => {
+                let who = match agents {
+                    1 => "The agent has".into(),
+                    _ => format!("{agents} agents have"),
+                };
+                let hours = match hours {
+                    1 => "an hour".into(),
+                    _ => format!("{hours} hours"),
+                };
+                format!("{who} worked for {hours}")
+            }
         }
     }
 
     fn question(&self) -> Option<&str> {
         match self {
             Self::Asks(question) => Some(question),
-            Self::Done | Self::Failed => None,
+            Self::Done | Self::Failed | Self::GoesOn { .. } => None,
         }
     }
 }
@@ -252,6 +271,7 @@ impl Notifications {
             waiting: Arc::default(),
             turns: Turns::default(),
             turned_off: watch::Sender::new(()),
+            long_work: watch::Sender::new(()),
         })
     }
 
@@ -464,6 +484,7 @@ impl Notifications {
         let mut events = live.everything();
         let mut sign_ins = identity.sign_in_changes();
         let mut turned_off = self.turned_off.subscribe();
+        let mut long_work = self.long_work.subscribe();
         loop {
             let done = tokio::select! {
                 happened = events.recv() => match happened {
@@ -475,6 +496,7 @@ impl Notifications {
                 },
                 _ = sign_ins.changed() => self.drop_others().await,
                 _ = turned_off.changed() => self.drop_others().await,
+                _ = long_work.changed() => self.send_long_work().await,
             };
             if let Err(error) = done {
                 tracing::warn!(%error, "can't tell phones what happened");
@@ -490,7 +512,7 @@ impl Notifications {
             }
             Happened::Settled(question) => {
                 self.drop_if(|one| {
-                    one.session == session && one.question.as_deref() == Some(&question)
+                    one.session == session && one.news.question() == Some(&question)
                 });
                 return Ok(());
             }
@@ -499,24 +521,7 @@ impl Notifications {
             Happened::Ended { failed: true } => News::Failed,
             Happened::Ended { failed: false } => News::Done,
         };
-        let phones: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT i.id FROM phone_notifications n
-             JOIN current_sign_ins i ON i.id = n.sign_in_id AND i.phone
-             JOIN sessions s ON s.owner_id = i.user_id
-             WHERE s.id = $1 AND CASE
-                 WHEN level IS NULL THEN EXISTS (
-                     SELECT 1 FROM phone_sessions p WHERE p.sign_in_id = i.id
-                         AND p.app_session = coalesce(s.app_session, $2))
-                 ELSE (level = 'all' OR $3) AND NOT EXISTS (
-                     SELECT 1 FROM phone_muted_sessions m WHERE m.sign_in_id = i.id
-                         AND m.app_session = coalesce(s.app_session, $2))
-             END",
-        )
-        .bind(session)
-        .bind(app_session(session))
-        .bind(news.question().is_some())
-        .fetch_all(&self.pool)
-        .await?;
+        let phones = who_hears(&self.pool, session, news.question().is_some()).await?;
         if news.question().is_none() {
             self.forget_prompts(session).await?;
         }
@@ -542,9 +547,38 @@ impl Notifications {
         Ok(())
     }
 
+    /// Has phones hear that agents go on for long, as `phones_to_tell` says.
+    pub fn tell_long_work(&self) {
+        self.long_work.send_replace(());
+    }
+
+    async fn send_long_work(&self) -> sqlx::Result<()> {
+        // Later, it's no news any more.
+        sqlx::query(
+            "DELETE FROM phones_to_tell WHERE (sign_in_id, session_id) IN (
+                 SELECT sign_in_id, session_id FROM phones_to_tell
+                 WHERE since < now() - interval '1 hour' FOR UPDATE SKIP LOCKED)",
+        )
+        .execute(&self.pool)
+        .await?;
+        let left: Vec<(Uuid, Uuid, i32, i32)> =
+            sqlx::query_as("SELECT sign_in_id, session_id, agents, hours FROM phones_to_tell")
+                .fetch_all(&self.pool)
+                .await?;
+        for (phone, session, agents, hours) in left {
+            let news = News::GoesOn { agents, hours };
+            let is_same =
+                |one: &Waiting| (one.phone, one.session, &one.news) == (phone, session, &news);
+            let is_on_its_way = self.waiting().iter().any(is_same);
+            if !is_on_its_way {
+                self.begin(phone, session, news);
+            }
+        }
+        Ok(())
+    }
+
     fn begin(&self, phone: Uuid, session: Uuid, news: News) {
         let id = Uuid::new_v4();
-        let question = news.question().map(str::to_owned);
         // Until it is in the list, so that it can't be done before.
         let mut waiting = self.waiting();
         let before = waiting.iter().filter(|one| one.phone == phone).count();
@@ -554,8 +588,9 @@ impl Notifications {
             waiting.remove(oldest).task.abort();
         }
         let all = self.clone();
+        let about = news.clone();
         let task = tokio::spawn(async move {
-            if let Err(error) = all.deliver(phone, session, &news).await {
+            if let Err(error) = all.deliver(phone, session, &about).await {
                 // Without what it was about.
                 tracing::warn!(error = format!("{error:#}"), "can't send a notification");
             }
@@ -565,16 +600,34 @@ impl Notifications {
             id,
             phone,
             session,
-            question,
+            news,
             task: task.abort_handle(),
         });
     }
 
     async fn deliver(&self, phone: Uuid, session: Uuid, news: &News) -> anyhow::Result<()> {
+        let is_over = self.try_to_send(phone, session, news).await?;
+        if is_over && matches!(news, News::GoesOn { .. }) {
+            // Until here, it begins again after the next look, also after a restart. While the server is
+            // closed for a backup, nobody was told.
+            sqlx::query(
+                "DELETE FROM phones_to_tell WHERE sign_in_id = $1 AND session_id = $2
+                     AND (SELECT closed_for_backup IS NULL FROM installation)",
+            )
+            .bind(phone)
+            .bind(session)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Returns whether it arrived or is of no use any more. If not, the service was away for too long.
+    async fn try_to_send(&self, phone: Uuid, session: Uuid, news: &News) -> anyhow::Result<bool> {
         if news.question().is_some() {
             sleep(QUESTIONS_AFTER).await;
         }
-        let until = Instant::now() + TRIES_FOR;
+        let until = Instant::now() + tries_for();
         // The app shows the last one for each session, even if an earlier one arrives after it.
         let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
         let at = u64::try_from(at)?;
@@ -583,10 +636,10 @@ impl Notifications {
             self.turns.next(phone).await;
             // Everything can have changed since the last try.
             let Some(target) = self.target(phone, session, news).await? else {
-                return Ok(());
+                return Ok(true);
             };
             match self.send(&target, news, at).await? {
-                Sent::Arrived => return Ok(()),
+                Sent::Arrived => return Ok(true),
                 Sent::Gone => {
                     sqlx::query(
                         "DELETE FROM phone_notifications WHERE sign_in_id = $1 AND secret = $2",
@@ -595,9 +648,9 @@ impl Notifications {
                     .bind(&target.saved)
                     .execute(&self.pool)
                     .await?;
-                    return Ok(());
+                    return Ok(true);
                 }
-                Sent::Later if Instant::now() + pause >= until => return Ok(()),
+                Sent::Later if Instant::now() + pause >= until => return Ok(false),
                 Sent::Later => {
                     sleep(pause).await;
                     pause = (pause * 2).min(LONGEST_PAUSE);
@@ -622,12 +675,17 @@ impl Notifications {
              WHERE n.sign_in_id = $1 AND s.id = $2 AND notifies_phones AND closed_for_backup IS NULL
                  AND ($3::text IS NULL OR EXISTS (
                      SELECT 1 FROM session_questions q
-                     WHERE q.session_id = s.id AND q.id = $3 AND q.answer IS NULL))",
+                     WHERE q.session_id = s.id AND q.id = $3 AND q.answer IS NULL))
+                 -- Its owner may have written to it since, or it is done.
+                 AND (NOT $5 OR s.id IN (SELECT id FROM unfinished_sessions) AND EXISTS (
+                     SELECT 1 FROM phones_to_tell t
+                     WHERE t.session_id = s.id AND t.sign_in_id = n.sign_in_id))",
         )
         .bind(phone)
         .bind(session)
         .bind(news.question())
         .bind(app_session(session))
+        .bind(matches!(news, News::GoesOn { .. }))
         .fetch_optional(&self.pool)
         .await?;
         let Some((saved, title, app_session, is_android)) = found else {
@@ -702,6 +760,75 @@ impl Notifications {
     fn waiting(&self) -> MutexGuard<'_, Vec<Waiting>> {
         lock(&self.waiting)
     }
+}
+
+/// The phones that hear of something in a session.
+async fn who_hears(
+    from: impl PgExecutor<'_>,
+    session: Uuid,
+    is_question: bool,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT i.id FROM phone_notifications n
+         JOIN current_sign_ins i ON i.id = n.sign_in_id AND i.phone
+         JOIN sessions s ON s.owner_id = i.user_id
+         WHERE s.id = $1 AND CASE
+             WHEN level IS NULL THEN EXISTS (
+                 SELECT 1 FROM phone_sessions p WHERE p.sign_in_id = i.id
+                     AND p.app_session = coalesce(s.app_session, $2))
+             ELSE (level = 'all' OR $3) AND NOT EXISTS (
+                 SELECT 1 FROM phone_muted_sessions m WHERE m.sign_in_id = i.id
+                     AND m.app_session = coalesce(s.app_session, $2))
+         END",
+    )
+    .bind(session)
+    .bind(app_session(session))
+    .bind(is_question)
+    .fetch_all(from)
+    .await
+}
+
+/// Saves which phones have to hear of these sessions, the first one first. Each phone gets one
+/// notification for all of them.
+pub async fn note_long_work(change: &mut PgConnection, due: &[Due]) -> sqlx::Result<()> {
+    let mut all: HashMap<Uuid, (Uuid, i32, i32)> = HashMap::new();
+    for one in due {
+        for phone in who_hears(&mut *change, one.session, false).await? {
+            let (_, agents, hours) = all.entry(phone).or_insert((one.session, 0, one.hours));
+            *agents += 1;
+            // That is true for all of them.
+            *hours = one.hours.min(*hours);
+        }
+    }
+    for (phone, (session, agents, hours)) in all {
+        // One that is being signed out hears nothing more, and holds up nobody.
+        sqlx::query(
+            "INSERT INTO phones_to_tell (sign_in_id, session_id, agents, hours)
+             SELECT sign_in_id, $2, $3, $4 FROM phone_notifications WHERE sign_in_id = $1
+             FOR KEY SHARE SKIP LOCKED
+             ON CONFLICT (sign_in_id, session_id) DO UPDATE
+                 SET agents = excluded.agents, hours = excluded.hours, since = excluded.since",
+        )
+        .bind(phone)
+        .bind(session)
+        .bind(agents)
+        .bind(hours)
+        .execute(&mut *change)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Tests can't wait that long.
+fn tries_for() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(seconds) = std::env::var("SWARM_TEST_NOTIFY_FOR")
+        .ok()
+        .and_then(|text| text.parse().ok())
+    {
+        return Duration::from_secs(seconds);
+    }
+    TRIES_FOR
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -848,7 +975,11 @@ mod tests {
             };
             for is_android in [false, true] {
                 target.is_android = is_android;
-                for news in [News::Asks("x".to_owned()), News::Done, News::Failed] {
+                let long = News::GoesOn {
+                    agents: 100,
+                    hours: 24,
+                };
+                for news in [News::Asks("x".to_owned()), News::Done, News::Failed, long] {
                     let text = text_of(&target, &news, 1_798_000_000_000);
                     assert_eq!(text.len(), TEXT_SIZE, "{text}");
                     let text: Value = serde_json::from_str(&text).unwrap();
