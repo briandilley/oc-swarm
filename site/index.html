@@ -415,8 +415,8 @@ oc-swarm server</code></pre></div>
   </ul>
   <figure>
     <a class="shot" href="pictures/hosts.png">
-      <img src="pictures/hosts.png" width="2400" height="922" loading="lazy"
-        alt="The web page Hosts, where Alex sees four computers. Three are online, with how busy their processor, memory and disk are, and one is offline.">
+      <img src="pictures/hosts.png" width="2400" height="1640" loading="lazy"
+        alt="The web page Hosts, where Alex sees a map of four computers and their machines. Three are online, with how busy their processor, memory and disk are, and one is offline. Beside one machine are the people who can use it.">
     </a>
     <figcaption>Alex looks after the hosts in the browser. To write code, everyone stays in OpenCode.</figcaption>
   </figure>
@@ -458,7 +458,7 @@ oc-swarm server</code></pre></div>
         task from the sofa.</p>
       <ul class="plain">
         <li><strong>In the browser,</strong> as shown here. There is nothing to install. You can also see your development server
-          in a preview, move files, and open a terminal.</li>
+          next to the conversation with the agent that builds it, move files, and open a terminal.</li>
         <li><strong>In OpenCode Mobile,</strong> with a notification when an agent needs you. Whoever runs the server can turn this off.</li>
         <li><strong>The first answer counts,</strong> wherever you give it. Your sessions are the same everywhere.</li>
       </ul>
@@ -589,18 +589,21 @@ oc-swarm server</code></pre></div>
       <dd><p>The server and hosts on Linux with an x86 processor, with sandboxes in Docker and in QEMU. The server and a host on a Mac with
         Apple silicon, with a stand-in for the AI. OpenCode 2.6.7 on Linux and macOS, with the plugin,
         and 2.7.0 only in automatic tests on Linux.
+        A preview next to a session's conversation, and sharing one with someone else, in Chromium on Linux.
         Installing the plugin with one command, from npm on a Mac and on Linux, and from GitHub on Linux. Updating it from npm on Linux.</p>
         <p>The program <code>oc-swarm</code> with a published beta, on new computers with Ubuntu: the install command, a server, a host on
         another computer, taking over a server from a copy of the source, and one update of everything on a computer that was server and host.
         Backups, restoring one on the same computer, and removing the server and the host. Installing it with Homebrew on macOS and Linux.
         On real Macs, only the install command, <code>--version</code> and <code>status</code>.</p>
         <p>From a copy of the source: installing betas with the real downloads, with a host on the same
-        computer, and updating both, also without the internet.</p></dd>
+        computer, and updating both, also without the internet.</p>
+        <p>Installing a system package of Debian in a sandbox in Docker on Linux. It was still there after the sandbox had slept. A test
+        installed it, not an agent.</p></dd>
     </div>
     <div>
       <dt>Only with a stand-in</dt>
       <dd>An agent in the swarm with a real AI, whether by API key, Claude or ChatGPT plan, or shared local model. Connecting a real GitHub
-        account. The bot in Slack. Setting up the image for sandboxes with the standard script. Installing system packages in a sandbox. Moving a server to another computer with a backup. OpenCode Mobile on an iPhone. Updates of the plugin from GitHub.
+        account. The bot in Slack. Setting up the image for sandboxes with the standard script. Installing system packages of Alpine and Fedora in a sandbox. Moving a server to another computer with a backup. OpenCode Mobile on an iPhone. Updates of the plugin from GitHub.
         Going back by itself if a new version of the server or of a host can't
         start.</dd>
     </div>
@@ -608,7 +611,8 @@ oc-swarm server</code></pre></div>
       <dt>Not tried yet</dt>
       <dd>Stable versions, because none is out yet. Linux computers with an ARM processor, as a server or a host. A restart of
         a Mac that is a host. An agent that builds an iPhone app in a sandbox directly on a Mac. OpenCode Mobile on Android, and
-        sending files from it on a real phone.</dd>
+        sending files from it on a real phone.
+        A preview next to a session's conversation in Safari or Firefox.</dd>
     </div>
   </dl>
   <p><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/status.md">The whole list, with plans and known limits</a>. If you

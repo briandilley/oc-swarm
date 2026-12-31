@@ -51,6 +51,25 @@ test("a preview only opens if the browser says that it keeps it apart", async ()
   expect((await ask(url, { "sec-fetch-site": "cross-site" }, { ip })).status).toBe(200)
 })
 
+test("only the swarm's page shows a preview at a name inside it", async () => {
+  const sandbox = await riley.sandbox("Inside")
+  const page = await riley.context.newPage()
+  await page.goto(swarm.url)
+  const { origin } = new URL((await riley.inside(sandbox, page)).url())
+  expect(origin).toMatch(/^https:\/\/alex-previews\.duckdns\.org:\d+$/)
+  // Not even another page of the previews' site.
+  const other = "https://other.alex-previews.duckdns.org/"
+  await riley.context.route(other, (route) => route.fulfill({ contentType: "text/html", body: `<iframe src="${origin}/"></iframe>` }))
+  // Chromium asks before a page reaches a private address. Only the server is left to refuse.
+  await riley.context.grantPermissions(["local-network-access"], { origin: new URL(other).origin })
+  const answered = riley.context.waitForEvent("response", (response) => response.url() === `${origin}/`)
+  await page.goto(other)
+  expect((await answered).status()).toBe(403)
+  await page.waitForTimeout(500)
+  await expect(page.frameLocator("iframe").getByText("It works")).toHaveCount(0)
+  await page.close()
+})
+
 test("the swarm answers nobody at the previews' name, but at its other addresses", async () => {
   const { port } = new URL(swarm.url)
   const browser = { "sec-fetch-mode": "cors", "sec-fetch-site": "same-origin" }

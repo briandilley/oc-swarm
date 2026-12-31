@@ -37,6 +37,8 @@ const HEADERS = [
   ...["accept-language", "accept-encoding", "sec-fetch-mode", "user-agent"],
 ]
 const LONGEST = 1024 * 1024
+/** In tokens. More than any model here takes. */
+const FULL = 2_000_000
 /** In milliseconds. Longer than it takes to stop a daemon that doesn't wait for this. */
 const LATE = 8_000
 
@@ -239,14 +241,16 @@ export class OpenAI {
     response.writeHead(200, { "content-type": "text/event-stream" })
     const send = (event) => response.write(`event: ${event.type}\r\ndata: ${JSON.stringify(event)}\r\n\r\n`)
     const id = randomUUID()
-    const usage = { input_tokens: 10, output_tokens: 5, total_tokens: 15 }
+    const said = body.input.filter(({ role }) => role === "user").map(({ content }) => content.findLast(({ text }) => text)?.text)
+    // After "full", no more fits into the conversation, so OpenCode asks for a summary.
+    const input_tokens = said.at(-1)?.startsWith("full") ? FULL : 10
+    const usage = { input_tokens, output_tokens: 5, total_tokens: input_tokens + 5 }
     const finish = (output) => {
       send({ type: "response.output_item.done", output_index: 0, item: output })
       send({ type: "response.completed", response: { id, status: "completed", output: [output], usage } })
       response.end()
     }
     send({ type: "response.created", response: { id } })
-    const said = body.input.filter(({ role }) => role === "user").map(({ content }) => content.findLast(({ text }) => text)?.text)
     const tools = body.input.filter(({ type }) => type === "additional_tools").flatMap(({ tools }) => tools)
     const since = body.input.slice(body.input.findLastIndex(({ role }) => role === "user"))
     const results = since.filter(({ type }) => ["function_call_output", "custom_tool_call_output"].includes(type))
@@ -268,7 +272,9 @@ export class OpenAI {
     // Requests for titles have no tools.
     if (said.at(-1)?.startsWith("wait") && tools.length)
       await new Promise((resolve) => this.waiting.set(session.account.sub, resolve))
-    const answer = `${session.account.sub} heard: ${said.at(-1)} ${results.map(({ output }) => JSON.stringify(output))}`
+    const sumsUp = said.at(-1)?.includes("You MUST summarize the conversation")
+    const heard = `${session.account.sub} heard: ${said.at(-1)} ${results.map(({ output }) => JSON.stringify(output))}`
+    const answer = sumsUp ? "## Objective\n- In short" : heard
     const message = { id: "message", type: "message", role: "assistant" }
     send({ type: "response.output_item.added", output_index: 0, item: { ...message, content: [] } })
     if (this.limits.get(session.account.sub) === "late") {

@@ -10,6 +10,7 @@ use tokio::time::Instant;
 
 use super::{programs::Program, *};
 use crate::support::{
+    backend::sandboxes,
     commands::Running,
     terminals::{Page, start},
 };
@@ -928,4 +929,51 @@ async fn previews_keep_a_sandbox_awake_for_some_hours() {
     place.stays(&sandbox, "running").await;
     used(9).await;
     place.home.wait_until(&sandbox, "asleep").await;
+}
+
+/// With the real package servers of Debian. The other tests install a package of their own.
+///   cargo test -p swarm-server --test sessions -- --ignored a_package_of_debian
+#[tokio::test]
+#[ignore = "downloads packages of Debian"]
+async fn a_package_of_debian_is_still_there_after_its_sandbox_slept() {
+    // `./check` runs all of these with virtual machines, which have no root.
+    if on_qemu() {
+        return;
+    }
+    let place = Place::sleepy().await;
+    let home = &place.home;
+    let mut sandboxes = sandboxes("debian:stable-slim").await;
+    // Too little for `apt-get` in other tests.
+    sandboxes["memoryMb"] = 1024.into();
+    // Also with a Docker for which root isn't the default.
+    let change = json!({
+        "sandboxes": sandboxes, "shares": shares(100, 100), "network": { "network": "proxy" },
+        "root": "on",
+    });
+    done(home.alex.patch(&home.settings, change).await).await;
+    let sandbox = home.set_up_machine().await;
+    home.wait_until(&sandbox, "running").await;
+    assert_eq!(
+        home.inside(&sandbox, "id -u; command -v jq || true").await,
+        "0"
+    );
+
+    let install = "apt-get update -qq && apt-get install -y -qq jq 2>&1 && \
+        dpkg-query -W -f '${Status} ${Maintainer}\\n' jq | tee /dev/stderr";
+    let said = home.inside(&sandbox, install).await;
+    assert!(said.contains("install ok installed"), "{said}");
+    let uses = "jq --version >&2; printf '{\"kept\": [1, 2]}' | jq -c '.kept | add'";
+    assert_eq!(home.inside(&sandbox, uses).await, "3");
+
+    let before = home.container(&sandbox).await;
+    place.falls_asleep(&sandbox).await;
+    assert!(!home.is_running(&sandbox).await);
+    // Whatever Riley does there wakes it up, in the same container.
+    let (output, errors, code) = Running::start(&home.riley, &sandbox, uses)
+        .await
+        .ended()
+        .await;
+    assert_eq!((output.trim(), code), ("3", json!(0)), "{errors}");
+    assert_eq!(home.container(&sandbox).await, before);
+    assert_eq!(home.riley.json(&sandbox).await["state"], "running");
 }

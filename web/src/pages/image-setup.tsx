@@ -126,7 +126,7 @@ export function ImageSetup({ machine, path }: { machine: MachineSettings; path: 
       onClick={() =>
         confirm({
           title: "Use the standard setup?",
-          text: `${machine.name} then uses ${standard.image} and the script of the swarm, instead of its own. Existing sandboxes stay as they are.`,
+          text: `${machine.name} then uses ${standard.image} and the script of the swarm, instead of its own. Existing sandboxes stay as they are until someone resets them.`,
           action: "Use the standard setup",
           run: () => use.mutate(standard),
           harmless: true,
@@ -149,8 +149,8 @@ export function ImageSetup({ machine, path }: { machine: MachineSettings; path: 
             confirm({
               title: "Set it up again?",
               text: setup.script
-                ? "The host gets the newest image and runs the script again, for newer packages. New sandboxes get the one from before until that is done. Existing ones stay as they are."
-                : "The host looks for a newer version of the image. Existing sandboxes stay as they are.",
+                ? "The host gets the newest image and runs the script again, for newer packages. New sandboxes get the one from before until that is done. Existing ones stay as they are until someone resets them."
+                : "The host looks for a newer version of the image. Existing sandboxes stay as they are until someone resets them.",
               action: "Run again",
               run: again.mutate,
               harmless: true,

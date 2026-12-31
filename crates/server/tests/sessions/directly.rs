@@ -138,6 +138,19 @@ async fn an_agent_works_directly_on_the_host_until_alex_turns_that_off() {
         "{output}"
     );
     assert_eq!(of(&first, "text")[0]["text"], "Done");
+    let told = place.told(&session).await["told"].take();
+    let told = told.as_str().unwrap();
+    for expected in [
+        "an account of its own directly on a computer with Debian ",
+        "with 0.5 cores and 256 MB of memory. It may be on the user's own computer,",
+        &format!("**Your folder** is {}", folder_of(account).display()),
+        "You aren't root here, so install into your home folder.",
+        "What you install stays for this session only.\n",
+        "**Network:** You can reach the internet.\n",
+    ] {
+        assert!(told.contains(expected), "{expected}: {told}");
+    }
+    assert!(place.last_instructions().contains(told));
     let sandbox = place.sandbox(&session).await;
     assert_eq!(
         home.inside(&sandbox, "cat notes.txt").await,
