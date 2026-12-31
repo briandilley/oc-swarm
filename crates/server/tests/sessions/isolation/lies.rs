@@ -1038,6 +1038,10 @@ async fn the_server_only_answers_what_it_may() {
         let id = format!("many-{number}");
         daemon.say(asks(&id, true, &command));
         daemon.say(settled(&id, "once"));
+        // Takes a while on a busy computer.
+        if number % 50 == 49 {
+            entry("unasked", &id).await;
+        }
     }
     let last = entry("unasked", "many-199").await;
     assert_eq!(
