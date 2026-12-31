@@ -3,6 +3,7 @@
 
 pub mod client;
 mod messages;
+pub mod questions;
 mod socket;
 mod text;
 mod threads;
@@ -28,6 +29,7 @@ use crate::{
     vault::{Secret, Vault},
 };
 use client::{Failure, Slack};
+use questions::Rules;
 
 /// Nobody else can have it, because names of people have no spaces.
 const USERNAME: &str = "Slack bot";
@@ -60,6 +62,8 @@ pub struct Parts {
     happened: Notify,
     /// Says that someone joined a channel.
     joined: Notify,
+    /// Held while a click becomes an answer, until it is noted whose it was.
+    clicks: Turn<()>,
     /// Says that nobody may work in a channel any more.
     closed: Notify,
     /// How many threads get their messages handled at once.
@@ -117,6 +121,9 @@ pub struct Shown {
     machine_id: Option<Uuid>,
     ai_connection_id: Option<Uuid>,
     model: String,
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    rules: Rules,
     #[sqlx(skip)]
     state: State,
     #[sqlx(skip)]
@@ -193,6 +200,7 @@ impl SlackBot {
             arrived: Notify::new(),
             happened: Notify::new(),
             joined: Notify::new(),
+            clicks: Turn::default(),
             closed: Notify::new(),
             room: Arc::new(Semaphore::new(MOST_AT_ONCE)),
             said: Mutex::default(),
@@ -261,6 +269,7 @@ impl SlackBot {
     pub async fn show(&self) -> sqlx::Result<Option<Shown>> {
         let shown: Option<Shown> = sqlx::query_as(
             "SELECT user_id, team_name, machine_id, ai_connection_id, model,
+                 commands, allowed_commands, work_for, allow_for,
                  app_token IS NOT NULL AND bot_token IS NOT NULL AS has_tokens
              FROM slack_bot",
         )
@@ -436,12 +445,15 @@ impl SlackBot {
         .execute(&mut *change)
         .await?;
         let sandboxes = deleted_sandboxes(&mut change, user).await?;
-        let working: Vec<(String, String)> =
-            sqlx::query_as("SELECT channel, status FROM slack_threads WHERE status IS NOT NULL")
-                .fetch_all(&mut *change)
-                .await?;
+        let working: Vec<(String, String)> = sqlx::query_as(
+            "SELECT channel, status FROM slack_threads WHERE status IS NOT NULL
+             UNION ALL SELECT channel, message FROM slack_questions WHERE message IS NOT NULL",
+        )
+        .fetch_all(&mut *change)
+        .await?;
         for query in [
             "DELETE FROM slack_messages",
+            "DELETE FROM slack_questions",
             "DELETE FROM slack_threads",
             "DELETE FROM slack_channels",
         ] {

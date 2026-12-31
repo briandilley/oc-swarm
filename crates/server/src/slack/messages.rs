@@ -9,8 +9,9 @@ use uuid::Uuid;
 
 use super::{
     Bot, NO_ACCESS, Place, SlackBot,
-    client::{Failure, STOP},
+    client::{ALLOW, ALLOW_ALL, Failure, REFUSE, STOP},
     note,
+    questions::may,
     text::{self, Said, mentions},
     threads::warn,
     why_not_on,
@@ -18,7 +19,7 @@ use super::{
 use crate::{
     next_model::Choice,
     sandboxes::Denied,
-    sessions::{Author, NewPrompt, NewSession},
+    sessions::{Answer, Author, NewPrompt, NewSession},
     stops::StoppedBy,
     without_asking::How,
 };
@@ -242,6 +243,19 @@ impl SlackBot {
                  its page \"Slack bot\".",
             );
         };
+        let Some(rules) = self.rules().await? else {
+            return Ok(Handled::Ignored);
+        };
+        if !may(rules.work_for.as_deref(), &one.author) {
+            // Others may talk in the thread too.
+            if !mentions(&one.text, &bot.slack_id) {
+                return Ok(Handled::Ignored);
+            }
+            return refused(
+                "I only work for people whom an administrator chose on the swarm's page \
+                 \"Slack bot\".",
+            );
+        }
         let name = match self.slack.why_not_in(&bot.token, channel).await {
             Ok((found, None)) => {
                 // Unless someone else came in while Slack answered.
@@ -421,43 +435,66 @@ impl SlackBot {
         // Bots that only have an ID as such aren't among people.
         ids.retain(|id| id.starts_with(['U', 'W']));
         let people = self.slack.people(&bot.token, &ids).await?;
+        let rules = self.rules().await?;
+        let only = rules.as_ref().and_then(|rules| rules.work_for.as_deref());
         let words = said
             .iter()
-            .map(|one| text::message(one, &people, &bot.slack_id));
+            .map(|one| text::message(one, &people, &bot.slack_id, may(only, &one.author)));
         Ok(text::together(&words.collect::<Vec<_>>()))
     }
 
     /// Someone pressed a button. If this gets lost, they press it again.
     fn pressed(&self, what: &Value) {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-        let actions = what["actions"].as_array().into_iter().flatten();
-        let mut stops = actions.filter(|action| action["action_id"] == STOP);
-        let Some(session) = stops.find_map(|action| action["value"].as_str()?.parse().ok()) else {
+        let mut actions = what["actions"].as_array().into_iter().flatten();
+        let pressed = actions.find_map(|action| {
+            let answer = match action["action_id"].as_str()? {
+                STOP => None,
+                ALLOW => Some(Answer::Once),
+                ALLOW_ALL => Some(Answer::Session),
+                REFUSE => Some(Answer::Refuse),
+                _ => return None,
+            };
+            Some((answer, action["value"].as_str()?.parse::<Uuid>().ok()?))
+        });
+        let Some((answer, id)) = pressed else {
             return;
         };
         let (channel, by) = (text(&what["channel"]["id"]), text(&what["user"]["id"]));
+        let thread = text(&what["message"]["thread_ts"]);
+        // It ends up in a message of ours.
+        if by.is_empty() || !by.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return;
+        }
         let this = self.clone();
         tokio::spawn(async move {
-            if let Err(error) = this.stop_for(session, &channel, &by).await {
+            let done = match answer {
+                None => this.stop_for(id, &channel, &by).await,
+                Some(answer) => this.clicked(id, answer, &(channel, thread), &by).await,
+            };
+            if let Err(error) = done {
                 let error = format!("{error:#}");
-                tracing::error!(error, "can't stop an agent for someone in Slack");
+                tracing::error!(error, "can't do what someone in Slack pressed");
             }
         });
     }
 
     async fn stop_for(&self, session: Uuid, channel: &str, by: &str) -> anyhow::Result<()> {
-        // Everyone who sees the button is in the channel, and so may stop it.
-        let is_there: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM slack_threads WHERE session_id = $1 AND channel = $2
-                 AND status IS NOT NULL)",
+        // Everyone who sees the button is in the channel.
+        let thread: Option<String> = sqlx::query_scalar(
+            "SELECT thread FROM slack_threads
+             WHERE session_id = $1 AND channel = $2 AND status IS NOT NULL",
         )
         .bind(session)
         .bind(channel)
-        .fetch_one(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        let is_id = by.bytes().all(|byte| byte.is_ascii_alphanumeric()) && !by.is_empty();
-        if !is_there || !is_id {
+        let (Some(thread), Some(rules)) = (thread, self.rules().await?) else {
             return Ok(());
+        };
+        if !may(rules.work_for.as_deref(), by) {
+            let why = "Only people whom an administrator of the swarm chose can stop this.";
+            return self.whisper(channel, &thread, by, why).await;
         }
         self.stop(
             session,

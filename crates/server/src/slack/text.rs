@@ -5,7 +5,8 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use super::client::{STATUS, STOP};
+use super::client::{ALLOW, ALLOW_ALL, REFUSE, STATUS, STOP};
+use crate::sessions::Answer;
 
 /// Slack takes 12,000 characters in all blocks of a message together. Some are for the end of a
 /// block of code that goes on in the next message.
@@ -15,6 +16,8 @@ const MOST_PARTS: usize = 5;
 const LONGEST_PREVIEW: usize = 200;
 /// Slack takes 3,000 there.
 const LONGEST_STATUS: usize = 2_900;
+/// The most people whom a question calls.
+const MOST_CALLED: usize = 5;
 /// Of a whole thread, for a new session.
 const LONGEST_THREAD: usize = 60_000;
 
@@ -129,20 +132,22 @@ pub fn introduction(channel: &str, starts_again: bool) -> String {
         ""
     };
     format!(
-        "You answer in a thread in the Slack channel #{channel}. Everyone there can write to you \
-         and reads the last thing that you write, so keep that short. Markdown works. You start \
+        "You answer in a thread in the Slack channel #{channel}. Everyone there \
+         reads the last thing that you write, so keep that short. Markdown works. You start \
          in an empty folder without a repository.{again} Each message below begins with who wrote \
          it. Do what the last one asks.\n\n"
     )
 }
 
 /// One message, as an agent reads it.
-pub fn message(said: &Said, people: &HashMap<String, Person>, bot: &str) -> String {
+/// `may` is whether its author can give the bot work.
+pub fn message(said: &Said, people: &HashMap<String, Person>, bot: &str, may: bool) -> String {
     let who = if said.author == bot {
         "You answered".into()
     } else {
         let name = people.get(&said.author).map(|person| person.name.as_str());
-        format!("{} wrote", name.unwrap_or("Someone"))
+        let only_talks = if may { "" } else { ", who can't give you work" };
+        format!("{} wrote{only_talks}", name.unwrap_or("Someone"))
     };
     let mut message = format!("[{who}]\n{}", in_words(&said.text, people, bot));
     match said.files {
@@ -188,10 +193,7 @@ pub fn escape(text: &str) -> String {
 /// The message that says how far the agent is. With a button to stop it while it works.
 pub fn status(text: &str, stops: Option<uuid::Uuid>) -> Value {
     let text: String = text.chars().take(LONGEST_STATUS).collect();
-    let mut blocks = vec![json!({
-        "type": "section", "block_id": STATUS,
-        "text": { "type": "mrkdwn", "text": text, "verbatim": true },
-    })];
+    let mut blocks = vec![section(&text)];
     if let Some(session) = stops {
         blocks.push(json!({
             "type": "actions",
@@ -202,6 +204,144 @@ pub fn status(text: &str, stops: Option<uuid::Uuid>) -> Value {
         }));
     }
     json!(blocks)
+}
+
+/// Characters that nobody sees, or that change the order of others. Like `HIDDEN` in the plugin's
+/// `text.ts`.
+fn is_hidden(one: char) -> bool {
+    matches!(one,
+        '\u{0}'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{7f}'..='\u{a0}' | '\u{ad}' | '\u{34f}'
+        | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{2000}'..='\u{200f}' | '\u{2028}'..='\u{202f}' | '\u{205f}'..='\u{206f}' | '\u{2800}'
+        | '\u{3000}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Shows such characters by their number, because someone decides by this text.
+pub fn visible(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for one in text.chars() {
+        if is_hidden(one) {
+            shown.push_str(&format!("⟨U+{:04X}⟩", u32::from(one)));
+        } else {
+            shown.push(one);
+        }
+    }
+    shown
+}
+
+/// What an agent wants to do, as people in Slack see it.
+pub struct Asked {
+    is_command: bool,
+    /// All of it.
+    what: String,
+    /// What it could then also do in this thread without asking.
+    similar: String,
+}
+
+impl Asked {
+    /// Nothing if it is too long to show all of it, because then nobody knows what they allow.
+    pub fn of(entry: &Value) -> Option<Self> {
+        let input = entry["input"].as_object()?;
+        let command = input.get("command").and_then(Value::as_str);
+        let mut parts: Vec<String> = command.map(visible).into_iter().collect();
+        for (name, value) in input {
+            if name == "command" && command.is_some() {
+                continue;
+            }
+            let value = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            parts.push(format!("{}: {}", visible(name), visible(&value)));
+        }
+        let name = entry["name"].as_str()?;
+        if command.is_none() {
+            parts.insert(0, visible(name));
+        }
+        let similar = entry["similar"].as_array().into_iter().flatten();
+        let similar: Vec<_> = similar.filter_map(Value::as_str).map(visible).collect();
+        let asked = Self {
+            is_command: name == "shell" && command.is_some(),
+            what: parts.join("\n"),
+            similar: similar.join("\n"),
+        };
+        let length = asked.what.chars().count() + asked.similar.chars().count();
+        (length > 0 && length <= LONGEST_STATUS).then_some(asked)
+    }
+
+    /// As it is, whatever signs it has.
+    fn shown(text: &str) -> Value {
+        json!({
+            "type": "rich_text",
+            "elements": [{
+                "type": "rich_text_preformatted",
+                "elements": [{ "type": "text", "text": text }],
+            }],
+        })
+    }
+
+    /// The message that asks for it, with its short text. `id` is what the buttons are about.
+    pub fn question(&self, id: uuid::Uuid, only: Option<&[String]>) -> (String, Value) {
+        let mut words = String::from(if self.is_command {
+            "The agent wants to run this command:"
+        } else {
+            "The agent wants to do this:"
+        });
+        // So that they hear of it.
+        for one in only.unwrap_or_default().iter().take(MOST_CALLED) {
+            words.push_str(&format!(" <@{one}>"));
+        }
+        let mut blocks = vec![section(&words), Self::shown(&self.what)];
+        let button = |action: &str, label: &str| {
+            json!({
+                "type": "button", "action_id": action, "value": id.to_string(),
+                "text": { "type": "plain_text", "text": label },
+            })
+        };
+        let mut buttons = vec![button(ALLOW, "Allow once")];
+        if !self.similar.is_empty() {
+            blocks.push(json!({
+                "type": "context",
+                "elements": [{
+                    "type": "plain_text", "emoji": false,
+                    "text": "\"Allow for this thread\" also allows everything like this later:",
+                }],
+            }));
+            blocks.push(Self::shown(&self.similar));
+            buttons.push(button(ALLOW_ALL, "Allow for this thread"));
+        }
+        buttons.push(button(REFUSE, "Refuse"));
+        blocks.push(json!({ "type": "actions", "elements": buttons }));
+        (words, json!(blocks))
+    }
+}
+
+pub const OVER: &str = "This doesn't wait for an answer any more.";
+
+/// How a question ended, in Slack's own form. `allowed` is whether the agent got a yes, also without
+/// a click.
+pub fn how_it_ended(answered: Option<(Answer, &str)>, allowed: bool) -> String {
+    match answered {
+        Some((Answer::Once, by)) => format!("Allowed once by <@{by}>."),
+        Some((Answer::Session, by)) => format!("Allowed for this thread by <@{by}>."),
+        Some((Answer::Refuse, by)) => format!("Refused by <@{by}>."),
+        None if allowed => "Allowed, by the settings of the bot or an earlier answer.".into(),
+        None => OVER.into(),
+    }
+}
+
+/// The same message once nobody has to answer it.
+pub fn ended(words: &str, asked: Option<&Asked>) -> Value {
+    let mut blocks = vec![section(words)];
+    blocks.extend(asked.map(|asked| Asked::shown(&asked.what)));
+    json!(blocks)
+}
+
+fn section(text: &str) -> Value {
+    json!({
+        "type": "section", "block_id": STATUS,
+        "text": { "type": "mrkdwn", "text": text, "verbatim": true },
+    })
 }
 
 /// An answer in as many messages as it needs, each with a short text for notifications. The last one

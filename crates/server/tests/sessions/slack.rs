@@ -558,3 +558,230 @@ async fn sessions_that_no_thread_has_go_and_a_restore_leaves_channels_to_turn_of
     done(alex.delete(&path).await).await;
     assert_eq!(alex.json(BOT).await["bot"]["channels"], json!([]));
 }
+
+impl Bot {
+    async fn ask_before(&self, commands: &str, allowed: &[&str]) {
+        let rules = json!({ "commands": commands, "allowedCommands": allowed });
+        done(self.put("commands", rules).await).await;
+    }
+
+    /// The question that waits in a thread, about this command.
+    async fn question(&self, thread: &str, command: &str) -> Value {
+        let what = format!("a question about {command}");
+        self.slack
+            .wait_for(&what, |slack| {
+                let posts = slack.posts(GENERAL, thread).into_iter();
+                let mut asks = posts.filter(|one| one["blocks"].to_string().contains("Refuse"));
+                asks.find(|one| shown(one) == command)
+            })
+            .await
+    }
+
+    /// Waits until a message says this instead.
+    async fn becomes(&self, message: &Value, says: &str) -> Value {
+        let at = message["ts"].as_str().unwrap();
+        let thread = message["thread_ts"].as_str().unwrap();
+        self.slack
+            .wait_for(says, |slack| {
+                let posts = slack.posts(GENERAL, thread).into_iter();
+                let mut same = posts.filter(|one| one["ts"] == at);
+                same.find(|one| one["text"] == says)
+            })
+            .await
+    }
+
+    async fn is_over(&self, thread: &str) {
+        self.slack
+            .wait_for(DONE, |slack| {
+                let states = slack.states(GENERAL, thread);
+                states.iter().any(|one| one == DONE).then_some(())
+            })
+            .await;
+    }
+}
+
+/// What a question is about, exactly as people see it.
+fn shown(question: &Value) -> &str {
+    question["blocks"][1]["elements"][0]["elements"][0]["text"]
+        .as_str()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn people_in_the_thread_allow_commands_if_an_administrator_wants_that() {
+    let mut bot = Bot::new().await;
+    bot.ask_before("always", &[]).await;
+    let thread = bot.asks("shell: echo ``` &lt;!channel&gt; &gt; one.txt\nsay: One");
+    let command = "echo ``` <!channel> > one.txt";
+    let question = bot.question(&thread, command).await;
+    // The message about the work says so too.
+    let waits = |slack: &Slack| {
+        let states = slack.states(GENERAL, &thread);
+        states[0].contains("until someone answers").then_some(())
+    };
+    bot.slack.wait_for("that it waits", waits).await;
+    // It still waits after a restart, and isn't asked again.
+    let opened = bot.slack.opened();
+    bot.place.home.restart_server().await;
+    bot.slack.wait_until_connected(opened + 1).await;
+    // From elsewhere, it doesn't count.
+    let button = question["blocks"].as_array().unwrap().last().unwrap()["elements"][0].clone();
+    bot.slack.press_as(RILEY, OTHERS, &button);
+    sleep(Duration::from_secs(1)).await;
+    bot.slack.choose(ALEX, GENERAL, &question, "Allow once");
+    let ended = bot.becomes(&question, "Allowed once by <@UALEX>.").await;
+    // Someone may still have the buttons on their screen.
+    bot.slack.choose(RILEY, GENERAL, &question, "Refuse");
+    assert_eq!(shown(&ended), command);
+    assert_eq!(ended["blocks"].as_array().unwrap().len(), 2);
+    assert_eq!(bot.answers(&thread, 1).await, ["One"]);
+    bot.is_over(&thread).await;
+    assert_eq!(bot.slack.posts(GENERAL, &thread).len(), 3);
+
+    // Once for the whole thread.
+    let again = "shell: touch two.txt\nsay: Two";
+    bot.slack.write(RILEY, GENERAL, Some(&thread), again);
+    let question = bot.question(&thread, "touch two.txt").await;
+    bot.slack
+        .choose(RILEY, GENERAL, &question, "Allow for this thread");
+    let says = "Allowed for this thread by <@URILEY>.";
+    bot.becomes(&question, says).await;
+    bot.answers(&thread, 2).await;
+    let again = "shell: touch three.txt\nsay: Three";
+    bot.slack.write(RILEY, GENERAL, Some(&thread), again);
+    bot.answers(&thread, 3).await;
+    assert!(!bot.slack.has("three.txt\",\"type"));
+
+    // A refusal doesn't end the work.
+    let again = "shell: rm one.txt\nsay: Four";
+    bot.slack.write(RILEY, GENERAL, Some(&thread), again);
+    let question = bot.question(&thread, "rm one.txt").await;
+    bot.slack.choose(ALEX, GENERAL, &question, "Refuse");
+    bot.becomes(&question, "Refused by <@UALEX>.").await;
+    bot.answers(&thread, 4).await;
+    let heard = bot.place.last_question();
+    assert!(heard.contains("Someone in the Slack thread refused this"));
+
+    // Nobody answers for a day, or someone stops it.
+    let again = "shell: rm two.txt\nsay: Five";
+    bot.slack.write(RILEY, GENERAL, Some(&thread), again);
+    let question = bot.question(&thread, "rm two.txt").await;
+    let pass = "UPDATE session_questions SET asked_at = asked_at - interval '1 day'";
+    bot.place.home.database.run(pass).await;
+    let over = "This doesn't wait for an answer any more.";
+    bot.becomes(&question, over).await;
+    bot.answers(&thread, 5).await;
+    let again = "shell: rm three.txt\nsay: Never";
+    bot.slack.write(RILEY, GENERAL, Some(&thread), again);
+    let question = bot.question(&thread, "rm three.txt").await;
+    let path = format!("{BOT}/channels/{GENERAL}");
+    done(bot.alex().delete(&path).await).await;
+    bot.becomes(&question, over).await;
+    bot.slack.choose(ALEX, GENERAL, &question, "Allow once");
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(bot.slack.answers(GENERAL, &thread).len(), 5);
+    let left = bot.place.home.database.count("slack_questions").await;
+    assert_eq!(left, "0");
+}
+
+#[tokio::test]
+async fn commands_on_the_list_need_nobody_and_longer_ones_nobody_can_allow() {
+    let bot = Bot::new().await;
+    for wrong in ["echo; rm", "echo $HOME", "echo \u{202e}"] {
+        let rules = json!({ "commands": "listed", "allowedCommands": [wrong] });
+        let answer = bot.put("commands", rules).await;
+        let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert!(reason.contains("can't be on the list"), "{reason}");
+    }
+    bot.ask_before("listed", &[" echo ", "echo", ""]).await;
+    let page = bot.alex().json(BOT).await;
+    assert_eq!(page["bot"]["commands"], "listed");
+    assert_eq!(page["bot"]["allowedCommands"], json!(["echo"]));
+    let thread = bot.asks("shell: echo free\nsay: One");
+    assert_eq!(bot.answers(&thread, 1).await, ["One"]);
+    bot.is_done(&thread).await;
+    let long = "x".repeat(3_000);
+    let text = format!("shell: ls {long}\nsay: Two");
+    bot.slack.write(RILEY, GENERAL, Some(&thread), &text);
+    bot.answers(&thread, 2).await;
+    assert!(bot.place.last_question().contains("too long for a person"));
+    bot.is_done(&thread).await;
+    let text = "shell: echo free; ls\nsay: Three";
+    bot.slack.write(RILEY, GENERAL, Some(&thread), text);
+    // What waits goes on once nobody has to allow it.
+    let question = bot.question(&thread, "echo free; ls").await;
+    bot.ask_before("never", &[]).await;
+    bot.answers(&thread, 3).await;
+    let says = "Allowed, by the settings of the bot or an earlier answer.";
+    bot.becomes(&question, says).await;
+    // Too late, so it isn't Riley who decided.
+    bot.slack.choose(RILEY, GENERAL, &question, "Refuse");
+    let over = "This doesn't wait for an answer any more.";
+    bot.slack.wait_for_whisper(RILEY, over).await;
+}
+
+#[tokio::test]
+async fn an_administrator_chooses_who_gives_it_work_and_who_allows_commands() {
+    let bot = Bot::new().await;
+    let people = bot.alex().json(&format!("{BOT}/people")).await;
+    let names = json!([{ "id": ALEX, "name": "ALEX" }, { "id": RILEY, "name": "RILEY" }]);
+    assert_eq!(people, names);
+    for (wrong, says) in [
+        (json!([]), "at least one"),
+        (json!(["UNOBODY"]), "doesn't know"),
+        (json!([GUEST]), "doesn't know"),
+    ] {
+        let rules = json!({ "workFor": wrong, "allowFor": null });
+        let answer = bot.put("people", rules).await;
+        let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert!(reason.contains(says), "{reason}");
+    }
+    bot.ask_before("always", &[]).await;
+    let rules = json!({ "workFor": [RILEY], "allowFor": [ALEX] });
+    done(bot.put("people", rules).await).await;
+    let page = bot.alex().json(BOT).await;
+    assert_eq!(page["bot"]["workFor"], json!([RILEY]));
+    assert_eq!(page["bot"]["allowFor"], json!([ALEX]));
+
+    let slack = &bot.slack;
+    let thread = slack.write(ALEX, GENERAL, None, "<@UBOT> say: Hello");
+    let says = "only work for people";
+    slack.wait_for_state(GENERAL, &thread, says).await;
+    let thread = bot.asks("shell: touch file\nsay: One");
+    let question = bot.question(&thread, "touch file").await;
+    assert!(question["text"].as_str().unwrap().contains("<@UALEX>"));
+    slack.choose(RILEY, GENERAL, &question, "Allow once");
+    slack.wait_for_whisper(RILEY, "can answer this").await;
+    let state = slack.posts(GENERAL, &thread).remove(0);
+    slack.press(ALEX, GENERAL, &state);
+    slack.wait_for_whisper(ALEX, "can stop this").await;
+    // Nor can someone who only looks at the channel, and a click elsewhere finds nothing.
+    let outsider = "UOUTSIDE";
+    let rules = json!({ "workFor": [RILEY], "allowFor": null });
+    done(bot.put("people", rules).await).await;
+    slack.choose(outsider, GENERAL, &question, "Allow once");
+    slack.wait_for_whisper(outsider, "Join it first").await;
+    // Whoever is told that it doesn't work for them changes nothing about the work.
+    slack.write(ALEX, GENERAL, Some(&thread), "<@UBOT> say: Me too");
+    let told = |slack: &Slack| {
+        let mut posts = slack.posts(GENERAL, &thread).into_iter();
+        posts.find(|one| one["text"].as_str().unwrap().contains(says))
+    };
+    slack.wait_for("a refusal", told).await;
+    let still_waits = |slack: &Slack| {
+        let state = slack.posts(GENERAL, &thread).remove(0);
+        let waits = state["text"] == "Waiting until someone answers below.";
+        (waits && state["blocks"].to_string().contains("Stop")).then_some(())
+    };
+    slack.wait_for("the state with Stop", still_waits).await;
+    // Others can talk in the thread, and the agent hears nothing of it.
+    slack.write(ALEX, GENERAL, Some(&thread), "say: Not for the bot");
+    slack.choose(ALEX, GENERAL, &question, "Allow once");
+    bot.becomes(&question, "Allowed once by <@UALEX>.").await;
+    assert_eq!(bot.answers(&thread, 1).await, ["One"]);
+    bot.is_over(&thread).await;
+    assert!(!bot.place.last_question().contains("Not for the bot"));
+    let log = format!("{:?}", audit(bot.alex()).await);
+    assert!(log.contains("Work for 1 person"), "{log}");
+    assert!(!log.contains(RILEY), "{log}");
+}
