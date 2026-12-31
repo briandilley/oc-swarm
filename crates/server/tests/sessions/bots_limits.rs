@@ -195,3 +195,28 @@ async fn an_agent_gets_the_files_of_its_thread() {
     let kept = bot.place.home.database.text(kept).await;
     assert!(!kept.contains("error.log"), "{kept}");
 }
+
+/// A long thread can have hundreds that Slack doesn't give away any more.
+#[tokio::test]
+async fn a_message_stops_asking_for_files_that_slack_refuses() {
+    let bot = Bot::new().await;
+    let real = bot.slack.upload("real.txt", "here");
+    let address = real["url_private_download"].as_str().unwrap();
+    let deleted = (0..30).map(|number| {
+        let mut file = real.clone();
+        file["name"] = format!("deleted-{number}.txt").into();
+        file["url_private_download"] = address.replace("real", &format!("deleted-{number}")).into();
+        file
+    });
+    let deleted: Vec<Value> = deleted.collect();
+    let text = "<@UBOT> say: Read";
+    let thread = bot.slack.attach(RILEY, GENERAL, None, text, &deleted);
+    assert_eq!(bot.answers(&thread, 1).await, ["Read"]);
+    assert_eq!(bot.slack.asked_for_files(), 20);
+    // The agent hears of the others too.
+    let heard = bot.place.last_question();
+    assert!(
+        heard.contains("deleted-29.txt, which you don't get"),
+        "{heard}"
+    );
+}

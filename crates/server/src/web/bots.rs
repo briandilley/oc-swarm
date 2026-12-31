@@ -491,14 +491,11 @@ async fn connections(
 }
 
 async fn connect(
-    State(bots): State<Bots>,
     State(connections): State<AiConnections>,
     mine: Mine,
     Body(new): Body<ai::NewConnection>,
 ) -> Result<Json<ai::Added>, Problem> {
-    let added = ai::add_for(&connections, &mine.user, &new).await?;
-    bots.note(&mine, "Added an AI connection").await?;
-    Ok(added)
+    ai::add_for(&connections, &mine.user, &new).await
 }
 
 #[derive(Deserialize)]
@@ -507,14 +504,11 @@ struct OfConnection {
 }
 
 async fn disconnect(
-    State(bots): State<Bots>,
     State(sessions): State<Sessions>,
     mine: Mine,
     Ids(OfConnection { id }): Ids<OfConnection>,
 ) -> Result<Json<ai::Disconnected>, Problem> {
-    let done = ai::disconnect_for(sessions, mine.user.clone(), id).await?;
-    bots.note(&mine, "Disconnected an AI connection").await?;
-    Ok(done)
+    ai::disconnect_for(sessions, mine.user.clone(), id).await
 }
 
 async fn models(

@@ -4,10 +4,11 @@
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    sync::MutexGuard,
+    sync::{Arc, MutexGuard},
     time::{Duration, Instant},
 };
 
+use futures_util::{StreamExt, stream};
 use serde_json::Value;
 use sqlx::{PgPool, types::Json};
 use tokio::{
@@ -24,7 +25,7 @@ use super::{
     note,
     service::{Content, Failure, Part, Place, Words},
 };
-use crate::{live::Happened, session::Progress};
+use crate::{identity::SignedIn, live::Happened, session::Progress};
 
 const LOOK_EVERY: Duration = Duration::from_secs(3);
 /// Slack allows about 50 changes in a minute, for all threads together. Others allow more.
@@ -34,6 +35,9 @@ const REFUSED_FOR: Duration = Duration::from_secs(5 * 60);
 const CHANGES_IN_A_MINUTE: u32 = 40;
 /// How long a thread that nobody uses keeps its sandbox. It hears of that a day before.
 const KEPT_FOR_DAYS: i32 = 7;
+/// How many bots are cleaned up after at once, and how long each may take before the next time.
+const CLEANED_AT_ONCE: usize = 8;
+const CLEAN_FOR: Duration = Duration::from_secs(60);
 
 /// The reason is only for its owner.
 const STOPPED: &str = "Stopped. My owner can see why on my page. Write here to go on.";
@@ -48,7 +52,6 @@ const MOST_UNCLEAR: u32 = 3;
 const MOST_REMEMBERED: usize = 1_000;
 /// What a refusal says then.
 const NO_WORD: &str = "it never said whether it posted this";
-/// What a thread hears if the owner of its bot changed who can talk to it.
 /// What a thread hears whose work may not go on.
 pub(super) const fn why_closed(turned_off: bool) -> &'static str {
     if turned_off {
@@ -618,10 +621,10 @@ impl Bots {
 
     /// Deletes the sandboxes of threads that nobody used for long, a day after they heard of it.
     pub(super) async fn clean_up(&self) -> anyhow::Result<()> {
-        let bots = self.at_work().await?;
-        if bots.is_empty() {
+        if self.hosts().are_closed().await? {
             return Ok(());
         }
+        let bots = self.at_work().await?;
         sqlx::query("DELETE FROM bot_spent WHERE day < now() - interval '7 days'")
             .execute(&self.pool)
             .await?;
@@ -632,22 +635,21 @@ impl Bots {
         .bind(KEPT_FOR_DAYS)
         .fetch_all(&self.pool)
         .await?;
+        let mut of_each: HashMap<Uuid, Vec<Place>> = HashMap::new();
         for place in threads {
-            let Some(bot) = bots.get(&place.bot) else {
-                continue;
-            };
-            let Ok(_turn) = self.turn_of(&place).try_lock_owned() else {
-                continue;
-            };
-            // Someone may have written there since.
-            if let Some((session, is_warned)) = self.unused(&place).await? {
-                let done = self.clean_up_thread(bot, &place, session, is_warned);
-                // The others don't wait for this one.
-                if let Err(error) = done.await {
-                    warn(&error, "can't clean up a thread of a bot yet");
-                }
-            }
+            of_each.entry(place.bot).or_default().push(place);
         }
+        // One whose service is slow doesn't hold up the others.
+        stream::iter(of_each)
+            .for_each_concurrent(CLEANED_AT_ONCE, |(id, places)| {
+                let bot = bots.get(&id);
+                async move {
+                    if let Err(error) = self.clean_up_threads(id, bot, places).await {
+                        warn(&error, "can't clean up after a bot yet");
+                    }
+                }
+            })
+            .await;
         // No thread has these, for example because a host brought them back after a restore.
         let lost: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "SELECT b.id, s.id FROM sessions s JOIN bots b ON b.id = s.owner_id
@@ -659,8 +661,8 @@ impl Bots {
         .fetch_all(&self.pool)
         .await?;
         for (bot, session) in lost {
-            if let Some(bot) = bots.get(&bot) {
-                self.sessions.delete(&bot.user, session).await?;
+            if let Some(user) = self.user(bot).await? {
+                self.sessions.delete(&user, session).await?;
             }
         }
         // By then, a reply needs another mention.
@@ -670,6 +672,38 @@ impl Bots {
         )
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    /// The same for one bot. Without `bot`, its threads can't hear of it, but its files take the place of its owner
+    /// all the same.
+    async fn clean_up_threads(
+        &self,
+        id: Uuid,
+        bot: Option<&Arc<Bot>>,
+        places: Vec<Place>,
+    ) -> anyhow::Result<()> {
+        let Some(user) = self.user(id).await? else {
+            return Ok(());
+        };
+        let begun = Instant::now();
+        for place in places {
+            // The rest has its turn the next time.
+            if begun.elapsed() > CLEAN_FOR {
+                break;
+            }
+            let Ok(_turn) = self.turn_of(&place).try_lock_owned() else {
+                continue;
+            };
+            // Someone may have written there since.
+            if let Some((session, is_warned)) = self.unused(&place).await? {
+                let done = self.clean_up_thread(&user, bot, &place, session, is_warned);
+                // The others don't wait for this one.
+                if let Err(error) = done.await {
+                    warn(&error, "can't clean up a thread of a bot yet");
+                }
+            }
+        }
         Ok(())
     }
 
@@ -696,13 +730,14 @@ impl Bots {
 
     async fn clean_up_thread(
         &self,
-        bot: &Bot,
+        user: &SignedIn,
+        bot: Option<&Arc<Bot>>,
         place: &Place,
         session: Uuid,
         is_warned: bool,
     ) -> anyhow::Result<()> {
         if is_warned {
-            self.sessions.delete(&bot.user, session).await?;
+            self.sessions.delete(user, session).await?;
             return Ok(());
         }
         let is_closed: bool = sqlx::query_scalar(
@@ -714,13 +749,16 @@ impl Bots {
         .bind(&place.thread)
         .fetch_one(&self.pool)
         .await?;
-        if !is_closed {
+        if let Some(bot) = bot.filter(|_| !is_closed) {
             let words = Words::from(
                 "Nobody wrote here for a while. I delete my files of this thread in a day. To keep them, \
                  write here. You can also write here later, and I start again with what this thread says.",
             );
             match self.post(bot, place, &Content::status(words)).await {
-                Err(failure @ Failure::Refused(_)) => note(&failure, "warn a thread"),
+                // Also if it doesn't take the bot's secrets any more.
+                Err(failure @ (Failure::Refused(_) | Failure::Token(_))) => {
+                    note(&failure, "warn a thread");
+                }
                 Err(unclear) => return Err(unclear.into()),
                 Ok(_) => {}
             }

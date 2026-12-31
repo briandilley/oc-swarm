@@ -294,6 +294,11 @@ impl Session {
         }
     }
 
+    /// How often its owner chose something else to go on with.
+    pub fn choices(&self) -> i32 {
+        self.choices
+    }
+
     /// Whether it can never go on.
     pub fn is_over(&self) -> bool {
         self.ended_because.is_some()

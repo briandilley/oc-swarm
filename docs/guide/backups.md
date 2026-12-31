@@ -50,7 +50,8 @@ computer, and its server still has people, add `--replace`. It then makes a back
 first.
 
 1. Turn the old server off, if it still runs somewhere. Both have the same certificate, so hosts
-   would go back and forth between them, and stop and start work each time.
+   would go back and forth between them, and stop and start work each time. [Bots](bots.md) would also run on both, and
+   each server would only hear a part of the messages.
 2. Run this, and paste the encryption key when it asks:
 
    ```sh

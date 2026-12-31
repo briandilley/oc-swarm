@@ -228,6 +228,7 @@ sessions, and you can't see which ones.
 
 **To have all agents on a machine ask,** turn off **Let agents work without asking** on its page, under **Settings**. Those at work ask from their next
 command on. If you turn it on again, sessions that worked without asking go on asking until their owners change that.
+Those of [bots](bots.md#have-it-ask-before-commands) don't, because their owner chose it for the whole bot.
 
 The sandbox decides what an agent can reach either way. This matters most on machines with the normal network, and for sandboxes [directly on the
 host](directly-on-a-host.md).

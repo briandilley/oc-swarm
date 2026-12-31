@@ -150,6 +150,26 @@ const TokenCells = ({ used }: { used: Used }) => (
 
 /** Exactly what administrators see about one person, for them and for the person. */
 export function Totals({ totals }: { totals: UsageTotals }) {
+  return (
+    <Stack>
+      <OfAgents totals={totals} />
+      {totals.bots.length > 0 && (
+        <div role="group" aria-label="By bot">
+          <List head={["Bot", ...TOKENS]} minWidth={760}>
+            {totals.bots.map((bot, at) => (
+              <Table.Tr key={at}>
+                <Table.Td style={{ overflowWrap: "anywhere" }}>{bot.name}</Table.Td>
+                <TokenCells used={bot} />
+              </Table.Tr>
+            ))}
+          </List>
+        </div>
+      )}
+    </Stack>
+  )
+}
+
+function OfAgents({ totals }: { totals: UsageTotals }) {
   const { days, from, to } = totals
   const [each, setEach] = useState(false)
   if (days.length === 0) return <Empty>Nothing was used in this time.</Empty>
@@ -466,7 +486,7 @@ export function Usage() {
       </Loaded>
       <Section
         title="What administrators see about you"
-        about="Only this. Never your sessions or how many you have, what is in them, or when you work."
+        about="Only this, and where your bots work. Never your sessions or how many you have, what is in them, or when you work."
       >
         <Loaded query={shown}>{(totals) => <Totals totals={totals} />}</Loaded>
       </Section>

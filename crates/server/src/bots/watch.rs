@@ -1,7 +1,7 @@
 //! What has to go on also while a service is slow or away: ending work that may not go on any more, and passing
 //! answers on to agents.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
@@ -82,21 +82,26 @@ impl Bots {
         Ok(())
     }
 
-    /// Warns of limits, and deletes what nobody uses.
+    /// Warns of limits, and deletes what nobody uses. Neither waits for the other.
     pub async fn watch_always(self) {
-        let mut cleaned: Option<Instant> = None;
-        loop {
-            self.presence.begins().await;
-            if let Err(error) = self.warn_of_limits().await {
-                warn(&error, "can't warn of a bot's limit");
+        let warns = async {
+            loop {
+                self.presence.begins().await;
+                if let Err(error) = self.warn_of_limits().await {
+                    warn(&error, "can't warn of a bot's limit");
+                }
+                sleep(LOOK_AFTER_EVERY).await;
             }
-            if cleaned.is_none_or(|at| at.elapsed() > CLEAN_EVERY) {
+        };
+        let cleans = async {
+            loop {
+                self.presence.begins().await;
                 if let Err(error) = self.clean_up().await {
                     warn(&error, "can't clean up what bots left");
                 }
-                cleaned = Some(Instant::now());
+                sleep(CLEAN_EVERY).await;
             }
-            sleep(LOOK_AFTER_EVERY).await;
-        }
+        };
+        tokio::join!(warns, cleans);
     }
 }

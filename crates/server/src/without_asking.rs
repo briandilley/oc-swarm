@@ -595,7 +595,7 @@ pub async fn hold_machine(change: &mut PgConnection, machine: Option<Uuid>) -> s
 
 impl Hosts {
     /// Lets people choose that their agents work without asking there, or has all of them ask again.
-    /// Turning it on once more starts nothing by itself.
+    /// Turning it on once more starts nothing by itself, except for bots. Their owners chose that for all threads.
     pub async fn let_work_without_asking(
         &self,
         by: &SignedIn,

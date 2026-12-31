@@ -64,9 +64,17 @@ pub struct LetIn {
     pub id: String,
     pub may_allow: bool,
     pub may_merge: bool,
+    /// Without what everyone in the channel may do.
+    own_allow: bool,
+    own_merge: bool,
 }
 
 impl LetIn {
+    /// Whether they may do something only because of where they are.
+    fn needs_place(&self) -> bool {
+        self.is_by_place() || self.may_allow != self.own_allow || self.may_merge != self.own_merge
+    }
+
     /// Whether that is because of where they write.
     fn is_by_place(&self) -> bool {
         self.because == "channel"
@@ -289,7 +297,9 @@ impl Bots {
                      -- Direct messages are only for people whom the owner knows by name.
                      OR NOT $4 AND (kind = 'channel' AND id = $3 OR kind = 'role' AND id = ANY ($5))))
              SELECT because, id, (SELECT bool_or(may_allow) FROM reasons) AS may_allow,
-                 (SELECT bool_or(may_merge) FROM reasons) AS may_merge
+                 (SELECT bool_or(may_merge) FROM reasons) AS may_merge,
+                 (SELECT bool_or(may_allow AND because <> 'channel') FROM reasons) AS own_allow,
+                 (SELECT bool_or(may_merge AND because <> 'channel') FROM reasons) AS own_merge
              FROM reasons ORDER BY position, id LIMIT 1",
         )
         .bind(bot)
@@ -333,7 +343,7 @@ impl Bots {
         };
         let direct = direct.unwrap_or_default();
         let id = bot.user.user_id;
-        let Some(found) = self
+        let Some(mut found) = self
             .let_in(id, who, &person, &place.channel, direct)
             .await?
         else {
@@ -344,9 +354,13 @@ impl Bots {
             return Ok(Err(OFF));
         }
         // Whoever only looks at a channel may see the buttons too.
-        if found.is_by_place() {
+        if found.needs_place() {
             match service.is_in(&bot.login, who, &place.channel).await {
                 Ok(true) => {}
+                Ok(false) if !found.is_by_place() => {
+                    found.may_allow = found.own_allow;
+                    found.may_merge = found.own_merge;
+                }
                 Ok(false) => {
                     return Ok(Err(
                         "Only people in this channel can do this. Join it first.",

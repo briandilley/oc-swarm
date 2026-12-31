@@ -191,11 +191,17 @@ test("Alex sets up a bot step by step, and chooses who may talk to it", async ({
   await page.getByRole("link", { name: "Fern" }).click()
   await expect(page.getByText("An administrator stopped this bot.")).toBeVisible()
   await page.goto("/people/bots")
-  await press(page, "Let Fern of alex work again")
+  await press(page, "Let it work: Fern of alex")
   await expect(page.getByText("May work")).toBeVisible()
 
+  // Something is missing later, and Alex can still take people away.
+  swarm.database("UPDATE bots SET ai_connection_id = NULL")
   await page.goto("/bots")
   await page.getByRole("link", { name: "Fern" }).click()
+  await expect(part(page, "Model")).toHaveCount(1)
+  await expect(guests.getByRole("row", { name: "#greenhouse Everyone in this channel" })).toBeVisible()
+  await expect(page.getByText("Step 4 of 4")).toHaveCount(0)
+  await pictures(page, "missing")
   await press(page, "Delete")
   await dialog.getByRole("button", { name: "Delete" }).click()
   await expect(page.getByText("No bots yet.")).toBeVisible()

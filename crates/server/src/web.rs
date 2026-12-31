@@ -500,6 +500,8 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         ["linked-account"] | ["bots", _, "github"] => method == Method::DELETE,
         // The agents of a bot may ask less often again than since the backup, or do more in repositories.
         ["bots", _] => method == Method::PATCH,
+        // One that was stopped since may work again.
+        ["all-bots", _, "stopped"] => true,
         // Whoever was removed since is back. Nobody new can be added until then.
         ["bots", _, "guests", ..]
         // Until then, these can only be taken away.
@@ -730,6 +732,8 @@ mod tests {
             (Method::PUT, "/agent-text", false),
             (Method::PATCH, "/bots/1", true),
             (Method::DELETE, "/bots/1", false),
+            (Method::PUT, "/all-bots/1/stopped", true),
+            (Method::DELETE, "/all-bots/1", false),
             (Method::PUT, "/bots/1/guests/channel/1", true),
             (Method::PUT, "/bots/1/secrets", false),
             (Method::GET, "/bots/1/channels/1", false),

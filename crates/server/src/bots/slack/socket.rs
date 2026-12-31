@@ -46,6 +46,13 @@ struct Frame {
     payload: Value,
     #[serde(default)]
     reason: String,
+    /// Only with `hello`.
+    connection_info: Option<About>,
+}
+
+#[derive(Deserialize)]
+struct About {
+    app_id: Option<String>,
 }
 
 /// What a connection says about itself.
@@ -56,6 +63,8 @@ enum News {
     EndsSoon,
     /// Someone turned off Socket Mode at Slack.
     TurnedOff,
+    /// It is for another app than the bot token.
+    OfAnotherApp,
 }
 
 impl Slack {
@@ -64,6 +73,10 @@ impl Slack {
         let (says, mut hears) = mpsc::channel(8);
         // All of them end with this.
         let mut connections = JoinSet::new();
+        let app = match super::token(login) {
+            Ok(token) => self.app_of(token).await.ok(),
+            Err(_) => None,
+        };
         let mut wait = FIRST_WAIT;
         let mut needs_one = true;
         loop {
@@ -72,8 +85,10 @@ impl Slack {
                     Ok(socket) => {
                         needs_one = false;
                         let (login, ears, says) = (login.clone(), ears.clone(), says.clone());
-                        connections
-                            .spawn(async move { follow(socket, &login, &ears, &says).await });
+                        let app = app.clone();
+                        connections.spawn(async move {
+                            follow(socket, &login, app.as_deref(), &ears, &says).await;
+                        });
                     }
                     Err(problem) => {
                         ears.say_state(!connections.is_empty(), Some(problem));
@@ -90,9 +105,14 @@ impl Slack {
                         ears.say_state(true, None);
                     }
                     News::EndsSoon => needs_one = true,
-                    News::TurnedOff => {
-                        let problem = "Socket Mode is turned off for this app at Slack. Turn it on \
-                            there, under \"Socket Mode\".";
+                    News::TurnedOff | News::OfAnotherApp => {
+                        let problem = if matches!(news, News::TurnedOff) {
+                            "Socket Mode is turned off for this app at Slack. Turn it on there, \
+                             under \"Socket Mode\"."
+                        } else {
+                            "The two tokens belong to different apps at Slack. Press Change tokens, \
+                             and enter both of the same app."
+                        };
                         ears.say_state(false, Some(problem.into()));
                         connections.abort_all();
                         sleep(LONGEST_WAIT).await;
@@ -140,7 +160,13 @@ impl Slack {
 }
 
 /// Returns once the connection is over.
-async fn follow(mut socket: Socket, login: &Login, ears: &Ears, says: &mpsc::Sender<News>) {
+async fn follow(
+    mut socket: Socket,
+    login: &Login,
+    app: Option<&str>,
+    ears: &Ears,
+    says: &mpsc::Sender<News>,
+) {
     let mut pings = interval(ASK_EVERY);
     let mut heard = Instant::now();
     let mut ends_soon = false;
@@ -166,7 +192,15 @@ async fn follow(mut socket: Socket, login: &Login, ears: &Ears, says: &mpsc::Sen
             continue;
         };
         match frame.kind.as_str() {
-            "hello" => _ = says.send(News::Ready).await,
+            "hello" => {
+                let here = frame.connection_info.and_then(|about| about.app_id);
+                // Otherwise it would take what is for another bot.
+                if app.is_some_and(|app| here.is_some_and(|here| here != app)) {
+                    _ = says.send(News::OfAnotherApp).await;
+                    return;
+                }
+                _ = says.send(News::Ready).await;
+            }
             "disconnect" if frame.reason == "link_disabled" => {
                 _ = says.send(News::TurnedOff).await;
                 return;

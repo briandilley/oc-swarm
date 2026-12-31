@@ -168,7 +168,8 @@ export function BotPage() {
   )
 }
 
-/** Only what is next, until the bot can work. */
+/** Only what is next, until the bot can work for the first time. If something is missing later, the rest stays, because
+ * its owner may want to take someone away right then. */
 function Details({ bot }: { bot: Bot }) {
   const steps = [
     { done: bot.hasSecrets, show: <Connect bot={bot} /> },
@@ -177,23 +178,26 @@ function Details({ bot }: { bot: Bot }) {
     { done: bot.aiConnectionId !== null, show: <Works bot={bot} /> },
   ]
   const next = steps.findIndex(({ done }) => !done)
-  if (next >= 0)
+  const missing = steps[next]?.show
+  const wasSetUp = bot.guests.length > 0 || bot.instructions !== "" || bot.dailyTokens !== null
+  if (missing && !wasSetUp)
     return (
       <>
         <Text size="sm" c="dimmed">
           Step {next + 1} of {steps.length}
         </Text>
-        {steps[next]?.show}
+        {missing}
       </>
     )
   return (
     <>
-      <Now bot={bot} />
+      {missing}
+      {bot.hasSecrets && <Now bot={bot} />}
       <Guests bot={bot} />
       <Instructions key={bot.instructions} bot={bot} />
       <Commands key={JSON.stringify([bot.commands, bot.allowedCommands])} bot={bot} />
-      <Works bot={bot} />
-      <Machine bot={bot} />
+      {next !== 3 && <Works bot={bot} />}
+      {next !== 2 && <Machine bot={bot} />}
       <Limit key={bot.dailyTokens} bot={bot} />
     </>
   )

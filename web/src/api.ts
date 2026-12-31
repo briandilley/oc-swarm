@@ -386,7 +386,14 @@ export type Person = {
 }
 export type UsageDay = { day: string; service: string; model: string | null } & Used
 /** What administrators see about one person, on days that are over. */
-export type UsageTotals = { from: string; to: string; timeZone: string; days: UsageDay[] }
+export type UsageTotals = {
+  from: string
+  to: string
+  timeZone: string
+  days: UsageDay[]
+  /** What each of their bots used in the same days. */
+  bots: ({ name: string } & Used)[]
+}
 /** Someone's own usage, up to today. Times are in milliseconds. */
 export type OwnSums = {
   answers: number

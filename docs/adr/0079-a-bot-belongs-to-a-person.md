@@ -16,11 +16,17 @@ from a machine counts toward its owner's share, so nobody gets more by having bo
 **Administrators decide who may have bots, and never see what one does.** They see that it is there, whose it is, on which machine, and what it used on days that are over. They can stop or delete it. Someone else's bot answers
 "not found" on every route, also for them.
 
+The audit log has what an owner changes about a bot, because that decides who uses the swarm. It names no people, channels, repositories or AI connections, and says nothing at all about the latter, as
+with those of people.
+
 **The owner's account in the service is proven with a code.** The page shows one for ten minutes, and the owner sends it to the bot in a direct message. Then the page shows who sent it, and the owner confirms that. The code alone isn't enough, because
 someone could read it over their shoulder. The confirmation alone isn't either, because names in a chat are chosen freely. A code that shows up in a channel ends, and after 5 wrong tries, an account isn't heard any more for that code. Until all of that is done, the bot works for nobody.
 
 **Nobody may talk to a bot at first but its owner.** They add people by name, or everyone in a channel. That is asked again for each message, each button and each code, also in an open thread, and `closed_bot_threads` ends the work of whoever was
 taken away. Guests of a workspace, people from others and other bots never count, so a bot can be in a channel that has them. The page says who can read along before a channel is added.
+
+**Whoever may talk to a bot can be root in its containers,** if the machine lets agents install system packages. We don't turn that off for bots, because then they couldn't install what a project needs.
+It is the owner who chooses the people and the machine, and the guide tells them to take one with virtual machines if they don't know everyone.
 
 **An owner's own Claude or ChatGPT plan only works while nobody else may talk to the bot.** Those plans are for one person ([ADR 0033](0033-chatgpt-plans-are-each-persons-own-decision.md)). The owner signs in once more, and the login stays with the
 bot's agent daemon ([ADR 0023](0023-claude-plans-stay-in-the-agent-daemon.md)). The server refuses to add someone while the bot has such a plan, and the other way round, and looks once more before each prompt.

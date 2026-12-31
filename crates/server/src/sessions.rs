@@ -888,7 +888,9 @@ impl Sessions {
         let all: Vec<(Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
             "SELECT s.id, s.machine_id, m.host_id FROM bots b JOIN sessions s ON s.owner_id = b.id
                  LEFT JOIN machines m ON m.id = s.machine_id
-             WHERE without_asking <> (commands = 'never' AND coalesce(may_work_without_asking, false))",
+             WHERE without_asking <> (commands = 'never' AND coalesce(may_work_without_asking, false)
+                 -- Where it can't work, its agents ask in any case.
+                 AND EXISTS (SELECT 1 FROM runners r WHERE r.machine_id = m.id AND r.user_id = b.id))",
         )
         .fetch_all(&self.pool)
         .await?;

@@ -83,7 +83,8 @@ your swarm.
 
 - **A key of its own.** It isn't among your own AI connections, so you see what the bot costs. This is the usual way.
 - **Shared models,** if whoever shares them turned on [**Also for bots of these people**](shared-models.md#let-bots-use-a-model). Otherwise, the page says which
-  ones the bot can't use, and whom to ask. Models from your own model servers always work.
+  ones the bot can't use, and whom to ask. Models from your own model servers need no switch. You only have to be
+  among those who may use them.
 - **Your own Claude or ChatGPT plan,** but only while nobody else may talk to the bot. Those plans are only for you. You sign in once more on the
   bot's page, and can't add anyone before you choose another connection.
 
@@ -118,6 +119,8 @@ The first click counts, and the message then says whose it was.
 
 - **What holds agents back** is their sandbox, a new one for each thread, and the sites that the machine may reach. If someone tricks an
   agent, it can still send what it knows to one of those sites.
+- **In a container, commands run as root** if the machine allows [system packages](hosts.md#let-agents-install-system-packages). So everyone who may talk to the
+  bot can have it do what root can do there. If you don't know them all, choose a machine with [virtual machines](virtual-machines.md).
 - **On the list,** enter how commands begin, one on each line. `npm test` also covers `npm test -- --watch`, but not `npm test; ls`, because that is
   more than one command. The list saves clicks, but doesn't protect: `npm test` runs whatever the files say.
 - **"Allow for this thread"** counts until the thread gets a new sandbox, also if you choose **Always ask** later. The question shows what else it covers.
@@ -178,12 +181,16 @@ If you lose access to the machine, or an administrator doesn't let you have bots
 
 If the page says that Slack doesn't accept a token, press **Change tokens**. Answers from before then still come.
 
+If something is missing later, such as an AI connection that you disconnected, the page shows it at the top. Everything else stays below, so you can still take
+people away.
+
 After an outage of the server, Slack may not send again what people wrote meanwhile. They can just write again.
 
-If the swarm [loses its encryption key](backups.md#if-you-lose-the-encryption-key), press **Change tokens** and enter both again, and add the bot's AI connection again.
+If the swarm [loses its encryption key](backups.md#if-you-lose-the-encryption-key), enter both tokens again at the top of the bot's page, and then add its AI connection again.
 
 After a [restore](backups.md), bots stay away until an administrator opens the server. Everything that you chose is then as it was when the backup was made. If you
-took someone away since, they are back. So look at **Who may talk to it** before the server opens.
+took someone away since, they are back, and can give the bot work as soon as the server opens. Only administrators can sign in before that. So if it matters, ask one to press
+**Stop** at your bot first, under **People** > **All bots**. Then look at **Who may talk to it** before they let it work again.
 
 To delete a bot, press **Delete** on its page. That deletes its sandboxes, keys and tokens in the swarm. What it wrote in Slack stays, and so does
 the app, until you delete it there.

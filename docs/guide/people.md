@@ -49,13 +49,15 @@ no time. **Export as CSV** at the end of the page downloads everything for a spr
 models, and models that have no known price. Claude plans also report less input than they really used.
 
 **Administrators** see daily totals for each person under **People** > **What agents use**, but never sessions, or when somebody works.
-Everyone sees on their own page exactly what administrators see about them. Their totals usually end with yesterday, so that nobody can
+If someone has [bots](bots.md),
+administrators also see what each of those used. Everyone sees on their own page exactly what administrators see about them. Their totals usually end with yesterday, so that nobody can
 see when somebody works today, and can differ a little from the total at the top of a person's own page.
 
 ![What an administrator sees of everyone's usage](../pictures/usage-people.png)
 
 **The audit log** has sign-ins and changes to access, and who lets all their new sessions
-[work without asking](opencode.md#let-an-agent-work-without-asking).
+[work without asking](opencode.md#let-an-agent-work-without-asking). It also says that someone changed their bot, such as its machine or a limit,
+or that they added a person. It doesn't name people, channels, repositories or AI connections there.
 
 ## Sign in with passkeys
 
