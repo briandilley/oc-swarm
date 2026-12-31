@@ -336,7 +336,11 @@ impl Bots {
             return refused(&format!("I'm not set up yet. {OWNER_KNOWS}"));
         };
         // Someone may have changed or taken away the machine since.
-        if let Some(problem) = self.why_not_at(place.bot, machine).await? {
+        let problem = match self.why_not_at(place.bot, machine).await? {
+            None => self.why_not_with(place.bot, connection).await?,
+            problem => problem,
+        };
+        if let Some(problem) = problem {
             self.has_trouble(place.bot, problem);
             return refused(&format!("I can't work right now. {OWNER_KNOWS}"));
         }

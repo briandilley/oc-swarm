@@ -274,6 +274,8 @@ fn no_answer() -> Refusal {
 #[derive(sqlx::FromRow)]
 struct Chosen {
     id: Uuid,
+    /// Whose turns and limits count. For a bot, those of its owner.
+    whose: Uuid,
     server_id: Uuid,
     model: String,
     #[sqlx(try_from = "String")]
@@ -300,11 +302,13 @@ impl Chosen {
 }
 
 const CHOSEN: &str =
-    "SELECT m.id, server_id, model, protocol, context, s.most_requests AS of_server,
+    "SELECT m.id, coalesce(b.owner_id, u.user_id) AS whose, server_id, m.model, protocol, context,
+         s.most_requests AS of_server,
          m.most_requests AS of_model, at_once, per_minute
      FROM shared_models m JOIN model_users u ON u.model_id = m.id
-         JOIN model_servers s ON s.id = server_id
-         LEFT JOIN model_limits l ON l.model_id = m.id AND l.user_id = u.user_id
+         JOIN model_servers s ON s.id = server_id LEFT JOIN bots b ON b.id = u.user_id
+         LEFT JOIN model_limits l
+             ON l.model_id = m.id AND l.user_id = coalesce(b.owner_id, u.user_id)
      WHERE u.user_id = $1";
 
 impl Models {
@@ -375,7 +379,7 @@ impl Models {
             _ => None,
         };
         let asker = Asker {
-            person: by.person,
+            person: model.whose,
             model: model.id,
             session,
             title,
@@ -479,7 +483,8 @@ impl Models {
                 return Ok(Some(()));
             };
             let most = found.most();
-            self.turns.set_most(found.server_id, person, model, most);
+            self.turns
+                .set_most(found.server_id, found.whose, model, most);
             Ok(None)
         });
         match lost.await {

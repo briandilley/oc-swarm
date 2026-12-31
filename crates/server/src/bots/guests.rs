@@ -8,6 +8,7 @@ use super::{
     Bot, Bots, Mine,
     administrators::OFF,
     limits::why_not_limit,
+    plans::{OTHER_CONNECTION_FIRST, is_own_plan},
     service::{Failure, Person, Place},
     settings::gone,
 };
@@ -139,6 +140,18 @@ impl Bots {
             return Ok(Saved::Refused(format!(
                 "A bot can have at most {MOST_GUESTS} people, channels and roles together."
             )));
+        }
+        if is_new {
+            let connection: Option<Uuid> =
+                sqlx::query_scalar("SELECT ai_connection_id FROM bots WHERE id = $1")
+                    .bind(mine.bot())
+                    .fetch_one(&mut *change)
+                    .await?;
+            if let Some(connection) = connection
+                && is_own_plan(&mut change, connection).await?
+            {
+                return refused(OTHER_CONNECTION_FIRST);
+            }
         }
         // Another limit has its own warnings, and may already be used up.
         sqlx::query(

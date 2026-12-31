@@ -35,6 +35,8 @@ const CHANGES_IN_A_MINUTE: u32 = 40;
 /// How long a thread that nobody uses keeps its sandbox. It hears of that a day before.
 const KEPT_FOR_DAYS: i32 = 7;
 
+/// The reason is only for its owner.
+const STOPPED: &str = "Stopped. My owner can see why on my page. Write here to go on.";
 const BEGINS: &str = "Getting ready…";
 const DONE: &str = "Done.";
 const ASKS: &str = "Waiting until someone answers below.";
@@ -402,9 +404,9 @@ impl Bots {
             (Some(note), ..) => note.0,
             _ if let Some(off) = row.closed => why_closed(off).into(),
             (None, Some(problem), _) => {
-                // Written for someone who has a session in front of them.
-                let problem = problem.replace("Send a prompt to continue", "Write here to go on");
-                Words::from("Stopped. ").text(&problem)
+                // Can name models of the swarm, or have what an AI service says about its owner's account.
+                self.has_trouble(place.bot, &problem);
+                Words::from(STOPPED)
             }
             (None, None, Some(why)) => {
                 let machine = session.session().machine();
@@ -413,9 +415,7 @@ impl Bots {
                     None => None,
                 };
                 self.has_trouble(place.bot, machine.unwrap_or(&why));
-                Words::from("Stopped. ")
-                    .text(OWNER_KNOWS)
-                    .text(" Write here to go on.")
+                Words::from(STOPPED)
             }
             (None, None, None) => {
                 let all = self.pull_requests(place).await?;

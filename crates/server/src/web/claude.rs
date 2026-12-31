@@ -15,34 +15,35 @@ use uuid::Uuid;
 
 use super::{
     App, Problem,
-    plans::{self, Added},
-    request::{At, Body, Ids, Listed},
+    plans::{self, Added, OfPlan},
+    request::{At, Body, Ids, Listed, Whose},
     terminals::{Show, Size, show_until},
 };
 use crate::{
     claude::Plan,
     claude_sign_in::ClaudeSignIns,
-    identity::SignedIn,
     name::Name,
     plans::{CLAUDE, Plans},
 };
 
-pub fn router() -> Router<App> {
-    plans::page_router("/claude-plans/{id}", CLAUDE)
-        .route("/claude-plans", get(list).post(add))
-        .route("/claude-plans/{id}/start", post(start))
+/// Also for those of a bot, below its own path.
+pub fn router<W: Whose>() -> Router<App> {
+    plans::page_router::<W>("/claude-plans/{id}", CLAUDE)
+        .route("/claude-plans", get(list::<W>).post(add::<W>))
+        .route("/claude-plans/{id}/start", post(start::<W>))
         .route(
             "/claude-plans/{id}/sign-in",
-            get(is_running).post(sign_in).delete(cancel),
+            get(is_running::<W>).post(sign_in::<W>).delete(cancel::<W>),
         )
-        .route("/claude-plans/{id}/sign-in/show", post(show))
+        .route("/claude-plans/{id}/sign-in/show", post(show::<W>))
 }
 
-pub async fn list(
+pub async fn list<W: Whose>(
     State(plans): State<Plans>,
-    by: SignedIn,
+    by: W,
     Query(listed): Query<Listed>,
 ) -> Result<Json<Vec<Plan>>, Problem> {
+    let by = by.signed_in();
     Ok(Json(listed.of(plans.claude(&by).await?)))
 }
 
@@ -53,11 +54,12 @@ pub struct New {
     name: String,
 }
 
-pub async fn add(
+pub async fn add<W: Whose>(
     State(plans): State<Plans>,
-    by: SignedIn,
+    by: W,
     Body(new): Body<New>,
 ) -> Result<Json<Added>, Problem> {
+    let by = by.signed_in();
     let name = Name::parse(&new.name).map_err(Problem::mistake)?;
     match plans.add_claude(&by, new.machine_id, &name).await?? {
         Some(id) => Ok(Json(Added { id })),
@@ -71,24 +73,26 @@ pub struct Start {
     machine_id: Uuid,
 }
 
-pub async fn start(
+pub async fn start<W: Whose>(
     State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(id): Ids<Uuid>,
+    by: W,
+    Ids(OfPlan { id }): Ids<OfPlan>,
     Body(start): Body<Start>,
 ) -> Result<StatusCode, Problem> {
+    let by = by.signed_in();
     plans.start_claude(&by, id, start.machine_id).await??;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Says whether Claude Code waits for the person in a terminal, wherever they started that.
-async fn is_running(
+async fn is_running<W: Whose>(
     State(sign_ins): State<ClaudeSignIns>,
     State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(plan): Ids<Uuid>,
+    by: W,
+    Ids(OfPlan { id: plan }): Ids<OfPlan>,
     Query(At { machine_id }): Query<At>,
 ) -> Result<Json<Value>, Problem> {
+    let by = by.signed_in();
     let login = plans.login_of(&by, CLAUDE, plan, machine_id).await??;
     let running = sign_ins.is_running(&by, login).await??;
     Ok(Json(json!({ "running": running })))
@@ -120,14 +124,15 @@ struct SignIn {
 }
 
 /// Does nothing if it runs already.
-async fn sign_in(
+async fn sign_in<W: Whose>(
     State(sign_ins): State<ClaudeSignIns>,
     State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(plan): Ids<Uuid>,
+    by: W,
+    Ids(OfPlan { id: plan }): Ids<OfPlan>,
     Query(At { machine_id }): Query<At>,
     Body(new): Body<SignIn>,
 ) -> Result<StatusCode, Problem> {
+    let by = by.signed_in();
     let (account, size) = (new.account.into(), new.size.into());
     let login = plans.login_of(&by, CLAUDE, plan, machine_id).await??;
     sign_ins.start(&by, login, account, size).await??;
@@ -135,26 +140,28 @@ async fn sign_in(
 }
 
 /// Answers like any other terminal.
-async fn show(
+async fn show<W: Whose>(
     State(sign_ins): State<ClaudeSignIns>,
     State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(plan): Ids<Uuid>,
+    by: W,
+    Ids(OfPlan { id: plan }): Ids<OfPlan>,
     Query(At { machine_id }): Query<At>,
     Body(show): Body<Show>,
 ) -> Result<Response, Problem> {
+    let by = by.signed_in();
     let login = plans.login_of(&by, CLAUDE, plan, machine_id).await??;
     let shown = sign_ins.show(&by, login, show.of(login, &by)).await??;
     Ok(show_until(shown, sign_ins.over(by, login)))
 }
 
-async fn cancel(
+async fn cancel<W: Whose>(
     State(sign_ins): State<ClaudeSignIns>,
     State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(plan): Ids<Uuid>,
+    by: W,
+    Ids(OfPlan { id: plan }): Ids<OfPlan>,
     Query(At { machine_id }): Query<At>,
 ) -> Result<StatusCode, Problem> {
+    let by = by.signed_in();
     let login = plans.login_of(&by, CLAUDE, plan, machine_id).await??;
     // Goes on if the browser leaves.
     let ending = tokio::spawn(async move { sign_ins.cancel(&by, login).await });

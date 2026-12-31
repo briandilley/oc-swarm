@@ -12,11 +12,11 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    App, Problem, ai, git,
-    request::{Administrator, Body, Ids},
+    App, Problem, ai, chatgpt, claude, git,
+    request::{Administrator, Body, Ids, Whose},
 };
 use crate::{
-    agent_models::Offered,
+    agent_models::{NotForBot, Offered},
     ai::{AiConnection, AiConnections},
     bots::{
         Bots, Mine,
@@ -64,6 +64,9 @@ pub fn router() -> Router<App> {
         .route("/bots/{bot}/ai-connections", get(connections).post(connect))
         .route("/bots/{bot}/ai-connections/{id}", delete(disconnect))
         .route("/bots/{bot}/ai-connections/{id}/models", get(models))
+        // With the bot's own logins, which only its agent daemon has.
+        .nest("/bots/{bot}", claude::router::<Mine>())
+        .nest("/bots/{bot}", chatgpt::router::<Mine>())
         .route(
             "/bots/{bot}/github",
             post(begin_github).delete(disconnect_github),
@@ -96,6 +99,15 @@ impl FromRequestParts<App> for Mine {
         let Path(OfBot { bot }) = path.map_err(|_| Problem::NOT_FOUND)?;
         let mine = app.bots.mine(by, bot).await?;
         mine.ok_or(Problem::NOT_FOUND)
+    }
+}
+
+impl Whose for Mine {
+    fn signed_in(self) -> SignedIn {
+        SignedIn {
+            id: self.by.id,
+            ..self.user
+        }
     }
 }
 
@@ -439,10 +451,13 @@ async fn choose_repositories_of(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Connections {
     own: Vec<AiConnection>,
     /// The models that are shared with it, as one more connection.
     shared: Option<Offered>,
+    /// Those that only its owner may use.
+    not_for_bot: Vec<NotForBot>,
 }
 
 async fn connections(
@@ -453,6 +468,7 @@ async fn connections(
     Ok(Json(Connections {
         own: connections.list(&mine.user).await?,
         shared: shared.offered(&mine.user).await?,
+        not_for_bot: shared.not_for_bot(mine.by.user_id, mine.bot()).await?,
     }))
 }
 

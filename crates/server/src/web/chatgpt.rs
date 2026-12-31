@@ -11,31 +11,32 @@ use uuid::Uuid;
 
 use super::{
     App, Problem,
-    plans::{self, Added},
-    request::{At, Body, Ids, Listed},
+    plans::{self, Added, OfPlan},
+    request::{At, Body, Ids, Listed, Whose},
 };
 use crate::{
     chatgpt::{Finished, Plan, Unconfirmed},
-    identity::SignedIn,
     name::Name,
     plans::{CHATGPT, Plans},
 };
 
-pub fn router() -> Router<App> {
-    plans::page_router("/chatgpt-plans/{id}", CHATGPT)
-        .route("/chatgpt-plans", get(list).post(add))
-        .route("/chatgpt-plans/{id}/start", post(start))
-        .route("/chatgpt-plans/{id}/link", post(link))
-        .route("/chatgpt-plans/{id}/finish", post(finish))
-        .route("/chatgpt-sign-outs", get(unconfirmed))
-        .route("/chatgpt-sign-outs/{id}", delete(settle))
+/// Also for those of a bot, below its own path.
+pub fn router<W: Whose>() -> Router<App> {
+    plans::page_router::<W>("/chatgpt-plans/{id}", CHATGPT)
+        .route("/chatgpt-plans", get(list::<W>).post(add::<W>))
+        .route("/chatgpt-plans/{id}/start", post(start::<W>))
+        .route("/chatgpt-plans/{id}/link", post(link::<W>))
+        .route("/chatgpt-plans/{id}/finish", post(finish::<W>))
+        .route("/chatgpt-sign-outs", get(unconfirmed::<W>))
+        .route("/chatgpt-sign-outs/{id}", delete(settle::<W>))
 }
 
-pub async fn list(
+pub async fn list<W: Whose>(
     State(plans): State<Plans>,
-    by: SignedIn,
+    by: W,
     Query(listed): Query<Listed>,
 ) -> Result<Json<Vec<Plan>>, Problem> {
+    let by = by.signed_in();
     Ok(Json(listed.of(plans.chatgpt(&by).await?)))
 }
 
@@ -46,11 +47,12 @@ pub struct New {
     name: String,
 }
 
-pub async fn add(
+pub async fn add<W: Whose>(
     State(plans): State<Plans>,
-    by: SignedIn,
+    by: W,
     Body(new): Body<New>,
 ) -> Result<Json<Added>, Problem> {
+    let by = by.signed_in();
     let name = Name::parse(&new.name).map_err(Problem::mistake)?;
     match plans.add_chatgpt(&by, new.machine_id, &name).await?? {
         Some(id) => Ok(Json(Added { id })),
@@ -64,12 +66,13 @@ pub struct Start {
     machine_id: Uuid,
 }
 
-pub async fn start(
+pub async fn start<W: Whose>(
     State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(id): Ids<Uuid>,
+    by: W,
+    Ids(OfPlan { id }): Ids<OfPlan>,
     Body(start): Body<Start>,
 ) -> Result<StatusCode, Problem> {
+    let by = by.signed_in();
     plans.start_chatgpt(&by, id, start.machine_id).await??;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -85,13 +88,14 @@ pub struct Address {
     address: String,
 }
 
-pub async fn link(
+pub async fn link<W: Whose>(
     State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(id): Ids<Uuid>,
+    by: W,
+    Ids(OfPlan { id }): Ids<OfPlan>,
     Query(At { machine_id }): Query<At>,
     Body(Port { port }): Body<Port>,
 ) -> Result<Json<Address>, Problem> {
+    let by = by.signed_in();
     // Browsers and people's own programs can't use those below.
     if port.is_some_and(|port| port < 1024) {
         return Err(Problem::mistake("Choose a port from 1024 on."));
@@ -101,13 +105,14 @@ pub async fn link(
     Ok(Json(Address { address }))
 }
 
-pub async fn finish(
+pub async fn finish<W: Whose>(
     State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(id): Ids<Uuid>,
+    by: W,
+    Ids(OfPlan { id }): Ids<OfPlan>,
     Query(At { machine_id }): Query<At>,
     Body(Address { address }): Body<Address>,
 ) -> Result<Json<Finished>, Problem> {
+    let by = by.signed_in();
     let login = plans.login_of(&by, CHATGPT, id, machine_id).await??;
     // Goes on if the browser leaves, because this works only once.
     let finishing = async move { plans.finish_chatgpt(&by, login, &address).await };
@@ -116,18 +121,20 @@ pub async fn finish(
 }
 
 /// Those that OpenAI didn't confirm.
-async fn unconfirmed(
+async fn unconfirmed<W: Whose>(
     State(plans): State<Plans>,
-    by: SignedIn,
+    by: W,
 ) -> Result<Json<Vec<Unconfirmed>>, Problem> {
+    let by = by.signed_in();
     Ok(Json(plans.unconfirmed(&by).await?))
 }
 
-async fn settle(
+async fn settle<W: Whose>(
     State(plans): State<Plans>,
-    by: SignedIn,
-    Ids(id): Ids<Uuid>,
+    by: W,
+    Ids(OfPlan { id }): Ids<OfPlan>,
 ) -> Result<StatusCode, Problem> {
+    let by = by.signed_in();
     if plans.settle(&by, id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {

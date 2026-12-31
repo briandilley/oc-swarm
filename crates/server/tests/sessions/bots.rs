@@ -687,11 +687,12 @@ async fn another_model_counts_for_threads_that_go_on() {
         last["blocks"][1]["elements"][0]["text"],
         "Model: other-model"
     );
-    // An error of the service is said too.
+    // What the service answers is only for the owner.
     bot.slack
         .write(RILEY, GENERAL, Some(&thread), "reject: Too &lt;big&gt;");
-    let says = "Too &lt;big&gt;";
+    let says = "Stopped. My owner can see why on my page.";
     bot.slack.wait_for_state(GENERAL, &thread, says).await;
+    bot.trouble("Too <big>").await;
 }
 
 #[tokio::test]

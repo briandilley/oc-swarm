@@ -13,6 +13,7 @@ use super::{
     limits::{limit_in_words, why_not_limit},
     lock,
     owner::Claim,
+    plans::{ONLY_FOR_OWNER, has_guests, is_own_plan},
     questions::{Commands, checked_commands, commands_in_words},
     service::{Choosable, Kind, SecretField, Secrets, Words},
     works_as,
@@ -495,6 +496,12 @@ impl Bots {
             .await?;
         if found.is_none() {
             return Ok(Saved::Missing);
+        }
+        if let Some((connection, _)) = new.model
+            && has_guests(&mut change, id).await?
+            && is_own_plan(&mut change, connection).await?
+        {
+            return refused(ONLY_FOR_OWNER);
         }
         if let Some(name) = &new.name {
             let is_taken: bool = sqlx::query_scalar(

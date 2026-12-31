@@ -633,6 +633,8 @@ export type SharedModel = {
   tools: boolean
   pictures: boolean
   published: boolean
+  /** Whether bots of those who may use it may use it too. */
+  forBots: boolean
   /** Fewer at once than its server handles, if set. */
   mostRequests: number | null
   access: { holder: string; name: string }[]

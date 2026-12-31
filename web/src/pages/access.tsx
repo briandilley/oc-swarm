@@ -1,5 +1,5 @@
 import { Button, Group, Select, Table } from "@mantine/core"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 
 import { request, useChange } from "../api"
 import { Empty, List, Section } from "../parts"
@@ -9,7 +9,19 @@ export type Grant = { holder: string; name: string }
 const kind = (holder: string) => (holder === "everyone" ? "" : holder.startsWith("group") ? "Group" : "Person")
 
 /** Who may use something. `path` is where to give and take access. */
-export function WhoCanUse({ path, about, access, choices }: { path: string; about: string; access: Grant[]; choices: Grant[] }) {
+export function WhoCanUse({
+  path,
+  about,
+  access,
+  choices,
+  children,
+}: {
+  path: string
+  about: string
+  access: Grant[]
+  choices: Grant[]
+  children?: ReactNode
+}) {
   const [chosen, setChosen] = useState<string | null>(null)
   const give = useChange((holder: string) => request("PUT", `${path}/access/${holder}`), {
     done: () => setChosen(null),
@@ -52,6 +64,7 @@ export function WhoCanUse({ path, about, access, choices }: { path: string; abou
           Give access
         </Button>
       </Group>
+      {children}
     </Section>
   )
 }
