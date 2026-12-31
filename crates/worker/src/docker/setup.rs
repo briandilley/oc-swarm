@@ -39,7 +39,7 @@ use super::{
     device::Inside, explain, is_missing, label, root, with_tag,
 };
 use crate::{
-    backend::{Failure, Order, Outcome, Prepared, Stage, proxy_variables},
+    backend::{Failure, Order, Outcome, Prepared, Stage, clean_problem, proxy_variables},
     links,
     network::{Allowed, Network},
 };
@@ -805,7 +805,9 @@ async fn run_in_folders(
         match reply.body {
             Some(Body::Stdout(bytes) | Body::Stderr(bytes)) => said.add(&bytes),
             Some(Body::Exit(code)) => return Ok(code),
-            Some(Body::Problem(problem)) => return Err(Stopped::Problem(problem)),
+            Some(Body::Problem(problem)) => {
+                return Err(Stopped::Problem(clean_problem(&problem)));
+            }
             _ => return Err(Stopped::Lost),
         }
     }

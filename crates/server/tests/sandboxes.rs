@@ -684,6 +684,71 @@ async fn sandboxes_from_before_only_get_root_with_a_reset() {
     assert_eq!(home.inside(&sandbox, left).await, "root\n/home/agent");
 }
 
+/// Earlier versions put an image of ours on each host, such as `swarm-tools`, and knew no scripts.
+#[tokio::test]
+async fn a_machine_with_an_image_from_before_scripts_goes_on_until_someone_changes_it() {
+    if on_qemu() {
+        return;
+    }
+    let mut home = Home::new().await;
+    let image = format!("swarm-old-tools-{}", id(&home.host));
+    // It goes along with everything else of this host.
+    let label = format!("LABEL swarm.host={}", id(&home.host));
+    let build = format!(
+        "printf 'FROM {IMAGE}\\n{label}\\nRUN echo old > /tools' | docker build -q -t {image} -"
+    );
+    let built = Command::new("sh").args(["-c", &build]).output().await;
+    let built = built.unwrap();
+    assert!(built.status.success(), "{built:?}");
+    home.use_image(&image).await;
+    let sandbox = personal(&home).await;
+    home.wait_until(&sandbox, "running").await;
+    home.inside(&sandbox, "echo kept > file").await;
+    let container = home.container(&sandbox).await;
+
+    home.kill_worker().await;
+    home.server.process.kill().await.unwrap();
+    let before = "DROP TABLE earlier_setups, host_setups;
+        ALTER TABLE hosts DROP COLUMN setups_bytes;
+        ALTER TABLE sandboxes DROP COLUMN setup, DROP COLUMN earlier_setup;
+        ALTER TABLE machines DROP COLUMN script, DROP COLUMN script_standard, DROP COLUMN setup;
+        DELETE FROM _sqlx_migrations WHERE version = 90";
+    home.database.run(before).await;
+    home.start_server_again().await;
+    home.start_worker_again().await;
+
+    let ready = |machine: &Value| machine["setup"]["progress"]["state"] == "ready";
+    let shown = home.alex.wait_for(&home.settings, ready).await;
+    assert_eq!(
+        (&shown["image"], &shown["setup"]["script"]),
+        (&json!(image), &json!(""))
+    );
+    let is_as_before = async || {
+        home.wait_until(&sandbox, "running").await;
+        assert_eq!(home.inside(&sandbox, "cat /tools file").await, "old\nkept");
+        assert_eq!(home.container(&sandbox).await, container);
+    };
+    is_as_before().await;
+    stop_and_start(&home, &sandbox).await;
+    is_as_before().await;
+    let another = home.create("Another").await;
+    home.wait_until(&another, "running").await;
+    assert_eq!(home.inside(&another, "cat /tools").await, "old");
+
+    // Like the button for the standard setup, but with less to download.
+    let change = json!({ "sandboxes": {
+        "backend": "docker", "image": IMAGE, "script": "echo new > /tools",
+        "cpuMillis": 500, "memoryMb": 128
+    } });
+    done(home.alex.patch(&home.settings, change).await).await;
+    let changed = |machine: &Value| ready(machine) && machine["image"] == IMAGE;
+    home.alex.wait_for(&home.settings, changed).await;
+    is_as_before().await;
+    let new = reset(&home, &sandbox).await;
+    home.wait_until(&new, "running").await;
+    assert_eq!(home.inside(&new, "cat /tools; ls").await, "new");
+}
+
 #[tokio::test]
 async fn alex_chooses_where_sandboxes_may_connect() {
     let home = Home::new().await;

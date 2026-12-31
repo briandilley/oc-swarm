@@ -8,9 +8,11 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
+    access::hold_access,
     identity::SignedIn,
     lasting::{Lasting, lost},
     opened::OpenedPorts,
+    people::lock_owner,
     sandboxes::{Denied, Sandboxes},
     token::Token,
 };
@@ -110,12 +112,16 @@ impl SharedPreviews {
         }
         let link = Token::new();
         let mut change = self.pool.begin().await?;
-        // One after the other, so that the count is right. `check` doesn't hold their access, which an
-        // administrator may take away meanwhile.
+        lock_owner(&mut change, by.user_id).await?;
+        // One after the other, so that the count is right.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 89))")
             .bind(by.user_id)
             .execute(&mut *change)
             .await?;
+        // `check` only looks. Whoever takes it away after that wouldn't find this one to end it.
+        if !hold_access(&mut change, by.user_id, sandbox).await? {
+            return Ok(Err(Denied::Missing));
+        }
         let shared: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM shared_previews p JOIN sandboxes s ON s.id = sandbox_id
              WHERE owner_id = $1 AND wanted <> 'deleted' AND ends_at > now()",
@@ -131,9 +137,7 @@ impl SharedPreviews {
         let new: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO shared_previews (sandbox_id, port, link_hash)
              SELECT s.id, $3, $4 FROM sandboxes s
-             WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted' AND EXISTS (
-                 SELECT 1 FROM runners r
-                 WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)
+             WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted'
              ON CONFLICT (sandbox_id, port) DO UPDATE
                  SET id = excluded.id, link_hash = excluded.link_hash, ends_at = excluded.ends_at
                  WHERE shared_previews.ends_at <= now()

@@ -210,7 +210,11 @@ async fn remote_agents_use_shared_models() {
     let shown = riley.wait_for(&session, has_title).await;
     assert_eq!(asked().count(), 3);
     assert!(asked().all(|one| one == real("real-coder")));
-    assert!(place.last_question().contains("working in OpenCode Swarm"));
+    // It also knows where it works once the conversation was summed up.
+    let instructions = place.last_instructions();
+    assert!(instructions.contains("working in OpenCode Swarm"));
+    place.sum_up(&session).await;
+    assert_eq!(place.last_instructions(), instructions);
     assert_eq!(shown["model"], coder.id());
     assert_eq!(shown["modelName"], "Coder");
     assert_eq!(shown["needsConnection"], false);

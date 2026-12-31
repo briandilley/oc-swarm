@@ -35,7 +35,7 @@ use tokio::{
 use crate::{
     backend::{
         About, Activity, Backend, Condition, Failure, Folders, Found, Io, OwnNode, Programs,
-        Readiness, Spec, System,
+        Readiness, Spec, System, clean_problem,
     },
     claude,
     links::NOT_RUNNING,
@@ -254,8 +254,10 @@ impl Accounts {
             {
                 Ok(())
             }
-            Some(helper_reply::Body::Problem(problem)) => Err(Failure::Explained(problem)),
-            Some(other) => Err(anyhow!("a new sandbox has an unusual answer: {other:?}").into()),
+            Some(helper_reply::Body::Problem(problem)) => {
+                Err(Failure::Explained(clean_problem(&problem)))
+            }
+            Some(_) => Err(anyhow!("a new sandbox has an unusual answer").into()),
             None => Err(Failure::Explained(format!(
                 "This sandbox ended right after it had started. {}",
                 why_it_ended(account.number)

@@ -29,7 +29,7 @@ worked.
 1. Riley opens a port on the page of the sandbox or a session and gets a link. It works once, for 10 minutes.
 2. The link first makes the browser forget what an earlier sandbox left there. Then it gives the
    browser a cookie, which only the server reads. It ends with the browser. A preview next to a session has
-   [another cookie](0075-only-the-swarms-page-shows-a-preview-inside-it.md) than one in a tab.
+   [another cookie](0076-only-the-swarms-page-shows-a-preview-inside-it.md) than one in a tab.
 3. The server passes each request to the program through the worker and the sandbox helper. The
    program believes that someone on its own computer asks for `localhost`, because many
    development servers refuse everyone else. It never gets our cookie.
@@ -101,7 +101,7 @@ Previews have a certificate of their own, which the server makes like
   hear if nothing changed. Service workers are refused, because one would stay and see the next
   sandbox.
 - A preview only answers itself and people who go there. Only the swarm's page can show one
-  [inside it](0075-only-the-swarms-page-shows-a-preview-inside-it.md). A page at one port can't ask a program at
+  [inside it](0076-only-the-swarms-page-shows-a-preview-inside-it.md). A page at one port can't ask a program at
   another, also in the same sandbox. Development servers can pass such requests on themselves.
 - Several people can share one address, for example behind a VPN. So nothing about previews depends
   on where a request comes from.

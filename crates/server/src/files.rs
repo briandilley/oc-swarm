@@ -27,10 +27,11 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    commands::LOST_HOST,
+    commands::{LOST_HOST, short},
     identity::SignedIn,
     lasting::Lasting,
     picture::{self, Picture},
+    places::{Places, Taken},
     sandboxes::{Denied, Sandboxes},
     zip::{self, Item, Names, Zip, is_invisible},
 };
@@ -64,8 +65,17 @@ const MOST_READY: usize = 5;
 const REMEMBER_ATTEMPTS: Duration = Duration::from_secs(60);
 const MOST_ATTEMPTS: usize = 10;
 const MOST_LISTED: usize = 1000;
+/// What a listing may take in memory. The helper sends 500 names at most, and all of them could be
+/// links that are as long as Linux allows.
+const LARGEST_LISTING: usize = 4 << 20;
+/// How many folders and files each person can look at at the same time, and how many of them in one
+/// sandbox. The whole answer to each is in memory.
+const MOST_LOOKS: usize = 8;
+const MOST_LOOKS_IN_SANDBOX: usize = 4;
 /// How much of what a download leaves out is listed on the page, and in the zip.
 const LEFT_OUT_SHOWN: usize = 100;
+/// What those may take in memory. The others are only counted.
+const LARGEST_LEFT_OUT: usize = 1 << 20;
 /// How much memory the names in one download may take, and the note about what is missing.
 const LARGEST_NAMES: usize = 48 << 20;
 const LARGEST_NOTE: usize = 1 << 20;
@@ -80,6 +90,8 @@ pub struct Files {
     sandboxes: Sandboxes,
     lasting: Lasting,
     now: Arc<Mutex<Now>>,
+    /// Of each person, everywhere and in each sandbox.
+    looks: Places<(Uuid, Option<Uuid>)>,
 }
 
 #[derive(Default)]
@@ -189,7 +201,7 @@ impl Asked {
     }
 
     async fn listing(&mut self) -> std::result::Result<Listing, String> {
-        let mut all = Vec::new();
+        let (mut all, mut size) = (Vec::new(), 0);
         loop {
             match self.next().await? {
                 // The helper never sends a list or a part with nothing in it. Someone who does could
@@ -198,6 +210,10 @@ impl Asked {
                     if !more.entries.is_empty()
                         && all.len() + more.entries.len() <= MOST_LISTED =>
                 {
+                    size += more.entries.iter().map(size_of_entry).sum::<usize>();
+                    if size > LARGEST_LISTING {
+                        return Err(UNEXPECTED.into());
+                    }
                     all.extend(more.entries);
                 }
                 Body::Listed(listed) => return Ok(Listing::Folder(all, listed)),
@@ -209,7 +225,7 @@ impl Asked {
 
     /// What is in a folder, and the first and the number of what a download would leave out.
     async fn count(&mut self) -> std::result::Result<(Packed, Vec<LeftOut>, usize), String> {
-        let (mut left_out, mut left_out_count) = (Vec::new(), 0);
+        let (mut left_out, mut left_out_count, mut size) = (Vec::new(), 0, 0);
         loop {
             match self.next_within(LONGEST_COUNT).await? {
                 Body::LeftOut(one) => {
@@ -217,7 +233,9 @@ impl Asked {
                     if left_out_count > MOST_PACKED {
                         return Err(TOO_MANY.into());
                     }
-                    if left_out.len() < LEFT_OUT_SHOWN {
+                    let with_it = size + size_of_left_out(&one);
+                    if left_out.len() < LEFT_OUT_SHOWN && with_it <= LARGEST_LEFT_OUT {
+                        size = with_it;
                         left_out.push(one);
                     }
                 }
@@ -226,6 +244,15 @@ impl Asked {
             }
         }
     }
+}
+
+/// In memory, with all that belongs to it.
+fn size_of_entry(one: &Entry) -> usize {
+    size_of::<Entry>() + one.name.capacity() + one.version.capacity() + one.target.capacity()
+}
+
+fn size_of_left_out(one: &LeftOut) -> usize {
+    size_of::<LeftOut>() + one.path.capacity() + one.target.capacity()
 }
 
 fn answer(
@@ -237,10 +264,7 @@ fn answer(
 
 fn answered(body: Option<Body>) -> std::result::Result<Body, String> {
     match body {
-        Some(Body::Problem(problem)) => {
-            let start: String = problem.chars().take(300).collect();
-            Err(visible(start.as_bytes()))
-        }
+        Some(Body::Problem(problem)) => Err(short(&problem)),
         Some(body) => Ok(body),
         None => Err(LOST_HOST.into()),
     }
@@ -307,6 +331,7 @@ impl Files {
             sandboxes,
             lasting,
             now: Arc::default(),
+            looks: Places::default(),
         }
     }
 
@@ -332,12 +357,48 @@ impl Files {
         Ok(opened.map_err(Denied::Unavailable))
     }
 
-    pub async fn list(&self, by: &SignedIn, sandbox: Uuid, folder: ListFolder) -> Result<Listing> {
+    /// Waits until this person isn't looking at too much else. Only once the sandbox is awake, because that
+    /// can take longer than anyone waits here.
+    async fn look(&self, by: &SignedIn, sandbox: Uuid) -> std::result::Result<Taken, Denied> {
+        let person = by.user_id;
+        // Nobody else counts, so nobody can take someone's places.
+        let places = self.looks.take([
+            (
+                (person, Some(sandbox)),
+                MOST_LOOKS_IN_SANDBOX,
+                "This sandbox is still busy with other folders and files. Try again shortly."
+                    .into(),
+            ),
+            (
+                (person, None),
+                MOST_LOOKS,
+                format!(
+                    "You are opening {MOST_LOOKS} folders and files already. Try again shortly."
+                ),
+            ),
+        ]);
+        places.await.map_err(Denied::Unavailable)
+    }
+
+    /// The answer has to keep the places until it was sent, see [`in_memory`].
+    pub async fn list(
+        &self,
+        by: &SignedIn,
+        sandbox: Uuid,
+        folder: ListFolder,
+    ) -> Result<(Listing, Taken)> {
         let mut asked = match self.ask(by, sandbox, Request::ListFolder(folder)).await? {
             Ok(asked) => asked,
             Err(denied) => return Ok(Err(denied)),
         };
-        Ok(asked.listing().await.map_err(Denied::Unavailable))
+        let places = match self.look(by, sandbox).await {
+            Ok(places) => places,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        let listing = asked.listing().await;
+        Ok(listing
+            .map(|listing| (listing, places))
+            .map_err(Denied::Unavailable))
     }
 
     pub async fn open(&self, by: &SignedIn, sandbox: Uuid, path: Vec<u8>) -> Result<Opened> {
@@ -357,9 +418,19 @@ impl Files {
         })
     }
 
-    pub async fn view(&self, by: &SignedIn, sandbox: Uuid, path: Vec<u8>) -> Result<(Entry, View)> {
+    /// The same goes for this one's places.
+    pub async fn view(
+        &self,
+        by: &SignedIn,
+        sandbox: Uuid,
+        path: Vec<u8>,
+    ) -> Result<(Entry, View, Taken)> {
         let mut opened = match self.open(by, sandbox, path).await? {
             Ok(opened) => opened,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        let places = match self.look(by, sandbox).await {
+            Ok(places) => places,
             Err(denied) => return Ok(Err(denied)),
         };
         let view = async {
@@ -383,7 +454,7 @@ impl Files {
         };
         let view: std::result::Result<_, String> = view.await;
         Ok(view
-            .map(|view| (opened.entry, view))
+            .map(|view| (opened.entry, view, places))
             .map_err(Denied::Unavailable))
     }
 
@@ -639,6 +710,16 @@ impl Files {
     }
 }
 
+/// An answer that is in memory. It keeps its places until a browser has taken all of it.
+pub fn in_memory(all: Vec<u8>, places: Taken) -> Answer {
+    Files::stream(places, |to| async move {
+        for part in all.chunks(PART) {
+            to.send(part.to_vec()).await?;
+        }
+        Ok(())
+    })
+}
+
 /// Sends the contents of a file to the helper, which was asked for that, and returns its answer.
 pub async fn fill<E>(
     stream: Stream,
@@ -832,7 +913,8 @@ async fn pack_all(
                 if left_out > MOST_PACKED {
                     return Err(TOO_MANY.into());
                 }
-                if note.len() < LARGEST_NOTE {
+                let is_long = one.path.len().max(one.target.len()) > LONGEST_PATH;
+                if note.len() < LARGEST_NOTE && !is_long {
                     let _ = writeln!(note, "{}: {}", visible(&one.path), why(&one));
                 } else {
                     more += 1;
@@ -1042,6 +1124,72 @@ mod tests {
         let more = note.lines().last().unwrap();
         let lines = note.lines().count() - 3;
         assert_eq!(more, format!("and {} more", 1000 - lines));
+    }
+
+    #[tokio::test]
+    async fn a_folders_listing_has_a_limit() {
+        let list = async |count, name, target| {
+            let entry = Entry {
+                name: vec![b'a'; name],
+                kind: Kind::Link.into(),
+                target: vec![b'b'; target],
+                ..Default::default()
+            };
+            let entries = Entries {
+                entries: vec![entry; 10],
+            };
+            let mut all = vec![Body::Entries(entries); count / 10];
+            all.push(Body::Listed(Listed::default()));
+            match sandbox(all).await.listing().await? {
+                Listing::Folder(all, _) => Ok(all.len()),
+                Listing::Other(_) => Err("not a folder".to_owned()),
+            }
+        };
+        // All that a real folder can have.
+        assert_eq!(list(500, 255, LONGEST_PATH).await, Ok(500));
+        assert_eq!(list(MOST_LISTED, 255, 0).await, Ok(MOST_LISTED));
+        assert_eq!(list(MOST_LISTED + 10, 1, 0).await.unwrap_err(), UNEXPECTED);
+        assert_eq!(list(500, 10_000, 0).await.unwrap_err(), UNEXPECTED);
+        assert_eq!(list(500, 1, 10_000).await.unwrap_err(), UNEXPECTED);
+        // What it takes besides its texts counts too.
+        let entry = Entry::default();
+        assert_eq!(size_of_entry(&entry), size_of::<Entry>());
+    }
+
+    #[tokio::test]
+    async fn what_a_download_leaves_out_has_a_limit() {
+        let count = async |length| {
+            let one = Body::LeftOut(LeftOut {
+                path: vec![b'a'; length],
+                reason: Reason::Link.into(),
+                target: vec![b'b'; length],
+            });
+            let mut all = vec![one; 150];
+            all.push(Body::Packed(Packed::default()));
+            let (_, shown, count) = sandbox(all).await.count().await.unwrap();
+            (shown.len(), count)
+        };
+        assert_eq!(count(LONGEST_PATH).await, (LEFT_OUT_SHOWN, 150));
+        // Those that aren't shown still count.
+        assert_eq!(count(100_000).await, (5, 150));
+    }
+
+    #[tokio::test]
+    async fn an_answer_keeps_its_places_until_it_was_sent() {
+        let places = Places::default();
+        let take = || places.take([(1, 1, "full".into())]);
+        let answer = in_memory(vec![1; 3 * PART + 5], take().await.unwrap());
+        let mut parts = answer.into_data_stream();
+        let mut length = parts.next().await.unwrap().unwrap().len();
+        assert!(timeout(Duration::from_millis(200), take()).await.is_err());
+        while let Some(part) = parts.next().await {
+            length += part.unwrap().len();
+        }
+        assert_eq!(length, 3 * PART + 5);
+        assert!(take().await.is_ok());
+        // Also if its browser leaves in the middle.
+        drop(in_memory(vec![1; 3 * PART], take().await.unwrap()));
+        assert!(take().await.is_ok());
     }
 
     #[tokio::test]

@@ -286,7 +286,8 @@ export function Warning(props: {
         <Points.Item>Don't enter a password there that you use anywhere else, also not the one for this server.</Points.Item>
         {props.embedded && (
           <Points.Item>
-            Shortly after you click in it, it can take over your keyboard. So look where your text appears before you write something private to the agent.
+            It can try to take over your keyboard. This page closes the preview when it notices that, but some characters may have gone there. So look where
+            your text appears before you write something private to the agent.
           </Points.Item>
         )}
         {location.protocol === "https:" && !props.named && (

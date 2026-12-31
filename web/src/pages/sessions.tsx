@@ -645,7 +645,7 @@ function Talk({ session }: { session: OpenSession }) {
   // What it says is older than a turn that just began.
   const background = !working && session.background
   return (
-    <BesidePreview preview={preview} session={session}>
+    <BesidePreview preview={preview} session={session} isWaiting={questions.length > 0 || session.needsConnection}>
       <Page
         title={titleOf(session)}
         up={[{ to: "/sessions", label: "Sessions" }]}

@@ -24,7 +24,7 @@ use tokio::{
 };
 
 use crate::{
-    backend::{Folders, OwnNode, System},
+    backend::{Folders, OwnNode, System, clean_problem},
     claude::{Checked, Claude},
     links::{Links, NOT_RUNNING},
     programs::{self, AgentPrograms, Next, Sum, Watching},
@@ -57,6 +57,8 @@ const KILLED: i32 = 128 + 9;
 /// How long signing in to Claude waits for its person, in seconds.
 const SIGN_IN_WAITS: u32 = 15 * 60;
 const PART: usize = 256 * 1024;
+/// By a small command, in bytes.
+const LONGEST_SAID: usize = 64 * 1024;
 const NEVER_READY: &str = "It ended before it was ready.";
 const NOT_READY_YET: &str = "It wasn't ready yet when this host went back.";
 const NEVER_ANSWERED: &str = "It started, but never answered.";
@@ -534,12 +536,20 @@ async fn run_briefly(
         ..Default::default()
     };
     let mut stream = ask(links, id, helper_request::Body::Run(run)).await?;
-    let mut said = String::new();
+    all_said(&mut stream).await
+}
+
+/// Until the command ends. Those that need this say little.
+async fn all_said(stream: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<String> {
+    let mut said = Vec::new();
     loop {
-        match reply(&mut stream).await? {
-            Some(Body::Stdout(text)) => said.push_str(&String::from_utf8_lossy(&text)),
+        match reply(stream).await? {
+            Some(Body::Stdout(text)) if said.len() + text.len() <= LONGEST_SAID => {
+                said.extend(text);
+            }
+            Some(Body::Stdout(_)) => anyhow::bail!("a small command said too much"),
             Some(Body::Stderr(_)) => {}
-            Some(Body::Exit(_)) => return Ok(said),
+            Some(Body::Exit(_)) => return Ok(String::from_utf8_lossy(&said).into_owned()),
             Some(Body::Problem(problem)) => anyhow::bail!(problem),
             _ => anyhow::bail!("unexpected answer from the helper"),
         }
@@ -670,9 +680,12 @@ async fn ask(links: &Arc<Links>, id: &str, body: helper_request::Body) -> anyhow
     Ok(stream)
 }
 
-async fn reply(stream: &mut Stream) -> anyhow::Result<Option<Body>> {
+async fn reply(stream: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<Option<Body>> {
     let reply: HelperReply = streams::read(stream).await?;
-    Ok(reply.body)
+    Ok(match reply.body {
+        Some(Body::Problem(problem)) => Some(Body::Problem(clean_problem(&problem))),
+        body => body,
+    })
 }
 
 /// Connects to a daemon, which may still be starting.
@@ -699,5 +712,41 @@ async fn open(links: &Arc<Links>, id: &str) -> anyhow::Result<Stream> {
         Some(Body::Done(_)) => Ok(stream),
         Some(Body::Problem(problem)) => anyhow::bail!(problem),
         _ => anyhow::bail!("unexpected answer from the helper"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn said(replies: Vec<Body>) -> anyhow::Result<String> {
+        let mut all = Vec::new();
+        for body in replies {
+            let reply = HelperReply { body: Some(body) };
+            streams::write(&mut all, &reply).await?;
+        }
+        all_said(&mut all.as_slice()).await
+    }
+
+    #[tokio::test]
+    async fn what_a_small_command_says_has_a_limit() {
+        let part = Body::Stdout(vec![b'a'; LONGEST_SAID / 4]);
+        let mut parts = vec![part.clone(); 4];
+        parts.push(Body::Exit(0));
+        assert_eq!(said(parts.clone()).await.unwrap().len(), LONGEST_SAID);
+        parts.insert(0, Body::Stdout(vec![b'a']));
+        let error = said(parts).await.unwrap_err();
+        assert_eq!(error.to_string(), "a small command said too much");
+    }
+
+    #[tokio::test]
+    async fn a_problem_that_a_helper_names_is_short() {
+        let problem = format!("no\u{202e} room\n{}", "x".repeat(100_000));
+        let error = said(vec![Body::Problem(problem)]).await.unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.starts_with("no roomxxx") && error.len() == 300,
+            "{error}"
+        );
     }
 }

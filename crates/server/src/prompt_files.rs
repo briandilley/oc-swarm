@@ -25,6 +25,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    commands::short,
     files::{UNEXPECTED, fill, visible},
     history::{drop_prompts, lock_session},
     hosts::Hosts,
@@ -684,10 +685,7 @@ fn place(
     let refused = |problem: &str| Err(Failed::Refused(problem.into()));
     let found = match answer {
         Ok(Body::Found(found)) => found,
-        Ok(Body::Problem(problem)) => {
-            let problem: String = problem.chars().take(300).collect();
-            return refused(&visible(problem.as_bytes()));
-        }
+        Ok(Body::Problem(problem)) => return refused(&short(&problem)),
         Err(problem) if problem != UNEXPECTED => {
             return Err(Failed::Later(anyhow::Error::msg(problem)));
         }

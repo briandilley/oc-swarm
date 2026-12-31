@@ -306,6 +306,7 @@ pub enum Tried {
 }
 
 const LONGEST_TEXT: usize = 200;
+const LONGEST_PROBLEM: usize = 300;
 /// They change the direction of what follows.
 const TURNS: [RangeInclusive<char>; 3] = [
     '\u{200e}'..='\u{200f}',
@@ -316,10 +317,19 @@ const TURNS: [RangeInclusive<char>; 3] = [
 /// For a text that nobody can trust, such as from the server or a program, before people see it.
 /// Leaves out what could change how the text around it looks.
 pub fn clean(text: &str) -> String {
+    clean_start(text, LONGEST_TEXT)
+}
+
+/// The same for what a helper says went wrong. It goes to the log, to the server and to people.
+pub fn clean_problem(problem: &str) -> String {
+    clean_start(problem, LONGEST_PROBLEM)
+}
+
+fn clean_start(text: &str, most: usize) -> String {
     let turns = |one: &char| TURNS.iter().any(|all| all.contains(one));
     let text = text.chars();
     let text = text.filter(|one| !one.is_control() && !turns(one));
-    text.take(LONGEST_TEXT).collect()
+    text.take(most).collect()
 }
 
 pub trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
