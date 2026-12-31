@@ -44,6 +44,8 @@ const bot: Bot = {
   repositories: [{ id: 1, name: "greenhouse-team/shop", private: true }],
   connected: true,
   problem: null,
+  link: null,
+  hint: null,
   trouble: null,
   turnedOff: null,
 }

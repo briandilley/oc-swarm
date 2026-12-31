@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::{
     Bot, Bots,
     conversations::starts_another,
-    service::{Event, Place, Said},
+    service::{Event, Place, Said, Unfit},
 };
 
 /// How often to look for a change if nobody says so.
@@ -72,6 +72,25 @@ impl Ears {
         self.bots.state(self.bot.user.user_id, |state| {
             state.connected = connected;
             state.problem = problem;
+            state.link = None;
+            state.hint = None;
+        });
+    }
+
+    /// It can't hear anything, and its owner can do something about it.
+    pub fn say_unfit(&self, unfit: Unfit) {
+        self.bots.state(self.bot.user.user_id, |state| {
+            state.connected = false;
+            state.problem = Some(unfit.why);
+            state.link = unfit.link;
+            state.hint = None;
+        });
+    }
+
+    /// It hears everything, but its owner should still look at something. Or not any more.
+    pub fn say_hint(&self, hint: Option<Unfit>) {
+        self.bots.state(self.bot.user.user_id, |state| {
+            state.hint = hint.filter(|_| state.connected);
         });
     }
 
@@ -200,6 +219,8 @@ impl Bots {
                 self.state(*id, |state| {
                     state.connected = false;
                     state.problem = None;
+                    state.link = None;
+                    state.hint = None;
                 });
             }
             stays

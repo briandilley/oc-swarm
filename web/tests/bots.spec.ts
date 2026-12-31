@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test"
 
 import { BotGitHub } from "./bot-github"
+import { ALEX, Discord, TOKEN } from "./discord"
 import { APP_TOKEN, BOT_TOKEN, Slack } from "./slack"
 import { Swarm } from "./swarm"
 
@@ -267,4 +268,103 @@ test("Alex sets up a bot step by step, and chooses who may talk to it", async ({
   await dialog.getByRole("button", { name: "Delete" }).click()
   await expect(page.getByText("No bots yet.")).toBeVisible()
   expect(problems).toEqual([])
+})
+
+test("Alex sets up a bot in Discord, and adds a channel and a role", async ({ browser }) => {
+  const discord = await Discord.start()
+  const own = await Swarm.start(false, "discord")
+  try {
+    const context = await browser.newContext({ baseURL: own.url })
+    const page = await context.newPage()
+    const problems: string[] = []
+    page.on("pageerror", (error) => problems.push(error.message))
+    await page.goto(own.setupLink)
+    await page.getByLabel("Username").fill("alex")
+    await page.getByLabel("Password", { exact: true }).fill(PASSWORD)
+    await page.getByLabel("Repeat password").fill(PASSWORD)
+    await press(page, "Create administrator")
+    await expect(page.getByRole("heading", { name: "Your machines" })).toBeVisible()
+    own.database("UPDATE users SET may_have_bots = true")
+    await own.restart({ SWARM_TEST_DISCORD: discord.address, SWARM_TEST_DISCORD_LOOKS: "1" })
+
+    await page.goto("/bots")
+    await press(page, "New bot")
+    const dialog = page.getByRole("dialog")
+    await dialog.getByLabel("Name").fill("Fern")
+    await dialog.getByLabel("Discord").click()
+    await pictures(page, "discord-new")
+    await dialog.getByRole("button", { name: "Continue" }).click()
+    await expect(page.getByText("Your bot in Discord")).toBeVisible()
+    await expect(page.getByRole("link", { name: "Discord's Developer Portal" })).toHaveAttribute("href", "https://discord.com/developers/applications")
+    await pictures(page, "discord-connect")
+
+    // One thing after the other, with where to correct it.
+    const says = page.getByRole("alert")
+    await page.getByLabel("Bot token").fill("wrong")
+    await press(page, "Connect")
+    await expect(says).toContainText("Discord doesn't accept this token")
+    await expect(says.getByRole("link")).toHaveCount(0)
+    await page.getByLabel("Bot token").fill(TOKEN)
+    await press(page, "Connect")
+    await expect(says).toContainText("Message Content Intent")
+    await expect(says.getByRole("link", { name: "Open its app in Discord" })).toHaveAttribute("href", /\/100000000000000002\/bot$/)
+    discord.reads = true
+    await press(page, "Connect")
+    await expect(says).toContainText("The bot is in no server yet.")
+    await expect(says.getByRole("link", { name: "Add it to your server" })).toHaveAttribute("href", /client_id=100000000000000002&scope=bot&permissions=309237746688$/)
+    await pictures(page, "discord-server")
+    discord.isInServer = true
+    discord.isPublic = true
+    await press(page, "Connect")
+
+    await expect(page.getByText("Step 2 of 4")).toBeVisible()
+    await press(page, "Make a code")
+    const code = page.getByText(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
+    await expect(page.getByText("press Fern in the list of members")).toBeVisible()
+    await expect(async () => discord.write(ALEX, (await code.textContent())!)).toPass()
+    await expect(page.getByText(`Alex (${ALEX}) sent the code in Discord.`)).toBeVisible({ timeout: 20_000 })
+    await press(page, "Yes, that's me")
+    await expect(page.getByText("Step 3 of 4")).toBeVisible()
+
+    // It works although others could add it, and the page says how to end that.
+    const note = page.getByRole("alert").filter({ hasText: "Anyone can add this bot to their own server." })
+    await expect(note).toContainText("Look at this in Discord")
+    await expect(note.getByRole("link")).toHaveAttribute("href", /\/bot$/)
+
+    // The rest of the page shows once a bot was set up before.
+    own.database("UPDATE bots SET instructions = 'Help with the web shop.'")
+    const guests = part(page, "Who may talk to it")
+    await expect(guests.getByRole("row", { name: "Alex You" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Change token", exact: true })).toBeVisible()
+    await press(page, "Add role")
+    await dialog.getByRole("combobox").click()
+    await expect(page.getByRole("option")).toHaveText(["@Greenhouse team"])
+    await page.getByRole("option", { name: "@Greenhouse team" }).click()
+    await expect(dialog.getByText("Whoever may give this role in Discord decides")).toBeVisible()
+    await pictures(page, "discord-role")
+    await dialog.getByRole("button", { name: "Add", exact: true }).click()
+    await expect(guests.getByRole("row", { name: "@Greenhouse team Everyone with this role" })).toBeVisible()
+
+    await press(page, "Add channel")
+    await dialog.getByRole("combobox").click()
+    await page.getByRole("option", { name: "#greenhouse" }).click()
+    await expect(dialog.getByText("Everyone in the server can read this channel, about 1,200 people.")).toBeVisible()
+    await dialog.getByRole("combobox").click()
+    await page.getByRole("option", { name: "#orders" }).click()
+    await expect(dialog.getByText("These roles can read it: Greenhouse team (12).")).toBeVisible()
+    await pictures(page, "discord-channel")
+    await dialog.getByRole("button", { name: "Add", exact: true }).click()
+    await expect(guests.getByRole("row", { name: "#orders Everyone in this channel" })).toBeVisible()
+
+    await press(page, "Add person")
+    await dialog.getByRole("combobox").fill("ri")
+    await page.getByRole("option", { name: "Riley" }).click()
+    await dialog.getByRole("button", { name: "Add", exact: true }).click()
+    await expect(guests.getByRole("row", { name: "Riley Person" })).toBeVisible()
+    await pictures(page, "discord-ready")
+    expect(problems).toEqual([])
+  } finally {
+    await own.stop()
+    await discord.stop()
+  }
 })
