@@ -405,7 +405,7 @@ impl Bots {
                     repository: None,
                     task: None,
                     app_session: None,
-                    how: How::AsksFirst,
+                    how: How::OfBot,
                 };
                 self.sessions.create(&bot.user, &new).await?
             }

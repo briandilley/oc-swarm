@@ -815,10 +815,16 @@ impl Bot {
     }
 
     async fn is_over(&self, thread: &str) {
+        self.is_done_after_questions(thread, 1).await;
+    }
+
+    /// What became of a question is below the message about the work then.
+    async fn is_done_after_questions(&self, thread: &str, turns: usize) {
         self.slack
             .wait_for(DONE, |slack| {
                 let states = slack.states(GENERAL, thread);
-                states.iter().any(|one| one == DONE).then_some(())
+                let done = states.iter().filter(|one| *one == DONE).count();
+                (done >= turns).then_some(())
             })
             .await;
     }
@@ -941,6 +947,57 @@ async fn commands_on_the_list_need_nobody_and_longer_ones_nobody_can_allow() {
     bot.slack.choose(RILEY, GENERAL, &question, "Refuse");
     let over = "This doesn't wait for an answer any more.";
     bot.slack.wait_for_whisper(RILEY, over).await;
+}
+
+/// A bot runs commands by itself like the sessions of people do, so what administrators decide counts for it too.
+#[tokio::test]
+async fn an_administrator_can_have_bots_ask_on_a_machine() {
+    let bot = Bot::new().await;
+    let home = &bot.place.home;
+    let alone = async |may: bool| {
+        let change = json!({ "mayWorkWithoutAsking": may });
+        done(home.alex.patch(&home.settings, change).await).await;
+    };
+    // Nobody has to be asked at first, and the conversation says what ran like that.
+    let thread = bot.asks("shell: echo one\nsay: One");
+    assert_eq!(bot.answers(&thread, 1).await, ["One"]);
+    bot.is_done(&thread).await;
+    let unasked = "session_entries WHERE entry->>'type' = 'unasked'";
+    assert_eq!(home.database.count(unasked).await, "1");
+
+    alone(false).await;
+    let again = "shell: echo two\nsay: Two";
+    bot.slack.write(RILEY, GENERAL, Some(&thread), again);
+    let question = bot.question(&thread, "echo two").await;
+    bot.slack.choose(RILEY, GENERAL, &question, "Allow once");
+    bot.answers(&thread, 2).await;
+    bot.is_done_after_questions(&thread, 2).await;
+    // Also in a new thread, and for what is on a list.
+    bot.ask_before("listed", &["echo"]).await;
+    let other = bot.asks("shell: echo three\nsay: Three");
+    let question = bot.question(&other, "echo three").await;
+    // Once it may again, nobody has to answer what still waits.
+    alone(true).await;
+    bot.answers(&other, 1).await;
+    let says = "Allowed, by the settings of the bot or an earlier answer.";
+    bot.becomes(&question, says).await;
+    bot.is_done_after_questions(&other, 1).await;
+    bot.ask_before("never", &[]).await;
+    bot.slack.write(
+        RILEY,
+        GENERAL,
+        Some(&thread),
+        "shell: touch four\nsay: Four",
+    );
+    bot.answers(&thread, 3).await;
+    // Whoever wants to be asked again can rely on that at once.
+    bot.is_done_after_questions(&thread, 3).await;
+    bot.ask_before("always", &[]).await;
+    let on = "sessions WHERE without_asking";
+    assert_eq!(home.database.count(on).await, "0");
+    bot.slack
+        .write(RILEY, GENERAL, Some(&thread), "shell: echo five\nsay: Five");
+    bot.question(&thread, "echo five").await;
 }
 
 #[tokio::test]

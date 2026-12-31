@@ -112,13 +112,11 @@ impl Rules {
             return Decision::Now(Answer::Refuse, NOBODY_CAN);
         };
         let input = &entry.0["input"];
-        let is_free = match self.commands {
-            Commands::Never => true,
-            Commands::Listed => {
-                entry.0["name"] == "shell" && is_listed(input, &self.allowed_commands)
-            }
-            Commands::Always => false,
-        };
+        // If nobody is asked, the session works without asking, unless an administrator doesn't let it.
+        let is_free = self.commands == Commands::Listed
+            && one.may_run_alone
+            && entry.0["name"] == "shell"
+            && is_listed(input, &self.allowed_commands);
         if is_free {
             return Decision::Now(Answer::Once, "");
         }
@@ -143,6 +141,7 @@ impl Bots {
     /// Answers what needs nobody, for example since the owner of a bot changed its rules. Asks nothing
     /// of any service.
     pub(super) async fn answer_all(&self) -> anyhow::Result<()> {
+        self.sessions.follow_bots().await?;
         let asking: Vec<Uuid> = sqlx::query_scalar(
             "SELECT DISTINCT b.id FROM bots b JOIN sessions s ON s.owner_id = b.id
                  JOIN session_questions q ON q.session_id = s.id WHERE q.answer IS NULL",
