@@ -7,6 +7,7 @@ import { ABOUT_DIRECT, describeNetwork } from "../network"
 import { Empty, Facts, List, Loaded, Online, Page } from "../parts"
 import { OwnShareText } from "./limits"
 import { LeftSandboxes, Sandboxes } from "./sandboxes"
+import { PlansToSignIn } from "./setup"
 
 /** Whether a session could start there, in either kind of sandbox. */
 const takesSessions = ({ unavailable, noAgents, personal }: Machine) =>
@@ -137,6 +138,7 @@ export function MachinePage() {
             ]}
           />
           {!machine.unavailable && machine.noAgents && <Text c="dimmed">{machine.noAgents}</Text>}
+          <PlansToSignIn machine={machine} />
           <Sandboxes machine={machine} setUp={<SetUp machine={machine} />} />
         </Page>
       )}

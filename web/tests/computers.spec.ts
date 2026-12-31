@@ -114,6 +114,14 @@ test("Riley uses the same ChatGPT account on two computers", async ({ browser })
     await riley.getByRole("link", { name: "Sign in to Work on Mac mini" }).click()
     await press(riley, "Continue")
     await expect(toOpenAi).toHaveAttribute("href", /^https:/, { timeout: 60_000 })
+    // Until it's finished, the page of a machine there leads back to it.
+    const mini = (await send("GET", "/machines")).find((one: { name: string }) => one.name === "Mac mini").id
+    await riley.goto(`/machines/${mini}`)
+    const hint = riley.getByRole("region", { name: "Sign in to your plans here" })
+    await expect(hint).toContainText("ChatGPT plan: Work")
+    await expect(hint.getByRole("link", { name: "Sign in to Work on Mac mini" })).toHaveAttribute("href", /^\/ai\/chatgpt\/[^/]+\?machine=/)
+    await riley.goBack()
+    await expect(toOpenAi).toHaveAttribute("href", /^https:/, { timeout: 60_000 })
     await press(riley, "Cancel")
     await expect(line("Mac mini")).toContainText("Not signed in", { timeout: 60_000 })
     await expect(line("Build box and Linux tower")).toContainText("Signed in")
@@ -237,6 +245,31 @@ test("Riley uses the same Claude plan on two computers", async ({ browser }) => 
     await press(riley, "Sign out of Your Claude plan on Mac mini")
     await riley.getByRole("dialog").getByRole("button", { name: "Sign out" }).click()
     await expect(plans.getByRole("row").filter({ hasText: "Mac mini" })).toContainText("Not signed in", { timeout: 60_000 })
+
+    // Riley's machine there says so too, and so does the page where they set it up. Both lead right to that plan.
+    const toMini = riley.getByRole("link", { name: "Sign in to Your Claude plan on Mac mini", exact: true })
+    const hint = riley.getByRole("region", { name: "Sign in to your plans here" })
+    await riley.goto(`/machines/${machine("Mac mini")}`)
+    await expect(hint).toContainText("Not signed in on this computer. Signed in on Build box and Linux tower.")
+    await picture(riley, "computers-machine")
+    await riley.setViewportSize({ width: 390, height: 844 })
+    await picture(riley, "phone-computers-machine")
+    await riley.setViewportSize({ width: 1280, height: 720 })
+    await toMini.click()
+    await expect(riley.getByText("Your Claude plan, on Mac mini")).toBeVisible()
+    await riley.goto(`/machines/${machine("Linux tower")}`)
+    await expect(riley.getByRole("heading", { name: "Linux tower" })).toBeVisible()
+    await expect(hint).toHaveCount(0)
+    await send("POST", `/machines/${machine("Mac mini")}/set-up`)
+    await riley.goto("/set-up")
+    await expect(riley.getByRole("region", { name: "Mac mini", exact: true })).toContainText(
+      "Not signed in on this computer. Signed in on Build box and Linux tower.",
+      { timeout: 60_000 },
+    )
+    await picture(riley, "computers-set-up")
+    await toMini.click()
+    await expect(riley.getByText("Your Claude plan, on Mac mini")).toBeVisible()
+
     await riley.goto(address!)
     await expect(riley.getByText("On which computer do you want to sign in?")).toBeVisible()
     await riley.getByRole("link", { name: "Mac mini" }).click()

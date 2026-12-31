@@ -117,6 +117,9 @@ used right now, press **Skip this computer**. **AI connections** has a line for 
 
 ![A plan with a line for each computer](../pictures/ai-computers.png)
 
+**A new machine on another computer?** Its page and **Set up your machines** say which of your plans you aren't signed in to there yet. **Sign in**
+leads right to that plan.
+
 **Use the same account everywhere:**
 
 - **ChatGPT:** your agents on the other computer check it. If it's another account, nothing is saved. If they can't tell, such as when that

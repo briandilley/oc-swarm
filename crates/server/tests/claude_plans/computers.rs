@@ -134,6 +134,13 @@ async fn each_computer_has_a_login_and_a_limit_of_its_own() {
         place.hears(session, &format!("{account} heard")).await;
     }
 
+    // Later machines on that computer need no other sign-in.
+    let mut new = place.new_session(&work, who);
+    new["machineId"] = json!(id(&second.add_machine(home, "alpine:3.20").await));
+    let added = done(riley.post("/sessions", new).await).await;
+    let on_new = format!("/sessions/{}", added["id"].as_str().unwrap());
+    place.hears(&on_new, "attic heard").await;
+
     // Only the login on Tower reached its limit, and only what uses that has to stay with it.
     place.prompt(&here, "claude: LIMIT 3600").await;
     let reason = place.stopped_because(&here).await;

@@ -346,15 +346,44 @@ function GitHub({ git, sandbox, place }: { git: GitConnection[]; sandbox: Sandbo
   })
 }
 
+/** On the page of a machine: the person's plans that aren't signed in on its computer yet. Nothing if there are none. */
+export function PlansToSignIn({ machine }: { machine: Machine }) {
+  const plans = useApi<ClaudePlan[]>(CLAUDE_PLANS)
+  const accounts = useApi<ChatgptPlan[]>(CHATGPT_PLANS)
+  if (machine.noAgents) return null
+  const all = [
+    ...toSignIn(plans.data ?? [], machine).map((plan) => ({ plan, service: CLAUDE, kind: "Claude plan" })),
+    ...toSignIn(accounts.data ?? [], machine).map((plan) => ({ plan, service: CHATGPT, kind: "ChatGPT plan" })),
+  ]
+  if (!all.length) return null
+  return (
+    <Section title="Sign in to your plans here" about="You sign in once on each computer. Until then, your agents on this machine can't use these.">
+      {all.map(({ plan, service, kind }) => (
+        <Setting key={plan.id} title={plan.name === service.firstName ? kind : `${kind}: ${plan.name}`} about={onlyAt(plan)}>
+          <SignIn to={signInAt(service, plan.id, machine.id)} name={plan.name} machine={machine} />
+        </Setting>
+      ))}
+    </Section>
+  )
+}
+
 type Plan = ClaudePlan | ChatgptPlan
 const worksOn = (plan: Plan, machine: Machine) => plan.machines.some(({ id }) => id === machine.id)
 
-/** Those that the person is signed in to on other computers, but not on that of this machine. */
+/** Those that the person is signed in to on other computers, but that have no login on that of this machine. */
 const notOn = <One extends Plan>(all: One[], machine: Machine) =>
   plansOf(all).filter(({ logins }) => logins.some(({ signedIn }) => signedIn) && !logins.some((plan) => worksOn(plan, machine)))
 
-const onlyAt = ({ logins }: PlanOf<Plan>) =>
-  `Not signed in on this computer. Signed in on ${inList(logins.filter(({ signedIn }) => signedIn).flatMap(({ machines }) => machines.map(({ name }) => name)))}.`
+/** Also those whose login on this computer ended, or was never finished. */
+const toSignIn = <One extends Plan>(all: One[], machine: Machine) => [
+  ...plansOf(all).filter(({ logins }) => logins.some((plan) => worksOn(plan, machine) && !plan.signedIn && !plan.signingOut)),
+  ...notOn(all, machine),
+]
+
+function onlyAt({ logins }: PlanOf<Plan>) {
+  const names = logins.filter(({ signedIn }) => signedIn).flatMap(({ machines }) => machines.map(({ name }) => name))
+  return `Not signed in on this computer.${names.length ? ` Signed in on ${inList(names)}.` : ""}`
+}
 
 function onceFor(plan: Plan, machine: Machine) {
   const others = plan.machines.filter(({ id }) => id !== machine.id).map(({ name }) => name)
