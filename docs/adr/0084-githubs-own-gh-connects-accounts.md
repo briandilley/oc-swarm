@@ -76,6 +76,16 @@ later,** because every program on a person's computer can use the token of OpenC
   answer doesn't say whether there is such a repository.
 - It can't start or tell an agent anything, or allow it something, in a sandbox that has the login. A prompt there reaches as much as an
   address does. It can still read, stop and refuse.
+- The same goes for every agent of a plan that has one agent in such a sandbox, because they pass messages on. If such a device approved the
+  plan, its agents can't write to one with the login either.
+- It can't use ports of a sandbox that has the login. A debugger or a notebook there runs whatever it is told.
+
+What it may still do:
+
+- Try again to clone a repository that its owner chose on the web page for that session.
+- Have all new sessions work without asking, if it was approved for that. It can't tell them what to do in a sandbox with the login.
+- **What it began before a sandbox got the login goes on there:** agents at work, prompts that wait, programs in the background and
+  connections to ports that are open. The server can't tell who caused what. Resetting the sandbox ends all of that.
 
 We first let it start sessions from private repositories, as it could before. But a connection with an app only reached the repositories that
 its owner had chosen, and an account reaches all of them. So the old approval would have meant more than it said. What it could do through a

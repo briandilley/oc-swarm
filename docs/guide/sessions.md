@@ -197,8 +197,10 @@ this is your account. Choose **Yes, for all my personal sandboxes**. If your com
 you approve it once more first.
 
 **Approve your other computers again too.** Until then, they can't start or continue sessions in sandboxes that have the login, or start from your
-private repositories. Run `/swarm-github` on each. Phones from before have to be signed out under **Where you're signed in**, and
+private repositories. They can't use ports of those sandboxes either, or write to agents of a plan that has one there. Run `/swarm-github` on each.
+If OpenCode doesn't know that command, [update the plugin](opencode.md#keep-it-up-to-date) first. Phones from before have to be signed out under **Where you're signed in**, and
 [added again](phone.md), all of them.
+Agents that work already when a sandbox gets the login can use it too, wherever you started them.
 
 On the web page, open **Git connections** in the menu under your name, and press **Connect GitHub**. The steps are the same: **Copy code**, **Open
 GitHub**, and in the end **Yes, use it**. Both also work if GitHub can't reach your server.

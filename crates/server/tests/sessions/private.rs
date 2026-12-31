@@ -25,7 +25,7 @@ impl Place {
     }
 
     /// The same, where Riley can connect accounts with a code.
-    async fn with_accounts() -> (Self, GitHub, Accounts) {
+    pub(super) async fn with_accounts() -> (Self, GitHub, Accounts) {
         let github = GitHub::new().await;
         let accounts = Accounts::new(&github).await;
         let settings = accounts.settings();
@@ -545,7 +545,7 @@ async fn a_session_goes_on_with_the_account_that_its_owner_chose() {
 }
 
 /// What someone reads if they have to approve the device once more first.
-async fn needs_approval(answer: reqwest::Response) {
+pub(super) async fn needs_approval(answer: reqwest::Response) {
     let reason = support::browser::refused(answer, StatusCode::CONFLICT).await;
     assert!(reason.contains("run /swarm-github"), "{reason}");
 }
@@ -620,6 +620,26 @@ async fn a_device_from_before_reaches_nothing_through_accounts_with_a_code() {
     let plan = place.propose(&laptop, task(Value::Null)).await;
     done(riley.post(&format!("{plan}/approve"), approval).await).await;
     turn(&place, &place.started(&plan, 1).await[0], 0).await;
+
+    // Programs there may run whatever they are told. A port can be open since before the sandbox got the login.
+    let ports = format!("{personal}/forwards");
+    let port = json!({ "port": 3000 });
+    needs_approval(laptop.post(&ports, port.clone()).await).await;
+    let account = riley.json("/git-connections").await[0]["id"].clone();
+    let switch = format!("/git-connections/{}{personal}", account.as_str().unwrap());
+    done(riley.delete(&switch).await).await;
+    let open = done(laptop.post(&ports, port).await).await;
+    done(riley.put(&switch).await).await;
+    let open = open["id"].as_str().unwrap();
+    let url = format!(
+        "{}/api/device/forwards/{open}/connection",
+        place.home.server.url
+    );
+    let request = reqwest::Client::new().get(url).bearer_auth(&laptop.token);
+    let request = request
+        .header("connection", "Upgrade")
+        .header("upgrade", "swarm-forward");
+    needs_approval(request.send().await.unwrap()).await;
 
     // Once its owner has agreed, the same session goes on.
     let token = support::browser::sign_in_device(riley, "Laptop").await;

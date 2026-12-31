@@ -126,8 +126,7 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
         </div>
         {again && (
           <Alert color="blue">
-            It's signed in as you already. Devices can do more since you approved it, which is marked as new below. If you
-            refuse, it stays signed in and does what it did before.
+            It's signed in as you already. Devices can do more since you approved it, which is marked as new below. If you refuse, it stays signed in without that.
           </Alert>
         )}
         <Alert color="yellow">

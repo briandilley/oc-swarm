@@ -18,6 +18,7 @@ use super::{
     request::{Body, Ids},
 };
 use crate::{
+    devices::{APPROVE_FOR_SANDBOX, Devices},
     forwards::{self, Forwards},
     identity::SignedIn,
     opened::NoConnection,
@@ -41,10 +42,14 @@ struct Open {
 
 async fn open(
     State(forwards): State<Forwards>,
+    State(devices): State<Devices>,
     by: SignedIn,
     Ids(sandbox): Ids<Uuid>,
     Body(open): Body<Open>,
 ) -> Result<Json<Value>, Problem> {
+    if !devices.may_reach(&by, sandbox).await? {
+        return Err(Problem::conflict(APPROVE_FOR_SANDBOX));
+    }
     let id = forwards.open(&by, sandbox, open.port.get()).await??;
     Ok(Json(json!({ "id": id })))
 }
@@ -77,6 +82,7 @@ async fn close(
 /// Becomes a connection to the program, with nothing between its bytes.
 async fn connect(
     State(forwards): State<Forwards>,
+    State(devices): State<Devices>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
     mut request: Request,
@@ -86,6 +92,11 @@ async fn connect(
         return Err(Problem::mistake(
             "This address is only for forwarded ports.",
         ));
+    }
+    // Its sandbox may have got the login since the port was opened.
+    let sandbox = forwards.sandbox_of(&by, id).ok_or(Problem::NOT_FOUND)?;
+    if !devices.may_reach(&by, sandbox).await? {
+        return Err(Problem::conflict(APPROVE_FOR_SANDBOX));
     }
     let program = match forwards.connect(&by, id).await {
         Some(Ok(program)) => program,

@@ -264,10 +264,10 @@ enum Current {
 }
 
 /// It doesn't say whether there is such a repository. Nobody asked GitHub about it.
-const UNAPPROVED: &str = "There is no public repository at this address. If it is private: this session was started on a \
-     device that you haven't allowed to use your GitHub accounts yet. In OpenCode, run /swarm-github, approve the device \
-     again, and then run /swarm-clone here. Or choose \"Try again\" on the web page. A phone has to be signed out and added \
-     again.";
+const UNAPPROVED: &str = "There is no public repository at this address. If it is private: this session may have been \
+     started on a device that you hadn't allowed to use your GitHub accounts. In OpenCode, run /swarm-github, approve the \
+     device again, and then run /swarm-clone here. If it doesn't know that command, update the plugin first. Or choose \
+     \"Try again\" on the web page. A phone has to be signed out and added again.";
 
 impl GitConnections {
     pub fn new(

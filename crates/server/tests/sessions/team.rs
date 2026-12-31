@@ -6,6 +6,7 @@ use super::{
     delegations::{Second, texts, with},
     models::choose,
     personal::latest_in,
+    private::needs_approval,
     shared::{Laptop, results},
     usage::changed_daemon,
     *,
@@ -437,4 +438,46 @@ async fn a_message_with_a_key_in_it_is_never_sent() {
     let told = does(&place, &sessions[0], &send(2, "say: Use the other one")).await;
     assert!(told[0].starts_with("Sent."), "{told:?}");
     assert_eq!(place.sent(&plan).await, 1);
+}
+
+/// An agent in a sandbox without the login could otherwise have one with it do what a device may not.
+#[tokio::test]
+async fn a_device_from_before_reaches_no_account_through_agents_of_a_plan() {
+    let (place, _github, accounts) = Place::with_accounts().await;
+    let riley = &place.home.riley;
+    let personal = place.home.set_up_machine().await;
+    let account = accounts.have(riley, "riley-example", true).await;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let there = json!({ "sandboxId": id(&personal) });
+    let tasks = json!([
+        place.task("Ask", "say: Ready"),
+        with(place.task("Has it", "say: Ready"), there)
+    ]);
+
+    // Approved in a browser, so its agents may write to each other. But the laptop may write to neither.
+    let (plan, sessions) = place.team(&laptop, tasks.clone(), 5).await;
+    for session in &sessions {
+        let prompt = json!({ "text": send(2, "say: Hello") });
+        let sent = laptop.post(&format!("{session}/prompts"), prompt).await;
+        needs_approval(sent).await;
+    }
+    let told = does(&place, &sessions[0], &send(2, "say: Hello")).await;
+    assert!(told[0].starts_with("Sent."), "{told:?}");
+    done(riley.post(&format!("{plan}/end"), json!({})).await).await;
+
+    // The laptop approved this one while no sandbox had the login.
+    let switch = format!("{account}{personal}");
+    done(riley.delete(&switch).await).await;
+    let plan = place.propose(&laptop, tasks).await;
+    let approval = json!({ "version": 1, "hours": 4, "messages": 5 });
+    done(laptop.post(&format!("{plan}/approve"), approval).await).await;
+    let sessions = place.started(&plan, 2).await;
+    for session in &sessions {
+        turn(&place, session, 0).await;
+    }
+    let told = does(&place, &sessions[0], &send(2, "say: Hello")).await;
+    assert!(told[0].starts_with("Sent."), "{told:?}");
+    done(riley.put(&switch).await).await;
+    let told = does(&place, &sessions[0], &send(2, "say: Hello")).await;
+    assert!(told[0].contains("has the GitHub login"), "{told:?}");
 }

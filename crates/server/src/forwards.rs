@@ -38,6 +38,7 @@ struct Forward {
     /// The sign-in of the device that opened it.
     device: Uuid,
     person: Uuid,
+    sandbox: Uuid,
     port: Arc<Opened>,
     /// When the device last asked about it.
     heard: Instant,
@@ -78,6 +79,7 @@ impl Forwards {
             let forward = Forward {
                 device: by.id,
                 person: by.user_id,
+                sandbox,
                 port,
                 heard: Instant::now(),
             };
@@ -108,6 +110,12 @@ impl Forwards {
         let forward = all.get_mut(&id).filter(|one| one.device == by.id)?;
         forward.heard = Instant::now();
         Some(forward.port.clone())
+    }
+
+    /// Where a port is. Nothing if this device has no such port.
+    pub fn sandbox_of(&self, by: &SignedIn, id: Uuid) -> Option<Uuid> {
+        self.find(by, id)?;
+        self.all().get(&id).map(|one| one.sandbox)
     }
 
     /// Waits a while for the end of a port. Nothing if this device has no such port, for example

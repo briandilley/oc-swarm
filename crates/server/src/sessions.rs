@@ -52,6 +52,12 @@ const STOPPED_BEFORE: &str =
     "Not sent, because it was stopped before it arrived. Send it again if you still want that.";
 const PLAN_OVER: &str = "The plan of this agent has ended. Only the person you work for can continue \
     it, by writing to it in its session, or by approving a new plan.";
+/// The same for an agent of a plan that was approved where its owner hadn't allowed the use of their accounts.
+const NOT_WITH_LOGIN: &str = "That agent's sandbox has the GitHub login of the person you work for, and they approved \
+    this plan on a device that may not use it. Only they can write there.";
+/// The server starts these later, so approving the device wouldn't change anything any more.
+const PLAN_WITHOUT_LOGIN: &str = "This sandbox has your GitHub login now, and you approved the plan on a device that you \
+    hadn't allowed to use that. End this plan, have your agent propose it again, and approve it on the web page.";
 const UNREAD: &str = "That agent has unread messages already. Write again once it has read them.";
 
 #[derive(Clone)]
@@ -318,9 +324,12 @@ impl Sessions {
         }
         if let Some(sandbox) = new.sandbox
             && !new.may_use_github
-            && !self.may_work_in(by, sandbox).await?
+            && !devices::may_work_in(&mut *self.pool.acquire().await?, by, &[sandbox]).await?
         {
-            return Ok(Denied::unavailable(APPROVE_FOR_SANDBOX));
+            return Ok(Denied::unavailable(match new.task {
+                Some(_) => PLAN_WITHOUT_LOGIN,
+                None => APPROVE_FOR_SANDBOX,
+            }));
         }
         let account = match self.account_for(by, new).await? {
             Ok(account) => account,
@@ -540,8 +549,8 @@ impl Sessions {
         self.go_on(by, id, None).await
     }
 
-    async fn may_work_in(&self, by: &SignedIn, sandbox: Uuid) -> sqlx::Result<bool> {
-        devices::may_work_in(&mut *self.pool.acquire().await?, by, &[sandbox]).await
+    async fn may_tell(&self, by: &SignedIn, session: Uuid) -> sqlx::Result<bool> {
+        devices::may_tell(&mut *self.pool.acquire().await?, by, session).await
     }
 
     async fn go_on(
@@ -559,10 +568,7 @@ impl Sessions {
         };
         let mut change = self.pool.begin().await?;
         let author = new.map_or(&Author::Owner, |new| &new.author);
-        // What agents of a plan write to each other was allowed with the plan.
-        if !matches!(author, Author::Agent(_))
-            && !devices::may_work_in(&mut change, by, &[sandbox]).await?
-        {
+        if !matches!(author, Author::Agent(_)) && !devices::may_tell(&mut change, by, id).await? {
             return Ok(Denied::unavailable(APPROVE_FOR_SANDBOX));
         }
         let counted = match author {
@@ -587,6 +593,13 @@ impl Sessions {
             return Ok(Denied::unavailable(
                 "The plan allows no more messages. Only the person you work for can still write here.",
             ));
+        }
+        // Between agents, it counts where their plan was approved.
+        if matches!(author, Author::Agent(_))
+            && devices::has_login(&mut *change, by.user_id, &[sandbox]).await?
+            && !delegations::may_use_github(&mut change, id).await?
+        {
+            return Ok(Denied::unavailable(NOT_WITH_LOGIN));
         }
         // First, because nothing else that is wrong matters to an agent then. Again below, once
         // nobody can stop it in between.
@@ -728,10 +741,7 @@ impl Sessions {
         };
         // Only a plain no is always fine. What comes with it tells the agent what to do.
         let is_no = matches!(answer, Answer::Refuse) && reason.is_empty();
-        if let Some(sandbox) = row.sandbox_id
-            && !is_no
-            && !self.may_work_in(by, sandbox).await?
-        {
+        if !is_no && !self.may_tell(by, id).await? {
             return Ok(Denied::unavailable(APPROVE_FOR_SANDBOX));
         }
         let mut change = self.pool.begin().await?;
@@ -787,10 +797,7 @@ impl Sessions {
             Ok(row) => row,
             Err(denied) => return Ok(Err(denied)),
         };
-        if let Some(sandbox) = row.sandbox_id
-            && on
-            && !self.may_work_in(by, sandbox).await?
-        {
+        if on && !self.may_tell(by, id).await? {
             return Ok(Denied::unavailable(APPROVE_FOR_SANDBOX));
         }
         let mut change = self.pool.begin().await?;

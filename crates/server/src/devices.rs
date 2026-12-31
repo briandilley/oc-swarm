@@ -34,8 +34,8 @@ const MAY_CHANGE_NEW_SESSIONS: i32 = 9;
 const MAY_USE_GITHUB: i32 = 10;
 /// Why someone can't work in a sandbox from there.
 pub const APPROVE_FOR_SANDBOX: &str = "This sandbox has your GitHub login, and you haven't allowed this device to use that yet. In \
-     OpenCode, run /swarm-github, approve the device again, and then try again. A phone has to be signed out and added \
-     again. It also works on the web page.";
+     OpenCode, run /swarm-github, approve the device again, and then try again. If it doesn't know that command, update the \
+     plugin first. A phone has to be signed out and added again. It also works on the web page.";
 /// In ten minutes, for each person.
 const MOST_WRONG_CODES: i32 = 10;
 
@@ -158,15 +158,46 @@ pub async fn may_work_in(
     by: &SignedIn,
     sandboxes: &[Uuid],
 ) -> sqlx::Result<bool> {
-    let has_login: bool = sqlx::query_scalar(
+    Ok(
+        !has_login(&mut *change, by.user_id, sandboxes).await?
+            || may_use_github(change, by).await?,
+    )
+}
+
+/// The same for telling an agent something. It can pass that on to every other agent of its plan, also to one that
+/// starts later.
+pub async fn may_tell(
+    change: &mut PgConnection,
+    by: &SignedIn,
+    session: Uuid,
+) -> sqlx::Result<bool> {
+    let sandboxes: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT sandbox_id FROM sessions WHERE id = $1 AND sandbox_id IS NOT NULL
+         UNION SELECT coalesce(s.sandbox_id, t.sandbox_id)
+         FROM running_tasks me JOIN running_tasks o ON o.delegation_id = me.delegation_id
+             JOIN delegation_tasks t ON t.id = o.id LEFT JOIN sessions s ON s.id = o.session_id
+         WHERE me.session_id = $1 AND coalesce(s.sandbox_id, t.sandbox_id) IS NOT NULL",
+    )
+    .bind(session)
+    .fetch_all(&mut *change)
+    .await?;
+    may_work_in(change, by, &sandboxes).await
+}
+
+/// Whether one of a person's sandboxes gets the login of an account that they connected with a code.
+pub async fn has_login(
+    from: impl PgExecutor<'_>,
+    owner: Uuid,
+    sandboxes: &[Uuid],
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM git_access a JOIN git_connections c ON c.id = connection_id
              WHERE sandbox_id = ANY($1) AND owner_id = $2 AND kind = 'gh')",
     )
     .bind(sandboxes)
-    .bind(by.user_id)
-    .fetch_one(&mut *change)
-    .await?;
-    Ok(!has_login || may_use_github(change, by).await?)
+    .bind(owner)
+    .fetch_one(from)
+    .await
 }
 
 impl Devices {
@@ -190,6 +221,11 @@ impl Devices {
     /// The same as the function below.
     pub async fn may_use_github(&self, by: &SignedIn) -> sqlx::Result<bool> {
         may_use_github(&self.pool, by).await
+    }
+
+    /// Whether someone can use the programs in a sandbox from there. Some of them run whatever they are told.
+    pub async fn may_reach(&self, by: &SignedIn, sandbox: Uuid) -> sqlx::Result<bool> {
+        may_work_in(&mut *self.pool.acquire().await?, by, &[sandbox]).await
     }
 
     /// Whether its owner has allowed this device what a version of the page says.

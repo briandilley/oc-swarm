@@ -1677,7 +1677,7 @@ export class Swarm {
         this.waiting = undefined
         if (answer.state === "approved") return await this.signedIn(waiting, answer)
         if (answer.state === "renewed") return await this.renewed(waiting)
-        const stays = waiting.again ? " It stays signed in, and does what it did before." : ""
+        const stays = waiting.again ? " It stays signed in without that." : ""
         if (answer.state === "refused") return await this.announce(waiting, "Refused", `You refused this device in the browser.${stays}`)
         break
       }

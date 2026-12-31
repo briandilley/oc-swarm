@@ -1132,6 +1132,18 @@ pub async fn title_of(change: &mut PgConnection, session: Uuid) -> sqlx::Result<
         .await
 }
 
+/// Whether the plan of a session was approved where its owner had allowed the use of their accounts at GitHub.
+pub async fn may_use_github(change: &mut PgConnection, session: Uuid) -> sqlx::Result<bool> {
+    let may: Option<bool> = sqlx::query_scalar(
+        "SELECT may_use_github FROM delegations d JOIN running_tasks t ON t.delegation_id = d.id
+         WHERE session_id = $1",
+    )
+    .bind(session)
+    .fetch_optional(change)
+    .await?;
+    Ok(may.unwrap_or(false))
+}
+
 /// Whether an agent may send another message.
 pub enum Counted {
     /// There is no plan that counts it.
