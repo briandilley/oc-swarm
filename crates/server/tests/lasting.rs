@@ -4,6 +4,7 @@ mod support;
 
 use std::time::Duration;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use support::{
@@ -107,6 +108,85 @@ async fn commands_end_with_the_right_to_run_them() {
     let since = Instant::now();
     done(home.alex.delete(&account).await).await;
     ends(one, since).await;
+}
+
+/// Checks more often than usual, so that a page is stuck for longer than the server waits for one.
+const CHECKS: (&str, &str) = ("SWARM_TEST_ACCESS_CHECKS", "5");
+const STUCK: Duration = Duration::from_secs(20);
+/// More than fits between the command and a page that doesn't read.
+const NUMBERS: usize = 3_000_000;
+
+/// A page that is stuck after the first lines of a long output.
+async fn stuck(home: &Home, by: &Browser, sandbox: &str) -> Response {
+    let script = format!("seq 1 {NUMBERS}");
+    let path = format!("{sandbox}/commands");
+    let mut answer = by.post(&path, json!({ "command": script })).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert!(answer.chunk().await.unwrap().is_some());
+    sleep(Duration::from_secs(1)).await;
+    assert!(runs(home, sandbox).await, "all of it fits on the way");
+    answer
+}
+
+/// Whether the long command still runs.
+async fn runs(home: &Home, sandbox: &str) -> bool {
+    let count = "ps -o args | grep -c '[s]eq 1 ' || true";
+    home.inside(sandbox, count).await.trim() != "0"
+}
+
+async fn wait_until_ended(home: &Home, sandbox: &str) {
+    let ended = async {
+        while runs(home, sandbox).await {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let ended = timeout(Duration::from_secs(5), ended).await;
+    ended.expect("the command goes on without anyone");
+}
+
+#[tokio::test]
+async fn a_stuck_page_gets_all_of_an_output_and_only_while_it_may() {
+    let home = Home::with_both(&[], &[CHECKS]).await;
+    home.use_image("alpine:3.20").await;
+    let sandbox = ready(&home, "Tests").await;
+    let riley = &home.riley;
+
+    let answer = stuck(&home, riley, &sandbox).await;
+    sleep(STUCK).await;
+    assert!(runs(&home, &sandbox).await);
+    // The first line went to `stuck`, which can have been in the middle of one.
+    let rest = answer.text().await.unwrap();
+    let mut numbers = Vec::new();
+    let mut lines = rest.lines().peekable();
+    if serde_json::from_str::<Value>(lines.peek().unwrap()).is_err() {
+        lines.next();
+    }
+    let mut last = Value::Null;
+    for line in lines {
+        last = serde_json::from_str(line).unwrap();
+        if let Some(output) = last["stdout"].as_str() {
+            numbers.extend(STANDARD.decode(output).unwrap());
+        }
+    }
+    assert_eq!(last, json!({ "exit": 0 }));
+    let numbers = String::from_utf8(numbers).unwrap();
+    // Without the first one, which may be only the end of a number.
+    let mut numbers = numbers.lines().skip(1).map(|one| one.parse().unwrap());
+    let first: usize = numbers.next().unwrap();
+    assert!(first < NUMBERS / 2, "{first}");
+    assert!(numbers.eq(first + 1..=NUMBERS), "there is a gap");
+
+    // Nobody has to read for the command to end.
+    let laptop = sign_in(&home, "laptop").await;
+    let answer = stuck(&home, &laptop, &sandbox).await;
+    done(laptop.post("/sign-out", Value::Null).await).await;
+    wait_until_ended(&home, &sandbox).await;
+    let said = ends(answer, Instant::now()).await;
+    assert!(!said.contains("exit") && !said.contains("problem"));
+
+    // Nor does it stay if the browser just goes away.
+    drop(stuck(&home, riley, &sandbox).await);
+    wait_until_ended(&home, &sandbox).await;
 }
 
 #[tokio::test]

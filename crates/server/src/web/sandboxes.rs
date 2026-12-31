@@ -24,7 +24,7 @@ use crate::{
     access::Access,
     commands::{Event, LOST},
     identity::SignedIn,
-    lasting::Lasting,
+    lasting::{Lasting, until_lost},
     name::Name,
     resets::Affected,
     sandboxes::{Denied, Sandbox, Sandboxes},
@@ -227,18 +227,12 @@ pub fn as_they_happen(lines: impl Stream<Item = String> + Send + 'static) -> Res
 /// Ends an answer at once when its person may not see the rest, even in the middle of it. The last
 /// line then is the problem that `lost` returns, if any.
 pub fn while_allowed(
-    lines: impl Stream<Item = String> + Send,
-    lost: impl Future<Output = Option<String>> + Send,
+    lines: impl Stream<Item = String> + Send + 'static,
+    lost: impl Future<Output = Option<String>> + Send + 'static,
 ) -> impl Stream<Item = String> + Send {
-    let start = Some((Box::pin(lines), Box::pin(lost)));
-    unfold(start, async |state| {
-        let (mut lines, mut lost) = state?;
-        tokio::select! {
-            // Looked at first, because there may always be another line.
-            biased;
-            why = &mut lost => Some((format!("{}\n", json!({ "problem": why? })), None)),
-            line = lines.next() => Some((line?, Some((lines, lost)))),
-        }
+    until_lost(lines, async {
+        let why = lost.await?;
+        Some(format!("{}\n", json!({ "problem": why })))
     })
 }
 

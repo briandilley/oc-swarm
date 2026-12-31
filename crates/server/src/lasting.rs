@@ -1,9 +1,20 @@
 //! When an answer that goes on for long has to end, because its person may not see the rest.
 
-use std::time::Duration;
+use std::{
+    pin::pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
+use futures_util::{
+    Stream,
+    stream::{StreamExt, unfold},
+};
 use tokio::{
-    sync::watch,
+    sync::{mpsc, watch},
     time::{Instant, timeout, timeout_at},
 };
 use uuid::Uuid;
@@ -132,9 +143,64 @@ pub async fn work_unless<T>(
     }
 }
 
+/// What the task behind an answer hands over.
+enum Next<T> {
+    Part(T),
+    /// Nothing follows, except for this, if there is something.
+    End(Option<T>),
+}
+
+/// The parts of an answer that goes on for long, until `lost` returns, perhaps with a last one. From then
+/// on nobody gets another part, not even one that was waiting here, and the source is dropped at once.
+///
+/// Runs on its own, because nobody asks an answer for more while its browser is stuck. `lost` would
+/// stand still too, and take someone for signed out once the browser goes on. It ends with the answer.
+pub fn until_lost<T: Send + 'static>(
+    parts: impl Stream<Item = T> + Send + 'static,
+    lost: impl Future<Output = Option<T>> + Send + 'static,
+) -> impl Stream<Item = T> + Send {
+    let (to, from) = mpsc::channel(1);
+    let is_lost = Arc::new(AtomicBool::new(false));
+    let is_over = is_lost.clone();
+    tokio::spawn(async move {
+        let pass_on = async {
+            let mut parts = pin!(parts);
+            while let Some(part) = parts.next().await {
+                if to.send(Next::Part(part)).await.is_err() {
+                    return;
+                }
+            }
+            // Access still counts until the last part is taken. So a command that is done goes on
+            // counting as use of its sandbox until its browser reads that, or leaves.
+            let _ = to.send(Next::End(None)).await;
+        };
+        let last = tokio::select! {
+            // Looked at first, because there may always be another part.
+            biased;
+            () = to.closed() => return,
+            last = lost => last,
+            () = pass_on => return,
+        };
+        is_lost.store(true, Ordering::Release);
+        let _ = to.send(Next::End(last)).await;
+    });
+    unfold(Some((from, is_over)), async |state| {
+        let (mut from, is_over) = state?;
+        loop {
+            // Whoever gets an answer whose task failed must not take it for complete.
+            match from.recv().await.expect("the task says when it ends") {
+                Next::Part(_) if is_over.load(Ordering::Acquire) => {}
+                Next::Part(part) => return Some((part, Some((from, is_over)))),
+                Next::End(last) => return last.map(|last| (last, None)),
+            }
+        }
+    })
+}
+
 /// Checks after every change, and now and then, until something is lost, and returns that. Also
 /// returns, with nothing, when the checks fail for so long that nobody knows any more, or when
-/// already the first one fails.
+/// already the first one fails. Something always has to wait for this, or the time runs out without
+/// any check. For the parts of an answer, that takes [`until_lost`].
 pub async fn lost<T, Check>(
     mut changes: watch::Receiver<()>,
     check: impl Fn() -> Check,
@@ -149,8 +215,8 @@ where
         let until = sure_until.map_or(longest, |until| longest.min(until));
         let wait = match timeout_at(until, check()).await {
             Ok(Ok(None)) => {
-                sure_until = Some(start + UNSURE_FOR);
-                CHECK_EVERY
+                sure_until = Some(start + unsure_for());
+                check_every()
             }
             Ok(Ok(lost)) => return lost,
             Ok(Err(_)) | Err(_) => TRY_AGAIN_AFTER,
@@ -162,11 +228,112 @@ where
     }
 }
 
+/// Tests can't wait for minutes.
+#[cfg(debug_assertions)]
+fn check_every() -> Duration {
+    let seconds = std::env::var("SWARM_TEST_ACCESS_CHECKS").ok();
+    let seconds = seconds.and_then(|seconds| seconds.parse().ok());
+    seconds.map_or(CHECK_EVERY, Duration::from_secs)
+}
+
+#[cfg(not(debug_assertions))]
+fn check_every() -> Duration {
+    CHECK_EVERY
+}
+
+fn unsure_for() -> Duration {
+    UNSURE_FOR.min(3 * check_every())
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
 
+    use futures_util::{future::pending, stream::iter};
+    use tokio::{runtime::Handle, sync::oneshot, time::sleep};
+
     use super::*;
+
+    /// Numbers that never end. Nobody can count on after the receiver says that they are gone.
+    fn numbers() -> (impl Stream<Item = u32> + Send, oneshot::Receiver<()>) {
+        let (kept, gone) = oneshot::channel::<()>();
+        let all = unfold((0, kept), async |(number, kept)| {
+            Some((number, (number + 1, kept)))
+        });
+        (all, gone)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_goes_on_after_its_browser_was_stuck() {
+        let (_changes, watch) = watch::channel(());
+        let allowed = lost(watch, || async {
+            // Never there at once, like every answer of the database.
+            sleep(Duration::from_millis(1)).await;
+            Ok(None)
+        });
+        let mut all = pin!(until_lost(numbers().0, allowed));
+        for expected in 0..10 {
+            assert_eq!(all.next().await, Some(expected));
+            sleep(2 * UNSURE_FOR).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_that_waited_goes_out_once_access_is_lost() {
+        for last in [None, Some(1000)] {
+            let (lose, lost) = oneshot::channel();
+            let lost = async { lost.await.unwrap() };
+            let (parts, gone) = numbers();
+            let mut all = pin!(until_lost(parts, lost));
+            assert_eq!(all.next().await, Some(0));
+            // The next ones wait here now.
+            sleep(Duration::from_millis(50)).await;
+            lose.send(last).unwrap();
+            // Before anyone asks for more.
+            let source = timeout(Duration::from_secs(5), gone).await;
+            assert!(source.expect("the source goes on").is_err());
+            let rest: Vec<_> = all.collect().await;
+            assert_eq!(rest, Vec::from_iter(last));
+        }
+        // Already lost.
+        let none = until_lost(numbers().0, async { None });
+        assert_eq!(none.count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn the_task_behind_an_answer_ends_with_it() {
+        let tasks = || Handle::current().metrics().num_alive_tasks();
+        let before = tasks();
+        for _ in 0..20 {
+            // One that is stuck, one that is quiet, one that nobody ever read, and one at its end.
+            let mut stuck = Box::pin(until_lost(numbers().0, pending()));
+            assert_eq!(stuck.next().await, Some(0));
+            let mut quiet = Box::pin(until_lost(
+                iter([1]).chain(futures_util::stream::pending()),
+                pending(),
+            ));
+            assert_eq!(quiet.next().await, Some(1));
+            let unread = Box::pin(until_lost(numbers().0, async { Some(2) }));
+            let short: Vec<_> = until_lost(iter([1, 2]), pending()).collect().await;
+            assert_eq!(short, [1, 2]);
+            assert!(tasks() >= before + 2);
+            drop((stuck, quiet, unread));
+        }
+        let ends = async {
+            while tasks() > before {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let ended = timeout(Duration::from_secs(5), ends).await;
+        assert!(ended.is_ok(), "{} tasks stay", tasks() - before);
+    }
+
+    #[tokio::test]
+    #[should_panic = "the task says when it ends"]
+    async fn an_answer_whose_source_fails_never_looks_complete() {
+        let fails = iter([1, 2]).map(|part| if part == 1 { part } else { panic!("it fails") });
+        until_lost(fails, pending()).count().await;
+    }
 
     /// How many seconds an answer goes on, if this is what the checks say after so many seconds.
     async fn goes_on(

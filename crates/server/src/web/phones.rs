@@ -19,7 +19,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
-use futures_util::{StreamExt, stream};
+use futures_util::StreamExt;
 use http_body_util::{BodyExt, Limited};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,6 +37,7 @@ use crate::{
     devices::DeviceName,
     files::visible,
     identity::{Kind, SignedIn},
+    lasting::until_lost,
     model_server,
     phones::{
         CODE_WORKS_FOR, Phones, Said, Shown, folder_of,
@@ -790,23 +791,13 @@ fn for_phone(answer: Response) -> Response {
 }
 
 /// Breaks off once `ended` returns, so that an answer that isn't complete doesn't look like it.
-fn until(ended: impl Future<Output = ()> + Send + Unpin + 'static, body: Contents) -> Contents {
+fn until(ended: impl Future<Output = ()> + Send + 'static, body: Contents) -> Contents {
     let parts = body.into_data_stream();
-    let parts = stream::unfold(Some((parts, ended)), async |from| {
-        let (mut parts, mut ended) = from?;
-        tokio::select! {
-            biased;
-            () = &mut ended => {
-                let error = std::io::Error::other("this phone was signed out");
-                Some((Err(error), None))
-            }
-            part = parts.next() => {
-                let part = part?.map_err(std::io::Error::other);
-                Some((part, Some((parts, ended))))
-            }
-        }
-    });
-    Contents::from_stream(parts)
+    let parts = parts.map(|part| part.map_err(std::io::Error::other));
+    Contents::from_stream(until_lost(parts, async {
+        ended.await;
+        Some(Err(std::io::Error::other("this phone was signed out")))
+    }))
 }
 
 #[cfg(test)]

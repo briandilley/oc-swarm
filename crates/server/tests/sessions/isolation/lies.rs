@@ -5,7 +5,7 @@
 use super::*;
 use crate::support::{
     PATIENCE, Server, TestDatabase,
-    browser::set_up,
+    browser::{PASSWORD, set_up_with},
     worker::{FakeWorker, add_host},
 };
 use axum::{body::Body, extract::Request};
@@ -20,6 +20,10 @@ use swarm_protocol::{
     },
 };
 use tokio::{io::copy_bidirectional, net::TcpStream, sync::broadcast};
+
+/// Checks more often than usual, so that a page is stuck for longer than the server waits for one.
+const CHECKS: (&str, &str) = ("SWARM_TEST_ACCESS_CHECKS", "5");
+const STUCK: Duration = Duration::from_secs(20);
 
 /// Everything that a daemon can say by itself, by its type. The names in braces are in
 /// [`Busy::names`], and `{n}` is the number of a new entry. The last ones end what others need.
@@ -465,7 +469,12 @@ async fn answer(mut stream: Stream, ports: Arc<HashMap<String, u16>>) {
 
 impl Stage {
     async fn new() -> Self {
-        let (database, server, alex) = set_up().await;
+        Self::with(&[]).await
+    }
+
+    /// With more settings for the server.
+    async fn with(settings: &[(&str, &str)]) -> Self {
+        let (database, server, alex) = set_up_with(settings).await;
         let (path, riley) = invite(&server, &alex, "riley").await;
         let alexs = id(&person(&alex, "alex").await).to_owned();
         Self {
@@ -1322,7 +1331,7 @@ async fn a_host_cannot_pass_accounts_off_as_containers() {
 #[tokio::test]
 async fn a_page_that_reads_late_gets_everything_once_and_in_order() {
     const TEXTS: usize = 150;
-    let stage = Stage::new().await;
+    let stage = Stage::with(&[CHECKS]).await;
     let tower = stage.stand("Tower", 1).await;
     let alex = Busy::new(&stage, &stage.alex, &tower).await;
     let session = &alex.names["session"];
@@ -1349,6 +1358,9 @@ async fn a_page_that_reads_late_gets_everything_once_and_in_order() {
         }
     }
 
+    // Checks whether someone is signed out go on meanwhile, or this would count as that.
+    sleep(STUCK).await;
+
     let (mut last, mut finished, mut rest) = (0, Vec::new(), Vec::new());
     let reads = async {
         while finished.len() < TEXTS {
@@ -1373,4 +1385,54 @@ async fn a_page_that_reads_late_gets_everything_once_and_in_order() {
         }
     };
     timeout(PATIENCE, reads).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_page_that_reads_late_gets_nothing_from_after_it_was_signed_out() {
+    // Together more than a connection can hold.
+    const TEXTS: usize = 50;
+    const LENGTH: usize = 400_000;
+    let stage = Stage::with(&[CHECKS]).await;
+    let tower = stage.stand("Tower", 1).await;
+    let alex = Busy::new(&stage, &stage.alex, &tower).await;
+    let session = &alex.names["session"];
+    let laptop = Browser::new(&stage.server, "laptop");
+    done(laptop.sign_in("Alex", PASSWORD).await).await;
+    let mut late = laptop
+        .get(&format!("/sessions/{session}/entries?after=0"))
+        .await;
+    assert_eq!(late.status(), StatusCode::OK);
+    let write = async |when: &str| {
+        for number in 0..TEXTS {
+            let (id, text) = (format!("{when} {number}"), "a".repeat(LENGTH));
+            alex.daemon.say(json!({
+                "session": session, "n": next_number(), "type": "text", "id": id, "text": text
+            }));
+            // Saving all of them can take a busy computer longer than one wait.
+            if number % 10 == 9 {
+                let saved = format!(
+                    "SELECT count(*)::text FROM session_entries
+                     WHERE session_id = '{session}' AND entry->>'id' = '{id}'"
+                );
+                stage.until(&saved, "1").await;
+            }
+        }
+    };
+    write("before").await;
+    done(laptop.post("/sign-out", Value::Null).await).await;
+    write("after").await;
+    sleep(STUCK).await;
+
+    // Only what was on its way.
+    let mut said = Vec::new();
+    let reads = async {
+        while let Some(more) = late.chunk().await.unwrap() {
+            said.extend(more);
+        }
+    };
+    timeout(PATIENCE, reads).await.expect("it goes on");
+    let said = String::from_utf8(said).unwrap();
+    assert!(said.contains(r#""before 0""#));
+    assert!(!said.contains(&format!(r#""before {}""#, TEXTS - 1)));
+    assert!(!said.contains(r#""after "#));
 }

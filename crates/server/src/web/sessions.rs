@@ -7,7 +7,6 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -24,7 +23,7 @@ use crate::{
     comeback,
     devices::Devices,
     identity::SignedIn,
-    lasting::Lasting,
+    lasting::{Lasting, until_lost},
     next_model::Choice,
     prompt_files::PromptFiles,
     repositories::Repository,
@@ -483,7 +482,8 @@ pub async fn follow(
 ) -> Result<Response, Problem> {
     let lines = sessions.follow(&by, id, position.after).await?;
     let lines = lines.ok_or(Problem::NOT_FOUND)?;
-    Ok(as_they_happen(
-        lines.take_until(Box::pin(lasting.signed_out(by))),
-    ))
+    Ok(as_they_happen(until_lost(lines, async {
+        lasting.signed_out(by).await;
+        None
+    })))
 }
