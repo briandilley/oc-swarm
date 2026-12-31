@@ -18,6 +18,8 @@ write something of its own below. Hidden characters show as their number, as on 
 changed rule, and it is saved before the agent gets it. The message names a person only if theirs was that one. The button only has an ID of ours, and
 the server looks up the rest: whether it was in the right channel, and whether whoever clicked may still talk to the bot and allow commands. People who only look at a public channel may see the buttons too.
 
+**Only the server calls people.** What an agent writes never does, neither one person nor everyone. Otherwise one that was tricked could call people again and again, or write that someone allowed something.
+
 **Only the owner may answer at first.** They can let each person or channel that they added do it too. Giving work and allowing commands are apart, because the first is what a bot is for, and the second is what holds it back.
 
 **After a day without an answer, it is refused.** Otherwise a few forgotten questions would hold every place that its owner has.
