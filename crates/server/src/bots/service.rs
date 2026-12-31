@@ -209,7 +209,6 @@ pub struct Click {
     pub button: Button,
     pub about: Uuid,
     /// Something of the service, for answering only them.
-    #[expect(dead_code, reason = "Slack needs none, but Discord does")]
     pub token: Option<String>,
 }
 

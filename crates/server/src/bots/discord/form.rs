@@ -26,6 +26,9 @@ const AS_FILE: &str = "\n-# The whole answer is in the file.";
 /// Neither shows what a link leads to, nor asks its server for that.
 const NO_PREVIEWS: u64 = 1 << 2;
 
+/// Only one person sees it.
+const ONLY_FOR_ONE: u64 = 1 << 6;
+
 /// A message with the file that belongs to it, if there is one.
 pub struct Written {
     pub fields: Value,
@@ -38,6 +41,13 @@ fn fields(text: &str, calls: &[&str], buttons: Value) -> Value {
     json!({
         "content": text, "components": buttons, "flags": NO_PREVIEWS,
         "allowed_mentions": { "parse": [], "users": calls, "replied_user": false },
+    })
+}
+
+/// Something that only one person reads.
+pub fn whisper(text: &str) -> Value {
+    json!({
+        "content": escape(text), "flags": ONLY_FOR_ONE, "allowed_mentions": { "parse": [] },
     })
 }
 
