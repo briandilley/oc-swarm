@@ -251,8 +251,10 @@ using OpenCode on personal computers and a shared pool of machines. See the
   a service. The owner selects one port and explicitly opens a preview or
   starts a forward.
 - At launch, let the sandbox owner open a private browser preview from
-  OpenCode or web settings. Require platform authentication and isolate
+  OpenCode or web settings, and see it next to a session's conversation on the web page. Require platform authentication and isolate
   preview content from the platform's settings and administrative pages.
+- Let the owner share one port with a link. Only people who are signed in to the platform and have it can open a preview, and they get
+  nothing else of the sandbox. It ends when the owner stops sharing, and after 7 days.
 - Also support explicit TCP forwarding from a sandbox service to a loopback
   port on the owner's device. Keep sandbox services off the LAN.
 - Opening a port covers whatever listens on it in that sandbox, so a

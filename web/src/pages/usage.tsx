@@ -67,7 +67,7 @@ const add = (all: Used[]): Used =>
 
 /** Dates have no time, so they are the same everywhere. */
 const DAY = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: "UTC" })
-const dayLabel = (day: string) => DAY.format(new Date(`${day}T00:00:00Z`))
+export const dayLabel = (day: string) => DAY.format(new Date(`${day}T00:00:00Z`))
 
 function daysBetween(from: string, to: string) {
   const days: string[] = []

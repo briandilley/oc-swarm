@@ -122,7 +122,8 @@ Under **What agents may do**, you choose between:
 | **Open pull requests** | Each thread can push one branch of its own in each repository, such as `swarm/fix-the-total-3f2a1c`. It can't push to others, delete any, add tags or merge. The bot starts out like this |
 | **Only read** | Agents can look at the code, and change only their copy |
 
-A change counts at once, also for threads that are at work. Only a push or a merge that is already on its way to GitHub still gets there.
+A change counts at once, also for threads that are at work. Only a push that is already on its way to GitHub still gets there. If GitHub is just merging something, saving waits until that is over, for a few
+seconds.
 
 - **Pull requests** come from the app and begin as drafts, with a link to the thread. In a public repository they only say that they came from Slack, because the link has the name of your workspace. On GitHub's free plans, private repositories have no drafts, so there they are
   ordinary ones. If someone writes in the thread again, the agent goes on with the same branch and pull request, also after its sandbox was deleted.
@@ -223,7 +224,8 @@ flowchart TD
 - **A day** begins at midnight in the time zone of your server.
 - Deleting a thread's sandbox gives nothing back. Another limit counts at once.
 
-Below each channel that is on, the page shows what it has used today.
+Below each channel that is on, the page shows what it used on the last day that is over everywhere in the world. Today's number would tell
+administrators when people work, so only the channel itself hears that its limit is nearly used up.
 
 ## Give a channel its own settings
 

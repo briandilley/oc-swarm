@@ -7,13 +7,16 @@ use std::{
 };
 
 use serde_json::Value;
+use sqlx::{Postgres, Transaction};
 use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::{
     Bot, Place, SlackBot,
     code::{Code, GITHUB_PROBLEM, NOT_IN_A_THREAD, Work, why_not},
-    note, text,
+    note,
+    questions::{NOT_CHOSEN, may},
+    text,
 };
 use crate::{
     github::{
@@ -274,6 +277,33 @@ impl SlackBot {
         Ok(if may { Ok(question) } else { Err(MAY_NOT) })
     }
 
+    /// Keeps what administrators chose for a channel and a repository as it is, until this is dropped.
+    /// So once they have saved a change, nothing is merged against it any more. The order is that of
+    /// whoever removes the bot.
+    async fn hold_choices(
+        &self,
+        channel: &str,
+        repository: i64,
+    ) -> sqlx::Result<Transaction<'static, Postgres>> {
+        let mut change = self.pool.begin().await?;
+        // Its own settings only change together with this lock. Someone who joins can still be noted.
+        sqlx::query("SELECT 1 FROM slack_channels WHERE id = $1 FOR KEY SHARE")
+            .bind(channel)
+            .execute(&mut *change)
+            .await?;
+        sqlx::query(
+            "SELECT 1 FROM slack_repositories WHERE channel = $1 AND id = $2 FOR KEY SHARE",
+        )
+        .bind(channel)
+        .bind(repository)
+        .execute(&mut *change)
+        .await?;
+        sqlx::query("SELECT 1 FROM slack_bot FOR SHARE")
+            .execute(&mut *change)
+            .await?;
+        Ok(change)
+    }
+
     /// Someone pressed a button of a question about a merge.
     pub(super) async fn decided(
         &self,
@@ -298,7 +328,7 @@ impl SlackBot {
             Err(why) => return self.whisper(channel, thread, by, why).await,
         };
         let how = if yes {
-            match self.merge(id, channel, &question).await? {
+            match self.merge(id, channel, by, &question).await? {
                 Ok(what) => format!("{what} <@{by}> allowed it."),
                 Err(NotMerged::Refused(why)) => {
                     let why = text::escape(&why);
@@ -363,6 +393,7 @@ impl SlackBot {
         &self,
         id: Uuid,
         channel: &str,
+        by: &str,
         question: &Question,
     ) -> anyhow::Result<Result<String, NotMerged>> {
         let number = question.pull_request;
@@ -395,7 +426,12 @@ impl SlackBot {
             if turn > 1 {
                 sleep(BETWEEN_TRIES).await;
             }
-            // An administrator may have taken it back meanwhile.
+            // An administrator may have taken it back meanwhile, and can't during the next try.
+            let _held = self.hold_choices(channel, question.repository).await?;
+            let rules = self.rules_in(channel).await?;
+            if !rules.is_some_and(|rules| may(rules.allow_for.as_deref(), by)) {
+                return refused(NOT_CHOSEN);
+            }
             if let Err(why) = self.question(id, channel).await? {
                 return refused(why);
             }

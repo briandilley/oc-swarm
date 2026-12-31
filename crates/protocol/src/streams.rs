@@ -7,7 +7,10 @@ use std::{
     future::poll_fn,
     io,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
     task::{Context, Poll},
 };
 
@@ -18,7 +21,7 @@ use tokio::{
     io::{
         AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter, ReadBuf, copy, join, split,
     },
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::JoinSet,
 };
 use tokio_util::{
@@ -34,6 +37,10 @@ use crate::{LARGEST_MESSAGE, lists, v1::HelperReply};
 const WINDOW: usize = 256 * 1024;
 /// Shared by streams that turn out to be fast.
 const MORE: usize = 16 * 1024 * 1024;
+/// How much of a tunnel may wait before its reader should pause.
+const MOST_ARRIVED: usize = 4 * LARGEST_MESSAGE;
+/// What each piece takes besides its bytes, or many small ones would hardly count.
+const PIECE: usize = 128;
 
 /// Closing it, or dropping it early, tells the other side.
 pub struct Stream {
@@ -228,21 +235,61 @@ pub async fn pass_answer(
 
 /// A connection whose bytes travel inside other messages.
 pub struct Tunnel {
-    /// Where to put the bytes that arrive. This never waits, so that the messages
-    /// around them keep flowing. Each stream's own limit keeps it short.
-    pub arrived: mpsc::UnboundedSender<Bytes>,
+    pub arrived: Arrived,
     /// The bytes to send.
     pub leaving: mpsc::Receiver<Bytes>,
 }
 
+/// Where to put the bytes that arrive in a tunnel.
+pub struct Arrived {
+    pieces: mpsc::UnboundedSender<Bytes>,
+    waiting: Arc<Waiting>,
+}
+
+/// What nobody has taken out yet.
+#[derive(Default)]
+struct Waiting {
+    bytes: AtomicUsize,
+    taken: Notify,
+}
+
+impl Arrived {
+    /// Never waits, so that the messages around the tunnel keep flowing.
+    pub fn send(&self, bytes: Bytes) {
+        self.waiting.bytes.fetch_add(PIECE + bytes.len(), Relaxed);
+        // Fails once the connection is ending anyway.
+        let _ = self.pieces.send(bytes);
+    }
+
+    /// Whether so much waits that its reader should pause until some of it is taken. The streams may only
+    /// take it once they have sent something. So only one side can pause, and the other one has to
+    /// read on even while it can't send itself. Otherwise both would wait for each other.
+    pub fn is_full(&self) -> bool {
+        self.waiting.bytes.load(Relaxed) > MOST_ARRIVED
+    }
+
+    /// Waits until something is taken. Only for one reader at a time.
+    pub async fn taken(&self) {
+        self.waiting.taken.notified().await;
+    }
+}
+
 impl Tunnel {
     pub fn new() -> (Self, impl AsyncRead + AsyncWrite + Unpin + Send) {
-        let (arrived, mut incoming) = mpsc::unbounded_channel::<Bytes>();
+        let (pieces, mut incoming) = mpsc::unbounded_channel::<Bytes>();
+        let waiting = Arc::<Waiting>::default();
+        let arrived = Arrived {
+            pieces,
+            waiting: waiting.clone(),
+        };
         let (outgoing, leaving) = mpsc::channel(4);
         let incoming = stream::poll_fn(move |cx| {
-            incoming
-                .poll_recv(cx)
-                .map(|next| next.map(Ok::<_, io::Error>))
+            incoming.poll_recv(cx).map(|next| {
+                let bytes = next?;
+                waiting.bytes.fetch_sub(PIECE + bytes.len(), Relaxed);
+                waiting.taken.notify_one();
+                Some(Ok::<_, io::Error>(bytes))
+            })
         });
         let reader = StreamReader::new(incoming);
         let closed = |_| io::Error::from(io::ErrorKind::BrokenPipe);
@@ -273,8 +320,10 @@ pub async fn read<M: Message + Default + 'static>(
     }
     let mut bytes = vec![0; length];
     from.read_exact(&mut bytes).await?;
-    // Here, so that no reader can forget it. Nothing else that comes from a sandbox has lists.
-    if TypeId::of::<M>() == TypeId::of::<HelperReply>() && !lists::are_short(&bytes) {
+    // Here, so that no reader can forget it. Nothing else that comes in streams from outside has lists.
+    if TypeId::of::<M>() == TypeId::of::<HelperReply>()
+        && !lists::are_short(&bytes, lists::OF_A_HELPER)
+    {
         return Err(io::ErrorKind::InvalidData.into());
     }
     M::decode(bytes.as_slice()).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
@@ -353,7 +402,7 @@ mod tests {
         for (mut from, to) in [(near.leaving, far.arrived), (far.leaving, near.arrived)] {
             tokio::spawn(async move {
                 while let Some(bytes) = from.recv().await {
-                    to.send(bytes).unwrap();
+                    to.send(bytes);
                 }
             });
         }
@@ -379,6 +428,30 @@ mod tests {
         timeout(Duration::from_secs(20), all.join_all())
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_says_when_too_much_waits_in_it() {
+        for piece in [Bytes::new(), vec![7; 1000].into()] {
+            let (Tunnel { arrived, .. }, mut io) = Tunnel::new();
+            let most = MOST_ARRIVED / (PIECE + piece.len());
+            for _ in 0..most {
+                arrived.send(piece.clone());
+            }
+            assert!(!arrived.is_full());
+            arrived.send(piece.clone());
+            assert!(arrived.is_full());
+            let nobody_reads = timeout(Duration::from_millis(100), arrived.taken()).await;
+            assert!(nobody_reads.is_err());
+            arrived.send(vec![7; 1000].into());
+            let mut bytes = [0; 1000];
+            tokio::join!(arrived.taken(), async {
+                io.read_exact(&mut bytes).await.unwrap()
+            });
+            while arrived.is_full() {
+                io.read_exact(&mut bytes).await.unwrap();
+            }
+        }
     }
 
     #[tokio::test]

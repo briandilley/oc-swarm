@@ -1,7 +1,7 @@
 # A bot in Slack
 
 30 December 2026 · **Agreed. All [5 steps](#in-which-order) are built,** see the [guide](../guide/slack.md),
-ADRs [0077](../adr/0077-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md), [0079](../adr/0079-people-in-slack-answer-what-its-agents-ask.md),
+ADRs [0081](../adr/0081-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md), [0079](../adr/0079-people-in-slack-answer-what-its-agents-ask.md),
 [0080](../adr/0080-the-server-passes-on-git-for-the-bot-in-slack.md),
 [0074](../adr/0074-usage-limits-the-bot-in-slack.md) and [0078](../adr/0078-the-server-merges-for-the-bot-in-slack.md) · [Requirements](../requirements.md) ·
 [Architecture](../architecture.md)

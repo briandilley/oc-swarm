@@ -47,7 +47,9 @@ pub struct Chosen {
     ai_connection_id: Option<Uuid>,
     /// Empty if it uses the bot's.
     model: String,
-    /// What it used today.
+    /// The last day that is over in every time zone, and what it used then. Administrators would learn
+    /// from today's when people work.
+    day: String,
     tokens: i64,
 }
 
@@ -80,8 +82,15 @@ impl SlackBot {
     /// How a channel is set up.
     pub(super) async fn chosen_in(&self, channel: &str) -> sqlx::Result<Option<Chosen>> {
         let chosen: Option<Chosen> = sqlx::query_as(
-            "SELECT ai_connection_id, coalesce(model, '') AS model, tokens
-             FROM slack_today LEFT JOIN slack_settings USING (channel) WHERE channel = $1",
+            "SELECT ai_connection_id, coalesce(model, '') AS model, day::text AS day,
+                 least(coalesce((SELECT tokens FROM slack_spent p
+                     WHERE p.channel = c.id AND p.day = d.day), 0) + coalesce((
+                     SELECT sum(input + output + reasoning + cache_read + cache_write)
+                     FROM usage u JOIN slack_threads t ON t.session_id = u.session_id
+                     WHERE t.channel = c.id AND u.day = d.day), 0), 1000000000000000)::bigint AS tokens
+             FROM slack_channels c
+                 CROSS JOIN (SELECT (now() AT TIME ZONE 'Etc/GMT+12')::date - 1 AS day) d
+                 LEFT JOIN slack_settings s ON s.channel = c.id WHERE c.id = $1",
         )
         .bind(channel)
         .fetch_optional(&self.pool)

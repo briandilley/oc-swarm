@@ -11,8 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bollard::{API_DEFAULT_VERSION, Docker as Api};
-use support::{IMAGE, helpers, spec};
+use bollard::{API_DEFAULT_VERSION, Docker as Api, query_parameters::InspectContainerOptions};
+use support::{Helper, IMAGE, helpers, spec};
 use swarm_protocol::v1::NetworkKind;
 use swarm_worker::{
     backend::{Backend, Failure, NormalNetwork, Spec},
@@ -22,6 +22,7 @@ use tempfile::TempDir;
 use tokio::{process::Command, time::sleep};
 
 const OWN: &str = "docker:29-dind";
+const DATA: &str = "data";
 
 struct OwnDocker {
     name: String,
@@ -46,7 +47,10 @@ impl OwnDocker {
         let at = own.folder.path().to_str().unwrap();
         // The test isn't root, so its group may use it.
         let group = fs::metadata(at).unwrap().gid().to_string();
-        let shared = format!("{at}:/own");
+        // At the same path, so that its Docker names files as they are found here.
+        let shared = format!("{at}:{at}");
+        let socket = format!("unix://{at}/docker.sock");
+        let settings = format!("{at}/daemon.json");
         run(
             "docker",
             &[
@@ -60,18 +64,23 @@ impl OwnDocker {
                 OWN,
                 "dockerd",
                 "-H",
-                "unix:///own/docker.sock",
+                &socket,
                 "-G",
                 &group,
                 "--config-file",
-                "/own/daemon.json",
+                &settings,
             ],
         )
         .await;
         own.wait().await;
-        let load = format!("docker save {IMAGE} | docker -H unix://{at}/docker.sock load");
-        run("sh", &["-c", &load]).await;
+        own.load().await;
         own
+    }
+
+    async fn load(&self) {
+        let socket = self.socket();
+        let load = format!("docker save {IMAGE} | docker -H unix://{socket} load");
+        run("sh", &["-c", &load]).await;
     }
 
     fn set(&self, settings: &str) {
@@ -110,6 +119,11 @@ impl OwnDocker {
 impl Drop for OwnDocker {
     fn drop(&mut self) {
         let remove = ["rm", "-f", "-v", &self.name];
+        let _ = std::process::Command::new("docker").args(remove).output();
+        // Files in there can belong to root.
+        let shared = format!("{0}:{0}", self.folder.path().display());
+        let data = self.folder.path().join(DATA).display().to_string();
+        let remove = ["run", "--rm", "-v", &shared, IMAGE, "rm", "-rf", &data];
         let _ = std::process::Command::new("docker").args(remove).output();
     }
 }
@@ -197,9 +211,12 @@ async fn cleared_firewall_rules_are_noticed_while_someone_relies_on_them() {
         .checking_every(Duration::from_secs(2));
     docker.create(&normal()).await.unwrap();
     let checks = async || {
-        let made = "docker -H unix:///own/docker.sock events --since 1h --until 0s \
-             --filter event=create --filter label=swarm.check | wc -l";
-        own.inside(made).await.parse::<u32>().unwrap()
+        let made = format!(
+            "docker -H unix://{} events --since 1h --until 0s \
+             --filter event=create --filter label=swarm.check | wc -l",
+            own.socket()
+        );
+        own.inside(&made).await.parse::<u32>().unwrap()
     };
     // Nobody sees that it checks again, or that it can't.
     let undisturbed = async |time: Duration| {
@@ -251,4 +268,54 @@ async fn the_worker_warns_about_a_servers_own_credentials() {
     assert_eq!(found.problem, None);
     let warning = found.warning.unwrap();
     assert!(warning.contains("rented server"), "{warning}");
+}
+
+/// As a service on Linux, the worker sees Docker's own folder, and so what root in a container writes
+/// to these files while it runs. Docker itself doesn't count them.
+#[tokio::test]
+#[ignore = "starts a Docker of its own, which needs a privileged container"]
+async fn the_hosts_files_count_while_their_container_runs() {
+    const MB: u64 = 1_000_000;
+    let own = OwnDocker::start(RIGHT).await;
+    let data = own.folder.path().join(DATA).display().to_string();
+    own.set(&format!(
+        r#"{{ "live-restore": true, "data-root": "{data}" }}"#
+    ));
+    own.restart().await;
+    own.load().await;
+    let docker = Docker::new("own", helpers()).at(own.api());
+    assert_eq!(finds(&docker).await.problem, None);
+    let sandbox = Spec {
+        root: true,
+        root_anyway: true,
+        ..normal()
+    };
+    let id = &sandbox.id;
+    docker.create(&sandbox).await.unwrap();
+    let helper = Helper::connect(&docker, id).await;
+    let used = async || docker.disk_use().await.unwrap()[id];
+    let fill = "for f in hosts hostname resolv.conf; do
+        head -c 20000000 /dev/zero >> /etc/$f || echo refused; done";
+    assert_eq!(helper.shell(fill).await, (String::new(), String::new(), 0));
+    // This test isn't root, so it doesn't see them yet, like a worker on a Mac.
+    assert!(used().await < 20 * MB);
+
+    own.inside(&format!(
+        "chmod o+x {data} {data}/containers {data}/containers/*"
+    ))
+    .await;
+    assert!((60 * MB..80 * MB).contains(&used().await));
+    // Room that nobody takes doesn't count, and neither does what is gone.
+    let grow = "truncate -s 1000G /etc/hosts";
+    assert_eq!(helper.shell(grow).await.2, 0);
+    assert!((60 * MB..80 * MB).contains(&used().await));
+    let empty = "for f in hosts hostname resolv.conf; do : > /etc/$f; done";
+    assert_eq!(helper.shell(empty).await.2, 0);
+    assert!(used().await < 20 * MB);
+
+    let name = format!("swarm-{id}");
+    let api = own.api();
+    let found = api.inspect_container(&name, None::<InspectContainerOptions>);
+    let state = found.await.unwrap().state.unwrap();
+    assert_eq!(state.running, Some(true));
 }

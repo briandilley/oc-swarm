@@ -428,6 +428,12 @@ async fn two_people_use_their_own_accounts_on_the_same_host() {
     let shown = riley.json(&riley_session).await;
     assert_eq!(shown["stoppedBecause"], Value::Null);
 
+    // The conversation gets too long, so its agent goes on with a summary.
+    for text in ["full, From Riley", "After the summary, Riley"] {
+        place.prompt(riley, &riley_session, text).await;
+        place.hears(riley, &riley_session, text).await;
+    }
+
     // Each login is only in its owner's daemon, and nothing knows whose accounts these are.
     let logins = format!("grep -rl {SECRET} /home /tmp /root /etc /run /var 2>/dev/null; true");
     let logins = place.in_daemons(&logins).await;
@@ -471,7 +477,7 @@ async fn two_people_use_their_own_accounts_on_the_same_host() {
     // Each request had the login of the owner of its session.
     let seen = openai.seen().await;
     let asked = seen["requests"].as_array().unwrap().iter();
-    let (mut counts, mut told) = ([0, 0], [false, false]);
+    let (mut counts, mut goes_on) = ([0, 0], [false, false]);
     for request in asked.filter(|one| one["path"] == "/v1/responses") {
         let body = request["body"].as_str().unwrap();
         let (count, own, other) = match request["sub"].as_str().unwrap() {
@@ -480,9 +486,14 @@ async fn two_people_use_their_own_accounts_on_the_same_host() {
         };
         assert!(body.contains(own) && !body.contains(other), "{body}");
         counts[count] += 1;
-        told[count] |= body.contains("working in OpenCode Swarm");
+        // From the first one on. Those for titles have no tools, and a summary isn't about that.
+        let sums_up = body.contains("You MUST summarize the conversation");
+        if body.contains("additional_tools") && !sums_up {
+            assert!(body.contains("working in OpenCode Swarm"), "{body}");
+            goes_on[count] |= body.contains("<conversation-checkpoint>");
+        }
     }
-    assert_eq!(told, [true, true]);
+    assert_eq!(goes_on, [false, true]);
     assert!(counts[0] >= 3 && counts[1] >= 6, "{counts:?}");
     for (what, text) in place.everywhere().await {
         for secret in [SECRET, ACCOUNT] {

@@ -12,12 +12,12 @@ impl Place {
         done(self.home.alex.send(Method::PUT, path, body).await).await;
     }
 
-    async fn told(&self, session: &str) -> Value {
+    pub(super) async fn told(&self, session: &str) -> Value {
         self.home.riley.json(&format!("{session}/told")).await
     }
 
     /// What comes before the conversation in the last question of an agent.
-    fn last_instructions(&self) -> String {
+    pub(super) fn last_instructions(&self) -> String {
         let question: Value = serde_json::from_str(&self.last_question()).unwrap();
         let first = &question["messages"][0];
         assert_eq!(first["role"], "system");
@@ -29,6 +29,17 @@ impl Place {
                 parts.collect::<Vec<_>>().join("\n\n")
             }
         }
+    }
+
+    /// Fills the conversation, so that the agent goes on with a summary of it.
+    pub(super) async fn sum_up(&self, session: &str) {
+        for prompt in ["full: Enough", "say: After the summary"] {
+            let before = personal::latest_in(self, session).await;
+            self.prompt(session, prompt).await;
+            turn(self, session, before).await;
+        }
+        let question = self.last_question();
+        assert!(question.contains("<conversation-checkpoint>"), "{question}");
     }
 }
 
@@ -122,6 +133,48 @@ async fn agents_know_where_they_work() {
         let question = place.last_question();
         assert_eq!(question.matches(NOW).count(), 2, "{question}");
         assert_eq!(place.last_instructions(), instructions);
+    }
+}
+
+#[tokio::test]
+async fn the_text_is_right_without_root_and_in_a_shared_sandbox() {
+    let place = Place::new().await;
+    let network = json!({ "network": "proxy", "publicInternet": true });
+    let change = json!({ "root": "off", "network": network });
+    let settings = &place.home.settings;
+    done(place.home.alex.patch(settings, change).await).await;
+    let sandbox = place.home.set_up_machine().await;
+    let session = place.start_in(&sandbox, "say: Hello", json!({})).await;
+    turn(&place, &session, 0).await;
+    assert_ne!(place.home.inside(&sandbox, "id -u").await, "0");
+    let told = place.told(&session).await["told"].take();
+    let told = told.as_str().unwrap();
+    for expected in [
+        "You aren't root here, so install into your home folder. Look first",
+        "What you install stays until the user resets the sandbox.",
+        "**Network:** You can reach the internet.\n",
+    ] {
+        assert!(told.contains(expected), "{expected}: {told}");
+    }
+    assert!(place.last_instructions().contains(told));
+
+    // A machine's own text counts for every new session there, each with its own folder.
+    let own = Some("Greet the bears in {folder}.");
+    place.set_text(&format!("{settings}/agent-text"), own).await;
+    for _ in 0..2 {
+        let session = place.start_in(&sandbox, "shell: pwd\nsay: Hello", json!({}));
+        let session = session.await;
+        let entries = allowed_turn(&place, &session, 0).await;
+        let told = place.told(&session).await["told"].take();
+        let told = told.as_str().unwrap();
+        let folder = told.strip_prefix("Greet the bears in ").unwrap();
+        let folder = folder.strip_suffix('.').unwrap();
+        let output = of(&entries, "result")[0]["text"].as_str().unwrap();
+        assert!(
+            output.lines().any(|line| line == folder),
+            "{told}: {output}"
+        );
+        assert!(place.last_instructions().contains(told));
     }
 }
 

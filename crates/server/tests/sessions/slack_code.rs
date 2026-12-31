@@ -488,7 +488,17 @@ async fn a_yes_merges_if_github_and_the_administrator_still_allow_it() {
     github.lock().rules = vec![json!({ "type": "required_linear_history" })];
     github.lock().pull_requests[0]["draft"] = true.into();
     github.lock().refusals = vec![not_yet];
+    github.lock().merge_takes = Duration::from_secs(4);
+    github.lock().is_merging = false;
     press(&bot, &thread, "Merge").await;
+    while !github.lock().is_merging {
+        sleep(Duration::from_millis(50)).await;
+    }
+    // Once this is saved, nothing is merged any more. So it waits for what is under way.
+    assert!(!is_merged());
+    bot.code("pull_requests").await;
+    assert!(is_merged());
+    bot.code("merge").await;
     let by = format!("{MERGED} <@UALEX> allowed it.");
     bot.slack.wait_for_state(GENERAL, &thread, &by).await;
     assert!(is_merged());

@@ -69,6 +69,9 @@ const NOBODY_CAN: &str = "Nobody can allow this in Slack.";
 const REFUSED: &str = "Someone in the Slack thread refused this.";
 const NOBODY_DID: &str = "Nobody in the Slack thread answered this for a day.";
 
+pub(super) const NOT_CHOSEN: &str =
+    "Only people whom an administrator of the swarm chose can answer this.";
+
 pub(super) fn may(who: Option<&[String]>, one: &str) -> bool {
     who.is_none_or(|all| all.iter().any(|id| id == one))
 }
@@ -522,7 +525,7 @@ impl SlackBot {
         by: &str,
     ) -> Option<&'static str> {
         if !may(rules.allow_for.as_deref(), by) {
-            return Some("Only people whom an administrator of the swarm chose can answer this.");
+            return Some(NOT_CHOSEN);
         }
         // Whoever only looks at a public channel may see the buttons too, and a guest may just have
         // joined.

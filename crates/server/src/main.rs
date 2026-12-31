@@ -63,6 +63,7 @@ mod sessions;
 mod settings;
 mod setups;
 mod shared_calls;
+mod shared_previews;
 mod sharing;
 mod sign_in_provider;
 mod site;

@@ -4,6 +4,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use aws_lc_rs::{
@@ -21,7 +22,7 @@ use axum::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, task::JoinSet};
+use tokio::{net::TcpListener, task::JoinSet, time::sleep};
 use url::Url;
 
 use super::git::GitHost;
@@ -57,6 +58,9 @@ pub struct Known {
     pub rules: Vec<Value>,
     /// What it says to the next tries to merge, instead of doing it.
     pub refusals: Vec<(StatusCode, &'static str)>,
+    /// How long it takes to merge, and whether it has begun with that.
+    pub merge_takes: Duration,
+    pub is_merging: bool,
     /// Whether it can't show any pull request.
     pub is_away: bool,
 }
@@ -379,19 +383,25 @@ async fn merge(
     headers: HeaderMap,
     Json(ask): Json<Value>,
 ) -> Response {
+    let takes = {
+        let mut known = shared.lock();
+        if !known.may(
+            bearer(&headers),
+            &format!("{owner}/{name}"),
+            "contents",
+            "write",
+        ) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        if !known.refusals.is_empty() {
+            let (status, why) = known.refusals.remove(0);
+            return (status, Json(json!({ "message": why }))).into_response();
+        }
+        known.is_merging = true;
+        known.merge_takes
+    };
+    sleep(takes).await;
     let mut known = shared.lock();
-    if !known.may(
-        bearer(&headers),
-        &format!("{owner}/{name}"),
-        "contents",
-        "write",
-    ) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    if !known.refusals.is_empty() {
-        let (status, why) = known.refusals.remove(0);
-        return (status, Json(json!({ "message": why }))).into_response();
-    }
     let one = &mut known.pull_requests[number - 1];
     if one["draft"] == true {
         let why = json!({ "message": "Pull Request is still a draft" });

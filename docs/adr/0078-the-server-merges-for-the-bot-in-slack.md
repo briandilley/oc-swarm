@@ -18,7 +18,8 @@ a merge. Those who can allow commands can answer. The question comes from the se
 from the server.
 
 **The server looks at the settings again right before each try.** Ending a draft takes a moment, and GitHub refuses until it has looked at the pull request again. An
-administrator can take the permission back until then.
+administrator can take the permission back until then. During a try, the server holds the rows with the settings, so saving a change waits for GitHub's answer, 15 seconds
+at most. Once it is saved, nothing is merged against it.
 
 **GitHub's rules decide the rest.** Reviews and checks are set up there already, and the bot's app follows them like anyone. We don't look at checks ourselves, because
 we can't know which ones matter. The server only reads which ways to merge the rules allow, because GitHub refuses the others. Whoever presses the button may not have read the code, or may have no access
