@@ -22,6 +22,7 @@ use crate::{
     identity::SignedIn,
     limits::AgentSize,
     live::Update,
+    long_work,
     name::Name,
     next_model::{self, Choice},
     own_usage::{self, SessionUsage},
@@ -664,6 +665,7 @@ impl Sessions {
         if matches!(answer, Answer::Session) {
             shared_calls::allow_for_session(&mut change, id, question).await?;
         }
+        long_work::begin_anew(&mut change, id).await?;
         usage::wait(&mut change, id).await?;
         change.commit().await?;
         self.agents.check_shared_calls(id);
@@ -1321,6 +1323,11 @@ async fn add_prompt(
     .bind(session)
     .execute(&mut *change)
     .await?;
+    match new.author {
+        Author::Owner => long_work::begin_anew(change, session).await?,
+        // They may not know yet how long it has worked.
+        Author::LocalAgent | Author::Agent(_) => {}
+    }
     let sender = match &new.author {
         Author::Agent(from) => Some(&from.title),
         Author::Owner | Author::LocalAgent => None,

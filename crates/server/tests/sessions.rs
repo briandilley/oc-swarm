@@ -15,6 +15,8 @@ mod directly;
 mod files;
 #[path = "sessions/isolation.rs"]
 mod isolation;
+#[path = "sessions/long_work.rs"]
+mod long_work;
 #[path = "sessions/models.rs"]
 mod models;
 #[path = "sessions/notifications.rs"]

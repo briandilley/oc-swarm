@@ -193,6 +193,13 @@ impl Live {
         self.everything.subscribe()
     }
 
+    /// Sessions that can't go on until it is their turn at a shared model.
+    pub fn in_line(&self) -> Vec<Uuid> {
+        let all = self.lock();
+        let waiting = all.iter().filter(|(_, live)| live.place().place > 0);
+        waiting.map(|(session, _)| *session).collect()
+    }
+
     /// Leaves everyone who follows a session. Delete it first.
     pub fn forget(&self, session: Uuid) {
         self.lock().remove(&session);

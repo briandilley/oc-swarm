@@ -32,6 +32,7 @@ mod line;
 mod listen;
 mod live;
 mod logins;
+mod long_work;
 mod model_request;
 mod model_server;
 mod model_use;
@@ -302,6 +303,7 @@ async fn main() -> anyhow::Result<()> {
     let app = web::router(database.clone(), identity, hosts, parts, vault, address)?;
     let (delegations, asked_by_agents) = (app.delegations, app.asked_by_agents);
     let phones = app.phones;
+    let long_work = app.long_work;
     let prepared = tokio::spawn(async move {
         let own = prepare.await?;
         if let (Some(socket), Some(own)) = (settings.builder, own) {
@@ -315,6 +317,7 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(keep_up);
         tokio::spawn(delegations.clone().answer_agents(asked_by_agents));
         tokio::spawn(delegations.look_after());
+        tokio::spawn(long_work.count());
         tokio::spawn(versions.look_daily());
         tokio::spawn(prompt_files.look_after());
         phones.map(tokio::spawn);

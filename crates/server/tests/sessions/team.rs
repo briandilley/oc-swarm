@@ -31,7 +31,12 @@ async fn does(place: &Place, session: &str, steps: &str) -> Vec<String> {
 
 impl Place {
     /// Approves a plan whose agents are ready, and returns it and their sessions.
-    async fn team(&self, laptop: &Laptop, tasks: Value, messages: i32) -> (String, Vec<String>) {
+    pub(super) async fn team(
+        &self,
+        laptop: &Laptop,
+        tasks: Value,
+        messages: i32,
+    ) -> (String, Vec<String>) {
         let count = tasks.as_array().unwrap().len();
         let plan = self.propose(laptop, tasks).await;
         let approval = json!({ "version": 1, "hours": 4, "messages": messages });

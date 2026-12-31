@@ -68,6 +68,7 @@ use crate::{
     hosts::Hosts,
     identity::Identity,
     lasting::Lasting,
+    long_work::LongWork,
     model_server,
     models::Models,
     opened::OpenedPorts,
@@ -151,6 +152,7 @@ pub struct Apps {
     pub swarm: Router,
     /// Needs someone to look after them.
     pub delegations: Delegations,
+    pub long_work: LongWork,
     pub asked_by_agents: mpsc::Receiver<team::Request>,
     pub previews: Vec<Router>,
     /// Answers the OpenCodes that serve phones and looks after them, if there are any.
@@ -228,6 +230,7 @@ pub fn router(
         clones.clone(),
     );
     let delegations = Delegations::new(database.pool.clone(), sessions.clone());
+    let long_work = LongWork::new(database.pool.clone(), hosts.clone(), agents.live().clone());
     let app = App {
         notifications: Notifications::new(database.pool.clone(), vault.clone())?,
         previews: previews.clone(),
@@ -350,6 +353,7 @@ pub fn router(
         return Ok(Apps {
             swarm: previews::by_host(swarm, &previews, second),
             delegations,
+            long_work,
             asked_by_agents,
             previews: Vec::new(),
             phones: open_codes,
@@ -361,6 +365,7 @@ pub fn router(
     let apps = Apps {
         swarm,
         delegations,
+        long_work,
         asked_by_agents,
         previews: places
             .map(|n| previews::place(previews.clone(), n))

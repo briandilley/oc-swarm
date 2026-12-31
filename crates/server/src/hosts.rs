@@ -878,6 +878,11 @@ impl Hosts {
         self.connected.has(id)
     }
 
+    /// All that are connected right now.
+    pub fn online(&self) -> Vec<Uuid> {
+        self.connected.lock().keys().copied().collect()
+    }
+
     pub async fn machines(&self) -> sqlx::Result<Vec<Machine>> {
         let query = format!("{MACHINE} ORDER BY lower(m.name)");
         sqlx::query_as(sqlx::AssertSqlSafe(query))

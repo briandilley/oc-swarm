@@ -16,6 +16,7 @@ use crate::{
     hosts::{Hosts, Machine, NetworkKind, lock_machine},
     identity::SignedIn,
     live::{Live, Update},
+    long_work,
     sandboxes::Denied,
 };
 
@@ -596,7 +597,7 @@ pub async fn set(
     by: By,
 ) -> sqlx::Result<Option<Update>> {
     if on {
-        sqlx::query(
+        let answered = sqlx::query(
             "UPDATE session_questions q SET answer = 'once', by_setting = true
              WHERE session_id = $1 AND answer IS NULL AND device IS NULL
                  AND EXISTS (SELECT 1 FROM sessions WHERE id = $1 AND NOT stopping)
@@ -607,6 +608,9 @@ pub async fn set(
         .bind(session)
         .execute(&mut *change)
         .await?;
+        if answered.rows_affected() > 0 && matches!(by, By::Owner(_)) {
+            long_work::begin_anew(change, session).await?;
+        }
     }
     let because = match by {
         By::Owner(_) | By::AsUsual | By::Plan => None,
