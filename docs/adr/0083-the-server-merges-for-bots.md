@@ -12,11 +12,12 @@ branch in the same repository, into the main branch.
 **Someone in the thread presses a button before each merge,** whatever is chosen for commands, and also if they just asked for it in words. What an agent reads could otherwise trick it into
 a merge. Only the owner can answer, until they let others do it too. The question comes from the server and not from the daemon, because nobody should be able to turn it off, or allow it for a whole thread.
 
-**A yes is for what the question shows: one commit, a title and a branch that it goes into.** `bot_merges` keeps all three. GitHub gets the commit with the merge, so nothing that is
+**A yes is for what the question shows: one commit, a title and a branch that it goes into.** `bot_merges` keeps them. GitHub gets the commit with the merge, so nothing that is
 pushed later gets in. If the title or the branch changed, nothing is merged. A new question replaces the one before.
 
-**The server writes the message of the merge.** It has the title that people saw, and nothing else from the agent. Otherwise an agent's text would be in the history of the main branch without
-anyone having read it, where it can close issues or name people.
+**The server squashes, and writes the message itself.** It has the title that people saw, and nothing else from the agent. Otherwise an agent's text would be in the history of the main branch without
+anyone having read it, where it can close issues or name people. A merge commit and a rebase keep the messages of all commits. So the server only uses those where squashing isn't allowed, and the question
+says it. A yes to a question that didn't say it isn't enough.
 
 **A thread isn't asked the same again and again.** Each question calls people, and a tricked agent could ask until someone gives in. For the same commit, a new one only comes 5 minutes
 after an answer, or an hour after a question that nobody answered. That one may be far up by then.

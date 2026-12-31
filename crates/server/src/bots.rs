@@ -95,6 +95,8 @@ pub struct Parts {
     turns: Mutex<HashMap<Place, Arc<Turn<()>>>>,
     /// The connections of `git` in sandboxes, by host.
     places: Mutex<HashMap<Uuid, Arc<Semaphore>>>,
+    /// The same for each sandbox.
+    places_in: Mutex<HashMap<Uuid, Arc<Semaphore>>>,
     /// What a service didn't say whether it posted, how often, and the key that it had each time.
     unclear: Mutex<HashMap<u64, (u32, Uuid)>>,
     /// The threads whose messages can't be handled yet.
@@ -209,6 +211,7 @@ impl Bots {
             said: Mutex::default(),
             turns: Mutex::default(),
             places: Mutex::default(),
+            places_in: Mutex::default(),
             unclear: Mutex::default(),
             later: Mutex::default(),
         })))

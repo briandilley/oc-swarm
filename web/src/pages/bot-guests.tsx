@@ -96,7 +96,11 @@ function Guest({ bot, guest }: { bot: Bot; guest: BotGuest }) {
             onClick={() =>
               confirm({
                 title: `Remove ${name}?`,
-                text: "The bot doesn't listen to them any more, and what it does for them right now stops.",
+                text:
+                  "The bot doesn't listen to them any more, and what it does for them right now stops." +
+                  (guest.ownRepositories && bot.github
+                    ? " You and people whom you added by name can still ask it there. It can then use all of its repositories in this channel, and not only those that you chose for it."
+                    : ""),
                 action: "Remove",
                 run: remove.mutate,
               })

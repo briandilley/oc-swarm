@@ -372,10 +372,10 @@ export function BotApp({ status }: { status: Status | undefined }) {
       <Card title="That didn't work">
         <Text size="sm" mt="md" role="alert">
           {asked.get("problem") === "elsewhere"
-            ? "The app belongs to another account than the link was for, so the bot can't use it. Delete it at GitHub, and open the link again."
+            ? "The app belongs to another account than the link was for, so the bot can't use it. Delete it at GitHub, and ask for a new link."
             : asked.get("problem") === "expired"
               ? "The link is too old or was used already. Ask for a new one, and delete the app at GitHub if there is one."
-              : "GitHub or this server had a problem. Open the link again, or ask for a new one. If a new app is left over at GitHub, delete it there."}
+              : "GitHub or this server had a problem. Ask for a new link. If a new app is left over at GitHub, delete it there."}
         </Text>
       </Card>
     )

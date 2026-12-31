@@ -376,7 +376,7 @@ impl Bots {
         Entry::new(Action::BotChanged)
             .by(&owner)
             .about(&name)
-            .detail(&format!("Connected GitHub for {}{how}", app.owner))
+            .detail(&format!("Connected GitHub{how}"))
             .record(&mut *change)
             .await?;
         change.commit().await?;

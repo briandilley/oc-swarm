@@ -164,7 +164,7 @@ Under **What its agents may do there**, you choose between:
 | **Merge too** | The same, and agents can also ask the thread to [merge](#let-it-merge) their own pull request |
 
 - **Whoever may talk to the bot can read its repositories** through it, also without access at GitHub. For a channel, you can press **Change** next to it and turn
-  on **Only some repositories**.
+  on **Only some repositories**. That ends if you remove the channel. You and people whom you added by name can still ask the bot there, and it can then use all of its repositories.
 - **If you lose access to a repository,** the bot does too. The server asks GitHub again before each push, pull request and merge. For reading, a yes counts for five
   minutes. If GitHub doesn't answer, nothing is changed there, and the thread says that the bot couldn't find out.
 - **GitHub's answer doesn't cover everything.** It doesn't say whether you signed in to your organization, or which rules a branch has. GitHub applies those rules to the app itself.
@@ -223,8 +223,9 @@ flowchart TD
   and don't let the bot's app bypass that. Passing checks are good to require too, but alone they don't stop a tricked agent, because it can
   change the tests. Without any rule, GitHub also merges while checks run or after they failed.
 - **Private repositories on GitHub's free plans can't have such rules.** There, whoever presses **Merge** is the only one who looks.
-- It only merges into the repository's main branch, in the first of these ways that the repository and its rulesets allow: a merge commit, squash, or rebase. If an older branch protection
-  requires a linear history, turn off merge commits in the repository's settings.
+- It only merges into the repository's main branch, in the first of these ways that the repository and its rulesets allow: squash, a merge commit, or rebase. With squash, the main branch only gets the title that the
+  question showed. The other two keep the messages of all commits, which an agent wrote and which can close issues, so the question says that then. If you turned off squash, and an older branch
+  protection requires a linear history, turn off merge commits in the repository's settings too.
 - It can't use a merge queue.
 - The agent doesn't hear what someone pressed. Write in the thread if it should go on.
 - If GitHub refuses after the draft has ended, the pull request stays open for review.

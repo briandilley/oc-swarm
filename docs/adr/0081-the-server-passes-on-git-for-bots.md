@@ -13,11 +13,13 @@ deletes it. It reads strictly, because GitHub mustn't understand anything else t
 lines. That part has to arrive within 30 seconds, and then the server looks at the settings again.
 
 **The files after that are passed on while they arrive, but not the last part.** A sandbox decides how long that takes, so the server goes on looking at the settings meanwhile. It holds
-the last part back until it looked once more. If something changed, GitHub gets an error in its place and changes nothing, because it needs all of a push. The same
-goes for what a sandbox reads.
+the last part back until it looked once more. If something changed, GitHub gets an error in its place, and an ordinary push changes nothing then, because GitHub needs all of it. An agent can
+also speak to the server without `git` and add a byte that no push needs, so that only this one is held back. So the server also asks GitHub every 30 seconds during a push whether the owner may still
+do that. What is left to such an agent are those seconds, on the thread's own branch. The same goes for changes on the bot's page and for what a sandbox reads, which the server
+looks at every few seconds.
 
 **All `git` of bots on a host gets 32 connections at once.** The worker has 128, which everyone's shared models need too. Whoever takes nothing for a minute loses
-theirs, so a few sandboxes can't block the others.
+theirs, and so does whoever sends nothing of a push that it began. A sandbox gets 4 at once, so two or three can't block the others.
 
 **Each thread has one branch in each repository,** which the server names and keeps in `bot_work`. A later sandbox goes on with it.
 

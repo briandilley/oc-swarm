@@ -338,6 +338,23 @@ async fn what_changes_meanwhile_counts() {
     let heard = bot.place.last_question();
     assert!(heard.contains(CANT_CHANGE), "{heard}");
     assert_eq!(commits().await, before);
+    // Also if only a byte is held back that doesn't belong to the push any more.
+    github.lock().rights.clear();
+    let longer = send.replace("$size; head", "$((size + 1)); head").replace(
+        "sleep 15; tail -c 20 push;",
+        "sleep 45; tail -c 20 push; sleep 10; printf x;",
+    );
+    assert!(longer.contains("size + 1") && longer.contains("printf x"));
+    let steps = format!("shell: {longer}\nsay: Tried");
+    let count = bot.slack.answers(GENERAL, &thread).len() + 1;
+    let seen = bot.slack.states(GENERAL, &thread).len();
+    bot.slack.write(ALEX, GENERAL, Some(&thread), &steps);
+    let begins = |slack: &Slack| (slack.states(GENERAL, &thread).len() > seen).then_some(());
+    bot.slack.wait_for("one more state", begins).await;
+    sleep(Duration::from_secs(5)).await;
+    github.lock().rights.insert(shop, "read");
+    bot.answers(&thread, count).await;
+    assert_eq!(commits().await, before);
     // The same bytes work if nothing changes.
     github.lock().rights.clear();
     let heard = tell(&bot, &thread, &format!("shell: {send}")).await;
@@ -438,6 +455,25 @@ async fn an_agent_only_asks_for_its_own_pull_request_and_if_it_may() {
     assert!(heard.contains("merges with a queue"), "{heard}");
     assert!(!bot.slack.has("Merge <"));
     assert_eq!(github.lock().pull_requests[0]["draft"], true);
+
+    // People hear if more of what the agent wrote comes along, before they say yes.
+    let methods = json!({ "allowed_merge_methods": ["merge", "rebase"] });
+    let only_whole = vec![json!({ "type": "pull_request", "parameters": methods })];
+    github.lock().rules = only_whole.clone();
+    tell(&bot, &thread, MERGE).await;
+    let says = "messages of all commits come along";
+    bot.slack.wait_for_state(GENERAL, &thread, says).await;
+    github.lock().rules = Vec::new();
+    some_time_passes(&bot).await;
+    tell(&bot, &thread, MERGE).await;
+    let states = bot.slack.states(GENERAL, &thread);
+    assert!(!states.iter().any(|one| one.contains(says)), "{states:?}");
+    github.lock().rules = only_whole;
+    let question = bot.slack.wait_for_state(GENERAL, &thread, "Merge <").await;
+    bot.slack.choose(ALEX, GENERAL, &question, "Merge");
+    let why = "the question didn't say that";
+    bot.slack.wait_for_state(GENERAL, &thread, why).await;
+    assert_eq!(github.lock().pull_requests[0]["merged"], false);
 }
 
 #[tokio::test]

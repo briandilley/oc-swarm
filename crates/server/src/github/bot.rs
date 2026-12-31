@@ -93,8 +93,9 @@ impl BotRepository {
             archived: value["archived"] == true,
             // Without the right to merge, GitHub doesn't say what is allowed.
             merges_with: [
-                ("merge", "allow_merge_commit"),
+                // First, because the others keep the messages of all commits, which nobody was shown.
                 ("squash", "allow_squash_merge"),
+                ("merge", "allow_merge_commit"),
                 ("rebase", "allow_rebase_merge"),
             ]
             .into_iter()
@@ -190,6 +191,14 @@ pub struct Mergeable {
     way: &'static str,
     /// Whether GitHub still has to look at it, and refuses until it has.
     is_new: bool,
+}
+
+impl Mergeable {
+    /// Whether the messages of its commits get into the main branch too. An agent wrote those, and they can close
+    /// issues or name people.
+    pub fn keeps_messages(&self) -> bool {
+        self.way != "squash"
+    }
 }
 
 /// What a refusal is about. The hint is for the most common reason.
@@ -657,6 +666,9 @@ impl GitHub {
                 .body(ask.to_string());
         }
         let mut answer = request.send().await.map_err(unclear)?;
+        if answer.status() == StatusCode::FORBIDDEN && super::is_limited(&answer) {
+            return Err(Failure::Unclear);
+        }
         let mut body = Vec::new();
         while let Some(part) = answer.chunk().await.map_err(unclear)? {
             body.extend(part);
