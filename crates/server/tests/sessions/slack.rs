@@ -24,18 +24,26 @@ pub(super) struct Bot {
 impl Bot {
     /// Set up by an administrator, and turned on in one channel.
     pub(super) async fn new() -> Self {
-        let bot = Self::unconnected(&[]).await;
-        bot.connect().await;
-        bot.choose().await;
-        bot.turn_on(GENERAL).await;
-        bot
+        Self::unconnected(&[]).await.set_up().await
+    }
+
+    async fn set_up(self) -> Self {
+        self.connect().await;
+        self.choose().await;
+        self.turn_on(GENERAL).await;
+        self
     }
 
     pub(super) async fn unconnected(server: &[(&str, &str)]) -> Self {
+        Self::with(&[], server).await
+    }
+
+    /// With more settings for the worker, and for the server.
+    async fn with(worker: &[(&str, &str)], server: &[(&str, &str)]) -> Self {
         let slack = Slack::start().await;
         let address = slack.address.clone();
         let server = [&[(slack::SETTING, &*address)], server].concat();
-        let place = Place::with_both("", &[], &server).await;
+        let place = Place::with_both("", worker, &server).await;
         place.allow(&["model.test"]).await;
         Self { place, slack }
     }
@@ -355,6 +363,8 @@ async fn nothing_gets_lost_or_said_twice_when_a_connection_ends() {
     let mut bot = Bot::new().await;
     let thread = bot.asks("say: One");
     bot.answers(&thread, 1).await;
+    // Until then, the next message belongs to the same work.
+    bot.is_done(&thread).await;
     bot.slack.renew().await;
     bot.slack.write(RILEY, GENERAL, Some(&thread), "say: Two");
     bot.answers(&thread, 2).await;
@@ -785,4 +795,200 @@ async fn an_administrator_chooses_who_gives_it_work_and_who_allows_commands() {
     let log = format!("{:?}", audit(bot.alex()).await);
     assert!(log.contains("Work for 1 person"), "{log}");
     assert!(!log.contains(RILEY), "{log}");
+}
+
+/// Not only when the bot gets its machine, because an administrator may change that at any time.
+#[tokio::test]
+async fn a_machine_that_opens_up_stops_its_agents() {
+    let worker = [("SWARM_TEST_NETWORK_CHECK", "on")];
+    let bot = Bot::with(&worker, &[]).await.set_up().await;
+    let thread = bot.asks("shell: sleep 600\nsay: Never");
+    bot.slack.wait_for_state(GENERAL, &thread, "1 step").await;
+    bot.place.home.choose_normal_network().await;
+    // It says so by itself.
+    let says = "could reach your own network";
+    bot.slack.wait_for_state(GENERAL, &thread, says).await;
+    let database = &bot.place.home.database;
+    let of_bot = "owner_id = (SELECT user_id FROM slack_bot)";
+    let running = format!("sandboxes WHERE wanted = 'running' AND {of_bot}");
+    assert_eq!(database.count(&running).await, "0");
+    let refuses = async |count: usize| {
+        bot.slack.write(RILEY, GENERAL, Some(&thread), "say: Again");
+        let states = |slack: &Slack| {
+            let states = slack.states(GENERAL, &thread);
+            (states.len() >= count).then_some(states)
+        };
+        bot.slack.wait_for("one more state", states).await
+    };
+    let states = refuses(2).await;
+    assert!(states[1].contains(says), "{states:?}");
+    assert_eq!(bot.slack.answers(GENERAL, &thread), [""; 0]);
+
+    bot.place.allow(&["model.test"]).await;
+    bot.slack.write(RILEY, GENERAL, Some(&thread), "say: Back");
+    assert_eq!(bot.answers(&thread, 1).await, ["Back"]);
+    bot.is_done(&thread).await;
+
+    // Its agent daemon counts too, whatever the machine says now.
+    let change = format!("UPDATE agents SET backend = 'accounts' WHERE {of_bot}");
+    database.run(&change).await;
+    let runs = "runners WHERE user_id = (SELECT user_id FROM slack_bot)";
+    assert_eq!(database.count(runs).await, "0");
+    let states = refuses(4).await;
+    assert!(states[3].contains("run directly on"), "{states:?}");
+    assert_eq!(bot.slack.answers(GENERAL, &thread).len(), 1);
+}
+
+#[tokio::test]
+async fn a_restore_repeats_nothing_in_a_thread() {
+    let mut bot = Bot::new().await;
+    bot.ask_before("always", &[]).await;
+    let thread = bot.asks("say: One");
+    bot.answers(&thread, 1).await;
+    bot.is_done(&thread).await;
+    let opened = bot.slack.opened();
+    let backup = bot.place.back_up().await;
+    bot.place.home.start_server_again().await;
+    bot.slack.wait_until_connected(opened + 1).await;
+    let home = &bot.place.home;
+    home.alex.wait_until_online(&home.host, true).await;
+
+    // An answer and a question that the backup knows nothing of.
+    let text = "shell: touch two.txt\nsay: Two";
+    bot.slack.write(RILEY, GENERAL, Some(&thread), text);
+    let question = bot.question(&thread, "touch two.txt").await;
+    bot.slack.choose(ALEX, GENERAL, &question, "Allow once");
+    bot.answers(&thread, 2).await;
+    let ended = |slack: &Slack, count: usize| {
+        let states = slack.states(GENERAL, &thread);
+        (states.iter().filter(|one| *one == DONE).count() == count).then_some(())
+    };
+    let both = |slack: &Slack| ended(slack, 2);
+    bot.slack.wait_for("the end of both", both).await;
+    let before = bot.slack.posts(GENERAL, &thread);
+
+    bot.place.restore(backup).await;
+    bot.place.home.open().await;
+    bot.place.all_is_back().await;
+    let quiet = "slack_threads WHERE quiet";
+    let database = &bot.place.home.database;
+    let known = async {
+        while database.count(quiet).await != "0" {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), known).await.unwrap();
+    // Time for several looks.
+    sleep(Duration::from_secs(8)).await;
+    assert_eq!(bot.slack.posts(GENERAL, &thread), before);
+
+    // It heard of all that, and goes on after it.
+    bot.slack.write(RILEY, GENERAL, Some(&thread), "say: Three");
+    let all = bot.answers(&thread, 3).await;
+    assert_eq!(all, ["One", "Two", "Three"]);
+    assert!(bot.place.last_question().contains("two.txt"));
+    let all = |slack: &Slack| ended(slack, 3);
+    bot.slack.wait_for("the end of all", all).await;
+}
+
+#[tokio::test]
+async fn a_server_without_a_bot_does_nothing_for_it() {
+    let bot = Bot::unconnected(&[]).await;
+    let database = &bot.place.home.database;
+    let looks = async || {
+        let all = "SELECT sum(seq_scan + coalesce(idx_scan, 0))::text FROM pg_stat_user_tables
+             WHERE relname LIKE 'slack%'";
+        database.text(all).await.parse::<i64>().unwrap()
+    };
+    // Connections that rest only say after ten seconds what they did.
+    let some_time = || sleep(Duration::from_secs(15));
+    some_time().await;
+    let before = looks().await;
+    some_time().await;
+    assert_eq!(looks().await, before);
+    // So this would have seen it.
+    bot.connect().await;
+    some_time().await;
+    assert!(looks().await > before + 5);
+}
+
+#[tokio::test]
+async fn nobody_waits_for_nothing_while_slack_has_problems() {
+    let mut bot = Bot::unconnected(&[("SWARM_TEST_SLACK_PATIENCE", "12")]).await;
+    bot.connect().await;
+    bot.choose().await;
+    bot.turn_on(GENERAL).await;
+    let slack = bot.slack.clone();
+
+    // A message waits until Slack is back, also if the server ends meanwhile.
+    slack.break_down(Some("conversations.info"));
+    let thread = bot.asks("say: One");
+    sleep(Duration::from_secs(2)).await;
+    let opened = slack.opened();
+    bot.place.home.restart_server().await;
+    slack.wait_until_connected(opened + 1).await;
+    slack.break_down(None);
+    assert_eq!(bot.answers(&thread, 1).await, ["One"]);
+    bot.is_done(&thread).await;
+
+    // If that takes too long, the thread hears it, and it doesn't come back later.
+    slack.break_down(Some("conversations.info"));
+    slack.write(RILEY, GENERAL, Some(&thread), "say: Lost");
+    slack
+        .wait_for_state(GENERAL, &thread, "Write here again to try once more")
+        .await;
+    slack.break_down(None);
+    slack.write(RILEY, GENERAL, Some(&thread), "say: Two");
+    assert_eq!(bot.answers(&thread, 2).await, ["One", "Two"]);
+    bot.is_done(&thread).await;
+}
+
+#[tokio::test]
+async fn an_answer_that_slack_refuses_or_loses_is_not_said_forever() {
+    let bot = Bot::new().await;
+    let slack = &bot.slack;
+    let thread = bot.asks("say: One");
+    bot.answers(&thread, 1).await;
+    bot.is_done(&thread).await;
+    let says = async |text: &str| {
+        let text = format!("shell: sleep 4\nsay: {text}");
+        let before = slack.states(GENERAL, &thread).len();
+        slack.write(RILEY, GENERAL, Some(&thread), &text);
+        let begins = |slack: &Slack| (slack.states(GENERAL, &thread).len() > before).then_some(());
+        slack.wait_for("one more state", begins).await;
+    };
+    let count = |text: &str| {
+        let answers = slack.answers(GENERAL, &thread).into_iter();
+        answers.filter(|answer| answer == text).count()
+    };
+
+    // It surely isn't there after that, so the thread gets it once.
+    says("Late").await;
+    slack.be_unclear(2, false);
+    bot.is_done(&thread).await;
+    assert_eq!((slack.still_unclear(), count("Late")), (0, 1));
+
+    // Slack posts it, and never says so. Nobody can know that.
+    says("Again").await;
+    slack.be_unclear(100, true);
+    let unsure = "didn't say whether it took my answer";
+    slack.wait_for_state(GENERAL, &thread, unsure).await;
+    slack.be_unclear(0, true);
+    assert_eq!(count("Again"), 3);
+
+    // Without its form, Slack takes it.
+    says("Plain **words**").await;
+    slack.dislike(Some("\"type\":\"markdown\""));
+    bot.is_done(&thread).await;
+    let last = slack.posts(GENERAL, &thread).pop().unwrap();
+    assert_eq!(last["blocks"][0]["text"]["text"], "Plain **words**");
+
+    // Or not at all, and the next answer comes again.
+    says("Unwanted").await;
+    slack.dislike(Some("Unwanted"));
+    let refused = "didn't take my answer";
+    slack.wait_for_state(GENERAL, &thread, refused).await;
+    says("Welcome").await;
+    bot.is_done(&thread).await;
+    assert_eq!((count("Unwanted"), count("Welcome")), (0, 1));
 }

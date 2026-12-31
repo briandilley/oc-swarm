@@ -7,6 +7,7 @@ mod files;
 pub mod limits;
 mod merging;
 mod messages;
+mod presence;
 pub mod questions;
 mod socket;
 mod text;
@@ -16,11 +17,14 @@ mod watch;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use sqlx::PgPool;
-use tokio::sync::{Mutex as Turn, Notify, Semaphore, watch as watched};
+use tokio::{
+    sync::{Mutex as Turn, Notify, Semaphore, watch as watched},
+    time::sleep,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -36,7 +40,9 @@ use crate::{
 };
 use client::{Failure, Slack};
 use code::Code;
+pub use presence::Presence;
 use questions::Rules;
+pub use threads::note_old;
 
 /// Nobody else can have it, because names of people have no spaces.
 const USERNAME: &str = "Slack bot";
@@ -51,6 +57,9 @@ const MOST_AT_ONCE: usize = 20;
 /// Anyone can only send so many files at once, and so can the bot.
 const MOST_UPLOADS: usize = 3;
 
+/// If the database didn't answer at the start.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+
 const NOT_CONNECTED: &str = "Connect the bot to Slack first.";
 
 #[derive(Clone)]
@@ -63,6 +72,9 @@ pub struct Parts {
     sessions: Sessions,
     git: GitConnections,
     files: PromptFiles,
+    presence: Presence,
+    /// Held while someone looks whether there is a bot, so that the last one is right.
+    looking: Turn<()>,
     slack: Slack,
     /// At GitHub, for the bot.
     logins: Mutex<code::Logins>,
@@ -88,6 +100,12 @@ pub struct Parts {
     /// What each message about an agent says right now, and since when.
     said: Mutex<HashMap<Place, (String, Instant)>>,
     turns: Mutex<HashMap<Place, Arc<Turn<()>>>>,
+    /// The connections of `git` in sandboxes, by host.
+    places: Mutex<HashMap<Uuid, Arc<Semaphore>>>,
+    /// How often Slack didn't say whether it posted something, by what that was.
+    unclear: Mutex<HashMap<u64, u32>>,
+    /// The threads whose messages can't be handled yet.
+    later: Mutex<HashMap<Place, messages::Later>>,
 }
 
 impl std::ops::Deref for SlackBot {
@@ -219,6 +237,7 @@ impl SlackBot {
         sessions: Sessions,
         git: GitConnections,
         files: PromptFiles,
+        presence: Presence,
     ) -> anyhow::Result<Self> {
         Ok(Self(Arc::new(Parts {
             pool,
@@ -227,6 +246,8 @@ impl SlackBot {
             sessions,
             git,
             files,
+            presence,
+            looking: Turn::default(),
             slack: Slack::new()?,
             logins: Mutex::default(),
             state: Mutex::default(),
@@ -241,7 +262,27 @@ impl SlackBot {
             fetching: Semaphore::new(MOST_UPLOADS),
             said: Mutex::default(),
             turns: Mutex::default(),
+            places: Mutex::default(),
+            unclear: Mutex::default(),
+            later: Mutex::default(),
         })))
+    }
+
+    /// Has everything here begin if there is a bot already. Nothing does before that.
+    pub async fn begin_if_there(self) {
+        while let Err(error) = self.look_for_one().await {
+            tracing::warn!(%error, "can't look whether there is a bot in Slack");
+            sleep(LOOK_AGAIN).await;
+        }
+    }
+
+    async fn look_for_one(&self) -> sqlx::Result<()> {
+        let _turn = self.looking.lock().await;
+        let is_there = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM slack_bot)")
+            .fetch_one(&self.pool)
+            .await?;
+        self.presence.say(is_there);
+        Ok(())
     }
 
     fn hosts(&self) -> &Hosts {
@@ -483,6 +524,7 @@ impl SlackBot {
             .record(&mut *change)
             .await?;
         change.commit().await?;
+        self.look_for_one().await?;
         self.changed.send_replace(());
         Ok(Saved::Done)
     }
@@ -542,6 +584,7 @@ impl SlackBot {
             .await?;
         change.commit().await?;
         self.forget_logins();
+        self.look_for_one().await?;
         self.changed.send_replace(());
         self.hosts().sync_all();
         if let Some(bot) = bot {

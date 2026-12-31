@@ -306,10 +306,8 @@ impl SlackBot {
                 limit_in_words(Some(limit)).replace(" a day", "")
             );
             let blocks = text::status(&words, None);
-            let posted = self
-                .slack
-                .post(&bot.token, &channel, &thread, &words, &blocks);
-            if let Err(failure) = posted.await {
+            let place = (channel, thread);
+            if let Err(failure) = self.post(&bot, &place, &words, &blocks).await {
                 note(&failure, "warn of a limit");
             }
         }

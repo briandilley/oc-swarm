@@ -61,8 +61,12 @@ CREATE TABLE slack_threads (
     posted bigint NOT NULL DEFAULT 0,
     -- How many parts of the answer after that the thread has already.
     parts int NOT NULL DEFAULT 0,
-    -- Why the agent stopped, if the server knows more than the session does.
+    -- How the work ends, if the server knows more than the session does. Such as who stopped it, or that Slack
+    -- didn't take an answer.
     note text,
+    -- Since a restore, until the server knows what happened in the session after the backup was made. The
+    -- thread heard all of that before, so it isn't posted again.
+    quiet boolean NOT NULL DEFAULT false,
     used_at timestamptz NOT NULL DEFAULT now(),
     -- When the thread heard that its sandbox will be deleted.
     warned_at timestamptz,

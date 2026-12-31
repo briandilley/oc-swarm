@@ -329,6 +329,7 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(long_work.count());
         tokio::spawn(versions.look_daily());
         tokio::spawn(prompt_files.look_after());
+        tokio::spawn(slack.clone().begin_if_there());
         tokio::spawn(slack.clone().listen_always());
         tokio::spawn(slack.clone().handle_always());
         tokio::spawn(slack.clone().show_always());

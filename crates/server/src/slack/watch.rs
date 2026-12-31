@@ -22,18 +22,21 @@ const CLEAN_EVERY: Duration = Duration::from_secs(10 * 60);
 impl SlackBot {
     /// Asks nothing of Slack, so nothing there can hold it up.
     pub async fn allow_always(self) {
-        let mut happens = self.sessions.agents.live().everything();
         loop {
-            if let Err(error) = self.stop_and_allow().await {
-                warn(&error, "can't look after the agents of the bot in Slack");
-            }
-            let any = async {
-                tokio::select! {
-                    () = news(&mut happens) => {}
-                    () = self.closed.notified() => {}
+            self.presence.begins().await;
+            let mut happens = self.sessions.agents.live().everything();
+            while self.presence.is_there() {
+                if let Err(error) = self.stop_and_allow().await {
+                    warn(&error, "can't look after the agents of the bot in Slack");
                 }
-            };
-            let _ = timeout(LOOK_EVERY, any).await;
+                let any = async {
+                    tokio::select! {
+                        () = news(&mut happens) => {}
+                        () = self.closed.notified() => {}
+                    }
+                };
+                let _ = timeout(LOOK_EVERY, any).await;
+            }
         }
     }
 
@@ -76,6 +79,7 @@ impl SlackBot {
     pub async fn watch_always(self) {
         let mut cleaned: Option<Instant> = None;
         loop {
+            self.presence.begins().await;
             if let Err(error) = self.look_who_joined().await {
                 warn(&error, "can't look who is in a channel in Slack yet");
             }

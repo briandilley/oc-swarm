@@ -178,21 +178,16 @@ macro_rules! merge_activity {
 /// it. Returns whether its daemon may have more to say.
 pub async fn keep(change: &mut PgConnection, session: Uuid) -> sqlx::Result<bool> {
     end_wait(change, session).await?;
-    // The limit of a channel in Slack still counts them.
-    sqlx::query(
-        "INSERT INTO slack_spent AS p (channel, day, tokens)
-         SELECT channel, day,
-             least(sum(input + output + reasoning + cache_read + cache_write), $2)::bigint
-         FROM usage JOIN slack_threads USING (session_id) WHERE session_id = $1
-         GROUP BY channel, day
-         ON CONFLICT (channel, day) DO UPDATE SET tokens = least(p.tokens + excluded.tokens, $2)",
-    )
-    .bind(session)
-    .bind(LARGEST)
-    .execute(&mut *change)
-    .await?;
     sqlx::query(concat!(
-        "WITH gone AS (DELETE FROM usage WHERE session_id = $1 RETURNING *)
+        "WITH gone AS (DELETE FROM usage WHERE session_id = $1 RETURNING *),
+         -- The limit of a channel in Slack still counts them.
+         spent AS (
+             INSERT INTO slack_spent AS p (channel, day, tokens)
+             SELECT channel, day,
+                 least(sum(input + output + reasoning + cache_read + cache_write), $2)::bigint
+             FROM gone JOIN slack_threads USING (session_id) GROUP BY channel, day
+             ON CONFLICT (channel, day)
+                 DO UPDATE SET tokens = least(p.tokens + excluded.tokens, $2))
          INSERT INTO usage AS u (user_id, session_id, day, connection_id, provider, model,
              answers, unfinished, input, output, reasoning, cache_read, cache_write, cost,
              unpriced)

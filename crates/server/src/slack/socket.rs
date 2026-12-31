@@ -59,6 +59,7 @@ impl SlackBot {
     pub async fn listen_always(self) {
         let mut changes = self.changed.subscribe();
         loop {
+            self.presence.begins().await;
             changes.borrow_and_update();
             match self.ready_to_connect().await {
                 Ok(Some(bot)) => {

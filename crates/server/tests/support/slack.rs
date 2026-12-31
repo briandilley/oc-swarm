@@ -57,6 +57,12 @@ struct Kept {
     busy: usize,
     /// Answers to this wait.
     held: Option<&'static str>,
+    /// Whoever asks for this only hears that Slack has a problem.
+    broken: Option<&'static str>,
+    /// The same for this many of the next posts, and whether they still arrive.
+    unclear: (usize, bool),
+    /// It refuses new messages with this in them.
+    disliked: Option<&'static str>,
     /// Whether it takes no bot token any more.
     is_revoked: bool,
     /// What only one person saw, and who.
@@ -242,6 +248,26 @@ impl Slack {
         self.lock().held = method;
     }
 
+    /// Has a problem of its own with everyone who asks for this, until it is `None`.
+    pub fn break_down(&self, method: Option<&'static str>) {
+        self.lock().broken = method;
+    }
+
+    /// Has a problem with the next posts. They may be there anyway.
+    pub fn be_unclear(&self, posts: usize, arrive: bool) {
+        self.lock().unclear = (posts, arrive);
+    }
+
+    /// How many of those are still to come.
+    pub fn still_unclear(&self) -> usize {
+        self.lock().unclear.0
+    }
+
+    /// Refuses new messages with this in them, until it is `None`.
+    pub fn dislike(&self, what: Option<&'static str>) {
+        self.lock().disliked = what;
+    }
+
     pub fn revoke(&self, is_revoked: bool) {
         self.lock().is_revoked = is_revoked;
     }
@@ -403,6 +429,10 @@ async fn answer(
     if !is_app && kept.is_revoked {
         return refuse("token_revoked");
     }
+    let has_problem = StatusCode::INTERNAL_SERVER_ERROR;
+    if kept.broken == Some(&*method) {
+        return has_problem.into_response();
+    }
     let mut field = |name: &str| fields.remove(name).unwrap_or_default();
     let (channel, now) = (field("channel"), kept.now());
     let mut answer = match method.as_str() {
@@ -468,6 +498,17 @@ async fn answer(
             kept.busy -= 1;
             return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "1")]).into_response();
         }
+        "chat.postMessage"
+            if kept
+                .disliked
+                .is_some_and(|what| body["blocks"].to_string().contains(what)) =>
+        {
+            return refuse("invalid_blocks");
+        }
+        "chat.postMessage" if kept.unclear.0 > 0 && !kept.unclear.1 => {
+            kept.unclear.0 -= 1;
+            return has_problem.into_response();
+        }
         "chat.postMessage" | "chat.update" => {
             check(&body);
             let is_new = method == "chat.postMessage";
@@ -484,6 +525,10 @@ async fn answer(
                     "thread_ts": body["thread_ts"], "text": body["text"], "blocks": body["blocks"],
                 });
                 kept.messages.insert(key, message);
+                if kept.unclear.0 > 0 {
+                    kept.unclear.0 -= 1;
+                    return has_problem.into_response();
+                }
             } else {
                 kept.changes += 1;
                 let message = kept.messages.get_mut(&key).unwrap();

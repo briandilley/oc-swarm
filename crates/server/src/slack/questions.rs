@@ -339,6 +339,8 @@ impl SlackBot {
         let session: Option<Uuid> = sqlx::query_scalar(
             "SELECT session_id FROM slack_threads t WHERE channel = $1 AND thread = $2
                  AND session_id IS NOT NULL
+                 -- After a restore, the thread may have been asked already.
+                 AND NOT quiet
                  AND NOT EXISTS (SELECT 1 FROM closed_slack_threads c
                      WHERE c.channel = t.channel AND c.thread = t.thread)",
         )
@@ -373,11 +375,7 @@ impl SlackBot {
                 continue;
             };
             let (words, blocks) = asked.question(id, rules.allow_for.as_deref());
-            let posted = self
-                .slack
-                .post(&bot.token, channel, thread, &words, &blocks)
-                .await;
-            let message = match posted {
+            let message = match self.post(bot, place, &words, &blocks).await {
                 Ok(message) => message,
                 Err(failure @ Failure::Refused(_)) => {
                     note(&failure, "ask whether an agent may do something");

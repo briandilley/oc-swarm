@@ -89,7 +89,7 @@ use crate::{
     shared_previews::SharedPreviews,
     sharing::Sharing,
     sign_in_provider::SignInProvider,
-    slack::SlackBot,
+    slack::{Presence, SlackBot},
     team,
     terminals::{Terminals, Views},
     vault::Vault,
@@ -199,6 +199,7 @@ pub fn router(
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
     let (team, asked_by_agents) = team::requests();
     let (code, asked_in_slack) = team::requests();
+    let presence = Presence::default();
     let agents = Agents::new(
         database.pool.clone(),
         hosts.clone(),
@@ -206,6 +207,7 @@ pub fn router(
         prompt_files.clone(),
         team,
         code,
+        presence.clone(),
     );
     let clones = Clones::new(
         database.pool.clone(),
@@ -262,6 +264,7 @@ pub fn router(
         sessions.clone(),
         git.clone(),
         prompt_files.clone(),
+        presence,
     )?;
     let app = App {
         long_work: long_work.clone(),

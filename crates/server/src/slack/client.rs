@@ -78,13 +78,15 @@ pub enum Failure {
     Token(String),
     /// It didn't answer, or had some problem of its own. It may still have done what we asked.
     Unclear,
+    /// The same, but it surely did nothing.
+    Away,
 }
 
 impl fmt::Display for Failure {
     fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(why) | Self::Token(why) => write!(to, "Slack refused: {why}"),
-            Self::Unclear => write!(to, "Slack isn't answering"),
+            Self::Unclear | Self::Away => write!(to, "Slack isn't answering"),
         }
     }
 }
@@ -95,7 +97,7 @@ impl Failure {
     /// For the administrator who sets it up.
     pub fn explain(&self) -> String {
         let why = match self {
-            Self::Unclear => {
+            Self::Unclear | Self::Away => {
                 return "The server can't reach Slack. Try again later, and check that it may \
                         connect to slack.com and its subdomains."
                     .into();
@@ -297,13 +299,21 @@ impl Slack {
                     .body(body.to_string()),
             };
             let sent = request.bearer_auth(token.reveal()).send().await;
-            let mut answer = sent.map_err(|error| unclear(&error.without_url()))?;
+            let mut answer = sent.map_err(|error| {
+                let never_left = error.is_connect();
+                let failure = unclear(&error.without_url());
+                if never_left { Failure::Away } else { failure }
+            })?;
             let status = answer.status();
             if status == StatusCode::TOO_MANY_REQUESTS && tried < PATIENCE {
                 let wait = answer.headers().get(header::RETRY_AFTER);
                 let wait = wait.and_then(|wait| wait.to_str().ok()?.parse().ok());
                 sleep(Duration::from_secs(wait.unwrap_or(5)).min(LONGEST_WAIT)).await;
                 continue;
+            }
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                unclear(&status);
+                return Err(Failure::Away);
             }
             if !status.is_success() {
                 return Err(unclear(&status));
@@ -331,16 +341,17 @@ impl Slack {
                     self.note_token(token, Some(why));
                     Failure::Token(why.into())
                 }
-                "ratelimited"
-                | "rate_limited"
-                | "internal_error"
-                | "fatal_error"
-                | "service_unavailable"
-                | "request_timeout" => unclear(&why),
+                "ratelimited" | "rate_limited" => {
+                    unclear(&why);
+                    Failure::Away
+                }
+                "internal_error" | "fatal_error" | "service_unavailable" | "request_timeout" => {
+                    unclear(&why)
+                }
                 _ => Failure::Refused(why.into()),
             });
         }
-        Err(Failure::Unclear)
+        Err(Failure::Away)
     }
 
     /// Fetches a file that someone attached. Its address comes with a message, so nobody but Slack
