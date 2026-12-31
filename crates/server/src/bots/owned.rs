@@ -73,14 +73,15 @@ struct Row {
 }
 
 /// Whoever this doesn't find has no access. `runners` only has a bot while it may work, and only on machines of its
-/// owner, so access ends along with either.
+/// owner, so access ends along with either. A conversation that ended is as good as deleted, and an answer there would
+/// come in the middle of the next one.
 const OWNED: &str =
     "SELECT s.id AS session, b.id AS bot, username, b.name, service, direct, channel, thread,
          owner_account, owner_account_name
      FROM sessions s JOIN bots b ON b.id = s.owner_id JOIN users u ON u.id = b.id
          JOIN bot_threads t ON t.session_id = s.id AND t.bot = b.id
          JOIN runners r ON r.user_id = b.id AND r.machine_id = s.machine_id
-     WHERE b.owner_id = $1";
+     WHERE b.owner_id = $1 AND NOT t.ended";
 
 /// What someone wrote, as the thread shows it. Their name can have no signs of Markdown.
 fn shown(name: &str, from: WrittenFrom, text: &str) -> String {

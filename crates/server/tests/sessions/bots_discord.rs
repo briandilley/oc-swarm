@@ -115,7 +115,7 @@ impl Fern {
 }
 
 impl Fern {
-    async fn answers(&self, thread: &str, count: usize) -> Vec<String> {
+    pub(super) async fn answers(&self, thread: &str, count: usize) -> Vec<String> {
         self.discord
             .wait_for("an answer", |discord| {
                 let all = discord.answers(thread);
@@ -124,11 +124,11 @@ impl Fern {
             .await
     }
 
-    async fn is_done(&self, thread: &str) {
+    pub(super) async fn is_done(&self, thread: &str) {
         self.discord.wait_for_state(thread, DONE).await;
     }
 
-    async fn count(&self, what: &str) -> String {
+    pub(super) async fn count(&self, what: &str) -> String {
         self.place.home.database.count(what).await
     }
 }
@@ -413,6 +413,22 @@ async fn nobody_is_called_by_what_an_agent_writes() {
 }
 
 #[tokio::test]
+async fn made_up_people_hold_up_nobody_in_discord() {
+    let bot = Fern::new().await;
+    let discord = &bot.discord;
+    // As many as fit into one message.
+    let all: String = (10..99)
+        .map(|one| format!("<@9000000000000000{one}>"))
+        .collect();
+    let thread = discord.write(RILEY, GENERAL, &format!("<@{BOT}> say: Hello\n{all}"));
+    assert_eq!(bot.answers(&thread, 1).await, ["Hello"]);
+    bot.is_done(&thread).await;
+    assert!(bot.place.last_question().contains("@900000000000000010"));
+    // Discord counts each account that it doesn't know as something that it refused.
+    assert_eq!(discord.counted(), 0);
+}
+
+#[tokio::test]
 async fn the_page_says_what_is_missing_at_discord() {
     let bot = Fern::with(&[]).await;
     let refuses = async |with: &str, says: &str, link: Option<&str>| {
@@ -548,12 +564,8 @@ async fn nothing_gets_lost_or_said_twice_in_discord() {
         }
         bot.discord.write(RILEY, &thread, &format!("say: {text}"));
         bot.discord.write(RILEY, DIRECT, &format!("say: {text}"));
-        // Until its machine is back, a bot refuses what it gets, in each service.
-        bot.discord.hold(Some("applications/@me"));
+        // The bot is back before its machine is.
         bot.place.home.start_server_again().await;
-        let home = &bot.place.home;
-        home.alex.wait_until_online(&home.host, true).await;
-        bot.discord.hold(None);
         let count = if forgets { 5 } else { 4 };
         bot.answers(&thread, count).await;
         bot.answers(DIRECT, count - 2).await;
@@ -697,17 +709,17 @@ async fn a_restore_answers_nothing_again_in_discord() {
 
 impl Fern {
     /// Riley lets someone give the bot work.
-    async fn guest(&self, kind: &str, id: &str, rights: Value) {
+    pub(super) async fn guest(&self, kind: &str, id: &str, rights: Value) {
         let path = format!("/guests/{kind}/{id}");
         done(self.put(&path, rights).await).await;
     }
 
-    async fn change(&self, what: Value) {
+    pub(super) async fn change(&self, what: Value) {
         done(self.riley().patch(&self.path(""), what).await).await;
     }
 
     /// The question that waits in a thread and has this in it.
-    async fn question(&self, thread: &str, about: &str) -> Value {
+    pub(super) async fn question(&self, thread: &str, about: &str) -> Value {
         let what = format!("a question about {about}");
         self.discord
             .wait_for(&what, |discord| {
@@ -722,7 +734,7 @@ impl Fern {
     }
 
     /// Waits until a message says this instead, without its buttons.
-    async fn becomes(&self, message: &Value, says: &str) {
+    pub(super) async fn becomes(&self, message: &Value, says: &str) {
         let channel = message["channel_id"].as_str().unwrap();
         let id = message["id"].as_str().unwrap();
         self.discord
@@ -812,16 +824,17 @@ async fn people_answer_questions_in_discord() {
     bot.becomes(&works, &says).await;
 }
 
-#[tokio::test]
-async fn a_merge_and_a_limit_work_in_discord() {
+/// With an app at GitHub and one repository there, where agents can ask for a merge.
+async fn with_github(server: &[(&str, &str)]) -> (Fern, BotGitHub) {
     let github = BotGitHub::start().await;
     let shop = github
         .add(SHOP, &[("AGENTS.md", "Always run the tests.\n")])
         .await;
-    let bot = Fern::with(&[("SWARM_TEST_GITHUB", &github.address)]).await;
+    let address = github.address.clone();
+    let server = [&[("SWARM_TEST_GITHUB", &*address)], server].concat();
+    let bot = Fern::with(&server).await;
     bot.place.home.use_image(git::IMAGE).await;
     let bot = bot.set_up().await;
-    let discord = &bot.discord;
     let new = json!({ "organization": "greenhouse-team" });
     let form = done(bot.riley().post(&bot.path("/github"), new).await).await;
     let page = "/organizations/greenhouse-team/settings/apps/new";
@@ -831,10 +844,41 @@ async fn a_merge_and_a_limit_work_in_discord() {
     let chosen = json!({ "repositories": [shop] });
     done(bot.put("/repositories", chosen).await).await;
     bot.change(json!({ "code": "merge" })).await;
+    (bot, github)
+}
 
+/// Has an agent ask for a merge. Returns the thread and the question.
+async fn asked_to_merge(bot: &Fern) -> (String, Value) {
     let steps = format!("\n{OPEN}\nshell: cd shop && {CHANGE}\n{PROPOSE}\n{MERGE}\nsay: Fixed");
     let thread = bot.asks(&steps);
     let question = bot.question(&thread, "-# Merge").await;
+    (thread, question)
+}
+
+#[tokio::test]
+async fn whoever_loses_the_role_while_github_waits_merges_nothing() {
+    let (bot, github) = with_github(&[]).await;
+    let discord = &bot.discord;
+    bot.guest("role", TEAM, json!({ "mayMerge": true })).await;
+    discord.give_role(ALEX, TEAM);
+    let (_, question) = asked_to_merge(&bot).await;
+    let not_yet = (StatusCode::METHOD_NOT_ALLOWED, "Not mergeable yet");
+    github.lock().refusals = vec![not_yet; 3];
+    discord.press(ALEX, &question, "Merge");
+    while github.lock().refusals.len() == 3 {
+        sleep(Duration::from_millis(50)).await;
+    }
+    discord.take_role(ALEX, TEAM);
+    let why = "allowed it. They can't do that any more.";
+    bot.becomes(&question, why).await;
+    assert_ne!(github.lock().pull_requests[0]["merged"], true);
+}
+
+#[tokio::test]
+async fn a_merge_and_a_limit_work_in_discord() {
+    let (bot, github) = with_github(&[]).await;
+    let discord = &bot.discord;
+    let (thread, question) = asked_to_merge(&bot).await;
     let text = question["content"].as_str().unwrap();
     assert!(
         text.contains("greenhouse-team/shop\\#1](<https://"),
@@ -868,7 +912,7 @@ async fn a_merge_and_a_limit_work_in_discord() {
 }
 
 /// Looks each second whether someone still has their role.
-async fn with_roles(more: &[(&str, &str)]) -> Fern {
+pub(super) async fn with_roles(more: &[(&str, &str)]) -> Fern {
     let looks = ("SWARM_TEST_BOT_ROLE_LOOKS", "1");
     let bot = Fern::with(&[&[looks], more].concat()).await.set_up().await;
     bot.guest("role", TEAM, json!({ "mayAllow": true })).await;
@@ -877,14 +921,14 @@ async fn with_roles(more: &[(&str, &str)]) -> Fern {
 
 impl Fern {
     /// Alex has the bot begin something long. Returns the thread.
-    async fn works_for_alex(&self) -> String {
+    pub(super) async fn works_for_alex(&self) -> String {
         let text = format!("<@{BOT}> shell: sleep 600\nsay: Never");
         let thread = self.discord.write(ALEX, GENERAL, &text);
         self.discord.wait_for_state(&thread, "1 step").await;
         thread
     }
 
-    async fn still_works(&self, thread: &str) {
+    pub(super) async fn still_works(&self, thread: &str) {
         sleep(Duration::from_secs(5)).await;
         let states = self.discord.states(thread);
         assert!(states.last().unwrap().contains("1 step"), "{states:?}");
