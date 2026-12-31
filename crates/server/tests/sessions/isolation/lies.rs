@@ -1111,3 +1111,60 @@ async fn a_host_cannot_pass_accounts_off_as_containers() {
     let choose = alex.patch(&settings, json!({ "sandboxes": choose })).await;
     refused(choose, StatusCode::UNPROCESSABLE_ENTITY).await;
 }
+
+/// Its laptop slept, for example. Large entries don't wait for it in the server's memory.
+#[tokio::test]
+async fn a_page_that_reads_late_gets_everything_once_and_in_order() {
+    const TEXTS: usize = 150;
+    let stage = Stage::new().await;
+    let tower = stage.stand("Tower", 1).await;
+    let alex = Busy::new(&stage, &stage.alex, &tower).await;
+    let session = &alex.names["session"];
+    // Nobody reads this until everything is there. It is more than a connection holds.
+    let path = format!("/sessions/{session}/entries?after=0");
+    let mut late = alex.of.browser.get(&path).await;
+    let large = "long ".repeat(18_000);
+    for number in 0..TEXTS {
+        let (id, text) = (format!("text {number}"), ["short", &large][number % 2]);
+        for line in [
+            json!({ "session": session, "type": "writing", "texts": [{ "id": id, "text": "" }] }),
+            json!({ "session": session, "type": "more", "id": id, "text": text }),
+            json!({ "session": session, "n": next_number(), "type": "text", "id": id, "text": text }),
+        ] {
+            alex.daemon.say(line);
+        }
+        // The stand-in only remembers some lines for the server.
+        if number % 50 == 49 {
+            let saved = format!(
+                "SELECT count(*)::text FROM session_entries
+                 WHERE session_id = '{session}' AND entry->>'id' = '{id}'"
+            );
+            stage.until(&saved, "1").await;
+        }
+    }
+
+    let (mut last, mut finished, mut rest) = (0, Vec::new(), Vec::new());
+    let reads = async {
+        while finished.len() < TEXTS {
+            rest.extend(late.chunk().await.unwrap().unwrap());
+            while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = rest.drain(..=end).collect();
+                let line: Value = serde_json::from_slice(&line).unwrap();
+                if let Some(number) = line["number"].as_i64() {
+                    assert_eq!(number, last + 1);
+                    last = number;
+                }
+                let id = line["id"].as_str().unwrap_or_default().to_owned();
+                if line["type"] == "text" {
+                    let number = finished.len();
+                    assert_eq!(id, format!("text {number}"));
+                    assert_eq!(line["text"], ["short", &large][number % 2]);
+                    finished.push(id);
+                } else if line["type"] == "more" {
+                    assert!(!finished.contains(&id), "{id} was finished");
+                }
+            }
+        }
+    };
+    timeout(PATIENCE, reads).await.unwrap();
+}

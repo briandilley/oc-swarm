@@ -6,6 +6,7 @@ import { amount } from "../../../plugin/src/used"
 import { request, type SlackBot, type SlackChannelOn, type SlackChosen, type SlackPerson, type SlackSettings, useApi, useChange } from "../api"
 import { Loaded, openForm, Section } from "../parts"
 import { type Choice, CommandsField, ModelChoice, useModels, WhoField } from "./slack"
+import { dayLabel } from "./usage"
 
 /** The server takes no more than this. */
 const LARGEST = 1e12
@@ -68,12 +69,11 @@ export function Limit({ bot }: { bot: SlackBot }) {
 /** Under a channel that is on. */
 export function Own({ bot, channel, chosen }: { bot: SlackBot; channel: SlackChannelOn; chosen: SlackChosen }) {
   const { dailyTokens } = chosen.settings ?? bot
-  const used = amount(chosen.tokens)
   const own = [chosen.settings && "its own settings", chosen.model && "its own model"].filter(Boolean)
   return (
     <Group gap="xs">
-      <Text size="sm" c={dailyTokens !== null && chosen.tokens >= dailyTokens ? "red" : "dimmed"}>
-        {dailyTokens === null ? `${used} tokens today` : `${used} of ${amount(dailyTokens)} tokens today`}
+      <Text size="sm" c="dimmed">
+        {`${amount(chosen.tokens)} tokens on ${dayLabel(chosen.day)}, ${dailyTokens === null ? "no limit" : `limit ${amount(dailyTokens)}`}`}
         {own.length > 0 && `, with ${own.join(" and ")}`}
       </Text>
       <Button

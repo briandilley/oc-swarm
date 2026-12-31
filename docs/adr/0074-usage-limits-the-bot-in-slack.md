@@ -18,6 +18,9 @@ from a cache is cheaper, but leaving it out would make the number harder to unde
 **What a deleted session used still counts.** Its numbers move to the bot's totals without anything that points to it, so `slack_spent` keeps them for the channel first,
 for 7 days. The channel's ID says nothing about a session. What a daemon only reports after the deletion is missing there.
 
+**Administrators only see days that are over,** in every time zone, as in ADR 0028. A channel's number for today would grow while its people work. The
+limit itself goes by today's number, and only the channel hears about that.
+
 **Warnings are noted before they are posted.** If Slack is away right then, a channel misses one. Otherwise, it could hear the same one every few seconds.
 
 **A channel has all of its own settings or none.** With some of each, an administrator would have to work out which ones count. The model is

@@ -189,7 +189,8 @@ flowchart TD
 - **A day** begins at midnight in the time zone of your server.
 - Deleting a thread's sandbox gives nothing back. Another limit counts at once.
 
-Below each channel that is on, the page shows what it has used today.
+Below each channel that is on, the page shows what it used on the last day that is over everywhere in the world. Today's number would tell
+administrators when people work, so only the channel itself hears that its limit is nearly used up.
 
 ## Give a channel its own settings
 

@@ -16,8 +16,9 @@ import { type Browser, type BrowserContextOptions, chromium, type Locator, type 
 import react from "@vitejs/plugin-react"
 import { createServer } from "vite"
 
-import { alex, entries, NOW, PLAN, riley, SESSION } from "./data.ts"
+import { alex, CHART, entries, NOW, PLAN, riley, SESSION, SITE } from "./data.ts"
 import * as setup from "./setup.ts"
+import { site } from "./site.ts"
 import * as usage from "./usage.ts"
 
 type Picture = {
@@ -74,10 +75,31 @@ const PICTURES: Record<string, Picture> = {
       while (await files.count()) await files.first().click()
     },
   },
+  "session-preview": {
+    as: riley,
+    path: `/sessions/${CHART}`,
+    shows: "runs on port 5173",
+    width: 1400,
+    height: 760,
+    first: async (page) => {
+      await press(page, "Show preview")
+      await press(page, "Open preview")
+      await page.frameLocator("iframe").getByText("The last 24 hours").waitFor()
+    },
+  },
   plan: { as: riley, path: `/plans/${PLAN}`, shows: "Approve and start" },
   "shared-models": { as: alex, path: "/shared-models", shows: "gpt-oss 120B" },
   "slack-bot": { as: alex, path: "/slack-bot", shows: "#greenhouse", width: 1000 },
-  hosts: { as: alex, path: "/hosts", shows: "Tower" },
+  hosts: {
+    as: alex,
+    path: "/hosts",
+    shows: "Tower",
+    height: 820,
+    first: async (page) => {
+      await press(page, "People on Linux tower")
+      await page.getByRole("link", { name: "riley" }).waitFor()
+    },
+  },
   "opencode-versions": {
     as: alex,
     path: "/hosts/opencode",
@@ -200,10 +222,11 @@ let answers: Record<string, unknown> = riley
 
 function answer(request: IncomingMessage, response: ServerResponse) {
   const path = new URL(request.url ?? "/", "http://localhost").pathname.replace(/^\/api/, "")
-  if (path === `/sessions/${SESSION}/entries`) {
+  const [, open] = /^\/sessions\/([^/]+)\/entries$/.exec(path) ?? []
+  if (open && entries[open]) {
     response.setHeader("content-type", "application/x-ndjson")
     // Stays open, as in a session that goes on.
-    return void response.write(entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""))
+    return void response.write(entries[open].map((entry) => `${JSON.stringify(entry)}\n`).join(""))
   }
   const asked = `${request.method} ${path}`
   if (!Object.hasOwn(answers, asked)) {
@@ -293,7 +316,7 @@ const vite = await createServer({
   configFile: false,
   logLevel: "warn",
   server: { host: "127.0.0.1", port: 0, hmr: false, forwardConsole: false, fs: { allow: [".", "../plugin/src"] } },
-  plugins: [react(), { name: "sample-answers", configureServer: ({ middlewares }) => void middlewares.use("/api", answer) }],
+  plugins: [react(), { name: "sample-answers", configureServer: ({ middlewares }) => void middlewares.use("/api", answer).use(SITE, (_, response) => void response.setHeader("content-type", "text/html").end(site)) }],
 })
 await vite.listen()
 const address = vite.httpServer?.address()

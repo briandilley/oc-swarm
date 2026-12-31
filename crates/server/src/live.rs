@@ -14,16 +14,44 @@ use crate::{history::LONGEST_ID, redact::Keys, turns::InLine};
 
 /// How far a page may fall behind before it has to load the rest again.
 const MOST_WAITING: usize = 1024;
+/// Whoever follows a session looks up what is larger once its turn comes. So little waits for a page
+/// that stopped reading, such as on a laptop that sleeps.
+const LARGEST_WAITING: usize = 16 * 1024;
 /// Agents write one text at a time. These limits are for daemons that misbehave.
 const MOST_TEXTS: usize = 8;
 const LONGEST_TEXT: usize = 512 * 1024;
 
 /// Something that just happened in a session.
-#[derive(Clone)]
 pub struct Update {
     /// Missing for parts of a text that is still being written.
     pub number: Option<i64>,
     pub entry: Value,
+}
+
+/// The same for the pages, which share it.
+#[derive(Clone)]
+pub struct Told {
+    pub number: Option<i64>,
+    /// Missing if it is too large to wait here.
+    pub line: Option<Arc<str>>,
+}
+
+impl Told {
+    fn new(Update { number, entry }: Update) -> Self {
+        let line = line(number, entry);
+        Self {
+            number,
+            line: (line.len() <= LARGEST_WAITING).then(|| line.into()),
+        }
+    }
+}
+
+/// How pages get an entry.
+pub fn line(number: Option<i64>, mut entry: Value) -> String {
+    if let Some(number) = number {
+        entry["number"] = number.into();
+    }
+    format!("{entry}\n")
 }
 
 /// What phones may want to hear of, in any session.
@@ -73,7 +101,7 @@ impl Default for Live {
 }
 
 struct Session {
-    pages: broadcast::Sender<Update>,
+    pages: broadcast::Sender<Told>,
     /// What the agent hasn't finished writing.
     texts: Vec<Text>,
     /// Its requests to shared models, each with its place in line, or none once it has its turn.
@@ -110,7 +138,14 @@ impl Session {
     }
 
     fn is_over(&self) -> bool {
-        self.texts.is_empty() && self.requests.is_empty()
+        self.texts.is_empty() && self.requests.is_empty() && self.pages.receiver_count() == 0
+    }
+
+    fn tell(&self, update: Update) {
+        if self.pages.receiver_count() > 0 {
+            // Fails if the last page has left since.
+            let _ = self.pages.send(Told::new(update));
+        }
     }
 }
 
@@ -146,10 +181,11 @@ impl Text {
 
 impl Live {
     /// What the agent writes in a session right now, and everything that happens after that.
-    pub fn watch(&self, session: Uuid) -> (Update, broadcast::Receiver<Update>) {
+    pub fn watch(&self, session: Uuid) -> (String, broadcast::Receiver<Told>) {
         let mut live = self.lock();
         let live = live.entry(session).or_default();
-        (live.writing(), live.pages.subscribe())
+        let writing = live.writing();
+        (line(None, writing.entry), live.pages.subscribe())
     }
 
     /// What happens in all sessions from now on.
@@ -185,7 +221,8 @@ impl Live {
             Some("started" | "ended") => live.texts.clear(),
             _ => {}
         }
-        if live.pages.send(update).is_err() && live.is_over() {
+        live.tell(update);
+        if live.is_over() {
             all.remove(&session);
         }
     }
@@ -207,14 +244,13 @@ impl Live {
         let place = live.place();
         let entry = place.add_to(json!({ "type": "line" }), "place");
         let is_new = place != before;
-        // Nobody may be there to hear it.
         if is_new {
-            let _ = live.pages.send(Update {
+            live.tell(Update {
                 number: None,
                 entry,
             });
         }
-        if live.is_over() && live.pages.receiver_count() == 0 {
+        if live.is_over() {
             all.remove(&session);
         }
     }
@@ -257,11 +293,11 @@ impl Live {
                 entry: json!({ "type": "more", "id": id, "text": more }),
             }
         };
-        if let Some(live) = all.get(&session)
-            && live.pages.send(update).is_err()
-            && live.is_over()
-        {
-            all.remove(&session);
+        if let Some(live) = all.get(&session) {
+            live.tell(update);
+            if live.is_over() {
+                all.remove(&session);
+            }
         }
     }
 
@@ -302,11 +338,10 @@ mod tests {
         let live = Arc::<Live>::default();
         let session = Uuid::from_u128(1);
         let (_, mut updates) = live.watch(session);
+        let entry = |line: &str| serde_json::from_str::<Value>(line).unwrap();
         let mut place = || {
-            updates
-                .try_recv()
-                .ok()
-                .map(|one| one.entry["place"].clone())
+            let told = updates.try_recv().ok()?;
+            Some(entry(&told.line.unwrap())["place"].clone())
         };
         let at = |place| InLine {
             place,
@@ -318,7 +353,7 @@ mod tests {
         first.is_at(at(3));
         assert_eq!(place(), None);
         // Whoever comes later hears it at once.
-        assert_eq!(live.watch(session).0.entry["place"], 3);
+        assert_eq!(entry(&live.watch(session).0)["place"], 3);
         let second = live.request(session);
         second.is_at(at(2));
         assert_eq!(place(), Some(json!(2)));
@@ -335,16 +370,38 @@ mod tests {
         };
         let [first, second] = [live.request(session), live.request(session)];
         first.is_at(limited);
-        let entry = live.watch(session).0.entry;
+        let first_in_line = entry(&live.watch(session).0);
         assert_eq!(
-            (&entry["place"], &entry["limited"]),
+            (&first_in_line["place"], &first_in_line["limited"]),
             (&json!(2), &json!(true))
         );
         second.is_at(at(1));
-        assert_eq!(live.watch(session).0.entry["limited"], Value::Null);
+        assert_eq!(entry(&live.watch(session).0)["limited"], Value::Null);
         drop((first, second));
         drop(updates);
         live.request(session).is_at(at(1));
         assert!(live.lock().is_empty());
+    }
+    #[test]
+    fn only_small_updates_wait_for_pages() {
+        let live = Live::default();
+        let session = Uuid::from_u128(1);
+        let (_, mut updates) = live.watch(session);
+        let mut says = |length: usize| {
+            let entry = json!({ "type": "text", "id": "a", "text": "a".repeat(length) });
+            live.tell(
+                session,
+                [Update {
+                    number: Some(7),
+                    entry,
+                }],
+            );
+            let told = updates.try_recv().unwrap();
+            (told.number, told.line.map(|line| line.len()))
+        };
+        let around = says(0).1.unwrap();
+        let largest = LARGEST_WAITING - around;
+        assert_eq!(says(largest), (Some(7), Some(LARGEST_WAITING)));
+        assert_eq!(says(largest + 1), (Some(7), None));
     }
 }

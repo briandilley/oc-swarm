@@ -1,52 +1,36 @@
 import { Alert, Anchor, Badge, Button, Code, Group, List as Points, Loader, Modal, NumberInput, Stack, Table, Text } from "@mantine/core"
 import { useEffect, useState } from "react"
 
-import { request, type Sandbox, useApi, useChange } from "../api"
+import { client, request, type Sandbox, useApi, useChange } from "../api"
 import { Empty, List, Section } from "../parts"
+import { ShareButton, type Sharing } from "./shared-previews"
 
-type Listening = { ports: { number: number; command: string }[]; more: boolean }
-type Previews = {
+export type Listening = { ports: { number: number; command: string }[]; more: boolean }
+export type Previews = {
   /** Not if the server uses a domain, unless previews have a name too. */
   available: boolean
   /** That name, and the server's ports for previews. */
   named?: Named
-  /** What this browser shows, all of one sandbox. */
-  open: { id: string; sandboxId: string; port: number; arrived: boolean }[]
+  /** What this browser shows, all of one sandbox. It has arrived in a tab, or is embedded next to a session. */
+  open: { id: string; sandboxId: string; port: number; arrived: boolean; embedded: boolean }[]
 }
 type Named = { name: string; ports: number[] }
-type Opened = { id: string; url: string }
+export type Opened = { id: string; url: string }
 
 /** How long a browser may take to get to a preview, in milliseconds. */
-const PATIENCE = 10_000
+export const PATIENCE = 10_000
 
-export function Ports({ sandbox }: { sandbox: Sandbox }) {
+export function Ports({ sandbox, sharing }: { sandbox: Sandbox; sharing: Sharing }) {
   const path = `/sandboxes/${sandbox.id}`
   const { data, error } = useApi<Listening>(`${path}/ports`)
-  const previews = useApi<Previews>("/previews").data
+  const all = useApi<Previews>("/previews")
+  const previews = all.data
+  const elsewhere = useShownElsewhere()
   const [asks, setAsks] = useState<number>()
-  /** Only if the browser didn't let us open a tab. */
-  const [link, setLink] = useState<Opened>()
-  const [opened, setOpened] = useState<Opened>()
+  const tabs = useTabs({ path: `/sandboxes/${sandbox.id}/previews`, sandbox: sandbox.id }, () => setAsks(undefined))
+  const { show } = tabs
   const own = previews?.open.filter(({ sandboxId }) => sandboxId === sandbox.id) ?? []
-  const show = useChange(
-    async (port: number) => {
-      // Before anything else, because browsers only allow it right after a click.
-      const tab = window.open("", "_blank")
-      try {
-        const preview = await request<Opened>("POST", `${path}/previews`, { port })
-        if (!tab) return setLink(preview)
-        tab.opener = null
-        tab.location.replace(preview.url)
-        setOpened(preview)
-      } catch (error) {
-        tab?.close()
-        throw error
-      }
-    },
-    { done: () => setAsks(undefined) },
-  )
   const close = useChange((id: string) => request("DELETE", `/previews/${id}`))
-
   const listed = data?.ports ?? []
   const waiting = own.filter(({ port }) => !listed.some(({ number }) => number === port))
   const rows = [
@@ -56,7 +40,7 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
   return (
     <Section
       title="Ports"
-      about="Programs in this sandbox that wait for connections, such as a development server. Only you can see this list, and only you can open a preview."
+      about="Programs in this sandbox that wait for connections, such as a development server. Only you can see this list, and only you can open a preview, unless you share it."
     >
       {error ? (
         <Text size="sm">{error.message}</Text>
@@ -78,6 +62,7 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
                       <Badge variant="light" color="green">
                         Open
                       </Badge>
+                      <ShareButton sharing={sharing} port={number} />
                       <Button size="compact-xs" variant="default" aria-label={`Show port ${number}`} onClick={() => show.mutate(number)}>
                         Show
                       </Button>
@@ -87,7 +72,8 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
                     </Group>
                   ) : (
                     previews?.available && (
-                      <Group justify="flex-end">
+                      <Group gap="xs" justify="flex-end">
+                        <ShareButton sharing={sharing} port={number} />
                         <Button size="compact-xs" variant="default" aria-label={`Open port ${number}`} onClick={() => setAsks(number)}>
                           Open
                         </Button>
@@ -111,8 +97,87 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
         </Text>
       )}
       {previews?.available && !error && <Other open={setAsks} />}
+      {previews && <TabTrouble tabs={tabs} previews={previews} mt="md" />}
+      <Modal opened={asks !== undefined} onClose={() => setAsks(undefined)} title={`Open a preview of port ${asks ?? ""}?`}>
+        {asks !== undefined && (
+          <Warning
+            named={previews?.named !== undefined}
+            others={otherShown(sandbox.id, all, elsewhere)}
+            busy={show.isPending}
+            open={() => show.mutate(asks)}
+            cancel={() => setAsks(undefined)}
+          />
+        )}
+      </Modal>
+    </Section>
+  )
+}
+
+const CHANNEL = "previews"
+
+/** Tells the swarm's other pages in this browser which sandbox it shows now. Those of others are closed. */
+export function tellShown(sandbox: string) {
+  const channel = new BroadcastChannel(CHANNEL)
+  channel.postMessage(sandbox)
+  channel.close()
+}
+
+/** Which sandbox another page showed last, and when. What this page knows about previews is from before that, so it
+ * asks again. */
+export function useShownElsewhere() {
+  const [shown, setShown] = useState<{ sandbox: string; at: number }>()
+  useEffect(() => {
+    const channel = new BroadcastChannel(CHANNEL)
+    channel.onmessage = ({ data }) => {
+      setShown({ sandbox: String(data), at: Date.now() })
+      client.invalidateQueries({ queryKey: ["/previews"] })
+    }
+    return () => channel.close()
+  }, [])
+  return shown
+}
+
+/** The other sandbox whose previews close if this one shows any. */
+export function otherShown(sandbox: string | undefined, previews: { data: Previews | undefined; dataUpdatedAt: number }, elsewhere: ReturnType<typeof useShownElsewhere>) {
+  const known = previews.data?.open.find(({ sandboxId }) => sandboxId !== sandbox)?.sandboxId
+  const isNews = elsewhere && elsewhere.sandbox !== sandbox && previews.dataUpdatedAt <= elsewhere.at
+  return known ?? (isNews ? elsewhere.sandbox : undefined)
+}
+
+/** Opens previews of a sandbox in tabs. */
+export function useTabs({ path, sandbox }: { path: string; sandbox: string }, done?: () => void) {
+  /** Only if the browser didn't let us open a tab. */
+  const [link, setLink] = useState<Opened>()
+  const [opened, setOpened] = useState<Opened>()
+  const show = useChange(
+    async (port: number) => {
+      // Before anything else, because browsers only allow it right after a click.
+      const tab = window.open("", "_blank")
+      try {
+        const preview = await request<Opened>("POST", path, { port })
+        tellShown(sandbox)
+        if (!tab) return setLink(preview)
+        tab.opener = null
+        tab.location.replace(preview.url)
+        setOpened(preview)
+      } catch (error) {
+        tab?.close()
+        throw error
+      }
+    },
+    done ? { done } : {},
+  )
+  return { show, link, setLink, opened, setOpened }
+}
+
+/** What to do if a tab doesn't open, or the browser doesn't get to the preview in there. */
+export function TabTrouble(props: { tabs: ReturnType<typeof useTabs>; previews: Pick<Previews, "open"> & { named?: Named | undefined } } & Spacing) {
+  const { tabs, previews, ...spacing } = props
+  const { link, setLink, opened, setOpened } = tabs
+  return (
+    <>
       {link && (
-        <Alert mt="md" title="Your browser didn't open a new tab" withCloseButton onClose={() => setLink(undefined)}>
+        <Alert {...spacing} title="Your browser didn't open a new tab" withCloseButton onClose={() => setLink(undefined)}>
           <Anchor
             href={link.url}
             target="_blank"
@@ -126,21 +191,11 @@ export function Ports({ sandbox }: { sandbox: Sandbox }) {
           </Anchor>
         </Alert>
       )}
-      {previews?.named && opened && <Unreachable key={opened.url} opened={opened} open={previews.open} {...previews.named} />}
-      <Modal opened={asks !== undefined} onClose={() => setAsks(undefined)} title={`Open a preview of port ${asks ?? ""}?`}>
-        {asks !== undefined && (
-          <Warning
-            named={previews?.named !== undefined}
-            others={previews?.open.find(({ sandboxId }) => sandboxId !== sandbox.id)?.sandboxId}
-            busy={show.isPending}
-            open={() => show.mutate(asks)}
-            cancel={() => setAsks(undefined)}
-          />
-        )}
-      </Modal>
-    </Section>
+      {previews.named && opened && <Unreachable key={opened.url} opened={opened} open={previews.open} spacing={spacing} {...previews.named} />}
+    </>
   )
 }
+type Spacing = { m?: string; mt?: string }
 
 const Dimmed = ({ children }: { children: string }) => (
   <Text span size="sm" c="dimmed">
@@ -149,7 +204,7 @@ const Dimmed = ({ children }: { children: string }) => (
 )
 
 /** Says so if the browser doesn't get to a preview. Its tab only has the browser's own error then. */
-function Unreachable({ opened, open, name, ports }: { opened: Opened; open: Previews["open"] } & Named) {
+function Unreachable({ opened, open, spacing, name, ports }: { opened: Opened; open: Previews["open"]; spacing: Spacing } & Named) {
   const [late, setLate] = useState(false)
   useEffect(() => {
     const timer = setTimeout(async () => {
@@ -161,7 +216,7 @@ function Unreachable({ opened, open, name, ports }: { opened: Opened; open: Prev
   }, [opened.id])
   if (!late || !open.some(({ id, arrived }) => id === opened.id && !arrived)) return
   return (
-    <Alert mt="md" color="yellow" title="Your browser didn't get to the preview">
+    <Alert {...spacing} color="yellow" title="Your browser didn't get to the preview">
       Nothing arrived at {new URL(opened.url).origin}. An administrator can check that {name} leads to this server, and that the proxy and the firewall
       let the ports {ports[0]} to {ports.at(-1)} through.
     </Alert>
@@ -202,19 +257,44 @@ function Other({ open }: { open: (port: number) => void }) {
   )
 }
 
-function Warning(props: { named: boolean; others: string | undefined; busy: boolean; open: () => void; cancel: () => void }) {
+export function Warning(props: {
+  embedded?: boolean
+  /** Who shares it, if someone else does. */
+  by?: string
+  named: boolean
+  others: string | undefined
+  busy: boolean
+  open: () => void
+  cancel?: () => void
+}) {
   const other = useApi<Sandbox>(props.others && `/sandboxes/${props.others}`).data
   const live = useWebSockets()
   return (
     <Stack>
       <Text fw={500}>A preview can reach devices in your home network more easily than a website can.</Text>
       <Points size="sm" spacing="xs">
-        <Points.Item>Only open it if you trust the code in this sandbox that far.</Points.Item>
+        <Points.Item>
+          {props.by ? `Only open it if you trust ${props.by} and the code in their sandbox that far.` : "Only open it if you trust the code in this sandbox that far."}
+        </Points.Item>
+        {props.by && (
+          <Points.Item>
+            It is {props.by}'s real running site. What you submit, change or delete there happens in their sandbox, and they can see it.
+          </Points.Item>
+        )}
         <Points.Item>It shows whatever answers on this port, now or later.</Points.Item>
         <Points.Item>The server passes it on, so whoever runs it could read along. Nothing is recorded.</Points.Item>
         <Points.Item>Don't enter a password there that you use anywhere else, also not the one for this server.</Points.Item>
+        {props.embedded && (
+          <Points.Item>
+            It can try to take over your keyboard. This page closes the preview when it notices that, but some characters may have gone there. So look where
+            your text appears before you write something private to the agent.
+          </Points.Item>
+        )}
         {location.protocol === "https:" && !props.named && (
-          <Points.Item>Your browser may warn you about its certificate once more, because it has an address of its own.</Points.Item>
+          <Points.Item>
+            Your browser may warn you about its certificate once more, because it has an address of its own.
+            {props.embedded && " It can only do that in a tab, so open the preview in one if it doesn't show here."}
+          </Points.Item>
         )}
       </Points>
       {props.others && (
@@ -228,9 +308,11 @@ function Warning(props: { named: boolean; others: string | undefined; busy: bool
         </Alert>
       )}
       <Group justify="flex-end">
-        <Button variant="default" onClick={props.cancel}>
-          Cancel
-        </Button>
+        {props.cancel && (
+          <Button variant="default" onClick={props.cancel}>
+            Cancel
+          </Button>
+        )}
         <Button loading={props.busy} onClick={props.open}>
           Open preview
         </Button>

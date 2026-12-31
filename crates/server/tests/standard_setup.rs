@@ -39,10 +39,68 @@ const TOOLS: [(&str, &str, &str); 5] = [
     ),
     ("pnpm", "pnpm add -g --silent semver@7.6.3", "semver 1.2.3"),
 ];
-const COMPILE: &str = "cd /tmp && printf '#include <iostream>\\nint main(){std::cout<<1;}' > a.cpp && \
-    g++ a.cpp && ./a.out";
-const PICTURES: &str = "convert -size 40x40 xc:red /tmp/a.png && ffmpeg -loglevel error -y -loop 1 \
-    -i /tmp/a.png -t 1 -pix_fmt yuv420p /tmp/a.mp4";
+/// What people expect in the standard setup, and something small that each of them does, in this order.
+const EACH: [(&str, &str); 31] = [
+    (
+        "git",
+        "git clone -q --depth 1 https://github.com/octocat/Hello-World /tmp/clone",
+    ),
+    (
+        "git-lfs",
+        "cd /tmp/clone && git lfs track '*.bin' && grep -q filter=lfs .gitattributes",
+    ),
+    ("gh", "gh --version"),
+    ("rg", "cd /tmp && echo found > a.txt && rg found a.txt"),
+    ("fd", "fd a.txt /tmp | grep a.txt"),
+    ("jq", "echo '{\"a\": 1}' | jq -e '.a == 1'"),
+    (
+        "make",
+        "cd /tmp && printf 'all:\\n\\techo made' > Makefile && make",
+    ),
+    (
+        "gcc",
+        "cd /tmp && echo 'int main(){return 0;}' > a.c && gcc -o a a.c && ./a",
+    ),
+    (
+        "g++",
+        "cd /tmp && printf '#include <iostream>\\nint main(){std::cout<<1;}' > b.cpp && g++ -o b b.cpp && ./b",
+    ),
+    (
+        "cmake",
+        "mkdir /tmp/c && cd /tmp/c && printf 'cmake_minimum_required(VERSION 3.20)\\nproject(c C)\\n\
+        add_executable(c ../a.c)\\n' > CMakeLists.txt && cmake -B out && cmake --build out && out/c",
+    ),
+    ("pkg-config", "pkg-config --version"),
+    ("node", "node -e 'console.log(1 + 1)' | grep 2"),
+    ("npm", "npm --version"),
+    ("pnpm", "pnpm --version"),
+    ("python3", "python3 -c 'print(1 + 1)' | grep 2"),
+    ("pip", "pip --version"),
+    (
+        "venv",
+        "python3 -m venv /tmp/venv && /tmp/venv/bin/pip --version",
+    ),
+    ("uv", "uv --version"),
+    ("mise", "mise --version"),
+    ("ImageMagick", "convert -size 40x40 xc:red /tmp/a.png"),
+    (
+        "ffmpeg",
+        "ffmpeg -loglevel error -y -loop 1 -i /tmp/a.png -t 1 -pix_fmt yuv420p /tmp/a.mp4",
+    ),
+    (
+        "sqlite3",
+        "sqlite3 /tmp/a.db 'create table a (b); insert into a values (1); select b from a' | grep 1",
+    ),
+    ("psql", "psql --version"),
+    ("rsync", "rsync -a /tmp/a.txt /tmp/b.txt && cat /tmp/b.txt"),
+    ("zip", "cd /tmp && zip -q a.zip a.txt"),
+    ("unzip", "unzip -p /tmp/a.zip a.txt | grep found"),
+    ("xz", "xz -c /tmp/a.txt | xz -d | grep found"),
+    ("less", "less --version"),
+    ("nano", "nano --version"),
+    ("vim", "vim --version"),
+    ("tmux", "tmux -V"),
+];
 /// Nothing of how it was set up may be left, wherever programs keep settings.
 const LEFT: &str = "env; cat /etc/environment /etc/profile /etc/profile.d/* /etc/bash.bashrc /etc/gitconfig \
     /etc/pip.conf /etc/npmrc /usr/local/etc/npmrc /etc/wgetrc /etc/curlrc /root/.npmrc /root/.gitconfig \
@@ -74,7 +132,7 @@ async fn run(home: &Home, sandbox: &str, command: &str) -> String {
 
 /// A machine with the standard script, once it is ready, and the name of the result.
 async fn set_up(image: &str) -> (Home, String) {
-    let home = Home::new().await;
+    let home = Home::with_both(&[], &[("SWARM_TEST_SLEEP_LOOKS", "1")]).await;
     let shown = home.alex.json(&home.settings).await;
     let script = &shown["setup"]["standard"]["script"];
     let change = json!({
@@ -102,16 +160,19 @@ async fn set_up(image: &str) -> (Home, String) {
     (home, result)
 }
 
-/// Installs programs in a sandbox and uses them, also after it was stopped.
+/// Like people get one, because only that falls asleep.
+async fn personal(home: &Home) -> String {
+    let set_up = format!("{}/set-up", home.machine);
+    let made = done(home.riley.post(&set_up, Value::Null).await).await;
+    format!("/sandboxes/{}", made["id"].as_str().unwrap())
+}
+
+/// Uses each tool in a sandbox, installs programs with some of them, and uses those too, also after it slept.
 async fn tools_work_in(home: &Home, sandbox: &str) {
-    run(
-        home,
-        sandbox,
-        "git clone -q --depth 1 https://github.com/octocat/Hello-World /tmp/clone",
-    )
-    .await;
-    run(home, sandbox, COMPILE).await;
-    run(home, sandbox, PICTURES).await;
+    for (tool, uses) in EACH {
+        println!("== {tool}");
+        run(home, sandbox, uses).await;
+    }
     for (_, install, _) in TOOLS {
         run(home, sandbox, install).await;
     }
@@ -122,17 +183,21 @@ async fn tools_work_in(home: &Home, sandbox: &str) {
         let terminal = terminals::start(&home.riley, sandbox, "").await;
         let mut page = Page::open(&home.riley, &terminal, show("page")).await;
         // Its prompt depends on the image, and on whether that sandbox has root.
-        let line = "node --version; echo end-$((1 + 1))\r";
+        let line = "node --version; ruff --version; cowsay from-npm; echo end-$((1 + 1))\r";
         page.type_in(&home.riley, line).await;
         let shown = page.until(&home.riley, "end-2").await;
-        assert!(shown.contains("v22"), "{shown}");
+        // Not what was typed, which is shown too.
+        for expected in ["v22", "ruff 0.14.0", "< from-npm >"] {
+            assert!(shown.contains(expected), "no {expected} in {shown}");
+        }
+        // Whoever typed in one a moment ago keeps the sandbox awake.
+        terminals::end(&home.riley, &terminal, false).await;
     };
     works().await;
-    for (running, state) in [(false, "stopped"), (true, "running")] {
-        let change = json!({ "running": running });
-        done(home.riley.patch(sandbox, change).await).await;
-        home.wait_until(sandbox, state).await;
-    }
+    // Nobody uses it for hours, so it falls asleep by itself. The next command wakes it.
+    let passes = "UPDATE sandboxes SET used_at = now() - interval '2 hours'";
+    home.database.run(passes).await;
+    home.wait_until(sandbox, "asleep").await;
     works().await;
 }
 
@@ -173,7 +238,7 @@ async fn everything_works_with(image: &str) {
                 .await,
         )
         .await;
-        let sandbox = home.create(choice).await;
+        let sandbox = personal(&home).await;
         home.wait_until(&sandbox, "running").await;
         let known = |one: &Value| !one["root"].is_null();
         let has_root = home.riley.wait_for(&sandbox, known).await["root"] == true;
@@ -206,8 +271,10 @@ async fn everything_works_with(image: &str) {
             )
             .await;
         }
-        // Leaves its place to the next one.
-        done(home.riley.delete(&sandbox).await).await;
+        // Leaves its place to the next one. No session works in it.
+        let shown = json!({ "sessions": [] });
+        let deleted = home.riley.send(reqwest::Method::DELETE, &sandbox, shown);
+        done(deleted.await).await;
     }
 }
 
@@ -250,7 +317,7 @@ async fn the_result_also_works_in_virtual_machines() {
         "backend": "qemu", "image": "tools", "cpuMillis": 2000, "memoryMb": 2048,
     } });
     done(home.alex.patch(&home.settings, change).await).await;
-    let sandbox = home.create("Virtual").await;
+    let sandbox = personal(&home).await;
     home.wait_until(&sandbox, "running").await;
     assert_eq!(home.all_virtual_machines().len(), 1);
     assert_eq!(

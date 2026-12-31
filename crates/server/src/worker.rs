@@ -18,7 +18,7 @@ use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use prost::Message;
 use swarm_protocol::{
     HOST_AGENT_REQUESTS, HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS, LARGEST_MESSAGE,
-    PROTOCOL_VERSION,
+    PROTOCOL_VERSION, lists,
     streams::{self, End, Tunnel},
     v1::{
         Authorized, Backends, Challenge, ClaudeCode, FromSandbox, HostPrograms, HostSetups,
@@ -159,8 +159,9 @@ async fn serve(
     let (answer, mut answers) = mpsc::channel(16);
     let (list, mut lists) = mpsc::channel(1);
     let unsaved = Unsaved::default();
-    // Reading and writing never wait for each other, or both sides could. They don't wait for the
-    // database either, which would also hold up everything that people do on this host.
+    // Writing never waits for reading. Reading only waits while the streams have to send something
+    // first, which a worker always reads. Neither waits for the database, which would also hold up
+    // everything that people do on this host.
     let writing = async {
         loop {
             let body = tokio::select! {
@@ -272,8 +273,15 @@ async fn serve(
                 Some(worker_message::Body::ClaudeCode(told)) => unsaved.add(News::Claude(told)),
                 Some(worker_message::Body::Programs(told)) => unsaved.add(News::Programs(told)),
                 Some(worker_message::Body::Setups(told)) => unsaved.add(News::Setups(told)),
-                // Fails once the connection is ending anyway.
-                Some(worker_message::Body::Tunnel(bytes)) => drop(arrived.send(bytes.into())),
+                Some(worker_message::Body::Tunnel(bytes)) => {
+                    arrived.send(bytes.into());
+                    // Slows a host down that takes its answers more slowly than it asks.
+                    while arrived.is_full() {
+                        timeout(SILENCE_TIMEOUT, arrived.taken())
+                            .await
+                            .context("the worker doesn't take its answers")?;
+                    }
+                }
                 Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),
                 None => return Ok(Ending::Closed),
             }
@@ -447,6 +455,9 @@ async fn receive(
     loop {
         match frames.next().await {
             Some(Ok(Frame::Binary(bytes))) => {
+                if !lists::are_short(&bytes, lists::OF_A_WORKER) {
+                    bail!("the worker named too many things at once");
+                }
                 // A newer worker may send messages this server doesn't know.
                 if let Some(body) = WorkerMessage::decode(bytes)?.body {
                     return Ok(Some(body));

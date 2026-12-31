@@ -215,7 +215,7 @@ impl Connection {
         let unanswered = Mutex::new(VecDeque::new());
         let unanswered = || unanswered.lock().unwrap_or_else(PoisonError::into_inner);
 
-        // Reading never waits for writing, or both sides could wait for each other.
+        // Reading never waits for writing, because the server can pause until its answers are read.
         let writing = async {
             let mut heartbeat = interval(HEARTBEAT_EVERY);
             heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -272,8 +272,7 @@ impl Connection {
                     };
                 match message {
                     server_message::Body::Sandboxes(list) => keeper.want(list),
-                    // Fails once the connection is ending anyway.
-                    server_message::Body::Tunnel(bytes) => drop(arrived.send(bytes.into())),
+                    server_message::Body::Tunnel(bytes) => arrived.send(bytes.into()),
                     server_message::Body::Authorized(authorized) => {
                         last_heard = Instant::now();
                         let mut unanswered = unanswered();

@@ -319,8 +319,9 @@ async function answer(text) {
     reply([{ type: "text", text }], "end_turn")
     end({ result: text })
   }
-  // OpenCode asks for a title in between, which quotes the prompt.
+  // OpenCode asks for a title in between, which quotes the prompt, and for a summary once a conversation is full.
   if (!keeps) {
+    if (text.includes("You MUST summarize the conversation")) return say("## Objective\n- In short")
     if (existsSync(lateTitle) && text.includes("claude: LIMIT")) {
       writeFileSync(`${lateTitle}-begun`, "")
       await exists(`${lateTitle}-due`)
@@ -371,6 +372,9 @@ async function answer(text) {
       return say(String(option("--effort")))
     case "TOLD":
       return say(instructions)
+    case "FULL":
+      usage.input_tokens = 1_000_000
+      return say("Nothing more fits")
     case "UNTIL":
       await exists(rest)
       return say("It is there")

@@ -14,10 +14,9 @@ impl Bot {
     /// How many tokens the channel used today, once its agents have said so.
     async fn used(&self) -> i64 {
         let used = async || {
-            let page = self.alex().json(BOT).await;
-            page["bot"]["channels"][0]["chosen"]["tokens"]
-                .as_i64()
-                .unwrap()
+            let rows = "(SELECT generate_series(1, tokens) FROM slack_today) AS used";
+            let count = self.place.home.database.count(rows).await;
+            count.parse::<i64>().unwrap()
         };
         let mut before = used().await;
         loop {
@@ -28,6 +27,13 @@ impl Bot {
             }
             before = now;
         }
+    }
+
+    /// What administrators see of that.
+    async fn shown(&self) -> i64 {
+        let page = self.alex().json(BOT).await;
+        let shown = &page["bot"]["channels"][0]["chosen"]["tokens"];
+        shown.as_i64().unwrap()
     }
 
     async fn hears(&self, thread: &str, says: &str) {
@@ -52,6 +58,8 @@ async fn a_channel_stops_when_it_used_its_tokens_for_the_day() {
     bot.answers(&thread, 1).await;
     bot.is_done(&thread).await;
     let used = bot.used().await;
+    // Or administrators would see when people work.
+    assert_eq!(bot.shown().await, 0);
     let answer = bot.put("limit", json!({ "dailyTokens": 0 })).await;
     refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
 
@@ -93,8 +101,9 @@ async fn a_channel_stops_when_it_used_its_tokens_for_the_day() {
     bot.slack.wait_until_connected(2).await;
 
     // The next day.
-    let pass = "UPDATE slack_spent SET day = day - 1";
+    let pass = "UPDATE slack_spent SET day = (now() AT TIME ZONE 'Etc/GMT+12')::date - 1";
     bot.place.home.database.run(pass).await;
+    assert_eq!(bot.shown().await, used);
     bot.slack
         .write(RILEY, GENERAL, Some(&refused), "<@UBOT> say: Now");
     bot.answers(&refused, 1).await;
