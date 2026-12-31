@@ -181,9 +181,13 @@ async fn answer(
     };
     let last = (0..messages.len()).rfind(is_prompt).unwrap();
     let text = text(&messages[last]);
+    // After a summary, the next prompt comes at its end.
+    let text = text.rsplit("[User]: ").next().unwrap();
     let done = messages[last..].iter();
     let done = done.filter(|message| message["role"] == "tool").count();
-    let step = if question["tools"].is_array() {
+    let step = if sums_up {
+        "say: ## Objective"
+    } else if question["tools"].is_array() {
         let mut steps = text.lines().filter(|line| line.contains(": "));
         steps.nth(done).unwrap_or("say: Nothing left")
     } else {
