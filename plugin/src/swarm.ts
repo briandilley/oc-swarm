@@ -43,6 +43,8 @@ import {
   connectionChoices,
   connectionsToExtend,
   endPlan,
+  type GoesOn,
+  longWork,
   type Machine,
   machines,
   modelOf,
@@ -75,7 +77,7 @@ import { stateOf } from "./state.ts"
 import { chooseShared } from "./share.ts"
 import { accountOf, type Kept, Sharing } from "./sharing.ts"
 import { isSharedId } from "./speaks.ts"
-import { inFours, plain, shortened, titleOf } from "./text.ts"
+import { inFours, plain, shortened, titleOf, worked } from "./text.ts"
 import { keepUnread } from "./unread.ts"
 import { ASKS, LET_IT, onceRead, WITHOUT_ASKING } from "./without-asking.ts"
 
@@ -109,8 +111,10 @@ const ON_ITS_WAY = 15_000
 const CATCHES_UP = 1_000
 /** The same while the person waits for something. */
 const LONGEST_WAIT = 15_000
-/** How often to look for machines that the person could set up. */
+/** How often to look for machines that the person could set up, and for agents that work for hours. */
 const MACHINES_EVERY = 60_000
+/** How many notices of agents that work for hours are remembered. */
+const MOST_NOTICES = 500
 
 /** Isn't from the server, and won't pass by itself. */
 const NEVER_ARRIVED = 499
@@ -172,6 +176,9 @@ export class Swarm {
   /** What agents wait for the person to answer. */
   readonly asking: () => Asking[]
   private readonly setAsking: (asking: Asking[]) => void
+  /** The agents that have worked for hours, and still do. */
+  readonly goingOn: () => GoesOn[]
+  private readonly setGoingOn: (all: GoesOn[]) => void
   /** The session whose conversation is on the screen, with everything its agent asks. */
   private readonly onPage: () => string
   readonly setShown: (session: string) => void
@@ -191,6 +198,8 @@ export class Swarm {
   private toldUpdate = false
   /** The machines that the person set up or was told about, also by an earlier OpenCode. */
   private seen?: ReturnType<typeof seenIn>
+  /** What the person heard about agents that work for hours, in any OpenCode here, and which of those they opened. */
+  private heard?: ReturnType<typeof heardIn>
   /** What remote agents may use on this computer. */
   private sharing?: Sharing
   /** Ports of the person's sandboxes that are open on this computer. */
@@ -211,6 +220,7 @@ export class Swarm {
     ;[this.isOutside, this.setOutside] = createSignal(false)
     ;[this.unsure, this.setUnsure] = createSignal<ReadonlySet<string>>(new Set())
     ;[this.asking, this.setAsking] = createSignal<Asking[]>([])
+    ;[this.goingOn, this.setGoingOn] = createSignal<GoesOn[]>([])
     ;[this.onPage, this.setShown] = createSignal("")
     this.ports = new Ports({
       context,
@@ -230,7 +240,11 @@ export class Swarm {
   begins() {
     const { renderer } = this.context
     const { hurry } = this
-    const types = () => void (this.typed = Date.now())
+    const types = () => {
+      this.typed = Date.now()
+      this.looksAt(this.native()?.remote)
+    }
+    const comes = () => this.looksAt(this.native()?.remote)
     renderer.keyInput.on("keypress", hurry)
     // First, so that the listeners below still hear of what it keeps.
     this.formsOf = keepUnread(this.context, () => this.native()?.local, () => this.typed, this.stopped.signal)
@@ -243,6 +257,7 @@ export class Swarm {
     const paste = onDrop(this.context, session, this.drop)
     renderer.keyInput.on("paste", paste)
     renderer.on("focus", hurry)
+    renderer.on("focus", comes)
     this.stopped.signal.addEventListener("abort", () => {
       renderer.keyInput.off("keypress", hurry)
       renderer.keyInput.off("keypress", types)
@@ -250,6 +265,7 @@ export class Swarm {
       renderer.keyInput.off("paste", types)
       renderer.keyInput.off("paste", paste)
       renderer.off("focus", hurry)
+      renderer.off("focus", comes)
     })
     this.link.watchClock(this.stopped.signal)
     const forget = this.context.data.on("form.created", ({ data }) => {
@@ -267,6 +283,7 @@ export class Swarm {
     void this.tellProblem()
     void load().then(async (account) => this.setOutside(!account && (await isMissing())))
     this.seen = seenIn(this.context)
+    this.heard = heardIn(this.context)
     this.sharing = new Sharing({
       keep: this.context.storage.store<Kept>("sharing", { initial: { choices: [], allowed: [] } }),
       link: this.link,
@@ -934,11 +951,35 @@ export class Swarm {
   /** What waits for an answer and isn't on the screen already. */
   elsewhere = () => this.asking().filter(({ sessionId }) => sessionId !== this.shown())
 
+  /** The agents that have worked for hours, until the person looks at their session. One on the screen needs no line. */
+  unseen = () => {
+    const here = this.native()?.remote
+    return this.goingOn().filter((one) => one.sessionId !== here && !this.heard?.[0].opened.includes(noticeOf(one)))
+  }
+
+  /** Notes that the person looks at a session, for all windows of OpenCode here. That it is on the screen doesn't say so, because
+   * they may work in another window. */
+  looksAt(session: string | undefined) {
+    const found = this.goingOn().find(({ sessionId }) => sessionId === session)
+    if (!found || !this.heard) return
+    const [heard, change] = this.heard
+    const notice = noticeOf(found)
+    if (heard.opened.includes(notice)) return
+    void change((draft) => void (draft.opened = [...draft.opened, notice].slice(-MOST_NOTICES))).catch(() => {})
+  }
+
+  /** Opens the session of an agent that has worked for hours. */
+  openLongest = () => {
+    const [first] = this.unseen()
+    if (first) void this.openRemote({ id: first.sessionId })
+  }
+
   /** Shows something that an agent waits for, so that the person can answer it. */
   answerNext = () => {
     const known = this.elsewhere()[0] ?? this.asking()[0]
     // At once, because what they type while they wait would end up in the question.
     if (known) return this.openQuestion(known)
+    if (this.unseen().length) return this.openLongest()
     return this.signedInFirst(async () => {
       let typed = false
       const notice = () => void (typed = true)
@@ -1055,6 +1096,7 @@ export class Swarm {
       worked = true
       if (!account || account.token === refused) {
         this.setAsking([])
+        this.setGoingOn([])
         continue
       }
       try {
@@ -1066,6 +1108,7 @@ export class Swarm {
         // The next command says so, and offers to sign in again.
         refused = account.token
         this.setAsking([])
+        this.setGoingOn([])
         worked = true
         continue
       }
@@ -1074,6 +1117,8 @@ export class Swarm {
       // Later is soon enough if this fails. It mustn't delay the questions of agents.
       const all = this.request(account, (access) => machines(access, signal))
       await all.then((all) => this.tellMachines(all)).catch(() => {})
+      const long = this.request(account, (access) => longWork(access, signal))
+      await long.then((all) => this.tellLongWork(account, all)).catch(() => {})
     }
   }
 
@@ -1113,6 +1158,24 @@ export class Swarm {
       message: `${titleOf(first)} needs your answer`,
       notification: { when: "blurred" },
       sound: { name: "permission", when: seen ? "blurred" : "always" },
+    })
+  }
+
+  /** Once for each time that the server says so, also if OpenCode was closed or is open twice. */
+  private async tellLongWork({ server, token }: Account, all: GoesOn[]) {
+    if (!this.heard || (await load())?.token !== token) return
+    const [heard, change] = this.heard
+    this.server = server
+    this.setGoingOn(all)
+    const fresh = all.filter((one) => !heard.told.includes(noticeOf(one)))
+    const [first, ...more] = fresh
+    if (!first) return
+    await change((draft) => void (draft.told = [...draft.told, ...fresh.map(noticeOf)].slice(-MOST_NOTICES)))
+    void this.context.attention.notify({
+      title: "OpenCode Swarm",
+      message: more.length ? aboutLong(fresh) : `${titleOf(first)} has ${worked(first.hours)}`,
+      notification: { when: "blurred" },
+      sound: { name: "default", when: "blurred" },
     })
   }
 
@@ -1455,6 +1518,7 @@ export class Swarm {
     this.latest = ""
     this.toldUpdate = false
     this.setAsking([])
+    this.setGoingOn([])
     this.told.clear()
     this.opened.clear()
   }
@@ -1626,6 +1690,11 @@ export class Swarm {
     }
   }
 }
+
+const heardIn = ({ storage }: Context) => storage.store("long-work", { initial: { told: [] as string[], opened: [] as string[] } })
+const noticeOf = ({ sessionId, toldAt }: GoesOn) => `${sessionId}/${toldAt}`
+/** Says for how long several agents have worked, all of them. */
+export const aboutLong = (all: GoesOn[]) => `${all.length} agents have ${worked(Math.min(...all.map(({ hours }) => hours)))}`
 
 const seenIn = ({ storage }: Context) => storage.store("machines", { initial: { ids: [] as string[] } })
 

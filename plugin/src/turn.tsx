@@ -6,12 +6,13 @@ import type { Place } from "./line.ts"
 import { State } from "./native-session.ts"
 import { wholeIn } from "./reading.ts"
 import type { Swarm } from "./swarm.ts"
+import { worked } from "./text.ts"
 
 const OFTEN = 1_000
 const NOWHERE: Place = { place: 0, limited: false }
 
-/** Says above the prompt that a session waits for a shared model, and why. OpenCode itself
- * only shows that it is busy. Also covers a question that is too long for OpenCode's terminal. */
+/** Says above the prompt that a session waits for a shared model, and why, or that its agent has worked for hours. OpenCode
+ * itself only shows that it is busy. Also covers a question that is too long for OpenCode's terminal. */
 export function Turn(props: { swarm: Swarm; session: string }) {
   const context = usePlugin()
   const [at, setAt] = createSignal(NOWHERE)
@@ -38,9 +39,24 @@ export function Turn(props: { swarm: Swarm; session: string }) {
   })
   const timer = setInterval(() => void look(), OFTEN)
   onCleanup(() => clearInterval(timer))
+  const long = () => {
+    const { swarm, session } = props
+    if (context.data.session.status(session) !== "running") return
+    const remote = swarm.native()?.remote
+    return swarm.goingOn().find(({ sessionId }) => sessionId === remote)
+  }
   return (
-    <Show when={at().place}>
-      <text fg={context.theme.text.muted}>{inLineAt(at().place, at().limited)}. Esc twice leaves the line.</text>
-    </Show>
+    <>
+      <Show when={at().place}>
+        <text fg={context.theme.text.muted}>{inLineAt(at().place, at().limited)}. Esc twice leaves the line.</text>
+      </Show>
+      <Show when={long()}>
+        {(one) => (
+          <text fg={context.theme.text.muted}>
+            Has {worked(one().hours)}. Choose when you hear of that at {props.swarm.server}/new-sessions
+          </text>
+        )}
+      </Show>
+    </>
   )
 }

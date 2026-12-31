@@ -33,6 +33,9 @@ export class Swarm {
   private worker?: { child: ChildProcess; env: Record<string, string> }
   private server?: { child: ChildProcess; env: Record<string, string> }
   private databaseUrl = process.env.TEST_PAGES_DATABASE!
+  /** Has the agent of a session, or of all, have worked for hours without its owner. */
+  hasWorked = (hours: number, session?: string) =>
+    this.database(`UPDATE session_work SET seconds = ${hours * 3600}${session ? ` WHERE session_id = '${session}'` : ""}`)
   /** Lets the AI service finish its reply. */
   finishReply = () => {}
   /** Whether the AI service is one that takes no pictures. */
@@ -88,6 +91,8 @@ export class Swarm {
       SWARM_TEST_GITHUB: await swarm.startGitHub(),
       SWARM_TEST_MODEL_SERVERS: await swarm.startModels(),
       SWARM_TEST_SLEEP_LOOKS: "1",
+      // Looks every second how long agents work.
+      SWARM_TEST_LONG_WORK: "1",
       // Nobody answers there, so no test ever asks npm. The key is npm's own, because it needs one.
       SWARM_TEST_REGISTRY:
         "http://127.0.0.1:9/ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY6Ya7W++7aUPzvMTrezH6Ycx3c+HOKYCcNGybJZSCJq/fd7Qa8uuAKtdIkUQtQiEKERhAmE5lMMJhP8OkDOa2g==",

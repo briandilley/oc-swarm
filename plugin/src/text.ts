@@ -54,6 +54,9 @@ export const inFours = (fingerprint: string) => fingerprint.match(/.{1,4}/g)?.jo
 
 export const titleOf = ({ title }: { title: string }) => title.replace(/\s+/g, " ").trim() || "New session"
 
+/** How long agents have worked. */
+export const worked = (hours: number) => `worked for ${hours === 1 ? "an hour" : `${hours} hours`}`
+
 /** Only the beginning of a long name. */
 export const shortened = (text: string, most: number) => {
   const characters = [...text]

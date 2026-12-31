@@ -136,7 +136,7 @@ export default Plugin.define({
           palette: true,
           slash: { name: "swarm-answer" },
           // The key belongs to others while nothing waits.
-          run: (_input, event) => (event && !swarm.asking().length ? false : void swarm.answerNext()),
+          run: (_input, event) => (event && !swarm.asking().length && !swarm.unseen().length ? false : void swarm.answerNext()),
         },
         {
           id: HOW.id,

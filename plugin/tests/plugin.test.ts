@@ -680,6 +680,73 @@ async function decideHere(terminal: Terminal, answer: "once" | "session") {
   await terminal.answer(...(answer === "session" ? ["\x1b[B", "\r"] : ["\r"]))
 }
 
+test("Alex hears once that an agent has worked for hours, and gets to its session from there", async () => {
+  const connection = await work()
+  let terminal = await laptop.opencode()
+  await signIn(terminal)
+  await terminal.escape()
+  await terminal.leave()
+  /** Starts one that works until the function that this returns is called. */
+  const goesOn = async () => {
+    swarm.finishReply = () => {}
+    const before = swarm.finishReply
+    const session = await startSession(connection, "Half ... of it")
+    for (const end = Date.now() + 90_000; swarm.finishReply === before; await sleep(200)) assert.ok(Date.now() < end, "it never began")
+    return { session, finish: swarm.finishReply }
+  }
+  const first = await goesOn()
+  swarm.hasWorked(4, first.session)
+  await terminal.shows(/An agent has worked for 4 hours: .* on Linux containers ctrl\+y to see it/, 90_000)
+  await terminal.capture("long-work")
+  const about = (one: Terminal) => one.notifications().filter((text) => text.includes("worked for"))
+  const deadline = Date.now() + 5_000
+  while (!about(terminal).length && Date.now() < deadline) await sleep(100)
+  assert.equal(about(terminal).length, 1, about(terminal).join())
+  assert.match(about(terminal)[0]!, / has worked for 4 hours$/)
+
+  // OpenCode doesn't say it again after a restart, but the line still leads there.
+  await terminal.close()
+  terminal = await laptop.opencode()
+  await terminal.leave()
+  await terminal.shows("An agent has worked for 4 hours", 90_000)
+  await terminal.control("y")
+  await terminal.shows(/Linux Containers · test-model/i)
+  await terminal.hides("An agent has worked")
+  await terminal.shows(/Has worked for 4 hours\. Choose when you hear of that at http:\S+\/new-sessions/)
+  await terminal.capture("long-work-opened")
+  assert.deepEqual(about(terminal), [])
+
+  // It is only about agents that still work, and several share the line.
+  first.finish()
+  await terminal.hides("Has worked for")
+  await terminal.command("/new")
+  await terminal.shows("Build · Test Nobody")
+  const two = [await goesOn(), await goesOn()]
+  for (const { session } of two) swarm.hasWorked(8, session)
+  await terminal.shows("2 agents have worked for 8 hours", 90_000)
+  const notice = terminal.find("2 agents have")
+  await terminal.mouse("press", notice)
+  await terminal.mouse("release", notice)
+  await terminal.shows(/Linux Containers · test-model/i)
+  await terminal.shows(/An agent has worked for 8 hours: /)
+
+  // That a session is on the screen of one window doesn't mean that Alex looks there. They work in another one.
+  const other = await laptop.opencode()
+  for (const { session } of two) swarm.hasWorked(16, session)
+  await other.shows("2 agents have worked for 16 hours", 90_000)
+  await terminal.shows(/An agent has worked for 16 hours: /, 90_000)
+  await sleep(3_000)
+  await other.shows("2 agents have worked for 16 hours")
+  await terminal.type("a")
+  await other.shows(/An agent has worked for 16 hours: /)
+  await other.close()
+  for (const { finish } of two) finish()
+  // The plugin only asks for this once a minute.
+  for (const end = Date.now() + 90_000; terminal.line().includes("An agent has worked for"); await sleep(200))
+    assert.ok(Date.now() < end, "the line stays although no agent works")
+  await terminal.close()
+})
+
 test("a question is noticed during local work, and leads to the agent's own session", async () => {
   const connection = await work()
   const terminal = await laptop.opencode()
