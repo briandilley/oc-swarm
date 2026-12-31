@@ -657,7 +657,7 @@ function SharedModelDetails({ server, model }: { server: ModelServer; model: Sha
         <Switch
           mt="md"
           label="Also for bots of these people"
-          description="Then everyone who may give work to such a bot uses this model through it, such as a whole channel in Slack. Your own bots don't need this."
+          description="Then everyone who may give work to such a bot uses this model through it, such as a whole channel in Slack or Discord. Your own bots don't need this."
           checked={model.forBots}
           disabled={setForBots.isPending}
           onChange={(event) => setForBots.mutate(event.currentTarget.checked)}

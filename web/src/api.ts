@@ -564,6 +564,10 @@ type BotState = {
   connected: boolean
   /** Why it can't connect. */
   problem: string | null
+  /** Where its owner can correct that, if there is such a page. */
+  link: string | null
+  /** What its owner should know, although it is connected. */
+  hint: { why: string; link: string | null } | null
   /** What went wrong last, which its threads don't hear. */
   trouble: string | null
   /** Why it may not work, if an administrator doesn't let it. */
@@ -596,7 +600,7 @@ export type Bot = {
   instructions: string
   service: BotService
   serviceName: string
-  /** The workspace that it is in. */
+  /** The workspace or server that it is in. */
   homeName: string
   hasSecrets: boolean
   secretFields: { name: string; label: string; begins: string }[]
@@ -937,6 +941,8 @@ export class Problem extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** Where the person can correct that, if there is such a page. */
+    readonly link?: string,
   ) {
     super(message)
   }
@@ -960,7 +966,7 @@ export async function open(method: string, path: string, body?: unknown, signal?
     const answer = await response.json().catch(() => undefined)
     // Signed out elsewhere, so show the sign-in page.
     if (response.status === 401 && path !== "/sign-in" && path !== "/sign-in/passkey") client.invalidateQueries({ queryKey: ["/status"] })
-    throw new Problem(response.status, answer?.error ?? "The server gave an unexpected answer.")
+    throw new Problem(response.status, answer?.error ?? "The server gave an unexpected answer.", answer?.link)
   }
   return response
 }

@@ -96,6 +96,18 @@ impl Fern {
         self.riley().wait_for(&self.path(""), knows).await;
     }
 
+    /// The same about something that doesn't stop it.
+    async fn hint(&self, says: &str, link: Option<&str>) {
+        let knows = |page: &Value| {
+            let hint = &page["hint"];
+            let is_it = hint["why"].as_str().is_some_and(|why| why.contains(says));
+            let has = hint["link"].as_str();
+            let leads = link.is_none_or(|link| has.is_some_and(|has| has.contains(link)));
+            page["connected"] == true && is_it && leads && has.is_some() == link.is_some()
+        };
+        self.riley().wait_for(&self.path(""), knows).await;
+    }
+
     async fn is_connected(&self) {
         let knows = |page: &Value| page["connected"] == true && page["problem"].is_null();
         self.riley().wait_for(&self.path(""), knows).await;
@@ -412,16 +424,38 @@ async fn the_page_says_what_is_missing_at_discord() {
     assert_eq!(bot.riley().json(&bot.path("")).await["homeName"], "Example");
 
     // The same later, and it goes on by itself.
+    let link = async || {
+        let page = bot.riley().json(&bot.path("")).await;
+        page["link"].as_str().unwrap_or_default().to_owned()
+    };
     discord.set_reads(false);
     discord.disconnect(4014);
     bot.problem("Message Content Intent").await;
+    while !link().await.ends_with(&page) {
+        sleep(Duration::from_millis(100)).await;
+    }
     discord.set_reads(true);
     bot.is_connected().await;
+    assert_eq!(link().await, "");
+    // Also if Discord doesn't end the connection.
+    discord.set_homes(&[]);
+    bot.problem("isn't in its server any more").await;
+    assert!(link().await.contains("scope=bot"));
     // Nobody else can stop it by adding it to their server.
     discord.set_homes(&[("7", "Other", all), (HOME, "Example", all)]);
-    discord.forget();
-    bot.problem("other servers too").await;
-    discord.wait_until_connected().await;
+    bot.hint("other servers too", None).await;
+    let sessions = discord.sessions();
+    // Its owner hears how to end that, and what the bot can't do any more, but it still works.
+    discord.set_public(true);
+    bot.hint("Anyone can add this bot", Some(&page)).await;
+    discord.set_homes(&[(HOME, "Example", all & !(1 << 15))]);
+    bot.hint("Attach Files", invites).await;
+    // It goes once that is corrected.
+    discord.set_public(false);
+    discord.set_homes(&[(HOME, "Example", all)]);
+    let is_gone = |page: &Value| page["connected"] == true && page["hint"].is_null();
+    bot.riley().wait_for(&bot.path(""), is_gone).await;
+    assert_eq!(discord.sessions(), sessions);
 }
 
 #[tokio::test]

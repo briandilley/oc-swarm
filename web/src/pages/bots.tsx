@@ -4,14 +4,17 @@ import { type ReactNode, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 
 import { amount } from "../../../plugin/src/used"
-import { type Bot, type BotCode, type BotListed, type BotService, client, request, useApi, useChange } from "../api"
+import { type Bot, type BotCode, type BotListed, type BotService, client, Problem, request, useApi, useChange } from "../api"
 import { confirm, Empty, List, Loaded, NameForm, openForm, Page, Section, Setting, ToCopy, When } from "../parts"
 import { CameBack, GitHub } from "./bot-github"
 import { Guests } from "./bot-guests"
 import { Works } from "./bot-model"
 import { BotSessions } from "./bot-sessions"
 
-const SERVICES: { value: BotService; label: string }[] = [{ value: "slack", label: "Slack" }]
+const SERVICES: { value: BotService; label: string }[] = [
+  { value: "slack", label: "Slack" },
+  { value: "discord", label: "Discord" },
+]
 export const labelOf = (service: BotService) => SERVICES.find((one) => one.value === service)?.label ?? service
 
 /** What is left to do, in the order in which the page of a bot asks for it. */
@@ -79,9 +82,11 @@ function State({ bot }: { bot: BotListed }) {
       ? [STEPS[bot.missing], "yellow"]
       : bot.problem || bot.trouble
         ? ["Has a problem", "red"]
-        : bot.connected
-          ? ["Works", "green"]
-          : ["Not connected", "gray"]
+        : bot.hint
+          ? ["Needs a look", "yellow"]
+          : bot.connected
+            ? ["Works", "green"]
+            : ["Not connected", "gray"]
   return (
     <Badge variant="light" color={color}>
       {label}
@@ -112,16 +117,26 @@ function NewBot({ added }: { added: (id: string) => void }) {
         autoComplete="off"
         data-autofocus
       />
-      {SERVICES.length > 1 && (
-        <Radio.Group label="Where do people write to it?" value={service} onChange={(value) => setService(value as BotService)}>
-          <Stack gap={6} mt={6}>
-            {SERVICES.map(({ value, label }) => (
-              <Radio key={value} value={value} label={label} />
-            ))}
-          </Stack>
-        </Radio.Group>
-      )}
+      <Radio.Group label="Where do people write to it?" value={service} onChange={(value) => setService(value as BotService)}>
+        <Stack gap={6} mt={6}>
+          {SERVICES.map(({ value, label }) => (
+            <Radio key={value} value={value} label={label} />
+          ))}
+        </Stack>
+      </Radio.Group>
     </Form>
+  )
+}
+
+/** The page of a service where the owner of a bot can do what is missing. */
+function Correct({ link }: { link: string | null | undefined }) {
+  if (!link) return null
+  return (
+    <div>
+      <Button component="a" href={link} target="_blank" rel="noreferrer" size="xs" variant="default" mt="sm">
+        {link.includes("/oauth2/") ? "Add it to your server" : "Open its app in Discord"}
+      </Button>
+    </div>
   )
 }
 
@@ -139,6 +154,7 @@ export function Form(props: { save: () => void; saving: boolean; error: Error | 
         {props.error && (
           <Alert color="red" role="alert">
             {props.error.message}
+            {props.error instanceof Problem && <Correct link={props.error.link} />}
           </Alert>
         )}
         <Group justify="flex-end">
@@ -212,7 +228,7 @@ function Details({ bot }: { bot: Bot }) {
 }
 
 function Problems({ bot }: { bot: Bot }) {
-  const { turnedOff, problem, trouble, machineProblem, serviceName } = bot
+  const { turnedOff, problem, link, hint, trouble, machineProblem, serviceName } = bot
   return (
     <>
       {turnedOff && (
@@ -223,6 +239,13 @@ function Problems({ bot }: { bot: Bot }) {
       {problem && (
         <Alert color="red" title={`It can't connect to ${serviceName}`}>
           {problem}
+          <Correct link={link} />
+        </Alert>
+      )}
+      {hint && (
+        <Alert color="yellow" title={`Look at this in ${serviceName}`}>
+          {hint.why}
+          <Correct link={hint.link} />
         </Alert>
       )}
       {machineProblem && (
@@ -264,41 +287,77 @@ const Rename = ({ bot }: { bot: Bot }) => (
   </Button>
 )
 
-const NEW_APP = "https://api.slack.com/apps?new_app=1"
-
 function Connect({ bot }: { bot: Bot }) {
   return (
     <>
-      <Section title={`Create its app in ${bot.serviceName}`}>
-        <Stack>
-          <MantineList type="ordered" size="sm" spacing="xs">
-            <MantineList.Item>
-              Open{" "}
-              <Anchor href={NEW_APP} target="_blank" rel="noreferrer" inherit>
-                Slack's page for new apps
-              </Anchor>
-              , choose "From a manifest" and then your workspace.
-            </MantineList.Item>
-            <MantineList.Item>Choose JSON there, and replace everything with the text below. Then create the app.</MantineList.Item>
-            <MantineList.Item>
-              Under "Basic Information", go to "App-Level Tokens" and generate one with the scope{" "}
-              <Code>connections:write</Code>. It begins with <Code>xapp-</Code>.
-            </MantineList.Item>
-            <MantineList.Item>
-              Under "Install App", install it. Someone who manages your workspace may have to approve that. Then copy the
-              "Bot User OAuth Token". It begins with <Code>xoxb-</Code>.
-            </MantineList.Item>
-          </MantineList>
-          <ToCopy label="App manifest" value={JSON.stringify(bot.setup, null, 2)} />
-          <Text size="sm" c="dimmed">
-            Each bot needs an app of its own. A free workspace can have 10 apps.
-          </Text>
-        </Stack>
-      </Section>
+      <Section title={`Create its app in ${bot.serviceName}`}>{bot.service === "discord" ? <InDiscord bot={bot} /> : <InSlack bot={bot} />}</Section>
       <Section title="Connect it" about={`The server connects to ${bot.serviceName} by itself, so it doesn't have to be reachable from the internet.`}>
         <Secrets bot={bot} />
       </Section>
     </>
+  )
+}
+
+const NEW_APP = "https://api.slack.com/apps?new_app=1"
+
+function InSlack({ bot }: { bot: Bot }) {
+  return (
+    <Stack>
+      <MantineList type="ordered" size="sm" spacing="xs">
+        <MantineList.Item>
+          Open{" "}
+          <Anchor href={NEW_APP} target="_blank" rel="noreferrer" inherit>
+            Slack's page for new apps
+          </Anchor>
+          , choose "From a manifest" and then your workspace.
+        </MantineList.Item>
+        <MantineList.Item>Choose JSON there, and replace everything with the text below. Then create the app.</MantineList.Item>
+        <MantineList.Item>
+          Under "Basic Information", go to "App-Level Tokens" and generate one with the scope{" "}
+          <Code>connections:write</Code>. It begins with <Code>xapp-</Code>.
+        </MantineList.Item>
+        <MantineList.Item>
+          Under "Install App", install it. Someone who manages your workspace may have to approve that. Then copy the
+          "Bot User OAuth Token". It begins with <Code>xoxb-</Code>.
+        </MantineList.Item>
+      </MantineList>
+      <ToCopy label="App manifest" value={JSON.stringify(bot.setup, null, 2)} />
+      <Text size="sm" c="dimmed">
+        Each bot needs an app of its own. A free workspace can have 10 apps.
+      </Text>
+    </Stack>
+  )
+}
+
+function InDiscord({ bot }: { bot: Bot }) {
+  const { portal, name } = bot.setup as { portal: string; name: string }
+  return (
+    <Stack>
+      <MantineList type="ordered" size="sm" spacing="xs">
+        <MantineList.Item>
+          Open{" "}
+          <Anchor href={portal} target="_blank" rel="noreferrer" inherit>
+            Discord's Developer Portal
+          </Anchor>
+          , press "New Application" and call it <b>{name}</b>.
+        </MantineList.Item>
+        <MantineList.Item>
+          Under "Installation", choose "None" as "Install Link", and save. Otherwise, Discord doesn't let you do the next step.
+        </MantineList.Item>
+        <MantineList.Item>
+          Under "Bot", turn off "Public Bot", so that nobody else can add it to their server. Turn on "Message Content
+          Intent", so that it can read what people write to it. Then save.
+        </MantineList.Item>
+        <MantineList.Item>There, press "Reset Token" and copy the token. Discord shows it only once.</MantineList.Item>
+        <MantineList.Item>
+          Enter it below and press "Connect". The page then has a button to add the bot to your server in Discord. You have to
+          be allowed to manage that server. After that, press "Connect" again.
+        </MantineList.Item>
+      </MantineList>
+      <Text size="sm" c="dimmed">
+        Each bot needs an app of its own, and works in one server.
+      </Text>
+    </Stack>
   )
 }
 
@@ -331,7 +390,8 @@ function Secrets({ bot }: { bot: Bot }) {
 }
 
 function Now({ bot }: { bot: Bot }) {
-  const { connected, homeName, serviceName, tokens, dailyTokens } = bot
+  const { connected, homeName, serviceName, dailyTokens } = bot
+  const tokens = bot.secretFields.length > 1 ? "tokens" : "token"
   return (
     <Section title={homeName || serviceName}>
       <Setting title={`Connection to ${serviceName}`} about="It connects again by itself if it was interrupted.">
@@ -339,14 +399,14 @@ function Now({ bot }: { bot: Bot }) {
           <Badge variant="light" color={connected ? "green" : "gray"}>
             {connected ? "Connected" : "Not connected"}
           </Badge>
-          <Button size="xs" variant="default" onClick={() => openForm("Change its tokens", <Secrets bot={bot} />)}>
-            Change tokens
+          <Button size="xs" variant="default" onClick={() => openForm(`Change its ${tokens}`, <Secrets bot={bot} />)}>
+            Change {tokens}
           </Button>
         </Group>
       </Setting>
       <Setting title="Used today" about="Tokens of all its agents.">
         <Text size="sm">
-          {amount(tokens)}
+          {amount(bot.tokens)}
           {dailyTokens !== null && ` of ${amount(dailyTokens)}`}
         </Text>
       </Setting>
@@ -399,6 +459,7 @@ export function Account({ bot, done }: { bot: Bot; done?: () => void }) {
           <Text size="sm">
             Write this to {name} in a direct message in {serviceName}, not in a channel. It works once, until{" "}
             <When at={code.expiresAt} />.
+            {bot.service === "discord" && ` In your server there, press ${name} in the list of members to write to it.`}
           </Text>
           <ToCopy label="Code" value={code.code} />
           <Text size="sm" role="status" c="dimmed">

@@ -82,7 +82,7 @@ struct Found {
     home: String,
     home_name: String,
     /// What the owner should know, although the bot can work.
-    hint: Option<String>,
+    hint: Option<Unfit>,
 }
 
 /// Where someone adds the bot to a server, with all that it needs.
@@ -133,7 +133,7 @@ impl Discord {
             }))
         };
         let (home, others) = match (before, homes.as_slice()) {
-            (_, []) => return invites("The bot is in no server yet.".into()),
+            (None, []) => return invites("The bot is in no server yet.".into()),
             (None, [home]) => (home, 0),
             (None, all) => {
                 let names = all.iter().take(5).filter_map(|one| one["name"].as_str());
@@ -153,29 +153,37 @@ impl Discord {
             },
         };
         let missing = rights::missing(rights::bits(&home["permissions"]));
-        let missing = missing.map(|names| {
-            format!(
+        let missing = missing.map(|names| Unfit {
+            why: format!(
                 "The bot may not do everything in this server that it needs. Allow this for its role there: \
                  {names}."
-            )
+            ),
+            link: Some(invitation(id)),
         });
         let hint = match missing {
-            Some(why) if before.is_none() => return invites(why),
-            Some(why) => Some(why),
-            None if others > 0 => Some(
-                "The bot is in other servers too. It only listens in this one. Remove it from the others."
-                    .into(),
-            ),
+            Some(unfit) if before.is_none() => return Ok(Err(unfit)),
+            Some(unfit) => Some(unfit),
+            None if app["bot_public"] == true => {
+                let more = if others > 0 {
+                    "It is in other servers too, but only listens in this one. "
+                } else {
+                    ""
+                };
+                Some(Unfit {
+                    why: format!(
+                        "Anyone can add this bot to their own server. {more}Turn off \"Public Bot\" under \"Bot\" \
+                         in Discord's Developer Portal."
+                    ),
+                    link: Some(format!("{PORTAL}/{id}/bot")),
+                })
+            }
+            None if others > 0 => {
+                let why = "The bot is in other servers too, but it only listens in this one. Remove it from the \
+                           others.";
+                Some(String::from(why).into())
+            }
             None => None,
         };
-        let is_public = app["bot_public"] == true;
-        let hint = hint.or_else(|| {
-            is_public.then(|| {
-                "Anyone can add this bot to their own server. Turn off \"Public Bot\" under \"Bot\" in \
-                 Discord's Developer Portal."
-                    .into()
-            })
-        });
         Ok(Ok(Found {
             account: account.into(),
             home: home["id"].as_str().ok_or(Failure::Unclear)?.into(),

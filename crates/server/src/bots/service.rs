@@ -145,6 +145,7 @@ pub struct Myself {
 }
 
 /// Why a service won't do for a bot yet, with what its owner can do.
+#[derive(Clone, serde::Serialize)]
 pub struct Unfit {
     pub why: String,
     /// Where they can do it, if there is such a place.

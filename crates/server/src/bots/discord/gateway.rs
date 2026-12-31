@@ -6,7 +6,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -38,8 +38,8 @@ use super::{
 };
 use crate::{
     bots::{
-        Ears,
-        service::{Answer, Button, Click, Event, Failure, Login},
+        Ears, lock,
+        service::{Answer, Button, Click, Event, Failure, Login, Unfit},
     },
     providers::public_tls,
 };
@@ -67,6 +67,8 @@ const KEPT_SESSIONS: u64 = 50;
 const MOST_TRIES: u32 = 5;
 /// How often to look whether the owner corrected something in Discord.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
+/// How much less often, if there is nothing to correct.
+const LOOKS_LESS: u32 = 15;
 /// If this server does something wrong that only another version of it can correct.
 const WRONG_FOR: Duration = Duration::from_secs(60 * 60);
 const CHECK_TOKEN_EVERY: Duration = Duration::from_secs(5);
@@ -195,8 +197,8 @@ enum End {
     Refused,
     /// Someone turned off that the bot may read messages.
     NoIntent,
-    /// Nobody added the bot to its server any more.
-    Removed,
+    /// Its owner has to change something at Discord first, such as adding the bot to its server again.
+    Unfit,
     /// This server did something wrong, by Discord's number for that.
     Wrong(u16),
 }
@@ -276,7 +278,7 @@ impl Discord {
         let mut waits = Waits::new(FIRST_WAIT, LONGEST_WAIT);
         let mut waits_anew = Waits::new(FIRST_WAIT_ANEW, LONGEST_WAIT_ANEW);
         // What the owner should know although the bot works.
-        let mut hint = None;
+        let hint = Mutex::new(None);
         let mut looks = true;
         let mut tries = 0;
         loop {
@@ -290,9 +292,9 @@ impl Discord {
             }
             if looks {
                 match self.look(by.token, Some(by)).await {
-                    Ok(Ok(found)) => hint = found.hint,
+                    Ok(Ok(found)) => *lock(&hint) = found.hint,
                     Ok(Err(unfit)) => {
-                        ears.say_state(false, Some(unfit.why));
+                        ears.say_unfit(unfit);
                         sleep(look_every()).await;
                         continue;
                     }
@@ -328,10 +330,7 @@ impl Discord {
             };
             let mut ready = None;
             let end = match self.open_socket(&address).await {
-                Ok(socket) => {
-                    self.follow(socket, &mut memory, hint.as_deref(), &mut ready)
-                        .await
-                }
+                Ok(socket) => self.follow(socket, &mut memory, &hint, &mut ready).await,
                 Err(error) => {
                     let error = format!("{error:#}");
                     tracing::warn!(error, "can't connect to Discord");
@@ -357,14 +356,13 @@ impl Discord {
                 looks = true;
             }
             match end {
-                End::Lost | End::Removed => {}
+                End::Lost | End::Unfit => {}
                 // Discord wants this.
                 End::Over => sleep(FIRST_WAIT + some_of(Duration::from_secs(4))).await,
                 End::Refused => self.refusals.note(by.token, Some("4004")),
-                End::NoIntent => {
-                    ears.say_state(false, Some(NO_INTENT.into()));
-                    sleep(look_every()).await;
-                }
+                // The look says where the owner can turn it on. If it finds nothing, another session waits for a
+                // while anyway.
+                End::NoIntent => ears.say_state(false, Some(NO_INTENT.into())),
                 End::Wrong(code) => {
                     tracing::error!(code, "Discord doesn't take what this server says");
                     let problem = format!(
@@ -428,7 +426,7 @@ impl Discord {
         &self,
         mut socket: Socket,
         memory: &mut Memory<'_>,
-        hint: Option<&str>,
+        hint: &Mutex<Option<Unfit>>,
         ready: &mut Option<Instant>,
     ) -> End {
         let hello = timeout(CONNECT_WITHIN, next(&mut socket)).await;
@@ -454,12 +452,13 @@ impl Discord {
             return End::Lost;
         }
         let number = memory.place.session.as_ref().map(|session| session.number);
-        let (login, ears) = (memory.login, memory.ears);
+        let (login, by, ears) = (memory.login, memory.by, memory.ears);
         let (gives, gets) = mpsc::unbounded_channel();
         // Signs of life and clicks can't wait until something is saved.
         let end = tokio::select! {
             end = self.hear(&mut socket, Duration::from_millis(every), number, login, ears, &gives, hint, ready) => end,
             end = self.save(memory, gets) => end,
+            end = self.look_again(by, ears, hint) => end,
         };
         // With another number, Discord would end the session.
         let frame = CloseFrame {
@@ -468,6 +467,26 @@ impl Discord {
         };
         _ = timeout(CLOSE_WITHIN, socket.close(Some(frame))).await;
         end
+    }
+
+    /// Looks while the bot is connected whether its owner changed something at Discord. If it may not read messages any
+    /// more, they would only arrive empty. Only returns if the bot can't go on like this.
+    async fn look_again(&self, by: As<'_>, ears: &Ears, hint: &Mutex<Option<Unfit>>) -> End {
+        loop {
+            // Whoever corrects something wants to see that soon.
+            let is_soon = lock(hint).is_some();
+            sleep(look_every() * if is_soon { 1 } else { LOOKS_LESS }).await;
+            match self.look(by.token, Some(by)).await {
+                Ok(Ok(found)) => {
+                    *lock(hint) = found.hint.clone();
+                    ears.say_hint(found.hint);
+                }
+                Ok(Err(_)) => return End::Unfit,
+                Err(Failure::Token(_)) => return End::Refused,
+                // As long as messages arrive, this doesn't matter.
+                Err(_) => {}
+            }
+        }
     }
 
     /// Reads what arrives, and answers what can't wait.
@@ -480,7 +499,7 @@ impl Discord {
         login: &Login,
         ears: &Ears,
         gives: &mpsc::UnboundedSender<(u64, String, Value)>,
-        hint: Option<&str>,
+        hint: &Mutex<Option<Unfit>>,
         ready: &mut Option<Instant>,
     ) -> End {
         let mut clicks = FuturesUnordered::new();
@@ -507,7 +526,8 @@ impl Discord {
                             number = Some(at);
                             if kind == "READY" || kind == "RESUMED" {
                                 *ready = Some(Instant::now());
-                                ears.say_state(true, hint.map(str::to_owned));
+                                ears.say_state(true, None);
+                                ears.say_hint(lock(hint).clone());
                             }
                             let click = clicked(login, &kind, &frame.d);
                             if let Some((click, address)) = click {
@@ -570,7 +590,7 @@ impl Discord {
                     if kind == "GUILD_DELETE" && what["id"] == memory.by.home {
                         // Otherwise it only is away for a while.
                         if what["unavailable"] != true {
-                            return End::Removed;
+                            return End::Unfit;
                         }
                     }
                     let matters = match self.arrived(memory, number, &kind, &what).await {

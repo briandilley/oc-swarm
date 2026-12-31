@@ -129,6 +129,10 @@ struct Room {
 pub struct State {
     connected: bool,
     problem: Option<String>,
+    /// Where the owner can correct that, if there is such a place.
+    link: Option<String>,
+    /// What the owner should know, although it is connected.
+    hint: Option<service::Unfit>,
     /// Why it couldn't work the last time. Its threads never hear that, because it can say something about the
     /// swarm.
     trouble: Option<String>,

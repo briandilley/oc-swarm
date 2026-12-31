@@ -27,6 +27,11 @@ export function Guests({ bot }: { bot: Bot }) {
           <Button size="xs" variant="default" onClick={() => openForm("Add a channel", <AddChannel bot={bot} />)}>
             Add channel
           </Button>
+          {bot.service === "discord" && (
+            <Button size="xs" variant="default" onClick={() => openForm("Add a role", <AddRole bot={bot} />)}>
+              Add role
+            </Button>
+          )}
         </Group>
       }
     >
@@ -46,8 +51,10 @@ export function Guests({ bot }: { bot: Bot }) {
         ))}
       </List>
       <Text size="sm" c="dimmed" mt="md">
-        Whatever they write to it, and everything in its threads, goes to the AI service that you chose. Guests of your
-        workspace and other bots can't give it work, but guests in a channel can read along.
+        Whatever they write to it, and everything in its threads, goes to the AI service that you chose.{" "}
+        {bot.service === "discord"
+          ? "Other bots, and people who haven't accepted your server's rules yet, can't give it work. But whoever can read a channel can read along."
+          : "Guests of your workspace and other bots can't give it work, but guests in a channel can read along."}
       </Text>
     </Section>
   )
@@ -183,7 +190,7 @@ function AddPerson({ bot }: { bot: Bot }) {
       <Text size="sm">They can give it work in every channel that it is in, and in direct messages. You pay for what they use.</Text>
       <Select
         label="Person"
-        placeholder="Search by name"
+        placeholder={bot.service === "discord" ? "How their name begins" : "Search by name"}
         data={all.map(({ id, name }) => ({ value: id, label: !name || isTwice(name) ? `${name} (${id})`.trim() : name }))}
         value={chosen?.id ?? null}
         onChange={(id) => setChosen(all.find((one) => one.id === id))}
@@ -210,8 +217,14 @@ function AddChannel({ bot }: { bot: Bot }) {
   return (
     <Form save={() => add.mutate()} saving={add.isPending} error={add.error ?? all.error ?? about.error} button="Add" disabled={!known || known.problem !== null}>
       <Text size="sm">
-        Everyone there can give it work, except guests. First invite it to the channel in {bot.serviceName}, with{" "}
-        <b>/invite</b> and its name.
+        {bot.service === "discord" ? (
+          "Everyone who can write there can give it work. If the channel is private, first add the bot's role to it in Discord."
+        ) : (
+          <>
+            Everyone there can give it work, except guests. First invite it to the channel in {bot.serviceName}, with{" "}
+            <b>/invite</b> and its name.
+          </>
+        )}
       </Text>
       <Select
         label="Channel"
@@ -221,7 +234,7 @@ function AddChannel({ bot }: { bot: Bot }) {
         onChange={setId}
         searchable
         rightSection={(all.isFetching || (id && !known && !about.error)) && <Loader size="xs" aria-label="Loading" />}
-        nothingFoundMessage="It isn't in any other channel"
+        nothingFoundMessage={bot.service === "discord" ? "It can't see any other channel" : "It isn't in any other channel"}
       />
       {known?.problem && <Alert color="red">{known.problem}</Alert>}
       {known && !known.problem && (
@@ -235,6 +248,37 @@ function AddChannel({ bot }: { bot: Bot }) {
           </MantineList>
         </Alert>
       )}
+    </Form>
+  )
+}
+
+/** Only for services that have roles. */
+function AddRole({ bot }: { bot: Bot }) {
+  const all = useApi<{ id: string; name: string }[]>(`/bots/${bot.id}/roles`)
+  const [id, setId] = useState<string | null>(null)
+  const add = useChange(() => request("PUT", `/bots/${bot.id}/guests/role/${id}`, NONE), { quiet: true, done: () => modals.closeAll() })
+  const others = (all.data ?? []).filter(({ id }) => !bot.guests.some((one) => one.kind === "role" && one.id === id))
+  // Several can have the same name.
+  const isTwice = (name: string) => others.filter((one) => one.name === name).length > 1
+  return (
+    <Form save={() => add.mutate()} saving={add.isPending} error={add.error ?? all.error} button="Add" disabled={!id}>
+      <Text size="sm">
+        Everyone with this role can give it work in every channel that it is in, but not in direct messages. You pay for what they use.
+      </Text>
+      <Select
+        label="Role"
+        placeholder="Choose one"
+        data={others.map(({ id, name }) => ({ value: id, label: isTwice(name) ? `@${name} (${id})` : `@${name}` }))}
+        value={id}
+        onChange={setId}
+        searchable
+        rightSection={all.isFetching && <Loader size="xs" aria-label="Loading" />}
+        nothingFoundMessage="There is no other role"
+      />
+      <Alert color="yellow" title="Before you add it">
+        Whoever may give this role in {bot.serviceName} decides who can use your bot. If someone loses the role, what the bot does
+        for them stops within a minute.
+      </Alert>
     </Form>
   )
 }

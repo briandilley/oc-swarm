@@ -317,7 +317,7 @@ function PersonDetails({ person }: { person: Person }) {
           title="Bots"
           about={
             person.mayHaveBots
-              ? "They can have bots in Slack that work on their machines, and choose who gives them work."
+              ? "They can have bots in Slack or Discord that work on their machines, and choose who gives them work."
               : "They can't have bots."
           }
         >

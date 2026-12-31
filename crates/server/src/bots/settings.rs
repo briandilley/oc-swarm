@@ -287,6 +287,8 @@ impl Bots {
             && let Some(refusal) = service.refusal(&bot.login)
         {
             shown.state.problem = Some(refusal.why);
+            shown.state.link = None;
+            shown.state.hint = None;
         }
         if let Some(machine) = shown.machine_id {
             shown.machine_problem = self.why_not_at(id, machine).await?;
