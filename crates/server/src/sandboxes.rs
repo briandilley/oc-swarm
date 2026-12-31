@@ -988,7 +988,9 @@ impl Sandboxes {
             .bind(host)
             .fetch_optional(&self.pool)
             .await?;
-        let exceptions = Exceptions::on(&self.pool, &[host]).await?;
+        let mut connection = self.pool.acquire().await?;
+        let exceptions = Exceptions::on(&mut connection, &[host]).await?;
+        drop(connection);
         let earlier: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
             "SELECT machine_id, sha256 FROM earlier_setups JOIN machines m ON m.id = machine_id
              WHERE host_id = $1",

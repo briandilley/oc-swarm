@@ -31,6 +31,7 @@ const person = (id: string, username: string, administrator: boolean): Person =>
   username,
   administrator,
   mayAddModels: administrator,
+  mayHaveBots: false,
   active: administrator,
   linkExpiresAt: null,
 })
@@ -102,7 +103,7 @@ const machine: MachineSettings = {
   usage: { sandboxes: 0, running: 0, cpuMillis: 0, memoryBytes: 0, diskBytes: 0 },
   host: joined,
   access: [{ holder: `group-${TEAM}`, name: "Greenhouse team" }],
-  people: people.map(({ id, username }) => ({ id, username, access: true, exception: false, sandboxes: 2, running: 1, takenSandboxes: 0, takenRunning: 0 })),
+  people: people.map(({ id, username }) => ({ id, username, access: true, exception: false, sandboxes: 2, running: 1, takenSandboxes: 0, takenRunning: 0, botSandboxes: 0 })),
 }
 
 const modelServer: ModelServer = {

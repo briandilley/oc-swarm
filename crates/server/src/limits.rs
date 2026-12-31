@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer};
 use sqlx::{PgConnection, PgExecutor, types::Json};
 use swarm_protocol::{
     ACCOUNTS,
-    capacity::{Need, Taken, Whose},
+    capacity::{Need, Reached, Taken, Whose},
     v1,
 };
 use uuid::Uuid;
@@ -291,30 +291,48 @@ pub fn of_machine(machine: &Machine) -> v1::Limits {
     }
 }
 
-/// People whose share of a machine isn't the usual one. The machine comes first.
-pub struct Exceptions(HashMap<(Uuid, Uuid), Share>);
+/// Whose share of a machine isn't the usual one, and who has a share together.
+pub struct Exceptions {
+    /// The machine comes first.
+    shares: HashMap<(Uuid, Uuid), Share>,
+    /// A bot takes from the share of its owner. Otherwise anyone could have more with every bot.
+    owners: HashMap<Uuid, Uuid>,
+}
 
 impl Exceptions {
-    pub async fn on(from: impl PgExecutor<'_>, hosts: &[Uuid]) -> sqlx::Result<Self> {
+    pub async fn on(from: &mut PgConnection, hosts: &[Uuid]) -> sqlx::Result<Self> {
         let all: Vec<(Uuid, Uuid, i32, i32)> = sqlx::query_as(
             "SELECT machine_id, user_id, sandboxes, running
              FROM machine_exceptions JOIN machines m ON m.id = machine_id
              WHERE host_id = ANY($1)",
         )
         .bind(hosts)
-        .fetch_all(from)
+        .fetch_all(&mut *from)
         .await?;
         let all = all
             .into_iter()
             .map(|(machine, person, sandboxes, running)| {
                 ((machine, person), Share { sandboxes, running })
             });
-        Ok(Self(all.collect()))
+        let owners: Vec<(Uuid, Uuid)> =
+            sqlx::query_as("SELECT id, owner_id FROM bots WHERE owner_id IS NOT NULL")
+                .fetch_all(from)
+                .await?;
+        Ok(Self {
+            shares: all.collect(),
+            owners: owners.into_iter().collect(),
+        })
+    }
+
+    /// Whose share someone takes from: their own, or that of a bot's owner.
+    fn whose(&self, user: Uuid) -> Uuid {
+        self.owners.get(&user).copied().unwrap_or(user)
     }
 
     /// What a person may have on a machine.
     pub fn share(&self, machine: &Machine, person: Uuid) -> Share {
-        let own = self.0.get(&(machine.id, person)).copied();
+        let person = self.whose(person);
+        let own = self.shares.get(&(machine.id, person)).copied();
         own.unwrap_or_else(|| machine.shares.person())
     }
 }
@@ -329,6 +347,8 @@ pub struct OwnShare {
     exception: bool,
     taken_sandboxes: u64,
     taken_running: u64,
+    /// How many of these sandboxes their bots have.
+    bot_sandboxes: u64,
 }
 
 /// What sandboxes take, for administrators.
@@ -349,6 +369,8 @@ pub struct Capacity {
     machines: HashMap<Uuid, Taken>,
     /// What each person has on a machine. The machine comes first.
     people: HashMap<(Uuid, Uuid), Taken>,
+    /// How many of these sandboxes their bots have.
+    of_bots: HashMap<(Uuid, Uuid), u64>,
     exceptions: Exceptions,
 }
 
@@ -433,6 +455,7 @@ impl Capacity {
             hosts: HashMap::new(),
             machines: HashMap::new(),
             people: HashMap::new(),
+            of_bots: HashMap::new(),
             exceptions,
         };
         for row in limits {
@@ -468,7 +491,11 @@ impl Capacity {
             let host = all.hosts.get_mut(&row.host_id);
             let on_host = host.map(|host| host.taken_by(row.direct));
             let machine = all.machines.entry(row.machine_id).or_default();
-            let person = (row.machine_id, row.owner_id);
+            let whose = all.exceptions.whose(row.owner_id);
+            let person = (row.machine_id, whose);
+            if whose != row.owner_id && !row.goes {
+                *all.of_bots.entry(person).or_default() += 1;
+            }
             let person = all.people.entry(person).or_default();
             let on_host = on_host.into_iter().flatten();
             for taken in on_host.chain([machine, person]) {
@@ -507,6 +534,7 @@ impl Capacity {
     /// Leaves room for a sandbox that is about to start.
     pub fn add_sandbox(&mut self, machine: &Machine, person: Uuid, sandbox: &Need) {
         let host = self.hosts.get_mut(&machine.host_id);
+        let person = self.exceptions.whose(person);
         let person = self.people.entry((machine.id, person)).or_default();
         let on_machine = self.machines.entry(machine.id).or_default();
         let on_host = host.map(|host| host.taken_by(machine.sandboxes.is_direct()));
@@ -540,10 +568,25 @@ impl Capacity {
         all.find_map(|(whose, limits, taken)| Some(limits.reached(taken, agent)?.explain(whose)))
     }
 
+    /// In words for whoever has the sandbox. Their bots take from the same share, which they may not expect.
+    fn explain(&self, reached: Reached, whose: Whose, machine: &Machine, person: Uuid) -> String {
+        let why = reached.explain(whose);
+        let bots = self
+            .of_bots
+            .get(&(machine.id, self.exceptions.whose(person)));
+        match (whose, bots) {
+            (Whose::Person, Some(1)) => format!("{why} One of them is your bots'."),
+            (Whose::Person, Some(count)) => format!("{why} {count} of them are your bots'."),
+            _ => why,
+        }
+    }
+
     /// Why this person can't have another sandbox on a machine, even if it doesn't run yet.
     pub fn why_no_more(&self, machine: &Machine, person: Uuid) -> Option<String> {
         let mut all = self.all_limits(machine, person);
-        all.find_map(|(whose, limits, taken)| Some(limits.refuses_new(&taken)?.explain(whose)))
+        all.find_map(|(whose, limits, taken)| {
+            Some(self.explain(limits.refuses_new(&taken)?, whose, machine, person))
+        })
     }
 
     /// The same, but only if there is no storage left.
@@ -589,20 +632,21 @@ impl Capacity {
                     Whose::Machine | Whose::Host | Whose::Direct => Waits::Room,
                 },
                 whole_host: is_host,
-                reason: reached?.explain(whose),
+                reason: self.explain(reached?, whose, machine, person),
             })
         })
     }
 
     /// What this person may have on a machine, and has.
     pub fn own_share(&self, machine: &Machine, person: Uuid) -> OwnShare {
-        let key = (machine.id, person);
+        let key = (machine.id, self.exceptions.whose(person));
         let taken = self.people.get(&key).copied().unwrap_or_default();
         OwnShare {
             most: self.exceptions.share(machine, person),
-            exception: self.exceptions.0.contains_key(&key),
+            exception: self.exceptions.shares.contains_key(&key),
             taken_sandboxes: taken.sandboxes,
             taken_running: taken.running,
+            bot_sandboxes: self.of_bots.get(&key).copied().unwrap_or_default(),
         }
     }
 
@@ -622,7 +666,8 @@ impl Capacity {
         person: Uuid,
     ) -> impl Iterator<Item = (Whose, v1::Limits, Taken)> {
         let share = self.exceptions.share(machine, person);
-        let theirs = self.people.get(&(machine.id, person)).copied();
+        let key = (machine.id, self.exceptions.whose(person));
+        let theirs = self.people.get(&key).copied();
         let host = self.hosts.get(&machine.host_id);
         let direct = host.filter(|_| machine.sandboxes.is_direct());
         let direct = direct.map(|host| (Whose::Direct, host.direct_limits, host.direct_taken));

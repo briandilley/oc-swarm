@@ -29,10 +29,11 @@ CREATE TABLE bot_threads (
     PRIMARY KEY (bot, channel, thread)
 );
 
--- Threads where no agent may work any more, because of what the bot's owner changed.
+-- Threads where no agent may work any more, because the bot is turned off, or because of what its owner changed.
 CREATE VIEW closed_bot_threads AS
-SELECT bot, channel, thread, session_id FROM bot_threads JOIN bots b ON b.id = bot
-WHERE CASE let_in_by
+SELECT bot, channel, thread, session_id, w.id IS NULL AS turned_off
+FROM bot_threads JOIN bots b ON b.id = bot LEFT JOIN working_bots w ON w.id = bot
+WHERE w.id IS NULL OR CASE let_in_by
     WHEN 'owner' THEN owner_account IS DISTINCT FROM let_in_id
     ELSE NOT EXISTS (SELECT 1 FROM bot_guests g
         WHERE g.bot = bot_threads.bot AND kind = let_in_by AND g.id = let_in_id) END;

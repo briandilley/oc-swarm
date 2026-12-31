@@ -47,7 +47,14 @@ const MOST_REMEMBERED: usize = 1_000;
 /// What a refusal says then.
 const NO_WORD: &str = "it never said whether it posted this";
 /// What a thread hears if the owner of its bot changed who can talk to it.
-pub(super) const CLOSED: &str = "Stopped, because my owner changed who I work for.";
+/// What a thread hears whose work may not go on.
+pub(super) const fn why_closed(turned_off: bool) -> &'static str {
+    if turned_off {
+        "Stopped, because I'm turned off."
+    } else {
+        "Stopped, because my owner changed who I work for."
+    }
+}
 /// When to say something once more that everyone in a thread has to hear.
 const SAY_AGAIN_AFTER: [u64; 4] = [5, 30, 2 * 60, 10 * 60];
 
@@ -273,14 +280,14 @@ impl Bots {
             note: Option<Json<Words>>,
             quiet: bool,
             waits: bool,
-            /// Whether nothing more may be said there.
-            closed: bool,
+            /// Nothing more may be said there. True if that is because the bot is turned off.
+            closed: Option<bool>,
         }
         let row: Option<Row> = sqlx::query_as(
             "SELECT session_id, status, posted, parts, note, quiet,
                  EXISTS (SELECT 1 FROM bot_messages m WHERE m.bot = t.bot
                      AND m.channel = t.channel AND m.thread = t.thread AND NOT handled) AS waits,
-                 EXISTS (SELECT 1 FROM closed_bot_threads c WHERE c.bot = t.bot
+                 (SELECT turned_off FROM closed_bot_threads c WHERE c.bot = t.bot
                      AND c.channel = t.channel AND c.thread = t.thread) AS closed
              FROM bot_threads t WHERE bot = $1 AND channel = $2 AND thread = $3",
         )
@@ -325,7 +332,7 @@ impl Bots {
                 continue;
             }
             problem = entry["problem"].as_str().map(str::to_owned);
-            if entry["stopped"] != true && !row.closed {
+            if entry["stopped"] != true && row.closed.is_none() {
                 let parts = self.of(bot).parts(&last_words(&turn));
                 let count = parts.len();
                 // Without those that it has, if the service took only some of them before.
@@ -393,7 +400,7 @@ impl Bots {
         .await?;
         let words = match (note.flatten(), problem, why) {
             (Some(note), ..) => note.0,
-            _ if row.closed => CLOSED.into(),
+            _ if let Some(off) = row.closed => why_closed(off).into(),
             (None, Some(problem), _) => {
                 // Written for someone who has a session in front of them.
                 let problem = problem.replace("Send a prompt to continue", "Write here to go on");

@@ -5,7 +5,9 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{
-    Bots, Mine, State, belongs_to,
+    Bots, Mine, State,
+    administrators::why_off,
+    belongs_to,
     code::{self, Code},
     guests::Guest,
     limits::{limit_in_words, why_not_limit},
@@ -41,6 +43,11 @@ pub struct Listed {
     name: String,
     service: Kind,
     home_name: String,
+    #[serde(skip)]
+    stopped: bool,
+    /// Why it may not work, if so.
+    #[sqlx(skip)]
+    turned_off: Option<&'static str>,
     #[sqlx(skip)]
     #[serde(flatten)]
     state: State,
@@ -69,6 +76,11 @@ pub struct Shown {
     daily_tokens: Option<i64>,
     /// What it used today.
     tokens: i64,
+    #[serde(skip)]
+    stopped: bool,
+    /// Why it may not work, if so.
+    #[sqlx(skip)]
+    turned_off: Option<&'static str>,
     #[sqlx(skip)]
     service_name: &'static str,
     #[sqlx(skip)]
@@ -184,13 +196,15 @@ impl Bots {
 
     pub async fn list(&self, by: &SignedIn) -> sqlx::Result<Vec<Listed>> {
         let mut all: Vec<Listed> = sqlx::query_as(
-            "SELECT id, name, service, home_name FROM bots WHERE owner_id = $1
+            "SELECT id, name, service, home_name, stopped FROM bots WHERE owner_id = $1
              ORDER BY lower(name), id",
         )
         .bind(by.user_id)
         .fetch_all(&self.pool)
         .await?;
+        let may = self.may_have_some(by).await?;
         for one in &mut all {
+            one.turned_off = why_off(one.stopped, may);
             one.state = self.state_of(one.id);
         }
         Ok(all)
@@ -205,7 +219,7 @@ impl Bots {
         let shown: Option<Shown> = sqlx::query_as(
             "SELECT b.id, name, instructions, service, home_name, secrets IS NOT NULL AS has_secrets,
                  owner_account, owner_account_name, machine_id, ai_connection_id, model, commands,
-                 allowed_commands, code, b.daily_tokens, tokens
+                 allowed_commands, code, b.daily_tokens, tokens, stopped
              FROM bots b JOIN bot_today t ON t.bot = b.id AND channel = '' WHERE b.id = $1",
         )
         .bind(id)
@@ -222,6 +236,7 @@ impl Bots {
         shown.repositories = self.chosen(id).await?;
         shown.github = self.show_github(id).await?;
         shown.state = self.state_of(id);
+        shown.turned_off = why_off(shown.stopped, self.may_have_some(&mine.by).await?);
         // Hearing something may use another secret.
         if let Some(bot) = self.bot(id).await?
             && let Some(refusal) = service.refusal(&bot.login)

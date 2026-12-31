@@ -68,10 +68,14 @@ CREATE TABLE bot_guests (
     CHECK (kind = 'channel' OR daily_tokens IS NULL AND NOT own_repositories)
 );
 
--- Which machines someone can use. A bot can use those of its owner, for as long as they may have bots and nobody
--- stopped it. But whoever writes to it may be nobody in the swarm, so its agents must not be able to reach the
--- network of the host, however an administrator changes the machine later. Everything that starts, wakes or goes
--- on with a sandbox looks here, and whatever runs elsewhere stops like without access.
+-- Those that may work: their owner is still there and may have bots, and no administrator stopped them.
+CREATE VIEW working_bots AS
+SELECT b.id, owner_id FROM bots b JOIN users o ON o.id = owner_id WHERE may_have_bots AND NOT stopped;
+
+-- Which machines someone can use. A bot can use those of its owner, for as long as it may work. But whoever writes
+-- to it may be nobody in the swarm, so its agents must not be able to reach the network of the host, however an
+-- administrator changes the machine later. Everything that starts, wakes or goes on with a sandbox looks here, and
+-- whatever runs elsewhere stops like without access.
 CREATE OR REPLACE VIEW runners AS
 WITH granted AS NOT MATERIALIZED (
     SELECT machine_id, user_id FROM runner_grants WHERE user_id IS NOT NULL
@@ -80,10 +84,9 @@ WITH granted AS NOT MATERIALIZED (
 SELECT machine_id, user_id FROM granted
 UNION ALL
 SELECT m.id, b.id
-FROM granted g JOIN bots b ON b.owner_id = g.user_id JOIN users o ON o.id = g.user_id
+FROM granted g JOIN working_bots b ON b.owner_id = g.user_id
     JOIN machines m ON m.id = g.machine_id
-WHERE may_have_bots AND NOT stopped
-    AND network = 'proxy' AND backend IS NOT NULL AND backend <> 'accounts'
+WHERE network = 'proxy' AND backend IS NOT NULL AND backend <> 'accounts'
     -- Nor may its agent daemon run directly on the host.
     AND NOT EXISTS (SELECT 1 FROM agents a
         WHERE a.host_id = m.host_id AND a.owner_id = b.id AND a.backend = 'accounts');

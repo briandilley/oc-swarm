@@ -339,6 +339,7 @@ const ShareCells = ({ share }: { share: OwnShare }) => (
   <>
     <Table.Td>
       {share.takenSandboxes} of {share.sandboxes}
+      {share.botSandboxes > 0 && `, ${share.botSandboxes} of bots`}
     </Table.Td>
     <Table.Td>
       {share.takenRunning} of {share.running}
@@ -352,6 +353,7 @@ export const OwnShareText = ({ share }: { share: OwnShare }) => (
     <Text size="sm">
       {share.takenSandboxes} of {share.sandboxes} {share.sandboxes === 1 ? "sandbox" : "sandboxes"}, {share.takenRunning} of{" "}
       {share.running} running
+      {share.botSandboxes > 0 && `, ${share.botSandboxes} of your bots`}
     </Text>
     {share.exception && <Exception />}
   </Group>

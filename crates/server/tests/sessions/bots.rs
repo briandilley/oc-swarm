@@ -25,8 +25,9 @@ pub(super) struct Bot {
 
 /// Lets someone have bots, and makes one. Returns its ID.
 async fn add_bot(place: &Place, owner: &Browser, username: &str, name: &str) -> String {
-    let may = format!("UPDATE users SET may_have_bots = true WHERE username = '{username}'");
-    place.home.database.run(&may).await;
+    let alex = &place.home.alex;
+    let may = json!({ "mayHaveBots": true });
+    done(alex.patch(&person(alex, username).await, may).await).await;
     let new = json!({ "name": name, "service": "slack" });
     let added = done(owner.post("/bots", new).await).await;
     added["id"].as_str().unwrap().into()
@@ -87,6 +88,10 @@ impl Bot {
             slack,
             id: String::new(),
         }
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.id
     }
 
     pub(super) fn riley(&self) -> &Browser {
@@ -533,8 +538,11 @@ async fn bots_know_nothing_of_each_other() {
     sleep(Duration::from_secs(1)).await;
     assert!(second.answers(GENERAL, &thread).is_empty());
     second.choose(ALEX, GENERAL, &question, "Allow once");
-    second.wait_for_state(GENERAL, &thread, DONE).await;
-    assert_eq!(second.answers(GENERAL, &thread), ["Second"]);
+    second
+        .wait_for("an answer", |slack| {
+            (slack.answers(GENERAL, &thread) == ["Second"]).then_some(())
+        })
+        .await;
     let heard = bot.place.last_question();
     assert!(heard.contains("can't open 'notes.txt'"), "{heard}");
     let sandboxes = "(SELECT DISTINCT owner_id FROM sandboxes) x";
