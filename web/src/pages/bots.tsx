@@ -9,6 +9,7 @@ import { confirm, Empty, List, Loaded, NameForm, openForm, Page, Section, Settin
 import { CameBack, GitHub } from "./bot-github"
 import { Guests } from "./bot-guests"
 import { Works } from "./bot-model"
+import { BotSessions } from "./bot-sessions"
 
 const SERVICES: { value: BotService; label: string }[] = [{ value: "slack", label: "Slack" }]
 export const labelOf = (service: BotService) => SERVICES.find((one) => one.value === service)?.label ?? service
@@ -203,6 +204,9 @@ function Details({ bot }: { bot: Bot }) {
       {next !== 3 && <Works bot={bot} />}
       {next !== 2 && <Machine bot={bot} />}
       <Limit key={bot.dailyTokens} bot={bot} />
+      <Section title="Its sessions" about="You can read what its agents do, and write to them. The thread sees that.">
+        <BotSessions bot={bot.id} />
+      </Section>
     </>
   )
 }

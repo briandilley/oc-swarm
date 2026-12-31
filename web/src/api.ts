@@ -1,6 +1,7 @@
 import { notifications } from "@mantine/notifications"
 import { QueryClient, useMutation, useQuery } from "@tanstack/react-query"
 
+import type { OfBot } from "../../plugin/src/bots"
 import type { Answer, Message, PromptFile } from "../../plugin/src/conversation"
 import type { SessionUsed, Used } from "../../plugin/src/used"
 import type { Warning } from "../../plugin/src/without-asking"
@@ -835,6 +836,8 @@ export type Session = {
   /** Whether their owner can choose the other. */
   mayWorkWithoutAsking: boolean
 }
+/** The sessions of all bots of the person. */
+export type OfBots = { hasBots: boolean; sessions: (Session & { bot: OfBot })[] }
 /** What one agent of a plan does. Names stay after what they belong to is gone. */
 export type PlanTask = {
   id: string
@@ -901,6 +904,8 @@ export type OpenSession = Session & {
   withoutAskingMeans: string
   /** Why the last file from the person's phone isn't here, if it was for a session on this machine. */
   phoneFile: string | null
+  /** Set if it belongs to a bot of the person. Then others read what they write there. */
+  bot?: OfBot
 }
 /** What a device shares with the agents of its person. */
 export type Shares = { id: string; name: string; away: boolean; servers: { name: string; tools: string[] }[] }

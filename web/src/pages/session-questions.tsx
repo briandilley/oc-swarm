@@ -3,7 +3,7 @@ import { useState } from "react"
 
 import { REFUSING, wanted } from "../../../plugin/src/conversation"
 import { inLine } from "../../../plugin/src/text"
-import { type Answer, request, type Session, useChange } from "../api"
+import { type Answer, request, type OpenSession, useChange } from "../api"
 import type { Question } from "../conversation"
 import { useHowToWork } from "../without-asking"
 import { Output, Inputs } from "./session-items"
@@ -13,7 +13,7 @@ const LONGEST_REASON = 2_000
 const PADDING = { base: 6, sm: 14 }
 
 /** Something the agent only does once its owner allows it. Shows exactly what that is. */
-export function QuestionCard(props: { question: Question; session: Session; answered?: Answer }) {
+export function QuestionCard(props: { question: Question; session: OpenSession; answered?: Answer }) {
   const { question, session, answered } = props
   const [refusing, setRefusing] = useState(false)
   const [reason, setReason] = useState("")
@@ -119,7 +119,7 @@ export function QuestionCard(props: { question: Question; session: Session; answ
               </Button>
             </Group>
             {/* Shared tools ask either way. */}
-            {!question.shared && session.mayWorkWithoutAsking && (
+            {!question.shared && !session.bot && session.mayWorkWithoutAsking && (
               <Button
                 size="compact-xs"
                 variant="subtle"

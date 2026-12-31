@@ -213,6 +213,7 @@ try {
   if (wanted(FILM)) await film()
   await stills("plan")
   await stills("usage")
+  await stills("bot")
 } finally {
   await browser.close()
 }

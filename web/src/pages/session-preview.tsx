@@ -56,7 +56,8 @@ export type Preview = ReturnType<typeof usePreview>
 
 /** The preview next to a session. Nothing opens before the person asks for it. */
 export function usePreview(session: OpenSession) {
-  const works = !session.endedBecause && !["cloning", "notCloned"].includes(session.state)
+  // Those of a bot belong to its thread.
+  const works = !session.bot && !session.endedBecause && !["cloning", "notCloned"].includes(session.state)
   const sandbox = (works && session.sandboxId) || undefined
   const [frame, setFrame] = useState<Opened & { sandbox: string; port: number; at: number; hadTab: boolean }>()
   // As long as there is a frame, it has to go once the preview is closed, whether anyone looks or not.

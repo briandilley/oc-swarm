@@ -41,17 +41,19 @@ import {
   useApi,
   useChange,
 } from "../api"
+import { whoReads } from "../../../plugin/src/bots"
 import { inLineAt, isTold, missed, type PromptFile, wordsOf } from "../../../plugin/src/conversation"
 import { inLine, worked } from "../../../plugin/src/text"
 import { inWords, tokensOf } from "../../../plugin/src/used"
 import { type Question, useConversation } from "../conversation"
 import { filesPage } from "../files"
 import { describeNetwork, DIRECTLY } from "../network"
-import { confirm, Empty, List, Loaded, Page, When } from "../parts"
+import { confirm, Empty, List, Loaded, Page, Section, When } from "../parts"
 import { usePromptFiles } from "../prompt-files"
 import { ASKS, LET_IT, type Warning } from "../../../plugin/src/without-asking"
 import { askOnce, HowToWork } from "../without-asking"
 import { WasTold } from "./agent-text"
+import { BotSessions } from "./bot-sessions"
 import { usable as usableAccounts } from "./git"
 import { AddFiles, FileList, pasteFiles } from "./prompt-files"
 import { ChangesButton } from "./session-changes"
@@ -63,6 +65,8 @@ import { QuestionCard } from "./session-questions"
 import { terminalsPath } from "./terminals"
 
 const LONGEST_PROMPT = 100_000
+/** What a thread can show. */
+const LONGEST_IN_THREAD = 10_000
 
 const titleOf = ({ title }: Session) => title || "New session"
 
@@ -207,7 +211,20 @@ export function Sessions() {
           )
         }
       </Loaded>
+      <OfBots />
     </Page>
+  )
+}
+
+/** Below their own, for people who have bots. */
+function OfBots() {
+  const { data } = useApi<{ hasBots: boolean }>("/bots/sessions")
+  return (
+    data?.hasBots && (
+      <Section title="Sessions of your bots" about="Others read along there, in the thread that each belongs to.">
+        <BotSessions />
+      </Section>
+    )
   )
 }
 
@@ -735,6 +752,7 @@ function Talk({ session }: { session: OpenSession }) {
   const busy = (working || session.state === "working") && !stopped
   // What it says is older than a turn that just began.
   const background = !working && session.background
+  const { bot } = session
   return (
     <BesidePreview preview={preview} session={session} isWaiting={questions.length > 0 || session.needsConnection}>
       <Page
@@ -743,8 +761,8 @@ function Talk({ session }: { session: OpenSession }) {
         action={
           <Group gap="xs">
             <SessionState session={session} />
-            <WithoutAsking session={session} />
-            {!session.endedBecause && !["cloning", "notCloned"].includes(session.state) && (
+            {!bot && <WithoutAsking session={session} />}
+            {!bot && !session.endedBecause && !["cloning", "notCloned"].includes(session.state) && (
               <>
                 {session.sandboxId && (
                   <Button
@@ -760,7 +778,7 @@ function Talk({ session }: { session: OpenSession }) {
                 <PreviewButton preview={preview} />
               </>
             )}
-            <DeleteButton session={session} />
+            {!bot && <DeleteButton session={session} />}
           </Group>
         }
         about={
@@ -773,7 +791,16 @@ function Talk({ session }: { session: OpenSession }) {
                 {session.branch && `, branch ${session.branch}`}
               </span>
             )}
-            {session.sandboxId && !session.endedBecause && (
+            {bot && (
+              <>
+                {" · "}
+                <Anchor component={Link} to={`/bots/${bot.id}`}>
+                  {inLine(bot.name)}
+                </Anchor>{" "}
+                in {bot.service}
+              </>
+            )}
+            {!bot && session.sandboxId && !session.endedBecause && (
               <>
                 {" · "}
                 <Anchor component={Link} to={`/sandboxes/${session.sandboxId}`}>
@@ -799,9 +826,11 @@ function Talk({ session }: { session: OpenSession }) {
               </div>
             )}
             {tokensOf(session.used) > 0 && <div>Used so far: {inWords(session.used)}.</div>}
-            <div>
-              <WasTold session={session} />
-            </div>
+            {!bot && (
+              <div>
+                <WasTold session={session} />
+              </div>
+            )}
           </>
         }
       >
@@ -842,7 +871,7 @@ function Talk({ session }: { session: OpenSession }) {
             <Alert color="yellow">
               <Stack gap="sm">
                 <Text size="sm">{problem}</Text>
-                {session.waits?.for === "share" && session.machineId && <InTheWay machine={session.machineId} />}
+                {!bot && session.waits?.for === "share" && session.machineId && <InTheWay machine={session.machineId} />}
               </Stack>
             </Alert>
           ) : (
@@ -873,7 +902,14 @@ function Talk({ session }: { session: OpenSession }) {
               {session.stoppedBecause}
             </Alert>
           )}
-          {session.needsConnection && <Reconnect session={session} />}
+          {session.needsConnection &&
+            (bot ? (
+              <Missing to={`/bots/${bot.id}`} action="Open its page">
+                Choose there what the bot answers with.
+              </Missing>
+            ) : (
+              <Reconnect session={session} />
+            ))}
           <div ref={end} />
         </Stack>
         <Box pos="sticky" bottom={0} pb="md" bg="var(--mantine-color-body)" style={{ zIndex: 1 }}>
@@ -980,14 +1016,16 @@ function NotCloned({ session, prompt }: { session: Session; prompt: { text: stri
   )
 }
 
-function Ended({ session }: { session: Session }) {
+function Ended({ session }: { session: OpenSession }) {
   return (
     <Alert color="gray">
       <Group justify="space-between">
         {session.endedBecause}
-        <Button size="xs" component={Link} to="/sessions/new">
-          Start another
-        </Button>
+        {!session.bot && (
+          <Button size="xs" component={Link} to="/sessions/new">
+            Start another
+          </Button>
+        )}
       </Group>
     </Alert>
   )
@@ -1064,6 +1102,7 @@ function Reconnect({ session }: { session: Session }) {
 function Composer({ session, busy, canStop }: { session: OpenSession; busy: boolean; canStop: boolean }) {
   const [text, setText] = useState("")
   const files = usePromptFiles()
+  const { bot } = session
   const prompt = useChange(
     (prompt: { text: string; files: string[] }) => request("POST", `/sessions/${session.id}/prompts`, prompt),
     {
@@ -1091,6 +1130,12 @@ function Composer({ session, busy, canStop }: { session: OpenSession; busy: bool
         send()
       }}
     >
+      {/* Before anyone writes anything, because they can't take it back. */}
+      {bot && (
+        <Text id="who-reads" size="sm" c="light-dark(var(--mantine-color-orange-9), var(--mantine-color-yellow-4))" px="xs" pb={4}>
+          {whoReads(bot)}
+        </Text>
+      )}
       <FileList files={files} />
       {session.workedHours && (
         <Text size="sm" role="note" px="xs" pb={4}>
@@ -1101,19 +1146,20 @@ function Composer({ session, busy, canStop }: { session: OpenSession; busy: bool
         </Text>
       )}
       <Group align="flex-end" gap="xs" wrap="nowrap">
-        <AddFiles files={files} />
+        {!bot && <AddFiles files={files} />}
         <Textarea
           aria-label="Prompt"
+          aria-describedby={bot && "who-reads"}
           placeholder={busy ? "Correct it" : "Ask for something else"}
           variant="unstyled"
           value={text}
           onChange={(event) => setText(event.currentTarget.value)}
           onKeyDown={sendWithEnter(send)}
-          onPaste={pasteFiles(files)}
+          onPaste={bot ? undefined : pasteFiles(files)}
           autosize
           minRows={1}
           maxRows={8}
-          maxLength={LONGEST_PROMPT}
+          maxLength={bot ? LONGEST_IN_THREAD : LONGEST_PROMPT}
           style={{ flex: 1 }}
           px="xs"
         />
@@ -1126,7 +1172,7 @@ function Composer({ session, busy, canStop }: { session: OpenSession; busy: bool
           Send
         </Button>
       </Group>
-      <HowToWork session={session} />
+      {!bot && <HowToWork session={session} />}
       {prompt.error && (
         <Text c="red" size="sm" role="alert" px="xs" pt={4}>
           {prompt.error.message}

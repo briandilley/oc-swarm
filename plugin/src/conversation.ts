@@ -152,6 +152,7 @@ function why({ on, by, device }: Extract<Item, { kind: "without-asking" }>) {
   if (!on && by === "administrator") return `${what} An administrator turned off working without asking on this machine.`
   if (!on && by === "unread") return `${what} You haven't read yet what working without asking means on this machine now.`
   if (by === "plan") return `${what} You chose that in its plan.`
+  if (by === "bot") return `${what} You chose that on the bot's page.`
   if (by === "default") return `${what} You chose that for all new sessions.`
   return by === "owner" ? `${what} You chose that${device ? ` on “${asName(device)}”` : ""}.` : what
 }

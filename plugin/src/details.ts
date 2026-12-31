@@ -1,4 +1,5 @@
 import type { Versions } from "./about.ts"
+import { pathOfBot } from "./bots.ts"
 import { modelNameOf, type OpenSession } from "./server.ts"
 import { stateOf } from "./state.ts"
 import { inLine } from "./text.ts"
@@ -12,6 +13,7 @@ export function detailsOf(now: OpenSession, server: string, swarm: Versions = {}
   const isUsed = now.used && tokensOf(now.used) > 0
   const versions = [swarm.server && `${swarm.server} on the server`, swarm.here && `${swarm.here} in this plugin`].filter(Boolean).join(", ")
   const lines: [name: string, value: string | false | null | undefined][] = [
+    ["Bot", now.bot && `${now.bot.name} in ${now.bot.service}. Its page has the model, and when it asks`],
     ["State", why ? `${label}. ${why}` : label],
     ["Machine", now.machineName],
     ["Repository", now.repository ?? "None, it began with an empty folder"],
@@ -25,11 +27,13 @@ export function detailsOf(now: OpenSession, server: string, swarm: Versions = {}
     ["Used so far", isUsed && inWords(now.used!)],
     ["OpenCode Swarm", swarm.isMissing ? `${versions}. npm doesn't have the server's version` : versions],
   ]
+  const { bot } = now
   const links = [
-    ["This session on the web, with what its agent was told about where it works", `${server}/sessions/${now.id}`],
-    now.sandboxId &&
+    [`This session on the web${bot ? "" : ", with what its agent was told about where it works"}`, `${server}/sessions/${now.id}`],
+    bot && ["Its bot", `${server}${pathOfBot(bot)}`],
+    !bot && now.sandboxId &&
       !now.endedBecause && ["Its sandbox, with files and terminals", `${server}/sandboxes/${now.sandboxId}`],
-    now.machineId && ["Your sandboxes on this machine", `${server}/machines/${now.machineId}`],
+    !bot && now.machineId && ["Your sandboxes on this machine", `${server}/machines/${now.machineId}`],
     swarm.update && ["To give this plugin the version of the server, run this and then open OpenCode again", swarm.update],
   ].filter(Boolean) as [string, string][]
   return [

@@ -14,6 +14,7 @@ import { forPhones, load } from "./account.ts"
 import { allow, takeBack } from "./allowed.ts"
 import { keepApart } from "./apart.ts"
 import { type Attached, AttachedFiles } from "./attached.ts"
+import { NO_FILES, titleWithBot } from "./bots.ts"
 import { careful } from "./careful.ts"
 import { change, isSameService, nameIn, partsOf, questionFor, whyFixed } from "./change-model.ts"
 import {
@@ -46,15 +47,16 @@ import {
   repeated,
   sayWho,
   type Start,
+  stillAsks,
   UNANSWERED,
   YOU_STOPPED,
 } from "./native-session.ts"
 import { fromPhone } from "./phone-files.ts"
 import { beginningOf, whileRead } from "./reading.ts"
 import { all, ask, begin, connectionsFor, look, pageOf, places, reach, refuseLate, send, SIGN_IN, untilHeard, upload } from "./remote.ts"
-import { answer, arrived, changeHow, chatgptPlans, entries, entryOf, machines, modelOf, models, Problem, questions, type Session, session as sessionOf, stop, stopFirst } from "./server.ts"
+import { answer, arrived, changeHow, chatgptPlans, entries, entryOf, machines, modelOf, models, Problem, type Session, session as sessionOf, sessionsOfBots, stop, stopFirst } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
-import { inLine, titleOf, visible } from "./text.ts"
+import { inLine, visible } from "./text.ts"
 import { onlyWebLinks } from "./web-links.ts"
 import { KEEP_ASKING, LET_IT, onceRead, wholeText, WITHOUT_ASKING } from "./without-asking.ts"
 
@@ -169,6 +171,8 @@ export type Bound = {
   model: string
   /** The last entry of the remote session that is in the local one. */
   seen: number
+  /** Whether the remote one belongs to a bot of the person. */
+  bot?: true
   /** The prompt that is being answered or was answered last, and its entry. */
   prompt?: { message: string; entry?: string; done?: true }
   /** The text that was still being written when a reply ended here, and how much of it is there. */
@@ -648,6 +652,10 @@ class Native {
         try {
           const files = await this.attached.take(event.sessionID, event.messageID, prompt)
           if (!files.length) return
+          if ((await this.bound(event.sessionID))?.bot) {
+            this.attached.leave(event.sessionID)
+            throw new Problem(NO_FILES)
+          }
           const mentions = (prompt.files ?? []).map(({ mention }) => mention)
           const labels = files.length - mentions.length
           event.prompt = { ...prompt, files: files.map((name, at) => instead(name, mentions[at - labels])) } as never
@@ -825,7 +833,11 @@ class Native {
   /** Reads files that were dropped on the prompt of a session here. */
   async drop({ session, pasted, prompt }: Drop): Promise<{ labels?: string; paths?: string[]; problem?: string }> {
     try {
-      return ((await this.here(session)) && (await this.attached.drop(session, pasted, prompt))) || {}
+      if (!(await this.here(session))) return {}
+      const dropped = await this.attached.drop(session, pasted, prompt)
+      if (!dropped || !(await this.bound(session))?.bot) return dropped || {}
+      this.attached.leave(session)
+      return { problem: NO_FILES }
     } catch (error) {
       return { problem: error instanceof Problem ? error.message : "This can't be read." }
     }
@@ -881,7 +893,8 @@ class Native {
     const start = ((await this.here(local))?.metadata?.swarm ?? {}) as Start
     if (!start.remote) return
     const known = await this.bound(local)
-    const bound = known ?? { machine: start.machine ?? this.offered.machine, model: "", remote: start.remote, seen: 0 }
+    const machine = start.machine ?? this.offered.machine
+    const bound: Bound = known ?? { machine, model: "", remote: start.remote, seen: 0, ...(start.bot && { bot: true }) }
     if (!known) await this.bind(local, bound)
     // Without the server, the next look finds it.
     void look(bound.remote)
@@ -900,9 +913,11 @@ class Native {
   }
 
   private async compareAll() {
-    const remote = new Map((await all()).map((one) => [one.id, one]))
+    const known = await this.everyBound()
+    const ofBots = known.some(([, { bot }]) => bot) ? (await reach(sessionsOfBots)).sessions : []
+    const remote = new Map([...(await all()), ...ofBots].map((one) => [one.id, one]))
     if (!remote.size) return
-    for (const [local, bound] of await this.everyBound()) {
+    for (const [local, bound] of known) {
       const now = remote.get(bound.remote)
       if (!now) continue
       await this.keepTitle(local, now).catch(() => {})
@@ -917,7 +932,7 @@ class Native {
   private async keepTitle(local: string, now: Session) {
     if (!now.title.trim() || this.titled.has(local)) return
     const here = await this.here(local)
-    if (here && !here.title) await this.context.session.update({ sessionID: local as never, title: titleOf(now) })
+    if (here && !here.title) await this.context.session.update({ sessionID: local as never, title: titleWithBot(now) })
     this.titled.add(local)
   }
 
@@ -1223,7 +1238,7 @@ class Native {
     if (!begins.machine && !this.offered.machine) await this.refresh()
     const machine = begins.machine ?? this.offered.machine
     if (!bound && begins.remote) {
-      bound = { machine, model: "", remote: begins.remote, seen: 0 }
+      bound = { machine, model: "", remote: begins.remote, seen: 0, ...(begins.bot && { bot: true }) }
       await this.bind(local, bound)
     }
     // OpenCode asks once for all that came while the agent worked. Those before the last one went already.
@@ -1358,6 +1373,10 @@ class Native {
       )
     // What the person saw when they chose is what this computer knew.
     if (model && bound.model && model !== bound.model) throw await meanwhile(model)
+    if (now.bot) {
+      if (!model) return
+      throw await stays("The model is the same for all sessions of a bot, and only its page changes it. Send your prompt again to go on.")
+    }
     const why = await whyFixed(now, () => reach(chatgptPlans))
     if (why) throw await stays(why)
     const wasChosen = this.wasChosen(local, chosen.id, bound.model)
@@ -1751,7 +1770,7 @@ async function answerIn(context: Context, local: string, remote: string, questio
   // Shared tools ask either way. An app on a phone has no button to turn it off again, so its form doesn't turn it on.
   const now = question.shared || question.unknown || forPhones ? undefined : await lookSoon(remote)
   // The setting may have answered it, together with one before, and a refusal here would come too late.
-  if (now?.withoutAsking && !(await stillAsks(remote, question.id, over).catch(() => true))) return
+  if (now?.withoutAsking && !(await asksStill(remote, question.id, over).catch(() => true))) return
   // One with a line break in it would look like two.
   const similar = question.similar.map(inLine)
   const allowed = [
@@ -1761,7 +1780,7 @@ async function answerIn(context: Context, local: string, remote: string, questio
       : []),
   ]
   // After the refusal, whose number people know. OpenCode takes a number at once.
-  const everything = now?.mayWorkWithoutAsking
+  const everything = now?.mayWorkWithoutAsking && !now.bot
     ? [{ value: "all", label: "Allow this and everything after it", description: now.withoutAskingMeans }]
     : []
   const read = { value: "read", label: "Read all of it", description: "You can allow it after that" }
@@ -1811,7 +1830,7 @@ async function answerIn(context: Context, local: string, remote: string, questio
         }
         const done = await allowAll(remote, confirm)
         // The server allows this question together with that. Shown again, it would offer a refusal that comes too late.
-        if (done === true && !(await stillAsks(remote, question.id, over).catch(() => false))) return
+        if (done === true && !(await asksStill(remote, question.id, over).catch(() => false))) return
         why = done === true ? "" : done
         await sleep(BETWEEN, undefined, { signal: over })
         continue
@@ -1834,8 +1853,8 @@ const lookSoon = (remote: string) =>
   Promise.race([ask((access) => sessionOf(access, remote)).catch(() => undefined), sleep(LONGEST_LOOK, undefined)])
 
 /** Whether the server still waits for an answer to this. It doesn't list all questions if there are very many. */
-const stillAsks = async (remote: string, question: string, over: AbortSignal) =>
-  (await ask((access) => questions(access, over))).some(({ id, sessionId }) => sessionId === remote && id === question)
+const asksStill = (remote: string, question: string, over: AbortSignal) =>
+  ask((access) => stillAsks(access, remote, question, over))
 
 const toConfirm = (text: string) => ({
   key: "how",
@@ -1881,7 +1900,7 @@ async function answered(remote: string, question: string, chosen: Answer, reason
     over.throwIfAborted()
     try {
       // If it arrived, the session itself ends this.
-      if (await stillAsks(remote, question, over)) return false
+      if (await asksStill(remote, question, over)) return false
     } catch (error) {
       if (!(error instanceof Problem) || !error.passes) throw error
     }

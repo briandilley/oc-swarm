@@ -78,10 +78,31 @@ At first, only you can. Under **Who may talk to it**, you add others:
 - **Taking someone away counts at once.** What the bot does for them right now stops, also in threads that are open.
 - **Only the thread is read,** not the rest of the channel. It goes to the AI service that you chose.
 
-Before the bot answers someone else in a direct message, it tells them once: "My owner can read this conversation, and write in it."
-
 You always hear why the bot can't work on its page. A thread only hears that its owner can see why, so nobody there learns anything about
 your swarm.
+
+## Follow its work from OpenCode
+
+You can read what the agents of your bot do, and write to them, without going to Slack. Nobody else can, also no administrator.
+
+**In OpenCode,** run `/swarm`. **Sessions of your bots** are below your own, each with the name of its bot. One opens as a normal session, with everything that
+happened in its thread. `/swarm-list` has them too. If `/swarm` says **Approve this device again**, choose that first: you connected this computer before it could do this.
+
+![A session of Riley's bot Fern in OpenCode. The line above the prompt says that everyone in the Slack thread reads what you write there](../pictures/opencode-bot.png)
+
+**In your browser,** they are under **Sessions**, and on the bot's page under **Its sessions**.
+
+- **The thread sees what you write.** It shows your text with your name and where you wrote it, and then the answer. A line above the prompt reminds you of that. In a
+  direct message, whoever writes to the bot there reads it.
+- **You can answer when an agent asks,** and stop it, with the same questions and keys as in your own sessions. The thread sees that it was you. OpenCode doesn't notify you of these questions,
+  because the thread already asks.
+- **Someone who writes to your bot directly** hears once, before anything else: "My owner can read this conversation, and write in it."
+- **It counts like a message of yours in the thread,** also for the [daily limit](#limit-what-it-uses). Write at most 10,000 characters. Files can only be added in Slack, because the thread couldn't see them.
+- **The model, and when agents ask,** are the same for all sessions of a bot. You choose them on its page.
+- **Its files, changes, terminals and previews don't open.** Ask the agent to show something in the thread.
+- **OpenCode Mobile doesn't have these sessions.** Use your browser on a phone. Your local agents can't use them either.
+
+If you lose the bot or access to its machine, you can't open its sessions any more.
 
 ## What it answers with
 

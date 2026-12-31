@@ -7,8 +7,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { Rpc } from "@opencode/plugin/rpc"
 
 import { folder } from "./account.ts"
-import { type Entry, type Message, wordsOf } from "./conversation.ts"
-import { type Access, entries } from "./server.ts"
+import type { OfBot } from "./bots.ts"
+import { add, EMPTY, type Entry, type Message, wordsOf } from "./conversation.ts"
+import { type Access, entries, Problem, questions, session } from "./server.ts"
 import { inLine, visible } from "./text.ts"
 
 export const PROVIDER = "swarm"
@@ -21,8 +22,17 @@ export type Asks = { question: string; remote: string }
 /** What OpenCode keeps of a form that the plugin closed although nobody answered it. Without this, it looks like a refusal. */
 export const UNANSWERED = "This closed without an answer."
 
-/** What `/swarm` notes in a session: the remote one that it goes on with, or how to start one. */
-export type Start = { remote?: string; machine?: string; sandbox?: string; address?: string; branch?: string; gitAccount?: string }
+/** What `/swarm` notes in a session: the remote one that it goes on with, or how to start one. With `bot`, that one belongs
+ * to a bot of the person. */
+export type Start = {
+  remote?: string
+  machine?: string
+  sandbox?: string
+  address?: string
+  branch?: string
+  gitAccount?: string
+  bot?: OfBot
+}
 
 const ROOT = join(folder, "sessions")
 /** Where OpenCode keeps the sessions on a machine. */
@@ -134,6 +144,18 @@ export async function entriesAfter(access: Access, remote: string, seen: number,
     over.abort()
   }
   return found
+}
+
+/** Whether an agent still waits for an answer to this. The server lists everything that waits, but not of bots. Their
+ * conversations say it. */
+export async function stillAsks(access: Access, remote: string, question: string, left: AbortSignal) {
+  if ((await questions(access, left)).some(({ id, sessionId }) => sessionId === remote && id === question)) return true
+  const now = await session(access, remote).catch((error) => {
+    if (!(error instanceof Problem) || error.status !== 404) throw error
+  })
+  if (!now?.bot || now.answered.some(({ id }) => id === question)) return false
+  const { items } = add(EMPTY, await entriesAfter(access, remote, 0, left))
+  return items.some((item) => item.kind === "question" && item.id === question && !item.settled)
 }
 
 /** What the terminal's part of the plugin asks the one in OpenCode's server. */

@@ -5,6 +5,7 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { CannotCheck, canCheck, fetchFrom, Impostor, isUntrusted, lookAt, type Server } from "./certificate.ts"
+import type { OfBot } from "./bots.ts"
 import type { Changes } from "./changes.ts"
 import type { Finished } from "./chatgpt.ts"
 import type { Answer, Message, PromptFile } from "./conversation.ts"
@@ -210,6 +211,15 @@ export type Session = {
   /** Whether the person can choose the other. */
   mayWorkWithoutAsking?: boolean
   activeAt?: string
+  /** Set if it belongs to a bot of the person. Then others read what they write there. */
+  bot?: OfBot
+}
+/** The sessions of all bots of the person. */
+export type OfBots = {
+  /** Whether this device may use them. The person has to approve one from before again. */
+  mayUse: boolean
+  hasBots: boolean
+  sessions: (Session & { bot: OfBot })[]
 }
 /**
  * Whether the local agent does something by itself. Without this, the server takes it for the person's, and
@@ -528,6 +538,12 @@ export const gitChoices = (access: Access, repository: string, sandbox: string) 
 const gitAccount = (id: string) => `/git-connections/${encodeURIComponent(id)}`
 
 export const sessions = (access: Access) => ask<Session[]>(access, "GET", "/sessions")
+/** Older servers have no bots, or don't let devices use their sessions. */
+export const sessionsOfBots = (access: Access) =>
+  ask<OfBots>(access, "GET", "/bots/sessions").catch((error): OfBots => {
+    if (error instanceof Problem && error.status === 404) return { mayUse: true, hasBots: false, sessions: [] }
+    throw error
+  })
 /** Which version of the swarm the server is. Older ones don't say. */
 export const swarmVersion = async (access: Access) =>
   (await ask<{ version?: string }>(access, "GET", "/version", { anyVersion: true }).catch(() => undefined))?.version

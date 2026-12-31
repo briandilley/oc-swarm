@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo, Socket } from "node:net"
+import { setTimeout as sleep } from "node:timers/promises"
 
 export const APP_TOKEN = "xapp-1-planted-app-token"
 export const BOT_TOKEN = "xoxb-planted-bot-token"
@@ -28,8 +29,9 @@ export class Slack {
     { id: "C1", name: "greenhouse" },
     { id: "C2", name: "notes", is_archived: true },
   ]
-  /** What the bot wrote. */
-  written: string[] = []
+  /** What people and the bot wrote, by its time. */
+  private readonly messages = new Map<string, { channel: string; thread_ts?: string; user: string; text: string; ts: string }>()
+  private last = 0
 
   static async start() {
     const slack = new Slack()
@@ -62,15 +64,34 @@ export class Slack {
     await new Promise((closed) => this.server?.close(closed))
   }
 
-  /** Someone writes to the bot in a direct message. */
-  write(user: string, text: string) {
-    const ts = `${Date.now() / 1000}`
-    const event = { type: "message", user, text, ts, channel: "D1", channel_type: "im" }
+  /** Waits until a bot is there. */
+  async connected() {
+    for (const end = Date.now() + 30_000; !this.sockets.size; await sleep(50))
+      if (Date.now() > end) throw new Error("no bot connected")
+  }
+
+  /** Each message has a time of its own. */
+  private now() {
+    this.last = Math.max(this.last + 1, Date.now() * 1000)
+    return (this.last / 1_000_000).toFixed(6)
+  }
+
+  /** Someone writes to the bot in a direct message, or in a channel. Returns the time of the message, which is also its thread. */
+  write(user: string, text: string, { channel = "D1", thread }: { channel?: string; thread?: string } = {}) {
+    const ts = this.now()
+    const message = { user, text, ts, channel, ...(thread && { thread_ts: thread }) }
+    this.messages.set(ts, message)
+    const event = { type: "message", ...message, channel_type: channel.startsWith("D") ? "im" : "channel" }
     const payload = { team_id: "T1", event_id: `E${ts}`, event }
     const socket = [...this.sockets].at(-1)
     if (!socket) throw new Error("the server isn't connected")
     socket.write(frame({ envelope_id: ts, type: "events_api", payload }))
+    return ts
   }
+
+  /** What a thread shows, the oldest first. */
+  in = (thread: string) =>
+    [...this.messages.values()].filter((one) => one.ts === thread || one.thread_ts === thread).map(({ text }) => text)
 
   private answer(method: string, fields: URLSearchParams, body: string, authorization = "") {
     const known = method === "apps.connections.open" ? APP_TOKEN : BOT_TOKEN
@@ -90,9 +111,23 @@ export class Slack {
         return { ok: true, members: PEOPLE }
       case "users.info":
         return { ok: true, user: PEOPLE.find(({ id }) => id === fields.get("user")) }
-      case "chat.postMessage":
-        this.written.push(JSON.parse(body).text)
-        return { ok: true, ts: `${Date.now() / 1000}` }
+      case "conversations.replies": {
+        const thread = fields.get("ts")
+        return { ok: true, messages: [...this.messages.values()].filter((one) => one.ts === thread || one.thread_ts === thread) }
+      }
+      case "chat.postMessage": {
+        const { channel, thread_ts, text } = JSON.parse(body)
+        const ts = this.now()
+        this.messages.set(ts, { channel, thread_ts, user: "UBOT", text, ts })
+        return { ok: true, ts }
+      }
+      case "chat.update": {
+        const { ts, text } = JSON.parse(body)
+        this.messages.get(ts)!.text = text
+        return { ok: true, ts }
+      }
+      case "chat.getPermalink":
+        return { ok: true, permalink: `https://swarm-test.slack.com/archives/${fields.get("channel")}/p${fields.get("message_ts")}` }
       default:
         return { ok: false, error: "unknown_method" }
     }

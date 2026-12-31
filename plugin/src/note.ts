@@ -1,6 +1,7 @@
 // What a session on a machine says above the prompt, next to what its answers say. Only one thing at a time, and first
 // what keeps it from going on until somebody does something.
 
+import { pathOfBot } from "./bots.ts"
 import { missed } from "./conversation.ts"
 import type { OpenSession } from "./server.ts"
 
@@ -51,8 +52,16 @@ export function noteOf(now: OpenSession | undefined, around: Around): Note | und
   /** What helps has a line of its own, so that the commands there stay in one piece. */
   const needed = (why: string, help: string): Note => ({ text: [why, help].filter(Boolean).join("\n"), needed: true })
 
-  if (now.endedBecause) return needed([reason(now.endedBecause), missed(now)?.text].filter(Boolean).join(" "), ANOTHER)
-  if (isDisconnected(now)) return needed(reason(now.stoppedBecause ?? now.problem), connections(server, lists))
+  const { bot } = now
+  if (now.endedBecause) {
+    const another = bot ? `Write to the bot in ${bot.service} to begin another session there.` : ANOTHER
+    return needed([reason(now.endedBecause), missed(now)?.text].filter(Boolean).join(" "), another)
+  }
+  if (isDisconnected(now))
+    return needed(
+      reason(now.stoppedBecause ?? now.problem),
+      bot ? `Choose what it answers with on its page:\n${server}${pathOfBot(bot)}` : connections(server, lists),
+    )
   if (now.state === "notCloned")
     return needed(
       reason(now.problem),

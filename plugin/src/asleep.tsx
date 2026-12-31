@@ -1,6 +1,7 @@
 import { usePlugin } from "@opencode/plugin/tui"
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
 
+import { type OfBot, whoReads } from "./bots.ts"
 import { YOU_STOPPED } from "./native-session.ts"
 import { canClone, isDisconnected, noteOf } from "./note.ts"
 import { reasonOf, useCurrent } from "./parts.tsx"
@@ -14,16 +15,17 @@ const USUAL = 3_000
 const SELDOM = 60
 
 /** Says above the prompt of a session on a machine what keeps its agent from going on and what helps, or what it waits
- * for. While nothing goes on, says that its sandbox is asleep, or which commands its agent left in the background. */
+ * for. While nothing goes on, says that its sandbox is asleep, or which commands its agent left in the background. In one
+ * of a bot, always says who reads along, before anyone writes there. */
 export function Asleep(props: { swarm: Swarm }) {
   return (
     <Show when={props.swarm.native()?.remote} keyed>
-      {(id: string) => <Sandbox swarm={props.swarm} id={id} local={props.swarm.native()!.local} />}
+      {(id: string) => <Sandbox swarm={props.swarm} id={id} local={props.swarm.native()!.local} bot={props.swarm.native()!.bot} />}
     </Show>
   )
 }
 
-function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string }) {
+function Sandbox({ swarm, id, local, bot }: { swarm: Swarm; id: string; local: string; bot: OfBot | undefined }) {
   const context = usePlugin()
   const { current, refresh } = useCurrent(swarm.link, () => swarm.ask((access) => session(access, id)), 5)
   const works = createMemo(() => context.data.session.status(local) === "running")
@@ -108,19 +110,26 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
   /** Whoever comes back to a session has to see this, because its agent never asks. */
   const how = () => {
     const now = current.value
-    if (!now || now.endedBecause) return
+    if (!now || now.endedBecause || bot) return
     const says = now.withoutAsking ? "Works without asking" : now.asksBecause && `Asks first. ${inLine(now.asksBecause)}`
     if (!says || !now.mayWorkWithoutAsking) return says
     // People can choose other keys.
     return `${says} · ${context.keymap.shortcuts(HOW.id)[0] ?? `/${HOW.slash}`} to change`
   }
   return (
-    <Show when={note() || how()}>
+    <Show when={note() || how() || bot}>
       <box flexDirection="column" paddingLeft={3} paddingRight={2} paddingBottom={1} flexShrink={0}>
         <Show when={note()}>
           {(note) => (
             <text fg={note().needed ? context.theme.text.base : context.theme.text.muted} wrapMode="word">
               {note().text.split("\n").map(inLine).join("\n")}
+            </text>
+          )}
+        </Show>
+        <Show when={bot}>
+          {(bot) => (
+            <text fg={context.theme.text.feedback.warning.base} wrapMode="word">
+              {whoReads(bot())}
             </text>
           )}
         </Show>

@@ -272,6 +272,8 @@ export class Tools {
     // The same for one that doesn't exist and one that is someone else's.
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new Problem("There is no such remote session. Use an id from remote_list.")
     const one = await look(id)
+    // Others read along there, so only the person writes to them.
+    if (one.bot) throw new Problem("That session belongs to a bot of the person. Only they can use it.")
     await this.allow(context, id, `Read ${nameOf(titleOf(one))} on ${nameOf(one.machineName)}, and send prompts to its agent${one.withoutAsking ? ", which works without asking" : ""}`)
     return [root, id]
   }
