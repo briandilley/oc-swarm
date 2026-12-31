@@ -18,11 +18,13 @@ use super::{
     sandboxes::as_they_happen,
 };
 use crate::{
-    agents::Changes,
+    agent_text::Told,
+    agents::{Agents, Changes},
     comeback,
     identity::SignedIn,
     lasting::Lasting,
     next_model::Choice,
+    prompt_files::PromptFiles,
     repositories::Repository,
     session::Session,
     sessions::{Answer, Asking, Author, NewPrompt, NewSession, Sessions, Shown},
@@ -47,6 +49,7 @@ pub fn router() -> Router<App> {
         .route("/sessions/{id}/stop", post(stop))
         .route("/sessions/{id}/changes", post(changes))
         .route("/sessions/{id}/entries", get(follow))
+        .route("/sessions/{id}/told", get(told))
         .layer(DefaultBodyLimit::max(LONGEST_BODY))
 }
 
@@ -76,14 +79,38 @@ pub async fn asking(
     Ok(Json(sessions.asking(&by).await?))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    #[serde(flatten)]
+    session: Shown,
+    /// Why the last file that the person sent from their phone isn't here, if it isn't.
+    phone_file: Option<String>,
+}
+
 pub async fn show(
-    State(sessions): State<Sessions>,
+    State(app): State<App>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
-) -> Result<Json<Shown>, Problem> {
-    Ok(Json(
-        sessions.get(&by, id).await?.ok_or(Problem::NOT_FOUND)?,
-    ))
+) -> Result<Json<Opened>, Problem> {
+    let session = app.sessions.get(&by, id).await?;
+    let session = session.ok_or(Problem::NOT_FOUND)?;
+    let phones = app.phones.as_ref();
+    let phone_file = phones.and_then(|phones| phones.file_not_taken(by.user_id, session.machine()));
+    Ok(Json(Opened {
+        session,
+        phone_file,
+    }))
+}
+
+/// What its agent knows about where it works.
+async fn told(
+    State(agents): State<Agents>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<Json<Told>, Problem> {
+    let told = agents.texts().told(&by, id).await?;
+    Ok(Json(told.ok_or(Problem::NOT_FOUND)?))
 }
 
 #[derive(Deserialize)]
@@ -122,6 +149,7 @@ pub struct Added {
 
 pub async fn create(
     State(sessions): State<Sessions>,
+    State(files): State<PromptFiles>,
     by: SignedIn,
     device: Option<Extension<FromDevice>>,
     Body(new): Body<New>,
@@ -147,7 +175,11 @@ pub async fn create(
             .app_session
             .filter(|id| id.starts_with("ses_") && id.len() <= LONGEST_APP_SESSION),
     };
-    let id = sessions.create(&by, &new).await??;
+    let created = sessions.create(&by, &new).await?;
+    if created.is_err() {
+        files.keep_shorter(&by, &new.prompt.files).await?;
+    }
+    let id = created?;
     Ok(Json(Added { id }))
 }
 
@@ -205,6 +237,7 @@ pub struct Prompt {
 
 pub async fn prompt(
     State(sessions): State<Sessions>,
+    State(files): State<PromptFiles>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
     Body(prompt): Body<Prompt>,
@@ -218,7 +251,11 @@ pub async fn prompt(
             false => Author::Owner,
         },
     };
-    sessions.prompt(&by, id, &prompt).await??;
+    let sent = sessions.prompt(&by, id, &prompt).await?;
+    if sent.is_err() {
+        files.keep_shorter(&by, &prompt.files).await?;
+    }
+    sent?;
     Ok(StatusCode::NO_CONTENT)
 }
 

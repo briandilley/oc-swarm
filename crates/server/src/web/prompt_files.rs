@@ -1,4 +1,4 @@
-//! Where the files of a prompt arrive, before the prompt itself.
+//! Where the files of a prompt arrive, before the prompt itself. See `phones` for those from phones.
 
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use uuid::Uuid;
 use super::{App, Problem, request::Ids};
 use crate::{
     identity::SignedIn,
-    prompt_files::{LARGEST, NewFile, PromptFiles, TOO_LARGE},
+    prompt_files::{MOST_AT_ONCE, NewFile, NotTaken, PromptFiles, TOO_LARGE},
 };
 
 /// As long as Linux allows, in bytes.
@@ -30,42 +30,59 @@ pub fn router() -> Router<App> {
 }
 
 #[derive(Deserialize)]
-pub struct Named {
+struct Named {
     name: String,
 }
 
 /// The body is the file itself.
-pub async fn receive(
+async fn receive(
     State(files): State<PromptFiles>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
     Query(Named { name }): Query<Named>,
     request: Request,
 ) -> Result<StatusCode, Problem> {
+    take(&files, &by, id, name, request).await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Has the same rules for everything that sends files.
+pub async fn take(
+    files: &PromptFiles,
+    by: &SignedIn,
+    id: Uuid,
+    name: String,
+    request: Request,
+) -> anyhow::Result<Result<(), NotTaken>> {
     if name.is_empty() || name.len() > LONGEST_NAME || name.contains('\0') {
-        return Err(Problem::mistake("A file can't have this name."));
+        return Ok(Err(NotTaken::Mistake("A file can't have this name.")));
     }
     // Needed before it arrives, to know that there is room for all of it.
-    let bytes = request.body().size_hint().exact();
-    let bytes = bytes.ok_or(Problem::mistake("Say how large this file is."))?;
+    let Some(bytes) = request.body().size_hint().exact() else {
+        return Ok(Err(NotTaken::Mistake("Say how large this file is.")));
+    };
+    let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
     let mut parts = request.into_body().into_data_stream();
-    let new = NewFile {
-        id,
-        name,
-        bytes: bytes as i64,
-    };
-    let received = if bytes > LARGEST as u64 {
-        Err(Problem::new(StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE))
-    } else {
-        files
-            .receive(&by, new, &mut parts)
-            .await?
-            .map_err(Problem::from)
-    };
+    let new = NewFile { id, name, bytes };
+    let received = files.receive(by, new, &mut parts).await?;
     if received.is_err() {
         let_finish(&mut parts).await;
     }
-    received.map(|()| StatusCode::NO_CONTENT)
+    Ok(received)
+}
+
+impl From<NotTaken> for Problem {
+    fn from(why: NotTaken) -> Self {
+        match why {
+            NotTaken::Mistake(reason) => Self::mistake(reason),
+            NotTaken::TooLarge => Self::new(StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE),
+            NotTaken::Busy => Self::conflict(format!(
+                "You are sending {MOST_AT_ONCE} files already. Wait until one is done."
+            )),
+            NotTaken::NoRoom(reason) | NotTaken::Failed(reason) => Self::conflict(reason),
+            NotTaken::CutOff => Self::conflict("The upload was cut off."),
+        }
+    }
 }
 
 /// Before a refusal. Many browsers only look at an answer once they have sent everything.

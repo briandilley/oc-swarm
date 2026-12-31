@@ -87,14 +87,14 @@
       <div class="commands whole two"><pre tabindex="0" aria-label="Commands"><code>curl -fsSL <wbr><span>https://ocswarm.com/install.sh</span> <span>| sh</span>
 oc-swarm server</code></pre></div>
       <p>The first line installs the program <code>oc-swarm</code>. The second one starts the server. The first time, it downloads about
-        215 MB. No stable version is out yet, so you get the newest beta.</p>
+        350 MB. No stable version is out yet, so you get the newest beta.</p>
     </div>
     <ol class="steps">
       <li><strong>Open the link that it prints,</strong> and create the first account. Your browser warns once, because the server made
         its own certificate.</li>
       <li><strong>Add a host.</strong> That's a computer that runs agents, and it can be the same one. Open <strong>Hosts</strong>, press
         <strong>Add host</strong> and then <strong>Create a code</strong>, and run the commands that you see there.</li>
-      <li><strong>Offer a machine on it.</strong> Choose how its sandboxes are made (Docker, with the image <code>swarm-tools</code>), what
+      <li><strong>Offer a machine on it.</strong> Choose how its sandboxes are made (Docker, with the standard setup), what
         they can connect to, and who may use it. Don't forget yourself.</li>
       <li><strong>Install the plugin</strong> in OpenCode on your own computer:
         <div class="commands whole"><pre tabindex="0" aria-label="Command"><code>opencode plugin add <span>oc-swarm@latest</span></code></pre></div></li>
@@ -108,7 +108,7 @@ oc-swarm server</code></pre></div>
         <ul class="plain">
           <li><strong>To invite people,</strong> open <strong>People</strong>. Each gets a private link and chooses how they sign in.</li>
           <li><strong>With Homebrew,</strong> use <code>brew install briandilley/oc-swarm/oc-swarm</code> instead of the first line.</li>
-          <li><strong>A Mac can be a host</strong> if it has Apple silicon. Agents can't use Xcode there yet.
+          <li><strong>A Mac can be a host</strong> if it has Apple silicon. For Xcode, it can also have sandboxes directly on the Mac.
             <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/mac.md">Use a Mac as a host</a></li>
           <li><strong>To update,</strong> run <code>oc-swarm update</code> on the server, and then on each host. The plugin updates itself.
             <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/updates.md">Update the swarm</a></li>
@@ -310,7 +310,7 @@ oc-swarm server</code></pre></div>
       <p>Some work splits well. Ask your local agent for it:</p>
       <blockquote><p>Have one agent fix the parser on the Linux tower, and another one test it in the VMs.</p></blockquote>
       <ul class="plain">
-        <li><strong>It proposes a plan, and nothing starts yet.</strong> You read what each agent is told, word for word, where it works
+        <li><strong>It proposes a plan, and nothing starts yet.</strong> You read the prompt of each agent, word for word, where it works
           and what it may use.</li>
         <li><strong>You approve it once.</strong> The server then starts the agents, also if you close the laptop right after.</li>
         <li><strong>They write to each other,</strong> and still ask you before they run commands.</li>
@@ -439,8 +439,8 @@ oc-swarm server</code></pre></div>
         <caption>You choose for each machine how its sandboxes are made</caption>
         <thead><tr><th scope="col">Sandboxes are</th><th scope="col">Choose it for</th></tr></thead>
         <tbody>
-          <tr><th scope="row">Containers</th><td>Everyday work</td></tr>
-          <tr><th scope="row">Virtual machines</th><td>Code you trust less</td></tr>
+          <tr><th scope="row">Containers</th><td>Everyday work, with people who trust each other</td></tr>
+          <tr><th scope="row">Virtual machines</th><td>Code you trust less, and people who don't trust each other</td></tr>
           <tr><th scope="row">Directly on the host</th><td>People and projects you trust completely</td></tr>
         </tbody>
       </table>
@@ -459,7 +459,7 @@ oc-swarm server</code></pre></div>
       <ul class="plain">
         <li><strong>In the browser,</strong> as shown here. There is nothing to install. You can also see your development server
           next to the conversation with the agent that builds it, move files, and open a terminal.</li>
-        <li><strong>In OpenCode Mobile,</strong> with a notification when an agent needs you. Whoever runs the server turns this on.</li>
+        <li><strong>In OpenCode Mobile,</strong> with a notification when an agent needs you. Whoever runs the server can turn this off.</li>
         <li><strong>The first answer counts,</strong> wherever you give it. Your sessions are the same everywhere.</li>
       </ul>
       <p><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/phone.md">Add your phone</a></p>
@@ -601,14 +601,15 @@ oc-swarm server</code></pre></div>
     <div>
       <dt>Only with a stand-in</dt>
       <dd>An agent in the swarm with a real AI, whether by API key, Claude or ChatGPT plan, or shared local model. Connecting a real GitHub
-        account. Moving a server to another computer with a backup. OpenCode Mobile on an iPhone. Updates of the plugin from GitHub.
+        account. Setting up the image for sandboxes with the standard script. Installing system packages in a sandbox. Moving a server to another computer with a backup. OpenCode Mobile on an iPhone. Updates of the plugin from GitHub.
         Going back by itself if a new version of the server or of a host can't
         start.</dd>
     </div>
     <div>
       <dt>Not tried yet</dt>
       <dd>Stable versions, because none is out yet. Linux computers with an ARM processor, as a server or a host. A restart of
-        a Mac that is a host. OpenCode Mobile on Android.
+        a Mac that is a host. An agent that builds an iPhone app in a sandbox directly on a Mac. OpenCode Mobile on Android, and
+        sending files from it on a real phone.
         A preview next to a session's conversation in Safari or Firefox.</dd>
     </div>
   </dl>

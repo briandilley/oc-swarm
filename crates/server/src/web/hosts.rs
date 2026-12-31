@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::StatusCode,
     routing::{get, post, put},
 };
@@ -18,16 +18,19 @@ use super::{
 use crate::{
     access::{Access, Grant, Holder, PersonOn},
     direct::ServerIs,
-    hosts::{Host, Hosts, Machine, NetworkChange, SandboxSettings, System},
+    hosts::{Host, Hosts, Machine, NetworkChange, Root, SandboxSettings, System},
     limits::{AgentSizeChange, LimitsChange, NEGATIVE, OwnShare, Share, SharesChange, TakenView},
     name::Name,
-    sandboxes::{MachineUsage, Networks, Sandboxes, Unowned},
+    sandboxes::{MachineUsage, Networks, Roots, Sandboxes, Unowned},
     settings::VERSION,
+    setups,
     sleep::SleepTimes,
 };
 
 /// In seconds. The database enforces the same range.
 const OUTAGE_LIMITS: RangeInclusive<i32> = 10..=86_400;
+/// Room for the longest script and more, so that whoever sends a longer one hears what is wrong.
+const LONGEST_CHANGE: usize = 512 * 1024;
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -42,7 +45,16 @@ pub fn router() -> Router<App> {
             "/hosts/{id}/machines/{machine}",
             get(show_machine)
                 .patch(change_machine)
-                .delete(remove_machine),
+                .delete(remove_machine)
+                .layer(DefaultBodyLimit::max(LONGEST_CHANGE)),
+        )
+        .route(
+            "/hosts/{id}/machines/{machine}/setup",
+            post(run_setup_again),
+        )
+        .route(
+            "/hosts/{id}/machines/{machine}/setup/keep",
+            post(keep_script),
         )
         .route(
             "/hosts/{id}/machines/{machine}/access/{holder}",
@@ -79,6 +91,8 @@ struct MachineView {
     taken: TakenView,
     #[serde(flatten)]
     networks: Networks,
+    #[serde(flatten)]
+    roots: Roots,
 }
 
 async fn with_usage(
@@ -88,8 +102,10 @@ async fn with_usage(
     let usage = sandboxes.usage(&machines).await?;
     let capacity = sandboxes.capacity(&machines).await?;
     let networks = sandboxes.networks(&machines).await?;
+    let roots = sandboxes.roots(&machines).await?;
     let view = |machine: Machine| MachineView {
         networks: networks.get(&machine.id).copied().unwrap_or_default(),
+        roots: roots.get(&machine.id).copied().unwrap_or_default(),
         usage: usage.get(&machine.id).copied(),
         taken: capacity.machine_view(&machine),
         machine,
@@ -349,6 +365,7 @@ async fn add_machine(
 struct MachineSettings {
     #[serde(flatten)]
     machine: MachineView,
+    setup: setups::Shown,
     host: Host,
     access: Vec<Grant>,
     people: Vec<PersonView>,
@@ -385,6 +402,7 @@ async fn show_machine(
     Ok(Json(MachineSettings {
         people,
         machine: machines.pop().ok_or(Problem::NOT_FOUND)?,
+        setup: hosts.setup_of(id).await?.ok_or(Problem::NOT_FOUND)?,
         host: hosts.get(host).await?.ok_or(Problem::NOT_FOUND)?,
         access: access.grants(id).await?,
     }))
@@ -401,6 +419,7 @@ struct MachineChange {
     limits: Option<LimitsChange>,
     shares: Option<SharesChange>,
     draining: Option<bool>,
+    root: Option<Root>,
 }
 
 async fn change_machine(
@@ -441,9 +460,30 @@ async fn change_machine(
         let saved = hosts.set_machine_limits(&by, id, change.limits, change.shares);
         saved.await?.or_problem("machine", "")?;
     }
+    if let Some(root) = change.root {
+        hosts.set_root(&by, id, root).await?;
+    }
     if let Some(draining) = change.draining {
         hosts.drain_machine(&by, id, draining).await?;
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn run_setup_again(
+    State(hosts): State<Hosts>,
+    Administrator(by): Administrator,
+    Ids((_, id)): Ids<(Uuid, Uuid)>,
+) -> Result<StatusCode, Problem> {
+    hosts.run_setup_again(&by, id).await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn keep_script(
+    State(hosts): State<Hosts>,
+    Administrator(_): Administrator,
+    Ids((_, id)): Ids<(Uuid, Uuid)>,
+) -> Result<StatusCode, Problem> {
+    hosts.keep_script(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

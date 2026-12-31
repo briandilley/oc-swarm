@@ -300,6 +300,9 @@ export class Problem extends Error {
   }
 }
 
+/** Usually only for a moment, but the server may also be gone for good. */
+export class Unreachable extends Problem {}
+
 /** The server made its certificate itself, so the person has to say whether it is theirs. */
 export class Unknown extends Problem {
   readonly fingerprint: string
@@ -630,7 +633,7 @@ async function read({ server }: To, response: Response, exact = false): Promise<
   }
 }
 
-const unreachable = (server: string) => new Problem(`Can't reach ${server}. Your local work isn't affected.`)
+const unreachable = (server: string) => new Unreachable(`Can't reach ${server}. Your local work isn't affected.`)
 
 function refusal(response: Response, answer: unknown) {
   const reason = (answer as { error?: unknown } | null | undefined)?.error

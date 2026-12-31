@@ -48,7 +48,7 @@ ask server GET "/hosts/$attic"
 containers=$(field '.machines[0].id')
 ask server PUT "/hosts/$attic/machines/$containers/access/person-$alex"
 wait_for "the host offers Docker" 'try_to_ask server PATCH "/hosts/$attic/machines/$containers" "{\"network\":{\"network\":\"normal\"},
-  \"sandboxes\":{\"backend\":\"docker\",\"image\":\"swarm-tools\",\"cpuMillis\":500,\"memoryMb\":256}}"'
+  \"sandboxes\":{\"backend\":\"docker\",\"image\":\"node:24-alpine\",\"cpuMillis\":500,\"memoryMb\":256}}"'
 # As on the page "Set up", because sessions work in the sandbox that this makes.
 ask server POST "/machines/$containers/set-up"
 shop=$(field .id)

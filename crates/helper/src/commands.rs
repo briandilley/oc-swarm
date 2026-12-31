@@ -86,7 +86,7 @@ pub async fn run(
         .arg(&run.group)
         .args(&run.command)
         .current_dir(folder)
-        .envs(crate::environment())
+        .envs(crate::environment(run.finds_own_programs))
         .envs(&run.environment)
         // It ends the command once the other end closes, however that happens.
         .stdin(OwnedFd::from(its_control))

@@ -95,6 +95,7 @@ if [ "$has" -ge 4194304 ]; then
 fi
 
 with_new get_whole_server || fail "Nothing was changed, and the server still runs."
+export SWARM_PHONES_TRIED=yes
 # Only the new version may know what is wrong with this name.
 if [ -n "$(setting SWARM_PREVIEW_NAME)" ]; then
   with_new "$scripts/start" --check || fail "Nothing was changed, and the server still runs."

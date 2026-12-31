@@ -43,6 +43,8 @@ const REMEMBERED_FOR: Duration = Duration::from_secs(10 * 60);
 /// How long the page says that a phone has to wait. The app tries again after half a minute, as long as
 /// someone looks at it.
 const WAITS_FOR: Duration = Duration::from_secs(90);
+/// How long a session says why a file from a phone isn't there.
+const SAYS_WHY_FOR: Duration = Duration::from_secs(60 * 60);
 /// How often to have the container delete what is there of people without a phone. That also finds phones
 /// that nobody used for 30 days.
 const CLEAR_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -61,6 +63,15 @@ pub struct Phones {
     waiting: Arc<Mutex<HashMap<Uuid, (NotOpened, Instant)>>>,
     /// Everyone who may have something in the container.
     known: Arc<Mutex<HashSet<Uuid>>>,
+    /// The last file of each person, if it wasn't taken.
+    not_taken: Arc<Mutex<HashMap<Uuid, NotTaken>>>,
+}
+
+struct NotTaken {
+    /// The folder of the machine it was for.
+    machine: String,
+    why: String,
+    since: Instant,
 }
 
 fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -119,7 +130,38 @@ impl Phones {
             codes: Arc::default(),
             waiting: Arc::default(),
             known: Arc::default(),
+            not_taken: Arc::default(),
         }
+    }
+
+    /// Remembers why a file from a phone wasn't taken, or that one was. The app has the same words for
+    /// everything, and says only on which machine the session is that the file was for.
+    pub fn note_file(&self, person: Uuid, folder: &str, why: Option<String>) {
+        let mut not_taken = locked(&self.not_taken);
+        not_taken.retain(|_, one| one.since.elapsed() < SAYS_WHY_FOR);
+        match why {
+            Some(why) => {
+                let machine = folder.rsplit('/').next().unwrap_or_default().to_owned();
+                let since = Instant::now();
+                not_taken.insert(
+                    person,
+                    NotTaken {
+                        machine,
+                        why,
+                        since,
+                    },
+                );
+            }
+            None => _ = not_taken.remove(&person),
+        }
+    }
+
+    /// Why the person's last file for this machine wasn't taken, if it wasn't.
+    pub fn file_not_taken(&self, person: Uuid, machine: &str) -> Option<String> {
+        let not_taken = locked(&self.not_taken);
+        let one = not_taken.get(&person)?;
+        let is_there = one.machine == folder_of(machine) && one.since.elapsed() < SAYS_WHY_FOR;
+        is_there.then(|| one.why.clone())
     }
 
     /// The version of OpenCode in the container. The app asks this before anything else.

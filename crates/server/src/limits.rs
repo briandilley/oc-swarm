@@ -126,7 +126,7 @@ impl AgentSizeChange {
         if self.agent_memory_mb.is_some_and(small) {
             Some("An agent daemon needs at least 1 GB of memory.")
         } else if self.agent_cpu_millis.is_some_and(|cpu| cpu < 100) {
-            Some("An agent daemon needs at least 0.1 CPU.")
+            Some("An agent daemon needs at least 0.1 cores.")
         } else {
             None
         }

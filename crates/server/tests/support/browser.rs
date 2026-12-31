@@ -1,7 +1,11 @@
 //! A person using the server the way its web pages do.
 
-use std::time::Duration;
+use std::{io, time::Duration};
 
+use axum::body::Bytes;
+use futures_util::stream;
+use http_body_util::StreamBody;
+use hyper::body::Frame;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Body, Client, Method, Response, StatusCode, header, redirect::Policy};
 use serde_json::{Value, json};
@@ -149,6 +153,17 @@ impl Browser {
     pub async fn is_signed_in(&self) -> bool {
         !self.json("/status").await["user"].is_null()
     }
+}
+
+/// So many zeros, which are never in memory together.
+pub fn zeros(bytes: usize) -> Body {
+    const PART: usize = 1 << 20;
+    let part = Bytes::from(vec![0; PART]);
+    let parts = (0..bytes.div_ceil(PART)).map(move |number| {
+        let left = bytes - number * PART;
+        io::Result::Ok(Frame::data(part.slice(..left.min(PART))))
+    });
+    Body::wrap(StreamBody::new(stream::iter(parts)))
 }
 
 /// Sends a file of a prompt, which comes later, the way a page does.

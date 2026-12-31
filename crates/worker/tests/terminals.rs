@@ -26,8 +26,8 @@ const MOST_KEPT: u64 = 512 * 1024;
 const MOST_AHEAD: u64 = 256 * 1024;
 
 enum Host {
-    Docker(TestDocker),
-    Qemu(TestQemu),
+    Docker(Box<TestDocker>),
+    Qemu(Box<TestQemu>),
     Accounts(Box<TestAccounts>),
 }
 
@@ -49,11 +49,11 @@ impl Host {
 
 impl Sandbox {
     async fn container() -> Self {
-        Self::on(Host::Docker(TestDocker::new()), spec(IMAGE)).await
+        Self::on(Host::Docker(Box::new(TestDocker::new())), spec(IMAGE)).await
     }
 
     async fn virtual_machine() -> Self {
-        Self::on(Host::Qemu(TestQemu::new()), spec(image::NAME)).await
+        Self::on(Host::Qemu(Box::new(TestQemu::new())), spec(image::NAME)).await
     }
 
     async fn account() -> Self {
@@ -306,7 +306,11 @@ everywhere! {
 
 #[tokio::test]
 async fn bash_greets_people_by_name() {
-    let sandbox = Sandbox::on(Host::Docker(TestDocker::new()), spec("debian:stable-slim")).await;
+    let sandbox = Sandbox::on(
+        Host::Docker(Box::new(TestDocker::new())),
+        spec("debian:stable-slim"),
+    )
+    .await;
     assert!(matches!(sandbox.try_start("one", "").await, Body::Done(_)));
     let mut page = sandbox.show(show("one", "page")).await.unwrap();
     let greeting = page.until("$ ").await;
@@ -333,11 +337,17 @@ async fn programs_find_a_real_terminal(mut sandbox: Sandbox) {
     page.run(short).await;
     // The same programs as commands and agents find, and `git` gets the same login.
     let find = "echo $PATH; echo $HOME; which git sh; env | grep ^GIT_ | sort";
-    let (found, ..) = sandbox.helper.shell(find).await;
+    let (found, ..) = sandbox.helper.shell_for_people(find).await;
     let login = format!("{}/helper git-login", folders.programs);
     assert!(found.contains(&login), "{found}");
     let seen = page.run(find).await;
     assert!(seen.starts_with(&found), "{seen}, not {found}");
+    // The server and the worker never look in the home folder.
+    let (ours, ..) = sandbox.helper.shell("echo $PATH").await;
+    assert!(
+        found.contains("/.local/bin:") && !ours.contains("/.local/"),
+        "{ours}"
+    );
     // And the same way to the network.
     let proxy = "env | grep -i _proxy= | sort; echo end";
     let (found, ..) = sandbox.helper.shell(proxy).await;
@@ -620,7 +630,9 @@ async fn endless_output_waits_for_its_page(sandbox: Sandbox) {
     assert_eq!(page.shown.before, b"\x1b[?1h\x1b[?2004h");
     let seen = page.until("done\r\n").await;
     let length = seen.len() as u64;
-    assert!(length <= MOST_KEPT && length > MOST_KEPT - 100, "{length}");
+    // The last lines can still be on their way when the file is there.
+    let expected = MOST_KEPT - 100..=MOST_KEPT + 100;
+    assert!(expected.contains(&length), "{length}");
     page.until("$ ").await;
     page.run("true").await;
 }

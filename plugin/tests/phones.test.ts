@@ -237,6 +237,43 @@ test("a new session in the folder of a machine starts there, and is there once",
   assert.equal(server.asked.filter(({ body }) => body?.text === "And more").length, 1)
 })
 
+test("files that the phone sent go with their prompt, and the agent reads nothing of where they were", async () => {
+  const { server } = phones
+  const ids = ["0b6e3c1e-7a53-4a4c-9d0c-0f6f3f0b7a11", "5f0f4b5e-0d0b-4b0e-8a55-6d1d1b7f3c22", "9a1c2d3e-0d0b-4b0e-8a55-6d1d1b7f3c33"]
+  const path = (at: number, name: string) => `/tmp/uploads/${ids[at]}/${name}`
+  const prompt = (at: number, name: string, text = "") => ({
+    text: `${text && `${text}\n`}Attached file: \`${path(at, name)}\``,
+    metadata: { attachments: [{ name, mime: "video/quicktime", path: path(at, name) }] },
+  })
+  const uploads = () => server.asked.filter((one) => one.path.startsWith("/prompt-files/")).length
+  const before = uploads()
+  const directory = phones.folder("Linux Containers")
+  const { id } = await phones.post("/api/session", { location: { directory } })
+  const uri = `data:image/png;base64,${Buffer.from("a picture").toString("base64")}`
+  await phones.post(`/api/session/${id}/prompt`, { ...prompt(0, "clip.mov", "Watch this"), files: [{ uri, name: "shot.png" }] })
+  const started = await eventually("it starts", async () => server.asked.find(({ body }) => body?.text === "Watch this"))
+  assert.equal(started.body.files.length, 2)
+  assert.equal(started.body.files[0], ids[0])
+  // One while the agent works, and one after it.
+  await phones.post(`/api/session/${id}/prompt`, { ...prompt(1, "notes.pdf", "And this"), delivery: "steer" })
+  const next = await eventually("the next", async () => server.asked.find(({ body }) => body?.text === "And this"))
+  assert.deepEqual(next.body.files, [ids[1]])
+  const remote = server.sessions[0]!.id
+  server.happens(remote, { type: "text", id: "seen", text: "Seen." }, { type: "ended" })
+  await eventually("the end", async () => (await phones.shown(id)).at(-1) === "Seen.")
+  await eventually("its name", async () => (await phones.local(remote))?.title === "Watch this")
+  await phones.post(`/api/session/${id}/prompt`, prompt(2, "only.txt"))
+  const alone = await eventually("one without words", async () => server.asked.find(({ body }) => body?.text === "only.txt"))
+  assert.deepEqual(alone.body.files, [ids[2]])
+  server.happens(remote, { type: "ended" })
+  // Only the picture came through here.
+  assert.equal(uploads(), before + 1)
+  // The app shows the files by this, instead of the lines.
+  const messages: any[] = await phones.get(`/api/session/${id}/message?limit=200&order=asc`)
+  const shown = messages.filter(({ type }) => type === "user").map(({ metadata }) => metadata.attachments?.[0].name)
+  assert.deepEqual(shown, ["clip.mov", "notes.pdf", "only.txt"])
+})
+
 test("without a name from the server, a new session is called like its prompt, and no AI is asked", async () => {
   const { server } = phones
   const { directory } = (await phones.local("office")).location

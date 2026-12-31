@@ -79,6 +79,8 @@ actions! {
     SandboxDeleted "sandbox.deleted" "Deleted a sandbox"
     SandboxGivenBack "sandbox.given_back" "Got back a sandbox that is newer than the backup"
     KeptDeleted "host.kept_deleted" "Deleted sandboxes that nobody owned"
+    AgentTextChanged "agent_text.changed" "Changed what agents are told"
+    MachineTextChanged "machine.agent_text_changed" "Changed what agents on a machine are told"
     PersonAdded "person.added" "Added a person"
     PersonRemoved "person.removed" "Removed a person"
     LinkCreated "person.link_created" "Created a sign-in link"

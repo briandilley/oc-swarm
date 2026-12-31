@@ -1,4 +1,4 @@
-import { Alert, Button, Group, List, Stack, Text, TextInput } from "@mantine/core"
+import { Alert, Button, Code, Group, List, Stack, Text, TextInput } from "@mantine/core"
 import { useMediaQuery } from "@mantine/hooks"
 import { useState } from "react"
 import { Link } from "react-router"
@@ -204,8 +204,16 @@ function Added({ code, username, certificate, again }: {
             autoComplete="off"
           />
           <Text size="sm">
-            In OpenCode Mobile, add a computer and scan the code. This page then asks you whether the phone is yours.
+            In OpenCode Mobile, tap <strong>Scan Code</strong>, or <strong>Scan Pairing Code</strong> in some versions. If the
+            app has a server already, first tap the gear, the card at the top, and <strong>Add Server</strong>. You don't need{" "}
+            <Code>opencode pair</Code>, which the app talks about. This page then asks you whether the phone is yours.
           </Text>
+          {certificate && (
+            <Text size="sm" c="dimmed">
+              If an iPhone can't connect at the first try, allow <strong>OpenCode</strong> in Settings, Privacy &amp; Security,
+              Local Network, turn off a VPN that it doesn't need for the swarm, and scan again.
+            </Text>
+          )}
         </Stack>
       </Group>
     </Section>

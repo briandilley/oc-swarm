@@ -42,7 +42,7 @@ Model: test-model
 Next prompt: Large (Private)
 Used so far: 1,200 tokens, an estimated $0.50
 
-This session on the web:
+This session on the web, with what its agent was told about where it works:
 https://swarm.test/sessions/one
 
 Its sandbox, with files and terminals:
@@ -76,7 +76,7 @@ Machine: Linux containers
 Repository: None, it began with an empty folder
 Model: test-model
 
-This session on the web:
+This session on the web, with what its agent was told about where it works:
 https://swarm.test/sessions/one`,
   )
 })

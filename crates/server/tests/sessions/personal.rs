@@ -986,7 +986,7 @@ async fn people_work_in_a_terminal_next_to_their_agents() {
     // It starts in the folder of the session, as the same person with the same programs.
     let terminal = terminals::start(riley, &sandbox, id(&working)).await;
     let mut page = Page::open(riley, &terminal, terminals::show("page")).await;
-    page.until(riley, "$ ").await;
+    page.until(riley, terminals::prompt()).await;
     let seen = page.run(riley, "pwd; pgrep -x sleep | wc -l").await;
     let expected = format!("{}\n1\n", folder(&working));
     assert!(seen.starts_with(&expected), "{seen}");

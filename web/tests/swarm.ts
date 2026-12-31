@@ -93,6 +93,7 @@ export class Swarm {
         "http://127.0.0.1:9/ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY6Ya7W++7aUPzvMTrezH6Ycx3c+HOKYCcNGybJZSCJq/fd7Qa8uuAKtdIkUQtQiEKERhAmE5lMMJhP8OkDOa2g==",
       DATABASE_URL: swarm.databaseUrl,
       SWARM_ENCRYPTION_KEY_FILE: key,
+      SWARM_WAITING_FILES: join(swarm.folder, "waiting-files"),
       SWARM_LISTEN: `${ip}:${port}`,
       SWARM_URL: swarm.url,
       ...(address && { SWARM_PREVIEW_PORTS: "0,0,0,0" }),

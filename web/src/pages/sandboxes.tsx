@@ -414,11 +414,13 @@ export function GoesAway(props: {
           <Points.Item>
             All files of its sessions, also those that Git ignores, such as <Code>.env</Code>
           </Points.Item>
-          <Points.Item>Everything outside the sessions' folders, such as sign-ins, installed tools and settings</Points.Item>
+          <Points.Item>Everything outside the sessions' folders, such as sign-ins, installed tools, system packages and settings</Points.Item>
         </Points>
         {reset && (
           <Text size="sm" mt={4}>
             You get a new, empty one.
+            {sandbox.resetChangesRoot &&
+              (sandbox.root ? " Agents can't install system packages there." : " Agents are root there, so they can install system packages.")}
           </Text>
         )}
       </div>

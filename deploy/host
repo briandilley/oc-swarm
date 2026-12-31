@@ -9,6 +9,9 @@
 #   ./deploy/host --help
 # This has the steps, and host-linux.sh or host-macos.sh has what each system does in its own way.
 set -eu
+# The worker's user has to read what this installs, also for people with a stricter umask. What nobody else may read has
+# rights of its own: the temporary folder here, and the worker's key and folder.
+umask 022
 from=$PWD
 cd "$(dirname "$0")"
 . ./common.sh
@@ -26,13 +29,13 @@ $do_host --remove
   Removes the worker and its service from this computer.
 
   --ca-file <file>  Instead of a fingerprint, for a certificate from your own authority
-  --no-tools        Doesn't get the image swarm-tools
-  --join-again      Joins with a new code, although this computer is a host already$(either "
+  --join-again      Joins with a new code, although this computer is a host already
+  --macos-sandboxes On a Mac: also gets what sandboxes directly on it need, such as for Xcode. Updates keep it$(either "
   --build           Builds everything from this source instead of downloading it" "")
 END
 }
 
-server='' fingerprint='' ca_file='' typed='' tools=yes kept='' old_tools='' again='' remove='' from_source=''
+server='' fingerprint='' ca_file='' typed='' again='' remove='' from_source='' macos_sandboxes='' no_tools=''
 while [ $# != 0 ]; do
   case $1 in
     --fingerprint=* | --ca-file=*) option=${1%%=*} value=${1#*=} && shift && set -- "$option" "$value" "$@" ;;
@@ -42,8 +45,10 @@ while [ $# != 0 ]; do
       [ $# -ge 2 ] || fail "Something has to come after $1. Copy the whole command from the host's page."
       if [ "$1" = --fingerprint ]; then fingerprint=$2; else ca_file=$2; fi
       shift ;;
-    --no-tools) tools= ;;
+    # Commands from before still have it. Only an older version of this, which this may start, does something with it.
+    --no-tools) no_tools=yes ;;
     --join-again) again=yes ;;
+    --macos-sandboxes) macos_sandboxes=yes ;;
     --remove) remove=yes ;;
     --build) from_source=yes ;;
     -h | --help) usage && exit ;;
@@ -56,11 +61,12 @@ it, because other programs could see it there. This asks for the code. For all o
   esac
   shift
 done
-asked_for_tools=$tools
 [ -z "$fingerprint" ] || [ -z "$ca_file" ] || fail "Use either --fingerprint or --ca-file."
 [ -n "$server" ] || [ -z "$fingerprint$ca_file$again" ] ||
   fail "The server's address is missing. Copy the whole command from the host's page."
 [ -z "$remove" ] || [ -z "$server" ] || fail "--remove needs no address."
+[ -z "$remove" ] || [ -z "$macos_sandboxes" ] || fail "--remove takes the whole host away, and not only its sandboxes directly on this Mac. To stop only
+those, press \"Turn off\" on the host's page. Nothing was changed."
 case $ca_file in "" | /*) ;; *) ca_file=$from/$ca_file ;; esac
 [ -z "$ca_file" ] || [ -r "$ca_file" ] || fail "Can't read $ca_file."
 
@@ -71,7 +77,9 @@ case $(uname -s) in
 esac
 
 as_root() {
-  if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
+  # Some computers give sudo a stricter umask of its own.
+  # shellcheck disable=SC2016 # The other shell reads these.
+  if [ "$(id -u)" = 0 ]; then "$@"; else sudo sh -c 'umask 022; exec "$@"' sh "$@"; fi
 }
 
 check_docker() {
@@ -85,30 +93,12 @@ check_docker() {
 
 # Whether to download or to build, and what that needs.
 choose_way() {
-  [ -z "$tools" ] || ! has_image swarm-tools || look_at_tools
-  choose_source "$part" ${tools:+tools}
+  choose_source "$part"
   if [ -z "$why$carried" ] && ! command -v curl >/dev/null && ! command -v wget >/dev/null; then
     why="there is neither curl nor wget here to download it"
   fi
   [ -z "$why" ] || (needs_source "the worker") || fail "Nothing was changed."
   [ -z "$why" ] || check_builder
-}
-
-# Newer ones come by themselves if what is here is exactly what a version of ours has.
-look_at_tools() {
-  tools=''
-  choose_source "$part" tools
-  if [ -n "$why" ]; then
-    kept="newer tools would have to be built here"
-    return
-  fi
-  look_whose_tools
-  case $whose in
-    # It has this version already.
-    ours) [ "$sum" = "$(sum_of tools)" ] || tools=yes old_tools=$(image_id swarm-tools) ;;
-    theirs) kept="it isn't one that we published" ;;
-    unknown) kept="nothing here can tell now whether it is one that we published" ;;
-  esac
 }
 
 # Who the worker is, and whether it has joined.
@@ -145,7 +135,7 @@ To leave that swarm for this one, run the same command again with --join-again."
   # The worker looks closely at who answers. This is only so that nobody waits in vain.
   ! command -v curl >/dev/null || curl -ks --noproxy '*' -m 15 -o /dev/null "$server/api/status" ||
     fail "The server doesn't answer at $server. Check the address, and whether both computers are in
-the same network. Nothing was changed."
+the same network. Nothing was changed.${no_answer-}"
 }
 
 host_id() {
@@ -224,8 +214,9 @@ work with. Nothing was changed. Update the server first, and then run the same c
   new=''
   rm -rf "$out"
   let_another
-  set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again}
-  [ -n "$asked_for_tools" ] || set -- "$@" --no-tools
+  set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again} ${no_tools:+--no-tools}
+  # Only if somebody typed it. The other one sees by itself what is here.
+  [ -z "${asked_for_accounts-}" ] || set -- "$@" --macos-sandboxes
   result=0
   printf '%s\n' "$typed" | "$SWARM_PROGRAM" host-of "$wanted" "$@" || result=$?
   exit "$result"
@@ -289,38 +280,7 @@ go_back() {
 See: $see_log"
 }
 
-get_tools() {
-  if [ -n "$kept" ]; then
-    made=$(docker image inspect -f '{{.Created}}' swarm-tools 2>/dev/null) || made=
-    # Some images don't know it, and say a year long ago.
-    case $made in 20[2-9][0-9]-*) made=${made%%T*} ;; *) made= ;; esac
-    echo
-    echo "The image swarm-tools stays as it is${made:+, from $made}, because $kept.
-To get newer tools anyway: $(either "docker build --pull -t swarm-tools - < deploy/tools.Dockerfile" "
-  docker tag swarm-tools swarm-tools:before && docker image rm swarm-tools && oc-swarm host")"
-  fi
-  if [ -z "$tools" ]; then
-    remove_old_tools
-    return
-  fi
-  echo
-  # Before it loses its name, because the power may go.
-  if [ -n "$old_tools" ]; then
-    { cat "$place/tools-before" 2>/dev/null || :; echo "$old_tools"; } | sort -u > "$out/tools-before" &&
-      as_root install -m 644 "$out/tools-before" "$place/tools-before" || fail "The worker runs, but newer tools can't be noted, as it says above."
-  fi
-  say_source "the image swarm-tools for sandboxes" tools
-  if [ -z "$why" ]; then
-    (download_images tools) || fail "The worker runs. To try only this again, run $do_host"
-    [ -z "$old_tools" ] || echo "New sandboxes get these tools. Those that are here already keep theirs."
-    remove_old_tools
-    return
-  fi
-  DOCKER_BUILDKIT=1 docker build --pull --load -t swarm-tools - < tools.Dockerfile ||
-    fail "The image swarm-tools can't be made, as it says above. The worker runs. To try only this again, run $do_host"
-}
-
-# Deletes the images that this script gave a newer one for, and prints those that stay. Docker keeps an image as long as a
+# Deletes the images swarm-tools that earlier versions of this script gave a newer one for, and prints those that stay. Docker keeps an image as long as a
 # container uses it. $1 can be what runs Docker as someone else.
 delete_old_tools() {
   while read -r one; do
@@ -366,16 +326,18 @@ confirm_removal() {
   else
     left="an unknown number, because Docker doesn't answer,"
   fi
+  # The worker has a folder for each, until all of its files are gone.
+  direct=$(as_host ls "$state/accounts/sandboxes/$id" 2>/dev/null | grep -c . || :)
   last=$(last_words 1000 | grep -E ' online |removed this host' | tail -n 1)
   case $last in *"removed this host"*) removed=yes ;; *) removed= ;; esac
-  if [ -n "$removed" ] && [ "$left" = 0 ]; then return 0; fi
+  if [ -n "$removed" ] && [ "$left" = 0 ] && [ "$direct" = 0 ]; then return 0; fi
   if [ -n "$removed" ]; then
-    echo "The host was removed in the swarm, and its worker still deletes sandboxes: $left are left. Better wait a
-minute, and run this again."
+    echo "The host was removed in the swarm, and its worker still deletes sandboxes: $left in containers, and
+$direct directly on this computer. Better wait some minutes, and run this again."
   else
     echo "This host still belongs to the swarm. First press \"Remove\" on its page, while the worker runs, because the
 worker then deletes its sandboxes. Without that, they stay on this computer with people's files, and
-nobody can use them any more: $left in containers, and those in virtual machines or directly on it."
+nobody can use them any more: $left in containers, $direct directly on it, and those in virtual machines."
   fi
   printf 'To remove the worker anyway, type remove: '
   read -r answer || answer=
@@ -393,6 +355,7 @@ remove() {
     echo "Stopping the worker. With virtual machines, this can take some minutes."
     remove_service
   fi
+  remove_accounts
   older=
   # Nobody would know them any more after this.
   [ ! -f "$place/tools-before" ] || older=$(delete_old_tools as_host | tr '\n' ' ')
@@ -407,12 +370,17 @@ remove() {
     echo "- Your own settings for the service: $unit.d
     sudo rm -r $unit.d"
   fi
+  say_what_accounts_stay
   echo "- Containers of sandboxes and agents, if there are any. This shows them, and deletes them with their files:
     docker ps --all --filter label=swarm.host${id:+=$id}
     docker ps --all --quiet --filter label=swarm.host${id:+=$id} | xargs -r docker rm --force
-- Images, such as swarm-tools${older:+ and older ones of it}, and what Docker keeps from building:
-    docker image rm swarm-tools${older:+ ${older% }}
+- Images that the worker prepared, if there are any, and what Docker keeps from building:
+    docker images --quiet swarm-setup-${id:-'*'} | xargs -r docker image rm
     docker builder prune"
+  if [ -n "$older" ] || as_host docker image inspect swarm-tools >/dev/null 2>&1; then
+    echo "- The image swarm-tools${older:+ and older ones of it}, which earlier versions used for sandboxes:
+    docker image rm swarm-tools${older:+ ${older% }}"
+  fi
 }
 
 check_computer
@@ -423,11 +391,12 @@ fi
 check_docker
 only_one
 check_others
+check_accounts
 # The same as for a new server. If there is one with this copy, the copy has to stay as it is.
 if [ -n "$server" ] && [ ! -e "$place" ] && [ ! -e "$unit" ] && [ ! -e "$state" ]; then
-  set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again}
-  [ -n "$tools" ] || set -- "$@" --no-tools
-  take_finished_version host "$part ${tools:+tools}" "$@"
+  set -- "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"} ${again:+--join-again} ${no_tools:+--no-tools}
+  [ -z "$macos_sandboxes" ] || set -- "$@" --macos-sandboxes
+  take_finished_version host "$part" "$@"
 fi
 choose_way
 look_at_state
@@ -471,12 +440,14 @@ is gone, add the host again. Then run the command that you see there, with --joi
   switched='' now=$new new=
   # The older versions, and what somebody put there by hand before.
   for file in "$place"/*; do
-    case ${file##*/} in "$now" | swarm-worker | tools-before) ;; *) as_root rm -rf "$file" ;; esac
+    case ${file##*/} in "$now" | swarm-worker | tools-before | accounts-start) ;; *) as_root rm -rf "$file" ;; esac
   done
   echo
   if wait_until_online 1; then echo "This host is online. The worker starts with the computer."; fi
 fi
-get_tools
+# Only now, because the worker from before may have come back until here.
+install_accounts
+remove_old_tools
 echo
 [ "$SWARM_VERSION" = unknown ] || echo "The worker has version $SWARM_VERSION."
 echo "Done. To update it later: $(either "./update, and then ./deploy/host" "oc-swarm update")"

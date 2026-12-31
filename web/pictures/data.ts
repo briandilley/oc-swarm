@@ -27,6 +27,7 @@ import type {
   Status,
 } from "../src/api.ts"
 import type { Listening, Opened, Previews } from "../src/pages/ports.tsx"
+import { agentText, preview } from "./agent-text.ts"
 
 /** When all pictures are taken. */
 export const NOW = "2026-12-28T14:20:00Z"
@@ -204,6 +205,7 @@ const open: OpenSession = {
   used: { input: 29_800, output: 1_240, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0.014, unpriced: false, plan: false },
   waiting: [],
   answered: [],
+  phoneFile: null,
 }
 const openChart: OpenSession = { ...open, ...chart, used: { ...open.used, input: 41_300, output: 3_900, cost: 0, plan: true } }
 
@@ -398,8 +400,12 @@ export const machineOn = (hostId: string, id: string, name: string, backend: str
   taken: nothing,
   stillNormal: 0,
   unknownNetworks: 0,
+  root: "auto",
+  stillRoot: 0,
+  notRootYet: 0,
+  noRootByImage: 0,
   backend,
-  image: "debian:stable",
+  image: "debian:13",
   cpuMillis: 2000,
   memoryMb: 4096,
   network: "proxy",
@@ -421,7 +427,9 @@ export const host = (number: number, name: string, used: { processors: number; c
   mayWorkUntil: used ? null : ago(16 * HOUR - 10),
   needsUpdate: null,
   tellsNetworks: true,
+  setupsBytes: null,
   reachesModels: true,
+  tellsRoot: true,
   untestedOpenCode: null,
   draining: false,
   revoked: false,
@@ -523,6 +531,8 @@ const both = {
   "GET /model-hosts": [],
   "GET /hosts": hosts,
   "GET /programs": programs,
+  "GET /agent-text": agentText,
+  "POST /agent-text/preview": preview,
 }
 export const riley: Record<string, unknown> = { ...both, "GET /status": status("riley", false) }
 export const alex: Record<string, unknown> = { ...both, "GET /status": status("alex", true) }
