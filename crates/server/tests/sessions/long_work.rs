@@ -139,10 +139,56 @@ async fn a_key_at_its_limit_counts_nothing() {
     turn(&place, &helped, 0).await;
     place.home.counts(&helped, "a subagent at a limit").await;
 
+    let writes = place.start("limited: write: long.txt Half |of it").await;
+    let is_limited = |all: &[Value]| !of(all, "retry").is_empty();
+    until(&place, &writes, 0, is_limited).await;
+    place.home.rests(&writes, "a key at its limit").await;
     place.asked.3.lock().unwrap().clear();
+    // A file counts as soon as the agent begins to write it.
+    let begins = |all: &[Value]| !of(all, "tool").is_empty();
+    let entries = until(&place, &writes, 0, begins).await;
+    assert!(of(&entries, "input").is_empty(), "{entries:?}");
+    place
+        .home
+        .counts(&writes, "an agent that writes a file")
+        .await;
     // It counts from the first word on, not only once the agent is done with something.
     being_written(&place, &session, "Half ").await;
     place.home.counts(&session, "an agent that goes on").await;
+}
+
+/// OpenCode keeps the part that it has as a text of its own, and begins a new one for the next try.
+#[tokio::test]
+async fn half_an_answer_counts_nothing_while_its_agent_waits() {
+    let place = Place::counting("1").await;
+    place.asked.hold(true);
+    place.asked.3.lock().unwrap().push(AT_LIMIT.into());
+    let session = place.start("broken: Half |way").await;
+    being_written(&place, &session, "Half ").await;
+    place.home.counts(&session, "an agent at work").await;
+
+    // The connection breaks, and then the key is at its limit.
+    place.asked.hold(false);
+    let is_limited = |all: &[Value]| of(all, "retry").len() >= 2;
+    let entries = until(&place, &session, 0, is_limited).await;
+    let said = |entries: &[Value]| -> Vec<String> {
+        let texts = of(entries, "text").into_iter();
+        texts
+            .map(|one| one["text"].as_str().unwrap().into())
+            .collect()
+    };
+    assert_eq!(said(&entries), ["Half "], "{entries:?}");
+    // It isn't unfinished any more.
+    being_written(&place, &session, "").await;
+    place.home.rests(&session, "a part that is over").await;
+
+    place.asked.hold(true);
+    place.asked.3.lock().unwrap().clear();
+    being_written(&place, &session, "Half ").await;
+    place.home.counts(&session, "an agent that goes on").await;
+    place.asked.hold(false);
+    let entries = turn(&place, &session, 0).await;
+    assert_eq!(said(&entries), ["Half ", "Half way"], "{entries:?}");
 }
 
 #[tokio::test]

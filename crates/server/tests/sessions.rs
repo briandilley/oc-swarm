@@ -65,6 +65,7 @@ mod words;
 
 use std::{
     convert::Infallible,
+    io,
     sync::{Arc, Mutex},
 };
 
@@ -128,7 +129,8 @@ const TITLES: &str = "titles";
 /// This holds them back as long as replies are held.
 const LATE_TITLES: &str = "late titles";
 
-/// As long as this is among what the service refuses, `limited` steps get no answer.
+/// As long as this is among what the service refuses, `limited` steps get no answer. A `broken` one breaks
+/// off at its `|` first.
 const AT_LIMIT: &str = "a key at its limit";
 
 /// Each line of a prompt is one step, such as `shell: ls` or `say: Done`. It says that word
@@ -200,7 +202,7 @@ async fn answer(
     } else {
         "say: A fitting title"
     };
-    let (mut kind, rest) = step.split_once(": ").unwrap();
+    let (mut kind, mut rest) = step.split_once(": ").unwrap();
     // The first time, it can't.
     if kind == "flaky" {
         if !repeats {
@@ -208,12 +210,17 @@ async fn answer(
         }
         kind = "say";
     }
-    if kind == "limited" {
+    // OpenCode keeps what came before, so the next question has that too.
+    let breaks = kind == "broken" && !repeats && last + 1 == messages.len();
+    if breaks {
+        kind = "say";
+    }
+    if kind == "limited" || kind == "broken" {
         if refused.iter().any(|one| one == AT_LIMIT) {
             let error = json!({ "error": { "message": "Rate limit reached" } });
             return (StatusCode::TOO_MANY_REQUESTS, Json(error)).into_response();
         }
-        kind = "say";
+        (kind, rest) = rest.split_once(": ").unwrap_or(("say", rest));
     }
     // Then the conversation is too long, and OpenCode asks for a summary next.
     let is_full = kind == "full";
@@ -294,9 +301,18 @@ async fn answer(
             "slow" | "background" => "shell",
             kind => kind,
         };
-        let function = json!({ "name": name, "arguments": input.to_string() });
+        let input = input.to_string();
+        // Files can be long. For a shell, a `|` is part of the command.
+        let (start, end) = match kind {
+            "write" => input.split_once('|').unwrap_or((&input, "")),
+            _ => (&*input, ""),
+        };
+        let function = json!({ "name": name, "arguments": start });
         let call = json!({ "index": 0, "id": format!("call-{done}"), "type": "function", "function": function });
-        vec![(false, json!({ "tool_calls": [call] }))]
+        let more = json!({ "index": 0, "function": { "arguments": end } });
+        let more = (!end.is_empty()).then(|| (true, json!({ "tool_calls": [more] })));
+        let call = (false, json!({ "tool_calls": [call] }));
+        [call].into_iter().chain(more).collect()
     };
     let finish = if ["say", "think"].contains(&kind) {
         "stop"
@@ -332,11 +348,14 @@ async fn answer(
         async move {
             if waits {
                 held.wait_for(|held| !held).await.unwrap();
+                if breaks {
+                    return Err(io::Error::other("it broke off"));
+                }
             }
             // Like a real one, it takes time to write.
             sleep(Duration::from_millis(50)).await;
             all.lock().unwrap().extend(spent);
-            Ok::<_, Infallible>(chunk)
+            Ok(chunk)
         }
     });
     let body = axum::body::Body::from_stream(body);
