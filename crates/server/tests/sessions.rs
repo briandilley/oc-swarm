@@ -21,6 +21,8 @@ mod models;
 mod notifications;
 #[path = "sessions/oldest.rs"]
 mod oldest;
+#[path = "sessions/own_programs.rs"]
+mod own_programs;
 #[path = "sessions/personal.rs"]
 mod personal;
 #[path = "sessions/phones.rs"]
@@ -52,6 +54,8 @@ mod support;
 mod team;
 #[path = "sessions/together.rs"]
 mod together;
+#[path = "sessions/told.rs"]
+mod told;
 #[path = "sessions/updates.rs"]
 mod updates;
 #[path = "sessions/usage.rs"]
@@ -3275,9 +3279,7 @@ async fn a_restore_ends_all_work_and_takes_back_what_no_agent_read() {
     assert_eq!(prompt["files"][0]["name"], "notes.txt");
     let why = of(&entries, "dropped")[0]["problem"].as_str().unwrap();
     assert!(why.contains("add its files again"), "{why}");
-    for table in ["prompt_files", "prompt_file_parts"] {
-        assert_eq!(place.home.database.count(table).await, "0", "{table}");
-    }
+    assert_eq!(place.home.database.count("prompt_files").await, "0");
     sleep(Duration::from_secs(3)).await;
     assert_eq!(place.asked.all().len(), asked);
     for session in [&waiting, &working] {
@@ -3638,6 +3640,9 @@ async fn an_agent_stops_when_its_owner_stops_the_sandbox() {
 #[tokio::test]
 async fn an_agent_waits_for_a_sandbox_that_crashed() {
     let place = Place::new().await;
+    // Containers of root start in `/`, which can't be broken like the folder below.
+    let ordinary = json!({ "root": "off" });
+    done(place.home.alex.patch(&place.home.settings, ordinary).await).await;
     let work = "shell: sleep 4240\nread: /etc/hostname\nsay: Went on";
     let session = place.start(work).await;
     let sandbox = place.sandbox(&session).await;

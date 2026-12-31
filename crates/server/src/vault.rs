@@ -17,6 +17,8 @@ use crate::{
 
 /// In case we ever encrypt differently.
 const VERSION: u8 = 1;
+/// By how many bytes something gets longer when it is encrypted.
+pub const LONGER: usize = 1 + NONCE_LEN + 16;
 const CHECK: &str = "OpenCode Swarm";
 const HOW_TO_MAKE: &str = "Make one with: openssl rand -hex 32";
 
@@ -201,6 +203,7 @@ mod tests {
         let encrypted = ours.encrypt(&Secret::new("sk-secret"), "riley").unwrap();
         let again = ours.encrypt(&Secret::new("sk-secret"), "riley").unwrap();
         assert_ne!(encrypted, again);
+        assert_eq!(encrypted.len(), "sk-secret".len() + LONGER);
         assert_eq!(
             ours.decrypt(&encrypted, "riley").unwrap().reveal(),
             "sk-secret"

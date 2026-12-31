@@ -69,6 +69,7 @@ test("without a domain, Alex's phone first has to trust the swarm", async ({ bro
     expect(urls).toEqual([address.replace("http:", "https:").replace(/\/$/, "")])
     const hint = page.getByRole("status").filter({ hasText: "A phone broke off the connection" })
     await expect(page.getByRole("img", { name: "QR code for OpenCode Mobile" })).toBeVisible()
+    await expect(page.getByText("If an iPhone can't connect at the first try, allow OpenCode in Settings")).toBeVisible()
     await expect(hint).toHaveCount(0)
     await expect(connect(urls[0]!, code)).rejects.toThrow(/certificate/)
     await expect(hint).toContainText("Certificate Trust Settings")

@@ -35,7 +35,9 @@ T
   [ "$answer" = replace ] || fail "Nothing was changed."
 fi
 
-[ -n "$check$new_key" ] || [ $# != 0 ] || take_finished_version start "server builder ${phones:+phones}"
+needed=$phones
+[ -z "$phones_optional" ] || needed=
+[ -n "$check$new_key" ] || [ $# != 0 ] || take_finished_version start "server builder ${needed:+phones}"
 [ -n "$new_key" ] || check_for_another_server
 make_secrets
 # Until it is in use, the same command has to work again.
@@ -69,8 +71,8 @@ names() {
 # IPv6, where most computers have a public address.
 cards() {
   if command -v ip >/dev/null; then
-    # Without the networks of containers and virtual machines.
-    ip -4 -o addr show scope global | awk '$2 !~ /^(docker|br-|veth|virbr|podman|cni|lxc)/ { print $2, $4 }'
+    # Without the networks of containers and virtual machines. Those of our own sandboxes start with swarm.
+    ip -4 -o addr show scope global | awk '$2 !~ /^(docker|br-|veth|virbr|podman|cni|lxc|swarm[0-9a-f]+$)/ { print $2, $4 }'
   else
     ifconfig | awk '/^[a-z]/ { name = $1; sub(/:$/, "", name) }
       $1 == "inet" && name !~ /^(lo|bridge|vmenet)/ { print name, $2 }'
@@ -102,6 +104,22 @@ others() {
         print "  " name ":" list[name] (n[name] > 4 ? " and " n[name] - 4 " more" : "")
       }
     }'
+}
+
+# Where phones look for the server. The app sends each code to all of these at once, and later uses whichever answers
+# first. So if someone chose an address, it gets no other. Otherwise it gets the usual one, and the first of each other
+# network card, such as that of a VPN. A card can have dozens, and more of the same one lead nowhere else. A chosen name
+# doesn't replace them, because names don't work on all phones. The server adds it by itself.
+phones_addresses() {
+  if [ -n "$chosen" ] && [ -z "$(echo "$chosen" | tr -d 0-9.)" ]; then
+    echo "$chosen"
+  else
+    cards | awk -v usual="$usual" '{ card[NR] = $1; address[NR] = $2; if ($2 == usual) seen[$1] = 1 }
+      END {
+        print usual
+        for (i = 1; i <= NR && count < 3; i++) if (!seen[card[i]]++) { print address[i]; count++ }
+      }'
+  fi | paste -sd, -
 }
 
 # Home networks, providers' shared addresses and VPNs use these.
@@ -171,28 +189,41 @@ choose_preview_ports() {
 choose_phones_port() {
   if [ "$open_to" = computer ]; then
     # The rest works, and what phones had stays for when others can reach it again.
-    phones= phones_wait=yes
+    without_phones "only this computer can open the server."
     return
   fi
   SWARM_PHONES_PORT=$(setting SWARM_PHONES_PORT)
   SWARM_PHONES_PORT=${SWARM_PHONES_PORT:-28088}
+  wrong="Set SWARM_PHONES_PORT to a number from 1024 to 65535." reason="SWARM_PHONES_PORT isn't a number from 1024 to 65535"
   case $SWARM_PHONES_PORT in
-    *[!0-9]* | ??????*) fail "Set SWARM_PHONES_PORT to a number up to 65535." ;;
+    *[!0-9]* | ??????*) ;;
+    *)
+      if [ "$SWARM_PHONES_PORT" -lt 1024 ] || [ "$SWARM_PHONES_PORT" -gt 65535 ]; then
+        :
+      # In its container, the server always has 8080.
+      elif [ "$SWARM_PHONES_PORT" -eq "$port" ] || [ "$SWARM_PHONES_PORT" -eq 8080 ] ||
+        { [ "$SWARM_PHONES_PORT" -ge "$first" ] && [ "$SWARM_PHONES_PORT" -le "$last" ]; }; then
+        wrong="Port $SWARM_PHONES_PORT is for phones, and something else here has it too. Set SWARM_PHONES_PORT to another."
+        reason="the server needs their port $SWARM_PHONES_PORT for something else"
+      else
+        wrong=
+      fi ;;
   esac
-  [ "$SWARM_PHONES_PORT" -ge 1024 ] && [ "$SWARM_PHONES_PORT" -le 65535 ] ||
-    fail "Set SWARM_PHONES_PORT to a number from 1024 to 65535."
-  if [ "$SWARM_PHONES_PORT" -eq "$port" ] ||
-    { [ "$SWARM_PHONES_PORT" -ge "$first" ] && [ "$SWARM_PHONES_PORT" -le "$last" ]; }; then
-    fail "Port $SWARM_PHONES_PORT is for phones, and something else here has it too. Set SWARM_PHONES_PORT to another."
+  if [ -z "$wrong" ]; then
+    SWARM_PHONES_ADDRESSES=$(phones_addresses)
+    export SWARM_PHONES_PORT SWARM_PHONES_ADDRESSES
+    files="$files -f phones-port.yaml"
+  elif [ -n "$phones_optional" ]; then
+    without_phones "$reason. $another_port"
+  else
+    fail "$wrong"
   fi
-  export SWARM_PHONES_PORT
-  files="$files -f phones-port.yaml"
 }
-phones_wait=
+another_port="This gives them another port: $(to_set SWARM_PHONES_PORT=29088)"
 
 [ -z "$preview_name" ] || [ -n "$url" ] ||
   fail "SWARM_PREVIEW_NAME only works together with SWARM_URL. Without a domain, previews need no name."
-if [ -n "$phones" ]; then
+if [ -n "$phones" ] && [ -z "$phones_optional" ]; then
   [ "$phones" = on ] || fail "Set SWARM_PHONES to on or off."
   case $url in
     "" | https://*) ;;
@@ -246,10 +277,24 @@ export SWARM_PUBLISH SWARM_URL="$url"
 # All of a new server has to be here before it starts. One that is here already doesn't wait for what is beside it.
 get_missing() {
   missing=$(missing_parts)
+  if [ -n "$phones_optional" ]; then
+    case $missing in
+      server*) ;;
+      *phones)
+        # The server may be from before phones, such as after an upgrade that failed, or after ../update alone.
+        if [ "$(label_of revision "$image")" != "$SWARM_COMMIT" ]; then
+          without_phones "the server doesn't have version $SWARM_VERSION yet. This brings it there: $do_upgrade"
+        fi
+        # An upgrade has tried it already, and the server stands still now.
+        if [ -z "$phones" ] || [ -n "${SWARM_PHONES_TRIED-}" ]; then missing=${missing%phones}; fi ;;
+    esac
+  fi
   # shellcheck disable=SC2086 # Several words on purpose.
   [ -z "$missing" ] || (get_server $missing) || case $missing in
     server*) fail "Nothing was started." ;;
   esac
+  [ -z "$phones" ] || [ -z "$phones_optional" ] || phones_fit ||
+    without_phones "the part for them isn't here. Everything else works. This tries to get it again: $do_start"
 }
 
 # The server knows which names are separate enough. It is asked before anything stops.
@@ -282,6 +327,14 @@ Run $do_upgrade for a newer one."
 }
 name_previews
 
+open_ports() {
+  # If something ends this, remove_leftovers finds it by these labels.
+  problem=$(docker run --rm --label "com.docker.compose.project=$project" \
+    --label com.docker.compose.oneoff=True --entrypoint true "$@" "$database_image" 2>&1)
+}
+port_is_taken() {
+  echo "$problem" | grep -Eq 'already allocated|already in use|not available'
+}
 # Docker only notices that a port is taken after it has stopped the server that runs now. So this
 # first has it open those that the server doesn't have yet, for a container that does nothing.
 check_ports() {
@@ -291,6 +344,19 @@ check_ports() {
   [ -z "$server" ] || server=$(docker port "$server" 2>/dev/null | sed 's/.*:/:/') || server=
   for_phones=
   case $files in *phones-port.yaml*) for_phones=$SWARM_PHONES_PORT ;; esac
+  if [ -n "$for_phones" ] && [ -n "$phones_optional" ]; then
+    # By itself, because the server can do without this one.
+    if ! echo "$server" | grep -qx ":$for_phones" && ! open_ports -p "$SWARM_PUBLISH:$for_phones:$for_phones"; then
+      if port_is_taken; then
+        without_phones "port $for_phones is taken by another program. $another_port"
+      else
+        # Its last words, without the advice about --help.
+        said=$(echo "$problem" | grep -v -e --help -e '^ *$' | tail -n 1)
+        without_phones "Docker can't open port $for_phones ($said). $another_port"
+      fi
+    fi
+    for_phones=
+  fi
   all="$port $for_phones"
   [ -z "${SWARM_PREVIEW_RANGE-}" ] || all="$all $(echo "$SWARM_PREVIEW_PORTS" | tr , ' ')"
   set --
@@ -298,10 +364,7 @@ check_ports() {
     echo "$server" | grep -qx ":$one" || set -- "$@" -p "$SWARM_PUBLISH:$one:$one"
   done
   [ $# != 0 ] || return 0
-  # If something ends this, remove_leftovers finds it by these labels.
-  problem=$(docker run --rm --label "com.docker.compose.project=$project" \
-    --label com.docker.compose.oneoff=True --entrypoint true "$@" "$database_image" 2>&1) && return 0
-  echo "$problem" | grep -Eq 'already allocated|already in use|not available' || return 0
+  if open_ports "$@" || ! port_is_taken; then return 0; fi
   if echo "$problem" | grep -Eq ":$port([^0-9]|\$)"; then
     fail "Port $port is taken by another program, and the server needs it. End that program, or $(either "put another
 port in deploy/.env, such as SWARM_PORT=9000." "choose another
@@ -379,10 +442,29 @@ wait_until_ready() {
 
 # What is beside the server comes last and by itself, so that a problem there never keeps the server
 # from starting.
-[ -z "$phones" ] || files="$files -f phones.yaml"
+phones_volume() {
+  docker volume ls -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.volume=phones-people
+}
+first_phones=
+if [ -n "$phones" ]; then
+  # Whoever updated never heard of phones, and only has to once.
+  if [ -n "$phones_optional" ] && [ -n "$(compose ps -aq server 2>/dev/null)" ] && [ -z "$(phones_volume)" ]; then
+    first_phones=yes
+  fi
+  files_before=$files
+  files="$files -f phones.yaml"
+fi
 [ $# != 0 ] || set -- server database
 note_version || fail "Nothing can be written to $shown. Is the disk full?"
-compose up -d "$@" || fail "The server doesn't start, as it says above. If that is about address pools, Docker has no addresses
+start_server() {
+  compose up -d "$@" && return
+  [ -n "$phones" ] && [ -n "$phones_optional" ] || return 1
+  # Whatever that was, it may be about phones.
+  files=$files_before
+  without_phones "the server doesn't start with them, as it says above. This tries it again: $do_start"
+  compose up -d "$@"
+}
+start_server "$@" || fail "The server doesn't start, as it says above. If that is about address pools, Docker has no addresses
 left for another network. This shows all of them:
   docker network ls
 Remove one that nobody needs any more with docker network rm and its name. Better not use docker network prune: it also
@@ -408,6 +490,8 @@ else works. $do_start tries it again."
 start_phones() {
   phones_note="Phones can't connect, because the container for them doesn't start. Everything else works. See:
   docker compose -p $project$(either " -f deploy/compose.yaml -f deploy/phones.yaml" "") logs phones"
+  [ -z "$phones_optional" ] || phones_note="$phones_note
+If nobody needs that, this turns it off: $(to_set SWARM_PHONES=off)"
   has_image "$SWARM_PHONES_IMAGE" && compose up -d phones || return 0
   tries=0
   until problem=$(compose exec -T server /swarm-server check-phones 2>&1); do
@@ -422,14 +506,18 @@ Run $do_upgrade for a newer one."
     sleep 0.5
   done
   phones_note="To use it from OpenCode Mobile, open ${url%/}/phones/add"
+  at=
+  case $files in *phones-port.yaml*) at=" at port $SWARM_PHONES_PORT" ;; esac
+  [ -z "$first_phones" ] ||
+    phones_note="New: phones can connect now$at. If nobody needs that, this turns it off: $(to_set SWARM_PHONES=off)
+$phones_note"
   case $files in *phones-port.yaml*) phones_note="$phones_note
 Without a domain, each phone needs a certificate first. That page shows how." ;; esac
 }
 
-# If someone turned them off again. What it had were only copies of sessions.
+# If someone turned them off. What it had were only copies of sessions.
 remove_phones() {
-  left=$(docker volume ls -q --filter "label=com.docker.compose.project=$project" \
-    --filter label=com.docker.compose.volume=phones-people) || return 0
+  left=$(phones_volume) || return 0
   [ -n "$left" ] || return 0
   compose -f phones.yaml rm --stop --force phones >/dev/null 2>&1 || return 0
   # Also the one from before an upgrade, or going back after a later one could bring that again.
@@ -439,12 +527,10 @@ remove_phones() {
   docker volume rm "${project}_phones-socket" "$left" >/dev/null 2>&1 || true
 }
 
-phones_note=
+phones_note=$no_phones
 if [ -n "$phones" ]; then
   start_phones
-elif [ -n "$phones_wait" ]; then
-  phones_note="Phones can't connect, because only this computer can open the server."
-else
+elif [ -z "$no_phones" ]; then
   remove_phones
 fi
 

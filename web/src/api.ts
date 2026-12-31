@@ -74,6 +74,14 @@ export type Sandbox = {
   network: NetworkKind | null
   /** What it gets the next time it starts. */
   machineNetwork: NetworkKind | null
+  /** Whether programs in it run as root, as its host said last. Null until it did. */
+  root: boolean | null
+  /** Why not, although agents should be root there. */
+  rootProblem: string
+  /** That would be different after a reset. */
+  resetChangesRoot: boolean
+  /** Its machine's script had failed when it was made, so it has the tools from before. */
+  earlierSetup: boolean
   /** What ran in it before it fell asleep, in words. */
   endedPrograms: string | null
   /** When it goes to sleep without use, and until when its owner keeps it running anyway. Null if it
@@ -156,10 +164,40 @@ export type Backend = {
   proxyOnlyImages: string[]
   /** Why programs in some sandboxes can only use the proxy right now. */
   deviceProblem: string
+  /** Why agents can't be root in its containers, and what to do about that. */
+  rootProblem: string
+  /** Why they only are if an administrator chose that, and what could happen then. */
+  rootWarning: string
   /** What all its sandboxes may take together, as root on the host decided. Only for `DIRECT`. */
   most?: { sandboxes: number | null; cpuMillis: number | null; memoryMb: number | null }
 }
 export type SandboxSettings = { backend: string | null; image: string; cpuMillis: number; memoryMb: number }
+/** With `auto`, agents are only root where the host has nothing against it. */
+export type RootChoice = "auto" | "on" | "off"
+/** What a machine's host does with the image before sandboxes are made from it. Only containers have a script. */
+export type ImageSetup = {
+  script: string
+  /** What new machines start with. */
+  standard: { image: string; script: string }
+  /** Whether a newer version of the swarm brought another one since somebody saved this script. */
+  standardChanged: boolean
+  /** Null if the host hasn't said anything yet. */
+  progress: {
+    state: "waiting" | "downloading" | "running" | "saving" | "ready" | "failed"
+    since: string
+    problem: string
+    /** The end of what a script said that failed. Nobody can trust it. */
+    output: string
+    /** About what new sandboxes are made from now. All null if there is nothing yet. */
+    madeAt: string | null
+    seconds: number | null
+    sizeBytes: number | null
+    missing: ("git" | "ca-certificates")[] | null
+  } | null
+  /** Its script failed, so new sandboxes are made from the last image that worked. */
+  usesEarlier: boolean
+  needsUpdate: boolean
+}
 export type MachineSetup = {
   id: string
   hostId: string
@@ -173,6 +211,14 @@ export type MachineSetup = {
   stillNormal: number
   /** How many may have any network, because their host can't say or hasn't yet. */
   unknownNetworks: number
+  /** Whether agents are root in its new containers. Virtual machines and accounts never do that. */
+  root: RootChoice
+  /** How many sandboxes still have root, although new ones wouldn't. */
+  stillRoot: number
+  /** How many don't have it yet, although new ones do. */
+  notRootYet: number
+  /** How many have none because of their image, so a reset wouldn't change that. */
+  noRootByImage: number
 } & SandboxSettings &
   NetworkSettings &
   Limits &
@@ -190,6 +236,8 @@ export type Host = {
   tellsNetworks: boolean | null
   /** The same for requests to model servers. */
   reachesModels: boolean | null
+  /** The same for containers where agents are root. */
+  tellsRoot: boolean | null
   /** The version of OpenCode that an administrator chose for it, if nobody tested that with the swarm. */
   untestedOpenCode: string | null
   draining: boolean
@@ -203,6 +251,8 @@ export type Host = {
   backends: Backend[]
   online: boolean
   usage: Usage | null
+  /** What scripts of its machines added to their images, on its disk. Null until it says so. */
+  setupsBytes: number | null
 } & Limits &
   AgentSize &
   SleepTimes
@@ -296,7 +346,21 @@ export type Usage = {
 export type HostWithMachines = Host & { machines: MachineSetup[]; taken: Taken }
 /** Also what it keeps although nobody here owns it. The mark is another one for any others. */
 export type HostDetails = HostWithMachines & { unowned: { count: number; diskBytes: number; mark: string } }
-export type MachineSettings = MachineSetup & { host: Host; access: { holder: string; name: string }[]; people: PersonOn[] }
+/** What agents are told about where they work, for the swarm or for a machine. */
+export type AgentText = {
+  text: string
+  /** Whether someone wrote it for just this. */
+  own: boolean
+  /** Whether a newer version of the swarm brought another standard one since. */
+  standardChanged: boolean
+  standard: string
+  placeholders: { name: string; about: string }[]
+  /** Those with their own. Only there for the swarm. */
+  machines: { id: string; hostId: string; name: string }[]
+}
+/** What a session's agent was told, or why nothing. */
+export type Told = { told: string; why: null } | { told: null; why: string }
+export type MachineSettings = MachineSetup & { setup: ImageSetup; host: Host; access: { holder: string; name: string }[]; people: PersonOn[] }
 export type Person = {
   id: string
   username: string
@@ -719,6 +783,8 @@ export type OpenSession = Session & {
   /** Prompts that the agent hasn't got yet. */
   waiting: { id: string; text: string; message: Message | null; files: PromptFile[] }[]
   answered: { id: string; answer: Answer }[]
+  /** Why the last file from the person's phone isn't here, if it was for a session on this machine. */
+  phoneFile: string | null
 }
 /** What a device shares with the agents of its person. */
 export type Shares = { id: string; name: string; away: boolean; servers: { name: string; tools: string[] }[] }

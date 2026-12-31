@@ -1729,6 +1729,29 @@ async fn claude_code_hears_of_the_files_of_a_prompt() {
     assert!(said.contains(&format!("[image/gif {picture}]")), "{said}");
 }
 
+/// Such as one that a command in the sandbox took out of a video.
+#[tokio::test]
+async fn claude_code_sees_a_picture_from_its_sandbox() {
+    let place = Place::new().await;
+    let plan = place.sign_in("login").await;
+    place.plan(|plan| plan["signedIn"] == true).await;
+    let session = place.start(&plan, "Hello").await;
+    place.said(&session, 1).await;
+    // A single pixel.
+    let picture = "R0lGODdhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=";
+    let make = json!({ "command": format!("echo {picture} | base64 -d > frame.gif") });
+    place
+        .prompt(&session, &format!("claude: TOOL shell {make}"))
+        .await;
+    place.allow_question(&session, 1).await;
+    place.said(&session, 2).await;
+    place
+        .prompt(&session, r#"claude: TOOL read {"path":"frame.gif"}"#)
+        .await;
+    let said = place.said(&session, 3).await;
+    assert!(said.contains(&format!("[image/gif {picture}]")), "{said}");
+}
+
 /// Claude Code keeps its own copy of a conversation, and would send the picture in every turn.
 #[tokio::test]
 async fn a_picture_that_anthropic_refuses_ends_no_session() {

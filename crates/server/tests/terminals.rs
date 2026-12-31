@@ -22,7 +22,7 @@ use support::{
     commands::Running,
     git::make_image,
     home::{Home, id},
-    terminals::{Page, end, show, size, start},
+    terminals::{Page, end, prompt, show, size, start},
     worker::{FakeWorker, add_host, create_code},
 };
 use swarm_protocol::{
@@ -211,7 +211,7 @@ async fn a_terminal_goes_on_without_its_page_or_the_server() {
             .await
             .starts_with("step 2\r\n")
     );
-    page.until(riley, "$ ").await;
+    page.until(riley, prompt()).await;
 
     // Another page takes over, and the first one doesn't fight for it.
     let mut other = Page::open(riley, &terminal, show("phone")).await;
@@ -220,7 +220,7 @@ async fn a_terminal_goes_on_without_its_page_or_the_server() {
     assert_eq!(page.end().await, Some(json!({ "moved": true })));
     let refused = Page::open(riley, &terminal, again).await;
     assert_eq!(refused.start, json!({ "moved": true }));
-    other.until(riley, "$ ").await;
+    other.until(riley, prompt()).await;
     assert!(other.run(riley, "echo here").await.starts_with("here\n"));
 }
 
@@ -258,7 +258,7 @@ async fn nothing_is_typed_twice_or_lost_while_connections_break() {
     let mut page = Page::open(riley, &terminal, self::show("other")).await;
     assert_eq!(page.at, 0);
     page.type_in(riley, "\u{4}").await;
-    page.until(riley, "$ ").await;
+    page.until(riley, prompt()).await;
     assert_eq!(
         home.inside(&sandbox, "cat typed").await,
         all.replace('\r', "\n").trim()
@@ -642,7 +642,7 @@ async fn nothing_that_is_typed_or_shown_is_kept_anywhere() {
     page.type_in(riley, ask).await;
     page.until(riley, "Password\r\n").await;
     page.type_in(riley, "marker-4711\r").await;
-    page.until(riley, "$ ").await;
+    page.until(riley, prompt()).await;
     let seen = page.run(riley, "echo $typed | tr a-z A-Z").await;
     assert!(seen.starts_with("MARKER-4711\n"), "{seen}");
     page.run(riley, "printf 'shown-%s\\n' 0815").await;

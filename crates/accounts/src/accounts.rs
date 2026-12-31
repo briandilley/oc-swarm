@@ -120,6 +120,9 @@ pub fn make(
     id: &Id,
     whose: Option<&Whose>,
 ) -> Result<(), String> {
+    if let Some(whose) = whose {
+        unit::check_kind(whose.kind)?;
+    }
     let _lock = records.lock(id)?;
     match records.get(id)? {
         None => {}
@@ -183,6 +186,9 @@ pub fn start(
     let Some(record) = record.filter(|record| record.stage == Stage::Ready) else {
         return Err("This sandbox doesn't exist, or it isn't complete.".into());
     };
+    if let Some(whose) = &record.whose {
+        unit::check_kind(whose.kind)?;
+    }
     let number = record.number;
     if Ranges::read()?.share(number) {
         return Err(

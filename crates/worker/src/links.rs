@@ -384,7 +384,7 @@ impl Links {
 }
 
 /// Connects programs that don't use the proxy, until this is dropped.
-async fn serve_programs(
+pub(crate) async fn serve_programs(
     network: Arc<Network>,
     id: Arc<str>,
     mut connections: mpsc::Receiver<Stream>,

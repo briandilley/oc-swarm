@@ -128,6 +128,12 @@ async fn a_thread_gets_an_agent_that_answers_and_goes_on() {
         question.contains("#general") && !question.contains("UBOT"),
         "{question}"
     );
+    // It hears where it works, in words that are true for Slack.
+    assert!(question.contains("What you install stays for this session only."));
+    assert!(
+        question.contains("nobody can open their pages"),
+        "{question}"
+    );
 
     // A reply needs no mention, and has the same files. Slack may say it twice.
     let reply = "shell: cat notes.txt\nsay: Again";
@@ -355,6 +361,8 @@ async fn nothing_gets_lost_or_said_twice_when_a_connection_ends() {
     let mut bot = Bot::new().await;
     let thread = bot.asks("say: One");
     bot.answers(&thread, 1).await;
+    // Otherwise the next message may still belong to the same work.
+    bot.is_done(&thread).await;
     bot.slack.renew().await;
     bot.slack.write(RILEY, GENERAL, Some(&thread), "say: Two");
     bot.answers(&thread, 2).await;

@@ -255,6 +255,7 @@ impl Inner {
             input: false,
             // For deleting the session.
             group: job.session.to_string(),
+            finds_own_programs: false,
         };
         let at_github = Url::parse(&job.address)
             .ok()

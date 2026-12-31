@@ -45,6 +45,7 @@ pub const LET_THROUGH: &[&str] = &[
 /// The server does all that these say, and no OpenCode hears of them.
 pub const ANSWERED_HERE: &[&str] = &[
     "GET /api/info",
+    "POST /api/experimental/fs/write",
     "GET /api/experimental/push",
     "PUT /api/experimental/push/device/{}",
     "DELETE /api/experimental/push/device/{}",
@@ -223,7 +224,6 @@ pub const REFUSED: &[(&str, &[&str])] = &[
             "GET /api/fs/read/*",
             "GET /api/fs/list",
             "GET /api/fs/find",
-            "POST /api/experimental/fs/write",
             "POST /api/experimental/fs/watch",
             "DELETE /api/experimental/fs/watch",
             "GET /api/reference",

@@ -1,6 +1,6 @@
 # People in Slack answer what its agents ask
 
-In [ADR 0071](0071-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md), agents of the bot run every command. Some administrators want someone to
+In [ADR 0077](0077-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md), agents of the bot run every command. Some administrators want someone to
 look first. The whole design is in [its own document](../research/slack-bot.md).
 
 **The daemon still asks about every command, and the server decides what needs a person.** The administrator chooses **Never ask** (the default),

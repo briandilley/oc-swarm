@@ -9,10 +9,9 @@ oc-swarm backup /path/to/folder
 ```
 
 It checks each backup and keeps the newest 14. One is a single file with people, hosts, access,
-conversations, AI accounts and [settings](server.md#settings). **Keep it as safe as the server.** Only the AI keys,
-the files of prompts that still wait and the key of the server's certificate are encrypted.
-Everyone's conversations and hashes of their passwords aren't. While it works, it needs about twice
-the space of the finished file.
+conversations, AI accounts and [settings](server.md#settings). **Keep it as safe as the server.** Only the AI keys
+and the key of the server's certificate are encrypted. Everyone's conversations and hashes of their passwords aren't. While it works, it
+needs about twice the space of the finished file.
 
 **The encryption key isn't in there, and you need it to restore.** Show it once, and keep it
 apart from the backups, such as in a password manager. It never changes:
@@ -25,7 +24,8 @@ The server also seals each backup with that key. Without the key, nobody can cha
 unnoticed, for example to add an administrator.
 
 Files in sandboxes aren't in a backup either, and neither are people's logins for Claude and ChatGPT.
-They are on the hosts. A certificate of your own isn't in there either.
+They are on the hosts. A certificate of your own isn't in there either, and neither are files of prompts
+that still wait for their agent. After a restore, sessions say which prompts have to be sent again.
 
 **Without a folder,** backups go to `backups` beside the server's keys, and only the newest three stay. That helps against a mistake, but not
 if the disk breaks. This chooses another folder for all of them, also for those that updates make:
@@ -70,7 +70,8 @@ first.
    people removed, and accounts at your sign-in provider that they unlinked. Look through "People"
    first, and remove whoever shouldn't be there or be an administrator any more. Then look under
    "Hosts" how the sandboxes of each machine connect, because one may have the
-   [normal network](hosts.md#choose-how-sandboxes-connect) again although you took it away. Each host's page
+   [normal network](hosts.md#choose-how-sandboxes-connect) again although you took it away. Agents may also
+   [install system packages](hosts.md#let-agents-install-system-packages) again where you turned that off. Each host's page
    also shows which [model servers it reaches](shared-models.md#share-models-that-run-on-a-host), and an address that
    you removed is back too.
 6. Whoever changed their password, removed a passkey or unlinked an account since the backup should get
@@ -114,6 +115,9 @@ and copy what people still need:
 sudo docker ps --all --filter label=swarm.host=the-earlier-id
 sudo docker cp the-name:/workspace ./copy
 ```
+
+Update Docker on that computer to 29.10.1 or newer before you copy. With an older one, files in a sandbox could be made so that `docker cp`
+writes outside of `copy`.
 
 The disks of virtual machines are in `/var/lib/swarm-worker/qemu/sandboxes/the-earlier-id`. Nothing
 deletes any of this by itself. Once nobody needs it, use `sudo docker rm` and delete that folder.

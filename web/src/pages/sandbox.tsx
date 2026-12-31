@@ -22,7 +22,7 @@ import { type GitConnection, type Machine, request, type Sandbox, useApi, useCha
 import { type Command, MOST_AT_ONCE, useCommands } from "../commands"
 import { filesPage } from "../files"
 import { ABOUT_DIRECT, GH_NEEDS, mayReach, NETWORKS } from "../network"
-import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
+import { bytes, cores, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
 import { GitSwitch } from "./git"
 import { Ports } from "./ports"
 import { askToDelete, ResetButton, RunButton, SandboxState, sleeps } from "./sandboxes"
@@ -84,8 +84,11 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
       <Facts
         facts={[
           ["Status", <SandboxState sandbox={sandbox} offline={machine?.state === "offline"} />],
-          sandbox.direct ? ["Runs", ABOUT_DIRECT] : ["Image", sandbox.image],
+          sandbox.direct
+            ? ["Runs", ABOUT_DIRECT]
+            : ["Image", sandbox.earlierSetup ? `${sandbox.image}, with earlier tools. ${EARLIER_TOOLS}` : sandbox.image],
           ...(machine ? [["Network", <Network sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode]] : []),
+          ...(sandbox.root !== null && !sandbox.direct ? [["System packages", aboutPackages(sandbox)] satisfies [string, ReactNode]] : []),
           ...connections.map(
             (connection) => [connection.name, <Git connection={connection} sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode],
           ),
@@ -103,7 +106,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
               label="CPU"
               used={usage.cpuMillis}
               total={sandbox.cpuMillis}
-              about={`${(usage.cpuMillis / 1000).toFixed(1)} of ${sandbox.cpuMillis / 1000} processors`}
+              about={`${(usage.cpuMillis / 1000).toFixed(1)} of ${cores(sandbox.cpuMillis / 1000)}`}
             />
             <Gauge label="Memory" used={usage.memoryBytes} total={sandbox.memoryMb * 1024 ** 2} />
             {usage.diskBytes !== null && (
@@ -122,6 +125,15 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
     </Page>
   )
 }
+
+/** Its owner may miss what an administrator just added. */
+const EARLIER_TOOLS =
+  "The script that adds them had failed when this sandbox was made. Once an administrator has fixed it, a reset gives you the new ones."
+
+const aboutPackages = ({ root, rootProblem, resetChangesRoot }: Sandbox) =>
+  root
+    ? `Agents can install them. They stay until you reset it.${resetChangesRoot ? " After that, agents can't install any." : ""}`
+    : `Only those of its image. ${resetChangesRoot ? "Agents can install more after you reset it." : `Agents can't install more. ${rootProblem}`}`.trim()
 
 /** For how many hours people can keep a sandbox running, as far as an administrator lets them. */
 const HOURS = [1, 4, 8, 24, 72, 168]

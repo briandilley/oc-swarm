@@ -2,6 +2,8 @@
 
 <!-- crates/server/tests/directly_on_a_real_host.rs runs the commands of this page in a real computer. -->
 
+**For a Mac, there is [one command](mac.md#sandboxes-directly-on-the-mac) instead of all this.**
+
 On a Linux host, sandboxes can also run without a container or virtual machine, each in an account of
 its own on that computer. **This keeps the least apart, so only use it for people and projects you
 trust.** It is off until an administrator turns it on for the host:

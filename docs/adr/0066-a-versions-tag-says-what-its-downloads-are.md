@@ -34,6 +34,8 @@ actions and the builder are pinned to a checksum.
 
 **GitHub's attestations are an extra** for people who want to look themselves. `gh attestation verify` proves that a file was built by our workflow, and
 from which commit. That notices a version whose lines someone wrote by hand. It doesn't notice a bad package in the build.
+The name of an image, such as `server:0.1.0`, is for both kinds of processors and has a checksum of its own. It is only made while the version is
+published, so another job proves that one right after.
 
 ## Considered
 

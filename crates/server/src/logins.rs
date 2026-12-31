@@ -105,6 +105,7 @@ impl Sandboxes {
             environment: HashMap::new(),
             input: false,
             group: String::new(),
+            finds_own_programs: false,
         };
         let command = match self.hosts.run(host, id, by.user_id, run).await {
             Ok(command) => command,

@@ -321,7 +321,7 @@ pub fn replace_program(new: &Path, program: &Path) -> anyhow::Result<()> {
         }
     }
     println!(
-        "Only root may change {}, so this asks for your password to replace the program there.",
+        "Only root may change {}, so this may ask for your password to replace the program there.",
         folder.display()
     );
     let as_root = |program: &str, arguments: &[&std::ffi::OsStr]| {
