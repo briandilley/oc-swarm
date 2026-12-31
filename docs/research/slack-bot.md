@@ -1,7 +1,7 @@
 # A bot in Slack
 
 30 December 2026 · **Agreed. Step 1 [of 5](#in-which-order) is built,** see the [guide](../guide/slack.md) and
-[ADR 0071](../adr/0071-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md) · [Requirements](../requirements.md) ·
+[ADR 0077](../adr/0077-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md) · [Requirements](../requirements.md) ·
 [Architecture](../architecture.md)
 
 Riley writes `@swarm fix the login bug` in a Slack channel. An agent works on it in a sandbox of its own, says in the

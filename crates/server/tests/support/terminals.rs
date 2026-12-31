@@ -7,9 +7,17 @@ use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout};
 
-use super::browser::{Browser, done};
+use super::{
+    backend::on_qemu,
+    browser::{Browser, done},
+};
 
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// How a shell's prompt ends. In containers, everyone is root.
+pub fn prompt() -> &'static str {
+    if on_qemu() { "$ " } else { "# " }
+}
 
 pub struct Page {
     response: Response,
@@ -51,7 +59,7 @@ impl Page {
     pub async fn new(by: &Browser, sandbox: &str) -> (String, Self) {
         let terminal = start(by, sandbox, "").await;
         let mut page = Self::open(by, &terminal, show("page")).await;
-        page.until(by, "$ ").await;
+        page.until(by, prompt()).await;
         (terminal, page)
     }
 
@@ -142,7 +150,7 @@ impl Page {
     pub async fn run(&mut self, by: &Browser, line: &str) -> String {
         self.type_in(by, &format!("{line}\r")).await;
         self.until(by, "\r\n").await;
-        self.until(by, "$ ").await.replace("\r\n", "\n")
+        self.until(by, prompt()).await.replace("\r\n", "\n")
     }
 
     /// Shows what still comes after that, such as the end of a prompt. A page that leaves something

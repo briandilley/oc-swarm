@@ -12,6 +12,7 @@ use hyper::body::Frame;
 use reqwest::{Body, Response, StatusCode, header};
 use serde_json::{Value, json};
 use support::{
+    Server, TestDatabase,
     browser::{
         Browser, PASSWORD, add_machine, audit, done, invite, person, refused, set_access, set_up,
     },
@@ -99,6 +100,11 @@ async fn riley_looks_through_the_files() {
         (&all["hidden"], &all["total"], &all["more"]),
         (&json!(2), &json!(10), &json!(false))
     );
+    // Many pages can show folders at once, and each has its turn.
+    let folder = format!("{files}?path=");
+    for one in join_all((0..30).map(|_| riley.json(&folder))).await {
+        assert_eq!(names(&one), expected);
+    }
     let link = &all["entries"][3];
     assert_eq!(
         (&link["kind"], &link["targetKind"]),
@@ -607,11 +613,22 @@ enum Holds {
     Counting,
 }
 
-/// A stand-in for the worker says when it is asked something, so nobody has to guess how far the
-/// server is.
-#[tokio::test]
-async fn preparing_a_download_ends_when_riley_loses_access() {
-    let (_database, server, alex) = set_up().await;
+/// Riley's sandbox at a stand-in for the worker. That says when it is asked something, so nobody has
+/// to guess how far the server is.
+struct StandIn {
+    /// They end when dropped.
+    _keep: (TestDatabase, Server),
+    alex: Browser,
+    riley: Browser,
+    account: String,
+    settings: String,
+    sandbox: String,
+    holds: watch::Sender<Holds>,
+    questions: mpsc::UnboundedReceiver<()>,
+}
+
+async fn stand_in() -> StandIn {
+    let (database, server, alex) = set_up().await;
     let (account, riley) = invite(&server, &alex, "riley").await;
     let host = add_host(&alex, "Tower").await;
     let code = create_code(&alex, &host).await;
@@ -626,7 +643,7 @@ async fn preparing_a_download_ends_when_riley_loses_access() {
     }];
     assert_eq!(worker.introduce(hello).await, Ok(()));
     let (holds, held) = watch::channel(Holds::Nothing);
-    let (asked, mut questions) = mpsc::unbounded_channel();
+    let (asked, questions) = mpsc::unbounded_channel();
     tokio::spawn(worker.serve(move |mut stream| {
         let (holds, asked) = (*held.borrow(), asked.clone());
         async move {
@@ -661,10 +678,36 @@ async fn preparing_a_download_ends_when_riley_loses_access() {
     let sandbox = format!("/machines/{}/sandboxes", id(&settings));
     let sandbox = done(riley.post(&sandbox, json!({ "name": "Tests" })).await).await;
     let sandbox = format!("/sandboxes/{}", sandbox["id"].as_str().unwrap());
+    riley
+        .wait_for(&sandbox, |one| one["state"] == "running")
+        .await;
+    StandIn {
+        _keep: (database, server),
+        alex,
+        riley,
+        account,
+        settings,
+        sandbox,
+        holds,
+        questions,
+    }
+}
+
+#[tokio::test]
+async fn preparing_a_download_ends_when_riley_loses_access() {
+    let StandIn {
+        _keep,
+        alex,
+        riley,
+        account,
+        settings,
+        sandbox,
+        holds,
+        mut questions,
+    } = stand_in().await;
     let until = async |state: &str| {
         riley.wait_for(&sandbox, |one| one["state"] == state).await;
     };
-    until("running").await;
     let downloads = format!("{sandbox}/downloads");
     let prepare = || riley.post(&downloads, json!({ "path": "", "hidden": false }));
     let mut ready = Vec::new();
@@ -714,6 +757,39 @@ async fn preparing_a_download_ends_when_riley_loses_access() {
         sent.push(riley.get(one).await);
         assert_eq!(sent.last().unwrap().status(), StatusCode::OK);
     }
+}
+
+#[tokio::test]
+async fn one_person_can_only_look_at_so_much_at_once() {
+    let mut home = stand_in().await;
+    let folder = format!("{}/files?path=", home.sandbox);
+    let look = || home.riley.get(&folder);
+    // The stand-in knows no folders, so this one had its turn.
+    let answered = "The sandbox gave an answer that makes no sense.";
+    let busy = "This sandbox is still busy with other folders and files. Try again shortly.";
+    // Many pages can wait for a sandbox that still wakes up, and take no places meanwhile.
+    for (holds, many, last_holds, last) in [
+        (Holds::Opening, 10, Holds::Nothing, answered),
+        (Holds::Counting, 4, Holds::Counting, busy),
+    ] {
+        home.holds.send_replace(holds);
+        let one_more = async {
+            for _ in 0..many {
+                home.questions.recv().await.unwrap();
+            }
+            home.holds.send_replace(last_holds);
+            refused(look().await, StatusCode::CONFLICT).await
+        };
+        let reason = tokio::select! {
+            _ = join_all((0..many).map(|_| look())) => panic!("they had to wait"),
+            reason = one_more => reason,
+        };
+        assert_eq!(reason, last);
+    }
+    // The others have left, so their places are free.
+    home.holds.send_replace(Holds::Nothing);
+    let reason = refused(look().await, StatusCode::CONFLICT).await;
+    assert_eq!(reason, answered);
 }
 
 #[tokio::test]

@@ -69,6 +69,8 @@ flowchart TD
   says why. Direct messages to the bot don't do anything.
 - **Agents run commands without asking,** because nobody could answer. What holds them back is their sandbox, a new one for each thread, and
   the sites that the machine may reach. If someone tricks an agent, it can still send what it knows to one of those sites.
+- **In containers, agents can install system packages** if [the machine allows that](hosts.md#let-agents-install-system-packages). They are told
+  [the same as other agents](hosts.md#what-agents-are-told) about their machine, so an administrator's own text counts for them too.
 - **Only the thread is read,** not the rest of the channel. It goes to the AI service that you chose. Files in Slack aren't read yet,
   and the agent hears that there was one.
 - **Sessions of the bot** show on nobody's page, also not for administrators. **Usage of everyone** counts its tokens as "Slack bot".

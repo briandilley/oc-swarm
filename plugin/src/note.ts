@@ -64,6 +64,8 @@ export function noteOf(now: OpenSession | undefined, around: Around): Note | und
     return { text: `${now.problem.replace(TAKE_BACK, "")} ${end}` }
   }
   if (now.state === "cloning") return { text: "Cloning the repository…" }
+  // Such as that a machine is being set up, which can take minutes.
+  if (now.state === "starting" && now.problem) return { text: now.problem }
   if (now.state === "starting" && slow) return { text: "Getting the agent and its sandbox ready…" }
   if (works) return
   const isMissing = missed(now)

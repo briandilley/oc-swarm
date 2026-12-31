@@ -11,7 +11,7 @@ and waits until both are ready:
 oc-swarm server
 ```
 
-It says what it downloads, about 215 MB in all, and [checks it](how-it-works.md#where-the-programs-come-from) before anything runs.
+It says what it downloads, about 350 MB in all, and [checks it](how-it-works.md#where-the-programs-come-from) before anything runs.
 
 The first time, it also prints a link for creating the administrator. The link
 works once, for one hour. Open it on any device in the same network, such as your phone.
@@ -33,6 +33,8 @@ other command too. You don't need `sudo` if you may use Docker.
 **If the computer has several addresses,** `oc-swarm server` takes the one that it uses for the internet, and shows the others for each
 network card. Hosts and people get that address, so look whether it is the right one. To choose another one, run
 `oc-swarm settings SWARM_ADDRESS=192.168.1.21`, and then `oc-swarm server` again. The server answers at all of them either way.
+
+**A firewall on this computer** has to let port 8080 through, and also 28080 to 28087 for previews and 28088 for phones, if you have no domain.
 
 **Next:** [add a host](hosts.md), [invite people](people.md), and set up [backups](backups.md).
 
@@ -59,7 +61,7 @@ oc-swarm server
 | `SWARM_TLS_CERT=/path/to/cert.pem` | Your own certificate for that domain, with all certificates it needs |
 | `SWARM_TLS_KEY=/path/to/key.pem` | The key of your certificate |
 | `SWARM_PREVIEW_NAME=swarm-previews.example` | A second name, only for programs that run in sandboxes. See [Previews with a domain](domain.md#previews-with-a-domain) |
-| `SWARM_PHONES=on` | Lets people use the swarm from OpenCode Mobile. See [OpenCode Mobile](phone.md) |
+| `SWARM_PHONES=off` | Nobody can use the swarm from [OpenCode Mobile](phone.md). Usually on, and then it doesn't stop the server if something is wrong with it. With `on`, that is an error |
 | `SWARM_PHONES_PORT=29088` | Another port for phones, if you have no domain. Usually 28088 |
 | `SWARM_PHONES_MEMORY=4g` | How much memory that may use. Usually 2 GB, enough for six people at the same moment |
 | `SWARM_BUILDER_MEMORY=6g` | How much memory trying another version of OpenCode may use, for some minutes. Usually 4 GB. Without that, it waits with about 40 MB |

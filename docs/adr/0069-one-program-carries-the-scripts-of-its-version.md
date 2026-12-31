@@ -33,9 +33,7 @@ the other through standard input, so nobody has to type it twice, and other prog
 Nothing fits a server that somebody built from source, and one from before this can't say its version. Then the program stops and says what to do.
 A worker that has joined and is from before it wrote that down gets the version of the program, and goes back by itself if the server refuses it.
 
-**The image `swarm-tools`** can be someone's own, so nothing may replace it by its name alone, or by what it says about itself. An image that somebody
-made from ours says the same. The script takes the checksum from the tag of the version that the image names, and compares that image with the one here.
-For that, the program gets the tag of an older version from GitHub. If it can't find out, the image stays.
+The image `swarm-tools` came from here too, until [ADR 0072](0072-each-host-sets-up-the-image-for-its-sandboxes.md).
 
 ## Which version a server gets
 

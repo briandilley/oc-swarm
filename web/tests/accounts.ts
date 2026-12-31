@@ -1,7 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process"
 import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { createServer, type Server, type Socket } from "node:net"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 /** Stands in for the program with root rights that makes accounts on a Mac. Its accounts are only folders, and
@@ -18,8 +17,9 @@ export class Accounts {
   ) {}
 
   static async start() {
-    // Without links, because macOS goes by where a file really is.
-    const folder = await realpath(await mkdtemp(join(tmpdir(), "swarm-accounts-")))
+    // Without links, because macOS goes by where a file really is. Not in the usual folder for such things, whose name
+    // is so long on a Mac that no socket fits below it.
+    const folder = await realpath(await mkdtemp("/tmp/swarm-accounts-"))
     const server = createServer()
     const accounts = new Accounts(folder, server)
     server.on("connection", (socket) => {

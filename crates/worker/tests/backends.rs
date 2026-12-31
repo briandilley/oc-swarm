@@ -5,6 +5,7 @@ mod support;
 
 use std::{fs, sync::Arc, time::Duration};
 
+use serde_json::json;
 use support::{
     Helper, IMAGE, PROXY, Put, TestAccounts, TestDocker, TestQemu, What, account_spec, helpers,
     reply, spec, user_in,
@@ -14,8 +15,9 @@ use swarm_protocol::{
     v1::{self, AskFolders, NetworkKind, helper_reply::Body, helper_request::Body as Request},
 };
 use swarm_worker::{
-    backend::{Backend, Condition, Failure, Folders, Found, Spec},
+    backend::{Backend, Condition, Failure, Folders, Found, Order, Outcome, Spec},
     docker::Docker,
+    network::Network,
     qemu::image,
 };
 use tokio::{
@@ -33,6 +35,8 @@ const NAMES: &str = "whoami; eval echo ~$(whoami); id -un; id -gn; grep :1000: /
 const NAMED: &str = "agent\n/home/agent\nagent\nagent\n\
     /etc/passwd:agent:x:1000:1000::/home/agent:/bin/sh\n/etc/group:agent:x:1000:\n\
     644 0 0\n644 0 0\n";
+
+const ROOT_NAMED: &str = "root\nroot\n/home/agent\n/home/agent\n";
 
 async fn condition(backend: &dyn Backend, id: &str) -> Option<Condition> {
     let all = backend.list().await.unwrap();
@@ -54,13 +58,21 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, new: impl Fn() -> S
         machine: "linux".into(),
         condition: Condition::Running,
         network,
+        root: sandbox.root,
+        no_root: None,
+        earlier_setup: false,
         problem: None,
     };
     assert_eq!(backend.list().await.unwrap(), [found]);
     backend.start(id, network).await.unwrap();
     let Folders { home, programs, .. } = backend.folders(id);
     let user = user_in(&backend.folders(id));
-    let (names, named) = if user == "1000" {
+    let (names, named) = if sandbox.root {
+        (
+            "id -un; id -gn; eval echo ~root; echo $HOME",
+            ROOT_NAMED.into(),
+        )
+    } else if user == "1000" {
         (NAMES, NAMED.to_owned())
     } else {
         // An account of the computer has its own.
@@ -99,14 +111,15 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, new: impl Fn() -> S
     assert_eq!(reply(&mut command).await, Some(Body::Exit(137)));
     assert_eq!(helper.shell("ps -o args | grep '^sleep'").await.0, "");
 
-    // What `git` and `gh` need to find a login. Nobody in there can change it.
+    // What `git` and `gh` need to find a login. Nobody but root can change it in there.
     let logins = format!(
         "cd {programs}; cat gitconfig; realpath bin/gh; echo $GIT_CONFIG_SYSTEM; \
-         (echo x >gitconfig) 2>/dev/null || echo kept; \
+         [ $(id -u) = 0 ] || (echo x >gitconfig) 2>/dev/null || echo kept; \
          printf 'protocol=https\nhost=github.com\n\n' | ./helper git-login get"
     );
     let (found, problem, code) = helper.shell(&logins).await;
-    let expected = format!("{GIT_SETTINGS}{programs}/helper\n{programs}/gitconfig\nkept\n");
+    let kept = if sandbox.root { "" } else { "kept\n" };
+    let expected = format!("{GIT_SETTINGS}{programs}/helper\n{programs}/gitconfig\n{kept}");
     assert_eq!((found, code), (expected, 1));
     // This test takes the worker's place, and answers nothing.
     assert!(problem.contains("isn't connected"), "{problem}");
@@ -167,6 +180,21 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, new: impl Fn() -> S
 async fn docker_behaves() {
     let (docker, other) = (TestDocker::new(), TestDocker::new());
     behaves(&docker.backend, &other.backend, || spec(IMAGE)).await;
+}
+
+#[tokio::test]
+async fn docker_behaves_with_root() {
+    let (docker, other) = (TestDocker::new(), TestDocker::new());
+    let new = || with_root(spec(IMAGE));
+    behaves(&docker.backend, &other.backend, new).await;
+}
+
+fn with_root(sandbox: Spec) -> Spec {
+    Spec {
+        root: true,
+        root_anyway: true,
+        ..sandbox
+    }
 }
 
 #[tokio::test]
@@ -611,7 +639,8 @@ async fn a_move_that_was_interrupted_loses_nothing() {
     let later = "echo later > ~/.swarm-daemon/data";
     test.inside(id, later).await;
     let image = format!("swarm-test:{id}");
-    docker(&["commit", &old, &image]).await;
+    // Images of daemons never belong to a sandbox.
+    docker(&["commit", "-c", "LABEL swarm.sandbox=", &old, &image]).await;
     docker(&["rm", "-f", &old]).await;
     left_behind(&test, id, &["run", "-d"], &old, "1000", IMAGE).await;
     docker(&["stop", "-t", "0", &old]).await;
@@ -815,10 +844,20 @@ struct SlowDocker {
 struct Seen {
     /// The next file is to be held back.
     hold: bool,
+    /// The next request with this in its address too.
+    hold_with: Option<&'static str>,
     held: bool,
     let_go: bool,
     /// Docker has answered that it saved what was held back.
     saved: bool,
+    /// What the worker hadn't sent before it gave up is missing.
+    cut: bool,
+    /// The next request for this fails.
+    refuse: Option<&'static str>,
+    /// What it says about itself, as if someone had replaced it: its own version and that of runc.
+    versions: Option<(&'static str, &'static str)>,
+    /// Where the worker wanted to start a program in a container.
+    started: Vec<String>,
     /// How many other requests Docker still has to answer.
     unanswered: usize,
 }
@@ -856,12 +895,40 @@ impl SlowDocker {
                     let Ok(length @ 1..) = read else {
                         worker_left = true;
                         // Docker still saves what it was sent.
-                        if held { continue } else { break }
+                        if held && !seen.borrow().cut { continue } else { break }
                     };
                     let request = &request[..length];
-                    if request.starts_with(b"PUT ") && seen.borrow().hold {
+                    if request.starts_with(b"POST ") && is_for(request, "/exec") {
+                        let address = String::from_utf8_lossy(request);
+                        let address = address.split(' ').nth(1).unwrap().to_owned();
+                        seen.send_modify(|seen| seen.started.push(address));
+                    }
+                    let refuse = seen.borrow().refuse;
+                    if refuse.is_some_and(|path| is_for(request, path)) {
+                        seen.send_modify(|seen| seen.refuse = None);
+                        let refused = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
+                        if worker.write_all(refused.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let versions = seen.borrow().versions;
+                    if let Some(versions) = versions
+                        && is_for(request, "/version")
+                    {
+                        let answer = says_versions(versions);
+                        if worker.write_all(answer.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let file = request.starts_with(b"PUT ") && seen.borrow().hold;
+                    let with = seen.borrow().hold_with;
+                    if file || with.is_some_and(|with| address_of(request).contains(with)) {
                         held = true;
-                        seen.send_modify(|seen| (seen.hold, seen.held) = (false, true));
+                        seen.send_modify(|seen| {
+                            (seen.hold, seen.hold_with, seen.held) = (false, None, true);
+                        });
                         let mut seen = seen.subscribe();
                         seen.wait_for(|seen| seen.let_go).await.unwrap();
                     } else if !asked && !held {
@@ -928,6 +995,461 @@ impl SlowDocker {
             }
         }
     }
+}
+
+fn address_of(request: &[u8]) -> String {
+    let line = request.split(|&byte| byte == b'\r').next();
+    let line = String::from_utf8_lossy(line.unwrap_or_default());
+    line.split(' ').nth(1).unwrap_or_default().into()
+}
+
+/// Whether a request is for something with this at the end of its address.
+fn is_for(request: &[u8], path: &str) -> bool {
+    address_of(request)
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .ends_with(path)
+}
+
+impl Seen {
+    /// How many programs the worker wanted to start in this container. It also does so in others, such
+    /// as to see whether sandboxes are kept apart.
+    fn started_in(&self, container: &str) -> usize {
+        let started = self.started.iter();
+        started.filter(|one| one.contains(container)).count()
+    }
+}
+
+/// What Docker says about the container of a sandbox.
+async fn look(id: &str, format: &str) -> String {
+    let said = Command::new("docker")
+        .args(["inspect", "-f", format, &format!("swarm-{id}")])
+        .output()
+        .await
+        .unwrap();
+    String::from_utf8_lossy(&said.stdout).trim().to_owned()
+}
+
+async fn is_paused(id: &str) -> bool {
+    look(id, "{{.State.Paused}}").await == "true"
+}
+
+/// Without any, it doesn't say them, as while it starts.
+fn says_versions((docker, runc): (&str, &str)) -> String {
+    let processor = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        _ => "arm64",
+    };
+    let (status, body) = if docker.is_empty() {
+        ("503 Service Unavailable", json!({ "message": "starting" }))
+    } else {
+        let runc = json!({ "Name": "runc", "Version": runc });
+        let body = json!({ "Version": docker, "Arch": processor, "Components": [runc] });
+        ("200 OK", body)
+    };
+    let body = body.to_string();
+    let length = body.len();
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{body}"
+    )
+}
+
+/// The server may have decided with what the worker said about another Docker.
+#[tokio::test]
+async fn root_depends_on_the_docker_that_is_there_right_now() {
+    let (test, other) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(other.api(120).await);
+    // Now, because this asks the real one what it understands.
+    let next = Docker::new(&test.host, helpers()).at(other.api(120).await);
+    let is = |docker, runc| {
+        let versions = Some((docker, runc));
+        other.seen.send_modify(|seen| seen.versions = versions);
+    };
+    let is_root = async |id: &str| {
+        let all = patiently(async || test.backend.list().await).await;
+        all.iter().find(|found| found.id == id).unwrap().root
+    };
+    let by_itself = || Spec {
+        root_anyway: false,
+        ..with_root(spec(IMAGE))
+    };
+    for (docker, runc, sandbox, expected) in [
+        ("29.10.1", "1.5.3", by_itself(), true),
+        ("29.10.0", "1.5.3", by_itself(), false),
+        ("29.10.0", "1.5.3", with_root(spec(IMAGE)), true),
+        ("29.10.1", "1.1.11", with_root(spec(IMAGE)), false),
+    ] {
+        is(docker, runc);
+        worker.create(&sandbox).await.unwrap();
+        let case = format!("{docker} {runc}");
+        assert_eq!(is_root(&sandbox.id).await, expected, "{case}");
+        worker.delete(&sandbox.id).await.unwrap();
+    }
+
+    // An administrator chose it for any Docker, so it goes on, also with a new worker.
+    let sandbox = with_root(spec(IMAGE));
+    let id = &sandbox.id;
+    is("29.10.1", "1.5.3");
+    worker.create(&sandbox).await.unwrap();
+    is("28.1.1", "1.2.5");
+    let helper = Helper::connect(&next, id).await;
+    assert_eq!(helper.shell("id -u").await.0, "0\n");
+    drop(helper);
+    worker.stop(id).await.unwrap();
+    worker.start(id, PROXY).await.unwrap();
+    drop(worker.connect(id).await.unwrap());
+    let refused = |done: Result<(), Failure>| {
+        let Err(Failure::Explained(problem)) = done else {
+            panic!("{done:?}");
+        };
+        assert!(problem.contains("runc 1.1.11"), "{problem}");
+        assert!(problem.contains("reset"), "{problem}");
+    };
+    is("29.10.1", "1.1.11");
+    refused(worker.connect(id).await.map(drop));
+    worker.stop(id).await.unwrap();
+    refused(worker.start(id, PROXY).await);
+    is("29.10.1", "1.5.3");
+    worker.start(id, PROXY).await.unwrap();
+    worker.stop(id).await.unwrap();
+    // What it said before doesn't count for this.
+    is("", "");
+    assert!(worker.start(id, PROXY).await.is_err());
+    assert_eq!(condition(&test.backend, id).await, Some(Condition::Stopped));
+}
+
+/// Nobody chose root for a Docker with known holes, so it only counts for the one that was there.
+#[tokio::test]
+async fn root_that_came_by_itself_ends_with_an_older_docker() {
+    let (test, other) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(other.api(120).await);
+    // Now, because this asks the real one what it understands.
+    let next = Docker::new(&test.host, helpers()).at(other.api(120).await);
+    let is = |docker, runc| {
+        let versions = Some((docker, runc));
+        other.seen.send_modify(|seen| seen.versions = versions);
+    };
+    // An image can claim anything, such as one that someone saved from a sandbox.
+    let image = format!("swarm-test-claims:{}", test.host.to_lowercase());
+    let make = format!(
+        "printf 'FROM {IMAGE}\\nLABEL swarm.root=1 swarm.root.anyway=1\\n' | docker build -q -t {image} -"
+    );
+    let made = Command::new("sh").args(["-c", &make]).status().await;
+    assert!(made.unwrap().success());
+    let sandbox = Spec {
+        root_anyway: false,
+        ..with_root(spec(&image))
+    };
+    let (id, ordinary) = (&sandbox.id, spec(&image));
+    is("29.10.1", "1.5.3");
+    for one in [&sandbox, &ordinary] {
+        worker.create(one).await.unwrap();
+    }
+    let labels =
+        "{{index .Config.Labels \"swarm.root\"}} {{index .Config.Labels \"swarm.root.anyway\"}}";
+    assert_eq!(look(id, labels).await, "1 0");
+    assert_eq!(look(&ordinary.id, labels).await, "0 0");
+
+    let container = &look(id, "{{.Id}}").await;
+    let _connections = worker.connections(id).await.unwrap();
+    test.inside(id, "echo mine > /workspace/kept").await;
+    let problem = async || {
+        // This is where it hears of another version.
+        drop(worker.readiness().await);
+        let all = patiently(async || worker.list().await).await;
+        all.iter().find(|found| found.id == *id).unwrap().problem
+    };
+    assert_eq!(problem().await, None);
+
+    is("28.1.1", "1.2.5");
+    let started = other.seen.borrow().started_in(container);
+    let refused = |done: Result<(), Failure>| {
+        let Err(Failure::Explained(problem)) = done else {
+            panic!("{done:?}");
+        };
+        for part in ["Docker 28.1.1", "Docker 29.10.1 or newer", "reset"] {
+            assert!(problem.contains(part), "{problem}");
+        }
+    };
+    refused(worker.connect(id).await.map(drop));
+    // This one would first have to put its own helper in.
+    other.hold_the_next();
+    refused(next.connect(id).await.map(drop));
+    refused(next.connections(id).await.map(drop));
+    assert!(other.seen.borrow().hold);
+    other.seen.send_modify(|seen| seen.hold = false);
+    assert!(!is_paused(id).await);
+    assert!(problem().await.unwrap().contains("too old"));
+    assert_eq!(test.inside(id, END_DEVICE).await, "ended");
+    let gave_up = async {
+        while worker.readiness().await.device_problem.is_none() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), gave_up).await.unwrap();
+    assert_eq!(other.seen.borrow().started_in(container), started);
+    worker.stop(id).await.unwrap();
+    refused(worker.start(id, PROXY).await);
+    assert_eq!(condition(&test.backend, id).await, Some(Condition::Stopped));
+    // The other one never had root.
+    drop(worker.connect(&ordinary.id).await.unwrap());
+
+    is("29.10.1", "1.5.3");
+    worker.start(id, PROXY).await.unwrap();
+    assert_eq!(problem().await, None);
+    let helper = Helper::connect(&worker, id).await;
+    assert_eq!(
+        helper.shell("id -u; cat /workspace/kept").await.0,
+        "0\nmine\n"
+    );
+    drop(helper);
+    for one in [&sandbox, &ordinary] {
+        worker.delete(&one.id).await.unwrap();
+    }
+    let removed = Command::new("docker").args(["rmi", &image]).output().await;
+    assert!(removed.unwrap().status.success());
+}
+
+/// Docker does its part in the container of a script before anything of the image runs there.
+#[tokio::test]
+async fn a_script_still_runs_where_docker_is_too_old_for_root_in_sandboxes() {
+    let (test, other) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(other.api(120).await);
+    let sandbox = with_root(spec(IMAGE));
+    worker.create(&sandbox).await.unwrap();
+    let versions = Some(("20.10.8", "1.1.11"));
+    other.seen.send_modify(|seen| seen.versions = versions);
+    assert!(worker.connect(&sandbox.id).await.is_err());
+
+    let order = Order {
+        name: "old".into(),
+        image: IMAGE.into(),
+        // It also gets its network device.
+        script: "set -e; id -u; grep net0 /proc/net/route".into(),
+        network: PROXY,
+        asked: 0,
+        newest: false,
+        known: None,
+        cpu_millis: 1000,
+        memory_mb: 256,
+    };
+    let network = Arc::new(Network::new(100));
+    let done = worker.set_up(&order, &network, &|_| {});
+    let done = timeout(Duration::from_secs(90), done).await.unwrap();
+    assert!(matches!(done, Ok(Outcome::Ready(_))), "{done:?}");
+}
+
+/// Root can end the helper that holds the network device, and the worker then starts another.
+#[tokio::test]
+async fn no_new_device_after_docker_got_too_old_for_root() {
+    let (test, other) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(other.api(120).await);
+    let is = |runc| {
+        let versions = Some(("29.10.1", runc));
+        other.seen.send_modify(|seen| seen.versions = versions);
+    };
+    is("1.5.3");
+    let sandbox = with_root(spec(IMAGE));
+    let id = &sandbox.id;
+    patiently(async || {
+        test.backend.delete(id).await?;
+        test.backend.create(&sandbox).await
+    })
+    .await;
+    let container = &look(id, "{{.Id}}").await;
+    let _connections = worker.connections(id).await.unwrap();
+    assert_eq!(other.seen.borrow().started_in(container), 1);
+    assert_eq!(test.inside(id, HAS_DEVICE).await, "yes");
+
+    // One that is new enough gets another.
+    assert_eq!(test.inside(id, END_DEVICE).await, "ended");
+    let mut seen = other.seen.subscribe();
+    let again = seen.wait_for(|seen| seen.started_in(container) == 2);
+    drop(timeout(Duration::from_secs(60), again).await.unwrap());
+    let has_device = async {
+        while test.inside(id, HAS_DEVICE).await != "yes" {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), has_device).await.unwrap();
+
+    is("1.1.11");
+    assert_eq!(test.inside(id, END_DEVICE).await, "ended");
+    let gave_up = async {
+        while worker.readiness().await.device_problem.is_none() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), gave_up).await.unwrap();
+    assert_eq!(other.seen.borrow().started_in(container), 2);
+}
+
+/// The worker can connect to a sandbox again while it still makes a device for the connection before.
+#[tokio::test]
+async fn only_one_connection_at_a_time_makes_a_device() {
+    let (test, slow) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(slow.api(120).await);
+    let sandbox = with_root(spec(IMAGE));
+    let id = &sandbox.id;
+    patiently(async || {
+        test.backend.delete(id).await?;
+        test.backend.create(&sandbox).await
+    })
+    .await;
+    let container = &look(id, "{{.Id}}").await;
+    slow.seen
+        .send_modify(|seen| seen.hold_with = Some("name=swarm-device-"));
+    tokio::select! {
+        _ = worker.connections(id) => panic!("it didn't wait for its device"),
+        () = slow.holds_one() => {}
+    }
+    // Nobody waits for the first one any more, but it isn't done yet.
+    let second = async { worker.connections(id).await.unwrap() };
+    let let_go = async {
+        slow.is_all_that_is_left().await;
+        assert_eq!(slow.seen.borrow().started_in(container), 1);
+        slow.let_go();
+    };
+    let (_connections, ()) = tokio::join!(second, let_go);
+    assert_eq!(slow.seen.borrow().started_in(container), 2);
+    // The first one took nothing away from the second.
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(test.inside(id, HAS_DEVICE).await, "yes");
+    assert_eq!(worker.readiness().await.device_problem, None);
+}
+
+/// Ends the helper that holds the network device.
+const END_DEVICE: &str = "for p in /proc/[0-9]*; do
+        tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q '^/.swarm/helper network' \
+            && kill -9 ${p#/proc/} && echo ended
+    done";
+const HAS_DEVICE: &str = "grep -q net0 /proc/net/route && echo yes || echo no";
+
+/// Docker could still begin to copy when nobody waits for that any more. Root could then lead it to
+/// files of the host, if anything went on in there.
+#[tokio::test]
+async fn nothing_goes_on_with_root_while_docker_may_still_copy() {
+    let (test, slow) = (TestDocker::new(), SlowDocker::new());
+    // The next worker puts its own helper into a sandbox that runs. It gives up on that early.
+    let worker = Docker::new(&test.host, helpers()).at(slow.api(10).await);
+    let sandbox = with_root(spec(IMAGE));
+    let id = &sandbox.id;
+    patiently(async || {
+        test.backend.delete(id).await?;
+        test.backend.create(&sandbox).await
+    })
+    .await;
+    let problem = async || {
+        let all = patiently(async || worker.list().await).await;
+        all.iter().find(|found| found.id == *id).unwrap().problem
+    };
+    assert_eq!(problem().await, None);
+
+    slow.seen.send_modify(|seen| seen.cut = true);
+    slow.hold_the_next();
+    let connected = loop {
+        let connected = worker.connect(id).await;
+        if slow.seen.borrow().held {
+            break connected;
+        }
+    };
+    let Err(Failure::Explained(why)) = connected else {
+        panic!("it connected while Docker still copies something");
+    };
+    assert_eq!(why, NO_ANSWER);
+    assert!(is_paused(id).await);
+    assert!(problem().await.unwrap().contains("stand still"));
+    // Docker only begins now. The next try has to wait for that.
+    slow.let_go();
+    drop(patiently(async || worker.connect(id).await).await);
+    assert!(!is_paused(id).await);
+    assert_eq!(problem().await, None);
+
+    // Docker can also fail to let them go on.
+    let next = Docker::new(&test.host, helpers()).at(slow.api(120).await);
+    slow.seen.send_modify(|seen| seen.refuse = Some("/unpause"));
+    assert!(next.connect(id).await.is_err());
+    assert_eq!(slow.seen.borrow().refuse, None);
+    assert!(is_paused(id).await);
+    drop(patiently(async || next.connect(id).await).await);
+    assert!(!is_paused(id).await);
+    let helper = Helper::connect(&next, id).await;
+    assert_eq!(helper.shell("id -u").await.0, "0\n");
+}
+
+/// Docker can take long for this, and whoever connected may be gone by then.
+#[tokio::test]
+async fn a_slow_copy_shows_and_is_only_done_once() {
+    let (test, slow) = (TestDocker::new(), SlowDocker::new());
+    let limit = Duration::from_secs(2);
+    let worker = Docker::new(&test.host, helpers()).at(slow.api(120).await);
+    let worker = worker.standing_still_within(limit);
+    let sandbox = with_root(spec(IMAGE));
+    let id = &sandbox.id;
+    patiently(async || {
+        test.backend.delete(id).await?;
+        test.backend.create(&sandbox).await
+    })
+    .await;
+    let problem = async || {
+        let all = patiently(async || worker.list().await).await;
+        all.iter().find(|found| found.id == *id).unwrap().problem
+    };
+    slow.hold_the_next();
+    tokio::select! {
+        _ = worker.connect(id) => panic!("it connected while Docker still copies something"),
+        () = slow.holds_one() => {}
+    }
+    assert!(is_paused(id).await);
+    assert_eq!(problem().await, None);
+    sleep(limit).await;
+    assert!(problem().await.unwrap().contains("stand still"));
+
+    slow.let_go();
+    let goes_on = async {
+        while is_paused(id).await {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), goes_on).await.unwrap();
+    assert_eq!(problem().await, None);
+    // Nothing is copied again, so this one stays unused.
+    slow.hold_the_next();
+    drop(patiently(async || worker.connect(id).await).await);
+    assert!(slow.seen.borrow().hold);
+}
+
+/// Someone could stop and start it right then.
+#[tokio::test]
+async fn a_sandbox_with_root_only_starts_once_docker_has_copied_everything() {
+    let (test, slow) = (TestDocker::new(), SlowDocker::new());
+    let worker = Docker::new(&test.host, helpers()).at(slow.api(120).await);
+    let sandbox = with_root(spec(IMAGE));
+    let id = &sandbox.id;
+    patiently(async || {
+        test.backend.delete(id).await?;
+        test.backend.create(&sandbox).await
+    })
+    .await;
+    slow.hold_the_next();
+    let connect = async { drop(worker.connect(id).await) };
+    let restart = async {
+        slow.holds_one().await;
+        patiently(async || test.backend.stop(id).await).await;
+        tokio::select! {
+            () = patiently(async || worker.start(id, PROXY).await) => {
+                panic!("it started while Docker still copies something");
+            }
+            () = slow.is_all_that_is_left() => {}
+        }
+        slow.let_go();
+        patiently(async || worker.start(id, PROXY).await).await;
+        assert!(slow.seen.borrow().saved);
+    };
+    tokio::join!(connect, restart);
+    let helper = Helper::connect(&worker, id).await;
+    assert_eq!(helper.shell("id -u").await.0, "0\n");
 }
 
 const NO_ANSWER: &str = "Docker isn't answering.";

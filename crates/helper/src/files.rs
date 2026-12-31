@@ -4,17 +4,21 @@
 use std::{
     collections::{HashSet, VecDeque},
     ffi::OsString,
-    fs::Permissions,
+    fs::{Metadata, Permissions},
     io::{self, ErrorKind, Read},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, PermissionsExt},
+    os::{
+        fd::AsFd,
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, PermissionsExt},
+        },
     },
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use ignore::WalkBuilder;
+use rustix::fs::{Gid, Uid, fchown};
 use sha2::{Digest, Sha256};
 use swarm_protocol::{
     streams::{self, Stream},
@@ -64,11 +68,24 @@ pub async fn write(path: &str, from: &mut ReadHalf<Stream>) -> Result<Body, Stop
     }
     file.flush().await.map_err(failed)?;
     if let Some(existing) = existing {
+        keep_owner(&file, &existing);
         let permissions = existing.permissions();
         file.set_permissions(permissions).await.map_err(failed)?;
     }
     fs::rename(&unfinished.0, &full).await.map_err(failed)?;
     Ok(DONE)
+}
+
+/// Gives a file to whoever has the one that it replaces. Only root can do that for others, and a
+/// service couldn't read its own settings any more otherwise. Comes before the permissions, because
+/// it takes some of those away.
+pub fn keep_owner(file: &impl AsFd, existing: &Metadata) {
+    // Fails for the ordinary user of a sandbox, who gets the file then, as always.
+    let _ = fchown(
+        file,
+        Some(Uid::from_raw(existing.uid())),
+        Some(Gid::from_raw(existing.gid())),
+    );
 }
 
 /// A file that is removed unless it gets its final name.

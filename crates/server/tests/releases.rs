@@ -197,7 +197,7 @@ impl Project {
             }
         };
         for arch in ["amd64", "arm64"] {
-            for part in ["server", "builder", "phones", "tools"] {
+            for part in ["server", "builder", "phones"] {
                 add(part, arch, None);
             }
             add("worker", arch, Some("oc-swarm-worker-linux"));

@@ -167,7 +167,7 @@ test("Alex joins a host and adds machines", async () => {
   await expect(alex.getByText("Online", { exact: true })).toBeVisible({ timeout: 15_000 })
 
   const resources = alex.getByRole("region", { name: "Resources" })
-  await expect(resources.getByText(/^\d+ processors? · \d+%$/)).toBeVisible({ timeout: 10_000 })
+  await expect(resources.getByText(/^\d+ cores? · \d+%$/)).toBeVisible({ timeout: 10_000 })
   await expect(resources.getByRole("progressbar", { name: "Memory" })).toBeVisible()
   await expect(resources.getByRole("progressbar", { name: "Disk /", exact: true })).toBeVisible()
 
@@ -177,11 +177,12 @@ test("Alex joins a host and adds machines", async () => {
   await press(alex, "Add machine")
   await fill(alex, "Name", "linux containers", "Add machine")
   await expect(dialog(alex).getByText("There is already a machine called linux containers.")).toBeVisible()
-  await dialog(alex).getByLabel("Name").fill("Windows VMs")
+  // Only what this host can run.
   await dialog(alex).getByRole("combobox", { name: "System" }).click()
-  await alex.getByRole("option", { name: "Windows" }).click()
-  await dialog(alex).getByRole("button", { name: "Add machine" }).click()
-  await expect(alex.getByRole("row", { name: /Windows VMs Windows/ })).toBeVisible()
+  await expect(alex.getByRole("option")).toHaveText(process.platform === "darwin" ? ["Linux", "macOS"] : ["Linux"])
+  await alex.getByRole("option", { name: "Linux" }).click()
+  await alex.keyboard.press("Escape")
+  await expect(dialog(alex)).toHaveCount(0)
 
   await press(alex, "Change")
   await fill(alex, "Seconds", "5", "Save")
@@ -196,6 +197,84 @@ test("Alex joins a host and adds machines", async () => {
   await fill(alex, "Minutes without use", "45", "Save")
   await expect(alex.getByText("Unused sandboxes sleep after 45 minutes")).toBeVisible()
   await expect(alex.getByText("People can keep theirs running for up to 8 hours.")).toBeVisible()
+})
+
+test("Alex changes what agents are told", async () => {
+  await go(alex, "Hosts")
+  await alex.getByRole("link", { name: "What agents are told", exact: true }).click()
+  await heading(alex, "What agents are told")
+  const text = alex.getByRole("textbox", { name: "Text" })
+  const example = alex.getByRole("region", { name: "What an agent gets" })
+  await expect(text).toHaveValue(/^You're working in OpenCode Swarm, on the machine \{machine\}\./)
+  await expect(example).toContainText("on the machine Workshop. Your commands run in a sandbox: a Debian 13 container with 2 cores")
+  await expect(alex.getByText(/^About \d+ tokens, which go along/)).toBeVisible()
+  await expect(alex.getByRole("region", { name: "What the swarm fills in" }).getByText("{folder}")).toBeVisible()
+  await alex.screenshot({ path: "test-results/agent-text.png", fullPage: true })
+
+  // A mistake shows before anyone saves it.
+  await text.fill("Greet the penguins on {machin}.")
+  await expect(alex.getByText("The swarm doesn't know {machin}.")).toBeVisible()
+  await press(alex, "Save")
+  await expect(alex.getByText("The swarm doesn't know {machin}.")).toBeVisible()
+  await text.fill("Greet the penguins on {machine}.")
+  await expect(example).toContainText("Greet the penguins on Workshop.")
+  await press(alex, "Save")
+  await expect(alex.getByRole("button", { name: "Go back to the standard one" })).toBeVisible()
+
+  // A machine uses that until it gets its own, which starts as a copy.
+  await go(alex, "Hosts")
+  await alex.getByRole("link", { name: "Home server" }).click()
+  await alex.getByRole("link", { name: "Linux containers" }).click()
+  const settings = alex.getByRole("region", { name: "Settings" })
+  await expect(settings.getByText("The text of the swarm.")).toBeVisible()
+  await alex.getByRole("link", { name: "Show what agents are told" }).click()
+  await expect(alex.getByRole("region", { name: "The text of the swarm" })).toContainText("Greet the penguins on {machine}.")
+  await press(alex, "Write its own")
+  await expect(text).toHaveValue("Greet the penguins on {machine}.")
+  await expect(example).toContainText("Greet the penguins on Linux containers.")
+  await text.fill("Greet the bears.")
+  await press(alex, "Save")
+  await expect(alex.getByRole("button", { name: "Use the text of the swarm" })).toBeVisible()
+
+  // Another version of the swarm brings a new standard text, and changes neither of them.
+  swarm.database("UPDATE installation SET agent_text_standard = 'old'")
+  await go(alex, "Hosts")
+  await alex.getByRole("link", { name: "What agents are told", exact: true }).click()
+  await expect(alex.getByText("The standard text has changed since")).toBeVisible()
+  await expect(text).toHaveValue("Greet the penguins on {machine}.")
+  await press(alex, "Show the standard one")
+  await expect(alex.getByRole("alert").getByText("Your folder")).toBeVisible()
+  await alex.waitForTimeout(300)
+  await alex.screenshot({ path: "test-results/agent-text-newer.png", fullPage: true })
+  // What someone typed meanwhile stays, here and while the page saves.
+  await text.fill("Greet the whales.")
+  await press(alex, "Keep mine")
+  await expect(alex.getByText("The standard text has changed since")).toHaveCount(0)
+  await expect(text).toHaveValue("Greet the whales.")
+  await alex.route("**/api/agent-text", async (route) => {
+    if (route.request().method() === "PUT") await new Promise((resolve) => setTimeout(resolve, 500))
+    await route.continue()
+  })
+  await press(alex, "Save")
+  await text.fill("Greet the whales twice.")
+  await expect.poll(() => swarm.database("SELECT agent_text FROM installation").trim()).toBe("Greet the whales.")
+  await alex.waitForTimeout(1000)
+  await expect(text).toHaveValue("Greet the whales twice.")
+  await alex.unroute("**/api/agent-text")
+  await press(alex, "Save")
+  await expect(alex.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
+  await expect(text).toHaveValue("Greet the whales twice.")
+
+  // Both go back.
+  await press(alex, "Go back to the standard one")
+  await choose(dialog(alex), "Go back to the standard one")
+  await expect(text).toHaveValue(/^You're working in OpenCode Swarm/)
+  const machines = alex.getByRole("region", { name: "Machines with their own text" })
+  await machines.getByRole("link", { name: "Linux containers" }).click()
+  await expect(text).toHaveValue("Greet the bears.")
+  await press(alex, "Use the text of the swarm")
+  await choose(dialog(alex), "Use the text of the swarm")
+  await expect(alex.getByRole("region", { name: "The text of the swarm" })).toContainText("You're working in OpenCode Swarm")
 })
 
 test("Alex sees which OpenCode each host runs", async () => {
@@ -426,7 +505,8 @@ test("Alex learns what a host needs for virtual machines", async () => {
   await expect(save).toBeEnabled()
   await alex.waitForTimeout(400)
   await alex.screenshot({ path: "test-results/no-network-device.png" })
-  await alex.unroute(isMachine)
+  // The page asks again all the time, and `unroute` would let the test fail over a question that is still open.
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
   await alex.reload()
 })
 
@@ -434,9 +514,10 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   // Stands in for the program on the host that makes the accounts. The server has its own tests.
   const accounts = { name: "accounts", label: "Directly on the host", systems: ["linux"], problem: "This computer has no systemd.", agentsProblem: null as string | null, warning: "", deviceProblem: "", images: [], containers: false, leastMemoryMb: 64, networks: ["normal"], normalNetworkProblem: "", normalNetworkWarning: "", proxyOnlyImages: [], most: { sandboxes: 20, cpuMillis: 2000, memoryMb: 4096 } }
   const host = { direct: false, besideServer: false }
+  let dockerWorks = true
   const said: unknown[] = []
   const change = ({ backends, ...rest }: { backends: { name: string }[] }) =>
-    ({ ...rest, ...host, backends: [...backends.filter(({ name }) => name !== "accounts"), accounts] })
+    ({ ...rest, ...host, backends: [...backends.filter(({ name }) => name !== "accounts").map((one) => (dockerWorks ? one : { ...one, problem: "Docker doesn't answer." })), accounts] })
   const machinePage = new URL(alex.url()).pathname
   const hostPage = machinePage.replace(/\/machines\/.*/, "")
   const isHost = (url: URL) => url.pathname.startsWith(`/api${hostPage}`)
@@ -482,11 +563,26 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   const left = dialog(alex).getByText("So something could still get from one project of a person into another one of theirs.")
   const containers = dialog(alex).getByText("every container here that has a network, also ports that it doesn't publish.")
   accounts.systems = ["macos"]
+  // Only once it is set up there, somebody can add a machine with macOS.
+  const system = dialog(alex).getByRole("combobox", { name: "System" })
+  accounts.problem = "This Mac doesn't have the program yet that makes accounts for sandboxes."
+  await alex.reload()
+  await press(alex, "Add machine")
+  await system.click()
+  await expect(alex.getByRole("option", { name: "Linux" })).toBeVisible()
+  await expect(alex.getByRole("option", { name: "macOS" })).toHaveCount(0)
+  accounts.problem = ""
+  await alex.reload()
+  await press(alex, "Add machine")
+  await system.click()
+  await expect(alex.getByRole("option", { name: "macOS" })).toBeVisible()
   await alex.reload()
   await turnOn.click()
   await expect(dialog(alex).getByText("All sandboxes share this computer's macOS.")).toBeVisible()
   await expect(left).toBeVisible()
   await expect(dialog(alex).getByText("macOS can't limit how much memory or processor time a sandbox uses.")).toBeVisible()
+  await expect(dialog(alex).getByText("They reach every folder here that is open to everybody, such as /Users/Shared")).toBeVisible()
+  await expect(dialog(alex).getByText("builds in several at once slow down the whole Mac.")).toBeVisible()
   await expect(containers).toHaveCount(0)
   await picture("mac")
   await choose(dialog(alex), "Cancel")
@@ -506,7 +602,7 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await next.click()
   await expect(dialog(alex)).toHaveCount(0)
   await expect(section.getByText("On", { exact: true })).toBeVisible()
-  await expect(section.getByText("allow 20 sandboxes. All that run can use 2 CPU and 4 GB of memory together.")).toBeVisible()
+  await expect(section.getByText("allow 20 sandboxes. All that run can use 2 cores and 4 GB of memory together.")).toBeVisible()
   await picture("on")
 
   // A Mac tells before it runs out of accounts.
@@ -518,8 +614,13 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await picture("used-up")
   accounts.warning = ""
 
-  // A Mac may only be able to run one of both.
+  // A Mac may only be able to run one of both. Nobody misses agents there while Docker runs them.
   accounts.agentsProblem = "Agents can't run directly on a Mac yet."
+  await alex.reload()
+  await expect(section.getByText("Its machines can be set up to use them.")).toBeVisible()
+  await expect(section.getByText(accounts.agentsProblem)).toHaveCount(0)
+  await picture("agents-in-docker")
+  dockerWorks = false
   await alex.reload()
   await expect(section.getByText("This host can't run agents like that now")).toBeVisible()
   await expect(section.getByText(accounts.agentsProblem)).toBeVisible()
@@ -538,6 +639,7 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await expect(section.getByText("This host can't run them now")).toBeVisible()
   await expect(turnOn).toBeDisabled()
   accounts.agentsProblem = null
+  dockerWorks = true
   accounts.problem = ""
   host.direct = true
   accounts.systems = ["linux"]
@@ -579,11 +681,17 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await expect(dialog(alex).getByRole("button", { name: "Save" })).toBeEnabled()
   await expect(dialog(alex).getByLabel("Image")).toHaveCount(0)
   await picture("machine")
-  await alex.unroute(isHost)
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
   await alex.reload()
 })
 
 test("Riley uses a sandbox", async () => {
+  // Riley can't do anything about it, and hears who can.
+  await riley.goto("/")
+  const unfinished = riley.getByRole("row", { name: /Linux containers/ })
+  await expect(unfinished).toContainText("Can't be set up now")
+  await expect(unfinished).toContainText("An administrator has to set up this machine first. How it runs sandboxes isn't chosen yet.")
+  await riley.screenshot({ path: "test-results/machines-not-set-up.png" })
   // Nobody can sign in to a plan before that, and the page says why.
   await riley.goto("/ai/claude")
   await expect(riley.getByText("An administrator has to set up this machine first.")).toBeVisible()
@@ -596,6 +704,19 @@ test("Riley uses a sandbox", async () => {
   await expect(sections.first()).toHaveAccessibleName("Settings")
   await alex.screenshot({ path: "test-results/machine-new.png" })
   await press(alex, "Set up sandboxes")
+  // The standard setup is filled in, and has everything that agents need.
+  await expect(dialog(alex).getByLabel("Image")).toHaveValue("debian:13")
+  const script = dialog(alex).getByRole("textbox", { name: "Script" })
+  await expect(script).toHaveValue(/apt-get install/)
+  await expect(dialog(alex).getByText("so leave out passwords and keys")).toBeVisible()
+  await expect(dialog(alex).getByText("The script can reach the whole internet")).toBeVisible()
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/machine-setup.png", fullPage: true })
+  await expect(dialog(alex).getByRole("button", { name: "Use the standard setup" })).toHaveCount(0)
+  await script.fill("")
+  await dialog(alex).getByRole("button", { name: "Use the standard setup" }).click()
+  await expect(script).toHaveValue(/apt-get install/)
+  await script.fill("")
   await fill(alex, "Image", "alpine:3.20", "Save")
   await expect(alex.getByText("Docker, alpine:3.20.")).toBeVisible()
   await expect(sections.first()).toHaveAccessibleName("Settings")
@@ -644,6 +765,13 @@ test("Riley uses a sandbox", async () => {
   await alex.evaluate(() => window.scrollTo(0, 0))
   await alex.waitForTimeout(400)
   await alex.screenshot({ path: "test-results/host.png", fullPage: true })
+  // Agents count for the host, but not for a machine.
+  await press(alex, "Change limits")
+  await expect(dialog(alex).getByText("for all sandboxes and agents on this host together")).toBeVisible()
+  await dialog(alex).getByLabel("Memory").fill("0")
+  await expect(dialog(alex).getByRole("status")).toContainText("No sandbox and no agent can start here.")
+  await alex.keyboard.press("Escape")
+  await expect(dialog(alex)).toHaveCount(0)
   await alex.getByRole("link", { name: "Linux containers" }).click()
 
   await press(alex, "Change limits")
@@ -666,11 +794,26 @@ test("Riley uses a sandbox", async () => {
   await choose(dialog(riley), "Delete")
   await expect(riley.getByRole("row", { name: /Later/ })).toHaveCount(0, { timeout: 15_000 })
   await press(alex, "Change limits")
+  await expect(dialog(alex).getByText("for all sandboxes on this machine together, not for each one. An empty field means no limit.")).toBeVisible()
+  // Before Alex saves it.
+  const zero = dialog(alex).getByRole("status")
+  await expect(zero).toHaveCount(0)
+  await dialog(alex).getByLabel("CPU").fill("0")
+  await expect(zero).toContainText("No sandbox can start here.")
+  await dialog(alex).getByLabel("Storage").fill("0")
+  await expect(zero).toContainText("Nobody can make a new sandbox here.")
+  await dialog(alex).getByLabel("Each person's running ones").fill("0")
   await dialog(alex).getByLabel("CPU").fill("8")
+  await expect(zero).toContainText("Only people with an exception can start a sandbox here.")
+  await dialog(alex).getByLabel("Each person's running ones").fill(String(swarm.shares.personRunning))
+  await dialog(alex).getByLabel("CPU").fill("8")
+  await expect(dialog(alex).getByLabel("CPU")).toHaveValue("8 cores")
   await dialog(alex).getByLabel("Memory").fill("16")
   await dialog(alex).getByLabel("Storage").fill("50")
+  await expect(zero).toHaveCount(0)
   await fill(alex, "Running sandboxes", "3", "Save")
   await expect(limits.getByText("4 GB of 16 GB, 12 GB free")).toBeVisible()
+  await expect(limits.getByText(/ of 8 cores, .* free/)).toBeVisible()
   await expect(riley.getByText("2 more sandboxes")).toBeVisible({ timeout: 10_000 })
   await alex.evaluate(() => window.scrollTo(0, 0))
   await alex.waitForTimeout(400)
@@ -793,6 +936,23 @@ test("Riley uses a sandbox", async () => {
 })
 
 test("Alex opens a machine's network and closes it again", async () => {
+  // Whether agents are root by itself depends on the Docker here, so Alex chooses it.
+  const packages = alex.getByRole("combobox", { name: "System packages" })
+  const choose = async (name: string) => {
+    await packages.click()
+    await alex.getByRole("option", { name, exact: true }).click()
+  }
+  await expect(packages).toHaveValue("Automatic")
+  const isWarned = await alex.getByText("To let agents be root anyway, choose On.").isVisible()
+  await choose("On")
+  if (isWarned) {
+    await expect(dialog(alex).getByText("which has known security holes")).toBeVisible()
+    await alex.waitForTimeout(400)
+    await alex.screenshot({ path: "test-results/packages-anyway.png" })
+    await dialog(alex).getByRole("button", { name: "Turn on anyway" }).click()
+  }
+  await expect(packages).toHaveValue("On")
+
   await riley.goto("/")
   await riley.getByRole("link", { name: "Linux containers" }).click()
   await press(riley, "Create sandbox")
@@ -828,6 +988,18 @@ test("Alex opens a machine's network and closes it again", async () => {
   await expect(about(/still has the normal network/)).toBeHidden()
   await expect(riley.getByText("Through the proxy, only to approved destinations")).toBeVisible({ timeout: 30_000 })
   await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 15_000 })
+
+  // Agents can install system packages, until Alex turns that off. Riley's sandbox stays as it is.
+  await expect(riley.getByText("Agents can install them. They stay until you reset it.")).toBeVisible()
+  await expect(about(/^Agents are root in their containers, .* For people who don't trust each other, use virtual machines\.$/)).toBeVisible()
+  await choose("Off")
+  await expect(about(/^Agents aren't root in their containers\. They only have the system packages that the image has\.$/)).toBeVisible()
+  await expect(about(/^Agents are still root in \d+ sandbox(es)?, until/)).toBeVisible()
+  await expect(packages).toHaveValue("Off")
+  await alex.screenshot({ path: "test-results/packages-off.png", fullPage: true })
+  await choose("On")
+  if (isWarned) await dialog(alex).getByRole("button", { name: "Turn on anyway" }).click()
+  await expect(about(/^Agents are still root/)).toBeHidden()
 
   // While a host is offline, the page doesn't claim what it can't know.
   const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\//.test(url.pathname)
@@ -866,6 +1038,30 @@ test("Alex opens a machine's network and closes it again", async () => {
   await alex.screenshot({ path: "test-results/network-needs-update.png" })
   await alex.keyboard.press("Escape")
   await expect(dialog(alex)).toBeHidden()
+  // Neither does it say that agents are root.
+  networks = { notRootYet: 2 }
+  change = { tellsRoot: false }
+  await alex.reload()
+  await expect(about(/^This host needs an update first\. .* so agents aren't root in any sandbox here yet\.$/)).toBeVisible()
+  await expect(about(/^Agents aren't root in 2 sandboxes from before\./)).toBeVisible()
+  await alex.screenshot({ path: "test-results/packages-old-worker.png", fullPage: true })
+  // Nor if the host's Docker is too old for it, or has holes and nobody chose it anyway.
+  const docker = (rootProblem: string, rootWarning: string) => ({ backends: [{ name: "docker", label: "Docker", systems: ["linux"], problem: "", warning: "", deviceProblem: "", rootProblem, rootWarning, images: [], containers: true, leastMemoryMb: 64, networks: ["proxy", "normal"], normalNetworkProblem: "", normalNetworkWarning: "", proxyOnlyImages: [] }] })
+  const rootProblem = "Agents can't be root in containers on this host. Update Docker there."
+  change = docker(rootProblem, "This Docker has holes.")
+  await alex.reload()
+  await expect(alex.getByText(rootProblem)).toBeVisible()
+  await expect(about(/^Agents aren't root in their containers, because this host can't do that yet\./)).toBeVisible()
+  await expect(alex.getByText("This Docker has holes.")).toBeHidden()
+  await alex.screenshot({ path: "test-results/packages-old-docker.png", fullPage: true })
+  networks = { root: "auto", noRootByImage: 1 }
+  change = docker("", "This Docker has holes.")
+  await alex.reload()
+  await expect(about(/^Agents aren't root in their containers, because this host's Docker isn't safe enough for that\./)).toBeVisible()
+  await expect(alex.getByText("This Docker has holes. To let agents be root anyway, choose On.")).toBeVisible()
+  await expect(about(/^Agents aren't root in 1 sandbox, because the image has USER in/)).toBeVisible()
+  await alex.screenshot({ path: "test-results/packages-warning.png", fullPage: true })
+  change = { tellsNetworks: false }
   networks = { network: "normal", unknownNetworks: 1 }
   await alex.reload()
   await expect(about(/^Nothing runs here, because the worker on this host is too old/)).toBeVisible()
@@ -874,7 +1070,7 @@ test("Alex opens a machine's network and closes it again", async () => {
   change = { direct: true }
   await alex.reload()
   await expect(about(/are kept apart from each other\. Sandboxes directly on this host can connect to containers\.$/)).toBeVisible()
-  await alex.unroute(isMachine)
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
   await alex.reload()
 
   // What people read about sandboxes directly on a host.
@@ -906,6 +1102,120 @@ test("Alex opens a machine's network and closes it again", async () => {
   await press(riley, "Delete")
   await dialog(riley).getByRole("button", { name: "Delete" }).click()
   await heading(riley, "Linux containers")
+})
+
+test("Alex has an image set up with a script", async () => {
+  const [host] = await (await alex.request.get("/api/hosts")).json()
+  const headers = { "sec-fetch-site": "same-origin" }
+  const made = await alex.request.post(`/api/hosts/${host.id}/machines`, { data: { name: "With tools", system: "linux" }, headers })
+  expect(made.ok()).toBe(true)
+  await alex.goto(`/hosts/${host.id}`)
+  await alex.getByRole("link", { name: "With tools" }).click()
+  await alex.getByRole("combobox", { name: "Person or group" }).click()
+  await alex.getByRole("option", { name: "Family" }).click()
+  await press(alex, "Give access")
+  const settings = alex.getByRole("region", { name: "Settings" })
+  const change = async (script: string) => {
+    await press(alex, "Set up sandboxes")
+    await dialog(alex).getByLabel("Image").fill("alpine:3.20")
+    await fill(alex, "Script", script, "Save", "textbox")
+    await expect(dialog(alex)).toHaveCount(0)
+  }
+  const onPhone = async (page: Page, name: string) => {
+    const size = page.viewportSize()
+    await page.setViewportSize({ width: 375, height: 700 })
+    await page.waitForTimeout(400)
+    await page.screenshot({ path: `test-results/${name}-phone.png`, fullPage: true })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+    if (size) await page.setViewportSize(size)
+  }
+  await change("echo of-the-script; echo made > /made")
+  await expect(settings.getByText("The host sets it up once you choose a network.")).toBeVisible()
+  await press(alex, "Choose network")
+  await dialog(alex).getByRole("radio", { name: "Through the proxy" }).check()
+  await dialog(alex).getByRole("button", { name: "Save" }).click()
+  await expect(settings.getByText(/^Ready since .*\. That took \d+ s, and it has \d+/)).toBeVisible({ timeout: 90_000 })
+  // Alpine has no Git, which most sessions need.
+  const noGit = settings.getByRole("alert").filter({ hasText: "This image has no git" })
+  await expect(noGit).toContainText("Sessions can't clone repositories or show changes without git.")
+  await alex.screenshot({ path: "test-results/image-ready.png", fullPage: true })
+
+  // The script counts for new sandboxes, and a failed one leaves the last image that worked.
+  const inside = async (name: string, state: RegExp) => {
+    await riley.goto("/")
+    await riley.getByRole("link", { name: "With tools" }).click()
+    await press(riley, "Create sandbox")
+    await fill(riley, "Name", name, "Create sandbox")
+    await riley.getByRole("link", { name, exact: true }).click()
+    await heading(riley, name)
+    await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 60_000 })
+    await expect(riley.getByText(state)).toBeVisible()
+    await riley.getByRole("textbox", { name: "Command" }).fill("cat /made")
+    await riley.getByRole("textbox", { name: "Command" }).press("Enter")
+    await expect(riley.getByRole("article", { name: "cat /made" }).getByText("made", { exact: true })).toBeVisible()
+  }
+  await inside("Before", /^alpine:3\.20$/)
+  // Each person only has room for one there.
+  await riley.getByRole("button", { name: /^Stop/ }).click()
+  await expect(riley.getByText("Stopped", { exact: true })).toBeVisible({ timeout: 30_000 })
+  await change("echo of-the-script; echo 'no package <b>foo</b>' >&2; exit 4")
+  const failed = settings.getByRole("alert").filter({ hasText: "The image couldn't be set up" })
+  await expect(failed).toBeVisible({ timeout: 90_000 })
+  await expect(failed).toContainText("New sandboxes get the last image that worked, with the tools from before your change.")
+  await expect(failed.getByRole("region", { name: "The end of what the script said" })).toContainText("no package <b>foo</b>")
+  await alex.screenshot({ path: "test-results/image-failed.png", fullPage: true })
+  await onPhone(alex, "image-failed")
+  const wide = alex.viewportSize()!
+  await press(alex, "Set up sandboxes")
+  await alex.setViewportSize({ width: 375, height: 700 })
+  await onPhone(alex, "image-setup")
+  // A dialog lies above the page, so it doesn't make that one wider.
+  const box = await dialog(alex).evaluate((all) => ({ left: all.getBoundingClientRect().left, right: all.getBoundingClientRect().right, hidden: all.scrollWidth - all.clientWidth }))
+  expect(box.left).toBeGreaterThanOrEqual(0)
+  expect(box.right).toBeLessThanOrEqual(375)
+  expect(box.hidden).toBeLessThanOrEqual(0)
+  await alex.setViewportSize(wide)
+  await alex.keyboard.press("Escape")
+  await expect(dialog(alex)).toHaveCount(0)
+  await inside("After", /^alpine:3\.20, with earlier tools\. .* a reset gives you the new ones\.$/)
+  await riley.screenshot({ path: "test-results/sandbox-earlier-tools.png", fullPage: true })
+  await onPhone(riley, "sandbox-earlier-tools")
+  await expect(riley.getByText("of-the-script")).toHaveCount(0)
+
+  // Run again helps if only something outside was broken.
+  await press(alex, "Set up the image again")
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/image-again.png" })
+  await dialog(alex).getByRole("button", { name: "Run again" }).click()
+  await expect(failed).toBeVisible({ timeout: 90_000 })
+
+  // After an update that brought another standard script.
+  const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\/[^/]+$/.test(url.pathname)
+  await alex.route(isMachine, async (route) => {
+    const response = await route.fetch()
+    const machine = await response.json()
+    const script = "set -e\napt-get update\napt-get install -y git"
+    const progress = { ...machine.setup?.progress, state: "ready", problem: "", output: "", missing: [] }
+    const setup = { ...machine.setup, script, usesEarlier: false, standardChanged: true, standard: { image: "debian:13", script: `${script} jq` }, progress }
+    await route.fulfill({ response, json: { ...machine, setup } })
+  })
+  await alex.reload()
+  const changed = settings.getByRole("alert").filter({ hasText: "The standard script has changed since" })
+  await changed.getByRole("button", { name: "Show the difference" }).click()
+  await expect(changed.getByRole("region", { name: "The difference" })).toHaveText("  set -e\n  apt-get update\n- apt-get install -y git\n+ apt-get install -y git jq")
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/image-standard-changed.png", fullPage: true })
+  await onPhone(alex, "image-standard-changed")
+  // The page asks again all the time.
+  await alex.unrouteAll({ behavior: "ignoreErrors" })
+
+  await alex.reload()
+  await settings.getByRole("button", { name: "Remove", exact: true }).click()
+  await dialog(alex).getByRole("button", { name: "Remove" }).click()
+  await expect(alex.getByRole("link", { name: "With tools" })).toHaveCount(0)
+  await alex.getByRole("link", { name: "Linux containers" }).click()
+  await riley.goto("/")
+  await riley.getByRole("link", { name: "Linux containers" }).click()
 })
 
 test("Riley looks through, downloads and uploads files", async () => {
@@ -1668,6 +1978,11 @@ test("Riley works with an agent", async () => {
   await riley.setViewportSize({ width: 1280, height: 720 })
   await choose(asked, "Allow for this session")
   await expect(replies).toHaveText("This is Linux, and I wrote", { timeout: 60_000 })
+  await press(riley, "What this agent was told")
+  await expect(dialog(riley)).toContainText("You're working in OpenCode Swarm, on the machine Linux containers.")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/agent-was-told.png" })
+  await riley.keyboard.press("Escape")
   await expect(talk.getByText("Working", { exact: true })).toBeVisible()
   await riley.screenshot({ path: "test-results/session-working.png", fullPage: true })
   swarm.finishReply()
@@ -1743,7 +2058,7 @@ test("Riley works with an agent", async () => {
   // Commands in the background, which the agent waits for or left there on purpose.
   const stop = riley.getByRole("button", { name: "Stop", exact: true })
   const leaves = async (state: string, background: string) => {
-    await riley.unroute("**/api/sessions/*")
+    await riley.unrouteAll({ behavior: "ignoreErrors" })
     await riley.route("**/api/sessions/*", async (route) => {
       const session = await (await route.fetch()).json()
       // Riley stopped it above, which ends all commands.
@@ -1768,7 +2083,7 @@ test("Riley works with an agent", async () => {
   const asksToStop = riley.waitForRequest((request) => request.url().endsWith("/stop") && request.method() === "POST")
   await stop.click()
   expect((await (await asksToStop).response())?.ok()).toBe(true)
-  await riley.unroute("**/api/sessions/*")
+  await riley.unrouteAll({ behavior: "ignoreErrors" })
   await expect(talk.getByText(long)).toHaveCount(0, { timeout: 10_000 })
   await expect(stop).toBeHidden()
 
@@ -1938,7 +2253,7 @@ test("Riley adds files to prompts", async () => {
   )
   const file = (name: string, buffer: Buffer | string = pixel, mimeType = "image/png") => ({ name, mimeType, buffer: Buffer.from(buffer) })
   /** What the button gives the page, and what it asks the browser for. */
-  const add = async (what: "Pictures" | "Any files", files: ReturnType<typeof file>[]) => {
+  const add = async (what: "Pictures" | "Any files", files: ReturnType<typeof file>[] | string) => {
     await press(riley, "Add files")
     const [chooser] = await Promise.all([
       riley.waitForEvent("filechooser"),
@@ -1985,8 +2300,11 @@ test("Riley adds files to prompts", async () => {
   await expect(added).toHaveCount(3)
   await give("paste", "pasted.txt")
   await expect(added).toHaveCount(4)
-  await add("Any files", [file("large.iso", Buffer.alloc(20 * 1024 ** 2))])
-  await expect(riley.getByText("up to 20 MB together")).toBeVisible()
+  const large = test.info().outputPath("large.iso")
+  await writeFile(large, "")
+  await truncate(large, 200 * 1024 ** 2)
+  await add("Any files", large)
+  await expect(riley.getByText("up to 200 MB together")).toBeVisible()
   await expect(added).toHaveCount(4)
   await expect(start).toBeEnabled()
   await riley.screenshot({ path: "test-results/new-session-files.png", fullPage: true })
@@ -2051,6 +2369,21 @@ test("Riley adds files to prompts", async () => {
   await riley.screenshot({ path: "test-results/session-files-refused-phone.png" })
   await riley.setViewportSize({ width: 1280, height: 720 })
   await riley.screenshot({ path: "test-results/session-files.png" })
+
+  // The app on a phone only says that it couldn't upload something.
+  const why = "clip.mov from your phone wasn't sent. The files of a prompt can have up to 200 MB together."
+  const isSession = /\/api\/sessions\/[0-9a-f-]{36}$/
+  await riley.route(isSession, async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ json: { ...(await response.json()), phoneFile: why } })
+  })
+  await riley.reload()
+  await expect(talk.getByRole("status").filter({ hasText: why })).toBeVisible()
+  await riley.screenshot({ path: "test-results/session-file-from-phone.png" })
+  await riley.unrouteAll({ behavior: "ignoreErrors" })
+  await riley.reload()
+  await expect(replies).toHaveCount(2)
+  await expect(talk.getByText(why)).toBeHidden()
 
   await press(riley, "Delete")
   await choose(dialog(riley), "Delete")
@@ -2290,7 +2623,7 @@ test("Riley approves a plan for two agents, and ends it", async () => {
     await route.fulfill({ json: plan })
   })
   await expect(tests.getByText("This machine is full right now.")).toBeVisible({ timeout: 10_000 })
-  await riley.unroute("**/api/delegations/*")
+  await riley.unrouteAll({ behavior: "ignoreErrors" })
   // Waking up is no problem, and says the same as in its session.
   const waking = "Your sandbox is waking up. Your prompt starts by itself."
   await riley.route("**/api/delegations/*", async (route) => {
@@ -2301,7 +2634,7 @@ test("Riley approves a plan for two agents, and ends it", async () => {
   await expect(tests.getByRole("note")).toHaveText(waking, { timeout: 10_000 })
   await expect(tests.getByRole("alert")).toHaveCount(0)
   await riley.screenshot({ path: "test-results/plan-waking.png", fullPage: true })
-  await riley.unroute("**/api/delegations/*")
+  await riley.unrouteAll({ behavior: "ignoreErrors" })
   await expect(tests.getByRole("note")).toHaveCount(0)
   await expect(tests.getByText("This machine is full right now.")).toHaveCount(0)
 
@@ -2547,6 +2880,8 @@ test("Riley sets up a machine, works there and resets it", async () => {
   // Looking at its files wakes it up, and so does opening a terminal.
   await riley.getByRole("link", { name: "Files", exact: true }).click()
   await expect(riley.getByRole("table", { name: "Files" }).getByRole("link")).toHaveText(["notes.txt"], { timeout: 45_000 })
+  // Otherwise this still sees below that it was asleep before.
+  await expect(riley.getByText(/^This sandbox is (asleep|waking up)\./)).toHaveCount(0, { timeout: 30_000 })
   passHour()
   await expect(riley.getByText("This sandbox is asleep. It wakes up once you open something here.")).toBeVisible({ timeout: 30_000 })
   await riley.screenshot({ path: "test-results/files-asleep.png" })
@@ -2565,7 +2900,7 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await expect(own.getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 })
   await press(riley, "Reset Personal sandbox")
   await expect(dialog(riley)).toContainText("also those that Git ignores, such as .env")
-  await expect(dialog(riley)).toContainText("such as sign-ins, installed tools and settings")
+  await expect(dialog(riley)).toContainText("such as sign-ins, installed tools, system packages and settings")
   const lost = dialog(riley).getByRole("row")
   await expect(lost).toHaveCount(3, { timeout: 30_000 })
   await expect(lost.nth(1)).toContainText("1 file not committed, 1 commit not pushed")
@@ -3552,7 +3887,7 @@ test("everyone can read what happens with their data, also before they sign in",
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/usage", "/hosts", "/hosts/opencode", "/shared-models", "/slack-bot", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
+  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/plans", "/usage", "/hosts", "/hosts/opencode", "/hosts/agent-text", "/shared-models", "/slack-bot", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
   let on = "/hosts"
   for (const name of ["Home server", "Tower", "Coder"]) {
     if (name === "Tower") on = "/shared-models"

@@ -43,6 +43,11 @@ impl Home {
 
     /// The first name is the address that people usually open.
     async fn start(&self, names: &str) -> Server {
+        self.start_offering(names, "").await
+    }
+
+    /// Phones get these addresses with a code, or all if it is empty.
+    async fn start_offering(&self, names: &str, addresses: &str) -> Server {
         let usual = names.split(',').next().unwrap();
         let mut command = command(&self.database.url());
         command
@@ -50,7 +55,8 @@ impl Home {
             .env("SWARM_CERTIFICATE_NAMES", format!("localhost,{names}"))
             .env("SWARM_CERTIFICATE_KEY_FILE", self.key.path())
             .env("SWARM_PHONES", self.keeper.socket())
-            .env("SWARM_PHONES_PORT", "0");
+            .env("SWARM_PHONES_PORT", "0")
+            .env("SWARM_PHONES_ADDRESSES", addresses);
         let mut server = Server::run(command).await;
         server.wait_for_line("database is ready").await;
         server.url = server.url.replace("http:", "https:");
@@ -528,6 +534,53 @@ async fn phones_only_need_another_certificate_if_the_usual_address_changes() {
         .database
         .text("SELECT count(*)::text FROM phone_certificate");
     assert_eq!(one.await, "1");
+}
+
+/// The app tries all addresses of a code at once. So those of sandboxes that a certificate still has from before, and more
+/// of one network than a phone needs, aren't in there.
+#[tokio::test]
+async fn a_code_has_fewer_addresses_after_an_update_with_the_same_certificate() {
+    let home = Home::new().await;
+    let before = "127.0.0.1,127.0.0.9,home-server.local";
+    let server = home.start(before).await;
+    let alex = browser(&server);
+    let path = setup_path(&server).await;
+    done(alex.post(&path, choice("alex", PASSWORD)).await).await;
+    let first = certificate(&alex).await;
+    let urls = async |alex: &Browser| {
+        let urls = code(alex, true).await["urls"].clone();
+        let urls: Vec<String> = serde_json::from_value(urls).unwrap();
+        let hosts = urls.iter().map(|one| {
+            let (host, _) = one
+                .strip_prefix("https://")
+                .unwrap()
+                .split_once(':')
+                .unwrap();
+            host.to_owned()
+        });
+        hosts.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        urls(&alex).await,
+        ["127.0.0.1", "127.0.0.9", "home-server.local"]
+    );
+    server.stop().await;
+
+    for (names, addresses) in [
+        // The server doesn't count it as its own any more.
+        (NAMES, ""),
+        // It does, and it isn't one for phones.
+        (before, "127.0.0.1"),
+    ] {
+        let server = home.start_offering(names, addresses).await;
+        let alex = sign_in(&server).await;
+        // There are no codes before the certificate is there again.
+        let same = certificate(&alex).await;
+        assert_eq!(urls(&alex).await, ["127.0.0.1", "home-server.local"]);
+        assert_eq!(same["fingerprint"], first["fingerprint"]);
+        assert_eq!(same["isNew"], false);
+        server.stop().await;
+    }
 }
 
 #[tokio::test]

@@ -246,7 +246,7 @@ async fn git_and_gh_work_on_a_new_machine() {
         gh pr create --fill 2>&1; echo \"ended with $?\"";
     let said = place.home.inside(&sandbox, create).await;
     assert!(said.contains("gh isn't installed"), "{said}");
-    assert!(said.contains("README"), "{said}");
+    assert!(said.contains("use the standard setup"), "{said}");
     assert!(said.contains("ended with 127"), "{said}");
 
     // Alex uses an image that has it, and Riley resets the sandbox.
@@ -326,9 +326,15 @@ async fn machines_from_before_let_gh_reach_github() {
         machines.push(add_machine(&alex, &host, name, "linux").await);
     }
     let sites = alex.json(&machines[0]).await["destinations"].clone();
-    // Port 22 came later, and only for new machines.
+    // Port 22 and what mise needs came later, and only for new machines.
     let mut sites = sites.as_array().unwrap().clone();
-    sites.retain(|one| !one.as_str().unwrap().ends_with(":22"));
+    let of_mise = [
+        "nodejs.org",
+        "mise-versions.jdx.dev",
+        "tuf-repo-cdn.sigstore.dev",
+    ];
+    let came_later = |one: &str| one.ends_with(":22") || of_mise.contains(&one);
+    sites.retain(|one| !came_later(one.as_str().unwrap()));
     let old = sites.iter().filter(|one| *one != github::API);
     let old: Vec<_> = old.cloned().collect();
     assert_eq!(old.len() + 1, sites.len());

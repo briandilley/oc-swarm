@@ -38,7 +38,7 @@ impl Docker {
     pub(super) async fn check(&self, program: &[u8]) -> Result<Tried, Failure> {
         self.pull_if_missing(IMAGE).await?;
         let api = self.api().await?;
-        let running = self.network.keep_check(api);
+        let running = self.network.keep(api, "program");
         let container = body(&self.host, &running.label);
         // Docker finishes this even if nobody waits any more, and then it has to go too.
         let made = tokio::spawn({
@@ -147,5 +147,20 @@ async fn listen(said: &mut Said, mut output: impl Stream<Item = Result<LogOutput
             LogOutput::StdErr { message } => said.problems(&message),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::body;
+
+    /// The program may be hostile.
+    #[test]
+    fn a_check_has_no_rights_at_all() {
+        let settings = body("test", "label").host_config.unwrap();
+        assert_eq!(settings.cap_add, None);
+        assert_eq!(settings.cap_drop.unwrap(), ["ALL"]);
+        assert_eq!(settings.security_opt.unwrap(), ["no-new-privileges"]);
+        assert_eq!((settings.devices, settings.binds), (None, None));
     }
 }

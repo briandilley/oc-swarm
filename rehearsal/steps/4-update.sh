@@ -24,8 +24,6 @@ for one in attic cellar; do
   typing "$one" 'correct horse\n' 'oc-swarm update' || wrong "$one can't be updated"
   says "This program has version $B now. Before, it was $A."
   [ "$(version_of_worker "$one")" = "$B" ] || wrong "the worker of $one has another version"
-  as_root "$one" "docker image inspect -f '{{index .Config.Labels \"org.opencontainers.image.version\"}}' swarm-tools" || wrong "no tools"
-  [ "$(cat "$said")" = "$B" ] || wrong "$one still has older tools"
 done
 works cellar 'ls -l ~/.local/bin/oc-swarm'
 says "alex alex"

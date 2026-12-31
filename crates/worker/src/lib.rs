@@ -17,3 +17,4 @@ mod notes;
 pub mod outside;
 pub mod programs;
 pub mod qemu;
+pub mod setups;

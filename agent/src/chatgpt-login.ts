@@ -262,8 +262,6 @@ class Login {
   private renewing: Promise<void> | undefined
   private retryAt = 0
   private isUnsaved = false
-  /** From a sign-in that failed after OpenAI issued it. The next one should use it. */
-  private issued: string | undefined
   private readonly secrets = new Set<string>()
 
   constructor(
@@ -303,7 +301,7 @@ class Login {
   begin = (host: string, port?: number | null) =>
     this.alone(async (): Promise<{ address: string } | { problem: string }> => {
       port ??= randomInt(PORTS.first, PORTS.last + 1)
-      const { client = this.issued, tokens, asks } = this.saved
+      const { client, tokens, asks } = this.saved
       if (tokens) return { problem: SAYS.already }
       const now = Date.now()
       for (const [state, { until }] of this.attempts) if (until < now) this.attempts.delete(state)
@@ -376,7 +374,7 @@ class Login {
     const tokens = this.tokens(body)
     if (!answer.ok || !tokens) {
       this.say(`OpenAI refused a sign-in: ${answer.status} ${codeOf(body)}`)
-      if (codeOf(body) === "invalid_grant") this.issued = client
+      // The next try starts without this client. It may be cut off, if the pasted address was.
       return { problem: SAYS.refused }
     }
     let kept = false
@@ -542,7 +540,6 @@ class Login {
         await this.remove()
       }
       this.saved = left
-      this.issued = undefined
       this.isUnsaved = false
       this.changed()
       return !unsure

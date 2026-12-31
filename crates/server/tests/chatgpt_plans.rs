@@ -471,7 +471,7 @@ async fn two_people_use_their_own_accounts_on_the_same_host() {
     // Each request had the login of the owner of its session.
     let seen = openai.seen().await;
     let asked = seen["requests"].as_array().unwrap().iter();
-    let mut counts = [0, 0];
+    let (mut counts, mut told) = ([0, 0], [false, false]);
     for request in asked.filter(|one| one["path"] == "/v1/responses") {
         let body = request["body"].as_str().unwrap();
         let (count, own, other) = match request["sub"].as_str().unwrap() {
@@ -480,7 +480,9 @@ async fn two_people_use_their_own_accounts_on_the_same_host() {
         };
         assert!(body.contains(own) && !body.contains(other), "{body}");
         counts[count] += 1;
+        told[count] |= body.contains("working in OpenCode Swarm");
     }
+    assert_eq!(told, [true, true]);
     assert!(counts[0] >= 3 && counts[1] >= 6, "{counts:?}");
     for (what, text) in place.everywhere().await {
         for secret in [SECRET, ACCOUNT] {

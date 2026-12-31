@@ -45,14 +45,23 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 - **An agent in the swarm with a real AI.** That goes for API keys, for Claude and ChatGPT plans, and for shared local models
 - Connecting a real GitHub account
+- [The image and its script](hosts.md#the-image-and-its-script). Our tests set it up in `debian:13` and `ubuntu:26.04` through a real server and Docker, with the real
+  downloads. Its tools worked as root and as the ordinary user, and [in a virtual machine](virtual-machines.md#with-the-tools-of-a-machine).
+  That was on Intel. On ARM, only the script itself was run by hand, in a container with the same rights on a Mac with Docker 20.10.21
+- Installing system packages in a sandbox. Our tests install a package of their own. Real ones of Debian, Alpine and Fedora were tried in
+  containers with the same rights on Linux, and one of Debian on a Mac, but not in the swarm
 - The [bot in Slack](slack.md). Nobody has connected it to a real workspace yet
 - Moving a server to another computer with a backup. Our tests do that with real servers and Docker, but on one computer
 - Going back by itself if a new version of the server or of a host can't start. These versions were made up for the test
 - Updates of the plugin from GitHub. They were tested with a stand-in for GitHub on the same computer
-- OpenCode Mobile on an iPhone, which was tried by hand with a stand-in for the swarm
+- OpenCode Mobile on an iPhone, which was tried by hand with a stand-in for the swarm. Only adding an iPhone, with the certificate, was also
+  done with a real one
 
 ## Not tried yet
 
+- [Sandboxes directly on a Mac](mac.md#sandboxes-directly-on-the-mac) as `oc-swarm host --macos-sandboxes` sets them up, and an agent that builds
+  an iPhone app in one. Their parts were tried on one Mac with Xcode 26.3: building, testing and tapping through a small app in such an account, and a
+  copy of the program that makes the accounts. Signing with a certificate from Apple and a real iPhone weren't
 - Installing a stable version, or updating to one. None is out yet
 - Linux computers with an ARM processor, as a server or a host. Each version has downloads for them. Of those, the
   server has only run on a Mac, and the program was only installed with Homebrew
@@ -60,11 +69,13 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - A restart of a Mac that is a host, a Mac with a server on another computer, and `oc-swarm host` on a Mac with a published version
 - A database's client through the proxy, with a Mac as the host
 - OpenCode Mobile on Android
+- Files from OpenCode Mobile on a real phone. Our tests play the app, whose requests are known from its source
 - OpenCode Desktop. It doesn't load the plugin
 
 ## Planned
 
-- [Mac tools for building iPhone apps](https://github.com/briandilley/oc-swarm/issues/51)
+- [Agents directly on a Mac](https://github.com/briandilley/oc-swarm/issues/51), without Docker, and
+  [virtual machines with macOS](https://github.com/briandilley/oc-swarm/issues/107)
 - [Windows computers as hosts](https://github.com/briandilley/oc-swarm/issues/52) and
   [Windows virtual machines](https://github.com/briandilley/oc-swarm/issues/58)
 - [Sandboxes that connect to each other](https://github.com/briandilley/oc-swarm/issues/62)
@@ -72,5 +83,6 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 ## Known limits
 
-- **There is no limit on disk space for a sandbox.** The pages show how much each uses.
+- **There is no real limit on disk space for a sandbox in a container.** It can fill the host's disk. The pages show how much each uses, and a storage
+  limit only stops new ones.
 - The web pages list your 200 newest sessions.
