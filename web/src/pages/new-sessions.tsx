@@ -1,8 +1,8 @@
-import { Alert, Anchor, Radio, Stack, Text } from "@mantine/core"
+import { Alert, Anchor, Paper, Radio, Stack, Text } from "@mantine/core"
 import { Link } from "react-router"
 
 import { type Machine, request, useApi, useChange } from "../api"
-import { Loaded, Page, Section } from "../parts"
+import { Loaded, Page } from "../parts"
 import { askOnce } from "../without-asking"
 import type { Warning } from "../../../plugin/src/without-asking"
 
@@ -24,7 +24,7 @@ export function NewSessions() {
     >
       <Loaded query={wanted}>
         {({ withoutAsking }) => (
-          <Section title="Commands" about="Changing this changes none of the sessions that you have.">
+          <Paper withBorder p="lg">
             <Stack>
               {change.error && (
                 <Alert color="red" role="alert">
@@ -32,11 +32,12 @@ export function NewSessions() {
                 </Alert>
               )}
               <Radio.Group
-                aria-label="Commands"
+                label="Commands"
+                description="Changing this changes none of the sessions that you have."
                 value={withoutAsking ? "without" : "ask"}
                 onChange={(value) => change.mutate(value === "without")}
               >
-                <Stack gap="xs">
+                <Stack gap="xs" mt="xs">
                   <Radio value="ask" label="Ask first" description="Each agent asks before each command" disabled={change.isPending} />
                   <Radio
                     value="without"
@@ -54,7 +55,7 @@ export function NewSessions() {
                   </Text>
                 ))}
             </Stack>
-          </Section>
+          </Paper>
         )}
       </Loaded>
       <Text size="sm" c="dimmed">
