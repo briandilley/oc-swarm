@@ -1,9 +1,10 @@
 # A bot in Slack
 
-30 December 2026 · **Agreed. All [5 steps](#in-which-order) are built,** see the [guide](../guide/slack.md),
-ADRs [0079](../adr/0079-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md), [0080](../adr/0080-people-in-slack-answer-what-its-agents-ask.md),
-[0081](../adr/0081-the-server-passes-on-git-for-the-bot-in-slack.md),
-[0082](../adr/0082-usage-limits-the-bot-in-slack.md) and [0083](../adr/0083-the-server-merges-for-the-bot-in-slack.md) · [Requirements](../requirements.md) ·
+30 December 2026 · **The first design, with one bot for the whole swarm.** Since then, [bots belong to people](../adr/0079-a-bot-belongs-to-a-person.md). What
+is here about Slack, quoting, Git and merging still counts. How it is now is in the [guide](../guide/bots.md) and
+ADRs [0079](../adr/0079-a-bot-belongs-to-a-person.md), [0080](../adr/0080-threads-answer-what-the-agents-of-a-bot-ask.md),
+[0081](../adr/0081-the-server-passes-on-git-for-bots.md),
+[0082](../adr/0082-usage-limits-bots.md) and [0083](../adr/0083-the-server-merges-for-bots.md) · [Requirements](../requirements.md) ·
 [Architecture](../architecture.md)
 
 Riley writes `@swarm fix the login bug` in a Slack channel. An agent works on it in a sandbox of its own, says in the

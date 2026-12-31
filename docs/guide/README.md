@@ -8,6 +8,7 @@ New here? **[Set up a swarm, step by step](setup.md)** goes from an empty comput
 - [Sandboxes and the web page](sessions.md): your sandboxes, sessions in the browser, files, terminals, previews and private repositories
 - [AI connections](ai.md): API keys, your Claude and ChatGPT plans, and shared local models
 - [OpenCode Mobile](phone.md): the swarm in the phone app
+- [Bots](bots.md): people mention yours in Slack, and one of its agents answers
 - [How it works](how-it-works.md): what happens with a prompt, and what is kept apart
 - [What works today](status.md): what was tried for real, and what comes later
 - [Compared with others](compared.md): T3 Code, Claude Code in the cloud, Coder and others, and when they fit better
@@ -24,7 +25,6 @@ New here? **[Set up a swarm, step by step](setup.md)** goes from an empty comput
   - [Use a Mac as a host](mac.md)
   - [Sandboxes directly on a host](directly-on-a-host.md)
 - [Shared models](shared-models.md): your own Ollama, vLLM or llama.cpp for everyone
-- [A bot in Slack](slack.md): people mention it in a channel, and an agent answers
 - [Back up and restore](backups.md)
 - [Update the swarm](updates.md), and OpenCode in it
 - [Run it from a copy of the source](from-source.md): build it yourself, or use it without the internet

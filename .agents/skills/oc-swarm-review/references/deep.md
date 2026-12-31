@@ -6,7 +6,7 @@ Only the parts that fit the change. Each rule names where it is written. Read th
 
 | Who | Believes | Never believes or does |
 | --- | --- | --- |
-| Server | Its own database | What a daemon, host, phone container or model server says about owners, access or size. Usage numbers limit nobody but the bot in Slack |
+| Server | Its own database | What a daemon, host, phone container or model server says about owners, access or size. Usage numbers limit nobody but bots |
 | Worker | The server, for what should run | The helper and everything in a sandbox. It doesn't rely on the server for which addresses of a host are safe |
 | Daemon | Its worker | Files and settings of a repository, except as text |
 | Plugin | The server's fingerprint | Anything in an answer that asks to run or open something |
