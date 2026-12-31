@@ -129,9 +129,22 @@ fn line_with_addresses(line: &str) -> String {
     out
 }
 
+/// An answer in parts, each a message of its own. `without_calls` takes away what would call people in the service.
+///
+/// It comes last. Everything before it changes the text, and could put such a sign together that wasn't there.
+pub fn in_parts(text: &str, longest: usize, without_calls: impl Fn(&str) -> String) -> Vec<String> {
+    // Once before that too, so that what it adds counts for the length.
+    let parts = split(without_calls(&with_addresses(text)).trim(), longest);
+    // A block of code could end elsewhere than in the whole answer.
+    let parts = parts
+        .iter()
+        .map(|part| without_calls(&with_addresses(part)));
+    parts.collect()
+}
+
 /// Splits an answer into parts with at most `longest` characters, and some more for the end of a block of code that
 /// goes on in the next part. Splits between lines if it can. A block of code that is cut goes on as one.
-pub fn split(text: &str, longest: usize) -> Vec<String> {
+fn split(text: &str, longest: usize) -> Vec<String> {
     let mut parts = Vec::new();
     let mut part = String::new();
     let mut length = 0;

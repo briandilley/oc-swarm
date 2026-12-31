@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use crate::bots::{
-    markdown::{split, with_addresses},
+    markdown::in_parts,
     service::{Attached, Bit, Button, Content, Part, Person, Said, Words},
     words::visible,
 };
@@ -132,7 +132,10 @@ fn signs(words: &Words) -> String {
     let one = |bit: &Bit| match bit {
         Bit::Text(text) => escape(text),
         Bit::Person(id) => format!("<@{id}>"),
-        Bit::Link(words, address) => format!("<{address}|{}>", escape(words)),
+        Bit::Link(words, address) => {
+            let address = escape(address).replace('|', "%7C");
+            format!("<{address}|{}>", escape(words))
+        }
         // Nothing else ends it.
         Bit::Code(text) => format!("`{}`", escape(&text.replace('`', "'"))),
     };
@@ -235,14 +238,12 @@ fn section(text: &str) -> Value {
 
 /// An answer in as many messages as it needs.
 pub fn parts(text: &str) -> Vec<Part> {
-    let mut parts = split(with_addresses(&without_calls(text)).trim(), LONGEST_PART);
+    let mut parts = in_parts(text, LONGEST_PART, without_calls);
     if parts.len() > MOST_PARTS {
         parts.truncate(MOST_PARTS);
         parts.push("The rest of this answer is too long for Slack. Ask for a shorter one.".into());
     }
-    // Each is a message of its own, so a block of code could end elsewhere than in the whole answer.
-    let parts = parts.iter().map(|part| Part::Words(with_addresses(part)));
-    parts.collect()
+    parts.into_iter().map(Part::Words).collect()
 }
 
 /// For a notification.
@@ -254,8 +255,8 @@ fn shortened(text: &str) -> String {
     short
 }
 
-/// Slack's signs that call everyone or a group, or that hide an address. An agent wrote the answer, so it must
-/// not do either. All else stays as it is, such as `<!DOCTYPE html>`.
+/// Slack's signs that call someone, a group or everyone, or that hide an address. An agent wrote the answer, so it
+/// must not do either. All else stays as it is, such as `<!DOCTYPE html>`.
 fn without_calls(text: &str) -> String {
     const SIGNS: [&str; 5] = ["channel", "here", "everyone", "subteam", "date"];
     let mut parts = text.split("<!");
@@ -270,7 +271,7 @@ fn without_calls(text: &str) -> String {
         });
         out.push_str(part);
     }
-    out
+    out.replace("<@", "<\u{200b}@")
 }
 
 #[cfg(test)]
@@ -371,6 +372,15 @@ mod tests {
             "<!Everyone>",
             "<!subteam^S1>",
             "<!date^1^x^https://a.test|b>",
+            "<@U1>",
+            // Without the picture or the link, these would be signs.
+            "<![](!channel)>",
+            "<![](!here)>",
+            "<![](!subteam^S1)>",
+            "<![!channel|a](x.y)>",
+            "<[](@U1)>",
+            "<<x:|!channel>",
+            "<<x:|@U1>",
         ] {
             let part = parts(&format!("{all} look & <b>")).remove(0);
             for plain in [false, true] {
@@ -380,7 +390,8 @@ mod tests {
                     model: None,
                     plain,
                 });
-                assert!(!blocks.to_string().contains("<!"), "{blocks}");
+                let blocks = blocks.to_string();
+                assert!(!blocks.contains("<!") && !blocks.contains("<@"), "{blocks}");
                 assert!(!text.contains('<'), "{text}");
             }
         }
