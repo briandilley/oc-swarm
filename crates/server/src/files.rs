@@ -5,7 +5,10 @@ use std::{
     collections::HashMap,
     fmt::Write,
     io,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -82,6 +85,7 @@ const LARGEST_NOTE: usize = 1 << 20;
 const LONGEST_PATH: usize = 4096;
 const NOTE: &[u8] = b"NOT IN THIS DOWNLOAD.txt";
 const PART: usize = 64 * 1024;
+const STUCK: &str = "The browser didn't go on with it.";
 
 type Result<T> = sqlx::Result<std::result::Result<T, Denied>>;
 
@@ -488,7 +492,7 @@ impl Files {
                     left = left.checked_sub(part.len() as u64).ok_or(UNEXPECTED)?;
                     to.send(part).await?;
                 }
-                Ok(())
+                to.is_taken().await
             };
             files.lasting.while_using(&by, sandbox, work).await
         }))
@@ -620,7 +624,11 @@ impl Files {
         let answer = Self::stream(place, |to| async move {
             let mut shown = shown;
             let progress = |bytes| shown.say(Progress::Running { bytes });
-            let work = pack_all(asked, &top, pack.leaves_hidden, progress, &to);
+            let work = async {
+                let packed = pack_all(asked, &top, pack.leaves_hidden, progress, &to).await?;
+                to.is_taken().await?;
+                Ok(packed)
+            };
             let sent = files.lasting.while_using(&by, sandbox, work).await;
             shown.last = match &sent {
                 Ok((bytes, left_out)) => Progress::Done {
@@ -680,7 +688,9 @@ impl Files {
         Ok(Place(self.clone(), by.user_id))
     }
 
-    /// An answer that `work` writes. A browser sees that it was cut off unless `work` ends well.
+    /// An answer that `work` writes. If that doesn't end well, the browser sees that it was cut off, and
+    /// what still waited here is dropped.
+    ///
     /// Runs on its own, because nobody asks an answer for more while its browser is stuck.
     fn stream<Work>(place: impl Send + 'static, work: impl FnOnce(To) -> Work) -> Answer
     where
@@ -688,6 +698,8 @@ impl Files {
     {
         let (to, from) = mpsc::channel(1);
         let work = work(To(to.clone()));
+        let is_cut = Arc::new(AtomicBool::new(false));
+        let cut = is_cut.clone();
         tokio::spawn(async move {
             let _place = place;
             tokio::select! {
@@ -695,16 +707,20 @@ impl Files {
                 done = work => {
                     if done.is_ok() {
                         let _ = timeout(STALLED, to.send(None)).await;
+                    } else {
+                        cut.store(true, Ordering::Release);
                     }
                 }
             }
         });
-        Answer::from_stream(unfold(Some(from), async |from| {
-            let mut from = from?;
+        Answer::from_stream(unfold(Some((from, is_cut)), async |state| {
+            let (mut from, is_cut) = state?;
             match from.recv().await {
-                Some(Some(part)) => Some((Ok(part), Some(from))),
+                Some(Some(part)) if !is_cut.load(Ordering::Acquire) => {
+                    Some((Ok(part), Some((from, is_cut))))
+                }
                 Some(None) => None,
-                None => Some((Err(io::Error::other("cut off")), None)),
+                Some(Some(_)) | None => Some((Err(io::Error::other("cut off")), None)),
             }
         }))
     }
@@ -788,7 +804,15 @@ impl To {
         let sent = timeout(STALLED, self.0.send(Some(part))).await;
         match sent {
             Ok(Ok(())) => Ok(()),
-            _ => Err("The browser didn't go on with it.".into()),
+            _ => Err(STUCK.into()),
+        }
+    }
+
+    /// Waits until the last part is on its way to the browser. Until then, access to it still counts.
+    async fn is_taken(&self) -> std::result::Result<(), String> {
+        match timeout(STALLED, self.0.reserve()).await {
+            Ok(Ok(_)) => Ok(()),
+            _ => Err(STUCK.into()),
         }
     }
 }
@@ -1030,6 +1054,7 @@ mod tests {
     use tokio::io::duplex;
 
     use super::*;
+    use crate::lasting::work_unless;
 
     /// A sandbox that answers with this.
     async fn sandbox(all: Vec<Body>) -> Asked {
@@ -1240,7 +1265,50 @@ mod tests {
         assert!(freed.await.is_err());
         assert_eq!(start.elapsed(), STALLED);
         let mut parts = answer.into_data_stream();
-        assert_eq!(parts.next().await.unwrap().unwrap().len(), 10);
         assert!(parts.next().await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_download_ends_with_the_access_of_its_person() {
+        // Whether the browser is stuck in the middle, or only the last part waits.
+        for left in [100, 1] {
+            let (lose, lost) = tokio::sync::oneshot::channel::<()>();
+            let (place, freed) = tokio::sync::oneshot::channel::<()>();
+            let answer = Files::stream(place, |to| async move {
+                let lost = async { lost.await.ok().map(|()| "It stopped.".to_owned()) };
+                let work = async {
+                    for _ in 0..=left {
+                        to.send(vec![0; 10]).await?;
+                    }
+                    to.is_taken().await
+                };
+                work_unless(lost, work).await
+            });
+            let mut parts = answer.into_data_stream();
+            assert_eq!(parts.next().await.unwrap().unwrap().len(), 10);
+            // The next one waits here now.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            lose.send(()).unwrap();
+            // Before anyone asks for more.
+            let freed = timeout(Duration::from_secs(5), freed).await;
+            assert!(freed.expect("the download goes on").is_err());
+            assert!(parts.next().await.unwrap().is_err(), "it goes on");
+            assert!(parts.next().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_download_that_ends_well_is_complete() {
+        for parts in 0..4 {
+            let answer = Files::stream((), |to| async move {
+                for _ in 0..parts {
+                    to.send(vec![0; 10]).await?;
+                }
+                to.is_taken().await
+            });
+            let all: Vec<_> = answer.into_data_stream().collect().await;
+            assert_eq!(all.len(), parts);
+            assert!(all.iter().all(|part| part.is_ok()));
+        }
     }
 }
