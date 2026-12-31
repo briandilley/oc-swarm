@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Address, App, Problem, ai, chatgpt, delegations, forwards,
+    Address, App, Problem, ai, chatgpt, delegations, forwards, long_work,
     machines::{self, MachineView},
     model_requests, new_sessions, prompt_files,
     request::{Body, FromDevice},
@@ -120,6 +120,7 @@ pub fn device_router() -> Router<App> {
         .route("/ai-connections", get(ai_connections).post(add_connection))
         .route("/ai-connections/{id}/models", get(ai::models))
         .route("/version", get(version))
+        .route("/long-work", get(long_work::going_on))
         .route(
             "/new-sessions",
             get(new_sessions::show).post(new_sessions::change),

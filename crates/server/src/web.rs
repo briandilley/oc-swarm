@@ -14,6 +14,7 @@ mod files;
 mod forwards;
 mod git;
 mod hosts;
+mod long_work;
 mod machines;
 mod model_requests;
 mod models;
@@ -129,6 +130,7 @@ struct App {
     hosts: Hosts,
     identity: Identity,
     lasting: Lasting,
+    long_work: LongWork,
     models: Models,
     notifications: Notifications,
     people: People,
@@ -232,6 +234,7 @@ pub fn router(
     let delegations = Delegations::new(database.pool.clone(), sessions.clone());
     let long_work = LongWork::new(database.pool.clone(), hosts.clone(), agents.live().clone());
     let app = App {
+        long_work: long_work.clone(),
         notifications: Notifications::new(database.pool.clone(), vault.clone())?,
         previews: previews.clone(),
         forwards,
@@ -311,6 +314,7 @@ pub fn router(
         .merge(files::router())
         .merge(git::router())
         .merge(hosts::router())
+        .merge(long_work::router())
         .merge(machines::router())
         .merge(models::router())
         .merge(new_sessions::router())

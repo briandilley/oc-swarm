@@ -57,6 +57,9 @@ const NOTHING_OWN: &[&str] = &[
     // Only whether they want their new sessions to work without asking, and the text about that.
     "GET /api/new-sessions",
     "GET /api/device/new-sessions",
+    // Only a number. `long_work.rs` has an agent that worked for hours, and Alex sees nothing of it.
+    "GET /api/long-work-hours",
+    "GET /api/device/long-work",
 ];
 
 /// Where one answer differs from an earlier one.

@@ -5,21 +5,39 @@
 
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
+use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 
-use crate::{hosts::Hosts, live::Live};
+use crate::{hosts::Hosts, identity::SignedIn, live::Live};
 
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// What one look counts at most. The computer may have slept since the last one.
 const MOST_AT_ONCE: Duration = Duration::from_secs(120);
+/// What people can choose. The database enforces the same.
+pub const HOURS: std::ops::RangeInclusive<i32> = 1..=24;
+const MOST_LISTED: i64 = 200;
 
 #[derive(Clone)]
 pub struct LongWork {
     pool: PgPool,
     hosts: Hosts,
     live: Arc<Live>,
+}
+
+/// One whose owner heard of it, and whose agent still goes on.
+#[derive(sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoesOn {
+    session_id: Uuid,
+    title: String,
+    machine_name: String,
+    hours: i32,
+    /// Another one each time that they hear of it.
+    #[serde(with = "time::serde::rfc3339")]
+    told_at: OffsetDateTime,
 }
 
 /// The owner of a session did something there, so the time starts anew. Their session is locked. Never
@@ -38,6 +56,42 @@ pub async fn begin_anew(change: &mut PgConnection, session: Uuid) -> sqlx::Resul
 impl LongWork {
     pub fn new(pool: PgPool, hosts: Hosts, live: Arc<Live>) -> Self {
         Self { pool, hosts, live }
+    }
+
+    /// After how many hours someone hears of it, or nothing if they never do.
+    pub async fn hours(&self, of: &SignedIn) -> sqlx::Result<Option<i32>> {
+        sqlx::query_scalar("SELECT long_work_hours FROM users WHERE id = $1")
+            .bind(of.user_id)
+            .fetch_one(&self.pool)
+            .await
+    }
+
+    /// Also counts for agents that are at work.
+    pub async fn choose(&self, by: &SignedIn, hours: Option<i32>) -> sqlx::Result<()> {
+        sqlx::query("UPDATE users SET long_work_hours = $2 WHERE id = $1")
+            .bind(by.user_id)
+            .bind(hours)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The person's own sessions that they have heard of, as long as their agents go on. None if they
+    /// don't want to hear of it any more.
+    pub async fn going_on(&self, of: &SignedIn) -> sqlx::Result<Vec<GoesOn>> {
+        sqlx::query_as(
+            "SELECT s.id AS session_id, title, machine_name, w.told / 3600 AS hours, told_at
+             FROM sessions s JOIN session_work w ON w.session_id = s.id
+                 JOIN users u ON u.id = s.owner_id AND long_work_hours IS NOT NULL
+             WHERE s.owner_id = $1 AND w.told > 0
+                 AND s.id IN (SELECT id FROM sessions_at_work WHERE host_id = ANY($2))
+             ORDER BY w.told DESC, s.id LIMIT $3",
+        )
+        .bind(of.user_id)
+        .bind(self.hosts.online())
+        .bind(MOST_LISTED)
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Counts for as long as the server runs. The time while it doesn't is lost, because nobody knows

@@ -77,6 +77,8 @@ pub struct Session {
     sandbox_note: Option<&'static str>,
     /// What ended with its sandbox or its agent daemon since the last prompt, in words.
     ended_programs: Option<String>,
+    /// For how many hours its agent had worked when its owner heard of that last. Only while it goes on.
+    worked_hours: Option<i32>,
     /// The plan for several agents that it started from, if any.
     delegation: Option<Uuid>,
     /// Which commands still run in the background, in words. If the agent waits for them, it counts
@@ -188,6 +190,7 @@ pub struct Row {
     sandbox_problem: Option<String>,
     earlier_setup: Option<bool>,
     workspace: Option<String>,
+    worked_hours: Option<i32>,
     delegation: Option<Uuid>,
     /// Whether that still runs.
     pub delegation_runs: bool,
@@ -242,6 +245,8 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         a.reported AS agent_reported, a.problem AS agent_problem, b.wanted AS sandbox_wanted,
         b.reported AS sandbox_reported, b.problem AS sandbox_problem, b.earlier_setup,
         asleep_since IS NOT NULL AS asleep, ended_programs, workspace,
+        (SELECT w.told / 3600 FROM session_work w JOIN users u ON u.id = s.owner_id
+            WHERE w.session_id = s.id AND w.told > 0 AND long_work_hours IS NOT NULL) AS worked_hours,
         (SELECT delegation_id FROM delegation_tasks t JOIN delegation_versions v
             ON v.id = version_id WHERE t.session_id = s.id) AS delegation,
         EXISTS (SELECT 1 FROM running_tasks t WHERE t.session_id = s.id) AS delegation_runs,
@@ -585,6 +590,7 @@ impl Row {
             (false, false) if row.awaited.is_some() => State::Working,
             (false, false) => State::Idle,
         };
+        let goes_on = matches!(state, State::Working) && online && !row.stopping;
         let at_rest = !(row.working || row.helping || row.waiting || row.stopping);
         let background = match (&state, &row.awaited, &row.left_running) {
             _ if !at_rest || !online => None,
@@ -722,6 +728,7 @@ impl Row {
                 Some(_) => explain_ended(row.ended_programs.as_deref()).or(ended_since),
                 None => ended_since,
             },
+            worked_hours: row.worked_hours.filter(|_| goes_on),
             delegation: row.delegation,
             background,
             without_asking: row.without_asking,

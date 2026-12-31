@@ -239,3 +239,101 @@ async fn only_its_owner_starts_the_time_anew() {
     turn(&place, &sessions[1], after).await;
     assert_eq!(place.worked(&sessions[1]).await, 5000);
 }
+
+impl Place {
+    /// Waits until the owner of a session hears that its agent goes on, and returns when that was.
+    async fn heard_of(&self, laptop: &Laptop, session: &str, hours: i64) -> Value {
+        let is = |one: &Value| one["workedHours"] == hours;
+        let shown = self.home.riley.wait_for(session, is).await;
+        let all = laptop.json("/long-work").await;
+        let mut found = all[0].clone();
+        assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+        let at = found["toldAt"].take();
+        let expected = json!({ "sessionId": id(session), "title": shown["title"],
+            "machineName": shown["machineName"], "hours": hours, "toldAt": null });
+        assert_eq!(found, expected);
+        at
+    }
+}
+
+#[tokio::test]
+async fn its_owner_hears_of_it_again_after_as_many_hours() {
+    let mut place = Place::counting("1").await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let alexs = Laptop::new(&place, &place.home.alex, "Alex's laptop").await;
+    place.asked.hold(true);
+    let session = place.start("say: Half |way").await;
+    being_written(&place, &session, "Half ").await;
+    // Nobody hears of it a moment before.
+    place.set_worked(&session, 4 * 3600 - 60).await;
+    place.counts(&session, "an agent at work").await;
+    assert!(place.home.riley.json(&session).await["workedHours"].is_null());
+    assert_eq!(laptop.json("/long-work").await, json!([]));
+
+    place.set_worked(&session, 4 * 3600 - 2).await;
+    let first = place.heard_of(&laptop, &session, 4).await;
+    assert_eq!(alexs.json("/long-work").await, json!([]));
+    place.home.restart_server().await;
+    place.counts(&session, "after a restart").await;
+    assert_eq!(place.heard_of(&laptop, &session, 4).await, first);
+    // From a server that ends right before.
+    place.home.server.process.kill().await.unwrap();
+    place.set_worked(&session, 8 * 3600).await;
+    place.home.start_server_again().await;
+    let second = place.heard_of(&laptop, &session, 8).await;
+    assert_ne!(first, second);
+
+    // The next prompt starts it anew, for an agent that is still at work.
+    place.prompt(&session, "say: More").await;
+    assert!(place.home.riley.json(&session).await["workedHours"].is_null());
+    assert_eq!(laptop.json("/long-work").await, json!([]));
+    place.set_worked(&session, 4 * 3600).await;
+    place.heard_of(&laptop, &session, 4).await;
+
+    // It is over with its daemon, and the time that it worked stays.
+    let before = place.worked(&session).await;
+    docker(&["kill", &place.daemon().await]).await;
+    place.wait_for_state(&session, "idle").await;
+    assert!(place.worked(&session).await >= before);
+    assert!(place.home.riley.json(&session).await["workedHours"].is_null());
+    assert_eq!(laptop.json("/long-work").await, json!([]));
+
+    // Nothing of it stays without its session.
+    done(place.home.riley.delete(&session).await).await;
+    assert_eq!(place.home.database.count("session_work").await, "0");
+}
+
+#[tokio::test]
+async fn people_choose_after_how_many_hours_they_hear_of_it() {
+    let place = Place::counting("1").await;
+    let Home { alex, riley, .. } = &place.home;
+    let path = "/long-work-hours";
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    assert_eq!(riley.json(path).await, json!({ "hours": 4 }));
+    for hours in [0, 25, -1] {
+        let answer = riley.post(path, json!({ "hours": hours })).await;
+        assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY, "{hours}");
+    }
+    place.asked.hold(true);
+    let session = place.start("say: Half |way").await;
+    being_written(&place, &session, "Half ").await;
+    done(riley.post(path, json!({ "hours": null })).await).await;
+    assert_eq!(riley.json(path).await, json!({ "hours": null }));
+    assert_eq!(alex.json(path).await, json!({ "hours": 4 }));
+    place.set_worked(&session, 30 * 3600).await;
+    place.counts(&session, "although nobody hears of it").await;
+    assert_eq!(laptop.json("/long-work").await, json!([]));
+
+    // It also counts for agents that are at work.
+    place.set_worked(&session, 3700).await;
+    done(riley.post(path, json!({ "hours": 24 })).await).await;
+    place.counts(&session, "for longer").await;
+    assert_eq!(laptop.json("/long-work").await, json!([]));
+    done(riley.post(path, json!({ "hours": 1 })).await).await;
+    place.heard_of(&laptop, &session, 1).await;
+
+    // Never also counts for what they have heard of already.
+    done(riley.post(path, json!({ "hours": null })).await).await;
+    assert_eq!(laptop.json("/long-work").await, json!([]));
+    assert!(riley.json(&session).await["workedHours"].is_null());
+}
