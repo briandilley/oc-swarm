@@ -43,6 +43,7 @@ import { MachineTextPage, SwarmTextPage } from "./pages/agent-text"
 import { AiConnections } from "./pages/ai"
 import { AuditLog } from "./pages/audit"
 import { AllBots } from "./pages/all-bots"
+import { BotApp } from "./pages/bot-github"
 import { BotPage, Bots } from "./pages/bots"
 import { ChatgptSignInPage, NewChatgptSignIn } from "./pages/chatgpt"
 import { ClaudeSignInPage, NewClaudeSignIn } from "./pages/claude"
@@ -74,6 +75,14 @@ export function App() {
   const status = useApi<Status>("/status", 60)
   const { pathname } = useLocation()
 
+  // For whoever has the link, also without an account here.
+  if (pathname.startsWith("/bot-app/"))
+    return (
+      <Routes>
+        <Route path="/bot-app/:link" element={<BotApp status={status.data} />} />
+        <Route path="*" element={<NotFound />} />
+      </Routes>
+    )
   if (pathname.startsWith("/setup/")) return <SetUp status={status.data} />
   if (status.isPending)
     return (

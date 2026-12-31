@@ -16,6 +16,7 @@ import { type Browser, type BrowserContextOptions, chromium, type Locator, type 
 import react from "@vitejs/plugin-react"
 import { createServer } from "vite"
 
+import * as bot from "./bot.ts"
 import { alex, CHART, CHATGPT, entries, NOW, PLAN, riley, SESSION, signingIn, SITE, twoComputers } from "./data.ts"
 import * as setup from "./setup.ts"
 import { site } from "./site.ts"
@@ -114,6 +115,8 @@ const PICTURES: Record<string, Picture> = {
   // Down to the bars. The tables below them are long.
   usage: { as: { ...alex, ...usage.answers }, path: "/usage", shows: "What stands out", height: 752 },
   "usage-people": { as: { ...alex, ...usage.answers }, path: "/people/usage", shows: "riley" },
+  // Down to who may talk to it.
+  bot: { as: bot.answers, path: `/bots/${bot.BOT}`, shows: "Merge too", height: 836 },
   "phone-session": { as: riley, path: `/sessions/${SESSION}`, shows: "Allow for this session", phone: true },
   "phone-sessions": { as: riley, path: "/sessions", shows: "Fix the flaky readings test", phone: true },
 

@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test"
 
+import { BotGitHub } from "./bot-github"
 import { APP_TOKEN, BOT_TOKEN, Slack } from "./slack"
 import { Swarm } from "./swarm"
 
@@ -7,14 +8,17 @@ const PASSWORD = "correct horse battery"
 
 let swarm: Swarm
 let slack: Slack
+let gitHub: BotGitHub
 
 test.beforeAll(async () => {
   slack = await Slack.start()
+  gitHub = await BotGitHub.start()
   swarm = await Swarm.start(false, "bots")
 })
 test.afterAll(async () => {
   await swarm?.stop()
   await slack?.stop()
+  await gitHub?.stop()
 })
 
 const press = (page: Page, name: string) => page.getByRole("button", { name, exact: true }).click()
@@ -63,7 +67,7 @@ test("Alex sets up a bot step by step, and chooses who may talk to it", async ({
   swarm.database("UPDATE machines SET backend = 'docker', network = CASE name WHEN 'Linux' THEN 'proxy' ELSE 'normal' END")
   swarm.database("INSERT INTO runner_grants (machine_id, user_id) SELECT m.id, u.id FROM machines m, users u")
   // Now, because each start prints another setup link until there is an account.
-  await swarm.restart({ SWARM_TEST_SLACK: slack.address })
+  await swarm.restart({ SWARM_TEST_SLACK: slack.address, SWARM_TEST_GITHUB: gitHub.address })
 
   // Nobody may have bots before an administrator says so, and nothing shows them.
   await page.goto("/people")
@@ -150,6 +154,57 @@ test("Alex sets up a bot step by step, and chooses who may talk to it", async ({
   await dialog.getByRole("button", { name: "Save" }).click()
   await expect(guests.getByText("allow commands, use 500K tokens a day")).toBeVisible()
 
+  // The owner of an organization makes its app at GitHub, without an account here.
+  const github = part(page, "GitHub")
+  await github.getByLabel("In an organization that someone else owns").click()
+  await github.getByLabel("Organization", { exact: true }).fill("greenhouse-team")
+  await press(page, "Make a link")
+  const link = github.getByText(/\/bot-app\//)
+  await expect(link).toBeVisible()
+  await pictures(page, "link")
+  const address = (await link.textContent())!
+  const elsewhere = await (await browser.newContext({ baseURL: swarm.url })).newPage()
+  elsewhere.on("pageerror", (error) => problems.push(error.message))
+  await elsewhere.goto(address)
+  await expect(elsewhere.getByRole("heading", { name: "An app for Fern" })).toBeVisible()
+  await expect(elsewhere.getByText("alex")).toHaveCount(0)
+  await pictures(elsewhere, "app")
+  await press(elsewhere, "Continue at GitHub")
+  await expect(elsewhere.getByRole("heading", { name: "Create GitHub App" })).toBeVisible()
+  const back = (await elsewhere.getByRole("link").getAttribute("href"))!
+  await elsewhere.getByRole("link").click()
+  await expect(elsewhere.getByRole("heading", { name: "Install" })).toBeVisible()
+  await elsewhere.getByRole("link").click()
+  await expect(elsewhere.getByRole("heading", { name: "Done" })).toBeVisible()
+  await expect(elsewhere.getByRole("link")).toHaveCount(0)
+  await elsewhere.goto(back)
+  await expect(elsewhere.getByRole("alert")).toContainText("The link is too old or was used already.")
+  await elsewhere.goto(address)
+  await expect(elsewhere.getByRole("alert")).toContainText("Ask for a new one.")
+
+  await expect(github.getByText("Show who you are at GitHub")).toBeVisible({ timeout: 20_000 })
+  await pictures(page, "who")
+  await press(page, "Continue at GitHub")
+  await page.getByRole("link", { name: "Go on" }).click()
+  await expect(github.getByText("alex-example")).toBeVisible()
+  await github.getByLabel("greenhouse-team/shop").click()
+  await expect(github.getByText("salaries")).toHaveCount(0)
+  await expect(github.getByText("Private and public together")).toHaveCount(0)
+  await github.getByLabel("greenhouse-team/site").click()
+  await expect(github.getByText("Private and public together")).toBeVisible()
+  await press(page, "Save repositories")
+  await expect(page.getByRole("button", { name: "Save repositories" })).toBeDisabled()
+  await github.getByLabel("Merge too").click()
+  await expect(github.getByLabel("Merge too")).toBeChecked()
+  await expect(github.getByLabel("Merge too")).toBeEnabled()
+  await press(page, "Change #greenhouse")
+  await dialog.getByLabel(/^Merge/).click()
+  await dialog.getByLabel("Only some repositories").click()
+  await dialog.getByLabel("greenhouse-team/site").click()
+  await pictures(page, "rights")
+  await dialog.getByRole("button", { name: "Save" }).click()
+  await expect(guests.getByText("allow commands, merge, use 1 of 2 repositories, use 500K tokens a day")).toBeVisible()
+
   await page.getByRole("textbox", { name: "Instructions" }).fill("Help with the web shop.")
   await press(page, "Save instructions")
   const commands = part(page, "Commands")
@@ -170,6 +225,12 @@ test("Alex sets up a bot step by step, and chooses who may talk to it", async ({
   await expect(commands.getByLabel("Commands that need nobody")).toHaveValue("npm test\nls")
   await expect(model.getByRole("combobox", { name: "Model" })).toHaveValue("some-model")
   await pictures(page, "ready")
+
+  await press(page, "Disconnect")
+  await dialog.getByRole("button", { name: "Disconnect" }).click()
+  await expect(dialog.getByText("The app is still at GitHub.")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(github.getByLabel("In my own account")).toBeChecked()
 
   await press(page, "Remove riley")
   await dialog.getByRole("button", { name: "Remove" }).click()

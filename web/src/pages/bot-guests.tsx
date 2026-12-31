@@ -6,6 +6,7 @@ import { useState } from "react"
 import { amount } from "../../../plugin/src/used"
 import { type Bot, type BotChannel, type BotGuest, type BotRights, request, useApi, useChange } from "../api"
 import { confirm, List, openForm, Section } from "../parts"
+import { OfChannel } from "./bot-github"
 import { Account, Form, TokensField } from "./bots"
 
 const KINDS = { person: "Person", channel: "Everyone in this channel", role: "Everyone with this role" }
@@ -67,6 +68,7 @@ function Guest({ bot, guest }: { bot: Bot; guest: BotGuest }) {
   const also = [
     guest.mayAllow && "allow commands",
     guest.mayMerge && "merge",
+    guest.ownRepositories && bot.github && `use ${guest.repositories.length} of ${bot.repositories.length} repositories`,
     guest.dailyTokens !== null && `use ${amount(guest.dailyTokens)} tokens a day`,
   ].filter(Boolean)
   return (
@@ -110,7 +112,15 @@ function Guest({ bot, guest }: { bot: Bot; guest: BotGuest }) {
 
 function Rights({ bot, guest }: { bot: Bot; guest: BotGuest }) {
   const [rights, setRights] = useState(rightsOf(guest))
-  const save = useChange(() => request("PUT", pathOf(bot, guest), rights), { quiet: true, done: () => modals.closeAll() })
+  const [repositories, setRepositories] = useState(guest.repositories)
+  const save = useChange(
+    async () => {
+      // Before the channel only has these, so that it never has more than its owner chose.
+      if (rights.ownRepositories) await request("PUT", `/bots/${bot.id}/channels/${guest.id}/repositories`, { repositories })
+      await request("PUT", pathOf(bot, guest), rights)
+    },
+    { quiet: true, done: () => modals.closeAll() },
+  )
   const change = (some: Partial<BotRights>) => setRights((before) => ({ ...before, ...some }))
   return (
     <Form save={() => save.mutate()} saving={save.isPending} error={save.error} button="Save">
@@ -120,6 +130,25 @@ function Rights({ bot, guest }: { bot: Bot; guest: BotGuest }) {
         checked={rights.mayAllow}
         onChange={(event) => change({ mayAllow: event.currentTarget.checked })}
       />
+      {(bot.code === "merge" || rights.mayMerge) && (
+        <Switch
+          label="Merge"
+          description="If its agents ask to merge a pull request, they can press Merge, also without access at GitHub."
+          checked={rights.mayMerge}
+          onChange={(event) => change({ mayMerge: event.currentTarget.checked })}
+        />
+      )}
+      {guest.kind === "channel" && bot.repositories.length > 0 && (
+        <OfChannel
+          bot={bot}
+          own={rights.ownRepositories}
+          chosen={repositories}
+          change={(ownRepositories, chosen) => {
+            change({ ownRepositories })
+            setRepositories(chosen)
+          }}
+        />
+      )}
       {guest.kind === "channel" && (
         <TokensField
           label="Tokens in a day"

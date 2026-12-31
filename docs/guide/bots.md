@@ -63,6 +63,8 @@ Each bot needs an app of its own in Slack, and a free workspace can have 10 apps
 
 At first, only you can. Under **Who may talk to it**, you add others:
 
+![The page of Riley's bot Fern, with what it used today, and Alex and a channel who may talk to it](../pictures/bot.png)
+
 | | Where they can give it work |
 | --- | --- |
 | **Add person** | In every channel that the bot is in, and in direct messages |
@@ -126,6 +128,107 @@ The first click counts, and the message then says whose it was.
 - **"Allow for this thread"** counts until the thread gets a new sandbox, also if you choose **Always ask** later. The question shows what else it covers.
 - **A command that is too long** to show in Slack is refused, because nobody could check it. The agent is told to put it into a file.
 
+## Let it work on code
+
+The bot gets an app of its own at GitHub, which no other bot uses. Your own [Git connection](sessions.md#private-repositories-at-github) isn't used either. The
+bot never does more at GitHub than you may do there yourself.
+
+1. Under **GitHub**, choose where the repositories are: in your own account, in an organization that you own, or in one that
+   [someone else owns](#if-someone-else-owns-the-organization). Press **Connect GitHub**.
+2. GitHub asks you to create the app, then to show who you are, and then which repositories the app may use.
+3. Back on the page, choose under **Repositories that it may use** the ones for this bot, and press **Save repositories**. Ones that you create later
+   have to be added, so that nobody opens them to others by accident.
+
+Then someone can write "@Fern the total in the shop is wrong, please fix it". The agent finds the repository by its name, reads its `AGENTS.md`, and works on
+a branch of its own. When it is done, the thread has a link to the pull request.
+
+```mermaid
+flowchart TD
+  sandbox["git in the thread's sandbox,<br/>without a login"] -->|"fetches or pushes"| server["Your server"]
+  server --> mine{"Did you choose the repository<br/>for this bot and channel?"}
+  mine -->|"no"| refused["Refused, with the reason"]
+  mine -->|"yes"| branch{"If it is a push: only to<br/>the thread's own branch?"}
+  branch -->|"no"| refused
+  branch -->|"yes"| you{"Does GitHub say that you<br/>may do that yourself?"}
+  you -->|"no, or no answer"| refused
+  you -->|"yes, with a login that<br/>only the server has"| github["GitHub"]
+  agent["The agent asks for<br/>a pull request"] --> server
+```
+
+Under **What its agents may do there**, you choose between:
+
+| | |
+| --- | --- |
+| **Only read** | Agents can look at the code, and change only their copy |
+| **Open pull requests** | Each thread can push one branch of its own in each repository, such as `swarm/fix-the-total-3f2a1c`. It can't push to others, delete any, add tags or merge. A bot starts out like this |
+| **Merge too** | The same, and agents can also ask the thread to [merge](#let-it-merge) their own pull request |
+
+- **Whoever may talk to the bot can read its repositories** through it, also without access at GitHub. For a channel, you can press **Change** next to it and turn
+  on **Only some repositories**.
+- **If you lose access to a repository,** the bot does too. The server asks GitHub again before each push, pull request and merge. For reading, a yes counts for five
+  minutes. If GitHub doesn't answer, nothing is changed there, and the thread says that the bot couldn't find out.
+- **GitHub's answer doesn't cover everything.** It doesn't say whether you signed in to your organization, or which rules a branch has. GitHub applies those rules to the app itself.
+- **The server keeps no login of yours,** only your name and number at GitHub. The one with which you show who you are is ended at once.
+- **Pull requests** come from the app and begin as drafts, with a link to the thread. In a public repository, they name no people and don't mention Slack. On GitHub's free plans, private repositories have no drafts, so there they are
+  ordinary ones. If someone writes in the thread again, the agent goes on with the same branch and pull request, also after its sandbox was deleted.
+  What it didn't push is gone then.
+- **A pushed branch can start GitHub Actions,** with what your workflows are allowed to do. The app can't change the workflows themselves, but one that runs `npm test`
+  runs the agent's code. So protect secrets there as from anyone who can push.
+- **Choose a machine that doesn't allow `github.com`** or other Git hosts. The bot's `git` doesn't need them, and a tricked agent could otherwise send code
+  there with a login that somebody else gave it.
+- **Don't mix private and public repositories.** Private code could end up in a public pull request. The page warns about that.
+- `gh` doesn't work in the bot's sandboxes, because it needs a login. Files in Git LFS stay as small text files that only point to them.
+
+To end all of that, press **Disconnect**, and then follow the link to delete the app at GitHub too.
+
+### If someone else owns the organization
+
+Only an owner of an organization can create an app in it. Choose **In an organization that someone else owns**, press **Make a link**, and send the link
+to an owner. They need no account in the swarm, but their browser has to reach your server.
+
+```mermaid
+flowchart TD
+  you["You make a link<br/>and send it"] --> owner["An owner of the organization<br/>opens it and creates the app"]
+  owner --> choose["They choose which<br/>repositories it may use"]
+  choose --> who["You press Continue at GitHub<br/>and show who you are"]
+  who --> works["You choose from the repositories<br/>that you can read yourself"]
+```
+
+- **The link works once, for one hour.** A new one ends the one before. It shows the names of the bot and the organization, and nothing else about you or the swarm.
+- **You have to be a member** of the organization. GitHub doesn't let others show who they are with its app.
+- **The app stays theirs.** They can change its repositories at GitHub, or end it at any time.
+
+### Let it merge
+
+With **Merge too**, someone in the thread can write "merge it". The bot then asks the thread, and merges only once someone presses **Merge**.
+
+```mermaid
+flowchart TD
+  asks["Someone in the thread asks<br/>the agent to merge"] --> may{"Is Merge too chosen, and is it<br/>the thread's own pull request?"}
+  may -->|"no"| refused["The agent hears why not"]
+  may -->|"yes"| question["The thread shows the pull request<br/>and its last commit, with two buttons"]
+  question -->|"Don't merge"| not["Nothing is merged"]
+  question -->|"You press Merge, or<br/>someone whom you let"| same{"Is that still<br/>the last commit?"}
+  same -->|"no"| again["Nothing is merged.<br/>Someone has to ask again"]
+  same -->|"yes"| rules{"May you merge there, and do<br/>GitHub's rules allow it?"}
+  rules -->|"no"| why["Nothing is merged,<br/>and the thread hears why"]
+  rules -->|"yes"| merged["Merged"]
+```
+
+- **Only you can press Merge,** until you press **Change** next to a person or a channel and turn on **Merge**. They can then do it also without access at GitHub.
+  The message says who it was.
+- **It asks before each merge,** also with **Never ask** under **Commands**, and also if someone just wrote "merge it". So what an agent reads can't trick it into a merge.
+- **A yes counts for one commit.** If something is pushed after the question, someone has to ask for the merge again.
+- **Have GitHub look too.** Protect the branch there, so that someone has to look at the code: require a review, choose "Dismiss stale pull request approvals when new commits are pushed",
+  and don't let the bot's app bypass that. Passing checks are good to require too, but alone they don't stop a tricked agent, because it can
+  change the tests. Without any rule, GitHub also merges while checks run or after they failed.
+- **Private repositories on GitHub's free plans can't have such rules.** There, whoever presses **Merge** is the only one who looks.
+- It only merges into the repository's main branch, in the first of these ways that the repository and its rulesets allow: a merge commit, squash, or rebase. If an older branch protection
+  requires a linear history, turn off merge commits in the repository's settings.
+- It can't use a merge queue.
+- The agent doesn't hear what someone pressed. Write in the thread if it should go on.
+- If GitHub refuses after the draft has ended, the pull request stays open for review.
+
 ## Limit what it uses
 
 Everyone who may talk to the bot can give it work, and you pay for it. So enter a number under **Daily limit**. For a channel, you can also enter one
@@ -177,6 +280,9 @@ If you lose access to the machine, or an administrator doesn't let you have bots
 | "Waiting until someone answers below." | Someone who may has to press a button under the question in the thread |
 | "used up all tokens for today" | Wait until tomorrow, or enter a higher number under **Daily limit** or for the channel |
 | "I'm turned off." | An administrator stopped the bot, or doesn't let you have bots any more. Ask one |
+| "at GitHub they can't change this repository" | You may not write there yourself. Ask whoever owns the repository |
+| "couldn't find out whether the bot's owner may do that" | GitHub didn't answer. Try again later |
+| "GitHub doesn't let the bot into this repository" | Press **Change its access at GitHub** and add it there |
 | The agent says that Slack didn't give it a file | In Slack's settings of the app, look whether it has the scope `files:read`, and install it again |
 
 If the page says that Slack doesn't accept a token, press **Change tokens**. Answers from before then still come.
@@ -186,11 +292,12 @@ people away.
 
 After an outage of the server, Slack may not send again what people wrote meanwhile. They can just write again.
 
-If the swarm [loses its encryption key](backups.md#if-you-lose-the-encryption-key), enter both tokens again at the top of the bot's page, and then add its AI connection again.
+If the swarm [loses its encryption key](backups.md#if-you-lose-the-encryption-key), enter both tokens again at the top of the bot's page, and then add its AI connection again. Under **GitHub**, press
+**Disconnect** and connect it again, with a new app.
 
 After a [restore](backups.md), bots stay away until an administrator opens the server. Everything that you chose is then as it was when the backup was made. If you
 took someone away since, they are back, and can give the bot work as soon as the server opens. Only administrators can sign in before that. So if it matters, ask one to press
-**Stop** at your bot first, under **People** > **All bots**. Then look at **Who may talk to it** before they let it work again.
+**Stop** at your bot first, under **People** > **All bots**. Then look at **Who may talk to it**, and at the repositories under **GitHub**, before they let it work again.
 
 To delete a bot, press **Delete** on its page. That deletes its sandboxes, keys and tokens in the swarm. What it wrote in Slack stays, and so does
-the app, until you delete it there.
+the app, until you delete it there. Its app at GitHub stays too.

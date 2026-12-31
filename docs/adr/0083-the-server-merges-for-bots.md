@@ -28,7 +28,7 @@ from the server.
 owner can take the permission back until then.
 
 **GitHub's rules decide the rest.** Reviews and checks are set up there already, and the bot's app follows them like anyone. We don't look at checks ourselves, because
-we can't know which ones matter. The server only reads which ways to merge the rules allow, because GitHub refuses the others. Whoever presses the button may not have read the code, or may have no access
+we can't know which ones matter. The server only reads which ways to merge the rules allow, because GitHub refuses the others. The owner has to be allowed to merge there themselves, whoever presses the button. That person may not have read the code, or may have no access
 at GitHub. So the page says to protect the branch, with a review that doesn't count any more after a new push. Checks alone don't help, because the agent writes the tests too.
 
 ## What we didn't do
