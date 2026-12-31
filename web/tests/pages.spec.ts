@@ -2666,6 +2666,44 @@ test("Riley lets agents work without asking", async () => {
   await expect(how).toHaveText("Works without asking")
   await expect(dialog(riley)).toHaveCount(0)
 
+  // The same on a phone, while the agent asks.
+  await riley.setViewportSize({ width: 375, height: 700 })
+  const fits = async () => {
+    await riley.waitForTimeout(300)
+    expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  }
+  await how.click()
+  await riley.getByRole("menuitem", { name: /^Ask first/ }).click()
+  await expect(how).toHaveText("Asks first")
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("$ echo three\nThree ran.")
+  await press(riley, "Send")
+  await expect(asked).toContainText("echo three", { timeout: 60_000 })
+  await how.click()
+  const choice = riley.getByRole("menuitem", { name: /^Work without asking/ })
+  await expect(choice).toBeInViewport({ ratio: 1 })
+  await fits()
+  await riley.screenshot({ path: "test-results/without-asking-phone.png" })
+  await choice.click()
+  await expect(how).toHaveText("Works without asking")
+  await expect(replies.last()).toHaveText("Three ran.", { timeout: 60_000 })
+
+  // The conversation shows what ran without a question, also what a subagent ran. So far, that was only the second command.
+  const unasked = riley.getByText("Ran without asking", { exact: true })
+  const ran = (command: string) => talk.locator("div", { has: unasked }).filter({ hasText: command }).last()
+  await expect(unasked).toHaveCount(1)
+  await expect(ran("echo two")).toHaveText(/echo two.*Ran without asking$/s)
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("$ echo four\n@ $ echo five\nAll ran.")
+  await press(riley, "Send")
+  await expect(replies.filter({ hasText: "All ran." })).toBeVisible({ timeout: 60_000 })
+  await expect(unasked).toHaveCount(3, { timeout: 60_000 })
+  await expect(ran("echo four")).toHaveText(/echo four.*Ran without asking$/s)
+  await expect(ran("echo five")).toHaveText(/^Subagent: .*echo five.*Ran without asking$/s)
+  await fits()
+  await riley.screenshot({ path: "test-results/ran-without-asking-phone.png" })
+  await riley.setViewportSize({ width: 1280, height: 720 })
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/ran-without-asking.png" })
+
   // Now they want it for all new ones.
   await how.click()
   await riley.getByRole("menuitem", { name: "Change your default" }).click()

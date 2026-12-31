@@ -1,6 +1,9 @@
 //! Sessions that work without asking. Their daemons ask as always, and the server answers.
 
-use super::{personal::latest_in, shared::Laptop, *};
+use super::{personal::latest_in, shared::Laptop, sleeping::said, *};
+use crate::support::programs::{
+    Program, SETTING as PROGRAM, all_run, go_back, is_back, is_ready, is_updated, update,
+};
 
 /// As if its owner had chosen it, and read what it means.
 async fn set(place: &Place, session: &str, without_asking: bool) {
@@ -446,4 +449,228 @@ async fn an_agent_asks_again_once_its_machine_gets_the_normal_network() {
     let proxy = json!({ "network": { "network": "proxy" } });
     done(alex.patch(&place.home.settings, proxy).await).await;
     assert_eq!(riley.json(&session).await["withoutAsking"], true);
+}
+
+/// Agents have no tool for questions, so they ask in their own words. Nobody but their owner answers those.
+#[tokio::test]
+async fn an_agent_that_works_without_asking_waits_for_an_answer_to_its_question() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let sandbox = place.home.set_up_machine().await;
+    let session = place.start_in(&sandbox, "say: Ready", json!({})).await;
+    let after = last_number(&turn(&place, &session, 0).await);
+    riley.lets_it_work(&session, true).await;
+
+    let question = "Should the door be red or green?";
+    let work = format!("shell: touch door\nsay: {question}");
+    place.prompt(&session, &work).await;
+    let entries = turn(&place, &session, after).await;
+    assert_eq!(said(&entries), [question]);
+    assert_eq!(of(&entries, "unasked").len(), 1, "{entries:?}");
+    place.wait_for_state(&session, "idle").await;
+    let last = latest_in(&place, &session).await;
+    let heard = || {
+        let asked = place.asked.all().into_iter();
+        asked.filter(|(_, one)| one["tools"].is_array()).count()
+    };
+    let before = heard();
+    // Longer than the server takes to look for questions that it can answer.
+    sleep(Duration::from_secs(10)).await;
+    assert_eq!(latest_in(&place, &session).await, last);
+    assert_eq!(heard(), before);
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["state"], "idle", "{shown}");
+    assert_eq!(shown["withoutAsking"], true, "{shown}");
+
+    let answer = "Green, please.\nshell: echo green > door\nsay: It is green";
+    place.prompt(&session, answer).await;
+    let entries = turn(&place, &session, last).await;
+    assert_eq!(said(&entries), ["It is green"]);
+    assert_eq!(of(&entries, "unasked").len(), 1, "{entries:?}");
+    assert!(of(&entries, "asks").is_empty(), "{entries:?}");
+    let known = place.last_question();
+    for text in [question, "Green, please."] {
+        assert!(known.contains(text), "{text} is missing in {known}");
+    }
+    let door = format!("cat /workspace/{}/door", id(&session));
+    assert_eq!(place.home.inside(&sandbox, &door).await, "green");
+}
+
+/// Two sessions of Riley's in one sandbox: one works without asking, and the other one asks.
+struct Both<'a> {
+    place: &'a Place,
+    sandbox: String,
+    free: String,
+    asking: String,
+}
+
+impl<'a> Both<'a> {
+    async fn new(place: &'a Place) -> Self {
+        let sandbox = place.home.set_up_machine().await;
+        let start = async || {
+            let first = json!({ "withoutAsking": false });
+            let session = place.start_in(&sandbox, "say: Ready", first).await;
+            turn(place, &session, 0).await;
+            session
+        };
+        let (free, asking) = (start().await, start().await);
+        place.home.riley.lets_it_work(&free, true).await;
+        Self {
+            place,
+            sandbox,
+            free,
+            asking,
+        }
+    }
+
+    /// How new sessions of Riley's work, which counts for neither of these.
+    async fn new_ones_ask(&self, ask: bool) {
+        let want = json!({ "withoutAsking": !ask, "read": [] });
+        let told = self.place.home.riley.post("/new-sessions", want).await;
+        assert_eq!(done(told).await["unread"], json!([]));
+    }
+
+    async fn has(&self, session: &str, file: &str) -> bool {
+        let look = format!("ls /workspace/{}", id(session));
+        let all = self.place.home.inside(&self.sandbox, &look).await;
+        all.lines().any(|name| name == file)
+    }
+
+    /// Has each make a file, and checks that it works as before.
+    async fn work_as_before(&self, file: &str) {
+        let (place, riley) = (self.place, &self.place.home.riley);
+        let work = format!("shell: touch {file}\nsay: Done");
+        let after = latest_in(place, &self.free).await;
+        place.prompt(&self.free, &work).await;
+        let entries = turn(place, &self.free, after).await;
+        assert!(of(&entries, "asks").is_empty(), "{entries:?}");
+        assert_eq!(of(&entries, "unasked").len(), 1, "{entries:?}");
+        assert!(self.has(&self.free, file).await);
+        assert_eq!(riley.json(&self.free).await["withoutAsking"], true);
+
+        let after = latest_in(place, &self.asking).await;
+        place.prompt(&self.asking, &work).await;
+        let question = asks(place, &self.asking, after).await;
+        // Longer than an answer of the server would take.
+        sleep(Duration::from_secs(3)).await;
+        let shown = riley.json(&self.asking).await;
+        assert_eq!(shown["state"], "asking", "{shown}");
+        assert_eq!(shown["withoutAsking"], false, "{shown}");
+        assert!(!self.has(&self.asking, file).await);
+        allow(place, &self.asking, &question).await;
+        let entries = turn(place, &self.asking, after).await;
+        assert!(of(&entries, "unasked").is_empty(), "{entries:?}");
+        assert!(self.has(&self.asking, file).await);
+    }
+
+    /// Neither of them ever changed, apart from what Riley chose at the start.
+    async fn never_changed(&self) {
+        for (session, times) in [(&self.free, 1), (&self.asking, 0)] {
+            let all = until(self.place, session, 0, |all| !of(all, "ready").is_empty()).await;
+            assert_eq!(of(&all, "without-asking").len(), times, "{all:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn sessions_work_as_before_after_their_daemon_restarts() {
+    let place = Place::new().await;
+    let both = Both::new(&place).await;
+    for (ask, file) in [(true, "one"), (false, "two")] {
+        both.new_ones_ask(ask).await;
+        // It ends while one works, and while the other one asks.
+        let lost = format!("lost-{file}");
+        let after = latest_in(&place, &both.free).await;
+        let work = format!("shell: touch began-{file}; sleep 4242");
+        place.prompt(&both.free, &work).await;
+        until(&place, &both.free, after, |all| {
+            !of(all, "unasked").is_empty()
+        })
+        .await;
+        let after = latest_in(&place, &both.asking).await;
+        let work = format!("shell: touch {lost}\nsay: Never");
+        place.prompt(&both.asking, &work).await;
+        asks(&place, &both.asking, after).await;
+        docker(&["kill", &place.daemon().await]).await;
+        for session in [&both.free, &both.asking] {
+            stopped_because(&place, session).await;
+        }
+        both.work_as_before(file).await;
+        assert!(!both.has(&both.asking, &lost).await);
+    }
+    both.never_changed().await;
+}
+
+#[tokio::test]
+async fn sessions_work_as_before_after_their_sandbox_slept() {
+    let place = Place::sleepy().await;
+    let both = Both::new(&place).await;
+    for (ask, file) in [(true, "one"), (false, "two")] {
+        both.new_ones_ask(ask).await;
+        place.falls_asleep(&both.sandbox).await;
+        place.home.wait_until_ended(&both.sandbox).await;
+        place.puts_daemon_to_sleep().await;
+        both.work_as_before(file).await;
+    }
+    both.never_changed().await;
+}
+
+#[tokio::test]
+async fn sessions_work_as_before_after_an_update_and_the_way_back() {
+    let (own, newer) = (Program::own(), Program::newer());
+    let place = Place::with_both("", &[], &[(PROGRAM, newer.file())]).await;
+    let (alex, host) = (&place.home.alex, &place.home.host);
+    let both = Both::new(&place).await;
+    is_ready(alex, host).await;
+
+    both.new_ones_ask(true).await;
+    update(alex).await;
+    is_updated(alex, host).await;
+    both.work_as_before("one").await;
+    all_run(&place.home.database, host, &newer).await;
+
+    both.new_ones_ask(false).await;
+    go_back(alex).await;
+    is_back(alex, host).await;
+    both.work_as_before("two").await;
+    all_run(&place.home.database, host, &own).await;
+    both.never_changed().await;
+}
+
+/// Claude and ChatGPT plans have the same in their own tests.
+#[tokio::test]
+async fn an_agent_with_a_shared_model_works_without_asking_until_that_is_undone() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let tower = place.model_server(&place.service).await;
+    let coder = place.publish(&tower, "Coder", true).await;
+    let sandbox = place.home.set_up_machine().await;
+    let model = json!({ "aiConnectionId": place.shared().await, "model": coder.id() });
+    let work = "subagent: shell: touch b; say: Helped\nshell: touch a\nsay: Done";
+    let session = place.start_in(&sandbox, work, model).await;
+    until(&place, &session, 0, |all| of(all, "asks").len() == 2).await;
+    riley.lets_it_work(&session, true).await;
+    let entries = until(&place, &session, 0, |all| {
+        of(all, "settled").len() == 2 && !of(all, "ended").is_empty()
+    });
+    for settled in of(&entries.await, "settled") {
+        assert_eq!(settled["bySetting"], true, "{settled}");
+    }
+    place.until_asked(&session, "</background-result>").await;
+    place.wait_for_state(&session, "idle").await;
+
+    let after = latest_in(&place, &session).await;
+    place.prompt(&session, "shell: touch c\nsay: Done").await;
+    let entries = turn(&place, &session, after).await;
+    assert!(of(&entries, "asks").is_empty(), "{entries:?}");
+    assert_eq!(of(&entries, "unasked").len(), 1, "{entries:?}");
+    let look = format!("ls /workspace/{}", id(&session));
+    let made = async || place.home.inside(&sandbox, &look).await;
+    assert_eq!(made().await, "a\nb\nc");
+
+    riley.lets_it_work(&session, false).await;
+    let after = latest_in(&place, &session).await;
+    place.prompt(&session, "shell: touch d\nsay: Done").await;
+    asks(&place, &session, after).await;
+    assert_eq!(made().await, "a\nb\nc");
 }

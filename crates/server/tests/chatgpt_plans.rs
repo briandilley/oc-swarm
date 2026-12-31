@@ -773,6 +773,48 @@ async fn an_agent_asks_first_stops_and_goes_on_after_a_restart() {
     assert_eq!(seen["open"], json!(["riley"]));
 }
 
+/// Whether agents ask doesn't depend on what they work with.
+#[tokio::test]
+async fn an_agent_with_a_chatgpt_plan_works_without_asking_until_that_is_undone() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let (plan, _) = place.sign_in(riley, "Mine", "riley").await;
+    let make = |name: &str| {
+        let input = json!({ "command": format!("touch {name}") });
+        format!("tool: shell {input}")
+    };
+    let count = |all: &[Value], kind: &str| all.iter().filter(|one| one["type"] == kind).count();
+    let session = place.start(riley, &plan, &make("one")).await;
+    let is_question = |entry: &Value| entry["type"] == "asks";
+    place
+        .until(riley, &session, "a question", is_question)
+        .await;
+    let shown = riley.json(&session).await;
+    let sandbox = format!("/sandboxes/{}", shown["sandboxId"].as_str().unwrap());
+    let made = async || place.home.inside(&sandbox, "ls").await;
+    assert_eq!(made().await, "");
+
+    // It goes on with what it asked, and then doesn't ask any more.
+    riley.lets_it_work(&session, true).await;
+    place.hears(riley, &session, "touch one").await;
+    assert_eq!(made().await, "one");
+    place.prompt(riley, &session, &make("two")).await;
+    let entries = place.hears(riley, &session, "touch two").await;
+    assert_eq!(made().await, "one\ntwo");
+    let counts = ["asks", "settled", "unasked"].map(|kind| count(&entries, kind));
+    assert_eq!(counts, [1, 1, 1], "{entries:?}");
+    let settled = entries.iter().find(|one| one["type"] == "settled");
+    assert_eq!(settled.unwrap()["bySetting"], true);
+
+    riley.lets_it_work(&session, false).await;
+    place.prompt(riley, &session, &make("three")).await;
+    let first = entries.iter().find(|one| is_question(one)).unwrap();
+    let is_new = |entry: &Value| is_question(entry) && entry["id"] != first["id"];
+    let question = place.until(riley, &session, "another question", is_new);
+    question.await;
+    assert_eq!(made().await, "one\ntwo");
+}
+
 /// With each renewal, OpenAI ends the login before. So whoever stops the daemon has to wait for the
 /// new one.
 #[tokio::test]

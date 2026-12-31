@@ -3725,6 +3725,82 @@ test("Alex lets an agent work without asking, from its question or with a key, a
   await terminal.enter()
   await session.ends(/It ran too$/)
   assert.equal(await works(), true)
+
+  // So does the command, for this session and not for new ones.
+  await terminal.type("\x15")
+  await terminal.hides("Half a prompt")
+  const byCommand = async (key: string) => {
+    await terminal.command("/swarm-without-asking")
+    await terminal.shows("How should this agent work?")
+    await terminal.type(key)
+    await terminal.enter()
+    await terminal.hides("How should this agent work?")
+  }
+  await byCommand("\x1b[A")
+  await terminal.hides("Works without asking")
+  assert.equal(await works(), false)
+  await session.send("$ echo four\nIt asked")
+  await session.form()
+  await terminal.shows("echo four")
+  await byCommand("\x1b[B")
+  await session.ends(/It asked$/)
+  assert.equal(await works(), true)
+  assert.equal((await alex("GET", "/new-sessions")).withoutAsking, false)
+
+  // The list says it next to this one, and not once it asks again.
+  swarm.database(`UPDATE sessions SET title = 'Asks nobody' WHERE id = '${remote}'`)
+  await terminal.command("/swarm-list")
+  await terminal.shows(/Asks nobody [^●]*● Ready · Linux containers · without asking/)
+  await terminal.capture("list-without-asking")
+  await alex("POST", `/sessions/${remote}/without-asking`, { withoutAsking: false, read: [] })
+  await terminal.shows(/Asks nobody [^●]*● Ready · Linux containers(?! · without asking)/)
+  await terminal.close()
+})
+
+test("a normal session says where its agent began to work without asking, and where that ended", async () => {
+  const session = await onMachine()
+  await session.send("$ echo one\nIt ran")
+  await allow(session)
+  await session.ends(/It ran$/)
+  const remote = await session.remote()
+  const work = async (withoutAsking: boolean) => {
+    const choose = (read: object[]) => alex("POST", `/sessions/${remote}/without-asking`, { withoutAsking, read })
+    const { unread } = await choose([])
+    if (unread.length) assert.deepEqual((await choose(unread)).unread, [])
+  }
+  const [begins, ends] = [
+    "From now on, the agent works without asking. You chose that.",
+    "From now on, the agent asks before each command. You chose that.",
+  ]
+
+  // Between two turns, it stands above the first command that it counts for.
+  await work(true)
+  await session.send("$ echo two\n$ echo three\nBoth ran")
+  await session.ends(`Agent: ${begins} | [shell two\n] | [shell three\n] | Both ran`)
+  await work(false)
+  await session.send("$ echo four\nIt asked")
+  await allow(session)
+  await session.ends(`Agent: ${ends} | [shell four\n] | It asked`)
+
+  // While the agent asks, it stands below what it allowed.
+  await session.send("$ echo five\n$ echo six\nAll of it")
+  await session.form()
+  await work(true)
+  await session.ends(`Agent: [shell five\n] | ${begins} | [shell six\n] | All of it`)
+
+  // The same if the next prompt comes from a browser.
+  await work(false)
+  await alex("POST", `/sessions/${remote}/prompts`, { text: "$ echo seven\nFrom elsewhere" })
+  await allow(session)
+  const lines = await session.ends(`Agent: ${ends} | [shell seven\n] | From elsewhere`)
+  assert.equal(lines.join("\n").split("From now on").length, 5, lines.join("\n"))
+
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  // It folds commands together, and never across one of these lines.
+  await terminal.shows(
+    /\+ 1 command From now on, the agent works without asking\. You chose that\. \+ 1 command All of it .*From now on, the agent asks before each command\. You chose that\. \+ 1 command From elsewhere/,
+  )
+  await terminal.capture("native-where-without-asking")
   await terminal.close()
 })
 
@@ -3755,7 +3831,8 @@ test("a device from before changes the default once Alex approved it again, and 
   assert.equal((await alex("GET", "/new-sessions")).withoutAsking, true)
   const session = await onMachine()
   await session.send("$ echo alone\nNobody asked")
-  await session.ends(/Nobody asked$/)
+  // A session that starts like this says so first.
+  await session.ends(/^Agent: From now on, the agent works without asking\. You chose that for all new sessions\. \| \[shell alone\n\] \| Nobody asked$/)
   await alex("POST", "/new-sessions", { withoutAsking: false })
   await terminal.close()
 })

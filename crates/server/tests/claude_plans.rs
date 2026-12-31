@@ -550,6 +550,51 @@ fn of<'a>(entries: &'a [Value], kind: &str) -> Vec<&'a Value> {
     entries.filter(|entry| entry["type"] == kind).collect()
 }
 
+/// Whether agents ask doesn't depend on what they work with.
+#[tokio::test]
+async fn an_agent_with_a_claude_plan_works_without_asking_until_that_is_undone() {
+    let (place, plan) = Place::signed_in().await;
+    let riley = &place.home.riley;
+    let make = |name: &str| {
+        let input = json!({ "command": format!("touch {name}") });
+        format!("claude: TOOL shell {input}")
+    };
+    let session = place.start(&plan, &make("one")).await;
+    let asked = |count: usize| move |all: &[Value]| of(all, "asks").len() == count;
+    place.until(&session, asked(1)).await;
+    let shown = riley.json(&session).await;
+    let sandbox = format!("/sandboxes/{}", shown["sandboxId"].as_str().unwrap());
+    let made = async || place.home.inside(&sandbox, "ls").await;
+    assert_eq!(made().await, "");
+
+    // It goes on with what it asked, and then doesn't ask any more. Its subagents don't either.
+    riley.lets_it_work(&session, true).await;
+    place.said(&session, 1).await;
+    assert_eq!(made().await, "one");
+    place.prompt(&session, &make("two")).await;
+    place.said(&session, 2).await;
+    assert_eq!(made().await, "one\ntwo");
+    let subagent = json!({
+        "agent": "general", "description": "Helps", "prompt": make("three")
+    });
+    let subagent = format!("claude: TOOL subagent {subagent}");
+    place.prompt(&session, &subagent).await;
+    place.hears(&session, "</background-result>").await;
+    assert_eq!(made().await, "one\nthree\ntwo");
+    let entries = place.until(&session, |all| of(all, "unasked").len() == 2);
+    let entries = entries.await;
+    assert_eq!(of(&entries, "asks").len(), 1, "{entries:?}");
+    assert_eq!(of(&entries, "settled")[0]["bySetting"], true);
+    let by = of(&entries, "unasked").into_iter();
+    let by: Vec<_> = by.map(|one| one["subagent"] == true).collect();
+    assert_eq!(by, [false, true]);
+
+    riley.lets_it_work(&session, false).await;
+    place.prompt(&session, &make("four")).await;
+    place.until(&session, asked(2)).await;
+    assert_eq!(made().await, "one\nthree\ntwo");
+}
+
 /// How many Claude Codes work on a conversation in the daemon.
 const RUNNING: &str = "ps -o args | grep -c '[.]swarm-claude/claude.*--session-id\\|[.]swarm-claude/claude.*--resume'; true";
 /// How many copies of conversations Claude Code has.

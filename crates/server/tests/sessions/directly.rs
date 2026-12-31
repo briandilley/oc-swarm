@@ -158,6 +158,25 @@ async fn an_agent_works_directly_on_the_host_until_alex_turns_that_off() {
     );
     assert_eq!(home.container(&sandbox).await, "");
 
+    // Riley reads what it means there before the agent works without asking.
+    let path = format!("{session}/without-asking");
+    let told = json!({ "withoutAsking": true, "read": [] });
+    let told = done(riley.post(&path, told).await).await;
+    let unread = told["unread"].as_array().unwrap().iter();
+    let parts: Vec<_> = unread.map(|one| one["part"].as_str().unwrap()).collect();
+    assert_eq!(parts, ["general", "network", "direct"], "{told}");
+    riley.lets_it_work(&session, true).await;
+    let after = last_number(&first);
+    place
+        .prompt(&session, "shell: touch unasked.txt\nsay: Done")
+        .await;
+    let entries = turn(&place, &session, after).await;
+    assert!(of(&entries, "asks").is_empty(), "{entries:?}");
+    assert_eq!(of(&entries, "unasked").len(), 1, "{entries:?}");
+    let first = entries;
+    home.inside(&sandbox, "rm unasked.txt").await;
+    riley.lets_it_work(&session, false).await;
+
     // Alex has one there too. Neither the server's things nor Alex's can be read from Riley's.
     let own = person(alex, "alex").await;
     set_access(alex, &home.settings, &own, true).await;

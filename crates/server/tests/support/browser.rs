@@ -110,6 +110,25 @@ impl Browser {
         request.send().await.unwrap()
     }
 
+    /// Chooses whether a session works without asking, after reading all that this means.
+    pub async fn lets_it_work(&self, session: &str, without_asking: bool) {
+        let path = format!("{session}/without-asking");
+        let choose = async |read: &[Value]| {
+            let body = json!({ "withoutAsking": without_asking, "read": read });
+            let told = done(self.post(&path, body).await).await;
+            let unread = told["unread"].as_array().unwrap().iter();
+            unread
+                .map(|one| json!({ "part": one["part"], "version": one["version"] }))
+                .collect::<Vec<_>>()
+        };
+        let unread = choose(&[]).await;
+        if !unread.is_empty() {
+            assert_eq!(choose(&unread).await, [] as [Value; 0]);
+        }
+        let shown = self.json(session).await;
+        assert_eq!(shown["withoutAsking"], without_asking, "{shown}");
+    }
+
     /// Reloads something until it is as expected.
     pub async fn wait_for(&self, path: &str, expected: impl Fn(&Value) -> bool) -> Value {
         self.wait_within(30, path, expected).await

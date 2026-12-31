@@ -180,7 +180,8 @@ a machine that runs agents directly on the computer. Only a [plan for several ag
 your computer and from other people's work, as before.
 
 **You always see which agents don't ask.** The line above the prompt says **Works without asking**, `/swarm-list` says **without asking**,
-and `/swarm-details` says **Runs them without asking**. The session's page in your browser has every command that ran that way, also those of subagents.
+and `/swarm-details` says **Runs them without asking**. The conversation says where this began and where it ended. The session's web page, whose
+address `/swarm-details` shows, marks each command that ran that way with **Ran without asking**, also those of subagents.
 
 **An agent that asks can work next to one that doesn't.** All your sessions share one sandbox on a machine, unless you start one with a
 new sandbox. So the one that doesn't ask can change a file that the other one runs.
