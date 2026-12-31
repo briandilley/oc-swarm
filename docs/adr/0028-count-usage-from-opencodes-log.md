@@ -33,7 +33,7 @@ again, and it also works for sessions from before this.
   aren't billed for tokens, so they have no cost here either.
 - Days begin in one time zone for the whole server. `./deploy/start` takes it from the computer.
 - A person controls their own daemon, so they could fake their own numbers. Nothing may be
-  limited by them. The server checks that a daemon only counts for its own person's sessions, and
+  limited by them, except for the [bot in Slack](0082-usage-limits-the-bot-in-slack.md), whose daemon belongs to nobody. The server checks that a daemon only counts for its own person's sessions, and
   limits how much it says at once, how often it is asked, and how many rows a session can fill.
 - Deleting a session adds its numbers to the person's totals, without anything that points to it.
   Deleting a person deletes theirs. Before the daemon deletes its part, it says what it hadn't

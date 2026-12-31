@@ -813,7 +813,10 @@ the tables:
 - `threads.rs` follows the history and posts answers.
 - `questions.rs` decides which commands someone has to allow, asks the thread, and answers with the first click. `slack_questions` has the messages of what waits.
 - `code.rs` has the bot's app at GitHub, the tools `open_repository` and `pull_request`, and what `git` in the bot's sandboxes may do.
-- `watch.rs` ends work in channels that are off or have a guest, and allows what needs nobody. That asks nothing of Slack, so it goes on while Slack is slow.
+- `limits.rs` has the daily limits and the settings of single channels. `slack_settings` has those, also of channels that are off. The view `slack_rules` says what counts in each channel, and `slack_today` what it used. `slack_spent` keeps the
+  tokens of deleted sessions and which warnings a channel heard.
+- `files.rs` fetches what people attach, and gives it to the next prompt like any [file of a prompt](adr/0032-files-of-a-prompt-wait-on-the-server.md).
+- `watch.rs` ends work in channels that are off, have a guest or used up their tokens, and allows what needs nobody. That asks nothing of Slack, so it goes on while Slack is slow.
   Another loop there looks who is in a channel after someone joined, and deletes sandboxes that nobody used for 7 days.
 
 All of them read the tables again every few seconds. So a restart loses nothing, and what the loops tell each other in memory only makes them faster.
@@ -843,7 +846,7 @@ sequenceDiagram
 The way of `git` is the one of [shared models](#how-models-are-shared), so workers needed no change. The worker says which sandbox asks, and a host can only do that for its own.
 
 See [ADR 0079](adr/0079-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md), for the questions [ADR 0080](adr/0080-people-in-slack-answer-what-its-agents-ask.md), and
-for repositories [ADR 0081](adr/0081-the-server-passes-on-git-for-the-bot-in-slack.md).
+for repositories [ADR 0081](adr/0081-the-server-passes-on-git-for-the-bot-in-slack.md), and for limits [ADR 0082](adr/0082-usage-limits-the-bot-in-slack.md).
 
 ## How a preview travels
 
@@ -1169,6 +1172,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [A bot in Slack is a user that nobody signs in as](adr/0079-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md)
 - [People in Slack answer what its agents ask](adr/0080-people-in-slack-answer-what-its-agents-ask.md)
 - [The server passes on Git for the bot in Slack](adr/0081-the-server-passes-on-git-for-the-bot-in-slack.md)
+- [Usage limits the bot in Slack](adr/0082-usage-limits-the-bot-in-slack.md)
 - [Hosts fetch the agent daemon from the server](adr/0055-hosts-fetch-the-agent-daemon-from-the-server.md)
 - [An agent daemon changes when nobody's work is lost](adr/0059-an-agent-daemon-changes-when-nobodys-work-is-lost.md)
 - [Other OpenCode versions are built beside the server, without a network](adr/0062-other-opencode-versions-are-built-beside-the-server.md)

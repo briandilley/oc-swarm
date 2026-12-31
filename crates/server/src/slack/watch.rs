@@ -9,6 +9,7 @@ use uuid::Uuid;
 use super::{
     SlackBot,
     client::Failure,
+    limits::USED_UP,
     note,
     threads::{news, warn},
 };
@@ -48,12 +49,19 @@ impl SlackBot {
     /// there each time, so it also finds what only began while someone closed the channel.
     async fn stop_where_closed(&self) -> anyhow::Result<()> {
         let working: Vec<(Uuid, String)> = sqlx::query_as(
-            "SELECT session_id, why FROM closed_slack_threads
+            "SELECT session_id, why FROM (
+                 SELECT session_id, why FROM closed_slack_threads
+                 UNION ALL
+                 -- What it already wrote may still be shown, so these aren't closed.
+                 SELECT session_id, 'Stopped, because ' || $1
+                 FROM slack_threads JOIN slack_today USING (channel)
+                 WHERE tokens >= daily_tokens AND session_id IS NOT NULL) x
              WHERE EXISTS (SELECT 1 FROM sessions s WHERE s.id = session_id
                  AND NOT lost AND NOT stopping
                  AND (working OR helping OR waits_since IS NOT NULL
                      OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)))",
         )
+        .bind(USED_UP)
         .fetch_all(&self.pool)
         .await?;
         for (session, why) in working {
@@ -70,6 +78,9 @@ impl SlackBot {
         loop {
             if let Err(error) = self.look_who_joined().await {
                 warn(&error, "can't look who is in a channel in Slack yet");
+            }
+            if let Err(error) = self.warn_of_limits().await {
+                warn(&error, "can't warn of a limit in Slack");
             }
             if cleaned.is_none_or(|at| at.elapsed() > CLEAN_EVERY) {
                 if let Err(error) = self.clean_up().await {

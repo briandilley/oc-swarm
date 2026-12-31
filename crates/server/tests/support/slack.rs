@@ -61,6 +61,8 @@ struct Kept {
     is_revoked: bool,
     /// What only one person saw, and who.
     whispers: Vec<(String, String)>,
+    /// What people uploaded, by name.
+    files: HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -87,6 +89,7 @@ impl Slack {
         }));
         let app = Router::new()
             .route("/api/{method}", any(answer))
+            .route("/files/{name}", get(file))
             .route("/socket", get(connect))
             .with_state(kept.clone());
         let mut tasks = JoinSet::new();
@@ -104,17 +107,44 @@ impl Slack {
 
     /// Someone writes something. Returns its time.
     pub fn write(&self, by: &str, channel: &str, thread: Option<&str>, text: &str) -> String {
+        self.attach(by, channel, thread, text, &[])
+    }
+
+    /// The same with files.
+    pub fn attach(
+        &self,
+        by: &str,
+        channel: &str,
+        thread: Option<&str>,
+        text: &str,
+        files: &[Value],
+    ) -> String {
         let mut kept = self.lock();
         let at = kept.now();
         let mut message = json!({ "type": "message", "user": by, "text": text, "ts": at });
         if let Some(thread) = thread {
             message["thread_ts"] = thread.into();
         }
+        if !files.is_empty() {
+            message["subtype"] = "file_share".into();
+            message["files"] = files.into();
+        }
         let key = (channel.to_owned(), at.clone());
         kept.messages.insert(key, message);
         drop(kept);
         self.tell(channel, &at);
         at
+    }
+
+    /// Someone uploads a file. Returns it as messages have it.
+    pub fn upload(&self, name: &str, contents: &str) -> Value {
+        let mut kept = self.lock();
+        let address = format!("http://{}/files/{name}", kept.address);
+        kept.files.insert(name.into(), contents.into());
+        json!({
+            "id": "F1", "name": name, "mode": "hosted", "size": contents.len(),
+            "url_private_download": address,
+        })
     }
 
     /// Slack says that something was written, which it may do more than once.
@@ -333,6 +363,21 @@ fn user(id: &str) -> Value {
         "id": id, "name": id.to_lowercase(), "is_bot": id == BOT, "is_restricted": id == GUEST,
         "profile": { "display_name": id.trim_start_matches('U'), "real_name": "" },
     })
+}
+
+async fn file(
+    State(kept): Shared,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Result<String, StatusCode> {
+    if headers["authorization"] != format!("Bearer {BOT_TOKEN}") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if name.starts_with("broken") {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    let kept = kept.lock().unwrap();
+    kept.files.get(&name).cloned().ok_or(StatusCode::NOT_FOUND)
 }
 
 async fn answer(

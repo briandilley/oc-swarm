@@ -402,6 +402,9 @@ impl SlackBot {
         if self.slack.holds_off(&bot.token) {
             return Ok(());
         }
+        sqlx::query("DELETE FROM slack_spent WHERE day < now() - interval '7 days'")
+            .execute(&self.pool)
+            .await?;
         let threads: Vec<Place> = sqlx::query_as(
             "SELECT channel, thread FROM slack_threads WHERE session_id IS NOT NULL
                  AND used_at < now() - make_interval(days => $1 - 1)",

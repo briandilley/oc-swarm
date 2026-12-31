@@ -3,6 +3,8 @@
 
 pub mod client;
 pub mod code;
+mod files;
+pub mod limits;
 mod messages;
 pub mod questions;
 mod socket;
@@ -27,6 +29,7 @@ use crate::{
     hosts::{Hosts, Machine, NetworkKind, Saved, deleted_sandboxes},
     identity::SignedIn,
     limits::Share,
+    prompt_files::PromptFiles,
     sessions::Sessions,
     vault::{Secret, Vault},
 };
@@ -44,6 +47,8 @@ const SHARE: Share = Share {
 };
 
 const MOST_AT_ONCE: usize = 20;
+/// Anyone can only send so many files at once, and so can the bot.
+const MOST_UPLOADS: usize = 3;
 
 const NOT_CONNECTED: &str = "Connect the bot to Slack first.";
 
@@ -56,6 +61,7 @@ pub struct Parts {
     access: Access,
     sessions: Sessions,
     git: GitConnections,
+    files: PromptFiles,
     slack: Slack,
     /// At GitHub, for the bot.
     logins: Mutex<code::Logins>,
@@ -74,6 +80,8 @@ pub struct Parts {
     closed: Notify,
     /// How many threads get their messages handled at once.
     room: Arc<Semaphore>,
+    /// How many files come from Slack at once.
+    fetching: Semaphore,
     /// What each message about an agent says right now, and since when.
     said: Mutex<HashMap<Place, (String, Instant)>>,
     turns: Mutex<HashMap<Place, Arc<Turn<()>>>>,
@@ -132,6 +140,8 @@ pub struct Shown {
     rules: Rules,
     /// What it may do in repositories.
     code: Code,
+    /// What each channel may use in a day. Missing if there is no limit.
+    daily_tokens: Option<i64>,
     #[sqlx(skip)]
     github: Option<code::App>,
     #[sqlx(skip)]
@@ -149,6 +159,8 @@ pub struct ChannelOn {
     name: String,
     #[sqlx(skip)]
     repositories: Vec<code::Chosen>,
+    #[sqlx(skip)]
+    chosen: Option<limits::Chosen>,
 }
 
 /// One that the bot is in, to choose from.
@@ -201,6 +213,7 @@ impl SlackBot {
         access: Access,
         sessions: Sessions,
         git: GitConnections,
+        files: PromptFiles,
     ) -> anyhow::Result<Self> {
         Ok(Self(Arc::new(Parts {
             pool,
@@ -208,6 +221,7 @@ impl SlackBot {
             access,
             sessions,
             git,
+            files,
             slack: Slack::new()?,
             logins: Mutex::default(),
             state: Mutex::default(),
@@ -218,6 +232,7 @@ impl SlackBot {
             clicks: Turn::default(),
             closed: Notify::new(),
             room: Arc::new(Semaphore::new(MOST_AT_ONCE)),
+            fetching: Semaphore::new(MOST_UPLOADS),
             said: Mutex::default(),
             turns: Mutex::default(),
         })))
@@ -284,7 +299,7 @@ impl SlackBot {
     pub async fn show(&self) -> anyhow::Result<Option<Shown>> {
         let shown: Option<Shown> = sqlx::query_as(
             "SELECT user_id, team_name, machine_id, ai_connection_id, model,
-                 commands, allowed_commands, work_for, allow_for, code,
+                 commands, allowed_commands, work_for, allow_for, code, daily_tokens,
                  app_token IS NOT NULL AND bot_token IS NOT NULL AS has_tokens
              FROM slack_bot",
         )
@@ -301,6 +316,9 @@ impl SlackBot {
             if let Some(channel) = channels.find(|channel| channel.id == one.channel) {
                 channel.repositories.push(one);
             }
+        }
+        for channel in &mut shown.channels {
+            channel.chosen = self.chosen_in(&channel.id).await?;
         }
         shown.github = self.show_github().await?;
         shown.state = {
@@ -478,6 +496,8 @@ impl SlackBot {
             "DELETE FROM slack_questions",
             "DELETE FROM slack_threads",
             "DELETE FROM slack_channels",
+            "DELETE FROM slack_settings",
+            "DELETE FROM slack_spent",
         ] {
             sqlx::query(query).execute(&mut *change).await?;
         }
@@ -693,10 +713,15 @@ impl SlackBot {
             .await
     }
 
-    async fn work(&self) -> sqlx::Result<Option<Work>> {
-        sqlx::query_as("SELECT machine_id, ai_connection_id, model FROM slack_bot")
-            .fetch_optional(&self.pool)
-            .await
+    /// What it works with in a channel.
+    async fn work_in(&self, channel: &str) -> sqlx::Result<Option<Work>> {
+        sqlx::query_as(
+            "SELECT machine_id, r.ai_connection_id, r.model FROM slack_rules r, slack_bot
+             WHERE channel = $1",
+        )
+        .bind(channel)
+        .fetch_optional(&self.pool)
+        .await
     }
 }
 

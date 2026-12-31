@@ -28,6 +28,7 @@ use crate::{
     slack::{
         ChannelToChoose, MachineToChoose, Shown, SlackBot, Tokens,
         code::{Code, Reach},
+        limits::Settings,
         questions::{Commands, PersonToChoose},
     },
     token::Token,
@@ -49,6 +50,11 @@ pub fn router() -> Router<App> {
         .route("/slack-bot/commands", put(choose_commands))
         .route("/slack-bot/people", get(people).put(choose_people))
         .route("/slack-bot/code", put(choose_code))
+        .route("/slack-bot/limit", put(choose_limit))
+        .route(
+            "/slack-bot/channels/{channel}/settings",
+            put(choose_settings),
+        )
         .route(
             "/slack-bot/github",
             post(begin_github).delete(disconnect_github),
@@ -83,7 +89,7 @@ fn manifest() -> Value {
         "features": { "bot_user": { "display_name": "swarm", "always_online": true } },
         "oauth_config": { "scopes": { "bot": [
             "channels:history", "channels:read", "chat:write", "groups:history", "groups:read",
-            "users:read",
+            "files:read", "users:read",
         ] } },
         "settings": {
             "event_subscriptions": { "bot_events": [
@@ -179,15 +185,22 @@ struct ChosenModel {
     model: String,
 }
 
+impl ChosenModel {
+    fn name(&self) -> Result<&str, Problem> {
+        let model = self.model.trim();
+        if model.is_empty() || model.len() > LONGEST_MODEL {
+            return Err(Problem::mistake("Choose a model."));
+        }
+        Ok(model)
+    }
+}
+
 async fn choose_model(
     State(slack): State<SlackBot>,
     Administrator(by): Administrator,
     Body(chosen): Body<ChosenModel>,
 ) -> Result<StatusCode, Problem> {
-    let model = chosen.model.trim();
-    if model.is_empty() || model.len() > LONGEST_MODEL {
-        return Err(Problem::mistake("Choose a model."));
-    }
+    let model = chosen.name()?;
     let connection = chosen.ai_connection_id;
     let saved = slack.choose_model(&by, connection, model).await?;
     saved.or_problem("model", "")
@@ -322,6 +335,43 @@ async fn choose_code(
 ) -> Result<StatusCode, Problem> {
     let saved = slack.choose_code(&by, chosen.code).await?;
     saved.or_problem("bot", "")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChosenLimit {
+    /// Missing for no limit.
+    daily_tokens: Option<i64>,
+}
+
+async fn choose_limit(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+    Body(chosen): Body<ChosenLimit>,
+) -> Result<StatusCode, Problem> {
+    let saved = slack.choose_limit(&by, chosen.daily_tokens).await?;
+    saved.or_problem("bot", "")
+}
+
+/// What counts only in a channel. Without them, the bot's do.
+#[derive(Deserialize)]
+struct ChosenInChannel {
+    settings: Option<Settings>,
+    model: Option<ChosenModel>,
+}
+
+async fn choose_settings(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+    Path(channel): Path<String>,
+    Body(chosen): Body<ChosenInChannel>,
+) -> Result<StatusCode, Problem> {
+    let model = match &chosen.model {
+        Some(model) => Some((model.ai_connection_id, model.name()?)),
+        None => None,
+    };
+    let saved = slack.choose_settings(&by, &channel, chosen.settings, model);
+    saved.await?.or_problem("channel", "")
 }
 
 /// Its AI connections are its own, and administrators look after them.
