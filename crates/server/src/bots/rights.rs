@@ -28,9 +28,9 @@ const LOGIN_IS_NEW: Duration = Duration::from_secs(10);
 
 pub(super) const GITHUB_PROBLEM: &str = "GitHub isn't answering right now. Try again shortly.";
 
-/// Logins by bot, repository and what they are for, and since when. The bot has to be a part of it, because each
-/// has an app of its own, which may reach something else.
-pub(super) type Logins = HashMap<(Uuid, i64, May), (Secret, Instant)>;
+/// Logins by bot, app, repository and what they are for, and since when. Another app may reach something else, and the
+/// owner can change it while GitHub is asked for a login.
+pub(super) type Logins = HashMap<(Uuid, String, i64, May), (Secret, Instant)>;
 
 /// What GitHub said that a person may do in a repository, and when. Only what allowed something.
 pub(super) type Rights = HashMap<(Uuid, i64, i64), (Right, Instant)>;
@@ -163,10 +163,11 @@ impl Bots {
         repository: i64,
         may: May,
     ) -> Result<Secret, Failure> {
+        let of = (bot, key.client_id.clone(), repository, may);
         let kept = {
             let mut logins = self.logins();
             logins.retain(|_, (_, since)| since.elapsed() < LOGIN_KEPT_FOR);
-            let kept = logins.get(&(bot, repository, may));
+            let kept = logins.get(&of);
             kept.map(|(login, _)| Secret::new(login.reveal()))
         };
         if let Some(login) = kept {
@@ -178,7 +179,7 @@ impl Bots {
             .bot_login(key, Some((repository, may)))
             .await?;
         let kept = (Secret::new(login.reveal()), Instant::now());
-        self.logins().insert((bot, repository, may), kept);
+        self.logins().insert(of, kept);
         Ok(login)
     }
 
@@ -189,14 +190,9 @@ impl Bots {
 
     /// After GitHub refused one, for example because someone installed the app anew.
     pub(super) fn forget_login(&self, bot: Uuid, repository: i64, may: May) {
-        let mut logins = self.logins();
-        let key = (bot, repository, may);
-        if logins
-            .get(&key)
-            .is_some_and(|(_, since)| since.elapsed() > LOGIN_IS_NEW)
-        {
-            logins.remove(&key);
-        }
+        self.logins().retain(|(of, _, id, what), (_, since)| {
+            (*of, *id, *what) != (bot, repository, may) || since.elapsed() <= LOGIN_IS_NEW
+        });
     }
 
     fn logins(&self) -> MutexGuard<'_, Logins> {

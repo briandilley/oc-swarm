@@ -4,16 +4,18 @@
 use std::{collections::HashSet, sync::MutexGuard, time::Duration};
 
 use serde_json::Value;
+use sqlx::types::Json;
 use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::{
     Bot, Bots,
     code::{Code, NOT_IN_A_THREAD, Work},
+    guests::UNKNOWN,
     lock, note,
     questions::CANT_ANSWER,
     rights::{GITHUB_PROBLEM, Shut},
-    service::{Click, Content, Place, Words},
+    service::{Click, Content, Failure, Place, Words},
     words,
 };
 use crate::{
@@ -61,7 +63,7 @@ struct Found {
 /// Why something isn't merged.
 enum NotMerged {
     Refused(String),
-    /// GitHub has a problem, and wasn't asked to merge yet. Has what to say about that.
+    /// GitHub or the bot's service has a problem, and nothing is merged yet. Has what to say about that.
     NotNow(&'static str),
     /// Its answer got lost, so it may be merged. Has the link.
     Unknown(Words),
@@ -241,8 +243,8 @@ impl Bots {
         work: &Work,
         one: &Mergeable,
     ) -> anyhow::Result<Option<Uuid>> {
-        let before: Option<(Uuid, Option<String>)> = sqlx::query_as(
-            "SELECT id, message FROM bot_merges
+        let before: Option<(Uuid, Option<String>, bool)> = sqlx::query_as(
+            "SELECT id, message, unsaid IS NOT NULL FROM bot_merges
              WHERE bot = $1 AND channel = $2 AND thread = $3 AND repository = $4",
         )
         .bind(place.bot)
@@ -251,12 +253,21 @@ impl Bots {
         .bind(work.repository)
         .fetch_optional(&self.pool)
         .await?;
-        if let Some((id, message)) = before {
+        if let Some((id, message, is_unsaid)) = before {
             let Some(_answering) = self.answering(id) else {
                 return Ok(None);
             };
-            let words = "There is a newer question below.".into();
-            self.end_merge(bot, place, id, message, words).await?;
+            // The thread has to hear first what became of it.
+            if is_unsaid {
+                return Ok(None);
+            }
+            if let Some(message) = message {
+                let content = Content::status("There is a newer question below.".into());
+                let changed = self.of(bot).change(&bot.login, place, &message, &content);
+                if let Err(failure) = changed.await {
+                    note(&failure, "say that there is a newer question");
+                }
+            }
             // Last, so that no question with buttons is forgotten.
             sqlx::query("DELETE FROM bot_merges WHERE id = $1")
                 .bind(id)
@@ -281,31 +292,6 @@ impl Bots {
         .fetch_one(&self.pool)
         .await?;
         Ok(Some(id))
-    }
-
-    /// Takes the buttons from a question, and says how it ended. Returns whether the service took that.
-    async fn end_merge(
-        &self,
-        bot: &Bot,
-        place: &Place,
-        id: Uuid,
-        message: Option<String>,
-        words: Words,
-    ) -> anyhow::Result<bool> {
-        let mut is_said = false;
-        if let Some(message) = message {
-            let content = Content::status(words);
-            let changed = self.of(bot).change(&bot.login, place, &message, &content);
-            match changed.await {
-                Ok(()) => is_said = true,
-                Err(failure) => note(&failure, "say how a question about a merge ended"),
-            }
-        }
-        sqlx::query("UPDATE bot_merges SET message = NULL, answered_at = now() WHERE id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(is_said)
     }
 
     /// A thread's question, if the thread may still have that merged. Otherwise says why not.
@@ -374,7 +360,12 @@ impl Bots {
             Err(why) => return tell(why).await,
         }
         let how = if yes {
-            match self.merge(&place, id, &question).await? {
+            let merged = self.merge(bot, &place, id, &question, by).await;
+            if matches!(merged, Err(_) | Ok(Err(NotMerged::NotNow(_)))) {
+                // Nothing is merged, so the question stays.
+                self.expect_merge(id, None).await?;
+            }
+            match merged? {
                 Ok(what) => what.text(" ").person(by).text(" allowed it."),
                 Err(NotMerged::Refused(why)) => Words::from("Not merged, although ")
                     .person(by)
@@ -384,7 +375,6 @@ impl Bots {
                     .text(" allowed merging ")
                     .then(link)
                     .text(", but GitHub didn't answer. Look there whether it is merged."),
-                // The question stays.
                 Err(NotMerged::NotNow(why)) => return tell(why).await,
             }
         } else {
@@ -392,11 +382,87 @@ impl Bots {
                 .person(by)
                 .text(" decided that.")
         };
-        let ended = self.end_merge(bot, &place, id, question.message, how.clone());
-        if !ended.await? {
-            // Everyone has to hear of a merge.
-            self.insist(bot, &place, how).await;
+        // Before the thread hears it, or a restart in between could keep it from that.
+        sqlx::query("UPDATE bot_merges SET answered_at = now(), unsaid = $2 WHERE id = $1")
+            .bind(id)
+            .bind(Json(&how))
+            .execute(&self.pool)
+            .await?;
+        self.say_merge(bot, &place, id, question.message, how).await
+    }
+
+    /// Notes what a thread hears of a merge if nothing else is noted later.
+    async fn expect_merge(&self, id: Uuid, words: Option<&Words>) -> sqlx::Result<()> {
+        sqlx::query("UPDATE bot_merges SET unsaid = $2 WHERE id = $1")
+            .bind(id)
+            .bind(words.map(Json))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Says in a thread what became of merges, where that didn't work at once.
+    pub(super) async fn say_merges(&self, bot: &Bot, place: &Place) -> anyhow::Result<()> {
+        let all: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM bot_merges
+             WHERE bot = $1 AND channel = $2 AND thread = $3 AND unsaid IS NOT NULL",
+        )
+        .bind(place.bot)
+        .bind(&place.channel)
+        .bind(&place.thread)
+        .fetch_all(&self.pool)
+        .await?;
+        for id in all {
+            // Whoever answers it says it too.
+            let Some(_answering) = self.answering(id) else {
+                continue;
+            };
+            // They may just have been done with that.
+            let unsaid: Option<(Option<String>, Json<Words>)> = sqlx::query_as(
+                "SELECT message, unsaid FROM bot_merges WHERE id = $1 AND unsaid IS NOT NULL",
+            )
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some((message, words)) = unsaid {
+                self.say_merge(bot, place, id, message, words.0).await?;
+            }
         }
+        Ok(())
+    }
+
+    /// Takes the buttons from a question, and says there how it ended. Everyone has to hear of a merge, so if the
+    /// message can't be changed, this writes a new one. After an error, it is tried again later.
+    async fn say_merge(
+        &self,
+        bot: &Bot,
+        place: &Place,
+        id: Uuid,
+        message: Option<String>,
+        words: Words,
+    ) -> anyhow::Result<()> {
+        let content = Content::status(words);
+        let is_said = match message {
+            Some(message) => self.changes(bot, place, &message, &content).await?,
+            None => false,
+        };
+        if !is_said {
+            match self.post(bot, place, &content).await {
+                Ok(_) => {}
+                Err(failure @ Failure::Refused(_)) => {
+                    note(&failure, "say what became of a merge");
+                }
+                Err(unclear) => return Err(unclear.into()),
+            }
+        }
+        sqlx::query(
+            "UPDATE bot_merges SET message = NULL, unsaid = NULL,
+                 answered_at = coalesce(answered_at, now())
+             WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -426,12 +492,15 @@ impl Bots {
         })
     }
 
-    /// Merges what a question was about, and nothing that was pushed since. Says what is merged.
+    /// Merges what a question was about, and nothing that was pushed since. Says what is merged. `by` is who
+    /// allowed it.
     async fn merge(
         &self,
+        bot: &Bot,
         place: &Place,
         id: Uuid,
         question: &Question,
+        by: &str,
     ) -> anyhow::Result<Result<Words, NotMerged>> {
         let number = question.pull_request;
         let look = || self.look(place.bot, question.repository, number, &question.branch);
@@ -474,14 +543,26 @@ impl Bots {
         if let Err(why) = github.end_draft(&login, &one).await {
             return Ok(Err(why.into()));
         }
+        // In case the server ends before it knows more.
+        let unknown = Words::default()
+            .person(by)
+            .text(" allowed merging ")
+            .then(link.clone())
+            .text(", but my server restarted meanwhile. Look there whether it is merged.");
+        self.expect_merge(id, Some(&unknown)).await?;
         for turn in 1..=TRIES {
             // GitHub looks at it again after the end of a draft, and refuses until it has.
             if turn > 1 {
                 sleep(BETWEEN_TRIES).await;
             }
-            // The owner may have taken it back meanwhile.
+            // The owner may have taken it back meanwhile, from the bot or from whoever allowed it.
             if let Err(why) = self.question(place.bot, id, &place.channel).await? {
                 return refused(why);
+            }
+            match self.let_in_by(bot, by, place).await? {
+                Ok(one) if one.may_merge => {}
+                Err(UNKNOWN) => return Ok(Err(NotMerged::NotNow(UNKNOWN))),
+                _ => return refused("They can't do that any more."),
             }
             // The first turn comes right after the look above.
             if turn > 1 {

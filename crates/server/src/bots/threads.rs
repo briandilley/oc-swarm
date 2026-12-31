@@ -13,7 +13,7 @@ use serde_json::Value;
 use sqlx::{PgPool, types::Json};
 use tokio::{
     sync::broadcast::{Receiver, error::RecvError},
-    time::{sleep, timeout},
+    time::timeout,
 };
 use uuid::Uuid;
 
@@ -60,8 +60,6 @@ pub(super) const fn why_closed(turned_off: bool) -> &'static str {
         "Stopped, because my owner changed who I work for."
     }
 }
-/// When to say something once more that everyone in a thread has to hear.
-const SAY_AGAIN_AFTER: [u64; 4] = [5, 30, 2 * 60, 10 * 60];
 
 /// Whatever a loop misses here is found when it looks the next time.
 pub(super) async fn news(happens: &mut Receiver<(Uuid, Happened)>) {
@@ -109,45 +107,61 @@ impl Bots {
         place: &Place,
         content: &Content,
     ) -> Result<String, Failure> {
-        let mut hasher = DefaultHasher::new();
-        (place, content).hash(&mut hasher);
-        let what = hasher.finish();
+        let what = hash_of(&(place, content));
         let before = lock(&self.unclear).get(&what).copied();
-        let (times, key) = before.unwrap_or_else(|| (0, Uuid::new_v4()));
+        let key = before.map_or_else(Uuid::new_v4, |(_, key)| key);
         let posted = self.of(bot).post(&bot.login, place, content, key).await;
+        self.count_unclear(what, key, posted)
+    }
+
+    /// Changes a message. Returns whether it is changed, and an error if that can still work later. As with `post`,
+    /// that ends if the service never says whether it did it.
+    pub(super) async fn changes(
+        &self,
+        bot: &Bot,
+        place: &Place,
+        message: &str,
+        content: &Content,
+    ) -> Result<bool, Failure> {
+        let service = self.of(bot);
+        let changed = service.change(&bot.login, place, message, content).await;
+        let what = hash_of(&(place, message, content));
+        match self.count_unclear(what, Uuid::nil(), changed) {
+            Ok(()) => Ok(true),
+            Err(failure @ Failure::Refused(_)) => {
+                note(&failure, "change a message");
+                Ok(false)
+            }
+            Err(unclear) => Err(unclear),
+        }
+    }
+
+    /// Has an answer count as refused if the service was unclear about the same thing too often. `key` is kept for the
+    /// next time.
+    fn count_unclear<T>(
+        &self,
+        what: u64,
+        key: Uuid,
+        answer: Result<T, Failure>,
+    ) -> Result<T, Failure> {
         let mut unclear = lock(&self.unclear);
-        match posted {
-            Err(Failure::Unclear) if times + 1 < MOST_UNCLEAR => {
+        match answer {
+            Err(Failure::Unclear) => {
+                let times = unclear.get(&what).map_or(0, |(times, _)| *times) + 1;
+                if times >= MOST_UNCLEAR {
+                    unclear.remove(&what);
+                    return Err(Failure::Refused(NO_WORD.into()));
+                }
                 // Some are never tried again.
                 if unclear.len() > MOST_REMEMBERED {
                     unclear.clear();
                 }
-                unclear.insert(what, (times + 1, key));
-                posted
+                unclear.insert(what, (times, key));
             }
-            Err(Failure::Unclear) => {
-                unclear.remove(&what);
-                Err(Failure::Refused(NO_WORD.into()))
-            }
-            Err(Failure::Away) => posted,
-            _ => {
-                unclear.remove(&what);
-                posted
-            }
+            Err(Failure::Away) => {}
+            _ => _ = unclear.remove(&what),
         }
-    }
-
-    /// Posts something that everyone in a thread has to hear, also if that takes a while.
-    pub(super) async fn insist(&self, bot: &Bot, place: &Place, words: Words) {
-        let content = Content::status(words);
-        for wait in SAY_AGAIN_AFTER {
-            match self.post(bot, place, &content).await {
-                Ok(_) => return,
-                Err(failure @ Failure::Refused(_)) => return note(&failure, "say something"),
-                Err(_) => sleep(Duration::from_secs(wait)).await,
-            }
-        }
-        tracing::error!("a thread of a bot never heard what became of a button");
+        answer
     }
 
     /// Posts a part of something in Markdown. Says why if the service didn't take it, or never said whether it did.
@@ -245,6 +259,8 @@ impl Bots {
                      WHERE e.session_id = t.session_id AND number > posted)
                  OR EXISTS (SELECT 1 FROM bot_written w
                      WHERE w.session_id = t.session_id AND NOT posted)
+                 OR EXISTS (SELECT 1 FROM bot_merges m WHERE m.bot = t.bot AND m.channel = t.channel
+                     AND m.thread = t.thread AND unsaid IS NOT NULL)
                  OR EXISTS (SELECT 1 FROM bot_questions q WHERE q.bot = t.bot
                      AND q.channel = t.channel AND q.thread = t.thread)",
         )
@@ -292,6 +308,7 @@ impl Bots {
     }
 
     async fn show_thread(&self, bot: &Bot, place: &Place, every: Duration) -> anyhow::Result<()> {
+        self.say_merges(bot, place).await?;
         let asks = self.show_questions(bot, place).await?;
         #[derive(sqlx::FromRow)]
         struct Row {
@@ -590,7 +607,7 @@ impl Bots {
     ) -> anyhow::Result<()> {
         if let Some(message) = message {
             let content = Content::status(words);
-            self.change_message(bot, place, message, &content).await?;
+            self.changes(bot, place, message, &content).await?;
         }
         // What was said there is over. If the agent goes on, that needs a new message at once.
         self.said().remove(place);
@@ -802,6 +819,12 @@ impl Bots {
         .await?;
         Ok(())
     }
+}
+
+fn hash_of(what: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    what.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// What the agent wrote last in a turn, which is its answer. That can be several texts of one reply.

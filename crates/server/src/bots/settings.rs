@@ -694,7 +694,7 @@ impl Bots {
                         channel,
                         thread,
                     };
-                    _ = this.change_message(&bot, &place, &message, &content).await;
+                    _ = this.changes(&bot, &place, &message, &content).await;
                 }
             });
         }

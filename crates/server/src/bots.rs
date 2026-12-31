@@ -362,25 +362,4 @@ impl Bots {
             note(&failure, "tell someone why not");
         }
     }
-
-    /// Changes a message. Returns an error if that can still work later.
-    async fn change_message(
-        &self,
-        bot: &Bot,
-        place: &Place,
-        message: &str,
-        content: &Content,
-    ) -> Result<(), Failure> {
-        match self
-            .of(bot)
-            .change(&bot.login, place, message, content)
-            .await
-        {
-            Err(failure @ Failure::Refused(_)) => {
-                note(&failure, "change a message");
-                Ok(())
-            }
-            other => other,
-        }
-    }
 }
