@@ -5,7 +5,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, test } from "node:test"
 
-import { localRepository, webAddress } from "../src/repository.ts"
+import { webAddress } from "../src/address.ts"
+import { localRepository } from "../src/repository.ts"
 
 let folder = ""
 let shop = ""

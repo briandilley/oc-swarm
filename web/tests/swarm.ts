@@ -58,6 +58,10 @@ export class Swarm {
   private answerClone: (() => void) | undefined
   /** Whether GitHub isn't answering. */
   gitHubIsDown = false
+  /** Holds back its lists of repositories until this is over. */
+  gitHubLists = Promise.resolve()
+  /** An organization that wants people to sign in there first, if any. */
+  gitHubRefusing = ""
   /** Where a stand-in for Ollama is, with a key. */
   modelServer = ""
   /** Does what its models do with a request, which only gets there with the key. */
@@ -505,13 +509,24 @@ export class Swarm {
           return json({ id: 583, login: "riley-example", name: "Riley Example" })
         case "GET /api/user/repos": {
           const names = account === "riley-work" ? ["greenhouse/tomatoes"] : ["riley-example/shop", "riley-example/diary"]
-          return json([...names, "greenhouse/seeds"].map((full_name) => ({ full_name, private: true })))
+          await this.gitHubLists
+          if (this.gitHubRefusing) response.setHeader("x-github-sso", "partial-results; organizations=21")
+          const about = (full_name: string, day: number) => ({ full_name, private: true, default_branch: "main", pushed_at: `2026-12-0${9 - day}T10:00:00Z` })
+          return json([...names, "greenhouse/seeds"].map(about))
         }
+        case "GET /api/user/orgs":
+          return json(this.gitHubRefusing ? [{ id: 21, login: this.gitHubRefusing }] : [])
+        case "GET /api/repos/greenhouse/seeds/branches":
+          return json(["main", "topic", "topic/watering"].map((name) => ({ name })))
+        case "GET /api/repos/greenhouse/tomatoes/branches":
+          return json([{ name: "main" }])
+        case "GET /api/repos/riley-example/diary":
+          return json({ full_name: "riley-example/diary", private: true, permissions: { push: true }, default_branch: "main" })
         case "GET /api/repos/greenhouse/seeds":
-          return json({ full_name: "greenhouse/seeds", private: true, permissions: { push: true } })
+          return json({ full_name: "greenhouse/seeds", private: true, permissions: { push: true }, default_branch: "main" })
         case "GET /api/repos/greenhouse/tomatoes":
           if (account !== "riley-work") return json({}, 404)
-          return json({ full_name: "greenhouse/tomatoes", private: true, permissions: { push: true } })
+          return json({ full_name: "greenhouse/tomatoes", private: true, permissions: { push: true }, default_branch: "main" })
         case "GET /api/user/installations": {
           const permissions = app.default_permissions
           const account = { login: "riley-example" }

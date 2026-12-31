@@ -1615,7 +1615,7 @@ test("a session asks which account at GitHub it works with, if several fit", asy
   const before = await sessions()
   await work()
   const terminal = await laptop.opencode()
-  const start = async (repository: string) => {
+  const change = async () => {
     await terminal.command("/swarm")
     await terminal.shows(/Linux containers Linux, Through the proxy/)
     await terminal.command("Linux containers")
@@ -1630,16 +1630,22 @@ test("a session asks which account at GitHub it works with, if several fit", asy
     await terminal.type("\x1b[D")
     await terminal.enter()
     await terminal.shows("What should the agent start with?")
-    await terminal.command("Another repository")
-    await terminal.shows("Which repository?")
+  }
+  const start = async (repository: string) => {
+    await change()
+    await terminal.shows(repository)
     await terminal.command(repository)
     await terminal.shows("Which branch?")
+    await terminal.shows("The usual one")
+    await terminal.enter()
+    await terminal.shows("New session on Linux containers")
+    await terminal.shows(`Repository: https://github.com/${repository}`)
     await terminal.enter()
   }
   try {
     await signIn(terminal)
     await terminal.escape()
-    await start("https://github.com/greenhouse/seeds")
+    await start("greenhouse/seeds")
     await terminal.shows("Which GitHub account should it work with?")
     await terminal.shows("riley-work")
     await terminal.capture("github-which")
@@ -1649,14 +1655,129 @@ test("a session asks which account at GitHub it works with, if several fit", asy
     await eventually("the session has the chosen account", async () =>
       swarm.database("SELECT git_connection_id FROM sessions ORDER BY created_at DESC LIMIT 1") === second)
     // Only one reaches this, so nobody has to choose.
-    await start("https://github.com/greenhouse/tomatoes")
+    await start("greenhouse/tomatoes")
     await terminal.shows(/Linux Containers · /i)
     assert.doesNotMatch(terminal.line(), /Which GitHub account/)
+
+    // The address of a page at GitHub has the branch, also with a slash in its name.
+    await change()
+    await terminal.shows(/greenhouse\/seeds.*Private · riley-(example|work), riley-(example|work)/)
+    await terminal.shows("Used today")
+    await terminal.capture("repositories")
+    await terminal.paste("https://github.com/greenhouse/seeds/tree/topic/watering/src")
+    await terminal.shows("Use github.com/greenhouse/seeds")
+    await terminal.enter()
+    await terminal.shows("Branch: topic/watering")
+    // Changing it again starts over with the list.
+    await terminal.type("\x1b[D")
+    await terminal.enter()
+    await terminal.shows("What should the agent start with?")
+    await terminal.paste("github.com/greenhouse/seeds/pull/12")
+    await terminal.shows("Use github.com/greenhouse/seeds")
+    await terminal.enter()
+    await terminal.shows("This is a pull request. Which branch do you want?")
+    await terminal.shows("topic/watering")
+    await terminal.capture("repositories-branch")
+    await terminal.command("topic/new")
+    await terminal.shows("Branch: topic/new")
+    await terminal.escape()
+    await terminal.escape()
+    await terminal.escape()
+
+    // An address that nobody's account reaches.
+    await change()
+    await terminal.paste("greenhouse/none")
+    await terminal.shows("Use github.com/greenhouse/none")
+    await terminal.enter()
+    await terminal.shows("Which branch?")
+    await terminal.enter()
+    await terminal.shows("This won't work: None of your GitHub accounts reaches a repository at this address.")
+    await terminal.shows(/Start anyway/i)
+    await terminal.capture("repositories-problem")
+    await terminal.escape()
+    await terminal.escape()
+    await terminal.escape()
   } finally {
     await terminal.close()
     // There is no Git in its image, so it would never be ready.
     for (const id of await sessions()) if (!before.includes(id)) await alex("DELETE", `/sessions/${id}`)
     for (const id of [first, second]) await alex("DELETE", `/git-connections/${id}`)
+  }
+})
+
+test("the list of repositories comes in while it is open, and leads through what it needs", async () => {
+  let release = () => {}
+  const hold = () => void (swarm.gitHubLists = new Promise((done) => (release = done)))
+  await work()
+  const terminal = await laptop.opencode()
+  try {
+    // Alex approved this device before it could see the names of repositories.
+    await signIn(terminal, undefined, 11)
+    await terminal.escape()
+    await laptop.opened()
+    await terminal.command("/swarm")
+    await terminal.shows(/Linux containers Linux, Through the proxy/)
+    await terminal.command("Linux containers")
+    await terminal.shows("Which AI connection should it use?")
+    await terminal.command("Work")
+    await terminal.shows("Model for Work")
+    await terminal.shows("You can still type a model's name.")
+    await terminal.type("\x15")
+    await terminal.command("test-model")
+    await terminal.shows("New session on Linux containers")
+    await terminal.type("\x1b[D")
+    await terminal.enter()
+    await terminal.shows("An empty folder")
+    await terminal.shows("Approve this device again to see your repositories")
+    await terminal.capture("repositories-approve")
+    await terminal.command("Approve this device")
+    await terminal.shows("such as seeing the names of your repositories")
+    await terminal.enter()
+    const [, code] = await terminal.shows(/Your code is ([A-Z]{4}-[A-Z]{4})/)
+    await alex("POST", "/device-requests/answer", { code, approve: true, page: 12 })
+
+    // It goes on with the list, and then with what the person chose before.
+    await terminal.shows("Connect GitHub to see your repositories")
+    await terminal.capture("repositories-connect")
+    await terminal.command("Connect GitHub")
+    await terminal.shows("read and change every repository of your account")
+    await terminal.enter()
+    await terminal.shows(/Your code is ABCD-\d{4}/)
+    hold()
+    swarm.gitHubRefusing = "seedlings"
+    swarm.enterCode("riley-example")
+    await terminal.shows("Is riley-example your account?")
+    await terminal.enter()
+    await terminal.shows("Connected as riley-example")
+    await terminal.enter()
+    await terminal.shows("Loading your repositories…")
+    await terminal.shows("An empty folder")
+    await terminal.capture("repositories-loading")
+    release()
+    await terminal.shows("riley-example/diary")
+    await terminal.hides("Loading your repositories…")
+    await terminal.shows("seedlings wants you to sign in there first")
+    await terminal.capture("repositories-organization")
+    await terminal.command("seedlings")
+    await terminal.shows("github.com/orgs/NAME/sso")
+    await terminal.enter()
+    await terminal.shows("riley-example/diary")
+    await terminal.command("diary")
+    await terminal.shows("Which branch?")
+    // The stand-in has no list for this one, and any name can be typed.
+    await terminal.shows("There is no list of them right now")
+    await terminal.command("spring")
+    await terminal.shows("New session on Linux containers")
+    await terminal.shows("Branch: spring")
+    await terminal.escape()
+    await terminal.escape()
+    await terminal.escape()
+  } finally {
+    release()
+    swarm.gitHubLists = Promise.resolve()
+    swarm.gitHubRefusing = ""
+    await terminal.close()
+    for (const { id } of (await alex("GET", "/git-connections")) as { id: string }[]) await alex("DELETE", `/git-connections/${id}`)
   }
 })
 
@@ -2422,6 +2543,26 @@ test("a remote agent starts from the repository that Alex works in", async () =>
   await change("alpine:3.20", { network: "proxy", publicInternet: true, destinations: [] })
 })
 
+/** Gets to the last question before a session starts on the machine of a stand-in. */
+const startSomewhere = async (terminal: Terminal) => {
+  await terminal.command("/swarm")
+  await terminal.shows("Remote agents")
+  await terminal.shows("Somewhere")
+  await terminal.command("Somewhere")
+  await terminal.shows("Which AI connection")
+  await terminal.enter()
+  await terminal.shows("Model for Work")
+  await terminal.shows("Large")
+  await terminal.enter()
+  await terminal.shows("New session on Somewhere")
+}
+/** Instead of what the question offers. */
+const changeStart = async (terminal: Terminal) => {
+  await terminal.type("\x1b[D")
+  await terminal.enter()
+  await terminal.shows("What should the agent start with?")
+}
+
 test("nothing about a repository leaves the laptop before Alex starts, and it can be another one", async () => {
   const seen: string[] = []
   const answers: Record<string, unknown> = {
@@ -2431,6 +2572,8 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
     "/ai-connections?withSignIns=true&withChatgptSignIns=true": [{ id: "a", name: "Work" }],
     "/ai-connections": [{ id: "a", name: "Work" }],
     "/ai-connections/a/models": [{ id: "large", name: "Large" }],
+    "/git-connections": [],
+    "/git-connections/repositories?sandbox=s": { repositories: [], accounts: [] },
   }
   const mistake = "The server says why this doesn't work."
   const server = standIn(async (request, response) => {
@@ -2443,24 +2586,6 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
   const sent = () => seen.filter((one) => one.includes("machineId")).map((one) => JSON.parse(one.slice(one.lastIndexOf("} ") + 2)))
     .map(({ promptId: _, ...rest }) => rest)
-  const start = async (terminal: Terminal) => {
-    await terminal.command("/swarm")
-    await terminal.shows("Remote agents")
-    await terminal.shows("Somewhere")
-    await terminal.command("Somewhere")
-    await terminal.shows("Which AI connection")
-    await terminal.enter()
-    await terminal.shows("Model for Work")
-    await terminal.shows("Large")
-    await terminal.enter()
-    await terminal.shows("New session on Somewhere")
-  }
-  /** Instead of what the question offers. */
-  const change = async (terminal: Terminal) => {
-    await terminal.type("\x1b[D")
-    await terminal.enter()
-    await terminal.shows("What should the agent start with?")
-  }
   try {
     await signedInTo((server.address() as AddressInfo).port)
     await cloneHere("tools", "https://alex:ghp_secret@github.com/alex/tools.git")
@@ -2471,28 +2596,32 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
     const [id] = laptop.runIn("tools", "session", "list").match(/ses_\w+/)!
     terminal = await laptop.opencode("project", "--session", id)
     await terminal.shows("local-42")
-    await start(terminal)
+    await startSomewhere(terminal)
     await terminal.shows(/Repository: https:\/\/github\.com\/alex\/tools\.git Branch: main/)
     await terminal.shows("Everything here is committed and pushed, going by what this computer last knew about it.")
 
     // Another one, in the way that Alex would give it to Git.
-    await change(terminal)
+    await changeStart(terminal)
     await terminal.shows(/This repository github\.com\/alex\/tools\.git/)
-    await terminal.type("\x1b[B")
+    await terminal.type("../other")
+    await terminal.shows(/This address can't be used It only works on this computer/)
+    await terminal.type("\x15")
+    await terminal.type("git@github.com:riley/other.git")
+    await terminal.shows(/Use github\.com\/riley\/other\.git/)
     await terminal.enter()
-    await terminal.shows("Which repository?")
-    await terminal.shows("https://github.com/alex/tools.git")
-    await terminal.type("\x15")
-    await terminal.command("../other")
-    await terminal.shows("That address only works on this computer.")
-    await terminal.type("\x15")
-    await terminal.command("git@github.com:riley/other.git")
     await terminal.shows("Which branch?")
-    await terminal.command("next")
+    await terminal.type("next")
+    await terminal.shows("Use the branch next")
+    await terminal.enter()
+    await terminal.shows(/Repository: https:\/\/github\.com\/riley\/other\.git Branch: next/)
+    await terminal.enter()
     await terminal.shows(/Somewhere · Large/i)
     await terminal.type("Do it")
     await sleep(2_000)
-    assert.doesNotMatch(seen.join("\n"), /github|tools|ghp_secret/)
+    // The server only heard of the one that Alex chose, and never in an address.
+    assert.doesNotMatch(seen.join("\n"), /tools|ghp_secret/)
+    assert.ok(seen.some((one) => one.includes("riley/other")))
+    assert.ok(seen.every((one) => !one.split(" ")[0]!.includes("other")))
     await terminal.type(" now")
     await terminal.enter()
     await terminal.shows(mistake)
@@ -2500,8 +2629,8 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
     assert.deepEqual(sent(), [{ ...asked, repository: "https://github.com/riley/other.git", branch: "next" }])
 
     // Nor an empty folder.
-    await start(terminal)
-    await change(terminal)
+    await startSomewhere(terminal)
+    await changeStart(terminal)
     await terminal.type("empty")
     await terminal.enter()
     await terminal.hides("What should the agent start with?")
@@ -2516,10 +2645,82 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
     // Says why there is nothing to choose.
     laptop.git("tools", "remote", "set-url", "origin", "/srv/git/tools.git")
     terminal = await laptop.opencode("tools")
-    await start(terminal)
+    await startSomewhere(terminal)
     await terminal.shows("The agent starts with an empty folder")
     await terminal.shows("This folder's repository isn't offered, because its address only works on this computer.")
     await terminal.capture("repository-not-offered")
+    await terminal.close()
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
+test("with a server from before the list, Alex still starts from any address", async () => {
+  const seen: { path: string; body: string }[] = []
+  const answers: Record<string, unknown> = {
+    "/sessions": [],
+    "/questions": [],
+    "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
+    "/ai-connections?withSignIns=true&withChatgptSignIns=true": [{ id: "a", name: "Work" }],
+    "/ai-connections": [{ id: "a", name: "Work" }],
+    "/ai-connections/a/models": [{ id: "large", name: "Large" }],
+  }
+  // What a server says to a method that it doesn't know for an address, and what a proxy before it may say.
+  let unknown = 404
+  const server = standIn(async (request, response) => {
+    let body = ""
+    for await (const part of request) body += part
+    const path = request.url!.replace("/api/device", "")
+    seen.push({ path, body })
+    response.setHeader("swarm-device-version", 10)
+    if (request.method === "GET" && path in answers) return response.end(JSON.stringify(answers[path]))
+    const isStart = request.method === "POST" && path === "/sessions"
+    response.writeHead(isStart ? 422 : unknown).end(JSON.stringify({ error: isStart ? "Not in this test." : "Nothing here." }))
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  const account = (name: string) => ({ id: name, kind: "gh", account: name, signedIn: true, confirmed: true, usual: false })
+  const sent = () => seen.filter(({ path, body }) => path === "/sessions" && body).map(({ body }) => JSON.parse(body))
+  try {
+    await signedInTo((server.address() as AddressInfo).port)
+    const terminal = await laptop.opencode()
+    const start = async () => {
+      await startSomewhere(terminal)
+      await changeStart(terminal)
+      await terminal.shows("Your server needs an update to list your repositories Paste an address")
+      await terminal.paste("git@github.com:greenhouse/seeds.git")
+      await terminal.shows("Use github.com/greenhouse/seeds")
+      await terminal.enter()
+      await terminal.shows(/Which branch\? · There is no list of them right now/)
+      await terminal.enter()
+      await terminal.shows("Repository: https://github.com/greenhouse/seeds")
+      await terminal.enter()
+    }
+    const sends = async (count: number) => {
+      await terminal.shows(/Somewhere · Large/i)
+      await terminal.command("Do it")
+      await eventually("the request arrives", () => sent().length >= count)
+      return sent()[count - 1].gitAccountId
+    }
+    // With one account, there is nothing to choose.
+    answers["/git-connections"] = [account("riley-example")]
+    await start()
+    assert.equal(await sends(1), undefined)
+
+    // This server can't say which ones reach it, so all of them are there.
+    unknown = 405
+    answers["/git-connections"] = [account("riley-example"), account("riley-work")]
+    for (const [count, name, id] of [[2, "riley-work", "riley-work"], [3, "Let the server choose", undefined]] as const) {
+      await start()
+      await terminal.shows("Which GitHub account should it work with?")
+      await terminal.shows("Your server needs an update to know which ones reach this repository")
+      await terminal.shows("Let the server choose Works if only one of them reaches it")
+      await terminal.capture("repositories-older-server")
+      await terminal.command(name)
+      assert.equal(await sends(count), id)
+    }
+    // It may be in the log of a proxy otherwise.
+    assert.deepEqual(seen.filter(({ path }) => path.includes("seeds")), [])
     await terminal.close()
   } finally {
     server.closeAllConnections()

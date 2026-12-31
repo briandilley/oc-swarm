@@ -7,6 +7,7 @@ import { createSignal } from "solid-js"
 
 import { versionsWith } from "./about.ts"
 import { openAccounts, signInThere } from "./accounts.ts"
+import type { Repository } from "./address.ts"
 import { openGitHub } from "./github.ts"
 import { type Account, forget, isMissing, load, prepare, save } from "./account.ts"
 import { allow } from "./allowed.ts"
@@ -32,7 +33,8 @@ import { checkPlace } from "./place.ts"
 import { choosePlan, waits } from "./planned.ts"
 import { Ports } from "./ports.ts"
 import { type Whole, wholeIn } from "./reading.ts"
-import { type Local, localRepository, type Repository, webAddress } from "./repository.ts"
+import type { Checked } from "./repositories.ts"
+import { type Local, localRepository } from "./repository.ts"
 import {
   type Access,
   addConnection,
@@ -43,14 +45,15 @@ import {
   changeHow,
   changeNewSessions,
   chatgptPlans,
+  checkStart,
   type Choice,
   type Chosen,
   connectionChoices,
   connectionsToExtend,
   endPlan,
   gitAccounts,
-  gitChoices,
   type GoesOn,
+  HAS_REPOSITORIES,
   isChatgpt,
   longWork,
   type Machine,
@@ -83,6 +86,7 @@ import {
   versionAt,
   whereIs,
 } from "./server.ts"
+import { chooseStart, EMPTY_FOLDER } from "./start-with.ts"
 import { stateOf } from "./state.ts"
 import { chooseShared } from "./share.ts"
 import { accountOf, type Kept, Sharing } from "./sharing.ts"
@@ -144,7 +148,6 @@ const HEARS_WITHIN = 5_000
 /** While the person searches, OpenCode shows this where the state was. */
 const REMOTE = "Remote sessions"
 const OF_BOTS = "Sessions of your bots"
-const EMPTY_FOLDER: Repository = { address: "", branch: "" }
 /** What a session uses, or used last. The first one is suggested. */
 type Used = Pick<Session, "aiConnectionId" | "model">
 /** What someone without any other AI connection can choose. */
@@ -173,6 +176,8 @@ type More = {
   page: string
   then: () => Promise<void>
 }
+/** Where a new session begins, and with what. */
+type To = { machine: Machine; sandbox: string; name: string; model: string; local: Local | undefined }
 /** What our own dialogs ask. They come from outside, because Node runs the tests of this file and can't load a .tsx. */
 export type Dialogs = { askForServer: typeof askForServer; askHow: typeof askHow; askToRead: typeof askToRead }
 
@@ -415,28 +420,63 @@ export class Swarm {
     const connection = await this.chooseConnection(earlier, machine.id, preferred)
     const model = connection && (await this.chooseModel(connection, earlier))
     if (!connection || !model) return
-    const repository = await this.confirmStart(machine, name, await this.patiently(looking, LOOKING))
-    if (!repository) return
-    const gitAccount = await this.whichAccount(repository, sandbox)
-    if (gitAccount === undefined) return
-    const start = { machine: machine.id, sandbox, ...repository, ...(gitAccount && { gitAccount }) }
-    await this.createNative(machine.name, start, `${connection.id}/${model}`)
+    const local = await this.patiently(looking, LOOKING)
+    await this.startWith(local?.repository ?? EMPTY_FOLDER, { machine, sandbox, name, model: `${connection.id}/${model}`, local })
   }
 
-  /** Says what the agent starts with and what it won't get, before anything starts. */
-  private async confirmStart({ startsWithoutAsking }: Machine, place: string, local: Local | undefined): Promise<Repository | undefined> {
+  /** Says what the agent starts with and what it won't get, before anything starts. The person can also change it. */
+  private async startWith(start: Repository, to: To, isChosen = false): Promise<void> {
+    const { machine, sandbox, name, local } = to
     const { dialog } = this.context.ui
-    const start = local?.repository ?? EMPTY_FOLDER
-    const answer = dialog.confirm({
-      title: `New session on ${place}`,
-      message: aboutStart(start, local, this.server, startsWithoutAsking),
-      label: { confirm: "Start", cancel: "Change" },
-    })
-    dialog.set({ size: "large" })
-    const isRight = await answer
-    // Newer versions of OpenCode also say no for Esc, so Esc in the list has to end this.
-    return isRight ? start : isRight === false ? this.chooseRepository(local) : undefined
+    // What they only have open here leaves this computer once they want to start with it, and not before.
+    let checked = isChosen ? await this.check(start, to) : undefined
+    // Nothing can be in the way of an empty folder, and whoever chose it knows what it is.
+    while (!isChosen || start.address) {
+      const answer = dialog.confirm({
+        title: `New session on ${name}`,
+        message: aboutStart(start, local, this.server, machine.startsWithoutAsking, checked),
+        label: { confirm: checked?.problem ? "Start anyway" : "Start", cancel: "Change" },
+      })
+      dialog.set({ size: "large" })
+      const isRight = await answer
+      if (isRight === undefined) return
+      if (!isRight) {
+        // Newer versions of OpenCode also say no for Esc, so Esc in the list has to end this.
+        const other = await this.chooseStart(to)
+        return other && this.startWith(other, to, true)
+      }
+      if (checked) break
+      checked = await this.check(start, to)
+      if (!checked?.problem) break
+    }
+    const gitAccount = await this.whichAccount(checked, start)
+    if (gitAccount === undefined) return
+    await this.createNative(machine.name, { machine: machine.id, sandbox, ...start, ...(gitAccount && { gitAccount }) }, to.model)
   }
+
+  /** Lets the person choose from their repositories, or anything else. */
+  private chooseStart = (to: To): Promise<Repository | undefined> =>
+    chooseStart(
+      {
+        context: this.context,
+        ask: (request) => this.ask(request),
+        patiently: (answer, message) => this.patiently(answer, message),
+        tell: (title, message) => this.tell(title, message),
+        sandbox: to.sandbox,
+        connect: this.showGitHub,
+        approve: () =>
+          this.approveAgain({
+            slash: "swarm",
+            such: "seeing the names of your repositories",
+            page: "/sessions/new",
+            then: async () => {
+              const start = await this.chooseStart(to)
+              if (start) await this.startWith(start, to, true)
+            },
+          }),
+      },
+      to.local,
+    )
 
   /** What this version of OpenCode can't do with remote sessions. Another folder can have a problem of its own. */
   private problemHere = (directory?: string) =>
@@ -867,26 +907,45 @@ export class Swarm {
       return this.approveAgain({ slash: "swarm-github", such: "connecting your accounts at GitHub", page: "/git", then: this.showGitHub })
     })
 
-  /** Asks which account at GitHub a session should work with, if several fit its repository equally well. Returns
-   * `null` if nobody has to choose, and nothing if the person changed their mind. */
-  private async whichAccount({ address }: Repository, sandbox: string): Promise<string | null | undefined> {
-    if (!address) return null
-    const fitting = async (access: Access) => {
-      // Nobody else has to choose, so for them nothing about the repository leaves this computer before the first prompt.
-      const accounts = await gitAccounts(access)
-      return accounts && accounts.length > 1 ? gitChoices(access, address, sandbox) : undefined
-    }
-    const choices = await this.patiently(this.ask(fitting)).catch((error) => {
+  /** Asks the server which account at GitHub fits a repository, and whether something is in the way. */
+  private async check({ address }: Repository, { machine, sandbox }: To): Promise<Checked | undefined> {
+    if (!address) return
+    const asks = this.ask((access) => checkStart(access, { repository: address, sandbox, machine: machine.id }))
+    return this.patiently(asks).catch((error) => {
       // An older server, this device may not ask yet, or it can't say right now. It says so itself if it has to know.
       if (error instanceof Problem && !isSignedOut(error)) return undefined
       throw error
     })
-    if (!choices || choices.chosen || choices.accounts.length < 2) return null
+  }
+
+  /** Asks which account at GitHub a session should work with, if several fit its repository equally well. Returns
+   * `null` if nobody has to choose, and nothing if the person changed their mind. */
+  private async whichAccount(checked: Checked | undefined, { address }: Repository): Promise<string | null | undefined> {
+    if (!checked && address.startsWith("https://github.com/") && (versionAt(this.server) ?? 1) < HAS_REPOSITORIES) return this.whichOfAll()
+    if (!checked || checked.chosen || checked.accounts.length < 2) return null
     return this.context.ui.dialog.select({
       title: "Which GitHub account should it work with?",
       placeholder: "Several of yours reach this repository",
-      options: choices.accounts.map(({ id, account }) => ({ title: inLine(account), value: id })),
+      options: checked.accounts.map(({ id, account }) => ({ title: inLine(account), value: id })),
     })
+  }
+
+  /** The same with an older server. That only says which ones fit if the name of the repository is in the address of a
+   * request, where a proxy may write it into its log. So the person chooses from all, or leaves it to the server. */
+  private async whichOfAll(): Promise<string | null | undefined> {
+    const all = await this.patiently(this.ask(gitAccounts)).catch((error) => {
+      if (error instanceof Problem && !isSignedOut(error)) return []
+      throw error
+    })
+    const usable = all.flatMap(({ id, account, confirmed }) => (account && confirmed ? [{ title: inLine(account), value: id }] : []))
+    if (usable.length < 2) return null
+    const chosen = this.context.ui.dialog.select<string | null>({
+      title: "Which GitHub account should it work with?",
+      placeholder: "Your server needs an update to know which ones reach this repository",
+      options: [{ title: "Let the server choose", value: null, description: "Works if only one of them reaches it" }, ...usable],
+    })
+    this.context.ui.dialog.set({ size: "large" })
+    return chosen
   }
 
   /** Copies an API key from OpenCode to the server, where it becomes an AI connection. */
@@ -1543,45 +1602,6 @@ export class Swarm {
     const session = place.type === "session" ? data.session.get(place.sessionID) : undefined
     const local = session?.metadata?.swarm ? undefined : session
     return localRepository(local?.location.directory ?? this.folder(), this.stopped.signal)
-  }
-
-  /** Has no address if the person wants an empty folder. */
-  private async chooseRepository(local: Local | undefined): Promise<Repository | undefined> {
-    const { dialog } = this.context.ui
-    const here = local?.repository
-    const other: Repository = { address: "", branch: "" }
-    const chosen = await dialog.select({
-      title: "What should the agent start with?",
-      placeholder: "Search",
-      options: [
-        ...(here ? [{ title: "This repository", value: here, description: here.address.replace("https://", "") }] : []),
-        { title: "Another repository or branch", value: other },
-        { title: "An empty folder", value: EMPTY_FOLDER },
-      ],
-    })
-    if (chosen !== other) return chosen
-
-    let typed: string | undefined = here?.address
-    let mistake = ""
-    for (;;) {
-      typed = await dialog.prompt({
-        title: "Which repository?",
-        description: `${mistake}Enter the full address of a Git repository. For a private one at GitHub, run /swarm-github first.`,
-        placeholder: "https://github.com/alex/shop",
-        value: typed,
-      })
-      if (!typed?.trim()) return
-      const read = webAddress(typed)
-      if ("address" in read) {
-        const branch = await dialog.prompt({
-          title: "Which branch?",
-          description: "Leave this empty for the repository's usual one.",
-          value: read.address === here?.address ? here.branch : "",
-        })
-        return branch === undefined ? undefined : { address: read.address, branch: branch.trim() }
-      }
-      mistake = `That address ${read.problem}. `
-    }
   }
 
   /** Offers to sign in again, once for all requests that failed because of it. */

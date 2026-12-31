@@ -2,7 +2,7 @@
 // and a repository. The server checks all of it again.
 
 import { nameOf, reach } from "./remote.ts"
-import { webAddress } from "./repository.ts"
+import { webAddress } from "./address.ts"
 import { type Choice, isChatgpt, models, Problem, type Session, type SharedAt } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine } from "./text.ts"

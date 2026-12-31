@@ -7,6 +7,7 @@
 import { execFile } from "node:child_process"
 import { homedir } from "node:os"
 
+import { type Repository, webAddress } from "./address.ts"
 import { plain } from "./text.ts"
 
 /** For everything together, because very large repositories take long. */
@@ -15,12 +16,9 @@ const MOST_OUTPUT = 1_000_000
 const MOST_REMOTES = 5
 const MOST_FILTERS = 100
 const MOST_COMMITS = 1_000
-/** The server's limits. */
-const LONGEST_ADDRESS = 500
+/** The server's limit. */
 const LONGEST_BRANCH = 200
 
-/** Without a branch, it's the repository's usual one. */
-export type Repository = { address: string; branch: string }
 export type Local = {
   /** Where a sandbox can clone it, if it is public. */
   repository?: Repository
@@ -166,43 +164,4 @@ async function uncommitted(git: Git): Promise<string[]> {
   if (changed) missing.push(`Changes in ${changed.toLocaleString("en")} ${changed === 1 ? "file" : "files"} that aren't committed`)
   if (changed < files.length) missing.push("New files that aren't committed")
   return missing
-}
-
-/**
- * Turns the address of a remote into one that a sandbox could clone from, without any
- * username, password or token in it. Otherwise says what is wrong with the address.
- */
-export function webAddress(remote: string): { address: string } | { problem: string } {
-  const local = { problem: "only works on this computer" }
-  let text = remote.trim()
-  // Has Git run a program of that name.
-  if (/^[^/:]*::/.test(text)) return local
-  let ssh = /^(ssh|git\+ssh|ssh\+git):\/\//i.test(text)
-  if (ssh) {
-    if (!URL.canParse(text)) return { problem: "isn't complete" }
-    // Its port is only for SSH.
-    const { hostname, pathname } = new URL(text)
-    text = `https://${hostname}${pathname}`
-  } else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
-    // Such as git@github.com:alex/shop.git. One letter is a drive on Windows.
-    const [, host, path] = /^(?:[^/]*@)?([^/:@]{2,}):\/*(.*)$/.exec(text) ?? []
-    if (!host) return local
-    text = `https://${host}/${path}`
-    ssh = true
-  }
-  if (/^file:/i.test(text)) return local
-  if (!/^https:/i.test(text)) return { problem: "doesn't start with https://" }
-  if (!URL.canParse(text)) return { problem: "isn't complete" }
-  const url = new URL(text)
-  url.username = url.password = ""
-  // These hosts have another name for SSH where its usual port is blocked.
-  if (ssh) url.hostname = url.hostname.replace(/^(?:alt)?ssh\.(github\.com|gitlab\.com|bitbucket\.org)$/, "$1")
-  if (url.search || url.hash) return { problem: "has a ? or #" }
-  // Leaves out numbers, private networks and short names from the person's SSH settings.
-  const top = url.hostname.replace(/\.$/, "").match(/\.([a-z]+|xn--[a-z0-9-]+)$/)?.[1]
-  if (!top || ["local", "localhost", "internal", "lan", "home"].includes(top))
-    return { problem: "has no public host name" }
-  if (url.pathname === "/") return { problem: "isn't complete" }
-  if (url.href.length > LONGEST_ADDRESS) return { problem: "is too long" }
-  return { address: url.href }
 }

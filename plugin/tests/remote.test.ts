@@ -2529,6 +2529,28 @@ test("Esc also stops what waits for the first prompt of a session", async () => 
   assert.deepEqual(readBy(await session.remote()), ["Third"])
 })
 
+test("Esc also counts before a session with a repository begins, and the next prompt still gets that", async () => {
+  const had = (await sessions()).length
+  // What `/swarm` notes after someone chose one from their list.
+  const session = await onMachine({ metadata: { swarm: { address: "https://git.test/shop", branch: "sale" } } })
+  const leaves = cable.hold(UPLOAD)
+  await session.send("First", { files: aFile() })
+  const letGo = await leaves
+  await api("POST", `${session.at}/interrupt`, {})
+  letGo()
+  await sleep(LOOKED)
+  assert.equal((await sessions()).length, had)
+  await session.send("Second")
+  const remote = await until("the session", () => session.remote())
+  assert.equal(swarm.database(`SELECT repository, branch FROM sessions WHERE id = '${remote}'`).trim(), "https://git.test/shop|sale")
+  assert.equal((await sessions()).length, had + 1)
+  assert.equal(promptsIn(remote), 1)
+  // Nobody answers for that repository here, so Alex stops it.
+  await api("POST", `${session.at}/interrupt`, {})
+  await becomes(remote, "notCloned")
+  swarm.database(`UPDATE sessions SET repository = NULL, branch = NULL, clone = NULL, clone_problem = '' WHERE id = '${remote}'`)
+})
+
 test("Esc stops a session that is just being created, also if the connection is lost then", async () => {
   const had = (await sessions()).map(({ id }) => id)
   const more = async () => (await sessions()).filter(({ id }) => !had.includes(id))

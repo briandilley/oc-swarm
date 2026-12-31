@@ -10,6 +10,7 @@ import type { Changes } from "./changes.ts"
 import type { Finished } from "./chatgpt.ts"
 import type { Answer, Message, PromptFile } from "./conversation.ts"
 import type { Tool } from "./mcp.ts"
+import type { Branches, Checked, Repositories } from "./repositories.ts"
 import type { SharedModel } from "./speaks.ts"
 import { safe } from "./text.ts"
 import type { SessionUsed } from "./used.ts"
@@ -52,6 +53,8 @@ const PATIENCE = 10_000
 const PATIENCE_FOR_MODELS = 40_000
 /** The server may have to start the agent's daemon, and then compares every file. */
 const PATIENCE_FOR_CHANGES = 120_000
+/** The server asks it for several pages, and gives up earlier. */
+const PATIENCE_FOR_GITHUB = 20_000
 /** For a file, and how much of it a slow connection takes meanwhile. */
 const PATIENCE_FOR_FILES = 40_000
 const BYTES_IN_A_MILLISECOND = 50
@@ -530,14 +533,18 @@ export const confirmGit = (access: Access, id: string, personal: boolean) =>
   ask<{ ended: boolean }>(access, "POST", `${gitAccount(id)}/yes`, { body: { personal } })
 export const disconnectGit = (access: Access, id: string) =>
   ask<{ ended: boolean }>(access, "DELETE", gitAccount(id), { patience: PATIENCE_FOR_SIGN_IN })
-/** Which accounts fit a repository. Several without a chosen one means that the person has to choose. */
-export const gitChoices = (access: Access, repository: string, sandbox: string) =>
-  ask<{ chosen: string | null; accounts: { id: string; account: string }[] }>(
-    access,
-    "GET",
-    `/git-connections/for?${new URLSearchParams({ repository, sandbox })}`,
-    { oldest: HAS_GITHUB },
-  )
+/** Which accounts fit a repository, and what is in the way there. Several without a chosen one means that the person has
+ * to choose. */
+export const checkStart = (access: Access, body: { repository: string; sandbox: string; machine: string }) =>
+  ask<Checked>(access, "POST", "/git-connections/for", { body, oldest: HAS_REPOSITORIES, patience: PATIENCE_FOR_GITHUB })
+/** Everything that a session in this sandbox could start from. */
+export const repositories = (access: Access, sandbox: string) =>
+  ask<Repositories>(access, "GET", `/git-connections/repositories?${new URLSearchParams({ sandbox })}`, {
+    oldest: HAS_REPOSITORIES,
+    patience: PATIENCE_FOR_GITHUB,
+  })
+export const branches = (access: Access, repository: string) =>
+  ask<Branches>(access, "POST", "/git-connections/branches", { body: { repository }, oldest: HAS_REPOSITORIES, patience: PATIENCE_FOR_GITHUB })
 const gitAccount = (id: string) => `/git-connections/${encodeURIComponent(id)}`
 
 export const sessions = (access: Access) => ask<Session[]>(access, "GET", "/sessions")
