@@ -169,30 +169,26 @@ async fn a_script_has_the_rights_of_root_in_a_sandbox_and_leaves_only_its_files(
     let network = Arc::new(Network::new(100));
     let stages = std::sync::Mutex::new(Vec::new());
     let tell = |stage| stages.lock().unwrap().push(stage);
+    // The one before goes in the background, and could be seen instead.
+    wait_until_none_is_left(&test.host).await;
     let work = test.backend.set_up(&look, &network, &tell);
     let watch = async {
-        loop {
-            if let [one] = &scripts(&test.host).await[..]
-                && docker(&["inspect", "-f", "{{.State.Running}}", one]).await == "true"
-            {
-                let settings = "{{.HostConfig.Privileged}} {{if .HostConfig.Devices}}some{{else}}none{{end}} \
-                    {{if .HostConfig.Binds}}some{{else}}none{{end}} {{.HostConfig.SecurityOpt}} {{.HostConfig.CapDrop}} \
-                    {{len .HostConfig.CapAdd}} {{.HostConfig.PidMode}} {{.HostConfig.IpcMode}} \
-                    {{.HostConfig.NetworkMode}} {{range .Mounts}}{{.Type}} {{.Destination}}{{end}} \
-                    {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} \
-                    {{.Config.WorkingDir}} {{.Config.Healthcheck.Test}}";
-                let hidden = docker(&["inspect", "-f", "{{.HostConfig.MaskedPaths}}", one]).await;
-                for path in [
-                    "/proc/kcore",
-                    "/proc/dynamic_debug",
-                    "/sys/devices/virtual/powercap",
-                ] {
-                    assert!(hidden.contains(path), "{hidden}");
-                }
-                return docker(&["inspect", "-f", settings, one]).await;
-            }
-            sleep(Duration::from_millis(50)).await;
+        let one = &until_one_runs(&test.host).await;
+        let settings = "{{.HostConfig.Privileged}} {{if .HostConfig.Devices}}some{{else}}none{{end}} \
+            {{if .HostConfig.Binds}}some{{else}}none{{end}} {{.HostConfig.SecurityOpt}} {{.HostConfig.CapDrop}} \
+            {{len .HostConfig.CapAdd}} {{.HostConfig.PidMode}} {{.HostConfig.IpcMode}} \
+            {{.HostConfig.NetworkMode}} {{range .Mounts}}{{.Type}} {{.Destination}}{{end}} \
+            {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} \
+            {{.Config.WorkingDir}} {{.Config.Healthcheck.Test}}";
+        let hidden = docker(&["inspect", "-f", "{{.HostConfig.MaskedPaths}}", one]).await;
+        for path in [
+            "/proc/kcore",
+            "/proc/dynamic_debug",
+            "/sys/devices/virtual/powercap",
+        ] {
+            assert!(hidden.contains(path), "{hidden}");
         }
+        docker(&["inspect", "-f", settings, one]).await
     };
     let (done, settings) = tokio::join!(work, timeout(PATIENCE, watch));
     let memory = 256 << 20;
@@ -615,7 +611,8 @@ async fn a_container_that_somebody_starts_from_one_of_a_script_is_theirs() {
     let order = order("sleep 5\n");
     let look = async {
         let script = until_one_runs(&test.host).await;
-        docker(&["commit", &script, &image]).await;
+        // Docker would stop it for a moment, in which the worker can't start anything there.
+        docker(&["commit", "--pause=false", &script, &image]).await;
         start_by_hand(&theirs, &image).await;
     };
     tokio::join!(made(&test.backend, &order), look);
@@ -1084,11 +1081,14 @@ async fn an_interrupted_script_begins_again_and_leaves_nothing() {
     host.has_results(&[&strict]).await;
 }
 
-/// Returns its container, once there is only one.
+/// Returns its container, once there is only one. One that doesn't run yet may still be replaced, if Docker hides too little in it.
 async fn until_one_runs(host: &str) -> String {
+    let host = format!("label=swarm.host={host}");
+    let filters = ["--filter", &host, "--filter", "label=swarm.setting-up"];
     for _ in 0..200 {
-        if let [one] = &scripts(host).await[..] {
-            return one.clone();
+        let running = docker(&[&["ps", "-q"][..], &filters].concat()).await;
+        if let [one] = running.lines().collect::<Vec<_>>()[..] {
+            return one.into();
         }
         sleep(Duration::from_millis(100)).await;
     }
