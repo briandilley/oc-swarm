@@ -1139,7 +1139,7 @@ function Composer({ session, busy, canStop }: { session: OpenSession; busy: bool
       <FileList files={files} />
       {session.workedHours && (
         <Text size="sm" role="note" px="xs" pb={4}>
-          The agent has {worked(session.workedHours)} without you.{" "}
+          The agent has {worked(session.workedHours)} {bot ? "since anyone last wrote here" : "without you"}.{" "}
           <Anchor component={Link} to="/new-sessions" size="sm">
             Choose when you hear of that
           </Anchor>

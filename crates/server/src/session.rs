@@ -254,7 +254,9 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         a.reported AS agent_reported, a.problem AS agent_problem, b.wanted AS sandbox_wanted,
         b.reported AS sandbox_reported, b.problem AS sandbox_problem, b.earlier_setup,
         asleep_since IS NOT NULL AS asleep, ended_programs, workspace,
-        (SELECT w.told / 3600 FROM session_work w JOIN users u ON u.id = s.owner_id
+        -- In one of a bot, its owner's choice counts.
+        (SELECT w.told / 3600 FROM session_work w JOIN users u ON u.id =
+                coalesce((SELECT b.owner_id FROM bots b WHERE b.id = s.owner_id), s.owner_id)
             WHERE w.session_id = s.id AND w.told > 0 AND long_work_hours IS NOT NULL) AS worked_hours,
         (SELECT delegation_id FROM delegation_tasks t JOIN delegation_versions v
             ON v.id = version_id WHERE t.session_id = s.id) AS delegation,

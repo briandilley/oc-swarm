@@ -40,21 +40,21 @@ const CLOSED: &[(&str, &str, &str)] = &[
 
 impl Bot {
     /// Riley is who they are in Slack, by name.
-    async fn is_known(&self) {
+    pub(super) async fn is_known(&self) {
         self.is_rileys().await;
         let name = "UPDATE bots SET owner_account_name = 'Riley'";
         self.place.home.database.run(name).await;
     }
 
     /// The path of the only session.
-    async fn session(&self) -> String {
+    pub(super) async fn session(&self) -> String {
         let all = self.riley().json("/bots/sessions").await;
         let all = all["sessions"].as_array().unwrap().clone();
         assert_eq!(all.len(), 1, "{all:?}");
         format!("/sessions/{}", all[0]["id"].as_str().unwrap())
     }
 
-    async fn writes(&self, session: &str, text: &str) {
+    pub(super) async fn writes(&self, session: &str, text: &str) {
         let prompt = json!({ "text": text });
         done(
             self.riley()
@@ -398,4 +398,43 @@ async fn someone_in_a_direct_message_hears_first_that_the_owner_reads_along() {
     let own = slack.write(RILEY, DIRECT, None, "say: Mine");
     slack.wait_for_state(DIRECT, &own, "Done.").await;
     assert_eq!(told(&own), 0);
+}
+
+#[tokio::test]
+async fn an_owner_sees_for_how_many_hours_a_bot_has_worked() {
+    let server = [(super::long_work::SETTING, "1")];
+    let bot = Bot::with(&[], &server).await.set_up().await;
+    bot.is_known().await;
+    let (place, riley) = (&bot.place, bot.riley());
+    place.asked.hold(true);
+    let thread = bot.asks("say: Half |way");
+    bot.slack.wait_for_state(GENERAL, &thread, "Working").await;
+    let session = bot.session().await;
+    being_written(place, &session, "Half ").await;
+    let hours = |hours: Value| move |session: &Value| session["workedHours"] == hours;
+    let choose = async |hours: Value| {
+        let chosen = json!({ "hours": hours });
+        done(riley.post("/long-work-hours", chosen).await).await;
+    };
+    // Four hours are too few for them.
+    choose(json!(5)).await;
+    place.set_worked(&session, 4 * 3600).await;
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(riley.json(&session).await["workedHours"], Value::Null);
+    place.set_worked(&session, 5 * 3600 - 2).await;
+    riley.wait_for(&session, hours(json!(5))).await;
+    let listed = riley.json("/bots/sessions").await;
+    assert_eq!(listed["sessions"][0]["workedHours"], 5);
+    // OpenCode only tells people about their own sessions.
+    let laptop = approved(&bot).await;
+    assert_eq!(laptop.json("/long-work").await, json!([]));
+    choose(Value::Null).await;
+    assert_eq!(riley.json(&session).await["workedHours"], Value::Null);
+
+    // Whoever writes in the thread starts it anew.
+    choose(json!(5)).await;
+    riley.wait_for(&session, hours(json!(5))).await;
+    bot.slack.write(RILEY, GENERAL, Some(&thread), "say: More");
+    riley.wait_for(&session, hours(Value::Null)).await;
+    place.asked.hold(false);
 }
