@@ -15,7 +15,8 @@ use super::{
 /// Another host of Alex's, with a machine that Riley may use.
 pub struct Second {
     pub host: String,
-    settings: String,
+    /// Where Alex changes that machine.
+    pub settings: String,
     pub machine: String,
     pub files: TestHost,
     worker: Child,

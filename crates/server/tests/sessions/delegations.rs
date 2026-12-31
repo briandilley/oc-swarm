@@ -1173,10 +1173,10 @@ async fn an_approval_says_which_agents_work_without_asking() {
 #[tokio::test]
 async fn an_agent_of_a_plan_asks_if_its_machine_stopped_allowing_the_choice() {
     let place = Place::new().await;
-    let mut second = Second::new(&place).await;
+    let mut second = Second::new(&place.home, IMAGE).await;
     let (alex, riley) = (&place.home.alex, &place.home.riley);
     let laptop = Laptop::new(&place, riley, "Laptop").await;
-    second.go_offline(&place).await;
+    second.go_offline(&place.home).await;
     let there = json!({ "machineId": id(&second.machine) });
     let task = with(place.task("There", "shell: touch a\nsay: Done"), there);
     let plan = place.propose(&laptop, json!([task])).await;
@@ -1191,7 +1191,7 @@ async fn an_agent_of_a_plan_asks_if_its_machine_stopped_allowing_the_choice() {
     done(riley.post(&format!("{plan}/approve"), approval).await).await;
     let off = json!({ "mayWorkWithoutAsking": false });
     done(alex.patch(&second.settings, off).await).await;
-    second.come_back(&place).await;
+    second.come_back(&place.home).await;
     let session = place.started(&plan, 1).await.remove(0);
     asks(&place, &session, 0).await;
     let shown = riley.json(&session).await;
