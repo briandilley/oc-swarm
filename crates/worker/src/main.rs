@@ -4,6 +4,7 @@ mod lock;
 mod log;
 mod open_files;
 mod pinned;
+mod reach;
 mod state;
 mod usage;
 
@@ -11,7 +12,7 @@ use std::{
     collections::HashMap,
     io::{IsTerminal, stderr, stdin},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     thread,
     time::Duration,
 };
@@ -135,6 +136,16 @@ enum Command {
     /// Says how well this computer can confine QEMU
     #[command(hide = true)]
     CheckVm { qemu: PathBuf },
+    /// Only tries to connect to the server, and sends nothing. For `deploy/host`, before it changes
+    /// the worker of a Mac
+    #[command(hide = true)]
+    TryServer {
+        #[arg(value_parser = address::parse)]
+        server: Url,
+        /// How long somebody has to allow it at the screen
+        #[arg(long)]
+        seconds: u64,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -143,6 +154,10 @@ fn main() -> anyhow::Result<()> {
         Command::RunVm { setup } => qemu::keep(&setup),
         Command::EnterVm { command } => qemu::enter(command.into_iter()),
         Command::CheckVm { qemu } => qemu::check(&qemu),
+        Command::TryServer { server, seconds } => {
+            let reached = reach::run(&server, Duration::from_secs(seconds))?;
+            std::process::exit(i32::from(!reached))
+        }
         _ => work(settings),
     }
 }
@@ -195,9 +210,10 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
                 guard::run(record, Docker::new(&host, folders())).await;
                 Ok(())
             }
-            Command::RunVm { .. } | Command::EnterVm { .. } | Command::CheckVm { .. } => {
-                unreachable!("handled before")
-            }
+            Command::RunVm { .. }
+            | Command::EnterVm { .. }
+            | Command::CheckVm { .. }
+            | Command::TryServer { .. } => unreachable!("handled before"),
         }
     });
     let mut terminate = signal(SignalKind::terminate())?;
@@ -501,10 +517,37 @@ fn own_file() -> std::io::Result<PathBuf> {
     Ok(named.canonicalize().unwrap_or(named))
 }
 
+/// Set on a Mac that `deploy/host` made a host. This program is alone in a fixed place there, because macOS remembers by that
+/// who may use the local network. The rest of its version is in a folder in here. See ADR 0078.
+const INSTALLED_IN: &str = "SWARM_INSTALLED_IN";
+
+/// The folder with the rest of this program's version. A link names the one in use. After something ended an update between two
+/// steps, that can be another one, and then it's the one with the same program.
+fn version_folder(place: &Path, program: &Path) -> Option<PathBuf> {
+    let program = std::fs::read(program).ok()?;
+    let named = place.join("swarm-worker").canonicalize().ok();
+    let all = std::fs::read_dir(place).ok()?.flatten();
+    let all = all.map(|one| one.path().join("swarm-worker"));
+    let same = |file: &PathBuf| std::fs::read(file).is_ok_and(|found| found == program);
+    let found = named.into_iter().chain(all).find(same)?;
+    found.parent().map(Into::into)
+}
+
+/// The same for as long as this runs, also when an update has already put another program into its place.
+fn own_folder() -> &'static Path {
+    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let program = own_file().unwrap_or_default();
+        std::env::var_os(INSTALLED_IN)
+            .and_then(|place| version_folder(Path::new(&place), &program))
+            .or_else(|| program.parent().map(Into::into))
+            .unwrap_or_else(|| ".".into())
+    })
+}
+
 /// Where to find the programs that run in sandboxes.
 fn folders() -> Vec<PathBuf> {
-    let folder = own_file().unwrap_or_default();
-    let folder = folder.parent().unwrap_or(Path::new("."));
+    let folder = own_folder();
     match std::env::var_os("SWARM_HELPER_DIR") {
         Some(chosen) => vec![chosen.into()],
         // Next to the worker once installed, or where this project builds it.
@@ -679,7 +722,38 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "only for the test above, which runs it through a link"]
+    fn a_program_in_a_fixed_place_finds_the_rest_of_its_version() {
+        let all = tempfile::tempdir().unwrap();
+        let (place, program) = (all.path().join("versions"), all.path().join("program"));
+        for (version, contents) in [("1", "older"), ("2", "newer")] {
+            std::fs::create_dir_all(place.join(version)).unwrap();
+            std::fs::write(place.join(version).join("swarm-worker"), contents).unwrap();
+        }
+        let link_to = |version: &str| {
+            let link = place.join("swarm-worker");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(format!("{version}/swarm-worker"), link).unwrap();
+        };
+        let found = |contents: &str| {
+            std::fs::write(&program, contents).unwrap();
+            let folder = version_folder(&place, &program)?;
+            Some(folder.file_name()?.to_str()?.to_owned())
+        };
+        link_to("1");
+        assert_eq!(found("older").as_deref(), Some("1"));
+        // The power went before the link changed.
+        assert_eq!(found("newer").as_deref(), Some("2"));
+        assert_eq!(found("another"), None);
+        // Two builds of the same worker, where only something beside it is new.
+        std::fs::write(place.join("1/swarm-worker"), "newer").unwrap();
+        for version in ["1", "2"] {
+            link_to(version);
+            assert_eq!(found("newer").as_deref(), Some(version));
+        }
+    }
+
+    #[test]
+    #[ignore = "only for the test that runs it through a link"]
     fn says_its_folder() {
         println!("\nfolder: {}", folders()[0].display());
     }
