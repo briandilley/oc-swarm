@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stands in for a tool of macOS while ./host-macos runs on Linux, where programs have no signature.
+case $1 in
+  --verify) ;;
+  -dv) echo "Identifier=swarm-worker" >&2 ;;
+  *) echo "The test knows no codesign $*" >&2; exit 64 ;;
+esac

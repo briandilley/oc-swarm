@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stands in for a tool of macOS while ./host-macos runs on Linux. It only knows our own files, with one thing on each line.
+case $1 in
+  -lint) exec grep -q '^</plist>' "$3" ;;
+  -extract) ;;
+  *) echo "The test knows no plutil $*" >&2; exit 64 ;;
+esac
+case $2 in
+  ProgramArguments.*) sed -n '/<key>ProgramArguments</,/<\/array>/s/.*<string>\(.*\)<\/string>.*/\1/p' "$4" | sed -n "$((${2##*.} + 1))p" ;;
+  *) sed -n "/<key>${2##*.}</{n;s/.*<[a-z]*>\(.*\)<\/.*/\1/p;}" "$4" | head -n 1 ;;
+esac | grep .

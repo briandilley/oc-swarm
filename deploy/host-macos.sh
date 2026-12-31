@@ -5,6 +5,13 @@ unit=/Library/LaunchDaemons/swarm-worker.plist
 # Its name in the folder of a version. The download has a swarm-worker.plist too, which nobody has filled in.
 service_file=service.plist
 part=macworker
+# What launchd starts. macOS remembers by this place, and by the name in the signature, that somebody let the worker into the local
+# network. So both stay the same in all versions, and only root can change anything on the way there. See ADR 0078.
+program=/Library/PrivilegedHelperTools/swarm-worker
+# Runs only until somebody has allowed that. macOS empties this folder at each start and looks for no services there, so nothing is
+# left after a restart. launchd takes no service from /usr/local/lib.
+check=swarm-worker-check
+check_unit=/var/run/$check.plist
 log=$state/worker.log
 see_log="tail $log"
 keeper=macOS
@@ -47,6 +54,11 @@ about() {
 
 is_ours() {
   [ -f "$unit" ] && grep -q '<!-- ./deploy/host makes this file' "$unit"
+}
+
+# Whether launchd starts the program in the fixed place. Versions before that ran in a folder of their own.
+is_in_place() {
+  is_ours && grep -qF "<string>$program</string>" "$unit"
 }
 
 # Processes that are a worker with this command, such as `run`.
@@ -127,8 +139,21 @@ make_state() {
   as_root mkdir -p "$state" && as_root chown "$user" "$state" && chmod 700 "$state" || fail "Can't make $state."
 }
 
+# Whoever could change something there could have macOS let their own program into the network, or run it as the worker.
+check_place() {
+  helpers=${program%/*}
+  for folder in "${helpers%/*}" "$helpers"; do
+    [ -z "$(find "$folder" -maxdepth 0 \( ! -user root -o -perm -020 -o -perm -002 \) 2>/dev/null)" ] ||
+      fail "Others than root can change $folder, and the worker's program goes there. Nothing was changed. This is how macOS has it:
+  sudo chown root:wheel $folder
+  sudo chmod go-w $folder
+Then run this again."
+  done
+}
+
 # Never two workers for one folder, and never something else in place of what somebody made.
 check_others() {
+  check_place
   if [ -f "$unit" ] && ! is_ours; then
     fail "Somebody has set up a worker here by hand, as the service swarm-worker. Nothing was changed.
 You can go on with it as before. To have this script look after it instead, put that service away and run
@@ -178,6 +203,9 @@ installed() {
 
 write_service() {
   sed -e "s|<string>swarm</string>|<string>$user</string>|" -e "s|unix:///var/run/docker.sock|$socket|" \
+    -e "s|<string>$place/swarm-worker</string>|<string>$program</string>|" -e "s|^\(.*\)<key>DOCKER_HOST</key>|\1<key>SWARM_INSTALLED_IN</key>\\
+\1<string>$place</string>\\
+&|" \
     -e 's|^<plist .*|&\
 <!-- ./deploy/host makes this file, and writes it again with an update. -->|' \
     "$scripts/../crates/worker/launchd/swarm-worker.plist" > "$out/new/$service_file" &&
@@ -203,14 +231,201 @@ is_current() {
   [ -n "$now" ] && is_ours && cmp -s "$out/new/$service_file" "$unit" || return 1
   for file in "$out"/new/*; do cmp -s "$file" "$place/$now/${file##*/}" || return 1; done
   process=$(about swarm-worker MainPID)
-  # ps only knows the link, and lsof the file itself.
-  [ "$process" != 0 ] && lsof -a -p "$process" -d txt -Fn 2>/dev/null | grep -qx "n$place/$now/swarm-worker"
+  # The one from before may still run, although its file isn't there any more.
+  [ "$process" != 0 ] && cmp -s "$place/$now/swarm-worker" "$program" &&
+    lsof -a -p "$process" -d txt -Fn 2>/dev/null | grep -qx "n$program"
+}
+
+# Puts the new program into the fixed place, as a new file with that name. macOS ends programs whose file was written again in
+# place, and a worker that still runs there would lose the network. So it has to be stopped before. On some Macs, others can
+# change the folder of the versions. So this takes what was downloaded, and keeps the program from before in this place too.
+put_program() {
+  came=$out/new/swarm-worker
+  ! cmp -s "$came" "$program" || return 0
+  { [ -d "${program%/*}" ] || as_root install -d -m 1755 -o root -g wheel "${program%/*}"; } &&
+    as_root install -m 755 -o root -g wheel "$came" "$program.new" && write_out "$program.new" || return 1
+  if ! cmp -s "$came" "$program.new" || ! is_named "$program.new"; then
+    echo "The worker's program didn't arrive whole in ${program%/*}." >&2
+    as_root rm -f "$program.new"
+    return 1
+  fi
+  if is_in_place; then as_root ln "$program" "$program.before" || return 1; fi
+  as_root mv -f "$program.new" "$program" && write_out "${program%/*}" && placed=yes
+}
+
+# What is left if nothing came of the new version, or if the one from before isn't needed any more.
+remove_unused_program() {
+  # Something ended the first installation between two steps, so its other files are gone.
+  if [ -n "$switched" ] && [ -z "$now" ] && [ "$(installed)" != "$new" ] && is_ours; then as_root rm "$unit" || :; fi
+  [ ! -e "$program.before" ] || as_root rm "$program.before" || :
+  [ -z "${placed-}" ] || is_in_place || [ ! -e "$program" ] || as_root rm "$program" || :
+}
+
+# Whether its signature is whole, and has the name that macOS knows.
+is_named() {
+  codesign --verify --strict "$1" 2>/dev/null && [ "$(codesign -dv "$1" 2>&1 | sed -n 's/^Identifier=//p')" = swarm-worker ]
+}
+
+# The addresses that Apple means by a local network: those that this Mac reaches without a router. Also yes if macOS doesn't know a way.
+in_local_network() {
+  name=${1#*://} name=${name%%/*} family=-inet
+  case $name in
+    \[*) name=${name#\[} name=${name%%\]*} family=-inet6 ;;
+    *) name=${name%:*} ;;
+  esac
+  way=$(route -n get "$family" "$name" 2>/dev/null) || return 0
+  # Not this Mac itself, and not what a VPN has.
+  ! echo "$way" | grep -qE '^ *(gateway:|interface: (lo|utun))'
+}
+
+# Runs as root until the check is over, and always takes it away again, and with it what came for nothing. That can't wait for this
+# script: once a terminal is closed, or after some minutes, sudo would ask for the password again.
+# $1 the service's file, $2 where launchd gets it, $3 what the check says, $4 this script, $5 for how many seconds, $6 what to tell
+# somebody, $7 the folder of the new version, $8 its program, unless a worker runs there. Ends with 0 if the server can be reached, 3 if nobody allowed it, 4 if a click wouldn't help, and 5 if somebody ended it.
+keep_check='
+over= told= result=5 waited=0 began=$(date +%s)
+trap "over=yes; trap \"\" HUP INT TERM" HUP INT TERM
+take_away() {
+  tries=0
+  while launchctl print system/'$check' >/dev/null 2>&1 && [ $tries -lt 20 ]; do
+    launchctl bootout system/'$check' 2>/dev/null
+    tries=$((tries + 1))
+    sleep 0.5
+  done
+  rm -f "$2"
+}
+take_away "$@"
+if ! cat "$1" > "$2" || ! launchctl bootstrap system "$2"; then
+  echo "macOS doesn'"'"'t start what asks it about the local network, as it says above. This goes on without that."
+  over=yes result=4
+fi
+while [ -z "$over" ] && kill -0 "$4" 2>/dev/null; do
+  last=$(tail -n 1 "$3")
+  case $last in
+    reached) result=0 && break ;;
+    "kept out")
+      # A program that macOS lets in may hear that too in its first seconds.
+      if [ -z "$told" ] && [ $waited -ge 6 ]; then told=yes; printf "%s\n" "$6"; fi
+      [ $waited -lt "$5" ] || { result=3; break; } ;;
+    "no answer"*) result=4 && break ;;
+    *) [ $waited -lt 60 ] || { result=4; break; } ;;
+  esac
+  sleep 1
+  waited=$(($(date +%s) - began))
+done
+trap "" HUP INT TERM
+case $result in 3 | 5) rm -rf "$7" "$8" ;; esac
+take_away "$@"
+exit $result'
+
+in_settings="System Settings, \"Privacy & Security\", and further down \"Local Network\""
+# How long somebody has to go to the Mac.
+minutes=10
+
+# macOS asks once whether the worker may use the local network, at the screen and not here. Without an answer, the new worker would
+# have none. So the new program first tries that as the service that it will be, while the worker from before goes on.
+ask_first() {
+  is_named "$place/$new/swarm-worker" ||
+    fail "The new worker's signature is damaged, or has another name than swarm-worker. Nothing was changed."
+  target=${server:-$connected}
+  in_local_network "$target" || return 0
+  # What somebody answered for the program there also counts for the next one. Only with another server, nobody may have been asked yet.
+  if is_in_place && [ -z "$again" ]; then return 0; fi
+  # If the server is away, nobody can tell what macOS says.
+  if [ -z "$was_online" ] || [ -n "$again" ]; then
+    curl -ks --noproxy '*' -m 5 -o /dev/null "$target/api/status" || return 0
+  fi
+  # Another one can't take its place while a worker runs there.
+  is_in_place || put_program || fail "The new worker can't be installed, as it says above. Nothing else was changed."
+  : > "$out/tried"
+  escaped=$(echo "$target" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+  cat > "$out/check.plist" <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$check</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>$program</string>
+		<string>try-server</string>
+		<string>$escaped</string>
+		<string>--seconds</string>
+		<string>$((minutes * 60 + 60))</string>
+	</array>
+	<key>UserName</key>
+	<string>$user</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardOutPath</key>
+	<string>$out/tried</string>
+</dict>
+</plist>
+END
+  plutil -lint -s "$out/check.plist" || fail "The service that asks macOS can't be written. Nothing was changed."
+  if [ -n "$now" ]; then meanwhile="the worker from before goes on"; else meanwhile="nothing runs here yet"; fi
+  result=0
+  # A shell only answers a trap once its program has ended. If this one is the first in its terminal, as with `ssh -t`, macOS tells
+  # nobody else that the terminal has closed.
+  trap - HUP TERM
+  as_root sh -c "$keep_check" sh "$out/check.plist" "$check_unit" "$out/tried" $$ $((minutes * 60)) "
+macOS asks at the screen of this Mac whether \"swarm-worker\" may find devices on local networks. Click \"Allow\" there.
+The host can't reach its server without that. macOS asks this once, and updates after this one don't need it again.
+
+If there is no such question, somebody may have clicked \"Don't Allow\" before. Then open $in_settings,
+and turn on each \"swarm-worker\" there. Older versions may have left some.
+
+This waits for $minutes minutes, and $meanwhile. After that, it may ask for your password again. To do all of this
+later, end it with Ctrl+C." "$place/$new" "$(is_in_place || echo "$program")" || result=$?
+  trap 'exit 1' HUP TERM
+  case $result in
+    0)
+      # macOS only keeps programs out whose user is signed in at the screen. Until then, it asks nothing.
+      launchctl print "gui/$(id -u)" > /dev/null 2>&1 || asks_later=yes ;;
+    3) fail "
+Nobody allowed it within $minutes minutes, so nothing was changed, and $meanwhile. You can still click \"Allow\", or
+turn on each \"swarm-worker\" in $in_settings. Then run the same command again." ;;
+    4) ;;
+    *) exit 1 ;;
+  esac
+  # After such a wait, sudo may ask again. That has to be over before anything stops.
+  as_root true || fail "Nothing was changed, and $meanwhile. Run the same command again."
+}
+
+# After what the worker said last. macOS has this number for it, and also if there is really no way to the server. A name that ends
+# in .local isn't even found then.
+say_if_kept_out() {
+  words="(os error 65)"
+  case ${server:-$connected} in *.local | *.local[:/]*) last_words | grep -qF "$words" || words="lookup address" ;; esac
+  last_words | grep -qF "$words" && in_local_network "${server:-$connected}" || return 0
+  echo "
+macOS may keep the worker out of your network. Look at the screen of this Mac. If macOS asks about \"swarm-worker\", click \"Allow\".
+Otherwise, open $in_settings, and turn on each
+\"swarm-worker\" there. If this host isn't online after that, run the same command again."
+}
+
+remove_program() {
+  ! launchctl print "system/$check" >/dev/null 2>&1 || as_root launchctl bootout "system/$check" || :
+  as_root rm -f "$program" "$program.new" "$program.before"
 }
 
 # Has launchd start this version from now on. Each step replaces one file at once, and the old and the new ones fit
-# together, because the power may go in between. launchd only takes files that belong to root, and nobody else may change.
+# together, because the power may go in between: the program finds the folder of its own version. launchd only takes files that
+# belong to root, and nobody else may change. A version from before the fixed place runs in its folder, as its own file says.
 switch_to() {
-  as_root install -m 644 -o root -g wheel "$place/$1/$service_file" "$unit.new" && write_out "$unit.new" &&
+  if [ "$1" = "$new" ]; then
+    service=$out/new/$service_file
+    # What going back takes, and nothing that an earlier update left.
+    { [ ! -f "$unit" ] || cp "$unit" "$out/service-before"; } && { [ ! -e "$program.before" ] || as_root rm "$program.before"; } &&
+      stop_worker && put_program || return 1
+  else
+    service=$out/service-before
+    stop_worker && { [ ! -e "$program.before" ] || as_root mv -f "$program.before" "$program"; } || return 1
+  fi
+  as_root install -m 644 -o root -g wheel "$service" "$unit.new" && write_out "$unit.new" &&
     as_root mv -f "$unit.new" "$unit" &&
     as_root ln -sfn "$1/swarm-worker" "$place/new" && as_root mv -f "$place/new" "$place/swarm-worker" &&
     write_out "$place" "${unit%/*}"
@@ -406,6 +621,14 @@ say_what_accounts_stay() {
 }
 
 say_at_the_end() {
+  if [ -n "${asks_later-}" ]; then
+    echo "
+You aren't signed in at the screen of this Mac. Until then, macOS lets this host into your network without a question. Once you sign in there,
+it keeps the host out, and the host is offline. So sign in now. If macOS asks about \"swarm-worker\", click \"Allow\".
+Otherwise, open $in_settings, and turn on each
+\"swarm-worker\" there. That is only needed once.
+"
+  fi
   echo "macOS may say that a background item was added. Leave that on, or the worker won't start any more.
 This host is only online while the Mac is awake and Docker runs. Docker Desktop only runs while you are signed in.
 More about that: https://github.com/briandilley/oc-swarm/blob/main/docs/guide/mac.md"

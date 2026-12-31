@@ -1,17 +1,29 @@
 #!/bin/sh
-# Stands in for launchd in ./host-macos: only the services swarm-worker and swarm-accounts, and only what our scripts ask for. What it says has the
+# Stands in for launchd in ./host-macos: only the services swarm-worker, swarm-worker-check and swarm-accounts, and only what our scripts ask for. What it says has the
 # form of the real one on macOS 15. Unlike that, it waits one second before it starts a service again, not ten.
 here=$(cd "$(dirname "$0")/.." && pwd)
 service=$here/launchd/service
 value() { plutil -extract "$1" raw "$2"; }
 
 accounts=$here/launchd/accounts
+check=$here/launchd/check
 case "$*" in
+  "print gui/"*) exec test -e "$here/at-the-screen" ;;
   # That one only waits for the worker, so there is nothing to start. This keeps what it was started with.
   "print system/swarm-accounts") exec test -e "$accounts" ;;
   "bootstrap system "*/swarm-accounts.plist) [ -n "${AS_ROOT-}" ] && [ ! -e "$accounts" ] && echo >> "$accounts-starts" && exec cp "$3" "$accounts"; exit 5 ;;
   "bootout system/swarm-accounts") [ -n "${AS_ROOT-}" ] && [ ! -e "$accounts-stay" ] && exec rm "$accounts"; exit 5 ;;
   "enable system/swarm-accounts") [ -n "${AS_ROOT-}" ]; exit ;;
+  "print system/swarm-worker-check") exec test -e "$check" ;;
+  "bootstrap system "*/swarm-worker-check.plist)
+    [ -n "${AS_ROOT-}" ] && [ ! -e "$check" ] || exit 5
+    cp "$3" "$check-was"; echo x >> "$check"s
+    env -i "$(value ProgramArguments.0 "$3")" "$(value ProgramArguments.1 "$3")" "$(value ProgramArguments.2 "$3")" \
+      > "$(value StandardOutPath "$3")" 2> /dev/null < /dev/null &
+    echo $! > "$check" ;;
+  "bootout system/swarm-worker-check")
+    [ -n "${AS_ROOT-}" ] || exit 5
+    kill "$(cat "$check")" 2> /dev/null; rm "$check" ;;
   "print system/swarm-worker")
     [ -d "$service" ] || { echo 'Could not find service "swarm-worker" in domain for system' >&2; exit 113; }
     pid=$(cat "$service/pid" 2>/dev/null)
@@ -37,7 +49,7 @@ case "$*" in
       echo $(($(cat "$service/runs") + 1)) > "$service/runs"
       if (umask 077; : >> "$log") 2>/dev/null; then
         # As the service's own words say, and with no one else's environment.
-        (umask 077 && exec env -i DOCKER_HOST="$(value EnvironmentVariables.DOCKER_HOST "$2")" \
+        (umask 077 && exec env -i DOCKER_HOST="$(value EnvironmentVariables.DOCKER_HOST "$2")" PATH="$PATH" \
           "$(value ProgramArguments.0 "$2")" "$(value ProgramArguments.1 "$2")" 2>> "$log") &
         echo $! > "$service/pid"
         wait $!

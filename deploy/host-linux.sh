@@ -252,6 +252,20 @@ say_what_accounts_stay() {
   :
 }
 
+# What host-macos.sh does because macOS asks somebody whether the worker may use the local network. Linux doesn't.
+ask_first() {
+  :
+}
+say_if_kept_out() {
+  :
+}
+remove_program() {
+  :
+}
+remove_unused_program() {
+  :
+}
+
 say_at_the_end() {
   :
 }

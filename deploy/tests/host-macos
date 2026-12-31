@@ -1,17 +1,19 @@
 #!/bin/sh
-# Makes this Mac a host, updates it and removes it, as the program oc-swarm does with ./deploy/host. Needs no root's rights and
-# changes nothing on this Mac: every folder is a temporary one, and sudo, launchd, Docker and the worker are stand-ins. So it
-# doesn't show whether macOS itself accepts all that. Needs Apple's command line tools and takes about two minutes:
+# Makes a Mac a host, updates it and removes it, as the program oc-swarm does with ./deploy/host. Needs no root's rights and
+# changes nothing on this computer: every folder is a temporary one, and sudo, launchd, Docker and the worker are stand-ins. So it
+# doesn't show whether macOS itself accepts all that. Needs a C compiler and takes about three minutes:
 #   ./deploy/tests/host-macos
+# On Linux, a few tools of macOS are stand-ins too, in ./mac-tools. That shows the same steps in the same order, but only a Mac
+# has the real tools, and the shell that runs these scripts there.
 set -eu
-[ "$(uname -s)" = Darwin ] || { echo "This needs a Mac."; exit 1; }
 tests=$(cd "$(dirname "$0")" && pwd)
 here=$(cd "$(mktemp -d)" && pwd -P)
 lib=$here/lib/swarm-worker state=$here/state unit=$here/daemons/swarm-worker.plist
 accounts=$here/helpers/swarm-accounts accounts_unit=$here/daemons/swarm-accounts.plist accounts_settings=$here/accounts.conf
+program=$here/helpers/swarm-worker system=$(uname -s)
 log=$state/worker.log said=$here/said server=https://192.168.1.20:8080
 : > "$here/numbers"
-mkdir "$here/bin" "$here/daemons" "$here/launchd" "$here/tmp" "$here/images" "$here/containers" "$here/folder" "$here/home"
+mkdir "$here/bin" "$here/run" "$here/daemons" "$here/launchd" "$here/tmp" "$here/images" "$here/containers" "$here/folder" "$here/home"
 echo "unix://$here/docker.sock" > "$here/context"
 echo 0123456789012345678901234567890123456789 > "$here/commit"
 finish() {
@@ -35,14 +37,34 @@ wrong() {
 }
 # Another program in place of the usual one.
 instead() { printf '#!/bin/sh\n%s\n' "$2" > "$here/bin/$1" && chmod +x "$here/bin/$1"; }
-as_usual() { for name; do rm "$here/bin/$name"; done; }
+as_usual() {
+  for name; do
+    rm "$here/bin/$name"
+    [ "$system" = Darwin ] || [ ! -e "$tests/mac-tools/$name" ] || cp "$tests/mac-tools/$name" "$here/bin/"
+  done
+}
 
 cp "$tests/launchctl" "$tests/docker" "$here/bin/"
+[ "$system" = Darwin ] || cp "$tests/mac-tools/"* "$here/bin/"
+# In some containers, the user has no name.
+id -un > /dev/null 2>&1 || PATH=$here/bin:$PATH
+# Writes a file again, because the two systems disagree about sed -i.
+change() { file=$1 && shift && sed "$@" "$file" > "$here/changed" && cat "$here/changed" > "$file"; }
+checksum() { if command -v shasum > /dev/null; then shasum -a 256; else sha256sum; fi | cut -d ' ' -f 1; }
+# Whether this user is signed in at the screen, and which way there is to an address.
+touch "$here/at-the-screen"
+echo '  interface: en0' > "$here/way"
+instead route "echo \"\$*\" >> '$here/asked-ways'; cat '$here/way'"
 # Notes what runs as root, and can't really give files to anyone. Its umask is as strict as some computers have it for sudo.
 instead sudo "umask 077
 run='exec \"\$@\"'
 [ \"\$1 \$2\" != 'sh -c' ] || { run=\$3; shift 4; }
-echo \"\$*\" >> '$here/as-root'
+echo \"\$*\" | head -n 1 >> '$here/as-root'
+[ \"\$*\" != true ] || [ ! -e '$here/no-password' ] || exit 1
+# A worker that still runs would lose the network.
+case \"\$*\" in 'mv -f '*' $program') ! grep -qF '<string>$program<' '$unit' 2> /dev/null || [ ! -d '$here/launchd/service' ] || echo x >> '$here/replaced-too-early' ;; esac
+# It would be the same user.
+[ \"\$1\" != chown ] || exit 0
 if [ \"\$1\" = install ]; then
   shift; folder=; [ \"\$1\" != -d ] || { folder=-d; shift; }
   [ \"\$1 \$3 \$4 \$5 \$6\" != '-m -o root -g wheel' ] || { rights=\$2; shift 6; set -- -m \"\$rights\" \"\$@\"; }; set -- install \$folder \"\$@\"
@@ -68,14 +90,17 @@ version() {
   mkdir -p "$folder/crates/worker/launchd" "$here/release/v$1" "$here/worker"
   cp -R "$tests/.." "$folder/deploy"
   for file in "$folder/deploy/host" "$folder/deploy/host-macos.sh"; do
-    sed -i '' -e "s|/usr/local/lib/swarm-worker|$lib|g" -e "s|/var/lib/swarm-worker|$state|g" -e "s|/Library/Launch|$here/launch|g" \
+    change "$file" -e "s|/usr/local/lib/swarm-worker|$lib|g" -e "s|/var/lib/swarm-worker|$state|g" -e "s|/Library/Launch|$here/launch|g" \
       -e "s|$here/launchDaemons|$here/daemons|g" -e "s|\$(getconf DARWIN_USER_TEMP_DIR)|$here/tmp/|" \
-      -e "s|/Library/PrivilegedHelperTools|$here/helpers|" -e "s|/etc/swarm-accounts.conf|$accounts_settings|" -e "s|/Library/Logs|$here|" "$file"
+      -e "s|/Library/PrivilegedHelperTools|$here/helpers|" -e "s|/etc/swarm-accounts.conf|$accounts_settings|" -e "s|/Library/Logs|$here|" \
+      -e "s|=/var/run/|=$here/run/|" -e "s/! -user root/! -user $(id -u)/" -e "s/minutes \* 60/minutes/g"
   done
   sed -e "s|/usr/local/lib/swarm-worker|$lib|" -e "s|/var/lib/swarm-worker|$state|" "$tests/../../crates/worker/launchd/swarm-worker.plist" \
     > "$folder/crates/worker/launchd/swarm-worker.plist"
   rm -rf "$here/worker"; mkdir "$here/worker"
   cc -DVERSION="\"$1\"" -DHOW="\"$2\"" -DHERE="\"$here\"" "$tests/worker.c" -o "$here/worker/swarm-worker"
+  # As ./deploy/ready-made/macworker does.
+  [ "$system" != Darwin ] || codesign --force --sign - --identifier swarm-worker "$here/worker/swarm-worker" 2>/dev/null
   cp "$folder/crates/worker/launchd/swarm-worker.plist" "$here/worker/"
   sed "s|/Library/PrivilegedHelperTools|$here/helpers|" "$tests/../../crates/accounts/launchd/swarm-accounts.plist" > "$here/worker/swarm-accounts.plist"
   echo "accounts $1" > "$here/worker/swarm-accounts"
@@ -83,7 +108,7 @@ version() {
   packed=$here/release/v$1/oc-swarm-worker-macos-arm64.tar.gz
   (cd "$here/worker" && COPYFILE_DISABLE=1 tar -czf "$packed" *)
   printf 'version %s\ncommit %s\n' "$1" "$(cat "$here/commit")" > "$folder/deploy/release.txt"
-  echo "download macworker arm64 sha256:$(shasum -a 256 < "$packed" | cut -d ' ' -f 1) $(wc -c < "$packed" | tr -d ' ')" >> "$folder/deploy/release.txt"
+  echo "download macworker arm64 sha256:$(checksum < "$packed") $(wc -c < "$packed" | tr -d ' ')" >> "$folder/deploy/release.txt"
   now=$1
 }
 # What someone types, and then the arguments of `oc-swarm host`.
@@ -108,14 +133,26 @@ is_at() {
   is "the last one that started" "$(grep starts "$log" | tail -n 1)" "worker $1 starts"
   is "service" "$(cmp "$unit" "$lib/$(dirname "$(readlink "$lib/swarm-worker")")/service.plist" && echo same)" same
   is "versions that are here" "$(ls "$lib" | grep -c '^20')" 1
+  is "what launchd starts" "$(plutil_of ProgramArguments.0 "$unit")" "$program"
+  is "where its version is" "$(plutil_of EnvironmentVariables.SWARM_INSTALLED_IN "$unit")" "$lib"
+  cmp -s "$lib/swarm-worker" "$program" || wrong "another program is in the fixed place"
+  is "its rights" "$(stat -f %Lp "$program")" 755
+  nothing_left
   [ "$(runs)" != nothing ] || wrong "no worker runs"
   # On a Mac, a link has rights too. The worker finds its files through this one, and isn't root.
   is "what not everyone may read" "$(find "${lib%/*}" "$unit" ! -perm -444)" ''
   is "folders that not everyone may enter" "$(find "${lib%/*}" -type d ! -perm -111)" ''
-  is "what others may read in the worker's folder" "$(find "$state" ! -name '*.plist' -perm +077)" ''
+  is "what others may read in the worker's folder" "$(find "$state" ! -name '*.plist' \( -perm -040 -o -perm -004 \))" ''
+}
+plutil_of() { PATH="$here/bin:$PATH" plutil -extract "$1" raw "$2"; }
+stat() { if [ -e "$here/bin/stat" ]; then "$here/bin/stat" "$@"; else command stat "$@"; fi; }
+# The service that has macOS ask somebody, and what it needs.
+nothing_left() {
+  [ ! -e "$here/launchd/check" ] && [ ! -e "$here/run/swarm-worker-check.plist" ] && [ ! -e "$program.new" ] || wrong "something of the check is left"
+  [ ! -e "$here/replaced-too-early" ] || wrong "the program was replaced while its worker ran"
 }
 nothing_here() {
-  [ ! -e "$lib" ] && [ ! -e "$state" ] && [ ! -e "$unit" ] && [ ! -e "$here/as-root" ] || wrong "something was changed already"
+  [ ! -e "$lib" ] && [ ! -e "$state" ] && [ ! -e "$unit" ] && [ ! -e "$program" ] && [ ! -e "$here/as-root" ] || wrong "something was changed already"
 }
 
 version 1.2.3 good
@@ -178,7 +215,7 @@ fails "isn't what was built for version 1.2.3" 'right
 nothing_here
 version 1.2.3 good
 mv "$here/bin/sudo" "$here/sudo"; instead sudo "echo x >> '$here/declined'; exit 1"
-folders() { ls -d "$(getconf DARWIN_USER_TEMP_DIR)"tmp.* | wc -l; }
+folders() { ls -d "$({ [ "$system" = Darwin ] && getconf DARWIN_USER_TEMP_DIR; } || echo "${TMPDIR:-/tmp}/")"tmp.* | wc -l; }
 before=$(folders)
 fails "The new worker can't be installed" '' $server
 is "how often it asked for the password" "$(grep -c x "$here/declined")" 1
@@ -189,14 +226,15 @@ nothing_here
 mask=077
 fails "This computer didn't join, and nothing runs here yet" 'wrong
 ' $server --no-tools
+[ ! -e "$program" ] || wrong "its program stays"
 is "service" "$(runs)" nothing
 works 'right
 ' $server
 says "This host is online."
 says "macOS may say that a background item was added"
 is_at 1.2.3
-is "who runs it" "$(plutil -extract UserName raw "$unit")" "$(id -un)"
-is "its Docker" "$(plutil -extract EnvironmentVariables.DOCKER_HOST raw "$unit")" "unix://$here/docker.sock"
+is "who runs it" "$(plutil_of UserName "$unit")" "$(id -un)"
+is "its Docker" "$(plutil_of EnvironmentVariables.DOCKER_HOST "$unit")" "unix://$here/docker.sock"
 is "its folder" "$(stat -f '%Su %Lp' "$state")" "$(id -un) 700"
 is "its log" "$(stat -f '%Su %Lp' "$log")" "$(id -un) 600"
 is "the service's file" "$(stat -f %Lp "$unit")" 644
@@ -222,7 +260,7 @@ works ''
 says "Containers go on."
 says "This host is online."
 is_at 1.2.4
-is "its Docker" "$(plutil -extract EnvironmentVariables.DOCKER_HOST raw "$unit")" "unix://$here/docker.sock"
+is "its Docker" "$(plutil_of EnvironmentVariables.DOCKER_HOST "$unit")" "unix://$here/docker.sock"
 grep -q "worker 1.2.3 has ended" "$log" || wrong "the old worker didn't end by itself"
 touch "$here/docker-stopped"
 fails "The worker here uses that one, with all sandboxes that this host has" ''
@@ -234,6 +272,160 @@ kill -9 "$before"
 tries=0
 while [ "$(runs)" = "$before" ] || [ "$(runs)" = nothing ]; do tries=$((tries + 1)); [ $tries -lt 20 ] || wrong "it stays away"; sleep 0.5; done
 
+step "macOS asks somebody at the screen"
+# As a version from before the fixed place left it: launchd starts a link into the folder of the version.
+as_before() {
+  folder=$lib/$(dirname "$(readlink "$lib/swarm-worker")")
+  (
+    export PATH="$here/bin:$PATH"
+    AS_ROOT=yes launchctl bootout system/swarm-worker
+    while launchctl print system/swarm-worker > /dev/null 2>&1; do sleep 0.5; done
+    change "$folder/service.plist" -e "s|<string>$program<|<string>$lib/swarm-worker<|" -e '/SWARM_INSTALLED_IN/{N;d;}'
+    cp "$folder/service.plist" "$unit"; rm -f "$program"
+    AS_ROOT=yes launchctl bootstrap system "$unit"
+  )
+  tries=0
+  while [ "$(runs)" = nothing ]; do tries=$((tries + 1)); [ $tries -lt 20 ] || wrong "the one from before doesn't start"; sleep 0.5; done
+  before=$(runs)
+}
+# The version from before runs on, as if nothing had happened.
+is_as_before() {
+  is "process" "$(runs)" "$before"
+  is "version" "$("$lib/swarm-worker" --version)" "swarm-worker $1"
+  is "what launchd starts" "$(plutil_of ProgramArguments.0 "$unit")" "$lib/swarm-worker"
+  [ ! -e "$program" ] || wrong "a program is left that nothing starts"
+  is "versions that are here" "$(ls "$lib" | grep -c '^20')" 1
+  nothing_left
+}
+wait_for() { tries=0; until eval "$1"; do tries=$((tries + 1)); [ $tries -lt "${2:-60}" ] || wrong "never: $1"; sleep 0.5; done; }
+in_background() {
+  (exec env HOME="$here/home" PATH="$here/bin:$PATH" SWARM_FOLDER="$here/folder" SWARM_FILES_FROM="file://$here/release" \
+    SWARM_PROGRAM="$here/bin/oc-swarm" "$here/versions/$now/deploy/host" "$@") > "$here/said-behind" 2>&1 < /dev/null &
+  behind=$!
+}
+as_before
+version 1.2.5 good
+touch "$here/asks"
+
+# Nobody comes. The worker from before never stops.
+fails 'Click "Allow" there.' ''
+says "somebody may have clicked \"Don't Allow\" before"
+says "Nobody allowed it within 10 minutes, so nothing was changed, and the worker from before goes on."
+is_as_before 1.2.4
+
+# Someone closes the terminal, or something ends only the script. ./host-on-a-real-mac also presses Ctrl+C.
+for signal in HUP TERM KILL; do
+  in_background
+  wait_for '[ -e "$here/launchd/check" ]'
+  since=$(date +%s)
+  kill -$signal $behind
+  wait $behind 2>/dev/null || :
+  # Sooner than the check ends by itself.
+  [ $(($(date +%s) - since)) -lt 8 ] || wrong "it went on waiting after $signal"
+  wait_for '[ ! -e "$here/launchd/check" ] && [ ! -e "$here/run/swarm-worker-check.plist" ]' 12
+  is_as_before 1.2.4
+done
+# Somebody allowed it, but not in time for sudo, which asks for the password again. The worker from before never stops.
+touch "$here/allowed" "$here/no-password"
+fails "Nothing was changed, and the worker from before goes on." ''
+is_as_before 1.2.4
+rm "$here/allowed" "$here/no-password"
+# Something ended both, so the check is still there. The next one takes it away first.
+sleep 300 & echo $! > "$here/launchd/check"
+
+# A second update during the wait changes nothing.
+in_background
+wait_for 'grep -q "Click" "$here/said-behind"'
+instead ps "case \"\$*\" in *\"-p $behind\"*) echo /bin/sh ./deploy/host ;; -axww*) /bin/ps \"\$@\" | grep -F '$here/' ;; '-axo uid=') cat '$here/numbers' ;; *) exec /bin/ps \"\$@\" ;; esac"
+fails "This runs already, in another terminal." ''
+[ -e "$here/launchd/check" ] || wrong "the second one ended the check of the first"
+is "process" "$(runs)" "$before"
+# Now somebody clicks.
+touch "$here/allowed"
+wait $behind || { cp "$here/said-behind" "$said"; wrong "it failed, although somebody allowed it"; }
+cp "$here/said-behind" "$said"
+says "This host is online."
+is_at 1.2.5
+instead ps "case \"\$*\" in -axww*) /bin/ps \"\$@\" | grep -F '$here/' ;; '-axo uid=') cat '$here/numbers' ;; *) exec /bin/ps \"\$@\" ;; esac"
+is "the check's user" "$(plutil_of UserName "$here/launchd/check-was")" "$(id -un)"
+is "what the check starts" "$(plutil_of ProgramArguments.0 "$here/launchd/check-was") $(plutil_of ProgramArguments.1 "$here/launchd/check-was") \
+$(plutil_of ProgramArguments.2 "$here/launchd/check-was")" "$program try-server $server/"
+is "what else is in its service" "$(sed -n 's/.*<key>\(.*\)<.*/\1/p' "$here/launchd/check-was" | tr '\n' ' ')$(grep -c '<string>' "$here/launchd/check-was")" \
+  "Label ProgramArguments UserName RunAtLoad ProcessType StandardOutPath 9"
+
+# Every other update is without a question: stop, replace, start.
+: > "$here/as-root"; checks=$(wc -l < "$here/launchd/checks")
+version 1.2.6 good
+works ''
+says_not "macOS asks"
+is_at 1.2.6
+is "how often macOS asked" "$(wc -l < "$here/launchd/checks")" "$checks"
+is "the order" "$(grep -oE '^(launchctl boot[a-z]*|mv -f [^ ]*/(swarm-worker|swarm-worker.plist|new))' "$here/as-root" |
+  sed -E 's|mv -f .*/|mv |' | tr '\n' ';')" "launchctl bootout;mv swarm-worker;mv swarm-worker.plist;mv new;launchctl bootstrap;"
+# Back to the kept one, in the same place.
+version 1.2.7 deaf
+fails "The worker from before runs again, and this host is online." ''
+is_at 1.2.6
+# Somebody turned it off meanwhile. It says where to look.
+version 1.2.7 good
+rm "$here/allowed"
+fails "The new worker doesn't get an answer from the server." ''
+says 'open System Settings, "Privacy & Security", and further down "Local Network"'
+touch "$here/allowed"
+is "version" "$("$lib/swarm-worker" --version)" "swarm-worker 1.2.6"
+cmp -s "$lib/swarm-worker" "$program" || wrong "the kept program isn't back"
+
+# From the first version with a fixed place back to one without.
+wait_for '[ "$(runs)" != nothing ]'
+as_before
+version 1.2.7 broken
+fails "The worker from before runs again, and this host is online." ''
+before=$(runs)
+is_as_before 1.2.6
+
+step "where macOS asks nothing"
+rm "$here/allowed"
+# The server is behind a router, in a VPN, or on this Mac. Then nobody reads about it, and nothing tries.
+checks=$(wc -l < "$here/launchd/checks")
+touch "$here/elsewhere"
+for way in '    gateway: 192.168.1.1
+  interface: en0' '  interface: utun4' '    gateway: 127.0.0.1
+  interface: lo0'; do
+  echo "$way" > "$here/way"
+  version 1.2.7 good
+  works ''
+  says_not "Allow"
+  is_at 1.2.7
+  as_before
+done
+is "how often it asked for a way" "$(sort -u "$here/asked-ways")" "-n get -inet 192.168.1.20"
+is "how often something tried" "$(wc -l < "$here/launchd/checks")" "$checks"
+rm "$here/elsewhere"; echo '  interface: en0' > "$here/way"
+# This user isn't signed in, so macOS lets everything through until then.
+rm "$here/at-the-screen" "$here/asks"
+works ''
+says "You aren't signed in at the screen of this Mac."
+is_at 1.2.7
+touch "$here/at-the-screen"
+as_before
+works ''
+says_not "Allow"
+is_at 1.2.7
+# A signature with another name would have macOS ask at every update.
+version 1.2.8 good
+instead codesign 'case $1 in -dv) echo "Identifier=swarm_worker-20dc" >&2 ;; esac'
+before=$(runs)
+fails "has another name than swarm-worker. Nothing was changed." ''
+is_at 1.2.7
+is "process" "$(runs)" "$before"
+as_usual codesign
+chmod g+w "$here/helpers"
+fails "Others than root can change $here/helpers, and the worker's program goes there. Nothing was changed." ''
+chmod g-w "$here/helpers"
+version 1.2.4 good
+works ''
+is_at 1.2.4
+
 step "sandboxes directly on this Mac"
 no_accounts() {
   [ ! -e "$accounts" ] && [ ! -e "$accounts_unit" ] && [ ! -e "$accounts_settings" ] && [ ! -e "$here/launchd/accounts" ] ||
@@ -243,8 +435,8 @@ no_accounts() {
 accounts_are() {
   is "program for accounts" "$(cat "$accounts")" "accounts $1"
   is "its rights" "$(stat -f %Mp%Lp "$accounts" "$accounts_unit" "$accounts_settings" "$here/helpers" | tr '\n' ' ')" "0755 0644 0644 1755 "
-  is "where the service has it" "$(plutil -extract ProgramArguments.0 raw "$accounts_unit")" "$accounts"
-  is "who may ask it" "$(plutil -extract Sockets.Listeners.SockPathOwner raw "$accounts_unit")" "$(id -u)"
+  is "where the service has it" "$(plutil_of ProgramArguments.0 "$accounts_unit")" "$accounts"
+  is "who may ask it" "$(plutil_of Sockets.Listeners.SockPathOwner "$accounts_unit")" "$(id -u)"
 }
 accounts_run() {
   cmp -s "$accounts_unit" "$here/launchd/accounts" || wrong "the service for accounts doesn't run"
@@ -279,7 +471,7 @@ accounts_run
 starts_are 1
 is "settings" "$(grep -v '^#' "$accounts_settings" | grep . | tr '\n' ';')" "worker = $(id -u);folder = /private/var/swarm-sandboxes;most-accounts = 20;\
 all-memory = 49507;all-processes = 8000;all-processors = 1000;"
-sed -i '' 's/^most-accounts = 20/most-accounts = 7/' "$accounts_settings"
+change "$accounts_settings" 's/^most-accounts = 20/most-accounts = 7/'
 works '' --macos-sandboxes
 says "stay as they are: $accounts_settings"
 starts_are 1
@@ -299,8 +491,14 @@ accounts_are 1.2.4
 
 step "a version that the server doesn't answer"
 version 1.2.6 deaf
+# On some Macs, others can change the folder of the versions. That never gets into the fixed place.
+kept=$(dirname "$(readlink "$lib/swarm-worker")")
+cp "$program" "$here/right-one"; echo "something else" >> "$lib/$kept/swarm-worker"
 fails "The new worker doesn't get an answer from the server." ''
 says "The worker from before runs again, and this host is online."
+cmp -s "$program" "$here/right-one" || wrong "another program came back"
+cp "$here/right-one" "$lib/$kept/swarm-worker"
+[ ! -e "$program.before" ] || wrong "the program from before is still there twice"
 is_at 1.2.4
 
 step "an update while the server is away"
@@ -342,7 +540,7 @@ accounts_run
 starts_are 4
 
 step "changes that somebody made"
-sed -i '' 's|<integer>90<|<integer>91<|' "$unit"
+change "$unit" 's|<integer>90<|<integer>91<|'
 fails "Somebody has changed $unit" ''
 cp "$lib/$(dirname "$(readlink "$lib/swarm-worker")")/service.plist" "$unit"
 
@@ -353,6 +551,7 @@ step "what macOS says if it can't write the log"
   while launchctl print system/swarm-worker > /dev/null 2>&1; do sleep 0.5; done
   mv "$log" "$log.kept"; mkdir "$log"
   AS_ROOT=yes launchctl bootstrap system "$unit"
+  place=$lib
   . "$here/versions/$now/deploy/host-macos.sh"
   user=$(id -un)
   tries=0
@@ -373,6 +572,14 @@ works 'right
 ' $server --join-again
 says "This host is online."
 version 1.2.8 good
+# The other server may be the first one in a local network. Then somebody has to answer before the code is used.
+touch "$here/asks"; rm -f "$here/allowed"
+before=$(runs)
+fails 'Click "Allow" there.' 'right
+' $server --join-again
+is "process" "$(runs)" "$before"
+is_at 1.2.7
+rm "$here/asks"
 : > "$here/server-version"
 fails "can't say which version it has" 'right
 ' $server --join-again
@@ -427,7 +634,7 @@ says "docker image rm swarm-tools sha256:used "
 says "The worker and its service are gone from this computer."
 says "docker images --quiet swarm-setup-host-1 | xargs"
 says "docker ps --all --filter label=swarm.host=host-1"
-[ ! -e "$lib" ] && [ ! -e "$unit" ] && [ ! -d "$here/launchd/service" ] || wrong "something is still there"
+[ ! -e "$lib" ] && [ ! -e "$unit" ] && [ ! -e "$program" ] && [ ! -d "$here/launchd/service" ] || wrong "something is still there"
 [ -f "$state/key" ] || wrong "what the host knew is gone"
 fails "There is no worker here that oc-swarm host installed" '' --remove
 
@@ -454,6 +661,6 @@ says "docker image rm swarm-tools sha256:free sha256:used sha256:named sha256:go
 
 step "what ran as root"
 cut -d ' ' -f 1,2 "$here/as-root" | sed "s|$here|…|" | sort | uniq -c
-! grep -vE '^(mkdir|touch|chmod|chown|install|cp|mv|ln|rm|launchctl) ' "$here/as-root" || wrong "something else ran as root"
+! grep -vE '^(mkdir|touch|chmod|chown|install|cp|mv|ln|rm|launchctl) |^true$|^sh -c *$' "$here/as-root" || wrong "something else ran as root"
 is "left in the folder for temporary files" "$(ls "$here/tmp")" swarm-worker.host
 echo "All of it works."

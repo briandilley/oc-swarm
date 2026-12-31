@@ -93,6 +93,10 @@ much more, press **Use the standard setup** on the machine's page. If the machin
 
 To let work finish first, press **Start draining** on the host's page, and **Stop draining** after the update.
 
+**On a Mac, the first update from `0.1.0-beta.15` or before needs one more click** if the server is in your local network. macOS asks at the Mac's screen
+whether "swarm-worker" may find devices on local networks. Click **Allow**. The update waits up to 10 minutes for that, while the old worker goes on.
+**Updates after that one don't ask.** [Use a Mac as a host](mac.md#if-macos-keeps-the-host-out-of-the-network) says what to do if there is no question.
+
 On Linux, this doesn't update the program for sandboxes directly on the host. [Sandboxes directly on a host](directly-on-a-host.md) says how to
 do that. On a Mac, it does. It doesn't change images for virtual machines either. To make a newer one, run the command in
 [Virtual machines](virtual-machines.md) again.

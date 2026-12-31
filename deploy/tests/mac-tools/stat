@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for a tool of macOS while ./host-macos runs on Linux: the user's name and the rights of files.
+[ "$1" = -f ] || exec /usr/bin/stat "$@"
+form=$(echo "$2" | sed -e 's/%Su/%U/' -e 's/%Mp%Lp/%04a/' -e 's/%Lp/%a/')
+shift 2
+/usr/bin/stat -c "$form" "$@" | sed "s/UNKNOWN/$("$(dirname "$0")/id" -un)/"

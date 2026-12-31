@@ -34,7 +34,10 @@ iPhone apps, it can also have [sandboxes directly on the Mac](#sandboxes-directl
    ```
 
 3. It downloads the worker, about 17 MB, asks for your password, and then for the code. The host's page then says **Online**.
-4. macOS may say that a background item was added. Leave that on, or the worker won't start any more.
+4. **If the server is in your local network, macOS asks once** at the Mac's screen whether "swarm-worker" may find devices on local networks.
+   Click **Allow**, because the host can't reach its server without that. The command waits up to 10 minutes for this. The code isn't used
+   before that.
+5. macOS may say that a background item was added. Leave that on, or the worker won't start any more.
 
 **If it says "macOS finds no way to the server",** check the address first. If you didn't type the command in Terminal, but in another app such as
 iTerm, macOS may keep that app out of your network. Open System Settings, **Privacy & Security**, **Local Network**, and turn it on. Then run the
@@ -46,13 +49,28 @@ If something is missing, it says what before it changes anything. If anything en
 [All its options](hosts.md#add-a-host) are in the guide for hosts.
 
 **What it does:** it puts the worker into `/usr/local/lib/swarm-worker`, and what the host knows into `/var/lib/swarm-worker`, which only you
-can read. macOS starts the worker with the Mac, as the service `swarm-worker`, and again whenever it ends.
+can read. The program that macOS starts is `/Library/PrivilegedHelperTools/swarm-worker`. It stays there in all versions, so that macOS
+[doesn't ask again](../adr/0078-the-worker-of-a-mac-stays-in-one-place.md) about the local network. macOS starts it with the Mac, as the
+service `swarm-worker`, and again whenever it ends.
 
 **If you have several Dockers,** it takes the one that your `docker` command uses. The host's updates stay with that one, because its sandboxes
 are there, also if you choose another one for your own work later.
 
 **If somebody installed the worker by hand,** it finds that one and changes nothing. It shows two
 commands that put the old service away. Run them, and then `oc-swarm host`. It stays the same host, with all sandboxes.
+
+### If macOS keeps the host out of the network
+
+The host is offline then, and its log says `No route to host (os error 65)`.
+
+- **You only have SSH:** the question is at the Mac's screen, and only somebody there can answer it. If the Mac is locked, it appears once you
+  unlock it. Screen Sharing should show it too, but we haven't tried that.
+- **There is no question:** macOS asks once and remembers the answer, also **Don't Allow**. Open System Settings, **Privacy & Security**, and
+  further down **Local Network**. Turn on each **swarm-worker** there, because older versions may have left some. The host comes online by
+  itself, without a restart.
+- **You weren't signed in at the screen** when you added the Mac or ran this first update, but only over SSH: macOS lets the host through until you
+  sign in there, and then keeps it out. Sometimes it doesn't even ask, and only System Settings help, as above. `oc-swarm host` and `oc-swarm update` say it
+  at the end. So sign in at the screen before you run them.
 
 ## Look after it
 
@@ -69,6 +87,10 @@ commands that put the old service away. Run them, and then `oc-swarm host`. It s
   Containers go on meanwhile. Agents that are at work stop, and wait for their owner's next prompt. Sandboxes directly on the Mac start
   again: their files stay, but what ran in them ends. If the new worker doesn't reach the server
   within 30 seconds, the one from before comes back.
+
+  **The first update from `0.1.0-beta.15` or before needs one more click** if the server is in your local network: macOS asks at the Mac's
+  screen about "swarm-worker", so click **Allow**. The worker from before goes on while the update waits for that, and no agent stops. If
+  nobody clicks within 10 minutes, nothing has changed. Click later, and run it again. **Updates after that one don't ask.**
 - **To stop it** until the Mac starts again: `sudo launchctl bootout system/swarm-worker`. To start it earlier:
 
   ```sh

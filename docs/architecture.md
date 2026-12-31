@@ -985,6 +985,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Sandboxes directly on a host have an account each](adr/0054-sandboxes-directly-on-a-host-have-an-account-each.md)
 - [Accounts on a Mac stay with one person](adr/0067-accounts-on-a-mac-stay-with-one-person.md)
 - [An agent on a Mac runs under a profile of macOS](adr/0068-an-agent-on-a-mac-runs-under-a-profile-of-macos.md), which no Mac offers yet
+- [The worker of a Mac stays in one place](adr/0078-the-worker-of-a-mac-stays-in-one-place.md), so that macOS asks only once about the local network
 - [The plugin comes from npm too](adr/0070-the-plugin-comes-from-npm-too.md), published by the same workflow as everything else
 - [Repositories only give agents text](adr/0020-repositories-only-give-agents-text.md)
 - [A session keeps what its agent was told](adr/0073-a-session-keeps-what-its-agent-was-told.md), so that AI services don't read everything anew

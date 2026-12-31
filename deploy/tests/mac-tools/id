@@ -1,0 +1,4 @@
+#!/bin/sh
+# Gives the user a name while ./host-macos runs on Linux, because the one in a container may have none.
+[ "$*" = -un ] && ! /usr/bin/id -un > /dev/null 2>&1 && echo alex && exit
+[ "$*" = -un ] || exec /usr/bin/id "$@"

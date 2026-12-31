@@ -32,6 +32,11 @@ node deploy/licenses/packages.mjs agent > "$folder/agent.txt"
   deploy/licenses/crates --target aarch64-unknown-linux-musl swarm-helper; cat "$folder/agent.txt"; } > "$work/licenses.txt"
 rm "$folder/agent.txt"
 
+# macOS remembers under this name, together with the place, that somebody let the worker into the local network. Rust's own
+# signature has another name for each build. See ADR 0078.
+codesign --force --sign - --identifier swarm-worker "$work/swarm-worker" >&2
+[ "$(codesign -dv "$work/swarm-worker" 2>&1 | sed -n 's/^Identifier=//p')" = swarm-worker ] ||
+  { echo "The worker's signature has another name." >&2; exit 1; }
 # ripgrep comes out of its archive without that right.
 (cd "$work" && chmod 755 swarm-* rg-* && chmod 644 ./*.plist)
 for name in swarm-worker swarm-accounts swarm-helper-macos-aarch64 rg-macos-aarch64; do

@@ -231,6 +231,8 @@ didnt_join() {
 
 join() {
   ask_version
+  # A code works only once, so this comes before it is used.
+  ask_first
   set -- join "$server" ${fingerprint:+--fingerprint "$fingerprint"} ${ca_file:+--ca-file "$ca_file"}
   make_state
   if [ -n "$typed" ]; then
@@ -266,10 +268,12 @@ go_back() {
   if [ -z "$old" ]; then
     echo "The worker is installed, but the server doesn't answer it. $keeper keeps starting it. It says:" >&2
     last_words >&2
+    say_if_kept_out >&2
     return
   fi
   echo "The new worker doesn't get an answer from the server. It says:" >&2
   last_words >&2
+  say_if_kept_out >&2
   echo >&2
   echo "Going back to the worker from before." >&2
   switch_to "$old" && restart || fail "The worker from before doesn't start either. See: $see_log"
@@ -313,6 +317,7 @@ clean_up() {
   # Something ended this while the new worker was starting.
   if [ -n "$switched" ] && [ -n "$now" ]; then (go_back) || :; fi
   if [ -n "$new" ] && [ -d "$place/$new" ] && [ "$(installed)" != "$new" ]; then as_root rm -rf "${place:?}/$new" || :; fi
+  remove_unused_program
   rm -rf "$out"
   exit "$code"
 }
@@ -356,6 +361,7 @@ remove() {
     remove_service
   fi
   remove_accounts
+  remove_program
   older=
   # Nobody would know them any more after this.
   [ ! -f "$place/tools-before" ] || older=$(delete_old_tools as_host | tr '\n' ' ')
@@ -420,7 +426,7 @@ else
   if [ "$(about swarm-worker ActiveState)" = active ] &&
     as_host find "$state/last-answer" -mmin -1 2>/dev/null | grep -q .; then was_online=yes; fi
   install_version
-  if [ -z "$joined" ] || [ -n "$again" ]; then join; fi
+  if [ -z "$joined" ] || [ -n "$again" ]; then join; else ask_first; fi
   switched=yes
   switch_to "$new" && restart || { go_back; exit 1; }
   # Going back has to be done before the outage limit, which is a minute unless someone changed it. After
@@ -430,6 +436,7 @@ else
     if [ -z "$was_online$again" ] && [ -n "$joined" ] && [ "$(about swarm-worker NRestarts)" = 0 ]; then
       echo "The worker runs, but it isn't connected, as before. It keeps trying. It says:"
       last_words
+      say_if_kept_out
       echo "If it says that this host has to join again, press \"Create a new code\" on the host's page. If the page
 is gone, add the host again. Then run the command that you see there, with --join-again."
     else

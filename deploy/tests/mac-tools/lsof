@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for a tool of macOS while ./host-macos runs on Linux: lsof -a -p <process> -d txt -Fn
+echo "n$(readlink "/proc/$3/exe")"
