@@ -705,11 +705,11 @@ test("a plan of a local agent starts once Alex has read and approved it in the t
 test("Alex chooses which agents of a plan work without asking, and reads what that means first", async () => {
   const local = await chat()
   const task = (title: string) => ({ ...START, title, prompt: `$ echo ${title}\nDone` })
-  const id = idIn((await allowed(local, "remote_plan", { tasks: [task("First"), task("Second")] })).returned)
+  const id = idIn((await allowed(local, "remote_plan", { tasks: [task("Reader"), task("Writer")] })).returned)
   const terminal = await laptop.opencode()
   await terminal.shows("ctrl+p commands")
   await terminal.command("/swarm-plan")
-  await terminal.shows(/First Machine: .*Commands: Asks first .*Second Machine: .*Commands: Asks first/)
+  await terminal.shows(/Reader Machine: .*Commands: Asks first .*Writer Machine: .*Commands: Asks first/)
   await terminal.end()
   await terminal.shows("They still ask you before they run commands.")
   await sleep(600)
@@ -718,7 +718,7 @@ test("Alex chooses which agents of a plan work without asking, and reads what th
   await terminal.type("\x1b[B")
   await terminal.enter()
   // What is new has to be on the screen before a yes counts.
-  await terminal.shows("Without asking: “Second”")
+  await terminal.shows("Without asking: “Writer”")
   await terminal.end()
   await terminal.shows(/It then runs any command in its sandbox by itself.*All others ask you before they run commands\./)
   await terminal.capture("plan-without-asking")
@@ -3564,6 +3564,8 @@ test("esc refuses what a remote agent asks, and the question says so", async () 
 })
 
 test("Alex lets an agent work without asking, from its question or with a key, and takes it back", async () => {
+  // Alex may have read what it means in a plan, and then hears it only once.
+  swarm.database("DELETE FROM read_warnings")
   const session = await onMachine()
   const terminal = await laptop.opencode("project", "--session", session.id)
   const how = async () => {
