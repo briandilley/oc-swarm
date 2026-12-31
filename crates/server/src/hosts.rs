@@ -1216,6 +1216,8 @@ impl Hosts {
             .detail(&detail)
             .record(&mut *change)
             .await?;
+        // The bot in Slack may not work there with every setting.
+        stop_without_access(&mut change).await?;
         change.commit().await?;
         // It prepares the image now, so that the first sandbox doesn't wait for it.
         self.sync(machine.host_id);
@@ -1283,6 +1285,8 @@ impl Hosts {
             ]))
             .record(&mut *change)
             .await?;
+        // The bot in Slack may only work there with the proxy.
+        stop_without_access(&mut change).await?;
         // Agents may reach more now than their owners have read about.
         let added = without_asking::check_all_on(&mut change, id).await?;
         change.commit().await?;
