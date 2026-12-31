@@ -1365,7 +1365,7 @@ const BEFORE_COMMANDS: &str = "
     DROP VIEW unfinished_sessions, kept_commands, awaited_commands, last_uses;
     DROP TABLE session_commands;
     ALTER TABLE sessions DROP COLUMN ended_commands, DROP COLUMN ended_by;
-    DELETE FROM _sqlx_migrations WHERE version IN (59, 68, 71, 75, 77, 79, 97)";
+    DELETE FROM _sqlx_migrations WHERE version IN (59, 68, 71, 75, 77, 79, 97, 100)";
 
 /// The same for the one that lets sandboxes sleep. It also changes why sessions stop, and never
 /// comes before the one for shares.

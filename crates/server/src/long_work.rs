@@ -111,11 +111,13 @@ impl LongWork {
              FROM sessions s JOIN session_work w ON w.session_id = s.id
                  JOIN users u ON u.id = s.owner_id AND long_work_hours IS NOT NULL
              WHERE s.owner_id = $1 AND w.told > 0
-                 AND s.id IN (SELECT id FROM sessions_at_work WHERE host_id = ANY($2))
-             ORDER BY w.told DESC, s.id LIMIT $3",
+                 AND s.id IN (SELECT id FROM sessions_at_work
+                     WHERE host_id = ANY($2) AND (NOT tries_again OR id = ANY($3)))
+             ORDER BY w.told DESC, s.id LIMIT $4",
         )
         .bind(of.user_id)
         .bind(self.hosts.online())
+        .bind(self.live.writing())
         .bind(MOST_LISTED)
         .fetch_all(&self.pool)
         .await
@@ -156,6 +158,7 @@ impl LongWork {
                      FROM sessions_at_work s JOIN session_work ON session_id = s.id
                          JOIN users u ON u.id = owner_id
                      WHERE host_id = ANY($2) AND s.id <> ALL($3)
+                         AND (NOT tries_again OR s.id = ANY($4))
                      FOR NO KEY UPDATE OF session_work SKIP LOCKED
                  ) found
                  WHERE w.session_id = found.session_id
@@ -166,6 +169,7 @@ impl LongWork {
         .bind(seconds)
         .bind(online)
         .bind(self.live.in_line())
+        .bind(self.live.writing())
         .fetch_all(&mut *change)
         .await?;
         notifications::note_long_work(&mut change, &due).await?;

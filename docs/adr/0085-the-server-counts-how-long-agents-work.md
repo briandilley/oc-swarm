@@ -22,6 +22,11 @@ The agent works, or its subagents do, or it waits for its own command in the bac
 for a place or a sandbox, a place in line for a shared model, the pause before OpenCode tries again at the limit of a key, a stop, a host
 that is offline.
 
+After such a pause, the agent counts again once it writes something. The history doesn't say when OpenCode tried again.
+
+A subagent that only waits at the limit of a key counts all the same. Of subagents, the server hears whether they are done, and not what
+they do. So its owner hears of it too early, which is better than too late.
+
 So "has worked for 4 hours" isn't the time on the clock. The web page says so where people choose the hours.
 
 ## Only the owner starts it anew

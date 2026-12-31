@@ -36,7 +36,7 @@ use support::{
     browser::{
         Browser, PASSWORD, audit, choice, create_link, done, person, refused, sent_file, set_access,
     },
-    home::{Home, docker, id},
+    home::{COUNTS, Home, docker, id},
     terminals::{Page, show, size},
 };
 use tokio::{
@@ -1251,7 +1251,7 @@ const DAEMON: &str = "pgrep -f '^node /home/agent/.swarm-daemon.mjs$'";
 
 #[tokio::test]
 async fn a_plan_that_cannot_be_used_says_why() {
-    let place = Place::new().await;
+    let place = Place::with(&[(COUNTS, "1")]).await;
     let riley = &place.home.riley;
     let work = place.connect().await;
     // One that pays for each use isn't a plan.
@@ -1286,6 +1286,8 @@ async fn a_plan_that_cannot_be_used_says_why() {
     let shown = riley.json(&session).await;
     assert_eq!(shown["needsConnection"], true);
     assert_eq!(shown["aiConnectionId"], plan.as_str());
+    // That isn't work, unlike an answer that takes long.
+    place.home.rests(&session, "a plan at its limit").await;
     let titled = |shown: &Value| shown["title"] == "Work with a plan";
     riley.wait_within(PATIENCE, &session, titled).await;
     assert_eq!(riley.json(&session).await["needsConnection"], true);
@@ -1365,6 +1367,7 @@ async fn a_plan_that_cannot_be_used_says_why() {
     place
         .until(&session, |all| of(all, "started").len() == 5)
         .await;
+    place.home.counts(&session, "an agent at work").await;
     done(riley.delete(&format!("/claude-plans/{plan}")).await).await;
     for session in [&session, &waiting] {
         let reason = place.stopped_because(session).await;

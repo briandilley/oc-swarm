@@ -2,21 +2,11 @@
 
 use super::{personal::latest_in, shared::Laptop, *};
 
-/// Has the server look every second. Each look counts for so many seconds.
-pub const SETTING: &str = "SWARM_TEST_LONG_WORK";
+pub use super::support::home::COUNTS as SETTING;
 
 impl Place {
     async fn counting(each: &str) -> Self {
         Self::with_both("", &[], &[(SETTING, each)]).await
-    }
-
-    /// How long the agent of a session has worked, in seconds.
-    async fn worked(&self, session: &str) -> i64 {
-        let query = format!(
-            "SELECT seconds::text FROM session_work WHERE session_id = '{}'",
-            id(session)
-        );
-        self.home.database.text(&query).await.parse().unwrap()
     }
 
     pub(super) async fn set_worked(&self, session: &str, seconds: i64) {
@@ -25,25 +15,6 @@ impl Place {
             id(session)
         );
         self.home.database.run(&set).await;
-    }
-
-    async fn counts(&self, session: &str, why: &str) {
-        let before = self.worked(session).await;
-        let more = async {
-            while self.worked(session).await < before + 2 {
-                sleep(Duration::from_millis(200)).await;
-            }
-        };
-        let more = timeout(Duration::from_secs(15), more).await;
-        assert!(more.is_ok(), "it doesn't count {why}");
-    }
-
-    async fn rests(&self, session: &str, why: &str) {
-        // One look may have begun before.
-        sleep(Duration::from_millis(1500)).await;
-        let before = self.worked(session).await;
-        sleep(Duration::from_secs(4)).await;
-        assert_eq!(self.worked(session).await, before, "it counts {why}");
     }
 
     async fn hold(&self, session: &str, change: &str) {
@@ -58,24 +29,13 @@ async fn only_the_time_that_an_agent_works_counts() {
     place.asked.hold(true);
     let session = place.start("say: Half |way").await;
     being_written(&place, &session, "Half ").await;
-    place.counts(&session, "an agent at work").await;
+    place.home.counts(&session, "an agent at work").await;
 
-    // OpenCode says that it tries again, such as at the limit of a key.
-    let retry = format!(
-        "INSERT INTO session_entries (session_id, number, source, entry)
-         SELECT session_id, max(number) + 1, max(source) + 1, '{{\"type\":\"retry\"}}'
-         FROM session_entries WHERE session_id = '{}' GROUP BY 1",
-        id(&session)
-    );
-    place.home.database.run(&retry).await;
-    place
-        .rests(&session, "an agent that waits to try again")
-        .await;
-    // Its subagents may go on meanwhile, or alone.
+    // Its subagents may go on alone.
     place
         .hold(&session, "working = false, helping = true")
         .await;
-    place.counts(&session, "subagents").await;
+    place.home.counts(&session, "subagents").await;
     // Its daemon would hear of a stop and end it, so nobody else sees this one.
     let stops = format!(
         "BEGIN; UPDATE sessions SET stopping = true WHERE id = '{0}';
@@ -88,19 +48,17 @@ async fn only_the_time_that_an_agent_works_counts() {
     assert_eq!(place.home.database.count("while_stopping").await, "0");
     let back = "working = true, helping = false";
     place.hold(&session, back).await;
-    let delete = "DELETE FROM session_entries WHERE entry->>'type' = 'retry'";
-    place.home.database.run(delete).await;
-    place.counts(&session, "an agent that goes on").await;
+    place.home.counts(&session, "an agent that goes on").await;
 
     // Nobody knows what goes on while its host is away.
     place.home.kill_worker().await;
-    place.rests(&session, "a host that is offline").await;
+    place.home.rests(&session, "a host that is offline").await;
     place.home.start_worker_again().await;
-    place.counts(&session, "a host that is back").await;
+    place.home.counts(&session, "a host that is back").await;
     place.asked.hold(false);
     turn(&place, &session, 0).await;
     place.wait_for_state(&session, "idle").await;
-    place.rests(&session, "an agent that is done").await;
+    place.home.rests(&session, "an agent that is done").await;
 
     // It waits for its owner, and then for its command.
     let after = latest_in(&place, &session).await;
@@ -109,15 +67,19 @@ async fn only_the_time_that_an_agent_works_counts() {
         .await;
     let question = asks(&place, &session, after).await;
     place.wait_for_state(&session, "asking").await;
-    place.rests(&session, "a question").await;
+    place.home.rests(&session, "a question").await;
     allow(&place, &session, &question).await;
     turn(&place, &session, after).await;
     let waits = |one: &Value| one["background"].is_string();
     place.home.riley.wait_for(&session, waits).await;
-    place.counts(&session, "a command that it waits for").await;
+    place
+        .home
+        .counts(&session, "a command that it waits for")
+        .await;
     let meant = "UPDATE session_commands SET on_purpose = true";
     place.home.database.run(meant).await;
     place
+        .home
         .rests(&session, "a command that it left there on purpose")
         .await;
 
@@ -129,7 +91,49 @@ async fn only_the_time_that_an_agent_works_counts() {
         .await;
     let sandbox = place.sandbox(&session).await;
     place.run(&sandbox, false).await;
-    place.rests(&session, "a stopped sandbox").await;
+    place.home.rests(&session, "a stopped sandbox").await;
+}
+
+/// The tests of Claude and ChatGPT plans have the limits of those.
+#[tokio::test]
+async fn a_key_at_its_limit_counts_nothing() {
+    let place = Place::counting("1").await;
+    place.asked.hold(true);
+    let refuses = [AT_LIMIT, LATE_TITLES].map(String::from);
+    place.asked.3.lock().unwrap().extend(refuses);
+    let session = place.start("limited: Half |way").await;
+    let tries = async |count: usize| {
+        let enough = |all: &[Value]| of(all, "retry").len() >= count;
+        until(&place, &session, 0, enough).await;
+    };
+    tries(1).await;
+    // Also not while OpenCode asks again.
+    place.home.rests(&session, "a key at its limit").await;
+    // Other things can happen in a pause, such as that the session gets its title.
+    tries(3).await;
+    place.asked.hold(false);
+    let is_named = |one: &Value| one["title"] == "A fitting title";
+    place.home.riley.wait_for(&session, is_named).await;
+    place.asked.hold(true);
+    place
+        .home
+        .rests(&session, "a session with a new title")
+        .await;
+    // Its subagents may go on meanwhile.
+    place.hold(&session, "helping = true").await;
+    place.home.counts(&session, "its subagents").await;
+    place.hold(&session, "helping = false").await;
+
+    // Of subagents, the server only knows that they aren't done.
+    let steps = "subagent: limited: Helped\nsay: It works on that";
+    let helped = place.start(steps).await;
+    turn(&place, &helped, 0).await;
+    place.home.counts(&helped, "a subagent at a limit").await;
+
+    place.asked.3.lock().unwrap().clear();
+    // It counts from the first word on, not only once the agent is done with something.
+    being_written(&place, &session, "Half ").await;
+    place.home.counts(&session, "an agent that goes on").await;
 }
 
 #[tokio::test]
@@ -158,16 +162,16 @@ async fn a_prompt_that_waits_for_a_place_or_a_model_counts_nothing() {
         last == Some(1)
     })
     .await;
-    place.counts(&first, "the one whose turn it is").await;
-    place.rests(&second, "a place in line").await;
+    place.home.counts(&first, "the one whose turn it is").await;
+    place.home.rests(&second, "a place in line").await;
     place.asked.hold(false);
     turn(&place, &second, 0).await;
 
     place.share(100, 2).await;
     let third = place.start("say: Later").await;
     place.has_to_wait(&third).await;
-    place.rests(&third, "a full machine").await;
-    assert_eq!(place.worked(&third).await, 0);
+    place.home.rests(&third, "a full machine").await;
+    assert_eq!(place.home.worked(&third).await, 0);
 }
 
 #[tokio::test]
@@ -186,11 +190,11 @@ async fn only_its_owner_starts_the_time_anew() {
     let prompt = json!({ "id": Uuid::new_v4(), "text": "shell: true\nsay: Done", "byAgent": true });
     done(laptop.post(&format!("{session}/prompts"), prompt).await).await;
     let question = asks(&place, &session, after).await;
-    assert_eq!(place.worked(&session).await, 5000);
+    assert_eq!(place.home.worked(&session).await, 5000);
     // But their own answer, whatever it is.
     let refuse = json!({ "answer": "refuse", "reason": "No" });
     done(laptop.post(&path(&session, &question), refuse).await).await;
-    assert_eq!(place.worked(&session).await, 0);
+    assert_eq!(place.home.worked(&session).await, 0);
     turn(&place, &session, after).await;
 
     had_worked().await;
@@ -203,17 +207,17 @@ async fn only_its_owner_starts_the_time_anew() {
             .await,
     )
     .await;
-    assert_eq!(place.worked(&session).await, 0);
+    assert_eq!(place.home.worked(&session).await, 0);
     asks(&place, &session, after).await;
     // One that arrives again isn't a new one.
     had_worked().await;
     done(laptop.post(&format!("{session}/prompts"), prompt).await).await;
-    assert_eq!(place.worked(&session).await, 5000);
+    assert_eq!(place.home.worked(&session).await, 5000);
     // Choosing that it works without asking answers this one.
     let read = json!([{ "part": "general", "version": 1 }]);
     let on = json!({ "withoutAsking": true, "read": read });
     done(riley.post(&format!("{session}/without-asking"), on).await).await;
-    assert_eq!(place.worked(&session).await, 0);
+    assert_eq!(place.home.worked(&session).await, 0);
     turn(&place, &session, after).await;
 
     // From then on, the server answers. That isn't the owner.
@@ -223,7 +227,7 @@ async fn only_its_owner_starts_the_time_anew() {
     done(laptop.post(&format!("{session}/prompts"), prompt).await).await;
     let entries = turn(&place, &session, after).await;
     assert_eq!(of(&entries, "unasked").len(), 1, "{entries:?}");
-    assert_eq!(place.worked(&session).await, 5000);
+    assert_eq!(place.home.worked(&session).await, 5000);
 
     // Neither is another agent of its plan.
     let tasks = json!([
@@ -237,7 +241,7 @@ async fn only_its_owner_starts_the_time_anew() {
     let steps = format!("team_send: {message}\nsay: Done");
     place.prompt(&sessions[0], &steps).await;
     turn(&place, &sessions[1], after).await;
-    assert_eq!(place.worked(&sessions[1]).await, 5000);
+    assert_eq!(place.home.worked(&sessions[1]).await, 5000);
 }
 
 impl Place {
@@ -266,7 +270,7 @@ async fn its_owner_hears_of_it_again_after_as_many_hours() {
     being_written(&place, &session, "Half ").await;
     // Nobody hears of it a moment before.
     place.set_worked(&session, 4 * 3600 - 60).await;
-    place.counts(&session, "an agent at work").await;
+    place.home.counts(&session, "an agent at work").await;
     assert!(place.home.riley.json(&session).await["workedHours"].is_null());
     assert_eq!(laptop.json("/long-work").await, json!([]));
 
@@ -274,7 +278,7 @@ async fn its_owner_hears_of_it_again_after_as_many_hours() {
     let first = place.heard_of(&laptop, &session, 4).await;
     assert_eq!(alexs.json("/long-work").await, json!([]));
     place.home.restart_server().await;
-    place.counts(&session, "after a restart").await;
+    place.home.counts(&session, "after a restart").await;
     assert_eq!(place.heard_of(&laptop, &session, 4).await, first);
     // From a server that ends right before.
     place.home.server.process.kill().await.unwrap();
@@ -291,10 +295,10 @@ async fn its_owner_hears_of_it_again_after_as_many_hours() {
     place.heard_of(&laptop, &session, 4).await;
 
     // It is over with its daemon, and the time that it worked stays.
-    let before = place.worked(&session).await;
+    let before = place.home.worked(&session).await;
     docker(&["kill", &place.daemon().await]).await;
     place.wait_for_state(&session, "idle").await;
-    assert!(place.worked(&session).await >= before);
+    assert!(place.home.worked(&session).await >= before);
     assert!(place.home.riley.json(&session).await["workedHours"].is_null());
     assert_eq!(laptop.json("/long-work").await, json!([]));
 
@@ -321,13 +325,16 @@ async fn people_choose_after_how_many_hours_they_hear_of_it() {
     assert_eq!(riley.json(path).await, json!({ "hours": null }));
     assert_eq!(alex.json(path).await, json!({ "hours": 4 }));
     place.set_worked(&session, 30 * 3600).await;
-    place.counts(&session, "although nobody hears of it").await;
+    place
+        .home
+        .counts(&session, "although nobody hears of it")
+        .await;
     assert_eq!(laptop.json("/long-work").await, json!([]));
 
     // It also counts for agents that are at work.
     place.set_worked(&session, 3700).await;
     done(riley.post(path, json!({ "hours": 24 })).await).await;
-    place.counts(&session, "for longer").await;
+    place.home.counts(&session, "for longer").await;
     assert_eq!(laptop.json("/long-work").await, json!([]));
     done(riley.post(path, json!({ "hours": 1 })).await).await;
     place.heard_of(&laptop, &session, 1).await;

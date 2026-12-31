@@ -128,6 +128,9 @@ const TITLES: &str = "titles";
 /// This holds them back as long as replies are held.
 const LATE_TITLES: &str = "late titles";
 
+/// As long as this is among what the service refuses, `limited` steps get no answer.
+const AT_LIMIT: &str = "a key at its limit";
+
 /// Each line of a prompt is one step, such as `shell: ls` or `say: Done`. It says that word
 /// by word, and a `|` splits a word. `think` does that with a thought. `<key>` and `<other key>` are said in two parts.
 async fn answer(
@@ -202,6 +205,13 @@ async fn answer(
     if kind == "flaky" {
         if !repeats {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        kind = "say";
+    }
+    if kind == "limited" {
+        if refused.iter().any(|one| one == AT_LIMIT) {
+            let error = json!({ "error": { "message": "Rate limit reached" } });
+            return (StatusCode::TOO_MANY_REQUESTS, Json(error)).into_response();
         }
         kind = "say";
     }

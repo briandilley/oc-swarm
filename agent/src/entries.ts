@@ -9,6 +9,8 @@ import { WITHOUT } from "./refusals"
 /** From another agent of the same plan, whose task is `from`. */
 export type Message = { from: string; text: string }
 
+/** After `retry`, the server takes most kinds for a sign that the agent goes on. One that isn't the agent's own work, such as `title`,
+ * has to be left out in the view `sessions_at_work`. */
 export type Entry =
   /** With `message` if another agent wrote it. The text says so too, for those who don't know that. */
   | { type: "prompt"; id: string; text: string; message?: Message; files?: FileEntry[] }

@@ -200,6 +200,13 @@ impl Live {
         waiting.map(|(session, _)| *session).collect()
     }
 
+    /// Sessions whose agent has begun to write something.
+    pub fn writing(&self) -> Vec<Uuid> {
+        let all = self.lock();
+        let writing = all.iter().filter(|(_, live)| !live.texts.is_empty());
+        writing.map(|(session, _)| *session).collect()
+    }
+
     /// Leaves everyone who follows a session. Delete it first.
     pub fn forget(&self, session: Uuid) {
         self.lock().remove(&session);

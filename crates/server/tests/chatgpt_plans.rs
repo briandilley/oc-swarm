@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use support::{
     browser::{Browser, PASSWORD, done, person, refused, set_access},
     commands::Running,
-    home::{Home, docker, id},
+    home::{COUNTS, Home, docker, id},
     worker::signal,
 };
 use tokio::{
@@ -318,7 +318,7 @@ fn reach(host: &str) -> String {
 
 #[tokio::test]
 async fn two_people_use_their_own_accounts_on_the_same_host() {
-    let place = Place::new().await;
+    let place = Place::with(&[(COUNTS, "1")]).await;
     let Home { alex, riley, .. } = &place.home;
     let openai = &place.openai;
     let ((alex_plan, hint_for_alex), (riley_plan, hint_for_riley)) = tokio::join!(
@@ -395,6 +395,7 @@ async fn two_people_use_their_own_accounts_on_the_same_host() {
     }
 
     // Riley reaches a limit while Alex's agent still works.
+    place.home.counts(&riley_session, "an agent at work").await;
     openai.ask("release", json!({ "sub": "riley" })).await;
     place
         .hears(riley, &riley_session, "riley heard: wait, From Riley")
@@ -409,6 +410,10 @@ async fn two_people_use_their_own_accounts_on_the_same_host() {
                     your prompt again later.";
     assert_eq!(why, expected);
     assert_eq!(shown["needsConnection"], false);
+    place
+        .home
+        .rests(&riley_session, "a plan at its limit")
+        .await;
     let limited = place
         .plan(riley, &riley_plan, |plan| plan["limited"] == true)
         .await;

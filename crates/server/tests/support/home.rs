@@ -61,6 +61,9 @@ pub const BEFORE_NETWORKS: &str = "
     ALTER TABLE hosts DROP COLUMN tells_networks;
     DELETE FROM _sqlx_migrations WHERE version = 29";
 
+/// Has the server look every second which agents work. Each look counts for so many seconds.
+pub const COUNTS: &str = "SWARM_TEST_LONG_WORK";
+
 impl Home {
     pub async fn new() -> Self {
         Self::with(&[]).await
@@ -77,6 +80,34 @@ impl Home {
         let mut home = Self::on(set_up_with(server).await, settings).await;
         home.server_settings = server.iter().map(own).collect();
         home
+    }
+
+    /// How long the agent of a session has worked, in seconds.
+    pub async fn worked(&self, session: &str) -> i64 {
+        let query = format!(
+            "SELECT seconds::text FROM session_work WHERE session_id = '{}'",
+            id(session)
+        );
+        self.database.text(&query).await.parse().unwrap()
+    }
+
+    pub async fn counts(&self, session: &str, why: &str) {
+        let before = self.worked(session).await;
+        let more = async {
+            while self.worked(session).await < before + 2 {
+                sleep(Duration::from_millis(200)).await;
+            }
+        };
+        let more = timeout(Duration::from_secs(15), more).await;
+        assert!(more.is_ok(), "it doesn't count {why}");
+    }
+
+    pub async fn rests(&self, session: &str, why: &str) {
+        // One look may have begun before.
+        sleep(Duration::from_millis(1500)).await;
+        let before = self.worked(session).await;
+        sleep(Duration::from_secs(4)).await;
+        assert_eq!(self.worked(session).await, before, "it counts {why}");
     }
 
     /// On a server that Alex has set up.
