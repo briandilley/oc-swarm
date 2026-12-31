@@ -1,9 +1,12 @@
 import { ActionIcon, Alert, Box, Button, Group, Loader, Modal, Paper, SegmentedControl, Select, Stack, Text } from "@mantine/core"
 import { useMediaQuery } from "@mantine/hooks"
+import { notifications } from "@mantine/notifications"
 import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconReload, IconX } from "@tabler/icons-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 
 import { type OpenSession, Problem, request, useApi, useChange } from "../api"
+import { browserKeepsKeyboard, guardKeyboard } from "../keyboard"
 import { type Listening, type Opened, otherShown, PATIENCE, type Previews, TabTrouble, tellShown, useShownElsewhere, useTabs, Warning } from "./ports"
 
 type Side = "chat" | "preview"
@@ -19,8 +22,8 @@ const SETTLES = 1_500
 const START =
   "Start this project's development server in the background and keep it running, so that I can see the site in the preview. Then tell me its port."
 
-/** What a page in there may do. It can't lead this one elsewhere. */
-const MAY = "allow-scripts allow-same-origin allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox"
+/** What a page in there may do. It can't lead this one elsewhere, nor stop it with a dialog. */
+const MAY = "allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"
 
 /** Whether the person has read the warning about previews of a sandbox in this browser. */
 const accepted = {
@@ -39,6 +42,13 @@ const accepted = {
       // It asks again next time.
     }
   },
+  remove: (sandbox: string) => {
+    try {
+      localStorage.removeItem(accepted.key(sandbox))
+    } catch {
+      // Then nothing is in there.
+    }
+  },
 }
 
 export type Preview = ReturnType<typeof usePreview>
@@ -52,7 +62,8 @@ export function usePreview(session: OpenSession) {
   const previews = useApi<Previews>(sandbox || frame ? "/previews" : undefined, 5, { hidden: frame !== undefined })
   const available = Boolean(sandbox && previews.data?.available)
   const ports = useApi<Listening>(available ? `/sandboxes/${sandbox}/ports` : undefined)
-  const wide = useMediaQuery(WIDE, undefined, { getInitialValueInEffect: false })
+  // Where a page in a frame may take the keyboard at any time, it is never next to anything that takes text or a decision.
+  const wide = useMediaQuery(WIDE, undefined, { getInitialValueInEffect: false }) && browserKeepsKeyboard()
   /** Nothing until the person opens it. */
   const [view, setViewWide] = useState<View>()
   /** What they see if there is only room for one. */
@@ -99,6 +110,11 @@ export function usePreview(session: OpenSession) {
     if (sandbox && accepted.has(sandbox) && !others) go({ port, tab })
     else setAsks({ port, tab })
   }
+  const leave = () => {
+    closed.current += 1
+    if (frame) end.mutate(frame.id)
+    setFrame(undefined)
+  }
   const isReplaced = frame && elsewhere && elsewhere.sandbox !== frame.sandbox && elsewhere.at >= frame.at
   const known = open.find(({ id }) => id === frame?.id)
   const isKnown = frame !== undefined && previews.dataUpdatedAt > frame.at
@@ -138,10 +154,13 @@ export function usePreview(session: OpenSession) {
       else choose(first.number)
     },
     close: () => {
-      closed.current += 1
-      if (frame) end.mutate(frame.id)
-      setFrame(undefined)
+      leave()
       setViewWide(undefined)
+    },
+    /** The page in there took the keyboard, so it asks again before the next one. */
+    takeAway: () => {
+      if (frame) accepted.remove(frame.sandbox)
+      leave()
     },
   }
 }
@@ -162,7 +181,8 @@ export function PreviewButton({ preview }: { preview: Preview }) {
 }
 
 /** The conversation, with the preview on its right once that is open. */
-export function BesidePreview({ preview, session, children }: { preview: Preview; session: OpenSession; children: ReactNode }) {
+export function BesidePreview(props: { preview: Preview; session: OpenSession; isWaiting: boolean; children: ReactNode }) {
+  const { preview, session, isWaiting, children } = props
   const { view, turnTo, wide, showsChat, showsPreview, asks, setAsks } = preview
   // Hidden instead of taken away, because a page in there would start again.
   const visible = (shown: boolean) => (shown ? {} : { display: "none" })
@@ -201,6 +221,12 @@ export function BesidePreview({ preview, session, children }: { preview: Preview
               ...visible(showsPreview),
             }}
           >
+            {isWaiting && !showsChat && (
+              // Only says so. What takes an answer stays in the conversation.
+              <Alert color="yellow" role="status" p="xs" radius={0} style={{ flexShrink: 0 }}>
+                The agent is waiting for you in the chat.
+              </Alert>
+            )}
             <Panel preview={preview} session={session} />
           </Paper>
         )}
@@ -348,6 +374,22 @@ function Late({ preview, frame }: { preview: Preview; frame: NonNullable<Preview
     )
     return () => clearTimeout(timer)
   }, [frame.id, loaded])
+  const page = useRef<HTMLIFrameElement>(null)
+  useEffect(() => {
+    if (!page.current) return
+    return guardKeyboard(page.current, (field) => {
+      // At once, or the next key would arrive there too.
+      flushSync(preview.takeAway)
+      field.focus({ preventScroll: true })
+      notifications.show({
+        id: "keyboard",
+        color: "yellow",
+        title: "The preview was closed",
+        message: "Its page took over your keyboard while you were typing here. The last character may have gone there. Go on typing, and only open it again if you trust its code.",
+        autoClose: false,
+      })
+    })
+  }, [])
   const fails = late && known?.embedded === false
   // Only once, after the person got through to it in a tab.
   const again = fails && known.arrived && !frame.hadTab
@@ -371,11 +413,14 @@ function Late({ preview, frame }: { preview: Preview; frame: NonNullable<Preview
         </Alert>
       )}
       <iframe
+        ref={page}
         title={`Preview of port ${frame.port}`}
         src={frame.url}
         sandbox={MAY}
+        allow="focus-without-user-activation 'none'"
         onLoad={() => setLoaded(true)}
-        style={{ flex: 1, width: "100%", minHeight: 0, border: 0 }}
+        // Not behind a question about another one either.
+        style={{ flex: 1, width: "100%", minHeight: 0, border: 0, ...(preview.asks && { display: "none" }) }}
       />
     </>
   )

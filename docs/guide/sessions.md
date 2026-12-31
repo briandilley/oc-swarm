@@ -113,7 +113,8 @@ The server passes a terminal on, so whoever runs it could read along, and so cou
 
 **Show preview** on the page of a session opens the site that runs in its sandbox next to the conversation, so you see what the
 agent changes. It shows whatever answers with web pages there, with any framework, but no native apps. Only you see it. If nothing runs yet, **Ask the agent to start the site** sends the agent a prompt that you can read
-first. On a phone or in a narrow window, switch between **Chat** and **Preview**.
+first. On a phone or in a narrow window, switch between **Chat** and **Preview**. In Firefox and Safari, you always switch, because a
+page there could get what you type to the agent next to it.
 
 Before the first preview of a sandbox, the page says what a preview can do. Only open one if you trust the code in there that far, and
 don't enter passwords there that you use anywhere else.
@@ -123,15 +124,17 @@ Above the preview, you choose the port and find these:
 - **Hide chat** gives the preview the whole width. **Hide preview**, above the conversation, does the opposite.
 - **Reload preview** starts again at the site's first page.
 - **Open in tab** shows the same site in a tab of its own. Use it if your site has a sign-in, because that may not work next to the
-  conversation. Links to other websites don't open there either, and neither do links of your site that open a new tab.
+  conversation. Links to other websites don't open there either, and neither do links of your site that open a new tab, nor the
+  browser's own dialogs, such as for printing. If the tab was there first, showing the site next to the conversation signs you
+  out of it in the tab.
 - **Close preview** ends it. If you also opened it in a tab, that one goes on until you close it on the sandbox's page.
 
-Shortly after you click in the site, a hostile one can take over your keyboard. So look where your text appears before you write
-something private to the agent.
+A hostile site can try to take over your keyboard while you write to the agent. The page then closes the preview and says so, but a
+character or more may have gone there. It can't always notice, so look where your text appears before you write something private.
 
 **Your browser doesn't show the preview here?** Choose **Open in tab**. Without a domain, your browser asks about the certificate of
-previews there once, and then **Try again** shows it next to the conversation. We only tried previews next to a conversation in
-Chromium, so other browsers may only show them in a tab.
+previews there once, and then **Try again** shows it next to the conversation. We only tried this in
+Chromium, and nobody has tried it in Safari yet, so other browsers may only show previews in a tab.
 
 You see previews of one sandbox at a time. Opening one of another sandbox closes the first, and the page tells you before. The page
 of a sandbox lists all its programs that wait for connections under **Ports**, and **Open preview** there opens a tab.

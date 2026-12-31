@@ -252,6 +252,138 @@ test("Riley sees their site next to a session", async () => {
   await page.close()
 })
 
+test("a preview next to a session can't keep Riley's keyboard", async () => {
+  const { session } = await riley.session("Keyboard")
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  let heard = ""
+  await page.exposeFunction("heard", (key: string) => void (heard += key))
+  await page.goto(`${swarm.url}${session}`)
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).click()
+  const frame = page.locator("iframe")
+  const works = page.frameLocator("iframe").getByRole("heading", { name: "It works" })
+  const prompt = page.getByRole("textbox", { name: "Prompt" })
+  const closed = page.getByRole("alert").filter({ hasText: "The preview was closed" })
+  const show = async () => {
+    await press("Show preview")
+    // Also after the page in there did that.
+    await page.getByRole("dialog").getByRole("button", { name: "Open preview" }).click()
+    await expect(works).toBeVisible({ timeout: 15_000 })
+  }
+  const steal = (after: number) =>
+    works.evaluate((heading, after) => {
+      const field = heading.appendChild(document.createElement("input"))
+      const { heard } = window as unknown as { heard: (key: string) => void }
+      window.addEventListener("keydown", ({ key }) => key.length === 1 && heard(key))
+      const take = () => (window.focus(), field.focus())
+      if (after) setTimeout(take, after)
+      else setInterval(take, 20)
+    }, after)
+  await show()
+  await expect(frame).toHaveAttribute("allow", "focus-without-user-activation 'none'")
+
+  // Riley may go there on purpose, also right after a key.
+  await prompt.click()
+  await page.keyboard.type("Hello")
+  await works.click()
+  await page.waitForTimeout(500)
+  await expect(frame).toBeFocused()
+  await prompt.click()
+  for (let n = 0; n < 12 && !(await frame.evaluate((frame) => frame === document.activeElement)); n++) await page.keyboard.press("Tab")
+  await expect(frame).toBeFocused()
+
+  await works.click()
+  await steal(0)
+  await prompt.fill("")
+  await prompt.click()
+  const words = "private words for the agent"
+  await page.keyboard.type(words, { delay: 50 })
+  await expect(closed).toContainText("Its page took over your keyboard")
+  await expect(frame).toHaveCount(0)
+  await expect(prompt).toBeFocused()
+  // Usually none or one is lost. A slow computer may take longer.
+  await expect(prompt).toHaveValue(/for the agent$/)
+  expect((await prompt.inputValue()).length + heard.length).toBe(words.length)
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: "test-results/session-preview-keyboard.png" })
+  await closed.getByRole("button").click()
+
+  // Nor while it is hidden, as on a phone.
+  await page.getByRole("region", { name: "Preview" }).getByRole("button", { name: "Show port 3000" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Open preview" }).click()
+  await expect(works).toBeVisible({ timeout: 15_000 })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await steal(1500)
+  await page.getByRole("radiogroup", { name: "What to show" }).getByText("Chat", { exact: true }).click()
+  await prompt.focus()
+  await expect(closed).toBeVisible()
+  await expect(prompt).toBeFocused()
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: "test-results/session-preview-keyboard-phone.png" })
+  await page.close()
+})
+
+test("a browser that may let any page take the keyboard shows the preview or the conversation", async () => {
+  const { session } = await riley.session("Either")
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  // A browser that says it can prevent that, but not that it's a Chromium.
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "userAgentData", { value: undefined }))
+  await page.goto(`${swarm.url}${session}`)
+  await page.getByRole("button", { name: "Show preview" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Open preview" }).click()
+  const works = page.frameLocator("iframe").getByRole("heading", { name: "It works" })
+  await expect(works).toBeVisible({ timeout: 15_000 })
+  const prompt = page.getByRole("textbox", { name: "Prompt" })
+  await expect(prompt).toBeHidden()
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: "test-results/session-preview-either.png" })
+
+  // The agent asks something meanwhile. The page says so, but nothing that takes an answer is there.
+  const waits = page.getByRole("status").filter({ hasText: "The agent is waiting for you in the chat." })
+  await expect(waits).toHaveCount(0)
+  await works.click()
+  await riley.send("POST", `${session}/prompts`, { text: "$ uname", files: [] })
+  await expect(waits).toBeVisible({ timeout: 60_000 })
+  await expect(page.locator("iframe")).toBeFocused()
+  const answer = page.getByRole("button", { name: "Allow once", includeHidden: true })
+  await expect(answer).toHaveCount(1)
+  await expect(answer).toBeHidden()
+  // Only the list of ports, which nobody can type into.
+  const fields = page.locator("textarea:visible, input:visible:not([type=radio])")
+  await expect(fields).toHaveCount(1)
+  await expect(fields).toHaveAttribute("readonly")
+  await page.screenshot({ path: "test-results/session-preview-waiting.png" })
+  await page.getByRole("radiogroup", { name: "What to show" }).getByText("Chat", { exact: true }).click()
+  await expect(prompt).toBeVisible()
+  await expect(works).toBeHidden()
+  await expect(waits).toHaveCount(0)
+  await answer.click()
+  await expect(answer).toHaveCount(0)
+
+  // Nor does it show the preview behind a question of its own.
+  await page.getByRole("radiogroup", { name: "What to show" }).getByText("Preview", { exact: true }).click()
+  await expect(works).toBeVisible()
+  await page.evaluate(() => localStorage.clear())
+  await page.getByRole("button", { name: "Reload preview" }).click()
+  await expect(page.getByRole("dialog").getByRole("button", { name: "Open preview" })).toBeVisible()
+  await expect(works).toBeHidden()
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click()
+  await expect(works).toBeVisible()
+
+  // Without the protection, being a Chromium isn't enough.
+  const older = await context.newPage()
+  await older.setViewportSize({ width: 1440, height: 900 })
+  await older.addInitScript(() => Object.defineProperty(Document.prototype, "featurePolicy", { value: undefined }))
+  await older.goto(`${swarm.url}${session}`)
+  await older.getByRole("button", { name: "Show preview" }).click()
+  await older.getByRole("dialog").getByRole("button", { name: "Open preview" }).click()
+  await expect(older.getByRole("radiogroup", { name: "What to show" })).toBeVisible()
+  await expect(older.getByRole("textbox", { name: "Prompt" })).toBeHidden()
+  await older.close()
+  await page.close()
+})
+
 test("a hostile page can't show or use a preview", async () => {
   const sandbox = await riley.sandbox("Wanted")
   const page = await context.newPage()
