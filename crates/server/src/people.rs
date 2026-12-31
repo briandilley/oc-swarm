@@ -454,7 +454,7 @@ pub async fn lock_owner(change: &mut PgConnection, id: Uuid) -> sqlx::Result<()>
 
 async fn lock_person(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<(String, bool)>> {
     sqlx::query_as(
-        // The bot in Slack has a page of its own.
+        // Bots have pages of their own.
         "SELECT username, administrator FROM users WHERE id = $1 AND NOT bot FOR NO KEY UPDATE",
     )
     .bind(id)

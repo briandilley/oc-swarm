@@ -1,4 +1,4 @@
-//! A stand-in for GitHub, as the bot in Slack uses it: with an app that signs its requests, and with
+//! A stand-in for GitHub, as bots use it: with an app that signs its requests, and with
 //! logins that are each for one thing. Git does the rest.
 
 use std::{
@@ -26,13 +26,13 @@ use url::Url;
 
 use super::git::GitHost;
 
-/// What administrators get to know as its name.
+/// What the owner of the bot gets to know as its name.
 pub const APP: &str = "swarm-bot-abc";
-const CLIENT: &str = "Iv23SLACK";
+const CLIENT: &str = "Iv23BOT";
 /// What comes before the key itself, in the form that `aws-lc-rs` makes. GitHub's has none.
 const BEFORE_KEY: usize = 26;
 
-pub struct SlackGitHub {
+pub struct BotGitHub {
     pub address: String,
     pub git: GitHost,
     shared: Shared,
@@ -99,7 +99,7 @@ fn bearer(headers: &HeaderMap) -> &str {
     given.strip_prefix("Bearer ").unwrap()
 }
 
-impl SlackGitHub {
+impl BotGitHub {
     pub async fn start() -> Self {
         let key = KeyPair::generate(KeySize::Rsa2048).unwrap();
         let shared = Shared {

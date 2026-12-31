@@ -1,5 +1,5 @@
 //! What agents used, as their daemons report it. A person controls their own daemon, so these
-//! numbers may be wrong, and no person is limited by them. Only the bot in Slack is, whose daemons belong to nobody. They must not harm anyone else.
+//! numbers may be wrong, and no person is limited by them. Only bots are, by a limit of their owner's own. They must not harm anyone else.
 
 use std::collections::{HashMap, HashSet};
 
@@ -180,13 +180,13 @@ pub async fn keep(change: &mut PgConnection, session: Uuid) -> sqlx::Result<bool
     end_wait(change, session).await?;
     sqlx::query(concat!(
         "WITH gone AS (DELETE FROM usage WHERE session_id = $1 RETURNING *),
-         -- The limit of a channel in Slack still counts them.
+         -- The limit of a bot's channel still counts them.
          spent AS (
-             INSERT INTO slack_spent AS p (channel, day, tokens)
-             SELECT channel, day,
+             INSERT INTO bot_spent AS p (bot, channel, day, tokens)
+             SELECT bot, channel, day,
                  least(sum(input + output + reasoning + cache_read + cache_write), $2)::bigint
-             FROM gone JOIN slack_threads USING (session_id) GROUP BY channel, day
-             ON CONFLICT (channel, day)
+             FROM gone JOIN bot_threads USING (session_id) GROUP BY bot, channel, day
+             ON CONFLICT (bot, channel, day)
                  DO UPDATE SET tokens = least(p.tokens + excluded.tokens, $2))
          INSERT INTO usage AS u (user_id, session_id, day, connection_id, provider, model,
              answers, unfinished, input, output, reasoning, cache_read, cache_write, cost,

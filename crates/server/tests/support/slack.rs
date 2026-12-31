@@ -1,5 +1,5 @@
-//! Stands in for Slack, written from its documentation. It keeps what the bot posts, checks what
-//! Slack would refuse, and sends what people do through a WebSocket.
+//! Stands in for Slack, written from its documentation. It keeps what bots post, checks what Slack would refuse,
+//! and sends what people do through a WebSocket. Two bots have an app there.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -28,16 +28,28 @@ use tokio::{
 pub const SETTING: &str = "SWARM_TEST_SLACK";
 pub const APP_TOKEN: &str = "xapp-1-planted-app-token";
 pub const BOT_TOKEN: &str = "xoxb-planted-bot-token";
+pub const SECOND_APP_TOKEN: &str = "xapp-2-planted-app-token";
+pub const SECOND_BOT_TOKEN: &str = "xoxb-planted-second-token";
 /// Of another workspace, and of a person.
 pub const OTHER_TOKEN: &str = "xoxb-other-workspace";
 pub const PERSONS_TOKEN: &str = "xoxb-of-a-person";
 pub const BOT: &str = "UBOT";
+pub const SECOND: &str = "USECOND";
 pub const RILEY: &str = "URILEY";
 pub const ALEX: &str = "UALEX";
 pub const GUEST: &str = "UGUEST";
+/// From another workspace.
+pub const STRANGER: &str = "USTRANGER";
 pub const GENERAL: &str = "CGENERAL";
 pub const OTHERS: &str = "COTHERS";
+/// Only Riley and the first bot read this.
+pub const DIRECT: &str = "DRILEY";
 const TEAM: &str = "TSWARM";
+/// The tokens of each bot.
+const APPS: [(&str, &str, &str); 2] = [
+    (APP_TOKEN, BOT_TOKEN, BOT),
+    (SECOND_APP_TOKEN, SECOND_BOT_TOKEN, SECOND),
+];
 
 #[derive(Default)]
 struct Kept {
@@ -49,7 +61,8 @@ struct Kept {
     /// How often each was changed.
     changes: usize,
     clock: u64,
-    sockets: Vec<mpsc::UnboundedSender<Value>>,
+    /// Of each bot.
+    sockets: HashMap<String, Vec<mpsc::UnboundedSender<Value>>>,
     /// Which envelopes the server said it has.
     acknowledged: Vec<String>,
     opened: usize,
@@ -65,6 +78,8 @@ struct Kept {
     disliked: Option<&'static str>,
     /// Whether it takes no bot token any more.
     is_revoked: bool,
+    /// Which people are guests, besides those who always are.
+    guests: Vec<String>,
     /// What only one person saw, and who.
     whispers: Vec<(String, String)>,
     /// What people uploaded, by name.
@@ -73,6 +88,8 @@ struct Kept {
 
 #[derive(Clone)]
 pub struct Slack {
+    /// Which of the bots everything here is about.
+    bot: &'static str,
     kept: Arc<Mutex<Kept>>,
     pub address: String,
     _tasks: Arc<JoinSet<()>>,
@@ -90,20 +107,30 @@ impl Slack {
             members: HashMap::from([
                 (GENERAL.into(), members(&[BOT, RILEY, ALEX])),
                 (OTHERS.into(), members(&[BOT, RILEY, ALEX])),
+                (DIRECT.into(), members(&[BOT, RILEY])),
             ]),
             ..Kept::default()
         }));
         let app = Router::new()
             .route("/api/{method}", any(answer))
             .route("/files/{name}", get(file))
-            .route("/socket", get(connect))
+            .route("/socket/{bot}", get(connect))
             .with_state(kept.clone());
         let mut tasks = JoinSet::new();
         tasks.spawn(async { axum::serve(listener, app).await.unwrap() });
         Self {
+            bot: BOT,
             kept,
             address: format!("http://{address}/api/"),
             _tasks: Arc::new(tasks),
+        }
+    }
+
+    /// The same Slack, for the other bot.
+    pub fn second(&self) -> Self {
+        Self {
+            bot: SECOND,
+            ..self.clone()
         }
     }
 
@@ -158,21 +185,30 @@ impl Slack {
         let key = (channel.to_owned(), at.to_owned());
         let mut event = self.lock().messages[&key].clone();
         event["channel"] = channel.into();
-        event["channel_type"] = "channel".into();
+        let is_direct = channel.starts_with('D');
+        event["channel_type"] = if is_direct { "im" } else { "channel" }.into();
         self.happens(event);
     }
 
-    pub fn happens(&self, event: Value) {
-        self.send("events_api", json!({ "team_id": TEAM, "event": event }));
+    /// Every bot in the channel hears of it.
+    fn happens(&self, event: Value) {
+        let members = self.lock().members[event["channel"].as_str().unwrap()].clone();
+        for (_, _, bot) in APPS {
+            if members.iter().any(|one| one == bot) {
+                let payload = json!({ "team_id": TEAM, "event": event });
+                self.send(bot, "events_api", payload);
+            }
+        }
     }
 
-    fn send(&self, kind: &str, payload: Value) {
+    fn send(&self, bot: &str, kind: &str, payload: Value) {
         let mut kept = self.lock();
         let id = format!("envelope-{}", kept.now());
         let envelope = json!({ "envelope_id": id, "type": kind, "payload": payload });
         // Any of them may get it.
-        kept.sockets.retain(|socket| !socket.is_closed());
-        let socket = kept.sockets.last().expect("the server isn't connected");
+        let sockets = kept.sockets.entry(bot.into()).or_default();
+        sockets.retain(|socket| !socket.is_closed());
+        let socket = sockets.last().expect("the server isn't connected");
         socket.send(envelope).unwrap();
     }
 
@@ -218,20 +254,23 @@ impl Slack {
             "channel": { "id": channel }, "actions": [button],
             "message": { "thread_ts": thread },
         });
-        self.send("interactive", payload);
+        self.send(self.bot, "interactive", payload);
     }
 
     pub fn join(&self, who: &str, channel: &str) {
         let mut kept = self.lock();
         kept.members.get_mut(channel).unwrap().push(who.to_owned());
-        drop(kept);
-        self.happens(json!({ "type": "member_joined_channel", "user": who, "channel": channel }));
     }
 
     pub fn leave(&self, who: &str, channel: &str) {
         let mut kept = self.lock();
         let members = kept.members.get_mut(channel).unwrap();
         members.retain(|one| one != who);
+    }
+
+    /// Someone in the workspace becomes a guest there.
+    pub fn restrict(&self, who: &str) {
+        self.lock().guests.push(who.into());
     }
 
     pub fn share(&self, channel: &str) {
@@ -282,14 +321,14 @@ impl Slack {
     /// Ends every connection, after it asks for the next one like Slack does.
     pub async fn renew(&self) {
         let before = self.opened();
-        for socket in &self.lock().sockets {
+        for socket in &self.lock().sockets[self.bot] {
             _ = socket.send(json!({ "type": "disconnect", "reason": "refresh_requested" }));
         }
         self.wait_until_connected(before + 1).await;
         let mut kept = self.lock();
-        let last = kept.sockets.pop();
+        let sockets = kept.sockets.get_mut(self.bot).unwrap();
         // The others close.
-        kept.sockets = Vec::from_iter(last);
+        *sockets = Vec::from_iter(sockets.pop());
     }
 
     pub fn opened(&self) -> usize {
@@ -307,12 +346,12 @@ impl Slack {
         self.lock().acknowledged.len()
     }
 
-    /// What the bot wrote in a thread, the oldest first.
+    /// What this bot wrote in a thread, the oldest first.
     pub fn posts(&self, channel: &str, thread: &str) -> Vec<Value> {
         let kept = self.lock();
         let all = kept.messages.iter();
         let all = all.filter(|((where_to, _), one)| {
-            where_to == channel && one["thread_ts"] == thread && one["user"] == BOT
+            where_to == channel && one["thread_ts"] == thread && one["user"] == self.bot
         });
         all.map(|(_, one)| one.clone()).collect()
     }
@@ -374,21 +413,25 @@ impl Kept {
         format!("1700000000.{:06}", self.clock)
     }
 
-    fn channel(&self, id: &str) -> Value {
+    fn channel(&self, id: &str, bot: &str) -> Value {
         let name = id.trim_start_matches('C').to_lowercase();
-        let is_member = self.members[id].iter().any(|one| one == BOT);
+        let is_member = self.members[id].iter().any(|one| one == bot);
         json!({
             "id": id, "name": name, "is_member": is_member, "is_archived": false,
             "is_ext_shared": self.shared.iter().any(|one| one == id),
         })
     }
-}
 
-fn user(id: &str) -> Value {
-    json!({
-        "id": id, "name": id.to_lowercase(), "is_bot": id == BOT, "is_restricted": id == GUEST,
-        "profile": { "display_name": id.trim_start_matches('U'), "real_name": "" },
-    })
+    fn user(&self, id: &str) -> Value {
+        let is_bot = id == BOT || id == SECOND;
+        let is_guest = id == GUEST || self.guests.iter().any(|one| one == id);
+        json!({
+            "id": id, "team_id": if id == STRANGER { "TOTHER" } else { TEAM },
+            "name": id.to_lowercase(), "is_bot": is_bot,
+            "is_restricted": is_guest,
+            "profile": { "display_name": id.trim_start_matches('U'), "real_name": "" },
+        })
+    }
 }
 
 async fn file(
@@ -422,10 +465,12 @@ async fn answer(
     let mut kept = kept.lock().unwrap();
     let refuse = |why: &str| Json(json!({ "ok": false, "error": why })).into_response();
     let is_app = method == "apps.connections.open";
-    let known = [BOT_TOKEN, OTHER_TOKEN, PERSONS_TOKEN];
-    if is_app && token != APP_TOKEN || !is_app && !known.contains(&token) {
-        return refuse("invalid_auth");
-    }
+    let mut apps = APPS.into_iter();
+    let bot = match apps.find(|(app, bot, _)| token == if is_app { *app } else { *bot }) {
+        Some((_, _, bot)) => bot,
+        None if !is_app && [OTHER_TOKEN, PERSONS_TOKEN].contains(&token) => BOT,
+        None => return refuse("invalid_auth"),
+    };
     if !is_app && kept.is_revoked {
         return refuse("token_revoked");
     }
@@ -436,25 +481,27 @@ async fn answer(
     let mut field = |name: &str| fields.remove(name).unwrap_or_default();
     let (channel, now) = (field("channel"), kept.now());
     let mut answer = match method.as_str() {
-        "apps.connections.open" => json!({ "url": format!("ws://{}/socket", kept.address) }),
+        "apps.connections.open" => json!({ "url": format!("ws://{}/socket/{bot}", kept.address) }),
         "auth.test" => {
             let team = if token == OTHER_TOKEN { "TOTHER" } else { TEAM };
-            let mut answer = json!({ "team_id": team, "team": "Example", "user_id": BOT });
+            let mut answer = json!({ "team_id": team, "team": "Example", "user_id": bot });
             if token != PERSONS_TOKEN {
-                answer["bot_id"] = "BBOT".into();
+                answer["bot_id"] = format!("B{bot}").into();
             }
             answer
         }
         "users.conversations" => {
             let mut all: Vec<&String> = kept.members.keys().collect();
+            all.retain(|id| id.starts_with('C'));
             all.sort();
-            let all: Vec<Value> = all.into_iter().map(|id| kept.channel(id)).collect();
+            let all = all.into_iter().map(|id| kept.channel(id, bot));
+            let all: Vec<Value> = all.collect();
             json!({ "channels": all })
         }
         "conversations.info" if !kept.members.contains_key(&channel) => {
             return refuse("channel_not_found");
         }
-        "conversations.info" => json!({ "channel": kept.channel(&channel) }),
+        "conversations.info" => json!({ "channel": kept.channel(&channel, bot) }),
         // In pages, like for a channel with many.
         "conversations.members" => {
             let all = &kept.members[&channel];
@@ -470,10 +517,16 @@ async fn answer(
             let mut all: Vec<&String> = kept.members.values().flatten().collect();
             all.sort();
             all.dedup();
-            let all: Vec<_> = all.into_iter().map(|id| user(id)).collect();
+            let all: Vec<_> = all.into_iter().map(|id| kept.user(id)).collect();
             json!({ "members": all })
         }
-        "users.info" => json!({ "user": user(&field("user")) }),
+        "users.info" => {
+            let id = field("user");
+            if id == "UNOBODY" {
+                return refuse("user_not_found");
+            }
+            json!({ "user": kept.user(&id) })
+        }
         "conversations.replies" => {
             let thread = field("ts");
             let all = kept.messages.iter();
@@ -521,7 +574,7 @@ async fn answer(
             if is_new {
                 assert_eq!(body["unfurl_links"], false);
                 let message = json!({
-                    "type": "message", "user": BOT, "bot_id": "BBOT", "ts": at,
+                    "type": "message", "user": bot, "bot_id": format!("B{bot}"), "ts": at,
                     "thread_ts": body["thread_ts"], "text": body["text"], "blocks": body["blocks"],
                 });
                 kept.messages.insert(key, message);
@@ -532,6 +585,7 @@ async fn answer(
             } else {
                 kept.changes += 1;
                 let message = kept.messages.get_mut(&key).unwrap();
+                assert_eq!(message["user"], bot, "only its own");
                 message["text"] = body["text"].clone();
                 message["blocks"] = body["blocks"].clone();
             }
@@ -556,11 +610,15 @@ fn check(message: &Value) {
     }
 }
 
-async fn connect(State(kept): Shared, socket: WebSocketUpgrade) -> Response {
-    socket.on_upgrade(move |socket| serve(socket, kept))
+async fn connect(
+    State(kept): Shared,
+    Path(bot): Path<String>,
+    socket: WebSocketUpgrade,
+) -> Response {
+    socket.on_upgrade(move |socket| serve(socket, kept, bot))
 }
 
-async fn serve(mut socket: WebSocket, kept: Arc<Mutex<Kept>>) {
+async fn serve(mut socket: WebSocket, kept: Arc<Mutex<Kept>>, bot: String) {
     let (sends, mut sent) = mpsc::unbounded_channel();
     let hello = json!({ "type": "hello", "num_connections": 1 });
     if socket.send(Message::text(hello.to_string())).await.is_err() {
@@ -568,7 +626,7 @@ async fn serve(mut socket: WebSocket, kept: Arc<Mutex<Kept>>) {
     }
     {
         let mut kept = kept.lock().unwrap();
-        kept.sockets.push(sends);
+        kept.sockets.entry(bot).or_default().push(sends);
         kept.opened += 1;
     }
     loop {

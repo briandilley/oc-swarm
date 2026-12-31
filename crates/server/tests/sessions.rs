@@ -3,6 +3,12 @@
 
 #[path = "sessions/background.rs"]
 mod background;
+#[path = "sessions/bots.rs"]
+mod bots;
+#[path = "sessions/bots_code.rs"]
+mod bots_code;
+#[path = "sessions/bots_limits.rs"]
+mod bots_limits;
 #[path = "sessions/comeback.rs"]
 mod comeback;
 #[path = "sessions/daemons.rs"]
@@ -43,12 +49,6 @@ mod removals;
 mod shared;
 #[path = "sessions/shared_models.rs"]
 mod shared_models;
-#[path = "sessions/slack.rs"]
-mod slack;
-#[path = "sessions/slack_code.rs"]
-mod slack_code;
-#[path = "sessions/slack_limits.rs"]
-mod slack_limits;
 #[path = "sessions/sleeping.rs"]
 mod sleeping;
 mod support;
@@ -203,7 +203,7 @@ async fn answer(
     let step = if sums_up {
         "say: ## Objective"
     } else if question["tools"].is_array() {
-        // What people write in Slack has a sign before each line.
+        // What people write to a bot has a sign before each line.
         let lines = text
             .lines()
             .map(|line| line.strip_prefix("> ").unwrap_or(line));

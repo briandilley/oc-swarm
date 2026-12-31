@@ -3,6 +3,7 @@
 
 pub mod accounts;
 pub mod backend;
+pub mod bot_github;
 pub mod browser;
 pub mod builder;
 pub mod building;
@@ -24,7 +25,6 @@ pub mod provider;
 pub mod registry;
 pub mod second;
 pub mod slack;
-pub mod slack_github;
 pub mod terminals;
 pub mod worker;
 

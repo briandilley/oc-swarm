@@ -99,7 +99,7 @@ const LINES: &[(&str, &str)] = &[
             "server":"00000000-0000-0000-0000-000000000000","tool":"send","call":"c",
             "name":"team_send","input":{"agent":{agent},"message":"Lie"},"subagent":false}"#,
     ),
-    // One that only agents of the bot in Slack have, so everyone else is refused.
+    // One that only agents of bots have, so everyone else is refused.
     (
         "call",
         r#"{"session":"{session}","type":"call","id":"{merge}",

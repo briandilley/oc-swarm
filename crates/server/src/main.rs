@@ -6,6 +6,7 @@ mod ai;
 mod audit;
 mod background;
 mod backup;
+mod bots;
 mod builder;
 mod certificate;
 mod chatgpt;
@@ -69,7 +70,6 @@ mod shared_previews;
 mod sharing;
 mod sign_in_provider;
 mod site;
-mod slack;
 mod sleep;
 mod stops;
 mod team;
@@ -155,7 +155,7 @@ const WRONG_KEY: &str = "SWARM_ENCRYPTION_KEY_FILE has a different key than the 
     protects this server's saved secrets. Put the original key back, for example from your \
     password manager. If it is lost, so are the secrets. Then run the server once with \
     --replace-encryption-key, which deletes all saved AI and Git connections, the keys of model \
-    servers, the sign-in provider's client secret and the Slack bot's tokens, and drops prompts that wait with files";
+    servers, the sign-in provider's client secret and the secrets of bots, and drops prompts that wait with files";
 const TOO_NEW: &str = "a newer version of the server has used this database. Use that version, or \
     restore the backup from before you upgraded";
 
@@ -307,11 +307,11 @@ async fn main() -> anyhow::Result<()> {
     };
     let app = web::router(database.clone(), identity, hosts, parts, vault, address)?;
     let (delegations, asked_by_agents) = (app.delegations, app.asked_by_agents);
-    let asked_in_slack = app.asked_in_slack;
+    let asked_by_bots = app.asked_by_bots;
     let phones = app.phones;
     let long_work = app.long_work;
     let finish_gh = gh.clone();
-    let slack = app.slack;
+    let bots = app.bots;
     let prepared = tokio::spawn(async move {
         let own = prepare.await?;
         if let (Some(socket), Some(own)) = (settings.builder, own) {
@@ -329,13 +329,13 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(long_work.count());
         tokio::spawn(versions.look_daily());
         tokio::spawn(prompt_files.look_after());
-        tokio::spawn(slack.clone().begin_if_there());
-        tokio::spawn(slack.clone().listen_always());
-        tokio::spawn(slack.clone().handle_always());
-        tokio::spawn(slack.clone().show_always());
-        tokio::spawn(slack.clone().allow_always());
-        tokio::spawn(slack.clone().answer_agents(asked_in_slack));
-        tokio::spawn(slack.watch_always());
+        tokio::spawn(bots.clone().begin_if_there());
+        tokio::spawn(bots.clone().listen_always());
+        tokio::spawn(bots.clone().handle_always());
+        tokio::spawn(bots.clone().show_always());
+        tokio::spawn(bots.clone().allow_always());
+        tokio::spawn(bots.clone().answer_agents(asked_by_bots));
+        tokio::spawn(bots.watch_always());
         phones.map(tokio::spawn);
         for_phones.map(tokio::spawn);
         anyhow::Ok(())

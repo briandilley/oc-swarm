@@ -163,7 +163,11 @@ impl Access {
              FROM users WHERE id IN (
                  SELECT user_id FROM runners WHERE machine_id = $1
                  UNION SELECT user_id FROM machine_exceptions WHERE machine_id = $1
-                 UNION SELECT owner_id FROM sandboxes WHERE machine_id = $1 AND wanted <> 'deleted')
+                 UNION SELECT coalesce(b.owner_id, s.owner_id)
+                     FROM sandboxes s LEFT JOIN bots b ON b.id = s.owner_id
+                     WHERE s.machine_id = $1 AND wanted <> 'deleted')
+                 -- What these have counts for their owners.
+                 AND NOT bot
              ORDER BY lower(username)",
         )
         .bind(machine)
@@ -202,10 +206,11 @@ impl Access {
         // Holding these rows keeps them from being removed halfway through.
         let names: Option<(String, String)> = sqlx::query_as(
             "SELECT m.name, coalesce(
-                 (SELECT username FROM users WHERE id = $2 FOR SHARE),
+                 (SELECT username FROM users WHERE id = $2 AND NOT bot FOR SHARE),
                  (SELECT 'Group ' || name FROM groups WHERE id = $3 FOR SHARE))
              FROM machines m WHERE id = $1
-                 AND (EXISTS (SELECT 1 FROM users WHERE id = $2)
+                 -- A bot can use what its owner can, but not everywhere.
+                 AND (EXISTS (SELECT 1 FROM users WHERE id = $2 AND NOT bot)
                      OR EXISTS (SELECT 1 FROM groups WHERE id = $3))
              FOR SHARE",
         )
