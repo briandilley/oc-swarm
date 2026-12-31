@@ -33,6 +33,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    bots::Bots,
     database::is_away,
     git::GitConnections,
     hosts::{Admission, Hosts},
@@ -41,7 +42,6 @@ use crate::{
     sandboxes::Sandboxes,
     sessions::Sessions,
     settings::VERSION,
-    slack::SlackBot,
     web::{agent_requests, sandbox_models},
 };
 
@@ -59,7 +59,7 @@ pub async fn connect(
     State(plans): State<Plans>,
     State(git): State<GitConnections>,
     State(models): State<Models>,
-    State(slack): State<SlackBot>,
+    State(bots): State<Bots>,
     State(sessions): State<Sessions>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -67,7 +67,7 @@ pub async fn connect(
         .max_message_size(LARGEST_MESSAGE)
         .max_frame_size(LARGEST_MESSAGE)
         .on_upgrade(async move |socket| {
-            if let Err(error) = serve(socket, hosts, plans, git, models, slack, sessions).await {
+            if let Err(error) = serve(socket, hosts, plans, git, models, bots, sessions).await {
                 tracing::warn!(error = format!("{error:#}"), "worker connection failed");
             }
         })
@@ -79,7 +79,7 @@ async fn serve(
     plans: Plans,
     git: GitConnections,
     models: Models,
-    slack: SlackBot,
+    bots: Bots,
     sessions: Sessions,
 ) -> anyhow::Result<()> {
     let Sessions {
@@ -132,7 +132,7 @@ async fn serve(
                     stream,
                     git.clone(),
                     models.clone(),
-                    slack.clone(),
+                    bots.clone(),
                     sandboxes.clone(),
                     says_what_moves,
                 )
@@ -320,7 +320,7 @@ async fn answer(
     mut stream: streams::Stream,
     git: GitConnections,
     models: Models,
-    slack: SlackBot,
+    bots: Bots,
     sandboxes: Sandboxes,
     says_what_moves: bool,
 ) {
@@ -341,7 +341,7 @@ async fn answer(
         let from = sandbox_models::From {
             models,
             sandboxes,
-            slack,
+            bots,
             sandbox,
             host,
         };

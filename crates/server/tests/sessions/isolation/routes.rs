@@ -16,7 +16,7 @@ pub const OPEN: &[&str] = &[
     "GET /worker",
     // Where GitHub sends people back to. Without a sign-in, they only lead to a page.
     "GET /git/created",
-    "GET /slack-bot/created",
+    "GET /bots/created",
     "GET /git/allowed",
     "GET /git/installed",
     // The same for the sign-in provider.
@@ -46,6 +46,8 @@ pub const OWN: &[&str] = &[
     "GET /api/agent-models",
     "GET /api/ai-connections",
     "POST /api/ai-connections",
+    "GET /api/bots",
+    "POST /api/bots",
     "GET /api/chatgpt-plans",
     "GET /api/chatgpt-sign-outs",
     "GET /api/claude-plans",
@@ -196,29 +198,6 @@ pub const ADMINISTRATORS: &[&str] = &[
     "POST /api/sign-in-provider",
     "PATCH /api/sign-in-provider",
     "DELETE /api/sign-in-provider",
-    "GET /api/slack-bot",
-    "POST /api/slack-bot",
-    "PATCH /api/slack-bot",
-    "DELETE /api/slack-bot",
-    "GET /api/slack-bot/ai-connections",
-    "POST /api/slack-bot/ai-connections",
-    "DELETE /api/slack-bot/ai-connections/{ai}",
-    "GET /api/slack-bot/ai-connections/{ai}/models",
-    "GET /api/slack-bot/channels",
-    "PUT /api/slack-bot/channels/{channel}",
-    "DELETE /api/slack-bot/channels/{channel}",
-    "PUT /api/slack-bot/channels/{channel}/repositories",
-    "PUT /api/slack-bot/channels/{channel}/settings",
-    "PUT /api/slack-bot/code",
-    "PUT /api/slack-bot/commands",
-    "POST /api/slack-bot/github",
-    "DELETE /api/slack-bot/github",
-    "GET /api/slack-bot/github/repositories",
-    "PUT /api/slack-bot/limit",
-    "PUT /api/slack-bot/machine",
-    "PUT /api/slack-bot/model",
-    "GET /api/slack-bot/people",
-    "PUT /api/slack-bot/people",
 ];
 
 const TITLE: &str = r#"{"name":"Mine now"}"#;
@@ -274,6 +253,42 @@ pub const THEIRS: &[(&str, &str)] = &[
     ),
     ("POST /api/device/delegations", PLAN),
     ("POST /api/device/delegations", PLAN_SHARED),
+    ("GET /api/bots/{bot}", ""),
+    ("PATCH /api/bots/{bot}", r#"{"instructions":"Mine"}"#),
+    ("PATCH /api/bots/{bot}", ON_MACHINE),
+    (
+        "PATCH /api/bots/{bot}",
+        r#"{"model":{"aiConnectionId":"{botai}","name":"mine"}}"#,
+    ),
+    ("DELETE /api/bots/{bot}", ""),
+    (
+        "PUT /api/bots/{bot}/secrets",
+        r#"{"secrets":{"app":"xapp-mine","bot":"xoxb-mine"}}"#,
+    ),
+    ("GET /api/bots/{bot}/people", ""),
+    ("GET /api/bots/{bot}/roles", ""),
+    ("GET /api/bots/{bot}/channels", ""),
+    ("GET /api/bots/{bot}/channels/{channel}", ""),
+    ("PUT /api/bots/{bot}/guests/channel/C1", "{}"),
+    ("DELETE /api/bots/{bot}/guests/channel/{channel}", ""),
+    ("GET /api/bots/{bot}/ai-connections", ""),
+    (
+        "POST /api/bots/{bot}/ai-connections",
+        r#"{"name":"Mine","provider":"openai","key":"mine"}"#,
+    ),
+    ("DELETE /api/bots/{bot}/ai-connections/{botai}", ""),
+    ("GET /api/bots/{bot}/ai-connections/{botai}/models", ""),
+    // The bot's own models are nothing for its owner, and the other way round.
+    ("GET /api/bots/{bot}/ai-connections/{ai}/models", ""),
+    ("GET /api/ai-connections/{botai}/models", ""),
+    ("POST /api/bots/{bot}/github", "{}"),
+    ("DELETE /api/bots/{bot}/github", ""),
+    ("GET /api/bots/{bot}/github/repositories", ""),
+    ("PUT /api/bots/{bot}/repositories", r#"{"repositories":[]}"#),
+    (
+        "PUT /api/bots/{bot}/channels/{channel}/repositories",
+        r#"{"repositories":[]}"#,
+    ),
     ("PATCH /api/ai-connections/{ai}", TITLE),
     ("DELETE /api/ai-connections/{ai}", ""),
     ("DELETE /api/ai-connections/{ai}/key", ""),
@@ -667,6 +682,11 @@ fn plain(route: &str) -> String {
 const IDS: &[&str] = &[
     // Only for administrators, and all machines are theirs.
     "agent_text Tried.machine_id",
+    "bots Changed.machine_id",
+    "bots ChosenModel.ai_connection_id",
+    // Of the path.
+    "bots OfBot.bot",
+    "bots OfConnection.id",
     "chatgpt New.machine_id",
     "chatgpt Start.machine_id",
     "claude New.machine_id",
@@ -709,9 +729,6 @@ const IDS: &[&str] = &[
     "sharing Asking.window",
     "sharing Leaving.window",
     "sharing Older.before",
-    // Administrators choose these for the bot in Slack, which `slack.rs` tries.
-    "slack ChosenMachine.machine_id",
-    "slack ChosenModel.ai_connection_id",
     // Of administrators: the people who lose their way to sign in.
     "sign_in_provider Removal.losing",
 ];
@@ -771,6 +788,8 @@ pub fn check(written: &str) {
         let route = plain(route).replace("/logins/npm", "/logins/{}");
         let route = route.replace("/access/everyone", "/access/{}");
         let route = route.replace("/limits/person-{me}", "/limits/{}");
+        let route = route.replace("/guests/channel/{}", "/guests/{}/{}");
+        let route = route.replace("/guests/channel/C1", "/guests/{}/{}");
         listed.insert(route);
     }
     let new: Vec<_> = told.difference(&listed).collect();

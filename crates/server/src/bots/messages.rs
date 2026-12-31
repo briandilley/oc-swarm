@@ -1,0 +1,609 @@
+//! What becomes of each message for a bot.
+
+use std::{
+    collections::HashMap,
+    sync::MutexGuard,
+    time::{Duration, Instant},
+};
+
+use sqlx::types::Json;
+use tokio::time::timeout;
+use uuid::Uuid;
+
+use super::{
+    Bot, Bots,
+    files::Files,
+    limits::USED_UP,
+    lock,
+    service::{Attached, Button, Click, Failure, Place, Said, Words},
+    threads::warn,
+    words::{self, Shown},
+};
+use crate::{
+    identity::SignedIn,
+    next_model::Choice,
+    sandboxes::Denied,
+    sessions::{Author, NewPrompt, NewSession},
+    stops::StoppedBy,
+    without_asking::How,
+};
+
+/// Also how soon a message is tried again that a service kept us from handling.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+
+/// The same after it failed for the second, third and fourth time, and so on. In seconds.
+const TRY_AGAIN_AFTER: [u64; 5] = [5, 10, 20, 40, 60];
+/// After that, the thread hears that nobody works on it.
+const TRY_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// When to try again with what waits in a thread.
+pub(super) struct Later {
+    tried: usize,
+    since: Instant,
+    next: Instant,
+}
+
+#[derive(sqlx::FromRow)]
+struct Waiting {
+    message: String,
+    direct: bool,
+    calls: bool,
+    author: String,
+    text: String,
+    #[sqlx(json)]
+    files: Vec<Attached>,
+    prompt_id: Uuid,
+}
+
+impl Waiting {
+    fn said(&self) -> Said {
+        Said {
+            at: self.message.clone(),
+            author: self.author.clone(),
+            text: self.text.clone(),
+            files: self.files.clone(),
+        }
+    }
+}
+
+/// What became of a message.
+enum Handled {
+    /// An agent has it.
+    Given,
+    /// Nobody gets it, and the thread hears why.
+    Refused(String),
+    /// The same, because its author can't give the bot work. A thread hears that once.
+    TurnedAway,
+    /// Nobody has to hear anything.
+    Ignored,
+}
+
+/// What a bot works with.
+#[derive(sqlx::FromRow)]
+struct Work {
+    machine_id: Option<Uuid>,
+    ai_connection_id: Option<Uuid>,
+    model: String,
+}
+
+const NOT_FOR_YOU: &str = "I only work for people whom my owner added.";
+/// Whatever it is, a thread hears nothing about the swarm.
+pub(super) const OWNER_KNOWS: &str = "My owner can see why on my page.";
+
+impl Bots {
+    /// Gives messages to agents, for as long as the server runs.
+    pub async fn handle_always(self) {
+        loop {
+            self.presence.begins().await;
+            if let Err(error) = self.handle_all().await {
+                warn(&error, "can't handle messages for bots");
+            }
+            let _ = timeout(LOOK_EVERY, self.arrived.notified()).await;
+        }
+    }
+
+    async fn handle_all(&self) -> anyhow::Result<()> {
+        let bots = self.at_work().await?;
+        if bots.is_empty() {
+            return Ok(());
+        }
+        // Nobody waits for an answer to these any more. They only get this old if a service was away all the time, or
+        // didn't take the bot's secrets, so nobody could tell the threads.
+        let old: Vec<bool> = sqlx::query_scalar(
+            "DELETE FROM bot_messages WHERE received_at < now() - interval '2 days'
+             RETURNING handled",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let lost = old.iter().filter(|handled| !**handled).count();
+        if lost > 0 {
+            tracing::error!(lost, "gave up on messages for bots after two days");
+        }
+        let places: Vec<Place> = sqlx::query_as(
+            "SELECT bot, channel, thread FROM bot_messages WHERE NOT handled
+             -- So that some that can't go on never hold up all others.
+             GROUP BY bot, channel, thread ORDER BY random()",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        self.later().retain(|place, _| places.contains(place));
+        // Threads don't wait for each other.
+        for place in places {
+            let Some(bot) = bots.get(&place.bot).cloned() else {
+                continue;
+            };
+            let is_later = |one: &Later| one.next > Instant::now();
+            if self.later().get(&place).is_some_and(is_later) {
+                continue;
+            }
+            // Whoever has it says when they are done.
+            let Ok(turn) = self.turn_of(&place).try_lock_owned() else {
+                continue;
+            };
+            let Ok(room) = self.room_of(place.bot).threads.try_acquire_owned() else {
+                continue;
+            };
+            let this = self.clone();
+            tokio::spawn(async move {
+                let mut handled = this.handle(&bot, &place).await;
+                if let Err(error) = &handled
+                    && this.is_hopeless(&place, error)
+                {
+                    warn(error, "gave up on a message for a bot");
+                    handled = this.give_up(&bot, &place, error).await;
+                }
+                drop((turn, room));
+                match handled {
+                    Ok(()) => {
+                        this.later().remove(&place);
+                        this.happened.notify_one();
+                        // Others may have waited for this.
+                        this.arrived.notify_one();
+                    }
+                    Err(error) => warn(&error, "can't handle a message for a bot yet"),
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn later(&self) -> MutexGuard<'_, HashMap<Place, Later>> {
+        lock(&self.later)
+    }
+
+    /// Notes that the messages of a thread can't be handled yet. Returns whether that went on for so long that
+    /// the thread has to hear it.
+    fn is_hopeless(&self, place: &Place, error: &anyhow::Error) -> bool {
+        let failure = error.downcast_ref();
+        if matches!(failure, Some(Failure::Token(_))) {
+            // Everything goes on once the bot has another one.
+            return false;
+        }
+        let now = Instant::now();
+        let mut later = self.later();
+        let one = later.entry(place.clone()).or_insert(Later {
+            tried: 0,
+            since: now,
+            next: now,
+        });
+        let last = TRY_AGAIN_AFTER.len() - 1;
+        one.next = now + Duration::from_secs(TRY_AGAIN_AFTER[one.tried.min(last)]);
+        one.tried += 1;
+        // While its service is away, nobody can say anything there. It goes on when that ends.
+        !matches!(failure, Some(Failure::Away)) && one.since.elapsed() >= try_for()
+    }
+
+    /// Tells a thread that nobody works on what waits there. If that fails too, it all comes again.
+    async fn give_up(&self, bot: &Bot, place: &Place, error: &anyhow::Error) -> anyhow::Result<()> {
+        let last: Option<String> = sqlx::query_scalar(
+            "SELECT max(message) FROM bot_messages
+             WHERE bot = $1 AND channel = $2 AND thread = $3 AND NOT handled",
+        )
+        .bind(place.bot)
+        .bind(&place.channel)
+        .bind(&place.thread)
+        .fetch_one(&self.pool)
+        .await?;
+        let why = match error.downcast_ref() {
+            Some(Failure::Refused(_) | Failure::Unclear) => {
+                format!("{} isn't answering me as expected", self.of(bot).name())
+            }
+            _ => "my server has a problem with it".into(),
+        };
+        let why =
+            format!("I can't work on this, because {why}. Write here again to try once more.");
+        self.refuse(bot, place, &why).await?;
+        sqlx::query(
+            "UPDATE bot_messages SET handled = true, text = '', files = '[]'
+             WHERE bot = $1 AND channel = $2 AND thread = $3 AND message <= $4",
+        )
+        .bind(place.bot)
+        .bind(&place.channel)
+        .bind(&place.thread)
+        .bind(last)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Goes through the messages that wait in a thread, in their order. An error leaves the rest for
+    /// later.
+    async fn handle(&self, bot: &Bot, place: &Place) -> anyhow::Result<()> {
+        let waiting: Vec<Waiting> = sqlx::query_as(
+            "SELECT message, direct, calls, author, text, files, prompt_id FROM bot_messages
+             WHERE bot = $1 AND channel = $2 AND thread = $3 AND NOT handled ORDER BY message",
+        )
+        .bind(place.bot)
+        .bind(&place.channel)
+        .bind(&place.thread)
+        .fetch_all(&self.pool)
+        .await?;
+        for one in waiting {
+            let handled = self.handle_one(bot, place, &one).await?;
+            match &handled {
+                Handled::Given | Handled::Ignored => {}
+                Handled::Refused(why) => self.refuse(bot, place, why).await?,
+                Handled::TurnedAway => self.turn_away(bot, place).await?,
+            }
+            sqlx::query(
+                "UPDATE bot_messages SET handled = true, text = '', files = '[]', turned_away = $4
+                 WHERE bot = $1 AND channel = $2 AND message = $3",
+            )
+            .bind(place.bot)
+            .bind(&place.channel)
+            .bind(&one.message)
+            .bind(matches!(handled, Handled::TurnedAway))
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Says once in a thread that the bot isn't for everyone. Otherwise people could have it write without end.
+    async fn turn_away(&self, bot: &Bot, place: &Place) -> anyhow::Result<()> {
+        let knows: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM bot_messages
+                 WHERE bot = $1 AND channel = $2 AND thread = $3 AND turned_away)",
+        )
+        .bind(place.bot)
+        .bind(&place.channel)
+        .bind(&place.thread)
+        .fetch_one(&self.pool)
+        .await?;
+        if knows {
+            return Ok(());
+        }
+        self.refuse(bot, place, NOT_FOR_YOU).await
+    }
+
+    async fn handle_one(&self, bot: &Bot, place: &Place, one: &Waiting) -> anyhow::Result<Handled> {
+        let refused = |why: &str| Ok(Handled::Refused(why.into()));
+        let service = self.of(bot);
+        // One that came right after a mention that nobody could work on.
+        if !one.calls && !self.has_thread(place).await? {
+            return Ok(Handled::Ignored);
+        }
+        // Anew for each message, because anyone can become a guest, or lose a role.
+        let person = service.person(&bot.login, &one.author).await?;
+        let let_in = match &person {
+            Some(person) => {
+                let (who, channel) = (&one.author, &place.channel);
+                self.let_in(place.bot, who, person, channel, one.direct)
+                    .await?
+            }
+            None => None,
+        };
+        let Some(let_in) = let_in else {
+            // Others may just talk in the thread too.
+            return Ok(if one.calls {
+                Handled::TurnedAway
+            } else {
+                Handled::Ignored
+            });
+        };
+        if let Some(whose) = self.is_used_up(place).await? {
+            return refused(&format!("I can't work on this, because {whose} {USED_UP}"));
+        }
+        let work: Option<Work> =
+            sqlx::query_as("SELECT machine_id, ai_connection_id, model FROM bots WHERE id = $1")
+                .bind(place.bot)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some(work) = work else {
+            return Ok(Handled::Ignored);
+        };
+        let (Some(machine), Some(connection)) = (work.machine_id, work.ai_connection_id) else {
+            return refused(&format!("I'm not set up yet. {OWNER_KNOWS}"));
+        };
+        // Someone may have changed or taken away the machine since.
+        if let Some(problem) = self.why_not_at(place.bot, machine).await? {
+            self.has_trouble(place.bot, problem);
+            return refused(&format!("I can't work right now. {OWNER_KNOWS}"));
+        }
+        let session = self.session_of(place).await?;
+        // The name of a new conversation, if its service needs one.
+        let title = service.in_words(&bot.login, &one.text, &HashMap::new());
+        if !self.begin(bot, place, one.direct, &let_in, &title).await? {
+            // Nobody could read there what an agent does. The service may still take this.
+            return refused(&format!(
+                "I can't work on this, because {} doesn't let me write here as usual.",
+                service.name()
+            ));
+        }
+        let given = match session {
+            Some(session) if self.can_go_on(bot, session, machine).await? => {
+                let (text, files) = self
+                    .words(bot, place, one.direct, one.prompt_id, vec![one.said()])
+                    .await?;
+                let prompt = prompt(one.prompt_id, text, files);
+                let sessions = &self.sessions;
+                let given = match self
+                    .use_model(bot, session, connection, &work.model)
+                    .await?
+                {
+                    Ok(()) => sessions.prompt(&bot.user, session, &prompt).await?,
+                    Err(denied) => Err(denied),
+                };
+                given.map(|()| session)
+            }
+            before => {
+                if let Some(session) = before {
+                    self.sessions.delete(&bot.user, session).await?;
+                }
+                let mut said = vec![one.said()];
+                if place.thread != one.message {
+                    let all = match service.thread(&bot.login, place).await {
+                        Ok(all) => all,
+                        Err(Failure::Refused(_)) => Vec::new(),
+                        Err(unclear) => return Err(unclear.into()),
+                    };
+                    // Later ones come as prompts of their own.
+                    let before = all.into_iter().filter(|other| other.at < one.message);
+                    said = before.chain(said).collect();
+                }
+                let again = said.iter().any(|one| one.author == bot.login.account);
+                let where_to = self.describe(bot, place, one.direct).await?;
+                let (words, files) = self
+                    .words(bot, place, one.direct, one.prompt_id, said)
+                    .await?;
+                let code = self.about_code(place).await?;
+                let text = words::introduction(&where_to, again, &code, &bot.instructions) + &words;
+                let new = NewSession {
+                    machine,
+                    sandbox: None,
+                    git_connection: None,
+                    // Never one that a person connected.
+                    git_account: None,
+                    may_use_github: false,
+                    ai_connection: connection,
+                    model: work.model,
+                    prompt: prompt(one.prompt_id, text, files),
+                    repository: None,
+                    task: None,
+                    app_session: None,
+                    how: How::AsksFirst,
+                };
+                self.sessions.create(&bot.user, &new).await?
+            }
+        };
+        match given {
+            Ok(session) => {
+                sqlx::query(
+                    "UPDATE bot_threads SET note = NULL, warned_at = NULL, used_at = now(),
+                         quiet = quiet AND session_id = $4,
+                         posted = CASE WHEN session_id = $4 THEN posted ELSE 0 END,
+                         parts = CASE WHEN session_id = $4 THEN parts ELSE 0 END, session_id = $4
+                     WHERE bot = $1 AND channel = $2 AND thread = $3",
+                )
+                .bind(place.bot)
+                .bind(&place.channel)
+                .bind(&place.thread)
+                .bind(session)
+                .execute(&self.pool)
+                .await?;
+                self.state(place.bot, |state| state.trouble = None);
+                Ok(Handled::Given)
+            }
+            Err(denied) => {
+                let why = match &denied {
+                    Denied::Unavailable(why) => why.as_str(),
+                    Denied::Full(full) => &full.reason,
+                    Denied::Missing | Denied::Unread(_) => {
+                        "Choose the machine and the model of the bot again."
+                    }
+                };
+                self.has_trouble(place.bot, why);
+                refused(&format!(
+                    "I can't begin with this. {OWNER_KNOWS} Write here again to try once more."
+                ))
+            }
+        }
+    }
+
+    /// Where an agent answers, in words for it.
+    async fn describe(&self, bot: &Bot, place: &Place, direct: bool) -> anyhow::Result<String> {
+        let service = self.of(bot);
+        let name = service.name();
+        if direct {
+            return Ok(format!("a direct message with one person in {name}"));
+        }
+        match service.channel(&bot.login, &place.channel).await {
+            Ok(channel) => {
+                let channel = words::visible(&channel.name);
+                Ok(format!("a thread of the channel #{channel} in {name}"))
+            }
+            Err(Failure::Refused(_)) => Ok(format!("a thread in {name}")),
+            Err(unclear) => Err(unclear.into()),
+        }
+    }
+
+    /// Whether a session takes another prompt. Otherwise the thread needs a new one.
+    async fn can_go_on(&self, bot: &Bot, session: Uuid, machine: Uuid) -> sqlx::Result<bool> {
+        let Some(found) = self.sessions.get(&bot.user, session).await? else {
+            return Ok(false);
+        };
+        // The owner may have chosen another machine since.
+        Ok(!found.session().is_over() && found.session().machine() == Some(machine))
+    }
+
+    /// The owner may have chosen another model since the thread began.
+    async fn use_model(
+        &self,
+        bot: &Bot,
+        session: Uuid,
+        connection: Uuid,
+        model: &str,
+    ) -> sqlx::Result<Result<(), Denied>> {
+        let found = self.sessions.get(&bot.user, session).await?;
+        if found.is_none_or(|found| found.session().goes_on_with(connection, model)) {
+            return Ok(Ok(()));
+        }
+        let choice = Choice { connection, model };
+        let sessions = &self.sessions;
+        sessions
+            .choose_connection(&bot.user, session, choice, None)
+            .await
+    }
+
+    async fn has_thread(&self, place: &Place) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM bot_threads
+                 WHERE bot = $1 AND channel = $2 AND thread = $3)",
+        )
+        .bind(place.bot)
+        .bind(&place.channel)
+        .bind(&place.thread)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    async fn session_of(&self, place: &Place) -> sqlx::Result<Option<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT s.id FROM bot_threads t JOIN sessions s ON s.id = session_id
+             WHERE bot = $1 AND channel = $2 AND thread = $3 AND owner_id = $1",
+        )
+        .bind(place.bot)
+        .bind(&place.channel)
+        .bind(&place.thread)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Messages as an agent reads them, and their files.
+    async fn words(
+        &self,
+        bot: &Bot,
+        place: &Place,
+        direct: bool,
+        prompt: Uuid,
+        mut said: Vec<Said>,
+    ) -> anyhow::Result<(String, Vec<Uuid>)> {
+        let service = self.of(bot);
+        let Files { given, shown } = self.files_of(bot, prompt, &mut said).await?;
+        let mut ids: Vec<String> = said.iter().map(|one| one.author.clone()).collect();
+        ids.extend(said.iter().flat_map(|one| service.named(&one.text)));
+        ids.sort();
+        ids.dedup();
+        let people = service.people(&bot.login, &ids).await?;
+        let mut words = Vec::new();
+        for (one, files) in said.iter().zip(shown) {
+            let person = people.get(&one.author);
+            let may = match person {
+                Some(person) => {
+                    let (who, channel) = (&one.author, &place.channel);
+                    self.let_in(place.bot, who, person, channel, direct).await?
+                }
+                None => None,
+            };
+            let is_bot = one.author == bot.login.account;
+            let text = service.in_words(&bot.login, &one.text, &people);
+            let files: Vec<Shown> = files;
+            let name = person.map(|person| person.name.as_str());
+            words.push(words::message(name, is_bot, may.is_some(), &text, &files));
+        }
+        Ok((words::together(&words), given))
+    }
+
+    /// Someone pressed a button.
+    pub(super) async fn pressed(&self, bot: &Bot, click: Click) {
+        let done = match click.button {
+            Button::Stop => self.stop_for(bot, &click).await,
+            Button::Answer(answer) => self.clicked(bot, &click, answer).await,
+            Button::Merge(yes) => self.decided(bot, &click, yes).await,
+        };
+        if let Err(error) = done {
+            let error = format!("{error:#}");
+            tracing::error!(error, "can't do what someone pressed for a bot");
+        }
+    }
+
+    async fn stop_for(&self, bot: &Bot, click: &Click) -> anyhow::Result<()> {
+        let session = click.about;
+        let thread: Option<String> = sqlx::query_scalar(
+            "SELECT thread FROM bot_threads
+             WHERE session_id = $1 AND bot = $2 AND channel = $3 AND status IS NOT NULL",
+        )
+        .bind(session)
+        .bind(bot.user.user_id)
+        .bind(&click.channel)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(thread) = thread else {
+            return Ok(());
+        };
+        let place = Place {
+            bot: bot.user.user_id,
+            channel: click.channel.clone(),
+            thread,
+        };
+        if let Err(why) = self.let_in_by(bot, &click.by, &place).await? {
+            self.tell(bot, click, why).await;
+            return Ok(());
+        }
+        let why = Words::from("Stopped by ").person(&click.by);
+        self.stop(&bot.user, session, &why.text(". Write here to go on."))
+            .await
+    }
+
+    /// Ends what the agent of a thread does. The thread then hears `why`. Doesn't wait for whoever
+    /// has the thread's turn, because that can take as long as its service does.
+    pub(super) async fn stop(
+        &self,
+        user: &SignedIn,
+        session: Uuid,
+        why: &Words,
+    ) -> anyhow::Result<()> {
+        sqlx::query("UPDATE bot_threads SET note = $2 WHERE session_id = $1")
+            .bind(session)
+            .bind(Json(why))
+            .execute(&self.pool)
+            .await?;
+        let stopped = self.sessions.stop(user, session, StoppedBy::Owner, None);
+        // One that can't go on doesn't have to be stopped either.
+        _ = stopped.await?;
+        self.happened.notify_one();
+        Ok(())
+    }
+}
+
+fn prompt(id: Uuid, text: String, files: Vec<Uuid>) -> NewPrompt {
+    NewPrompt {
+        id: Some(id),
+        text,
+        files,
+        author: Author::Owner,
+    }
+}
+
+/// Tests don't wait that long.
+#[cfg(debug_assertions)]
+fn try_for() -> Duration {
+    let seconds = std::env::var("SWARM_TEST_BOT_PATIENCE").ok();
+    let seconds = seconds.and_then(|seconds| seconds.parse().ok());
+    seconds.map_or(TRY_FOR, Duration::from_secs)
+}
+
+#[cfg(not(debug_assertions))]
+fn try_for() -> Duration {
+    TRY_FOR
+}

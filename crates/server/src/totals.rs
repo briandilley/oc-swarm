@@ -59,7 +59,7 @@ pub struct Used {
 pub struct PersonTotal {
     id: Uuid,
     username: String,
-    /// Whether it is the bot in Slack, which has no page like a person.
+    /// Whether it is someone's bot, which has no page like a person.
     bot: bool,
     #[serde(flatten)]
     used: Used,

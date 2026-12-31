@@ -237,14 +237,15 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
         "DELETE FROM provider_questions",
         "DELETE FROM found_accounts",
         // Someone may have got an answer since the backup.
-        "DELETE FROM slack_messages",
-        "DELETE FROM slack_merges",
+        "DELETE FROM bot_messages",
+        "DELETE FROM bot_merges",
         // Nobody knows what they heard since, or whether anyone wrote there.
-        "UPDATE slack_threads SET status = NULL, note = NULL, warned_at = NULL, used_at = now(),
+        "UPDATE bot_threads SET status = NULL, note = NULL, warned_at = NULL, used_at = now(),
              quiet = session_id IS NOT NULL",
-        // Its channels may have heard all of today's warnings.
-        "INSERT INTO slack_spent (channel, day, warned) SELECT channel, day, 100 FROM slack_today
-             ON CONFLICT (channel, day) DO UPDATE SET warned = excluded.warned",
+        // They may have heard all of today's warnings.
+        "INSERT INTO bot_spent (bot, channel, day, warned)
+             SELECT bot, channel, day, 100 FROM bot_today
+             ON CONFLICT (bot, channel, day) DO UPDATE SET warned = excluded.warned",
         // Also ends what people allowed for the tools of a device, which they may have taken back.
         "DELETE FROM sign_ins",
         "DELETE FROM setup_links",

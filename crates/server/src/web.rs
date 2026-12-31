@@ -6,6 +6,7 @@ pub mod agent_requests;
 mod agent_text;
 mod ai;
 mod app;
+mod bots;
 mod chatgpt;
 mod claude;
 mod clones;
@@ -35,7 +36,6 @@ mod sandboxes;
 mod sessions;
 mod sharing;
 mod sign_in_provider;
-mod slack;
 mod terminals;
 mod usage;
 
@@ -62,6 +62,7 @@ use crate::{
     agents::Agents,
     ai::AiConnections,
     backup,
+    bots::{Bots, Presence},
     claude_sign_in::ClaudeSignIns,
     database::Database,
     delegations::Delegations,
@@ -89,7 +90,6 @@ use crate::{
     shared_previews::SharedPreviews,
     sharing::Sharing,
     sign_in_provider::SignInProvider,
-    slack::{Presence, SlackBot},
     team,
     terminals::{Terminals, Views},
     vault::Vault,
@@ -148,7 +148,7 @@ struct App {
     sessions: Sessions,
     sharing: Sharing,
     sign_in_provider: SignInProvider,
-    slack: SlackBot,
+    bots: Bots,
     terminals: Terminals,
     versions: Versions,
     address: Address,
@@ -161,9 +161,9 @@ pub struct Apps {
     pub delegations: Delegations,
     pub long_work: LongWork,
     pub asked_by_agents: mpsc::Receiver<team::Request>,
-    pub asked_in_slack: mpsc::Receiver<team::Request>,
+    pub asked_by_bots: mpsc::Receiver<team::Request>,
     /// Needs to listen, answer and show what happens.
-    pub slack: SlackBot,
+    pub bots: Bots,
     pub previews: Vec<Router>,
     /// Answers the OpenCodes that serve phones and looks after them, if there are any.
     pub phones: Option<BoxFuture<'static, ()>>,
@@ -198,7 +198,7 @@ pub fn router(
     let access = Access::new(database.pool.clone(), hosts.clone());
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
     let (team, asked_by_agents) = team::requests();
-    let (code, asked_in_slack) = team::requests();
+    let (code, asked_by_bots) = team::requests();
     let presence = Presence::default();
     let agents = Agents::new(
         database.pool.clone(),
@@ -257,7 +257,7 @@ pub fn router(
         hosts.clone(),
         agents.live().clone(),
     )?;
-    let slack = SlackBot::new(
+    let bots = Bots::new(
         database.pool.clone(),
         vault.clone(),
         access.clone(),
@@ -268,7 +268,7 @@ pub fn router(
     )?;
     let app = App {
         long_work: long_work.clone(),
-        slack: slack.clone(),
+        bots: bots.clone(),
         notifications,
         previews: previews.clone(),
         forwards,
@@ -358,7 +358,7 @@ pub fn router(
         .merge(sessions::router())
         .merge(sharing::router())
         .merge(sign_in_provider::router())
-        .merge(slack::router())
+        .merge(bots::router())
         .merge(terminals::router())
         .merge(usage::router())
         .layer(middleware::from_fn_with_state(app.clone(), while_closed))
@@ -367,7 +367,7 @@ pub fn router(
     let swarm = Router::new()
         .nest("/api", api)
         .merge(git::returning())
-        .merge(slack::returning())
+        .merge(bots::returning())
         .merge(sign_in_provider::returning())
         .route(WORKER_PATH, get(worker::connect))
         .fallback(app::serve)
@@ -390,8 +390,8 @@ pub fn router(
             delegations,
             long_work,
             asked_by_agents,
-            asked_in_slack,
-            slack,
+            asked_by_bots,
+            bots,
             previews: Vec::new(),
             phones: open_codes,
             phones_port,
@@ -404,8 +404,8 @@ pub fn router(
         delegations,
         long_work,
         asked_by_agents,
-        asked_in_slack,
-        slack,
+        asked_by_bots,
+        bots,
         previews: places
             .map(|n| previews::place(previews.clone(), n))
             .collect(),
@@ -470,10 +470,11 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
             | ["device", "sandboxes", _, "ports"]
             // Asks a model server.
             | ["model-servers", _, "found"]
-            // Asks Slack.
-            | ["slack-bot", "channels" | "people"]
+            // Asks the service of a bot.
+            | ["bots", _, "channels" | "people" | "roles"]
+            | ["bots", _, "channels", _]
             // Asks GitHub.
-            | ["slack-bot", "github", "repositories"]
+            | ["bots", _, "github", "repositories"]
         );
     }
     match parts[..] {
@@ -496,15 +497,14 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         | ["hosts", _, "model-addresses", ..] => true,
         ["hosts", _] | ["hosts", _, "machines", _] => method != Method::DELETE,
         // One that was unlinked since the backup is linked again.
-        // A channel where it was turned off since is on again. Slack hears nothing of this.
-        ["linked-account"] | ["slack-bot", "channels", _] => method == Method::DELETE,
-        // Agents may ask less often again than since the backup, or do more in repositories.
-        ["slack-bot", "commands" | "code" | "limit"]
+        ["linked-account"] | ["bots", _, "github"] => method == Method::DELETE,
+        // The agents of a bot may ask less often again than since the backup, or do more in repositories.
+        ["bots", _] => method == Method::PATCH,
+        // Whoever was removed since is back. Nobody new can be added until then.
+        ["bots", _, "guests", ..]
         // Until then, these can only be taken away.
-        | ["slack-bot", "channels", _, "repositories"]
-        // The same goes for a single channel. This doesn't ask Slack either.
-        | ["slack-bot", "channels", _, "settings"] => true,
-        ["slack-bot", "github"] => method == Method::DELETE,
+        | ["bots", _, "repositories"]
+        | ["bots", _, "channels", _, "repositories"] => true,
         _ => false,
     }
 }
@@ -728,10 +728,11 @@ mod tests {
             (Method::GET, "/sessions/1/entries", true),
             (Method::POST, "/agent-text/preview", true),
             (Method::PUT, "/agent-text", false),
-            (Method::PUT, "/slack-bot/limit", true),
-            (Method::PUT, "/slack-bot/channels/1/settings", true),
-            // Turns it on.
-            (Method::PUT, "/slack-bot/channels/1", false),
+            (Method::PATCH, "/bots/1", true),
+            (Method::DELETE, "/bots/1", false),
+            (Method::PUT, "/bots/1/guests/channel/1", true),
+            (Method::PUT, "/bots/1/secrets", false),
+            (Method::GET, "/bots/1/channels/1", false),
             // Whatever comes later has to be allowed first.
             (Method::POST, "/something-new", false),
         ] {

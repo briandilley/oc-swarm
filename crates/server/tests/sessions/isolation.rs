@@ -300,8 +300,33 @@ impl Work {
         });
         let connection = done(by.post("/ai-connections", connection).await).await;
         ids.insert("ai", text(&connection["id"]));
-        // Of nobody, because only administrators know those of the bot in Slack.
-        ids.insert("channel", "C0123456789".into());
+        let owner = format!(
+            "SELECT owner_id::text FROM ai_connections WHERE id = '{}'",
+            ids["ai"]
+        );
+        let owner = home.database.text(&owner).await;
+        let may = format!("UPDATE users SET may_have_bots = true WHERE id = '{owner}'");
+        home.database.run(&may).await;
+        let bot = json!({ "name": format!("{word} bot"), "service": "slack" });
+        let bot = text(&done(by.post("/bots", bot).await).await["id"]);
+        let connection = json!({
+            "name": format!("{word} of the bot"), "provider": "compatible",
+            "address": "https://model.test/v1", "key": format!("sk-{word}-0123456789"),
+        });
+        let path = format!("/bots/{bot}/ai-connections");
+        let connection = done(by.post(&path, connection).await).await;
+        ids.insert("botai", text(&connection["id"]));
+        // These come from Slack and GitHub, and only the rows matter here.
+        let channel = format!("C{}", word.to_uppercase());
+        let rows = format!(
+            "INSERT INTO bot_guests (bot, kind, id, name)
+                 VALUES ('{bot}', 'channel', '{channel}', '{word} channel');
+             INSERT INTO bot_apps (bot, app, client_id, owner, is_organization)
+                 VALUES ('{bot}', '{word}-app', 'client', '{word}', false)"
+        );
+        home.database.run(&rows).await;
+        ids.insert("channel", channel);
+        ids.insert("bot", bot);
         // The stand-in has no certificate.
         let change = "UPDATE ai_connections SET address = 'http://model.test/v1'
              WHERE address IS NOT NULL";
@@ -932,6 +957,8 @@ async fn waits_for(place: &Place, by: &Work, other: &Work, held: &str) -> Vec<St
 
 const HELD: &str = "SELECT 1 FROM sandboxes WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM sessions WHERE owner_id = <owner> FOR UPDATE;
+    SELECT 1 FROM bots WHERE owner_id = <owner> FOR UPDATE;
+    SELECT 1 FROM bot_guests WHERE bot IN (SELECT id FROM bots WHERE owner_id = <owner>) FOR UPDATE;
     SELECT 1 FROM agents WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM ai_connections WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM plan_logins WHERE plan_id IN
@@ -959,6 +986,9 @@ const ALIKE: &[&str] = &[
     "POST /api/delegations/{row}/approve",
     // They have said already that it is theirs. `git_accounts.rs` tries it before that.
     "POST /api/device/git-connections/{git}/yes",
+    // A bot can't use its owner's connections, and its owner not those of the bot.
+    "GET /api/bots/{bot}/ai-connections/{ai}/models",
+    "GET /api/ai-connections/{botai}/models",
     // Both succeed without that.
     "DELETE /api/sign-ins/{sign_in}",
     "POST /api/device/sharing/leave",
@@ -1048,6 +1078,9 @@ async fn nobody_reaches_anything_with_someone_elses_ids() {
     let before = [kept(place, &two.alex).await, kept(place, &two.riley).await];
     for table in [
         "ai_connections",
+        "bot_apps",
+        "bot_guests",
+        "bots",
         "delegation_tasks",
         "delegation_versions",
         "delegations",

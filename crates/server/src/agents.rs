@@ -29,7 +29,12 @@ use crate::{
     agent_models,
     agent_text::{self, AgentTexts},
     ai::{AiConnections, Dropped},
-    background, chatgpt, claude,
+    background,
+    bots::{
+        self, Presence,
+        code::{self, Code},
+    },
+    chatgpt, claude,
     claude_sign_in::{Daemon, which},
     comeback, direct,
     folders::Folders,
@@ -46,10 +51,6 @@ use crate::{
     repeated::Repeated,
     shared_calls::{self, SharedCalls, Wanted as WantedCall},
     sharing::{Returned, Sharing, is_for_team},
-    slack::{
-        self, Presence,
-        code::{self, Code},
-    },
     sleep::FALLS_ASLEEP,
     stops,
     team::{self, Place},
@@ -122,10 +123,10 @@ struct Inner {
     shared_calls: SharedCalls,
     /// For what agents ask about others of their plan.
     team: mpsc::Sender<team::Request>,
-    /// The same for the bot in Slack.
+    /// The same for bots.
     code: mpsc::Sender<team::Request>,
-    /// Whether there is that bot.
-    bot: Presence,
+    /// Whether there are any.
+    bots: Presence,
     /// Changes when one is done or waits for its owner, so that another can go to work.
     done: watch::Sender<()>,
 }
@@ -309,7 +310,7 @@ impl Agents {
         files: PromptFiles,
         team: mpsc::Sender<team::Request>,
         code: mpsc::Sender<team::Request>,
-        bot: Presence,
+        bots: Presence,
     ) -> Self {
         let live = Arc::<Live>::default();
         let sharing = Sharing::default();
@@ -321,7 +322,7 @@ impl Agents {
             shared_calls,
             team,
             code,
-            bot,
+            bots,
             folders: Folders::new(pool.clone(), hosts.clone()),
             texts: AgentTexts::new(pool.clone(), hosts.clone()),
             pool,
@@ -902,14 +903,11 @@ impl Inner {
             true => team::places(&self.pool, agent.id).await?,
             false => Vec::new(),
         };
-        // Only what the bot in Slack may do now.
-        let code: Option<Code> = if self.bot.is_there() {
+        // Only what a bot may do now.
+        let code: Option<Code> = if self.bots.is_there() {
             sqlx::query_scalar(
-                // One daemon works for all channels. Each call then looks at its own.
-                "SELECT CASE WHEN EXISTS (SELECT 1 FROM slack_rules WHERE code = 'merge') THEN 'merge'
-                     WHEN EXISTS (SELECT 1 FROM slack_rules WHERE code = 'pull_requests')
-                     THEN 'pull_requests' ELSE 'read' END
-                 FROM slack_bot JOIN slack_github g ON private_key IS NOT NULL WHERE user_id = $1",
+                "SELECT code FROM bots JOIN bot_apps ON bot = id AND private_key IS NOT NULL
+                 WHERE id = $1",
             )
             .bind(owner)
             .fetch_optional(&self.pool)
@@ -1177,8 +1175,8 @@ impl Inner {
                     .execute(&self.pool)
                     .await?;
                 lock(&followed.synced).insert(session);
-                if self.bot.is_there() {
-                    slack::note_old(&self.pool, session).await?;
+                if self.bots.is_there() {
+                    bots::note_old(&self.pool, session).await?;
                 }
                 self.wake_for_model(followed, session).await?;
                 Vec::new()

@@ -1,19 +1,19 @@
 //! Merging. An agent only has the thread asked, and the server merges once someone there presses the
 //! button. A yes is for one commit, so a later push needs a new one.
 
-use std::{
-    sync::{MutexGuard, PoisonError},
-    time::Duration,
-};
+use std::{collections::HashSet, sync::MutexGuard, time::Duration};
 
 use serde_json::Value;
 use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::{
-    Bot, Place, SlackBot,
+    Bot, Bots,
     code::{Code, GITHUB_PROBLEM, NOT_IN_A_THREAD, Work, why_not},
-    note, text,
+    lock, note,
+    questions::CANT_ANSWER,
+    service::{Click, Content, Place, Words},
+    words,
 };
 use crate::{
     github::{
@@ -33,7 +33,7 @@ const ANSWER_COUNTS_FOR: i32 = 5;
 /// After this, a question may be far up, or someone may have deleted its message. Also in minutes.
 const QUESTION_COUNTS_FOR: i32 = 60;
 
-const MAY_NOT: &str = "An administrator doesn't let the bot merge in this channel.";
+const MAY_NOT: &str = "The owner of the bot doesn't let it merge.";
 
 /// What a thread was asked.
 #[derive(sqlx::FromRow)]
@@ -46,6 +46,7 @@ struct Question {
     message: Option<String>,
     /// Where it can be pushed from.
     branch: String,
+    thread: String,
 }
 
 /// What GitHub says about a pull request, and what is needed to merge it.
@@ -61,7 +62,7 @@ enum NotMerged {
     /// GitHub has a problem, and wasn't asked to merge yet.
     NotNow,
     /// Its answer got lost, so it may be merged. Has the link.
-    Unknown(String),
+    Unknown(Words),
 }
 
 impl From<NoPullRequest> for NotMerged {
@@ -74,7 +75,7 @@ impl From<NoPullRequest> for NotMerged {
 }
 
 /// Takes a question from those that are being answered, also if that fails.
-struct Answering<'a>(&'a SlackBot, Uuid);
+struct Answering<'a>(&'a Bots, Uuid);
 
 impl Drop for Answering<'_> {
     fn drop(&mut self) {
@@ -82,9 +83,9 @@ impl Drop for Answering<'_> {
     }
 }
 
-impl SlackBot {
-    fn merging(&self) -> MutexGuard<'_, std::collections::HashSet<Uuid>> {
-        self.merging.lock().unwrap_or_else(PoisonError::into_inner)
+impl Bots {
+    fn merging(&self) -> MutexGuard<'_, HashSet<Uuid>> {
+        lock(&self.merging)
     }
 
     /// Nothing if someone else answers or replaces this question right now.
@@ -102,13 +103,13 @@ impl SlackBot {
     ) -> anyhow::Result<Result<String, String>> {
         let refused = |why: &str| Ok(Err(why.to_owned()));
         let wanted = input["repository"].as_str().unwrap_or_default().trim();
-        let Some(place) = self.place_of(session).await? else {
+        let Some(at) = self.place_of(session).await? else {
             return refused(NOT_IN_A_THREAD);
         };
-        if place.code != Code::Merge {
+        if at.code != Code::Merge {
             return refused(MAY_NOT);
         }
-        let work = match self.work_of(&place, wanted).await? {
+        let work = match self.work_of(&at, wanted).await? {
             Ok(work) => work,
             Err(problem) => return Ok(Err(problem)),
         };
@@ -117,7 +118,11 @@ impl SlackBot {
                 "This thread has no pull request there. Open one with pull_request first.",
             );
         };
-        let found = match self.look(work.repository, number, &work.branch).await {
+        let place = at.place;
+        let found = match self
+            .look(place.bot, work.repository, number, &work.branch)
+            .await
+        {
             Ok(found) => found,
             Err(NotMerged::Refused(why)) => return Ok(Err(why)),
             Err(NotMerged::NotNow | NotMerged::Unknown(_)) => return refused(GITHUB_PROBLEM),
@@ -130,8 +135,7 @@ impl SlackBot {
                  those, open a new one with pull_request."
             )));
         }
-        let place = (place.channel, place.thread);
-        let (Some(bot), Some(rules)) = (self.bot().await?, self.rules_in(&place.0).await?) else {
+        let Some(bot) = self.bot(place.bot).await? else {
             return refused(NOT_IN_A_THREAD);
         };
         let commit = &found.one.commit;
@@ -148,17 +152,18 @@ impl SlackBot {
         let Some(id) = self.new_question(&bot, &place, &work, &found.one).await? else {
             return refused("Someone in the thread is just answering that. Look again shortly.");
         };
-        let what = format!(
-            "<{address}|{name}#{number}> into `{}`, as of commit <https://{}/{name}/commit/{commit}|{}>",
-            text::escape(&found.one.base),
-            github::HOST,
-            shown(commit),
-        );
-        let only = rules.allow_for.as_deref();
-        let (words, blocks) = text::merge_question(&what, &found.one.title, id, only);
-        match self.post(&bot, &place, &words, &blocks).await {
+        let at = format!("https://{}/{name}/commit/{commit}", github::HOST);
+        let what = Words::default()
+            .link(&format!("{name}#{number}"), &address)
+            .text(" into ")
+            .code(&found.one.base)
+            .text(", as of commit ")
+            .link(shown(commit), &at);
+        let calls = self.callers(&place, true).await?;
+        let question = words::merge_question(what, &found.one.title, id, &calls);
+        match self.post(&bot, &place, &question).await {
             Ok(message) => {
-                sqlx::query("UPDATE slack_merges SET message = $2 WHERE id = $1")
+                sqlx::query("UPDATE bot_merges SET message = $2 WHERE id = $1")
                     .bind(id)
                     .bind(message)
                     .execute(&self.pool)
@@ -168,7 +173,7 @@ impl SlackBot {
             // The next try posts it again. If only the answer got lost, both have the same buttons.
             Err(failure) => {
                 note(&failure, "ask whether to merge");
-                refused("Slack didn't take the question. Try again shortly.")
+                refused("The thread didn't take the question. Try again shortly.")
             }
         }
     }
@@ -177,21 +182,21 @@ impl SlackBot {
     /// until someone gives in.
     async fn is_asked(
         &self,
-        (channel, thread): &Place,
+        place: &Place,
         work: &Work,
         one: &Mergeable,
     ) -> sqlx::Result<Option<&'static str>> {
         let before: Option<bool> = sqlx::query_scalar(
-            "SELECT answered_at IS NOT NULL FROM slack_merges
-             WHERE channel = $1 AND thread = $2 AND repository = $3 AND pull_request = $4
-                 AND commit = $5 AND (answered_at > now() - make_interval(mins => $8)
+            "SELECT answered_at IS NOT NULL FROM bot_merges
+             WHERE bot = $10 AND channel = $1 AND thread = $2 AND repository = $3
+                 AND pull_request = $4 AND commit = $5 AND (answered_at > now() - make_interval(mins => $8)
                      OR answered_at IS NULL AND message IS NOT NULL
                          -- With other words or another branch, the thread has to see those soon.
                          AND asked_at > now() - make_interval(mins =>
                              CASE WHEN title = $6 AND base = $7 THEN $9 ELSE $8 END))",
         )
-        .bind(channel)
-        .bind(thread)
+        .bind(&place.channel)
+        .bind(&place.thread)
         .bind(work.repository)
         .bind(work.pull_request)
         .bind(&one.commit)
@@ -199,6 +204,7 @@ impl SlackBot {
         .bind(&one.base)
         .bind(ANSWER_COUNTS_FOR)
         .bind(QUESTION_COUNTS_FOR)
+        .bind(place.bot)
         .fetch_optional(&self.pool)
         .await?;
         Ok(before.map(|is_answered| match is_answered {
@@ -218,16 +224,17 @@ impl SlackBot {
     async fn new_question(
         &self,
         bot: &Bot,
-        (channel, thread): &Place,
+        place: &Place,
         work: &Work,
         one: &Mergeable,
     ) -> anyhow::Result<Option<Uuid>> {
         let before: Option<(Uuid, Option<String>)> = sqlx::query_as(
-            "SELECT id, message FROM slack_merges
-             WHERE channel = $1 AND thread = $2 AND repository = $3",
+            "SELECT id, message FROM bot_merges
+             WHERE bot = $1 AND channel = $2 AND thread = $3 AND repository = $4",
         )
-        .bind(channel)
-        .bind(thread)
+        .bind(place.bot)
+        .bind(&place.channel)
+        .bind(&place.thread)
         .bind(work.repository)
         .fetch_optional(&self.pool)
         .await?;
@@ -235,21 +242,22 @@ impl SlackBot {
             let Some(_answering) = self.answering(id) else {
                 return Ok(None);
             };
-            let words = "There is a newer question below.";
-            self.end_merge(bot, channel, id, message, words).await?;
+            let words = "There is a newer question below.".into();
+            self.end_merge(bot, place, id, message, words).await?;
             // Last, so that no question with buttons is forgotten.
-            sqlx::query("DELETE FROM slack_merges WHERE id = $1")
+            sqlx::query("DELETE FROM bot_merges WHERE id = $1")
                 .bind(id)
                 .execute(&self.pool)
                 .await?;
         }
         let id = sqlx::query_scalar(
-            "INSERT INTO slack_merges
-                 (channel, thread, repository, pull_request, commit, title, base)
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+            "INSERT INTO bot_merges
+                 (bot, channel, thread, repository, pull_request, commit, title, base)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
         )
-        .bind(channel)
-        .bind(thread)
+        .bind(place.bot)
+        .bind(&place.channel)
+        .bind(&place.thread)
         .bind(work.repository)
         .bind(work.pull_request)
         .bind(&one.commit)
@@ -260,36 +268,35 @@ impl SlackBot {
         Ok(Some(id))
     }
 
-    /// Takes the buttons from a question, and says how it ended. Returns whether Slack took that.
+    /// Takes the buttons from a question, and says how it ended. Returns whether the service took that.
     async fn end_merge(
         &self,
         bot: &Bot,
-        channel: &str,
+        place: &Place,
         id: Uuid,
         message: Option<String>,
-        words: &str,
+        words: Words,
     ) -> anyhow::Result<bool> {
         let mut is_said = false;
         if let Some(message) = message {
-            let blocks = text::status(words, None);
-            let changed = self
-                .slack
-                .change(&bot.token, channel, &message, words, &blocks);
+            let content = Content::status(words);
+            let changed = self.of(bot).change(&bot.login, place, &message, &content);
             match changed.await {
                 Ok(()) => is_said = true,
                 Err(failure) => note(&failure, "say how a question about a merge ended"),
             }
         }
-        sqlx::query("UPDATE slack_merges SET message = NULL, answered_at = now() WHERE id = $1")
+        sqlx::query("UPDATE bot_merges SET message = NULL, answered_at = now() WHERE id = $1")
             .bind(id)
             .execute(&self.pool)
             .await?;
         Ok(is_said)
     }
 
-    /// A thread's question, if its channel may still have that merged. Otherwise says why not.
+    /// A thread's question, if the thread may still have that merged. Otherwise says why not.
     async fn question(
         &self,
+        bot: Uuid,
         id: Uuid,
         channel: &str,
     ) -> anyhow::Result<Result<Question, &'static str>> {
@@ -297,24 +304,28 @@ impl SlackBot {
             return Ok(Err(NOT_IN_A_THREAD));
         }
         let found: Option<Question> = sqlx::query_as(
-            "SELECT repository, m.pull_request, commit, title, m.base, message, branch
-             FROM slack_merges m JOIN slack_work w USING (channel, thread, repository)
-             WHERE m.id = $1 AND channel = $2 AND m.pull_request = w.pull_request
+            "SELECT repository, m.pull_request, commit, title, m.base, message, branch, thread
+             FROM bot_merges m JOIN bot_work w USING (bot, channel, thread, repository)
+             WHERE m.id = $1 AND bot = $2 AND channel = $3 AND m.pull_request = w.pull_request
                  AND answered_at IS NULL",
         )
         .bind(id)
+        .bind(bot)
         .bind(channel)
         .fetch_optional(&self.pool)
         .await?;
         let Some(question) = found else {
-            return Ok(Err(text::OVER));
+            return Ok(Err(words::OVER));
         };
         let may: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM slack_rules r JOIN slack_channels c ON c.id = r.channel
-                 JOIN slack_repositories s ON s.channel = r.channel
-             WHERE r.channel = $1 AND s.id = $2 AND code = 'merge' AND problem IS NULL)",
+            "SELECT EXISTS (SELECT 1 FROM bot_thread_repositories r JOIN bots b ON b.id = r.bot
+             WHERE r.bot = $1 AND r.channel = $2 AND r.thread = $3 AND r.id = $4 AND code = 'merge'
+                 AND NOT EXISTS (SELECT 1 FROM closed_bot_threads c
+                     WHERE c.bot = $1 AND c.channel = $2 AND c.thread = $3))",
         )
+        .bind(bot)
         .bind(channel)
+        .bind(&question.thread)
         .bind(question.repository)
         .fetch_one(&self.pool)
         .await?;
@@ -322,72 +333,82 @@ impl SlackBot {
     }
 
     /// Someone pressed a button of a question about a merge.
-    pub(super) async fn decided(
-        &self,
-        id: Uuid,
-        yes: bool,
-        place: &Place,
-        by: &str,
-    ) -> anyhow::Result<()> {
-        let (channel, thread) = place;
-        let (Some(bot), Some(rules)) = (self.bot().await?, self.rules_in(channel).await?) else {
-            return Ok(());
+    pub(super) async fn decided(&self, bot: &Bot, click: &Click, yes: bool) -> anyhow::Result<()> {
+        let (id, by, own) = (click.about, &*click.by, bot.user.user_id);
+        let tell = async |why: &str| {
+            self.tell(bot, click, why).await;
+            Ok(())
         };
-        if let Some(why) = self.why_not_answer(&bot, &rules, channel, by).await {
-            return self.whisper(channel, thread, by, why).await;
-        }
         let Some(_answering) = self.answering(id) else {
-            let why = "Someone just answered this. That can take a moment.";
-            return self.whisper(channel, thread, by, why).await;
+            return tell("Someone just answered this. That can take a moment.").await;
         };
         // After that, because someone may just have been done with it.
-        let question = match self.question(id, channel).await? {
+        let question = match self.question(own, id, &click.channel).await? {
             Ok(question) => question,
-            Err(why) => return self.whisper(channel, thread, by, why).await,
+            Err(why) => return tell(why).await,
         };
+        let place = Place {
+            bot: own,
+            channel: click.channel.clone(),
+            thread: question.thread.clone(),
+        };
+        match self.let_in_by(bot, by, &place).await? {
+            Ok(one) if one.may_merge => {}
+            Ok(_) => return tell(CANT_ANSWER).await,
+            Err(why) => return tell(why).await,
+        }
         let how = if yes {
-            match self.merge(id, channel, &question).await? {
-                Ok(what) => format!("{what} <@{by}> allowed it."),
-                Err(NotMerged::Refused(why)) => {
-                    let why = text::escape(&why);
-                    format!("Not merged, although <@{by}> allowed it. {why}")
-                }
-                Err(NotMerged::Unknown(link)) => format!(
-                    "<@{by}> allowed merging {link}, but GitHub didn't answer. Look there whether it \
-                     is merged."
-                ),
+            match self.merge(&place, id, &question).await? {
+                Ok(what) => what.text(" ").person(by).text(" allowed it."),
+                Err(NotMerged::Refused(why)) => Words::from("Not merged, although ")
+                    .person(by)
+                    .text(&format!(" allowed it. {why}")),
+                Err(NotMerged::Unknown(link)) => Words::default()
+                    .person(by)
+                    .text(" allowed merging ")
+                    .then(link)
+                    .text(", but GitHub didn't answer. Look there whether it is merged."),
                 // The question stays.
-                Err(NotMerged::NotNow) => {
-                    return self.whisper(channel, thread, by, GITHUB_PROBLEM).await;
-                }
+                Err(NotMerged::NotNow) => return tell(GITHUB_PROBLEM).await,
             }
         } else {
-            format!("Not merged. <@{by}> decided that.")
+            Words::from("Not merged. ")
+                .person(by)
+                .text(" decided that.")
         };
-        let ended = self.end_merge(&bot, channel, id, question.message, &how);
+        let ended = self.end_merge(bot, &place, id, question.message, how.clone());
         if !ended.await? {
             // Everyone has to hear of a merge.
-            self.insist(&bot, place, &how).await;
+            self.insist(bot, &place, how).await;
         }
         Ok(())
     }
 
     /// How a pull request is at GitHub right now.
-    async fn look(&self, repository: i64, number: i64, branch: &str) -> Result<Found, NotMerged> {
+    async fn look(
+        &self,
+        bot: Uuid,
+        repository: i64,
+        number: i64,
+        branch: &str,
+    ) -> Result<Found, NotMerged> {
         let unknown = |failure: github::Failure| match failure {
             github::Failure::Refused => NotMerged::Refused(why_not(&failure)),
             github::Failure::Unclear => NotMerged::NotNow,
         };
-        let login = self.login(repository, May::Merge).await.map_err(|error| {
-            super::threads::warn(&error, "can't get a login to merge something");
-            NotMerged::NotNow
-        })?;
+        let login = self
+            .login(bot, repository, May::Merge)
+            .await
+            .map_err(|error| {
+                super::threads::warn(&error, "can't get a login to merge something");
+                NotMerged::NotNow
+            })?;
         let login = login.map_err(unknown)?;
         let github = self.git.github();
         let found = match github.bot_repository(&login, repository).await {
             Ok(found) => found,
             Err(failure) => {
-                self.forget_login(repository, May::Merge);
+                self.forget_login(bot, repository, May::Merge);
                 return Err(unknown(failure));
             }
         };
@@ -401,16 +422,15 @@ impl SlackBot {
         })
     }
 
-    /// Merges what a question was about, and nothing that was pushed since. Says what is merged, in
-    /// Slack's own form.
+    /// Merges what a question was about, and nothing that was pushed since. Says what is merged.
     async fn merge(
         &self,
+        place: &Place,
         id: Uuid,
-        channel: &str,
         question: &Question,
-    ) -> anyhow::Result<Result<String, NotMerged>> {
+    ) -> anyhow::Result<Result<Words, NotMerged>> {
         let number = question.pull_request;
-        let look = || self.look(question.repository, number, &question.branch);
+        let look = || self.look(place.bot, question.repository, number, &question.branch);
         let Found {
             login,
             repository,
@@ -420,9 +440,9 @@ impl SlackBot {
             Err(why) => return Ok(Err(why)),
         };
         let name = &repository.name;
-        let link = format!("<{}|{name}#{number}>", address_of(name, number));
+        let link = Words::default().link(&format!("{name}#{number}"), &address_of(name, number));
         if one.is_merged {
-            return Ok(Ok(format!("{link} is merged already.")));
+            return Ok(Ok(link.text(" is merged already.")));
         }
         let refused = |why: &str| Ok(Err(NotMerged::Refused(why.into())));
         if one.commit != question.commit {
@@ -449,8 +469,8 @@ impl SlackBot {
             if turn > 1 {
                 sleep(BETWEEN_TRIES).await;
             }
-            // An administrator may have taken it back meanwhile.
-            if let Err(why) = self.question(id, channel).await? {
+            // The owner may have taken it back meanwhile.
+            if let Err(why) = self.question(place.bot, id, &place.channel).await? {
                 return refused(why);
             }
             let is_last = turn == TRIES;
@@ -458,7 +478,7 @@ impl SlackBot {
                 .merge(&login, &repository, number, &one, is_last)
                 .await
             {
-                Ok(true) => return Ok(Ok(format!("Merged {link}."))),
+                Ok(true) => return Ok(Ok(Words::from("Merged ").then(link).text("."))),
                 Ok(false) => {}
                 Err(NoPullRequest::Refused(why)) => return refused(&why),
                 // Its answer may have got lost on the way.
@@ -466,7 +486,7 @@ impl SlackBot {
             }
         }
         Ok(match look().await {
-            Ok(found) if found.one.is_merged => Ok(format!("Merged {link}.")),
+            Ok(found) if found.one.is_merged => Ok(Words::from("Merged ").then(link).text(".")),
             _ => Err(NotMerged::Unknown(link)),
         })
     }

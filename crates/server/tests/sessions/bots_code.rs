@@ -1,12 +1,12 @@
-//! The bot in Slack with repositories. `git` in its sandboxes really asks the server, which asks a
+//! Bots with repositories. `git` in its sandboxes really asks the server, which asks a
 //! stand-in for GitHub.
 
 use super::{
-    slack::{BOT, Bot},
+    bots::Bot,
     support::{
+        bot_github::{APP, BotGitHub},
         git,
-        slack::{ALEX, GENERAL, OTHERS, RILEY, Slack},
-        slack_github::{APP, SlackGitHub},
+        slack::{ALEX, GENERAL, OTHERS, Slack},
     },
     *,
 };
@@ -18,9 +18,9 @@ const PROPOSE: &str = r#"pull_request: {"repository":"shop","title":"Fix the tot
 
 const MERGE: &str = r#"merge_pull_request: {"repository":"shop"}"#;
 
-/// Connected, with one repository in the channel.
-async fn with_github() -> (Bot, SlackGitHub, i64, i64) {
-    let github = SlackGitHub::start().await;
+/// Connected, but the app isn't installed yet.
+async fn with_github() -> (Bot, BotGitHub, i64, i64) {
+    let github = BotGitHub::start().await;
     let shop = [
         ("AGENTS.md", "Always run the tests.\n"),
         (".agents/skills/release/SKILL.md", "How to release\n"),
@@ -29,50 +29,48 @@ async fn with_github() -> (Bot, SlackGitHub, i64, i64) {
     let notes = github.add(NOTES, &[("private.txt", "PLANTED\n")]).await;
     let bot = Bot::unconnected(&[("SWARM_TEST_GITHUB", &github.address)]).await;
     bot.place.home.use_image(git::IMAGE).await;
-    bot.connect().await;
-    bot.choose().await;
-    bot.turn_on(GENERAL).await;
+    let bot = bot.set_up().await;
     let new = json!({ "organization": "greenhouse-team" });
-    let form = done(bot.alex().post(&format!("{BOT}/github"), new).await).await;
+    let form = done(bot.riley().post(&bot.path("/github"), new).await).await;
     let path = "/organizations/greenhouse-team/settings/apps/new";
     let back = github.create(&form, path);
-    let next = bot.alex().open(&back).await;
+    let next = bot.riley().open(&back).await;
     assert!(
         next.ends_with(&format!("/apps/{APP}/installations/new")),
         "{next}"
     );
     // Each way back works once.
-    let again = bot.alex().open(&back).await;
-    assert_eq!(again, "/slack-bot?problem=expired");
+    let again = bot.riley().open(&back).await;
+    assert_eq!(again, "/bots?problem=expired");
     (bot, github, shop, notes)
 }
 
 impl Bot {
     async fn use_repositories(&self, ids: &[i64]) {
-        let path = format!("channels/{GENERAL}/repositories");
-        done(self.put(&path, json!({ "repositories": ids })).await).await;
+        let chosen = json!({ "repositories": ids });
+        done(self.put("/repositories", chosen).await).await;
     }
 
     async fn code(&self, code: &str) {
-        done(self.put("code", json!({ "code": code })).await).await;
+        self.change(json!({ "code": code })).await;
     }
 }
 
 #[tokio::test]
 async fn an_agent_opens_a_repository_and_a_pull_request() {
     let (bot, github, shop, _) = with_github().await;
-    let list = format!("{BOT}/github/repositories");
-    let reason = refused(bot.alex().get(&list).await, StatusCode::CONFLICT).await;
+    let list = bot.path("/github/repositories");
+    let reason = refused(bot.riley().get(&list).await, StatusCode::CONFLICT).await;
     assert!(reason.contains("isn't installed"), "{reason}");
     github.install(true);
-    let reach = bot.alex().json(&list).await;
+    let reach = bot.riley().json(&list).await;
     assert_eq!(reach["repositories"].as_array().unwrap().len(), 2);
     assert_eq!(reach["repositories"][0]["name"], NOTES);
     bot.use_repositories(&[shop]).await;
-    let page = bot.alex().json(BOT).await;
-    assert_eq!(page["bot"]["channels"][0]["repositories"][0]["name"], SHOP);
-    assert_eq!(page["bot"]["github"]["owner"], "greenhouse-team");
-    assert_eq!(page["bot"]["code"], "pull_requests");
+    let page = bot.page().await;
+    assert_eq!(page["repositories"][0]["name"], SHOP);
+    assert_eq!(page["github"]["owner"], "greenhouse-team");
+    assert_eq!(page["code"], "pull_requests");
     assert!(!page.to_string().contains("PRIVATE"));
 
     let change = "echo fixed > total.txt && git add . && git commit -qm Fix && git push 2>&1";
@@ -82,7 +80,7 @@ async fn an_agent_opens_a_repository_and_a_pull_request() {
     assert_eq!(bot.answers(&thread, 1).await, ["Fixed"]);
     let heard = bot.place.last_question();
     assert!(
-        heard.contains("has the repositories greenhouse-team/shop"),
+        heard.contains("can use the repositories greenhouse-team/shop"),
         "{heard}"
     );
     for part in [
@@ -130,10 +128,9 @@ async fn an_agent_opens_a_repository_and_a_pull_request() {
     );
 
     // A new sandbox goes on with the same branch.
-    let change = "UPDATE sandboxes SET wanted = 'deleted'
-         WHERE owner_id = (SELECT user_id FROM slack_bot)";
+    let change = "UPDATE sandboxes SET wanted = 'deleted' WHERE owner_id IN (SELECT id FROM bots)";
     bot.place.home.database.run(change).await;
-    let gone = "sandboxes WHERE owner_id = (SELECT user_id FROM slack_bot)";
+    let gone = "sandboxes WHERE owner_id IN (SELECT id FROM bots)";
     while bot.place.home.database.count(gone).await != "0" {
         sleep(Duration::from_millis(200)).await;
     }
@@ -151,7 +148,7 @@ async fn an_agent_opens_a_repository_and_a_pull_request() {
 }
 
 #[tokio::test]
-async fn a_thread_only_reaches_what_an_administrator_allows() {
+async fn a_thread_only_reaches_what_the_owner_allows() {
     let (bot, github, shop, notes) = with_github().await;
     github.install(true);
     bot.use_repositories(&[shop]).await;
@@ -175,7 +172,7 @@ async fn a_thread_only_reaches_what_an_administrator_allows() {
     bot.answers(&thread, 1).await;
     let heard = bot.place.last_question();
     assert!(
-        heard.contains("Give the full name of one of this channel's repositories"),
+        heard.contains("Give the full name of one of this thread's repositories"),
         "{heard}"
     );
     assert_eq!(
@@ -213,10 +210,7 @@ async fn a_thread_only_reaches_what_an_administrator_allows() {
         push("HEAD")
     );
     let heard = tell(&steps, 2).await;
-    assert!(
-        heard.contains("only lets the bot read repositories"),
-        "{heard}"
-    );
+    assert!(heard.contains("only lets it read repositories"), "{heard}");
     assert!(heard.contains("fetched\\n"), "{heard}");
     bot.code("pull_requests").await;
     bot.use_repositories(&[notes]).await;
@@ -228,17 +222,38 @@ async fn a_thread_only_reaches_what_an_administrator_allows() {
         "{heard}"
     );
     bot.use_repositories(&[shop]).await;
-    done(bot.alex().delete(&format!("{BOT}/github")).await).await;
-    let page = bot.alex().json(BOT).await;
-    assert_eq!(page["bot"]["github"], Value::Null);
-    assert_eq!(page["bot"]["channels"][0]["repositories"], json!([]));
 
-    // Only for channels that are on, and only repositories that the app reaches.
-    let path = format!("channels/{OTHERS}/repositories");
+    // A channel can have fewer than the bot, also for what is open already.
+    let of_channel = format!("/channels/{GENERAL}/repositories");
+    let rights = json!({ "mayAllow": true, "mayMerge": true, "ownRepositories": true });
+    bot.guest("channel", GENERAL, rights).await;
+    let steps = "shell: cd shop && git fetch 2>&1; true\nsay: None";
+    let heard = tell(steps, 4).await;
+    assert_eq!(
+        heard.matches("hasn't opened such a repository").count(),
+        4,
+        "{heard}"
+    );
+    let chosen = json!({ "repositories": [shop, notes] });
+    done(bot.put(&of_channel, chosen).await).await;
+    // The bot itself doesn't have the other one.
+    let page = bot.page().await;
+    assert_eq!(page["guests"][0]["repositories"], json!([shop]));
+    let steps = "shell: cd shop && git fetch 2>&1 && echo fetched-again\nsay: Some";
+    let heard = tell(steps, 5).await;
+    assert!(heard.contains("fetched-again\\n"), "{heard}");
+
+    done(bot.riley().delete(&bot.path("/github")).await).await;
+    let page = bot.page().await;
+    assert_eq!(page["github"], Value::Null);
+    assert_eq!(page["repositories"], json!([]));
+    assert_eq!(page["guests"][0]["repositories"], json!([]));
+    // Only for channels that were added, and only repositories that the app reaches.
+    let path = format!("/channels/{OTHERS}/repositories");
     let answer = bot.put(&path, json!({ "repositories": [] })).await;
     refused(answer, StatusCode::NOT_FOUND).await;
-    let path = format!("channels/{GENERAL}/repositories");
-    let answer = bot.put(&path, json!({ "repositories": [shop] })).await;
+    let chosen = json!({ "repositories": [shop] });
+    let answer = bot.put("/repositories", chosen).await;
     let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
     assert!(reason.contains("Connect GitHub first"), "{reason}");
 }
@@ -251,7 +266,7 @@ async fn what_changes_meanwhile_counts() {
     let thread = bot.asks(&format!("\n{OPEN}\nsay: Opened"));
     bot.answers(&thread, 1).await;
 
-    // A push that says what it changes only after an administrator changed something.
+    // A push that says what it changes only after the owner changed something.
     let line =
         r#"$(git rev-parse HEAD) $(git rev-parse HEAD) refs/heads/$(git branch --show-current)"#;
     let push = format!(
@@ -267,10 +282,7 @@ async fn what_changes_meanwhile_counts() {
     bot.code("read").await;
     bot.answers(&thread, 2).await;
     let heard = bot.place.last_question();
-    assert!(
-        heard.contains("only lets the bot read repositories"),
-        "{heard}"
-    );
+    assert!(heard.contains("only lets it read repositories"), "{heard}");
     bot.code("pull_requests").await;
 
     // One that is on its way to GitHub already, up to its last bytes.
@@ -311,7 +323,7 @@ async fn what_changes_meanwhile_counts() {
     let old = "UPDATE hosts SET reaches_models = false";
     database.run(old).await;
     let heard = tell(&bot, &thread, OPEN).await;
-    assert!(heard.contains("needs an update first"), "{heard}");
+    assert!(heard.contains("too old for repositories"), "{heard}");
     let new = "UPDATE hosts SET reaches_models = true";
     database.run(new).await;
 
@@ -331,8 +343,8 @@ async fn what_changes_meanwhile_counts() {
     // Taking some away needs nothing of GitHub.
     github.install(false);
     bot.use_repositories(&[notes]).await;
-    let path = format!("channels/{GENERAL}/repositories");
-    let answer = bot.put(&path, json!({ "repositories": [shop] })).await;
+    let chosen = json!({ "repositories": [shop] });
+    let answer = bot.put("/repositories", chosen).await;
     refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
 }
 
@@ -360,7 +372,7 @@ async fn with_pull_request(bot: &Bot, shop: i64) -> String {
 
 /// Lets so much time go by that a thread can be asked the same again.
 async fn some_time_passes(bot: &Bot) {
-    let pass = "UPDATE slack_merges SET answered_at = answered_at - interval '1 hour',
+    let pass = "UPDATE bot_merges SET answered_at = answered_at - interval '1 hour',
          asked_at = asked_at - interval '1 hour'";
     bot.place.home.database.run(pass).await;
 }
@@ -381,18 +393,6 @@ async fn an_agent_only_asks_for_its_own_pull_request_and_if_it_may() {
     // It can't at first, and hasn't even the tool.
     let thread = with_pull_request(&bot, shop).await;
     tell(&bot, &thread, MERGE).await;
-
-    // Another channel's setting doesn't count here, although all have one daemon with one list of tools.
-    bot.turn_on(OTHERS).await;
-    let own = json!({ "settings": {
-        "commands": "never", "allowedCommands": [], "workFor": null, "allowFor": null,
-        "code": "merge", "dailyTokens": null
-    }, "model": null });
-    done(bot.put(&format!("channels/{OTHERS}/settings"), own).await).await;
-    sleep(Duration::from_secs(3)).await;
-    let heard = tell(&bot, &thread, MERGE).await;
-    let why = "doesn't let the bot merge in this channel";
-    assert!(heard.contains(why), "{heard}");
 
     bot.code("merge").await;
     // Someone changed it at GitHub.
@@ -440,23 +440,25 @@ async fn nothing_is_merged_before_someone_presses_the_button() {
     sleep(Duration::from_secs(3)).await;
     assert!(!is_merged());
 
-    // Only those who can allow commands.
-    let people = |allow: Value| json!({ "workFor": null, "allowFor": allow });
-    done(bot.put("people", people(json!([RILEY]))).await).await;
+    // Only those who may, whatever else they can allow.
+    bot.guest("channel", GENERAL, json!({ "mayAllow": true }))
+        .await;
     bot.slack.choose(ALEX, GENERAL, &first, "Merge");
-    let why = "Only people whom an administrator of the swarm chose";
+    let why = "You can't answer this. My owner decides who can.";
     bot.slack.wait_for_whisper(ALEX, why).await;
-    done(bot.put("people", people(Value::Null)).await).await;
-    // And not while an administrator doesn't allow it.
+    bot.turn_on(GENERAL).await;
+    // And not while the owner doesn't allow it.
     bot.code("pull_requests").await;
     bot.slack.choose(ALEX, GENERAL, &first, "Merge");
     bot.slack
-        .wait_for_whisper(ALEX, "doesn't let the bot merge")
+        .wait_for_whisper(ALEX, "doesn't let it merge")
         .await;
     bot.code("merge").await;
 
     // Nor from another channel, and a moment without GitHub takes nothing away.
     bot.slack.choose(ALEX, OTHERS, &first, "Merge");
+    // Only one at a time can answer it.
+    sleep(Duration::from_secs(1)).await;
     github.lock().is_away = true;
     bot.slack.choose(ALEX, GENERAL, &first, "Merge");
     let why = "GitHub isn't answering right now";
@@ -471,7 +473,7 @@ async fn nothing_is_merged_before_someone_presses_the_button() {
     let state = bot.slack.wait_for_state(GENERAL, &thread, state).await;
     assert_eq!(state["blocks"].as_array().unwrap().len(), 1);
     // The thread hears of it a moment before the server is done with it.
-    let answered = "slack_merges WHERE answered_at IS NOT NULL";
+    let answered = "bot_merges WHERE answered_at IS NOT NULL";
     while bot.place.home.database.count(answered).await == "0" {
         sleep(Duration::from_millis(50)).await;
     }
@@ -519,7 +521,7 @@ async fn nothing_is_merged_before_someone_presses_the_button() {
 }
 
 #[tokio::test]
-async fn a_yes_merges_if_github_and_the_administrator_still_allow_it() {
+async fn a_yes_merges_if_github_and_the_owner_still_allow_it() {
     let (bot, github, shop, _) = with_github().await;
     github.install(true);
     let thread = with_pull_request(&bot, shop).await;
@@ -549,7 +551,7 @@ async fn a_yes_merges_if_github_and_the_administrator_still_allow_it() {
         .wait_for_whisper(ALEX, "Someone just answered")
         .await;
     bot.code("pull_requests").await;
-    let why = "doesn't let the bot merge in this channel";
+    let why = "doesn't let it merge";
     bot.slack.wait_for_state(GENERAL, &thread, why).await;
     assert!(!is_merged());
     bot.code("merge").await;
@@ -570,7 +572,7 @@ async fn a_yes_merges_if_github_and_the_administrator_still_allow_it() {
     assert!(is_merged());
     // The title that people saw, and nothing else that an agent wrote.
     let commit = github.lock().pull_requests[0]["commit"].clone();
-    let expected = ["Fix the total (#1)", "Someone allowed this merge in Slack."];
+    let expected = ["Fix the total (#1)", "Someone allowed this merge."];
     assert_eq!(commit, json!(expected));
     let heard = tell(&bot, &thread, MERGE).await;
     assert!(heard.contains("is merged already"), "{heard}");

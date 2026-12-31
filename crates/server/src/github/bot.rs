@@ -1,5 +1,5 @@
-//! What the server asks GitHub for the bot in Slack. Nobody signs in as that, so it works with the
-//! private key of its app. Each login is only for what one request needs, and never leaves the server.
+//! What the server asks GitHub for a bot. Nobody signs in as that, so it works with the private key of the
+//! bot's own app. Each login is only for what one request needs, and never leaves the server.
 
 use std::time::Duration;
 
@@ -11,9 +11,10 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Map;
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 use super::*;
-use crate::slack::code::Sending;
+use crate::bots::code::Sending;
 
 /// GitHub allows 10 minutes, by its own clock.
 const SIGNED_FOR: i64 = 8 * 60;
@@ -22,7 +23,7 @@ const CLOCK_MAY_BE_OFF: i64 = 60;
 const GIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MOST_REPOSITORY_PAGES: usize = 20;
 
-/// The app of the bot, as GitHub made it.
+/// The app of a bot, as GitHub made it.
 pub struct BotApp {
     pub slug: String,
     pub client_id: String,
@@ -32,7 +33,7 @@ pub struct BotApp {
     pub is_organization: bool,
 }
 
-/// What the bot asks with.
+/// What a bot asks with.
 pub struct BotKey {
     pub client_id: String,
     pub key: Secret,
@@ -164,11 +165,11 @@ pub struct Proposal<'a> {
 }
 
 impl GitHub {
-    /// The form that makes the app of the bot, in the administrator's own account or an
-    /// organization. Only that can install it.
+    /// The form that makes the app of a bot, in its owner's own account or an organization. Only that can install it.
     pub fn new_bot_app(
         &self,
         server: &Url,
+        bot: Uuid,
         state: &Token,
         organization: Option<&str>,
     ) -> anyhow::Result<Form> {
@@ -177,11 +178,11 @@ impl GitHub {
         let [a, b, c] = number;
         let manifest = json!({
             "name": format!("Swarm bot {a:02x}{b:02x}{c:02x}"),
-            "description": "Lets the bot in Slack of an OpenCode Swarm work with the repositories \
-                            that its administrators choose.",
+            "description": "Lets a bot of an OpenCode Swarm work with the repositories that its owner \
+                            chooses.",
             "url": PROJECT,
-            "redirect_url": server.join("slack-bot/created")?.as_str(),
-            "setup_url": server.join("slack-bot")?.as_str(),
+            "redirect_url": server.join("bots/created")?.as_str(),
+            "setup_url": server.join(&format!("bots/{bot}"))?.as_str(),
             "public": false,
             "default_permissions": {
                 "metadata": "read", "contents": "write", "pull_requests": "write"
@@ -200,7 +201,7 @@ impl GitHub {
         })
     }
 
-    /// Where an administrator deletes the app of the bot.
+    /// Where someone deletes the app of a bot.
     pub fn delete_bot(&self, app: &str, organization: Option<&str>) -> anyhow::Result<Url> {
         Ok(match organization {
             Some(name) => self.web.join(&format!(
@@ -510,7 +511,7 @@ impl GitHub {
         let ask = json!({
             "sha": one.commit, "merge_method": one.way,
             "commit_title": format!("{} (#{number})", one.title),
-            "commit_message": "Someone allowed this merge in Slack.",
+            "commit_message": "Someone allowed this merge.",
         });
         let asked = self.ask_as(login, Method::PUT, &path, Some(ask));
         let (status, said) = asked.await?;

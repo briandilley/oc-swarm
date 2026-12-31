@@ -727,7 +727,7 @@ function Result({ check }: { check: { isPending: boolean; data?: { works: boolea
   )
 }
 
-/** `path` leads to those of the person, or of the bot in Slack. */
+/** `path` leads to those of the person, or of a bot. */
 export function AddForm({ added, path = "/ai-connections" }: { added: (id: string) => void; path?: string }) {
   const [provider, setProvider] = useState<Provider>("anthropic")
   const [name, setName] = useState("")

@@ -21,7 +21,6 @@ async fn readable(place: &Place, by: &Work, except: &[&str]) -> Vec<(String, Str
         "GET /api/hosts/{host}/machines/{settings}",
         "GET /api/people",
         "GET /api/people/usage?days=30",
-        "GET /api/slack-bot",
     ];
     for route in own.chain(&of_administrators) {
         // One isn't for reading, one says nothing without a cookie, see `accounts.rs`, and one needs the secret
@@ -94,8 +93,9 @@ async fn nothing_shows_without_access() {
         for (route, text) in readable(place, by, except).await {
             let (mut left, mut known) = (text.clone(), String::new());
             if by.word == ALEX {
-                // Administrators give people machines, and manage everyone's models, see ADR 0039.
-                for what in ["model", "server"] {
+                // Administrators give people machines, and manage everyone's models, see ADR 0039. They also know
+                // which bots there are.
+                for what in ["model", "server", "bot"] {
                     left = left.replace(&format!("{} {what}", other.word), "");
                 }
                 known = ["machine", "model", "server"]

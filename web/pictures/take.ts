@@ -89,7 +89,6 @@ const PICTURES: Record<string, Picture> = {
   },
   plan: { as: riley, path: `/plans/${PLAN}`, shows: "Approve and start" },
   "shared-models": { as: alex, path: "/shared-models", shows: "gpt-oss 120B" },
-  "slack-bot": { as: alex, path: "/slack-bot", shows: "#greenhouse", width: 1000 },
   hosts: {
     as: alex,
     path: "/hosts",

@@ -1,10 +1,10 @@
-//! Asks Slack for things, as the bot. What it says never goes further than its own error codes,
+//! Asks Slack for things, as a bot. What it says never goes further than its own error codes,
 //! because its answers have people's messages in them.
 
 use std::{
     collections::HashMap,
     fmt,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -15,8 +15,12 @@ use serde_json::{Value, json};
 use tokio::{sync::Mutex as Turn, time::sleep};
 use url::Url;
 
-use super::text::{Person, Said};
-use crate::{providers::public_tls, vault::Secret};
+use super::text;
+use crate::{
+    bots::service::{Answer, Failure, Person, Refusal, Refusals, Said},
+    providers::public_tls,
+    vault::Secret,
+};
 
 const ADDRESS: &str = "https://slack.com/api/";
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -36,27 +40,21 @@ const MOST_PAGES: usize = 200;
 const KNOWN_FOR: Duration = Duration::from_secs(10 * 60);
 /// Asking for more people than this one by one takes longer than reading the whole list.
 const ONE_BY_ONE: usize = 20;
-/// How soon to try again after Slack refused a token.
-const HOLD_OFF: Duration = Duration::from_secs(60);
-
-/// The block of a message that says how far the agent is.
-pub const STATUS: &str = "swarm-status";
-pub const STOP: &str = "swarm-stop";
-pub const ALLOW: &str = "swarm-allow";
-pub const ALLOW_ALL: &str = "swarm-allow-thread";
-pub const REFUSE: &str = "swarm-refuse";
-pub const MERGE: &str = "swarm-merge";
-pub const DONT_MERGE: &str = "swarm-dont-merge";
+/// How long the list of everyone counts for whoever looks for someone in it.
+const LISTED_FOR: Duration = Duration::from_secs(60);
 
 pub struct Slack {
     client: Client,
     address: Url,
-    people: Mutex<HashMap<String, Known>>,
-    /// Has to be held to read the list of everyone, so that only one does.
-    listing: Turn<()>,
-    /// The token that Slack refused last, and when.
-    refused: Mutex<Option<Refused>>,
+    /// By workspace, and what that calls them.
+    people: Mutex<HashMap<(String, String), Known>>,
+    /// Everyone in a workspace. Has to be held to read that list, so that only one does.
+    lists: Mutex<HashMap<String, Arc<Turn<List>>>>,
+    refusals: Refusals,
 }
+
+/// The IDs and names of everyone who could use a bot, and since when.
+type List = Option<(Instant, Vec<(String, String)>)>;
 
 #[derive(Clone)]
 struct Known {
@@ -64,64 +62,12 @@ struct Known {
     person: Person,
 }
 
-struct Refused {
-    token: Secret,
-    since: Instant,
-    why: String,
+/// Which workspace is asked, and with what.
+#[derive(Clone, Copy)]
+pub struct As<'a> {
+    pub home: &'a str,
+    pub token: &'a Secret,
 }
-
-#[derive(Debug)]
-pub enum Failure {
-    /// Slack won't do that, with its own word for why.
-    Refused(String),
-    /// Slack doesn't take the token any more. Everything can go on once it has another.
-    Token(String),
-    /// It didn't answer, or had some problem of its own. It may still have done what we asked.
-    Unclear,
-    /// The same, but it surely did nothing.
-    Away,
-}
-
-impl fmt::Display for Failure {
-    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Refused(why) | Self::Token(why) => write!(to, "Slack refused: {why}"),
-            Self::Unclear | Self::Away => write!(to, "Slack isn't answering"),
-        }
-    }
-}
-
-impl std::error::Error for Failure {}
-
-impl Failure {
-    /// For the administrator who sets it up.
-    pub fn explain(&self) -> String {
-        let why = match self {
-            Self::Unclear | Self::Away => {
-                return "The server can't reach Slack. Try again later, and check that it may \
-                        connect to slack.com and its subdomains."
-                    .into();
-            }
-            Self::Token(_) => {
-                return "Slack doesn't accept this token, or not any more. Copy it again.".into();
-            }
-            Self::Refused(why) => why.as_str(),
-        };
-        match why {
-            "missing_scope" | "not_allowed_token_type" | "no_permission" => {
-                "This token may not do what the bot needs. Create the app from the text on this \
-                 page, and install it again."
-                    .into()
-            }
-            "channel_not_found" | "not_in_channel" => {
-                "The bot isn't in this channel. Invite it there first.".into()
-            }
-            _ => format!("Slack refused this. It said: {why}"),
-        }
-    }
-}
-
-type Answer<T> = Result<T, Failure>;
 
 /// Whose token it is.
 #[derive(Deserialize)]
@@ -139,9 +85,11 @@ pub struct Channel {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
-    is_member: bool,
+    pub is_member: bool,
     #[serde(default)]
-    is_archived: bool,
+    pub is_private: bool,
+    #[serde(default)]
+    pub is_archived: bool,
     #[serde(default)]
     is_ext_shared: bool,
     #[serde(default)]
@@ -151,23 +99,18 @@ pub struct Channel {
 }
 
 impl Channel {
-    /// Why the bot can't answer there, going by the channel alone.
-    pub fn problem(&self) -> Option<&'static str> {
-        if self.is_ext_shared || self.is_pending_ext_shared || self.is_org_shared {
-            Some("This channel is shared with others outside of this workspace.")
-        } else if self.is_archived {
-            Some("This channel is archived.")
-        } else if !self.is_member {
-            Some("The bot isn't in this channel. Invite it there first.")
-        } else {
-            None
-        }
+    /// Whether people from other workspaces can read there.
+    pub fn is_shared(&self) -> bool {
+        self.is_ext_shared || self.is_pending_ext_shared || self.is_org_shared
     }
 }
 
 #[derive(Deserialize)]
 struct Member {
     id: String,
+    /// Missing in some answers.
+    #[serde(default)]
+    team_id: String,
     #[serde(default)]
     name: String,
     #[serde(default)]
@@ -192,15 +135,24 @@ struct Profile {
     real_name: String,
 }
 
-impl From<Member> for Person {
-    fn from(one: Member) -> Self {
-        let names = [one.profile.display_name, one.profile.real_name, one.name];
+impl Member {
+    /// As someone in this workspace. Whoever is from another one counts like a guest.
+    fn in_home(self, home: &str) -> Person {
+        let is_elsewhere = !self.team_id.is_empty() && self.team_id != home;
+        let names = [self.profile.display_name, self.profile.real_name, self.name];
         let name = names.into_iter().find(|name| !name.trim().is_empty());
         // Would look like the beginning of another message.
         let name = name.unwrap_or_default().replace(['\n', '\r'], " ");
-        Self {
+        Person {
             name,
-            is_guest: one.is_restricted || one.is_ultra_restricted || one.is_stranger,
+            is_guest: is_elsewhere
+                || self.is_restricted
+                || self.is_ultra_restricted
+                || self.is_stranger
+                || self.deleted,
+            // Slack's own one doesn't say so.
+            is_bot: self.is_bot || self.id == "USLACKBOT",
+            roles: Vec::new(),
         }
     }
 }
@@ -232,8 +184,8 @@ impl Slack {
             client,
             address,
             people: Mutex::default(),
-            listing: Turn::default(),
-            refused: Mutex::default(),
+            lists: Mutex::default(),
+            refusals: Refusals::default(),
         })
     }
 
@@ -242,35 +194,9 @@ impl Slack {
         self.address.scheme() == "http"
     }
 
-    /// Why Slack doesn't take this token, for an administrator.
-    pub fn refusal_of(&self, token: &Secret) -> Option<String> {
-        let refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        let refused = refused.as_ref()?;
-        let is_this = refused.token.reveal() == token.reveal();
-        is_this.then(|| Failure::Token(refused.why.clone()).explain())
-    }
-
-    /// Whether Slack just refused this token, so that asking again now is of no use.
-    pub fn holds_off(&self, token: &Secret) -> bool {
-        let refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        refused.as_ref().is_some_and(|refused| {
-            refused.token.reveal() == token.reveal() && refused.since.elapsed() < HOLD_OFF
-        })
-    }
-
-    /// Keeps whether Slack takes a token.
-    fn note_token(&self, token: &Secret, why: Option<&str>) {
-        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_this = |refused: &Refused| refused.token.reveal() == token.reveal();
-        if let Some(why) = why {
-            *refused = Some(Refused {
-                token: Secret::new(token.reveal()),
-                since: Instant::now(),
-                why: why.into(),
-            });
-        } else if refused.as_ref().is_some_and(is_this) {
-            *refused = None;
-        }
+    /// Why Slack didn't take this token the last time.
+    pub fn refusal(&self, token: &Secret) -> Option<Refusal> {
+        self.refusals.get(token)
     }
 
     /// Asks for something to read, or sends something with a `body`.
@@ -331,14 +257,14 @@ impl Slack {
             }
             let answer: Value = serde_json::from_slice(&read).map_err(|error| unclear(&error))?;
             if answer["ok"] == true {
-                self.note_token(token, None);
+                self.refusals.note(token, None);
                 return Ok(answer);
             }
             let why = answer["error"].as_str().unwrap_or("unknown_error");
             return Err(match why {
                 "invalid_auth" | "not_authed" | "account_inactive" | "token_revoked"
                 | "token_expired" => {
-                    self.note_token(token, Some(why));
+                    self.refusals.note(token, Some(why));
                     Failure::Token(why.into())
                 }
                 "ratelimited" | "rate_limited" => {
@@ -427,8 +353,8 @@ impl Slack {
     }
 
     /// Whose bot token this is.
-    pub async fn myself(&self, bot: &Secret) -> Answer<Myself> {
-        self.read(bot, "auth.test", &[], None).await
+    pub async fn myself(&self, token: &Secret) -> Answer<Myself> {
+        self.read(token, "auth.test", &[], None).await
     }
 
     /// Where to connect to hear what happens. Works once, and soon.
@@ -445,13 +371,19 @@ impl Slack {
     }
 
     /// The channels that the bot is in.
-    pub async fn channels(&self, bot: &Secret) -> Answer<Vec<Channel>> {
+    pub async fn channels(&self, token: &Secret) -> Answer<Vec<Channel>> {
         let fields = [
             ("types", "public_channel,private_channel"),
             ("exclude_archived", "true"),
         ];
         let (all, _): (Vec<Channel>, _) = self
-            .read_all(bot, "users.conversations", &fields, "channels", MOST_PAGES)
+            .read_all(
+                token,
+                "users.conversations",
+                &fields,
+                "channels",
+                MOST_PAGES,
+            )
             .await?;
         // Only the bot's own are in this list, and it doesn't always say so.
         let all = all.into_iter().map(|one| Channel {
@@ -461,158 +393,121 @@ impl Slack {
         Ok(all.collect())
     }
 
-    pub async fn channel(&self, bot: &Secret, id: &str) -> Answer<Channel> {
+    pub async fn channel(&self, token: &Secret, id: &str) -> Answer<Channel> {
         let fields = [("channel", id)];
-        self.read(bot, "conversations.info", &fields, Some("channel"))
+        self.read(token, "conversations.info", &fields, Some("channel"))
             .await
     }
 
-    /// Why the bot may not answer in a channel right now, if so. Asks Slack each time, because
-    /// anyone there can invite a guest.
-    pub async fn why_not_in(
-        &self,
-        bot: &Secret,
-        channel: &str,
-    ) -> Answer<(Channel, Option<&'static str>)> {
-        let (found, problem, _) = self.look_into(bot, channel).await?;
-        Ok((found, problem))
-    }
-
-    /// Why someone may not decide anything in a channel right now, if so.
-    pub async fn why_not_by(
-        &self,
-        bot: &Secret,
-        channel: &str,
-        who: &str,
-    ) -> Answer<Option<&'static str>> {
-        let (_, problem, members) = self.look_into(bot, channel).await?;
-        let is_there = members.iter().any(|one| one == who);
-        let not_there = "Only people in this channel can answer this. Join it first.";
-        Ok(problem.or((!is_there).then_some(not_there)))
-    }
-
-    /// A channel, why the bot may not be there, and who is.
-    async fn look_into(
-        &self,
-        bot: &Secret,
-        channel: &str,
-    ) -> Answer<(Channel, Option<&'static str>, Vec<String>)> {
-        let found = self.channel(bot, channel).await?;
-        if let Some(problem) = found.problem() {
-            return Ok((found, Some(problem), Vec::new()));
-        }
+    /// The IDs of everyone in a channel, and whether these are all.
+    pub async fn members(&self, token: &Secret, channel: &str) -> Answer<(Vec<String>, bool)> {
         let fields = [("channel", channel)];
-        let (members, is_all): (Vec<String>, _) = self
-            .read_all(bot, "conversations.members", &fields, "members", MOST_PAGES)
-            .await?;
-        if !is_all {
-            return Ok((
-                found,
-                Some("This channel has too many people to look for guests."),
-                members,
-            ));
-        }
-        let people = self.people(bot, &members).await?;
-        // Whoever nobody knows could be one.
-        let is_guest = |id| people.get(id).is_none_or(|person| person.is_guest);
-        let guests = members.iter().any(is_guest);
-        let problem = "This channel has guests, who could then use the bot.";
-        Ok((found, guests.then_some(problem), members))
+        self.read_all(
+            token,
+            "conversations.members",
+            &fields,
+            "members",
+            MOST_PAGES,
+        )
+        .await
     }
 
-    fn known(&self) -> MutexGuard<'_, HashMap<String, Known>> {
+    fn known(&self) -> MutexGuard<'_, HashMap<(String, String), Known>> {
         self.people.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Forgets who is a guest.
-    pub fn forget_people(&self) {
-        self.known().clear();
-    }
-
-    pub fn forget_person(&self, id: &str) {
-        self.known().remove(id);
-    }
-
-    fn unknown<'a>(&self, ids: &'a [String]) -> Vec<&'a String> {
+    fn unknown<'a>(&self, home: &str, ids: &'a [String]) -> Vec<&'a String> {
         let known = self.known();
         let is_new = |id: &&String| {
-            let one = known.get(*id);
+            let one = known.get(&(home.to_owned(), (*id).clone()));
             one.is_none_or(|one| one.since.elapsed() > KNOWN_FOR)
         };
         ids.iter().filter(is_new).collect()
     }
 
-    fn keep(&self, one: Member) {
-        let id = one.id.clone();
+    fn keep(&self, home: &str, one: Member) -> Person {
+        let key = (home.to_owned(), one.id.clone());
         let since = Instant::now();
-        let person = one.into();
-        self.known().insert(id, Known { since, person });
+        let person = one.in_home(home);
+        let known = Known {
+            since,
+            person: person.clone(),
+        };
+        self.known().insert(key, known);
+        person
+    }
+
+    /// Asks who someone is, whatever is known already. Nothing if Slack doesn't know them.
+    pub async fn person(&self, by: As<'_>, id: &str) -> Answer<Option<Person>> {
+        let fields = [("user", id)];
+        let found = self.read(by.token, "users.info", &fields, Some("user"));
+        match found.await {
+            Ok(one) => Ok(Some(self.keep(by.home, one))),
+            Err(Failure::Refused(_)) => {
+                self.known().remove(&(by.home.to_owned(), id.to_owned()));
+                Ok(None)
+            }
+            Err(unclear) => Err(unclear),
+        }
     }
 
     /// Who these are, without those that Slack doesn't know.
-    pub async fn people(&self, bot: &Secret, ids: &[String]) -> Answer<HashMap<String, Person>> {
-        if self.unknown(ids).len() > ONE_BY_ONE {
-            let _turn = self.listing.lock().await;
-            // Someone else may just have done it.
-            if self.unknown(ids).len() > ONE_BY_ONE {
-                let (all, _): (Vec<Member>, _) = self
-                    .read_all(bot, "users.list", &[], "members", MOST_PAGES)
-                    .await?;
-                self.known()
-                    .retain(|_, one| one.since.elapsed() <= KNOWN_FOR);
-                for one in all {
-                    self.keep(one);
-                }
-            }
+    pub async fn people(&self, by: As<'_>, ids: &[String]) -> Answer<HashMap<String, Person>> {
+        if self.unknown(by.home, ids).len() > ONE_BY_ONE {
+            self.everyone(by).await?;
         }
-        for id in self.unknown(ids) {
-            let fields = [("user", id.as_str())];
-            match self.read(bot, "users.info", &fields, Some("user")).await {
-                Ok(one) => self.keep(one),
-                // Nobody, as far as anyone knows now.
-                Err(Failure::Refused(_)) => self.forget_person(id),
-                Err(unclear) => return Err(unclear),
-            }
+        for id in self.unknown(by.home, ids) {
+            self.person(by, id).await?;
         }
         let known = self.known();
         let found = ids.iter().filter_map(|id| {
-            let one = known.get(id)?;
+            let one = known.get(&(by.home.to_owned(), id.clone()))?;
             Some((id.clone(), one.person.clone()))
         });
         Ok(found.collect())
     }
 
-    /// The ID and name of everyone who could use the bot.
-    pub async fn everyone(&self, bot: &Secret) -> Answer<Vec<(String, String)>> {
-        let _turn = self.listing.lock().await;
+    /// The ID and name of everyone who could use a bot, sorted by name.
+    pub async fn everyone(&self, by: As<'_>) -> Answer<Vec<(String, String)>> {
+        let list = {
+            let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+            lists.entry(by.home.to_owned()).or_default().clone()
+        };
+        let mut list = list.lock().await;
+        if let Some((since, all)) = &*list
+            && since.elapsed() < LISTED_FOR
+        {
+            return Ok(all.clone());
+        }
         let (all, _): (Vec<Member>, _) = self
-            .read_all(bot, "users.list", &[], "members", MOST_PAGES)
+            .read_all(by.token, "users.list", &[], "members", MOST_PAGES)
             .await?;
+        self.known()
+            .retain(|_, one| one.since.elapsed() <= KNOWN_FOR);
         let all = all.into_iter().filter_map(|one| {
-            // Slack's own one doesn't say that it is a bot.
-            if one.is_bot || one.deleted || one.id == "USLACKBOT" {
-                return None;
-            }
             let id = one.id.clone();
-            let person = Person::from(one);
-            (!person.is_guest).then_some((id, person.name))
+            let person = self.keep(by.home, one);
+            person.can_use_bots().then_some((id, person.name))
         });
-        Ok(all.collect())
+        let mut all: Vec<_> = all.collect();
+        all.sort_by_cached_key(|(id, name)| (name.to_lowercase(), id.clone()));
+        *list = Some((Instant::now(), all.clone()));
+        Ok(all)
     }
 
     /// What people and the bot wrote in a thread, the oldest first.
-    pub async fn thread(&self, bot: &Secret, channel: &str, thread: &str) -> Answer<Vec<Said>> {
+    pub async fn thread(&self, token: &Secret, channel: &str, thread: &str) -> Answer<Vec<Said>> {
         let fields = [("channel", channel), ("ts", thread)];
         let (all, _): (Vec<Value>, _) = self
-            .read_all(bot, "conversations.replies", &fields, "messages", 10)
+            .read_all(token, "conversations.replies", &fields, "messages", 10)
             .await?;
-        Ok(all.iter().filter_map(Said::of).collect())
+        Ok(all.iter().filter_map(text::said).collect())
     }
 
     /// Returns the ID of the new message.
     pub async fn post(
         &self,
-        bot: &Secret,
+        token: &Secret,
         channel: &str,
         thread: &str,
         text: &str,
@@ -624,15 +519,15 @@ impl Slack {
             "unfurl_links": false, "unfurl_media": false,
         });
         let answer = self
-            .ask(bot, "chat.postMessage", &[], Some(&message))
+            .ask(token, "chat.postMessage", &[], Some(&message))
             .await?;
         understand("chat.postMessage", answer["ts"].clone())
     }
 
     /// Where people in the workspace find a message.
-    pub async fn link(&self, bot: &Secret, channel: &str, message: &str) -> Answer<String> {
+    pub async fn link(&self, token: &Secret, channel: &str, message: &str) -> Answer<String> {
         let fields = [("channel", channel), ("message_ts", message)];
-        let answer = self.ask(bot, "chat.getPermalink", &fields, None).await?;
+        let answer = self.ask(token, "chat.getPermalink", &fields, None).await?;
         let link: String = understand("chat.getPermalink", answer["permalink"].clone())?;
         // It becomes a part of something in Markdown.
         let is_link = Url::parse(&link).is_ok_and(|link| link.scheme() == "https");
@@ -646,7 +541,7 @@ impl Slack {
     /// Says something that only one person sees, and that Slack doesn't keep.
     pub async fn whisper(
         &self,
-        bot: &Secret,
+        token: &Secret,
         channel: &str,
         thread: &str,
         to: &str,
@@ -655,14 +550,14 @@ impl Slack {
         let message = json!({
             "channel": channel, "thread_ts": thread, "user": to, "text": text,
         });
-        self.ask(bot, "chat.postEphemeral", &[], Some(&message))
+        self.ask(token, "chat.postEphemeral", &[], Some(&message))
             .await?;
         Ok(())
     }
 
     pub async fn change(
         &self,
-        bot: &Secret,
+        token: &Secret,
         channel: &str,
         message: &str,
         text: &str,
@@ -671,7 +566,7 @@ impl Slack {
         let change = json!({
             "channel": channel, "ts": message, "text": text, "blocks": blocks,
         });
-        self.ask(bot, "chat.update", &[], Some(&change)).await?;
+        self.ask(token, "chat.update", &[], Some(&change)).await?;
         Ok(())
     }
 }

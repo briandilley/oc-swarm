@@ -734,7 +734,7 @@ impl Models {
         let holder: Option<String> = match audience {
             Audience::Everyone => Some("Everyone".into()),
             Audience::Only(Holder::Person(id)) => {
-                sqlx::query_scalar("SELECT username FROM users WHERE id = $1 FOR SHARE")
+                sqlx::query_scalar("SELECT username FROM users WHERE id = $1 AND NOT bot FOR SHARE")
                     .bind(id)
                     .fetch_optional(&mut *change)
                     .await?
@@ -792,7 +792,7 @@ impl Models {
         let mut change = self.pool.begin().await?;
         // First, as for access.
         let person_name: Option<String> =
-            sqlx::query_scalar("SELECT username FROM users WHERE id = $1 FOR SHARE")
+            sqlx::query_scalar("SELECT username FROM users WHERE id = $1 AND NOT bot FOR SHARE")
                 .bind(person)
                 .fetch_optional(&mut *change)
                 .await?;
@@ -836,7 +836,8 @@ impl Models {
     /// Everyone whom a model could be shared with, people first.
     pub async fn audiences(&self) -> sqlx::Result<Vec<ModelGrant>> {
         let rows: Vec<(bool, Uuid, String)> = sqlx::query_as(
-            "SELECT false, id, username FROM users UNION ALL SELECT true, id, name FROM groups
+            "SELECT false, id, username FROM users WHERE NOT bot
+             UNION ALL SELECT true, id, name FROM groups
              ORDER BY 1, 3",
         )
         .fetch_all(&self.pool)

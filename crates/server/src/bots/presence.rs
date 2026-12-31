@@ -1,4 +1,4 @@
-//! Whether there is a bot in Slack at all. A server without one shouldn't notice any of this, so nothing here
+//! Whether there is a bot at all. A server without one shouldn't notice any of this, so nothing here
 //! asks anyone regularly before an administrator connects it.
 
 use std::sync::Arc;

@@ -502,9 +502,13 @@ export function UsageOfEveryone() {
               {people.map((person) => (
                 <Table.Tr key={person.id}>
                   <Table.Td>
-                    <Anchor component={Link} to={person.bot ? "/slack-bot" : `/people/${person.id}`}>
-                      {person.username}
-                    </Anchor>
+                    {person.bot ? (
+                      person.username
+                    ) : (
+                      <Anchor component={Link} to={`/people/${person.id}`}>
+                        {person.username}
+                      </Anchor>
+                    )}
                   </Table.Td>
                   <TokenCells used={person} />
                 </Table.Tr>

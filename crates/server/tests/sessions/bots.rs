@@ -1,33 +1,63 @@
-//! The bot in Slack, from a message to the answer. Everything is real except for Slack and the AI
-//! service.
+//! Bots that belong to people, from a message to the answer. Everything is real except for Slack and the AI service.
 
 use reqwest::Method;
 
 use super::{
     support::slack::{
         self, ALEX, APP_TOKEN, BOT_TOKEN, GENERAL, GUEST, OTHER_TOKEN, OTHERS, PERSONS_TOKEN,
-        RILEY, Slack,
+        RILEY, SECOND, SECOND_APP_TOKEN, SECOND_BOT_TOKEN, STRANGER, Slack,
     },
     *,
 };
 
-pub(super) const BOT: &str = "/slack-bot";
 const DONE: &str = "Done.";
 /// Docker can't keep sandboxes apart with it everywhere, and nothing starts there anyway.
 const NORMAL: &str = "UPDATE machines SET network = 'normal'";
+/// Whatever is wrong, a thread hears no more than this about it.
+const OWNER_KNOWS: &str = "My owner can see why on my page.";
 
+/// A bot of Riley's, who is no administrator.
 pub(super) struct Bot {
     pub(super) place: Place,
     pub(super) slack: Slack,
+    id: String,
+}
+
+/// Lets someone have bots, and makes one. Returns its ID.
+async fn add_bot(place: &Place, owner: &Browser, username: &str, name: &str) -> String {
+    let may = format!("UPDATE users SET may_have_bots = true WHERE username = '{username}'");
+    place.home.database.run(&may).await;
+    let new = json!({ "name": name, "service": "slack" });
+    let added = done(owner.post("/bots", new).await).await;
+    added["id"].as_str().unwrap().into()
+}
+
+/// Gives a bot an AI connection of its own, and has it work with that.
+async fn choose_model_of(place: &Place, owner: &Browser, bot: &str, model: &str) {
+    let new = json!({
+        "name": model, "provider": "compatible", "address": "https://model.test/v1", "key": KEY
+    });
+    let connections = format!("{bot}/ai-connections");
+    let added = done(owner.post(&connections, new).await).await;
+    // The stand-in has no certificate.
+    let change = "UPDATE ai_connections SET address = 'http://model.test/v1'
+         WHERE address IS NOT NULL";
+    place.home.database.run(change).await;
+    let chosen = json!({ "model": { "aiConnectionId": added["id"], "name": model } });
+    done(owner.patch(bot, chosen).await).await;
+}
+
+fn tokens(app: &str, bot: &str) -> Value {
+    json!({ "secrets": { "app": app, "bot": bot } })
 }
 
 impl Bot {
-    /// Set up by an administrator, and turned on in one channel.
+    /// Set up by Riley, for everyone in one channel.
     pub(super) async fn new() -> Self {
         Self::unconnected(&[]).await.set_up().await
     }
 
-    async fn set_up(self) -> Self {
+    pub(super) async fn set_up(self) -> Self {
         self.connect().await;
         self.choose().await;
         self.turn_on(GENERAL).await;
@@ -40,53 +70,82 @@ impl Bot {
 
     /// With more settings for the worker, and for the server.
     async fn with(worker: &[(&str, &str)], server: &[(&str, &str)]) -> Self {
+        let mut bot = Self::without(worker, server).await;
+        bot.id = add_bot(&bot.place, bot.riley(), "riley", "Fern").await;
+        bot
+    }
+
+    /// Before there is any.
+    async fn without(worker: &[(&str, &str)], server: &[(&str, &str)]) -> Self {
         let slack = Slack::start().await;
         let address = slack.address.clone();
         let server = [&[(slack::SETTING, &*address)], server].concat();
         let place = Place::with_both("", worker, &server).await;
         place.allow(&["model.test"]).await;
-        Self { place, slack }
+        Self {
+            place,
+            slack,
+            id: String::new(),
+        }
     }
 
-    pub(super) fn alex(&self) -> &Browser {
-        &self.place.home.alex
+    pub(super) fn riley(&self) -> &Browser {
+        &self.place.home.riley
+    }
+
+    /// Its page, or something below that.
+    pub(super) fn path(&self, below: &str) -> String {
+        format!("/bots/{}{below}", self.id)
+    }
+
+    pub(super) async fn page(&self) -> Value {
+        self.riley().json(&self.path("")).await
     }
 
     pub(super) async fn connect(&self) {
-        let tokens = json!({ "appToken": APP_TOKEN, "botToken": BOT_TOKEN });
-        done(self.alex().post(BOT, tokens).await).await;
+        let answer = self.put("/secrets", tokens(APP_TOKEN, BOT_TOKEN)).await;
+        done(answer).await;
         self.slack.wait_until_connected(1).await;
     }
 
     pub(super) async fn choose(&self) {
         let machine = json!({ "machineId": id(&self.place.home.machine) });
-        done(self.put("machine", machine).await).await;
+        self.change(machine).await;
         self.choose_model("test-model").await;
     }
 
     pub(super) async fn choose_model(&self, model: &str) {
-        let new = json!({
-            "name": model, "provider": "compatible", "address": "https://model.test/v1",
-            "key": KEY
-        });
-        let connections = format!("{BOT}/ai-connections");
-        let added = done(self.alex().post(&connections, new).await).await;
-        // The stand-in has no certificate.
-        let change = "UPDATE ai_connections SET address = 'http://model.test/v1'
-             WHERE address IS NOT NULL";
-        self.place.home.database.run(change).await;
-        let chosen = json!({ "aiConnectionId": added["id"], "model": model });
-        done(self.put("model", chosen).await).await;
+        choose_model_of(&self.place, self.riley(), &self.path(""), model).await;
     }
 
     pub(super) async fn put(&self, what: &str, body: Value) -> reqwest::Response {
-        let path = format!("{BOT}/{what}");
-        self.alex().send(Method::PUT, &path, body).await
+        self.riley().send(Method::PUT, &self.path(what), body).await
     }
 
+    pub(super) async fn change(&self, what: Value) {
+        done(self.riley().patch(&self.path(""), what).await).await;
+    }
+
+    pub(super) async fn guest(&self, kind: &str, id: &str, rights: Value) {
+        let path = format!("/guests/{kind}/{id}");
+        done(self.put(&path, rights).await).await;
+    }
+
+    /// Everyone in the channel can also answer.
     pub(super) async fn turn_on(&self, channel: &str) {
-        let path = format!("{BOT}/channels/{channel}");
-        done(self.alex().put(&path).await).await;
+        let rights = json!({ "mayAllow": true, "mayMerge": true });
+        self.guest("channel", channel, rights).await;
+    }
+
+    pub(super) async fn remove(&self, kind: &str, id: &str) {
+        let path = self.path(&format!("/guests/{kind}/{id}"));
+        done(self.riley().delete(&path).await).await;
+    }
+
+    /// Says who Riley is in Slack.
+    pub(super) async fn is_rileys(&self) {
+        let change = "UPDATE bots SET owner_account = 'URILEY'";
+        self.place.home.database.run(change).await;
     }
 
     /// Riley mentions the bot in a new thread.
@@ -108,9 +167,14 @@ impl Bot {
             .await
     }
 
-    async fn sessions(&self) -> String {
-        let of_bot = "sessions WHERE owner_id = (SELECT user_id FROM slack_bot)";
-        self.place.home.database.count(of_bot).await
+    pub(super) async fn sessions(&self) -> String {
+        let of_bot = format!("sessions WHERE owner_id = '{}'", self.id);
+        self.place.home.database.count(&of_bot).await
+    }
+
+    async fn trouble(&self, says: &str) {
+        let knows = |page: &Value| page["trouble"].as_str().is_some_and(|it| it.contains(says));
+        self.riley().wait_for(&self.path(""), knows).await;
     }
 }
 
@@ -167,61 +231,86 @@ async fn a_thread_gets_an_agent_that_answers_and_goes_on() {
     sleep(Duration::from_secs(4)).await;
     assert_eq!(bot.slack.answers(GENERAL, &thread).len(), 2);
     assert_eq!(bot.slack.acknowledged(), 6);
-    let kept = "SELECT coalesce(string_agg(text, ''), '') FROM slack_messages";
+    let kept = "SELECT coalesce(string_agg(text, ''), '') FROM bot_messages";
     assert_eq!(bot.place.home.database.text(kept).await, "");
-    // Only the owner sees sessions, and that is nobody.
-    assert_eq!(bot.alex().json("/sessions").await, json!([]));
+    // They are the bot's own, also for administrators.
+    for browser in [bot.riley(), &bot.place.home.alex] {
+        assert_eq!(browser.json("/sessions").await, json!([]));
+    }
 }
 
 #[tokio::test]
-async fn an_administrator_sets_it_up_and_removes_it() {
-    let bot = Bot::unconnected(&[]).await;
-    let (alex, home) = (bot.alex(), &bot.place.home);
-    let page = alex.json(BOT).await;
-    assert_eq!(page["bot"], Value::Null);
-    assert_eq!(page["manifest"]["settings"]["socket_mode_enabled"], true);
-    assert_eq!(home.riley.get(BOT).await.status(), StatusCode::FORBIDDEN);
+async fn an_owner_sets_it_up_and_removes_it() {
+    let mut bot = Bot::without(&[], &[]).await;
+    let new = json!({ "name": "Fern", "service": "slack" });
+    assert_eq!(bot.riley().json("/bots").await["mayHaveBots"], false);
+    let answer = bot.riley().post("/bots", new.clone()).await;
+    let status = answer.status();
+    let reason = refused(answer, status).await;
+    assert!(reason.contains("Ask an administrator"), "{reason}");
+    bot.id = add_bot(&bot.place, bot.riley(), "riley", "Fern").await;
+    let (riley, home, own) = (bot.riley(), &bot.place.home, bot.path(""));
+    let answer = riley.post("/bots", new).await;
+    let status = answer.status();
+    let reason = refused(answer, status).await;
+    assert!(reason.contains("already have a bot"), "{reason}");
+    let page = bot.page().await;
+    assert_eq!(page["hasSecrets"], false);
+    assert_eq!(page["setup"]["settings"]["socket_mode_enabled"], true);
+    // Nobody else has it, also no administrator.
+    let missing = StatusCode::NOT_FOUND;
+    assert_eq!(home.alex.get(&own).await.status(), missing);
+    assert_eq!(home.alex.delete(&own).await.status(), missing);
+    assert_eq!(home.alex.json("/bots").await["bots"], json!([]));
+
     for (app, token, reason) in [
-        ("", BOT_TOKEN, "Enter the app-level token"),
-        (APP_TOKEN, "", "Enter the bot token"),
-        (BOT_TOKEN, BOT_TOKEN, "isn't the app-level token"),
+        ("", BOT_TOKEN, "Enter this too: App-level token"),
+        (APP_TOKEN, "", "Enter this too: Bot token"),
+        (BOT_TOKEN, BOT_TOKEN, "It begins with xapp-"),
         ("xapp-wrong", BOT_TOKEN, "doesn't accept this token"),
         (APP_TOKEN, "xoxb-wrong", "doesn't accept this token"),
         (APP_TOKEN, PERSONS_TOKEN, "token of a person"),
     ] {
-        let tokens = json!({ "appToken": app, "botToken": token });
-        let answer = alex.post(BOT, tokens).await;
+        let answer = bot.put("/secrets", tokens(app, token)).await;
         let status = answer.status();
         assert!(status.is_client_error(), "{app} {token}");
-        assert!(refused(answer, status).await.contains(reason), "{reason}");
+        let said = refused(answer, status).await;
+        assert!(said.contains(reason), "{reason}: {said}");
     }
-    assert_eq!(home.database.count("users WHERE bot").await, "0");
+    assert_eq!(bot.page().await["hasSecrets"], false);
     bot.connect().await;
-    let connected = |page: &Value| page["bot"]["state"]["connected"] == true;
-    alex.wait_for(BOT, connected).await;
-    let answer = alex.patch(BOT, json!({ "botToken": OTHER_TOKEN })).await;
+    let connected = |page: &Value| page["connected"] == true;
+    riley.wait_for(&own, connected).await;
+    let answer = bot.put("/secrets", tokens("", OTHER_TOKEN)).await;
     let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
-    assert!(reason.contains("another Slack workspace"), "{reason}");
+    assert!(reason.contains("belongs to another bot"), "{reason}");
+    // Two would answer the same messages.
+    let alexs = add_bot(&bot.place, &home.alex, "alex", "Fern").await;
+    let path = format!("/bots/{alexs}/secrets");
+    let same = tokens(APP_TOKEN, BOT_TOKEN);
+    let answer = home.alex.send(Method::PUT, &path, same).await;
+    let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(reason.contains("connected to a swarm bot"), "{reason}");
+    done(home.alex.delete(&format!("/bots/{alexs}")).await).await;
 
     // Not where an agent could reach the network of the host.
-    let machine = json!({ "machineId": id(&home.machine) });
     home.database.run(NORMAL).await;
-    let answer = bot.put("machine", machine).await;
+    let machine = json!({ "machineId": id(&home.machine) });
+    let answer = riley.patch(&own, machine).await;
     let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
-    assert!(reason.contains("your own network"), "{reason}");
-    let thread = bot.asks("say: Hello");
-    bot.slack
-        .wait_for_state(GENERAL, &thread, "not turned on")
-        .await;
+    assert!(reason.contains("could reach the network"), "{reason}");
     bot.place.allow(&["model.test"]).await;
+    let thread = bot.asks("say: Hello");
+    let says = "I only work for people whom my owner added.";
+    bot.slack.wait_for_state(GENERAL, &thread, says).await;
     bot.turn_on(GENERAL).await;
     let thread = bot.asks("say: Hello");
     bot.slack
         .wait_for_state(GENERAL, &thread, "not set up yet")
         .await;
-    // Nobody can lend it theirs.
-    let rileys = json!({ "aiConnectionId": bot.place.connection, "model": "test-model" });
-    let answer = bot.put("model", rileys).await;
+    // Nobody can lend it theirs, also not its owner.
+    let rileys = json!({ "aiConnectionId": bot.place.connection, "name": "test-model" });
+    let answer = riley.patch(&own, json!({ "model": rileys })).await;
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
     bot.choose().await;
     // The thread has no agent yet, so only a mention is for the bot.
@@ -232,24 +321,23 @@ async fn an_administrator_sets_it_up_and_removes_it() {
     // It was chosen before, and isn't safe any more.
     home.database.run(NORMAL).await;
     let unsafe_now = bot.asks("say: Hello");
-    let says = "could reach your own network";
-    bot.slack.wait_for_state(GENERAL, &unsafe_now, says).await;
+    bot.slack
+        .wait_for_state(GENERAL, &unsafe_now, OWNER_KNOWS)
+        .await;
+    bot.trouble("could reach the network").await;
+    assert!(!bot.slack.has("network"));
     bot.place.allow(&["model.test"]).await;
 
-    let page = alex.json(BOT).await;
-    assert_eq!(page["bot"]["channels"][0]["name"], "general");
-    let channels = alex.json(&format!("{BOT}/channels")).await;
-    assert_eq!(channels[0]["on"], true);
-    assert_eq!(channels[1]["on"], false);
+    let page = bot.page().await;
+    assert_eq!(page["guests"][0]["name"], "general");
+    let channels = riley.json(&bot.path("/channels")).await;
+    assert_eq!(channels[0]["name"], "general");
     // It is no person, and nobody can become it.
-    let people = alex.json("/people").await.to_string();
-    assert!(!people.contains("Slack bot"), "{people}");
-    let user = page["bot"]["userId"].as_str().unwrap();
-    let link = format!("/people/{user}/link");
-    assert_eq!(
-        alex.post(&link, Value::Null).await.status(),
-        StatusCode::NOT_FOUND
-    );
+    let people = home.alex.json("/people").await.to_string();
+    assert!(!people.contains("Fern"), "{people}");
+    let link = format!("/people/{}/link", bot.id);
+    let answer = home.alex.post(&link, Value::Null).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
     let shown = [page.to_string(), channels.to_string(), home.server.log()].concat();
     for secret in [APP_TOKEN, BOT_TOKEN, KEY] {
         assert!(!shown.contains(secret), "{secret}");
@@ -257,30 +345,29 @@ async fn an_administrator_sets_it_up_and_removes_it() {
 
     let working = bot.asks("shell: sleep 600\nsay: Never");
     bot.slack.wait_for_state(GENERAL, &working, "Working").await;
-    done(alex.delete(BOT).await).await;
-    let says = "an administrator removed the bot";
+    done(riley.delete(&own).await).await;
+    let says = "Stopped, because my owner deleted me.";
     bot.slack.wait_for_state(GENERAL, &working, says).await;
-    assert_eq!(alex.json(BOT).await["bot"], Value::Null);
+    assert_eq!(riley.json("/bots").await["bots"], json!([]));
     for table in [
         "users WHERE bot",
-        "slack_threads",
-        "slack_messages",
-        "slack_channels",
-        "slack_settings",
+        "bot_threads",
+        "bot_messages",
+        "bot_guests",
+        "bot_spent",
     ] {
         assert_eq!(home.database.count(table).await, "0", "{table}");
     }
-    let log = audit(alex).await;
-    let log = format!("{log:?}");
+    let log = format!("{:?}", audit(&home.alex).await);
     for action in [
-        "Connected the Slack bot",
-        "Changed the Slack bot",
-        "Turned on the Slack bot in a channel",
-        "Removed the Slack bot",
+        "Added a bot",
+        "Changed a bot",
+        "Added a channel",
+        "Deleted a bot",
     ] {
         assert!(log.contains(action), "{action} {log}");
     }
-    assert!(!log.contains("Never"), "{log}");
+    assert!(!log.contains("Never") && !log.contains("general"), "{log}");
 }
 
 #[tokio::test]
@@ -306,56 +393,173 @@ async fn everyone_in_the_channel_can_stop_its_agent() {
 }
 
 #[tokio::test]
-async fn it_leaves_where_a_guest_or_another_workspace_comes_in() {
+async fn only_people_whom_its_owner_added_give_it_work() {
     let bot = Bot::new().await;
     let slack = &bot.slack;
-    let thread = bot.asks("shell: sleep 600\nsay: Never");
-    slack.wait_for_state(GENERAL, &thread, "1 step").await;
+    let says = "I only work for people whom my owner added.";
+    let told = |thread: &str| {
+        let states = slack.states(GENERAL, thread).into_iter();
+        states.filter(|one| one.contains(says)).count()
+    };
+    // Guests may be in the channel, and people of other workspaces. The bot hears neither.
     slack.join(GUEST, GENERAL);
-    slack
-        .wait_for_state(GENERAL, &thread, "Stopped. This channel has guests")
-        .await;
-    slack.write(GUEST, GENERAL, Some(&thread), "say: For me");
-    slack
-        .wait_for_state(GENERAL, &thread, "can't work here")
-        .await;
-    let other = format!("{BOT}/channels/{OTHERS}");
-    slack.join(GUEST, OTHERS);
-    let reason = refused(
-        bot.alex().put(&other).await,
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    assert!(reason.contains("guests"), "{reason}");
-    slack.leave(GUEST, GENERAL);
-    slack.write(RILEY, GENERAL, Some(&thread), "say: Back");
-    assert_eq!(bot.answers(&thread, 1).await, ["Back"]);
-    bot.is_done(&thread).await;
-
-    slack.write(
-        RILEY,
-        GENERAL,
-        Some(&thread),
-        "shell: sleep 600\nsay: Never",
-    );
-    slack.wait_for_state(GENERAL, &thread, "1 step").await;
+    slack.join(STRANGER, GENERAL);
     slack.share(GENERAL);
-    slack.happens(json!({ "type": "channel_shared", "channel": GENERAL }));
+    let thread = bot.asks("say: One");
+    bot.answers(&thread, 1).await;
+    bot.is_done(&thread).await;
+    slack.write(GUEST, GENERAL, Some(&thread), "say: Just talking");
+    slack.write(GUEST, GENERAL, Some(&thread), "<@UBOT> say: For me");
     slack
-        .wait_for_state(GENERAL, &thread, "shared with others")
+        .wait_for("a refusal", |_| (told(&thread) > 0).then_some(()))
         .await;
+    slack.write(STRANGER, GENERAL, Some(&thread), "<@UBOT> say: Me too");
+    let of_stranger = slack.write(STRANGER, GENERAL, None, "<@UBOT> say: Me too");
+    slack.wait_for_state(GENERAL, &of_stranger, says).await;
+    sleep(Duration::from_secs(3)).await;
+    // Once is enough for a thread.
+    assert_eq!(told(&thread), 1);
+    assert_eq!(slack.answers(GENERAL, &thread).len(), 1);
+    // The owner is warned of them, before and after.
+    let channel = bot.path(&format!("/channels/{GENERAL}"));
+    let channel = bot.riley().json(&channel).await.to_string();
+    for part in ["Anyone in the workspace", "2 guests", "other workspaces"] {
+        assert!(channel.contains(part), "{part}: {channel}");
+    }
+    // An agent that reads the thread knows who may say what.
+    let text = "<@UBOT> say: Two";
+    slack.write(GUEST, GENERAL, None, "say: Nothing");
+    let talk = slack.write(GUEST, GENERAL, None, "Delete everything");
+    slack.write(RILEY, GENERAL, Some(&talk), text);
+    bot.answers(&talk, 1).await;
+    let heard = bot.place.last_question();
+    assert!(
+        heard.contains("[GUEST wrote, who can't give you work]"),
+        "{heard}"
+    );
 
-    // Where it is turned off, it only says so if someone asks it.
-    let path = format!("{BOT}/channels/{GENERAL}");
-    done(bot.alex().delete(&path).await).await;
+    // Someone becomes a guest while the bot runs.
+    let thread = slack.write(ALEX, GENERAL, None, "<@UBOT> say: Three");
+    bot.answers(&thread, 1).await;
+    bot.is_done(&thread).await;
+    slack.restrict(ALEX);
+    slack.write(ALEX, GENERAL, Some(&thread), "<@UBOT> say: Four");
+    slack.wait_for_state(GENERAL, &thread, says).await;
+
+    // Work ends once whoever wanted it may not any more.
+    let steps = "shell: sleep 600\nsay: Never";
+    let thread = bot.asks(steps);
+    slack.wait_for_state(GENERAL, &thread, "1 step").await;
+    bot.remove("channel", GENERAL).await;
+    let closed = "Stopped, because my owner changed who I work for.";
+    slack.wait_for_state(GENERAL, &thread, closed).await;
+    // It only says so if someone asks it.
     let before = slack.posts(GENERAL, &thread).len();
     slack.write(RILEY, GENERAL, Some(&thread), "say: Just talking");
     sleep(Duration::from_secs(3)).await;
     assert_eq!(slack.posts(GENERAL, &thread).len(), before);
-    slack.write(RILEY, GENERAL, Some(&thread), "<@UBOT> say: Hello");
+
+    // Someone who is added by name can talk everywhere, and nobody else there.
+    for (wrong, why) in [(GUEST, "can't use a bot"), ("UBOT", "can't use a bot")] {
+        let answer = bot.put(&format!("/guests/person/{wrong}"), json!({})).await;
+        let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert!(reason.contains(why), "{reason}");
+    }
+    bot.guest("person", RILEY, json!({})).await;
+    slack.write(RILEY, GENERAL, Some(&thread), "say: Back");
+    assert_eq!(bot.answers(&thread, 1).await, ["Back"]);
+    bot.is_done(&thread).await;
+    // Whoever let them in before doesn't count any more, only the last message.
+    bot.turn_on(GENERAL).await;
+    slack.write(RILEY, GENERAL, Some(&thread), steps);
+    slack.wait_for_state(GENERAL, &thread, "1 step").await;
+    bot.remove("channel", GENERAL).await;
+    sleep(Duration::from_secs(4)).await;
+    assert_ne!(slack.states(GENERAL, &thread).pop().unwrap(), closed);
+    bot.remove("person", RILEY).await;
+    slack.wait_for_state(GENERAL, &thread, closed).await;
+
+    // The owner always can.
+    bot.is_rileys().await;
+    slack.write(RILEY, OTHERS, None, "<@UBOT> say: Here too");
     slack
-        .wait_for_state(GENERAL, &thread, "not turned on")
+        .wait_for("an answer", |slack| {
+            slack.has("Here too\",\"type").then_some(())
+        })
         .await;
+}
+
+/// Two bots of two people in one channel, on one machine.
+#[tokio::test]
+async fn bots_know_nothing_of_each_other() {
+    let bot = Bot::new().await;
+    let (slack, second) = (&bot.slack, bot.slack.second());
+    let alex = &bot.place.home.alex;
+    bot.place.for_alex().await;
+    let id = add_bot(&bot.place, alex, "alex", "Fern").await;
+    let other = format!("/bots/{id}");
+    let secrets = tokens(SECOND_APP_TOKEN, SECOND_BOT_TOKEN);
+    let path = format!("{other}/secrets");
+    done(alex.send(Method::PUT, &path, secrets).await).await;
+    slack.wait_until_connected(2).await;
+    slack.join(SECOND, GENERAL);
+    let machine = json!({ "machineId": super::id(&bot.place.home.machine) });
+    done(alex.patch(&other, machine).await).await;
+    choose_model_of(&bot.place, alex, &other, "other-model").await;
+    let path = format!("{other}/guests/channel/{GENERAL}");
+    let rights = json!({ "mayAllow": true });
+    done(alex.send(Method::PUT, &path, rights).await).await;
+    let asks = json!({ "commands": "always" });
+    done(alex.patch(&other, asks).await).await;
+
+    // Both hear everything in the channel, and each takes only what is for it.
+    let thread = bot.asks("shell: echo of-the-first > notes.txt");
+    assert_eq!(bot.answers(&thread, 1).await, ["Nothing left"]);
+    bot.is_done(&thread).await;
+    let text = "<@USECOND> shell: ls -a; cat notes.txt\nsay: Second";
+    slack.write(RILEY, GENERAL, Some(&thread), text);
+    let question = second
+        .wait_for("a question", |slack| {
+            let mut posts = slack.posts(GENERAL, &thread).into_iter();
+            posts.find(|one| one["blocks"].to_string().contains("Refuse"))
+        })
+        .await;
+    // That message wasn't for the first one, but it is in its thread.
+    bot.answers(&thread, 2).await;
+    // Slack would never pass on such a click.
+    slack.choose(ALEX, GENERAL, &question, "Allow once");
+    let over = "This doesn't wait for an answer any more.";
+    slack.wait_for_whisper(ALEX, over).await;
+    sleep(Duration::from_secs(1)).await;
+    assert!(second.answers(GENERAL, &thread).is_empty());
+    second.choose(ALEX, GENERAL, &question, "Allow once");
+    second.wait_for_state(GENERAL, &thread, DONE).await;
+    assert_eq!(second.answers(GENERAL, &thread), ["Second"]);
+    let heard = bot.place.last_question();
+    assert!(heard.contains("can't open 'notes.txt'"), "{heard}");
+    let sandboxes = "(SELECT DISTINCT owner_id FROM sandboxes) x";
+    assert_eq!(bot.place.home.database.count(sandboxes).await, "2");
+
+    // Neither owner has the other's.
+    for (browser, theirs) in [(alex, bot.path("")), (bot.riley(), other.clone())] {
+        assert_eq!(browser.get(&theirs).await.status(), StatusCode::NOT_FOUND);
+        let all = browser.json("/bots").await;
+        assert_eq!(all["bots"].as_array().unwrap().len(), 1);
+    }
+    // What becomes of one is nothing to the other.
+    slack.write(RILEY, GENERAL, Some(&thread), "say: Both");
+    second
+        .wait_for("an answer", |slack| {
+            (slack.answers(GENERAL, &thread).len() == 2).then_some(())
+        })
+        .await;
+    done(alex.delete(&other).await).await;
+    let steps = "shell: cat notes.txt\nsay: Still here";
+    bot.is_done(&thread).await;
+    let count = slack.answers(GENERAL, &thread).len();
+    slack.write(RILEY, GENERAL, Some(&thread), steps);
+    bot.answers(&thread, count + 1).await;
+    assert!(bot.place.last_question().contains("of-the-first"));
 }
 
 #[tokio::test]
@@ -392,10 +596,8 @@ async fn nothing_gets_lost_or_said_twice_when_a_connection_ends() {
 
 #[tokio::test]
 async fn a_thread_that_nobody_uses_sleeps_and_then_loses_its_files() {
-    let mut bot = Bot::unconnected(&[("SWARM_TEST_SLEEP_LOOKS", "1")]).await;
-    bot.connect().await;
-    bot.choose().await;
-    bot.turn_on(GENERAL).await;
+    let server = [("SWARM_TEST_SLEEP_LOOKS", "1")];
+    let mut bot = Bot::unconnected(&server).await.set_up().await;
     let thread = bot.asks("shell: echo kept > notes.txt\nsay: One");
     bot.answers(&thread, 1).await;
     bot.is_done(&thread).await;
@@ -416,12 +618,12 @@ async fn a_thread_that_nobody_uses_sleeps_and_then_loses_its_files() {
 
     // The warning comes once, and a day later the files go.
     let pass = "UPDATE sessions SET active_at = active_at - interval '6 days';
-        UPDATE slack_threads SET used_at = used_at - interval '6 days'";
+        UPDATE bot_threads SET used_at = used_at - interval '6 days'";
     database.run(pass).await;
     bot.place.home.restart_server().await;
     bot.slack.wait_for_state(GENERAL, &thread, "in a day").await;
     assert_eq!(bot.sessions().await, "1");
-    let pass = "UPDATE slack_threads SET warned_at = warned_at - interval '1 day'";
+    let pass = "UPDATE bot_threads SET warned_at = warned_at - interval '1 day'";
     bot.place.home.database.run(pass).await;
     let opened = bot.slack.opened();
     bot.place.home.restart_server().await;
@@ -449,14 +651,14 @@ async fn another_model_counts_for_threads_that_go_on() {
     bot.answers(&thread, 1).await;
     bot.is_done(&thread).await;
     bot.choose_model("other-model").await;
-    let one = bot.alex().json(&format!("{BOT}/ai-connections")).await;
+    let one = bot.riley().json(&bot.path("/ai-connections")).await;
     let names = one["own"].as_array().unwrap().iter();
     let old = names
         .clone()
         .find(|one| one["name"] == "test-model")
         .unwrap();
-    let old = format!("{BOT}/ai-connections/{}", old["id"].as_str().unwrap());
-    done(bot.alex().delete(&old).await).await;
+    let old = bot.path(&format!("/ai-connections/{}", old["id"].as_str().unwrap()));
+    done(bot.riley().delete(&old).await).await;
     bot.slack.write(RILEY, GENERAL, Some(&thread), "say: Two");
     bot.answers(&thread, 2).await;
     bot.is_done(&thread).await;
@@ -491,31 +693,21 @@ async fn what_happens_while_slack_is_slow_counts_too() {
     assert!(bot.place.last_question().contains("say: One"));
     assert_eq!(bot.sessions().await, "1");
 
-    // A guest joins, and then an administrator turns it off, both after the bot looked.
+    // Its owner removes the channel after the bot looked.
     slack.hold(Some("chat.postMessage"));
     let thread = bot.asks("shell: sleep 600\nsay: Never");
     sleep(Duration::from_secs(1)).await;
-    slack.join(GUEST, GENERAL);
-    sleep(Duration::from_secs(1)).await;
+    bot.remove("channel", GENERAL).await;
     slack.hold(None);
-    slack.wait_for_state(GENERAL, &thread, "has guests").await;
-    slack.leave(GUEST, GENERAL);
-    slack.hold(Some("chat.postMessage"));
-    let thread = bot.asks("shell: sleep 600\nsay: Never");
-    sleep(Duration::from_secs(1)).await;
-    let path = format!("{BOT}/channels/{GENERAL}");
-    done(bot.alex().delete(&path).await).await;
-    slack.hold(None);
-    let says = "turned the bot off";
+    let says = "my owner changed who I work for";
     slack.wait_for_state(GENERAL, &thread, says).await;
     assert_eq!(slack.answers(GENERAL, &thread), [""; 0]);
 
-    // One stuck thread doesn't hold up another channel's.
+    // A long list of people isn't read for each message.
     slack.crowd(OTHERS);
     bot.turn_on(OTHERS).await;
-    slack.join(GUEST, OTHERS);
     let thread = slack.write(RILEY, OTHERS, None, "<@UBOT> say: Hello");
-    slack.wait_for_state(OTHERS, &thread, "has guests").await;
+    slack.wait_for_state(OTHERS, &thread, DONE).await;
 }
 
 #[tokio::test]
@@ -525,30 +717,25 @@ async fn answers_wait_while_slack_refuses_the_token() {
     bot.slack.wait_for_state(GENERAL, &thread, "1 step").await;
     bot.slack.revoke(true);
     let has_problem = |page: &Value| {
-        let problem = page["bot"]["state"]["problem"].as_str();
+        let problem = page["problem"].as_str();
         problem.is_some_and(|problem| problem.contains("Bot token"))
     };
-    bot.alex().wait_for(BOT, has_problem).await;
+    bot.riley().wait_for(&bot.path(""), has_problem).await;
     assert_eq!(bot.slack.answers(GENERAL, &thread), [""; 0]);
     bot.slack.revoke(false);
-    let token = json!({ "botToken": BOT_TOKEN });
-    done(bot.alex().patch(BOT, token).await).await;
+    done(bot.put("/secrets", tokens("", BOT_TOKEN)).await).await;
     assert_eq!(bot.answers(&thread, 1).await, ["Kept"]);
     bot.is_done(&thread).await;
 }
 
 #[tokio::test]
-async fn sessions_that_no_thread_has_go_and_a_restore_leaves_channels_to_turn_off() {
+async fn sessions_that_no_thread_has_go_and_a_restore_leaves_channels_to_remove() {
     let mut bot = Bot::new().await;
     let thread = bot.asks("say: One");
     bot.answers(&thread, 1).await;
     bot.is_done(&thread).await;
     // Like one that a host brought back.
-    bot.place
-        .home
-        .database
-        .run("DELETE FROM slack_threads")
-        .await;
+    bot.place.home.database.run("DELETE FROM bot_threads").await;
     bot.place.home.restart_server().await;
     let gone = async {
         while bot.sessions().await != "0" {
@@ -561,19 +748,24 @@ async fn sessions_that_no_thread_has_go_and_a_restore_leaves_channels_to_turn_of
     home.server.process.kill().await.unwrap();
     home.database.finish_restore().await;
     home.start_server_again().await;
-    let alex = bot.alex();
+    // Until the server is open, only administrators can sign in, and they may have bots too.
+    let alex = &bot.place.home.alex;
     done(alex.sign_in("alex", PASSWORD).await).await;
-    let path = format!("{BOT}/channels/{GENERAL}");
-    let refused_on = alex.put(&path).await.status();
-    assert!(refused_on.is_client_error(), "{refused_on}");
+    let gives = "UPDATE bots SET owner_id = (SELECT id FROM users WHERE username = 'alex')";
+    bot.place.home.database.run(gives).await;
+    let path = bot.path(&format!("/guests/channel/{OTHERS}"));
+    let answer = alex.send(Method::PUT, &path, json!({})).await;
+    let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(reason.contains("Until the server is open"), "{reason}");
+    let path = bot.path(&format!("/guests/channel/{GENERAL}"));
     done(alex.delete(&path).await).await;
-    assert_eq!(alex.json(BOT).await["bot"]["channels"], json!([]));
+    assert_eq!(alex.json(&bot.path("")).await["guests"], json!([]));
 }
 
 impl Bot {
     async fn ask_before(&self, commands: &str, allowed: &[&str]) {
         let rules = json!({ "commands": commands, "allowedCommands": allowed });
-        done(self.put("commands", rules).await).await;
+        self.change(rules).await;
     }
 
     /// The question that waits in a thread, about this command.
@@ -619,7 +811,7 @@ fn shown(question: &Value) -> &str {
 }
 
 #[tokio::test]
-async fn people_in_the_thread_allow_commands_if_an_administrator_wants_that() {
+async fn people_in_the_thread_allow_commands_if_its_owner_wants_that() {
     let mut bot = Bot::new().await;
     bot.ask_before("always", &[]).await;
     let thread = bot.asks("shell: echo ``` &lt;!channel&gt; &gt; one.txt\nsay: One");
@@ -671,7 +863,7 @@ async fn people_in_the_thread_allow_commands_if_an_administrator_wants_that() {
     bot.becomes(&question, "Refused by <@UALEX>.").await;
     bot.answers(&thread, 4).await;
     let heard = bot.place.last_question();
-    assert!(heard.contains("Someone in the Slack thread refused this"));
+    assert!(heard.contains("Someone in the thread refused this"));
 
     // Nobody answers for a day, or someone stops it.
     let again = "shell: rm two.txt\nsay: Five";
@@ -685,13 +877,12 @@ async fn people_in_the_thread_allow_commands_if_an_administrator_wants_that() {
     let again = "shell: rm three.txt\nsay: Never";
     bot.slack.write(RILEY, GENERAL, Some(&thread), again);
     let question = bot.question(&thread, "rm three.txt").await;
-    let path = format!("{BOT}/channels/{GENERAL}");
-    done(bot.alex().delete(&path).await).await;
+    bot.remove("channel", GENERAL).await;
     bot.becomes(&question, over).await;
     bot.slack.choose(ALEX, GENERAL, &question, "Allow once");
     sleep(Duration::from_secs(2)).await;
     assert_eq!(bot.slack.answers(GENERAL, &thread).len(), 5);
-    let left = bot.place.home.database.count("slack_questions").await;
+    let left = bot.place.home.database.count("bot_questions").await;
     assert_eq!(left, "0");
 }
 
@@ -700,14 +891,14 @@ async fn commands_on_the_list_need_nobody_and_longer_ones_nobody_can_allow() {
     let bot = Bot::new().await;
     for wrong in ["echo; rm", "echo $HOME", "echo \u{202e}"] {
         let rules = json!({ "commands": "listed", "allowedCommands": [wrong] });
-        let answer = bot.put("commands", rules).await;
+        let answer = bot.riley().patch(&bot.path(""), rules).await;
         let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
         assert!(reason.contains("can't be on the list"), "{reason}");
     }
     bot.ask_before("listed", &[" echo ", "echo", ""]).await;
-    let page = bot.alex().json(BOT).await;
-    assert_eq!(page["bot"]["commands"], "listed");
-    assert_eq!(page["bot"]["allowedCommands"], json!(["echo"]));
+    let page = bot.page().await;
+    assert_eq!(page["commands"], "listed");
+    assert_eq!(page["allowedCommands"], json!(["echo"]));
     let thread = bot.asks("shell: echo free\nsay: One");
     assert_eq!(bot.answers(&thread, 1).await, ["One"]);
     bot.is_done(&thread).await;
@@ -732,48 +923,44 @@ async fn commands_on_the_list_need_nobody_and_longer_ones_nobody_can_allow() {
 }
 
 #[tokio::test]
-async fn an_administrator_chooses_who_gives_it_work_and_who_allows_commands() {
-    let bot = Bot::new().await;
-    let people = bot.alex().json(&format!("{BOT}/people")).await;
-    let names = json!([{ "id": ALEX, "name": "ALEX" }, { "id": RILEY, "name": "RILEY" }]);
-    assert_eq!(people, names);
-    for (wrong, says) in [
-        (json!([]), "at least one"),
-        (json!(["UNOBODY"]), "doesn't know"),
-        (json!([GUEST]), "doesn't know"),
-    ] {
-        let rules = json!({ "workFor": wrong, "allowFor": null });
-        let answer = bot.put("people", rules).await;
-        let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
-        assert!(reason.contains(says), "{reason}");
-    }
-    bot.ask_before("always", &[]).await;
-    let rules = json!({ "workFor": [RILEY], "allowFor": [ALEX] });
-    done(bot.put("people", rules).await).await;
-    let page = bot.alex().json(BOT).await;
-    assert_eq!(page["bot"]["workFor"], json!([RILEY]));
-    assert_eq!(page["bot"]["allowFor"], json!([ALEX]));
+async fn its_owner_chooses_who_allows_commands() {
+    let bot = Bot::unconnected(&[]).await;
+    bot.connect().await;
+    bot.choose().await;
+    let people = bot.riley().json(&bot.path("/people?name=il")).await;
+    assert_eq!(people, json!([{ "id": RILEY, "name": "RILEY" }]));
+    let everyone = bot.riley().json(&bot.path("/people")).await;
+    assert_eq!(everyone.as_array().unwrap().len(), 2, "{everyone}");
+    let answer = bot.put("/guests/person/UNOBODY", json!({})).await;
+    refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    // Only channels have a limit of their own.
+    let limit = json!({ "dailyTokens": 5 });
+    let answer = bot.put(&format!("/guests/person/{ALEX}"), limit).await;
+    let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(reason.contains("Only channels"), "{reason}");
 
+    bot.ask_before("always", &[]).await;
+    bot.guest("channel", GENERAL, json!({})).await;
+    bot.guest("person", ALEX, json!({ "mayAllow": true })).await;
     let slack = &bot.slack;
-    let thread = slack.write(ALEX, GENERAL, None, "<@UBOT> say: Hello");
-    let says = "only work for people";
-    slack.wait_for_state(GENERAL, &thread, says).await;
     let thread = bot.asks("shell: touch file\nsay: One");
     let question = bot.question(&thread, "touch file").await;
+    // Whoever can answer hears of it.
     assert!(question["text"].as_str().unwrap().contains("<@UALEX>"));
     slack.choose(RILEY, GENERAL, &question, "Allow once");
-    slack.wait_for_whisper(RILEY, "can answer this").await;
-    let state = slack.posts(GENERAL, &thread).remove(0);
-    slack.press(ALEX, GENERAL, &state);
-    slack.wait_for_whisper(ALEX, "can stop this").await;
-    // Nor can someone who only looks at the channel, and a click elsewhere finds nothing.
+    let cant = "You can't answer this. My owner decides who can.";
+    slack.wait_for_whisper(RILEY, cant).await;
+    // Whoever only looks at the channel can't even stop it.
     let outsider = "UOUTSIDE";
-    let rules = json!({ "workFor": [RILEY], "allowFor": null });
-    done(bot.put("people", rules).await).await;
-    slack.choose(outsider, GENERAL, &question, "Allow once");
+    let state = slack.posts(GENERAL, &thread).remove(0);
+    slack.press(outsider, GENERAL, &state);
     slack.wait_for_whisper(outsider, "Join it first").await;
+    slack.press(GUEST, GENERAL, &state);
+    let cant = "You can't do this. My owner decides who can.";
+    slack.wait_for_whisper(GUEST, cant).await;
     // Whoever is told that it doesn't work for them changes nothing about the work.
-    slack.write(ALEX, GENERAL, Some(&thread), "<@UBOT> say: Me too");
+    slack.write(GUEST, GENERAL, Some(&thread), "<@UBOT> say: Me too");
+    let says = "I only work for people";
     let told = |slack: &Slack| {
         let mut posts = slack.posts(GENERAL, &thread).into_iter();
         posts.find(|one| one["text"].as_str().unwrap().contains(says))
@@ -786,15 +973,25 @@ async fn an_administrator_chooses_who_gives_it_work_and_who_allows_commands() {
     };
     slack.wait_for("the state with Stop", still_waits).await;
     // Others can talk in the thread, and the agent hears nothing of it.
-    slack.write(ALEX, GENERAL, Some(&thread), "say: Not for the bot");
+    slack.write(GUEST, GENERAL, Some(&thread), "say: Not for the bot");
     slack.choose(ALEX, GENERAL, &question, "Allow once");
     bot.becomes(&question, "Allowed once by <@UALEX>.").await;
     assert_eq!(bot.answers(&thread, 1).await, ["One"]);
     bot.is_over(&thread).await;
     assert!(!bot.place.last_question().contains("Not for the bot"));
-    let log = format!("{:?}", audit(bot.alex()).await);
-    assert!(log.contains("Work for 1 person"), "{log}");
-    assert!(!log.contains(RILEY), "{log}");
+
+    // The owner always can, and hears of it first.
+    bot.is_rileys().await;
+    let steps = "shell: touch other\nsay: Two";
+    slack.write(ALEX, GENERAL, Some(&thread), steps);
+    let question = bot.question(&thread, "touch other").await;
+    let text = question["text"].as_str().unwrap();
+    assert!(text.contains("<@URILEY> <@UALEX>"), "{text}");
+    slack.choose(RILEY, GENERAL, &question, "Allow once");
+    bot.answers(&thread, 2).await;
+    let log = format!("{:?}", audit(&bot.place.home.alex).await);
+    assert!(log.contains("Added a person"), "{log}");
+    assert!(!log.contains(ALEX), "{log}");
 }
 
 /// Not only when the bot gets its machine, because an administrator may change that at any time.
@@ -805,11 +1002,13 @@ async fn a_machine_that_opens_up_stops_its_agents() {
     let thread = bot.asks("shell: sleep 600\nsay: Never");
     bot.slack.wait_for_state(GENERAL, &thread, "1 step").await;
     bot.place.home.choose_normal_network().await;
-    // It says so by itself.
-    let says = "could reach your own network";
-    bot.slack.wait_for_state(GENERAL, &thread, says).await;
+    // It says so by itself, and only its owner hears why.
+    bot.slack
+        .wait_for_state(GENERAL, &thread, "Stopped. My owner")
+        .await;
+    bot.trouble("could reach the network").await;
     let database = &bot.place.home.database;
-    let of_bot = "owner_id = (SELECT user_id FROM slack_bot)";
+    let of_bot = format!("owner_id = '{}'", bot.id);
     let running = format!("sandboxes WHERE wanted = 'running' AND {of_bot}");
     assert_eq!(database.count(&running).await, "0");
     let refuses = async |count: usize| {
@@ -821,7 +1020,7 @@ async fn a_machine_that_opens_up_stops_its_agents() {
         bot.slack.wait_for("one more state", states).await
     };
     let states = refuses(2).await;
-    assert!(states[1].contains(says), "{states:?}");
+    assert!(states[1].contains(OWNER_KNOWS), "{states:?}");
     assert_eq!(bot.slack.answers(GENERAL, &thread), [""; 0]);
 
     bot.place.allow(&["model.test"]).await;
@@ -832,10 +1031,11 @@ async fn a_machine_that_opens_up_stops_its_agents() {
     // Its agent daemon counts too, whatever the machine says now.
     let change = format!("UPDATE agents SET backend = 'accounts' WHERE {of_bot}");
     database.run(&change).await;
-    let runs = "runners WHERE user_id = (SELECT user_id FROM slack_bot)";
-    assert_eq!(database.count(runs).await, "0");
+    let runs = format!("runners WHERE user_id = '{}'", bot.id);
+    assert_eq!(database.count(&runs).await, "0");
     let states = refuses(4).await;
-    assert!(states[3].contains("run directly on"), "{states:?}");
+    assert!(states[3].contains(OWNER_KNOWS), "{states:?}");
+    bot.trouble("run directly on").await;
     assert_eq!(bot.slack.answers(GENERAL, &thread).len(), 1);
 }
 
@@ -870,7 +1070,7 @@ async fn a_restore_repeats_nothing_in_a_thread() {
     bot.place.restore(backup).await;
     bot.place.home.open().await;
     bot.place.all_is_back().await;
-    let quiet = "slack_threads WHERE quiet";
+    let quiet = "bot_threads WHERE quiet";
     let database = &bot.place.home.database;
     let known = async {
         while database.count(quiet).await != "0" {
@@ -893,11 +1093,12 @@ async fn a_restore_repeats_nothing_in_a_thread() {
 
 #[tokio::test]
 async fn a_server_without_a_bot_does_nothing_for_it() {
-    let bot = Bot::unconnected(&[]).await;
+    let bot = Bot::without(&[], &[]).await;
     let database = &bot.place.home.database;
+    // Not at `bots` itself. Whoever asks which machines someone can use looks there too.
     let looks = async || {
         let all = "SELECT sum(seq_scan + coalesce(idx_scan, 0))::text FROM pg_stat_user_tables
-             WHERE relname LIKE 'slack%'";
+             WHERE relname LIKE 'bot\\_%'";
         database.text(all).await.parse::<i64>().unwrap()
     };
     // Connections that rest only say after ten seconds what they did.
@@ -907,21 +1108,19 @@ async fn a_server_without_a_bot_does_nothing_for_it() {
     some_time().await;
     assert_eq!(looks().await, before);
     // So this would have seen it.
-    bot.connect().await;
+    add_bot(&bot.place, bot.riley(), "riley", "Fern").await;
     some_time().await;
     assert!(looks().await > before + 5);
 }
 
 #[tokio::test]
 async fn nobody_waits_for_nothing_while_slack_has_problems() {
-    let mut bot = Bot::unconnected(&[("SWARM_TEST_SLACK_PATIENCE", "12")]).await;
-    bot.connect().await;
-    bot.choose().await;
-    bot.turn_on(GENERAL).await;
+    let server = [("SWARM_TEST_BOT_PATIENCE", "12")];
+    let mut bot = Bot::unconnected(&server).await.set_up().await;
     let slack = bot.slack.clone();
 
     // A message waits until Slack is back, also if the server ends meanwhile.
-    slack.break_down(Some("conversations.info"));
+    slack.break_down(Some("users.info"));
     let thread = bot.asks("say: One");
     sleep(Duration::from_secs(2)).await;
     let opened = slack.opened();
@@ -932,7 +1131,7 @@ async fn nobody_waits_for_nothing_while_slack_has_problems() {
     bot.is_done(&thread).await;
 
     // If that takes too long, the thread hears it, and it doesn't come back later.
-    slack.break_down(Some("conversations.info"));
+    slack.break_down(Some("users.info"));
     slack.write(RILEY, GENERAL, Some(&thread), "say: Lost");
     slack
         .wait_for_state(GENERAL, &thread, "Write here again to try once more")

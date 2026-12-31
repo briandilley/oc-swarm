@@ -28,8 +28,6 @@ import type {
   Protocol,
   Session,
   SharedModel,
-  SlackBotPage,
-  SlackChannel,
   Status,
 } from "../src/api.ts"
 import type { Listening, Opened, Previews } from "../src/pages/ports.tsx"
@@ -641,59 +639,8 @@ export const twoComputers: Record<string, unknown> = {
   "GET /machines": machines.map((one) => (one.id === GARAGE ? one : { ...one, computer: TOWER })),
   "GET /claude-plans": claudePlans.map((plan) => ({ ...plan, machines: onTower.map(({ id, name }) => ({ id, name })) })),
 }
-const BOT_KEY = id(200)
-const GENERAL = { id: "C0GREEN", name: "greenhouse" }
-const slackBot: SlackBotPage = {
-  manifest: {},
-  machines: [{ id: id(201), name: "For the Slack bot", problem: null }],
-  bot: {
-    userId: id(202),
-    teamName: "Greenhouse team",
-    hasTokens: true,
-    machineId: id(201),
-    machineProblem: null,
-    aiConnectionId: BOT_KEY,
-    model: "mistral-large-latest",
-    commands: "listed",
-    allowedCommands: ["npm test", "npm run build"],
-    workFor: null,
-    allowFor: ["U0RILEY"],
-    state: { connected: true, problem: null },
-    channels: [
-      {
-        ...GENERAL,
-        repositories: ["shop", "sensors", "website"].map((name, at) => ({ id: at + 1, name: `greenhouse-team/${name}`, private: true })),
-        chosen: { settings: null, aiConnectionId: null, model: "", tokens: 412_300 },
-      },
-    ],
-    code: "pull_requests",
-    dailyTokens: 2_000_000,
-    github: {
-      name: "swarm-bot-4f21c8",
-      owner: "greenhouse-team",
-      hasKey: true,
-      chooseAt: "https://github.com/apps/swarm-bot-4f21c8/installations/new",
-      deleteAt: "https://github.com/organizations/greenhouse-team/settings/apps/swarm-bot-4f21c8/advanced",
-    },
-  },
-}
-const slackChannels: SlackChannel[] = [
-  { ...GENERAL, on: true, problem: null },
-  { id: "C0SENSOR", name: "sensors", on: false, problem: null },
-]
 
 export const alex: Record<string, unknown> = {
   ...both,
   "GET /status": status("alex", true),
-  "GET /slack-bot": slackBot,
-  "GET /slack-bot/channels": slackChannels,
-  "GET /slack-bot/people": [
-    { id: "U0ALEX", name: "Alex" },
-    { id: "U0RILEY", name: "Riley" },
-  ],
-  "GET /slack-bot/ai-connections": {
-    own: [{ id: BOT_KEY, name: "Key for Slack", provider: "compatible", address: "https://api.mistral.ai/v1", hasKey: true, device: null, createdAt: ago(3 * DAY) }],
-    shared: null,
-  } satisfies { own: AiConnection[]; shared: AgentModels | null },
-  [`GET /slack-bot/ai-connections/${BOT_KEY}/models`]: [{ id: "mistral-large-latest", name: "Mistral Large" }],
 }

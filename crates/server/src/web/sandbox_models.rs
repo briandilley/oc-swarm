@@ -1,6 +1,5 @@
-//! Where programs in sandboxes use shared models, with the plain protocol of each. For the bot in Slack,
-//! `git` uses the same address. They need no
-//! key: the worker says which sandbox asks, and its owner's models are the ones that count.
+//! Where programs in sandboxes use shared models, with the plain protocol of each. For bots, `git` uses the
+//! same address. They need no key: the worker says which sandbox asks, and its owner's models are the ones that count.
 
 use axum::{
     Json, Router,
@@ -38,13 +37,13 @@ use super::{
     model_requests::{body, receive},
 };
 use crate::{
+    bots::Bots,
     git::GitConnections,
     model_request::Refusal,
     model_server::{MARK, Protocol},
     model_use::{self, By, NOT_RUNNING, Part, Parts, Through},
     models::{Models, UsableModel},
     sandboxes::Sandboxes,
-    slack::SlackBot,
 };
 
 /// How long a program may take to say what it wants.
@@ -65,7 +64,7 @@ const OTHER_NAME: &str =
 pub struct From {
     pub models: Models,
     pub sandboxes: Sandboxes,
-    pub slack: SlackBot,
+    pub bots: Bots,
     pub sandbox: Uuid,
     pub host: Uuid,
 }
@@ -188,7 +187,7 @@ fn from_elsewhere(headers: &HeaderMap) -> Option<&'static str> {
     (!all(header::HOST, &to_here)).then_some(OTHER_NAME)
 }
 
-/// For repositories that a thread in Slack has opened.
+/// For repositories that a thread of a bot has opened.
 async fn git(
     State(from): State<From>,
     Path((owner, name, action)): Path<(String, String, String)>,
@@ -196,7 +195,7 @@ async fn git(
 ) -> Response {
     let repository = format!("{owner}/{name}");
     let answer = from
-        .slack
+        .bots
         .answer_git(from.host, from.sandbox, &repository, &action, request);
     answer.await
 }

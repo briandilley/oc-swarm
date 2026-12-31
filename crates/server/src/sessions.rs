@@ -130,7 +130,7 @@ pub struct Waiting {
 }
 
 /// What the person decided about something the agent asked.
-#[derive(Clone, Copy, serde::Deserialize, serde::Serialize, sqlx::Type)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum Answer {
@@ -1258,7 +1258,7 @@ impl Sessions {
     }
 }
 
-/// Whether this is the bot in Slack.
+/// Whether this is someone's bot.
 async fn is_bot(from: impl PgExecutor<'_>, user: Uuid) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND bot)")
         .bind(user)
