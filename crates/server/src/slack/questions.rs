@@ -29,7 +29,7 @@ pub enum Commands {
 }
 
 /// Who may do what, and which commands ask. `None` for people is everyone in the channel.
-#[derive(Clone, Debug, sqlx::FromRow, Serialize)]
+#[derive(Clone, Debug, Deserialize, sqlx::FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Rules {
     pub commands: Commands,
@@ -92,6 +92,55 @@ fn is_listed(input: &Value, list: &[String]) -> bool {
         })
 }
 
+/// The commands of a list without what is there twice. Otherwise says what is wrong.
+pub(super) fn checked_commands(list: &[String]) -> Result<Vec<String>, String> {
+    let mut listed: Vec<String> = Vec::new();
+    for one in list.iter().map(|one| one.trim()) {
+        if one.is_empty() || listed.iter().any(|other| other == one) {
+            continue;
+        }
+        if one.chars().count() > LONGEST_COMMAND {
+            return Err("One of these commands is too long.".into());
+        }
+        if one.contains(SIGNS) || text::visible(one) != one {
+            return Err(format!(
+                "\"{}\" can't be on the list. Commands there can't have any of \
+                 ; & | < > $ ` ( ) \\",
+                text::visible(one)
+            ));
+        }
+        listed.push(one.into());
+    }
+    if listed.len() > MOST_LISTED {
+        return Err(format!("Enter at most {MOST_LISTED} commands."));
+    }
+    Ok(listed)
+}
+
+pub(super) fn commands_in_words(commands: Commands) -> &'static str {
+    match commands {
+        Commands::Always => "Always ask before commands",
+        Commands::Listed => "Ask before commands outside a list",
+        Commands::Never => "Never ask before commands",
+    }
+}
+
+pub(super) fn people_in_words(
+    work_for: &Option<Vec<String>>,
+    allow_for: &Option<Vec<String>>,
+) -> String {
+    let count = |list: &Option<Vec<String>>| match list.as_ref().map(Vec::len) {
+        None => "everyone in the channel".to_owned(),
+        Some(1) => "1 person".into(),
+        Some(count) => format!("{count} people"),
+    };
+    format!(
+        "Work for {}, commands allowed by {}",
+        count(work_for),
+        count(allow_for)
+    )
+}
+
 impl Rules {
     fn decide(&self, one: &Unanswered) -> Decision {
         let Some(entry) = one.entry.as_ref().filter(|_| !one.is_special) else {
@@ -119,10 +168,22 @@ impl Rules {
 }
 
 impl SlackBot {
+    /// Those of the bot, for channels without own ones.
     pub(super) async fn rules(&self) -> sqlx::Result<Option<Rules>> {
         sqlx::query_as("SELECT commands, allowed_commands, work_for, allow_for FROM slack_bot")
             .fetch_optional(&self.pool)
             .await
+    }
+
+    /// What counts in a channel, if the bot is on there.
+    pub(super) async fn rules_in(&self, channel: &str) -> sqlx::Result<Option<Rules>> {
+        sqlx::query_as(
+            "SELECT commands, allowed_commands, work_for, allow_for FROM slack_rules
+             WHERE channel = $1",
+        )
+        .bind(channel)
+        .fetch_optional(&self.pool)
+        .await
     }
 
     /// Everyone in the workspace who could be on a list.
@@ -149,32 +210,11 @@ impl SlackBot {
         commands: Commands,
         list: &[String],
     ) -> sqlx::Result<Saved> {
-        let refused = |why: String| Ok(Saved::Refused(why));
-        let mut listed: Vec<&str> = Vec::new();
-        for one in list.iter().map(|one| one.trim()) {
-            if one.is_empty() || listed.contains(&one) {
-                continue;
-            }
-            if one.chars().count() > LONGEST_COMMAND {
-                return refused("One of these commands is too long.".into());
-            }
-            if one.contains(SIGNS) || text::visible(one) != one {
-                return refused(format!(
-                    "\"{}\" can't be on the list. Commands there can't have any of \
-                     ; & | < > $ ` ( ) \\",
-                    text::visible(one)
-                ));
-            }
-            listed.push(one);
-        }
-        if listed.len() > MOST_LISTED {
-            return refused(format!("Enter at most {MOST_LISTED} commands."));
-        }
-        let detail = match commands {
-            Commands::Always => "Always ask before commands",
-            Commands::Listed => "Ask before commands outside a list",
-            Commands::Never => "Never ask before commands",
+        let listed = match checked_commands(list) {
+            Ok(listed) => listed,
+            Err(why) => return Ok(Saved::Refused(why)),
         };
+        let detail = commands_in_words(commands);
         let query = sqlx::query("UPDATE slack_bot SET commands = $1, allowed_commands = $2")
             .bind(commands)
             .bind(listed);
@@ -191,66 +231,91 @@ impl SlackBot {
         work_for: Option<Vec<String>>,
         allow_for: Option<Vec<String>>,
     ) -> anyhow::Result<Saved> {
-        let refused = |why: String| Ok(Saved::Refused(why));
         let Some(before) = self.rules().await? else {
-            return refused(NOT_CONNECTED.into());
+            return Ok(Saved::Refused(NOT_CONNECTED.into()));
         };
-        let mut new = Vec::new();
-        for (list, old) in [
-            (&work_for, &before.work_for),
-            (&allow_for, &before.allow_for),
-        ] {
-            let Some(list) = list else { continue };
-            if list.is_empty() {
-                return refused("Choose at least one person, or everyone in the channel.".into());
-            }
-            if list.len() > MOST_PEOPLE {
-                return refused(format!("Choose at most {MOST_PEOPLE} people."));
-            }
-            // Those from before stay, also if they left the workspace.
-            let is_new = |id: &&String| old.as_ref().is_none_or(|old| !old.contains(id));
-            new.extend(list.iter().filter(is_new).cloned());
+        if let Err(why) = self
+            .checked_people([&work_for, &allow_for], &[before])
+            .await?
+        {
+            return Ok(Saved::Refused(why));
         }
-        if !new.is_empty() {
-            let Some(bot) = self.bot().await? else {
-                return refused(NOT_CONNECTED.into());
-            };
-            let known = match self.slack.everyone(&bot.token).await {
-                Ok(known) => known,
-                Err(failure) => return refused(failure.explain()),
-            };
-            if !new
-                .iter()
-                .all(|id| known.iter().any(|(other, _)| other == id))
-            {
-                return refused(
-                    "Slack doesn't know one of these people. Choose them again.".into(),
-                );
-            }
-        }
-        let count = |list: &Option<Vec<String>>| match list.as_ref().map(Vec::len) {
-            None => "everyone in the channel".to_owned(),
-            Some(1) => "1 person".into(),
-            Some(count) => format!("{count} people"),
-        };
-        let detail = format!(
-            "Work for {}, commands allowed by {}",
-            count(&work_for),
-            count(&allow_for)
-        );
+        let detail = people_in_words(&work_for, &allow_for);
         let query = sqlx::query("UPDATE slack_bot SET work_for = $1, allow_for = $2")
             .bind(work_for)
             .bind(allow_for);
         Ok(self.choose(by, query, &detail).await?)
     }
 
+    /// Whether these people can be chosen. Those who were already stay, also if they left the
+    /// workspace. Otherwise says why not.
+    pub(super) async fn checked_people(
+        &self,
+        lists: [&Option<Vec<String>>; 2],
+        before: &[Rules],
+    ) -> anyhow::Result<Result<(), String>> {
+        let old: Vec<&String> = before
+            .iter()
+            .flat_map(|rules| [&rules.work_for, &rules.allow_for])
+            .flatten()
+            .flatten()
+            .collect();
+        let mut new = Vec::new();
+        for list in lists.into_iter().flatten() {
+            if list.is_empty() {
+                return Ok(Err(
+                    "Choose at least one person, or everyone in the channel.".into(),
+                ));
+            }
+            if list.len() > MOST_PEOPLE {
+                return Ok(Err(format!("Choose at most {MOST_PEOPLE} people.")));
+            }
+            new.extend(list.iter().filter(|id| !old.contains(id)));
+        }
+        if new.is_empty() {
+            return Ok(Ok(()));
+        }
+        if self.hosts().are_closed().await? {
+            return Ok(Err(
+                "Slack isn't asked before you open the server. Until then, you can only choose people \
+                 who were chosen before."
+                    .into(),
+            ));
+        }
+        let Some(bot) = self.bot().await? else {
+            return Ok(Err(NOT_CONNECTED.into()));
+        };
+        let known = match self.slack.everyone(&bot.token).await {
+            Ok(known) => known,
+            Err(failure) => return Ok(Err(failure.explain())),
+        };
+        if !new
+            .into_iter()
+            .all(|id| known.iter().any(|(other, _)| other == id))
+        {
+            return Ok(Err(
+                "Slack doesn't know one of these people. Choose them again.".into(),
+            ));
+        }
+        Ok(Ok(()))
+    }
+
     /// Answers what needs nobody, for example since an administrator changed the rules. Asks nothing
     /// of Slack.
     pub(super) async fn answer_all(&self) -> anyhow::Result<()> {
-        let (Some(user), Some(rules)) = (self.user().await?, self.rules().await?) else {
+        let Some(user) = self.user().await? else {
             return Ok(());
         };
         for one in self.sessions.unanswered(&user, None).await? {
+            let channel: Option<String> =
+                sqlx::query_scalar("SELECT channel FROM slack_threads WHERE session_id = $1")
+                    .bind(one.session)
+                    .fetch_optional(&self.pool)
+                    .await?;
+            let Some(channel) = channel else { continue };
+            let Some(rules) = self.rules_in(&channel).await? else {
+                continue;
+            };
             let Decision::Now(answer, reason) = rules.decide(&one) else {
                 continue;
             };
@@ -268,7 +333,7 @@ impl SlackBot {
     pub(super) async fn show_questions(&self, bot: &Bot, place: &Place) -> anyhow::Result<bool> {
         let (channel, thread) = place;
         self.end_questions(bot, place).await?;
-        let Some(rules) = self.rules().await? else {
+        let Some(rules) = self.rules_in(channel).await? else {
             return Ok(false);
         };
         let session: Option<Uuid> = sqlx::query_scalar(
@@ -414,7 +479,7 @@ impl SlackBot {
         .bind(channel)
         .fetch_optional(&self.pool)
         .await?;
-        let (Some(bot), Some(rules)) = (self.bot().await?, self.rules().await?) else {
+        let (Some(bot), Some(rules)) = (self.bot().await?, self.rules_in(channel).await?) else {
             return Ok(());
         };
         let Some((Some(session), question)) = found else {

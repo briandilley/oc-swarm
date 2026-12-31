@@ -5,7 +5,10 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use super::client::{ALLOW, ALLOW_ALL, REFUSE, STATUS, STOP};
+use super::{
+    client::{ALLOW, ALLOW_ALL, REFUSE, STATUS, STOP},
+    files::Attached,
+};
 use crate::sessions::Answer;
 
 /// Slack takes 12,000 characters in all blocks of a message together. Some are for the end of a
@@ -34,7 +37,9 @@ pub struct Said {
     pub at: String,
     pub author: String,
     pub text: String,
-    pub files: usize,
+    pub files: Vec<Attached>,
+    /// What became of its files, with why the agent doesn't get one.
+    pub shown: Vec<(String, Option<&'static str>)>,
 }
 
 impl Said {
@@ -54,7 +59,10 @@ impl Said {
             at: text("ts")?,
             author: text("user").or_else(|| text("bot_id"))?,
             text: text("text").unwrap_or_default(),
-            files: message["files"].as_array().map_or(0, Vec::len),
+            files: (message["files"].as_array().into_iter().flatten())
+                .map(Attached::of)
+                .collect(),
+            shown: Vec::new(),
         })
     }
 }
@@ -168,12 +176,11 @@ pub fn message(said: &Said, people: &HashMap<String, Person>, bot: &str, may: bo
         format!("{} wrote{only_talks}", name.unwrap_or("Someone"))
     };
     let mut message = format!("[{who}]\n{}", in_words(&said.text, people, bot));
-    match said.files {
-        0 => {}
-        1 => message.push_str("\n(With a file, which you can't open yet.)"),
-        files => message.push_str(&format!(
-            "\n(With {files} files, which you can't open yet.)"
-        )),
+    for (name, why_not) in &said.shown {
+        message.push_str(&match why_not {
+            None => format!("\n(With the file {name}.)"),
+            Some(why_not) => format!("\n(With the file {name}, which you don't get: {why_not}.)"),
+        });
     }
     message
 }

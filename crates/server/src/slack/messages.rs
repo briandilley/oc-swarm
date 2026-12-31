@@ -4,12 +4,15 @@
 use std::{sync::Arc, time::Duration};
 
 use serde_json::Value;
+use sqlx::types::Json;
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::{
     Bot, NO_ACCESS, Place, SlackBot,
     client::{ALLOW, ALLOW_ALL, Failure, REFUSE, STOP},
+    files::Attached,
+    limits::USED_UP,
     note,
     questions::may,
     text::{self, Said, mentions},
@@ -32,7 +35,8 @@ struct Waiting {
     message: String,
     author: String,
     text: String,
-    files: i32,
+    #[sqlx(json)]
+    files: Vec<Attached>,
     prompt_id: Uuid,
 }
 
@@ -42,7 +46,8 @@ impl Waiting {
             at: self.message.clone(),
             author: self.author.clone(),
             text: self.text.clone(),
-            files: usize::try_from(self.files).unwrap_or_default(),
+            files: self.files.clone(),
+            shown: Vec::new(),
         }
     }
 }
@@ -124,7 +129,7 @@ impl SlackBot {
         .bind(&said.author)
         // PostgreSQL can't keep these.
         .bind(said.text.replace('\0', ""))
-        .bind(i32::try_from(said.files).unwrap_or(i32::MAX))
+        .bind(Json(&said.files))
         .bind(mentions(&said.text, &bot.slack_id))
         .execute(&self.pool)
         .await?;
@@ -210,7 +215,7 @@ impl SlackBot {
                 Handled::Refused(why) => self.refuse(bot, place, &why).await?,
             }
             sqlx::query(
-                "UPDATE slack_messages SET handled = true, text = ''
+                "UPDATE slack_messages SET handled = true, text = '', files = '[]'
                  WHERE channel = $1 AND message = $2",
             )
             .bind(channel)
@@ -243,7 +248,7 @@ impl SlackBot {
                  its page \"Slack bot\".",
             );
         };
-        let Some(rules) = self.rules().await? else {
+        let Some(rules) = self.rules_in(channel).await? else {
             return Ok(Handled::Ignored);
         };
         if !may(rules.work_for.as_deref(), &one.author) {
@@ -255,6 +260,9 @@ impl SlackBot {
                 "I only work for people whom an administrator chose on the swarm's page \
                  \"Slack bot\".",
             );
+        }
+        if self.is_used_up(channel).await? {
+            return refused(&format!("I can't work on this, because {USED_UP}"));
         }
         let name = match self.slack.why_not_in(&bot.token, channel).await {
             Ok((found, None)) => {
@@ -278,7 +286,7 @@ impl SlackBot {
             }
             Err(unclear) => return Err(unclear.into()),
         };
-        let Some(work) = self.work().await? else {
+        let Some(work) = self.work_in(channel).await? else {
             return Ok(Handled::Ignored);
         };
         let (Some(machine), Some(connection)) = (work.machine_id, work.ai_connection_id) else {
@@ -302,8 +310,10 @@ impl SlackBot {
         }
         let given = match session {
             Some(session) if self.can_go_on(bot, session, machine).await? => {
-                let text = self.words(bot, &[one.said()]).await?;
-                let prompt = prompt(one.prompt_id, text);
+                let (text, files) = self
+                    .words(bot, channel, one.prompt_id, &mut [one.said()])
+                    .await?;
+                let prompt = prompt(one.prompt_id, text, files);
                 let sessions = &self.sessions;
                 let given = match self
                     .use_model(bot, session, connection, &work.model)
@@ -330,7 +340,7 @@ impl SlackBot {
                     said = before.chain(said).collect();
                 }
                 let again = said.iter().any(|one| one.author == bot.slack_id);
-                let words = self.words(bot, &said).await?;
+                let (words, files) = self.words(bot, channel, one.prompt_id, &mut said).await?;
                 let code = self.about_code(place).await?;
                 let text = text::introduction(&name, again, &code) + &words;
                 let new = NewSession {
@@ -342,7 +352,7 @@ impl SlackBot {
                     may_use_github: false,
                     ai_connection: connection,
                     model: work.model,
-                    prompt: prompt(one.prompt_id, text),
+                    prompt: prompt(one.prompt_id, text, files),
                     repository: None,
                     task: None,
                     app_session: None,
@@ -427,8 +437,15 @@ impl SlackBot {
         .await
     }
 
-    /// Messages as an agent reads them.
-    async fn words(&self, bot: &Bot, said: &[Said]) -> anyhow::Result<String> {
+    /// Messages as an agent reads them, and their files.
+    async fn words(
+        &self,
+        bot: &Bot,
+        channel: &str,
+        prompt: Uuid,
+        said: &mut [Said],
+    ) -> anyhow::Result<(String, Vec<Uuid>)> {
+        let files = self.files_of(bot, prompt, said).await?;
         let mut ids: Vec<String> = said.iter().map(|one| one.author.clone()).collect();
         ids.extend(said.iter().flat_map(|one| text::mentioned(&one.text)));
         ids.sort();
@@ -436,12 +453,12 @@ impl SlackBot {
         // Bots that only have an ID as such aren't among people.
         ids.retain(|id| id.starts_with(['U', 'W']));
         let people = self.slack.people(&bot.token, &ids).await?;
-        let rules = self.rules().await?;
+        let rules = self.rules_in(channel).await?;
         let only = rules.as_ref().and_then(|rules| rules.work_for.as_deref());
         let words = said
             .iter()
             .map(|one| text::message(one, &people, &bot.slack_id, may(only, &one.author)));
-        Ok(text::together(&words.collect::<Vec<_>>()))
+        Ok((text::together(&words.collect::<Vec<_>>()), files))
     }
 
     /// Someone pressed a button. If this gets lost, they press it again.
@@ -490,7 +507,7 @@ impl SlackBot {
         .bind(channel)
         .fetch_optional(&self.pool)
         .await?;
-        let (Some(thread), Some(rules)) = (thread, self.rules().await?) else {
+        let (Some(thread), Some(rules)) = (thread, self.rules_in(channel).await?) else {
             return Ok(());
         };
         if !may(rules.work_for.as_deref(), by) {
@@ -531,11 +548,11 @@ fn is_in_a_channel(event: &Value) -> bool {
     )
 }
 
-fn prompt(id: Uuid, text: String) -> NewPrompt {
+fn prompt(id: Uuid, text: String, files: Vec<Uuid>) -> NewPrompt {
     NewPrompt {
         id: Some(id),
         text,
-        files: Vec::new(),
+        files,
         author: Author::Owner,
     }
 }
