@@ -430,6 +430,10 @@ impl Work {
             ("canceled", "claude-plan", "true"),
             ("chatgpt", "chatgpt-plan", "true"),
             ("other_chatgpt", "chatgpt-plan", "true"),
+            // Signed out on one computer. That ends the plan once its daemon has done it, so nothing else has these.
+            ("folder_there", "claude-plan", "true"),
+            ("canceled_there", "claude-plan", "true"),
+            ("chatgpt_there", "chatgpt-plan", "true"),
             ("sign_out", "", ""),
             ("passkey", "", ""),
         ] {

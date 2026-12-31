@@ -310,7 +310,7 @@ pub const THEIRS: &[(&str, &str)] = &[
         TITLE,
     ),
     (
-        "DELETE /api/chatgpt-plans/{chatgpt}?machineId={machine}",
+        "DELETE /api/chatgpt-plans/{chatgpt_there}?machineId={machine}",
         "",
     ),
     (
@@ -321,7 +321,10 @@ pub const THEIRS: &[(&str, &str)] = &[
         "POST /api/chatgpt-plans/{chatgpt}/finish?machineId={machine}",
         r#"{"address":"http://localhost/?code=1"}"#,
     ),
-    ("DELETE /api/claude-plans/{folder}?machineId={machine}", ""),
+    (
+        "DELETE /api/claude-plans/{folder_there}?machineId={machine}",
+        "",
+    ),
     (
         "GET /api/claude-plans/{claude}/sign-in?machineId={machine}",
         "",
@@ -331,7 +334,7 @@ pub const THEIRS: &[(&str, &str)] = &[
         r#"{"account":"plan","size":{"columns":80,"rows":24}}"#,
     ),
     (
-        "DELETE /api/claude-plans/{canceled}/sign-in?machineId={machine}",
+        "DELETE /api/claude-plans/{canceled_there}/sign-in?machineId={machine}",
         "",
     ),
     (
