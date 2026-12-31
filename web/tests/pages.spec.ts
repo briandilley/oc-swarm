@@ -4115,7 +4115,8 @@ test("Riley connects a device", async () => {
   await expect(grows).toContainText("It's signed in as you already.")
   // Only what Riley hasn't agreed to yet is new.
   await expect(grows.getByRole("listitem").filter({ hasText: "Connect your accounts at GitHub" })).toContainText("New")
-  await expect(grows.getByText("New", { exact: true })).toHaveCount(3)
+  await expect(grows.getByRole("listitem").filter({ hasText: "sessions of your bots" })).toContainText("New")
+  await expect(grows.getByText("New", { exact: true })).toHaveCount(4)
   await riley.screenshot({ path: "test-results/device-renew.png", fullPage: true })
   await press(riley, "Allow")
   await expect(riley.getByRole("status")).toContainText("Allowed")

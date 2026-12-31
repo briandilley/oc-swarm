@@ -11,6 +11,8 @@ mod bots_code;
 mod bots_limits;
 #[path = "sessions/bots_models.rs"]
 mod bots_models;
+#[path = "sessions/bots_owned.rs"]
+mod bots_owned;
 #[path = "sessions/bots_owner.rs"]
 mod bots_owner;
 #[path = "sessions/bots_rights.rs"]

@@ -15,9 +15,9 @@ use super::{
     administrators::OFF,
     files::Files,
     limits::USED_UP,
-    lock,
+    lock, note,
     owner::SEND_CODE,
-    service::{Attached, Button, Click, Failure, Place, Said, Words},
+    service::{Attached, Button, Click, Content, Failure, Place, Said, Service, Words},
     threads::warn,
     words::{self, Shown},
 };
@@ -81,16 +81,26 @@ enum Handled {
 }
 
 /// What a bot works with.
-#[derive(sqlx::FromRow)]
-struct Work {
-    machine_id: Option<Uuid>,
-    ai_connection_id: Option<Uuid>,
-    model: String,
+pub(super) struct Work {
+    pub(super) machine: Uuid,
+    pub(super) connection: Uuid,
+    pub(super) model: String,
+}
+
+/// Why a bot can't work in a thread right now.
+pub(super) struct NotReady {
+    for_thread: String,
+    /// The same with more, because only they may know it.
+    pub(super) for_owner: String,
+    /// Whether they should also find it on the bot's page.
+    is_trouble: bool,
 }
 
 const NOT_FOR_YOU: &str = "I only work for people whom my owner added.";
 /// Whatever it is, a thread hears nothing about the swarm.
 pub(super) const OWNER_KNOWS: &str = "My owner can see why on my page.";
+/// The guide has the same words.
+const OWNER_READS: &str = "My owner can read this conversation, and write in it.";
 
 impl Bots {
     /// Gives messages to agents, for as long as the server runs.
@@ -318,41 +328,28 @@ impl Bots {
                 Handled::Ignored
             });
         };
-        if self.is_off(place.bot).await? {
-            return refused(OFF);
+        if one.direct && let_in.because != "owner" && !self.tell_of_owner(bot, place, one).await? {
+            return refused(&no_way_to_write(service));
         }
-        if let Some(whose) = self.is_used_up(place).await? {
-            return refused(&format!("I can't work on this, because {whose} {USED_UP}"));
-        }
-        let work: Option<Work> =
-            sqlx::query_as("SELECT machine_id, ai_connection_id, model FROM bots WHERE id = $1")
-                .bind(place.bot)
-                .fetch_optional(&self.pool)
-                .await?;
-        let Some(work) = work else {
-            return Ok(Handled::Ignored);
+        let Work {
+            machine,
+            connection,
+            model,
+        } = match self.ready(place).await? {
+            Ok(work) => work,
+            Err(not) => {
+                if not.is_trouble {
+                    self.has_trouble(place.bot, &not.for_owner);
+                }
+                return refused(&not.for_thread);
+            }
         };
-        let (Some(machine), Some(connection)) = (work.machine_id, work.ai_connection_id) else {
-            return refused(&format!("I'm not set up yet. {OWNER_KNOWS}"));
-        };
-        // Someone may have changed or taken away the machine since.
-        let problem = match self.why_not_at(place.bot, machine).await? {
-            None => self.why_not_with(place.bot, connection).await?,
-            problem => problem,
-        };
-        if let Some(problem) = problem {
-            self.has_trouble(place.bot, problem);
-            return refused(&format!("I can't work right now. {OWNER_KNOWS}"));
-        }
-        let session = self.session_of(place).await?;
+        let session = self.session_in(place).await?;
         // The name of a new conversation, if its service needs one.
         let title = service.in_words(&bot.login, &one.text, &HashMap::new());
         if !self.begin(bot, place, one.direct, &let_in, &title).await? {
             // Nobody could read there what an agent does. The service may still take this.
-            return refused(&format!(
-                "I can't work on this, because {} doesn't let me write here as usual.",
-                service.name()
-            ));
+            return refused(&no_way_to_write(service));
         }
         let given = match session {
             Some(session) if self.can_go_on(bot, session, machine).await? => {
@@ -361,10 +358,7 @@ impl Bots {
                     .await?;
                 let prompt = prompt(one.prompt_id, text, files);
                 let sessions = &self.sessions;
-                let given = match self
-                    .use_model(bot, session, connection, &work.model)
-                    .await?
-                {
+                let given = match self.use_model(bot, session, connection, &model).await? {
                     Ok(()) => sessions.prompt(&bot.user, session, &prompt).await?,
                     Err(denied) => Err(denied),
                 };
@@ -400,7 +394,7 @@ impl Bots {
                     git_account: None,
                     may_use_github: false,
                     ai_connection: connection,
-                    model: work.model,
+                    model,
                     prompt: prompt(one.prompt_id, text, files),
                     repository: None,
                     task: None,
@@ -444,6 +438,101 @@ impl Bots {
         }
     }
 
+    /// Whether a bot can work in a thread right now, and with what.
+    pub(super) async fn ready(&self, place: &Place) -> sqlx::Result<Result<Work, NotReady>> {
+        let not = |for_thread: String, for_owner: &str, is_trouble| {
+            Ok(Err(NotReady {
+                for_thread,
+                for_owner: for_owner.into(),
+                is_trouble,
+            }))
+        };
+        if self.is_off(place.bot).await? {
+            return not(OFF.into(), "This bot is turned off.", false);
+        }
+        if let Some(whose) = self.is_used_up(place).await? {
+            let why = match whose {
+                "I" => {
+                    "The bot used up its tokens for today. Change its limit, or try again tomorrow."
+                }
+                _ => {
+                    "This channel used up its tokens for today. Change its limit, or try again tomorrow."
+                }
+            };
+            let thread = format!("I can't work on this, because {whose} {USED_UP}");
+            return not(thread, why, false);
+        }
+        let chosen: Option<(Option<Uuid>, Option<Uuid>, String)> =
+            sqlx::query_as("SELECT machine_id, ai_connection_id, model FROM bots WHERE id = $1")
+                .bind(place.bot)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((Some(machine), Some(connection), model)) = chosen else {
+            let thread = format!("I'm not set up yet. {OWNER_KNOWS}");
+            return not(
+                thread,
+                "The bot isn't set up yet. Its page says what is missing.",
+                false,
+            );
+        };
+        // Someone may have changed or taken away the machine since.
+        let problem = match self.why_not_at(place.bot, machine).await? {
+            None => self.why_not_with(place.bot, connection).await?,
+            problem => problem,
+        };
+        if let Some(problem) = problem {
+            let thread = format!("I can't work right now. {OWNER_KNOWS}");
+            return not(thread, problem, true);
+        }
+        Ok(Ok(Work {
+            machine,
+            connection,
+            model,
+        }))
+    }
+
+    /// Tells someone in a direct message once that the bot's owner can read along, before anything else. Returns
+    /// whether they know it now.
+    async fn tell_of_owner(&self, bot: &Bot, place: &Place, one: &Waiting) -> anyhow::Result<bool> {
+        let knows: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM bot_told_of_owner WHERE bot = $1 AND person = $2)",
+        )
+        .bind(place.bot)
+        .bind(&one.author)
+        .fetch_one(&self.pool)
+        .await?;
+        if knows {
+            return Ok(true);
+        }
+        let service = self.of(bot);
+        let title = service.in_words(&bot.login, &one.text, &HashMap::new());
+        let told = match service.open_thread(&bot.login, place, &title).await {
+            Ok(()) => {
+                let content = Content::status(OWNER_READS.into());
+                self.post(bot, place, &content).await
+            }
+            Err(failure) => Err(failure),
+        };
+        match told {
+            Ok(_) => {}
+            Err(failure @ Failure::Refused(_)) => {
+                note(&failure, "say that the owner can read along");
+                return Ok(false);
+            }
+            Err(unclear) => return Err(unclear.into()),
+        }
+        // Not if someone just deleted the bot.
+        sqlx::query(
+            "INSERT INTO bot_told_of_owner (bot, person) SELECT id, $2 FROM bots WHERE id = $1
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(place.bot)
+        .bind(&one.author)
+        .execute(&self.pool)
+        .await?;
+        Ok(true)
+    }
+
     /// Where an agent answers, in words for it.
     async fn describe(&self, bot: &Bot, place: &Place, direct: bool) -> anyhow::Result<String> {
         let service = self.of(bot);
@@ -462,7 +551,12 @@ impl Bots {
     }
 
     /// Whether a session takes another prompt. Otherwise the thread needs a new one.
-    async fn can_go_on(&self, bot: &Bot, session: Uuid, machine: Uuid) -> sqlx::Result<bool> {
+    pub(super) async fn can_go_on(
+        &self,
+        bot: &Bot,
+        session: Uuid,
+        machine: Uuid,
+    ) -> sqlx::Result<bool> {
         let Some(found) = self.sessions.get(&bot.user, session).await? else {
             return Ok(false);
         };
@@ -471,7 +565,7 @@ impl Bots {
     }
 
     /// The owner may have chosen another model since the thread began.
-    async fn use_model(
+    pub(super) async fn use_model(
         &self,
         bot: &Bot,
         session: Uuid,
@@ -506,7 +600,7 @@ impl Bots {
         .await
     }
 
-    async fn session_of(&self, place: &Place) -> sqlx::Result<Option<Uuid>> {
+    async fn session_in(&self, place: &Place) -> sqlx::Result<Option<Uuid>> {
         sqlx::query_scalar(
             "SELECT s.id FROM bot_threads t JOIN sessions s ON s.id = session_id
              WHERE bot = $1 AND channel = $2 AND thread = $3 AND owner_id = $1",
@@ -613,6 +707,13 @@ impl Bots {
         self.happened.notify_one();
         Ok(())
     }
+}
+
+fn no_way_to_write(service: &dyn Service) -> String {
+    format!(
+        "I can't work on this, because {} doesn't let me write here as usual.",
+        service.name()
+    )
 }
 
 fn prompt(id: Uuid, text: String, files: Vec<Uuid>) -> NewPrompt {

@@ -59,9 +59,13 @@ impl Laptop {
         request.bearer_auth(&self.token).send().await.unwrap()
     }
 
-    pub async fn json(&self, path: &str) -> Value {
+    pub async fn get(&self, path: &str) -> Response {
         let request = self.client.get(format!("{}{path}", self.url));
-        done(request.bearer_auth(&self.token).send().await.unwrap()).await
+        request.bearer_auth(&self.token).send().await.unwrap()
+    }
+
+    pub async fn json(&self, path: &str) -> Value {
+        done(self.get(path).await).await
     }
 
     fn servers(&self, description: &str) -> Value {

@@ -78,6 +78,8 @@ At first, only you can. Under **Who may talk to it**, you add others:
 - **Taking someone away counts at once.** What the bot does for them right now stops, also in threads that are open.
 - **Only the thread is read,** not the rest of the channel. It goes to the AI service that you chose.
 
+Before the bot answers someone else in a direct message, it tells them once: "My owner can read this conversation, and write in it."
+
 You always hear why the bot can't work on its page. A thread only hears that its owner can see why, so nobody there learns anything about
 your swarm.
 

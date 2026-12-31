@@ -2,8 +2,8 @@
 
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Query, State},
-    http::StatusCode,
+    extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State},
+    http::{Extensions, StatusCode, request::Parts},
     response::Response,
     routing::{get, post},
 };
@@ -20,6 +20,10 @@ use super::{
 use crate::{
     agent_text::Told,
     agents::Agents,
+    bots::{
+        Bots,
+        owned::{About, Listed, Owned, WrittenFrom},
+    },
     comeback,
     devices::Devices,
     identity::SignedIn,
@@ -40,10 +44,54 @@ const LONGEST_REASON: usize = 2_000;
 /// Leaves room for characters that take more than one byte.
 pub const LONGEST_BODY: usize = 8 * LONGEST_PROMPT;
 
+/// As whom someone uses the session in the path. Every route that is also for the sessions of a person's bots asks for
+/// this, and all others only know the person's own.
+pub enum Uses {
+    /// Their own, or one that they can't find.
+    Own(SignedIn),
+    /// One of their bot's.
+    OfBot(SignedIn, Box<Owned>),
+}
+
+#[derive(Deserialize)]
+struct OfSession {
+    id: Uuid,
+}
+
+impl FromRequestParts<App> for Uses {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Problem> {
+        let by = SignedIn::from_request_parts(parts, app).await?;
+        let path = Path::<OfSession>::from_request_parts(parts, app).await;
+        let Path(OfSession { id }) = path.map_err(|_| Problem::NOT_FOUND)?;
+        if !may_use_bots(&parts.extensions, &app.devices, &by).await? {
+            return Ok(Self::Own(by));
+        }
+        Ok(match app.bots.session_of(&by, id).await? {
+            Some(owned) => Self::OfBot(by, Box::new(owned)),
+            None => Self::Own(by),
+        })
+    }
+}
+
+/// Whether this browser or device can use the sessions of its person's bots. Phones can't, because the app has no way
+/// to say that others read what someone writes there.
+async fn may_use_bots(from: &Extensions, devices: &Devices, by: &SignedIn) -> sqlx::Result<bool> {
+    if from.get::<PhonesOf>().is_some() {
+        return Ok(false);
+    }
+    match from.get::<FromDevice>() {
+        Some(_) => devices.may_use_bots(by).await,
+        None => Ok(true),
+    }
+}
+
 pub fn router() -> Router<App> {
     Router::new()
         .route("/sessions", get(list).post(create))
         .route("/sessions/missing", get(missing))
+        .route("/bots/sessions", get(of_bots))
         .route("/sessions/{id}", get(show).delete(delete))
         .route("/sessions/{id}/prompts", post(prompt))
         .route("/sessions/{id}/ai-connection", post(choose_connection))
@@ -62,6 +110,44 @@ pub async fn list(
     by: SignedIn,
 ) -> Result<Json<Vec<Session>>, Problem> {
     Ok(Json(sessions.list(&by).await?))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfBots {
+    /// Whether this browser or device can use them. A device from before has to be approved again.
+    may_use: bool,
+    /// Whether the person has any bot, so that nobody else is asked to approve anything.
+    has_bots: bool,
+    sessions: Vec<Listed>,
+}
+
+#[derive(Deserialize)]
+pub struct OfWhich {
+    bot: Option<Uuid>,
+}
+
+/// The sessions of the person's bots, or of one. Apart from their own, so that older devices don't take them for those.
+pub async fn of_bots(
+    State(bots): State<Bots>,
+    State(devices): State<Devices>,
+    by: SignedIn,
+    Query(OfWhich { bot }): Query<OfWhich>,
+    device: Option<Extension<FromDevice>>,
+) -> Result<Json<OfBots>, Problem> {
+    let may_use = match device {
+        Some(_) => devices.may_use_bots(&by).await?,
+        None => true,
+    };
+    let sessions = match may_use {
+        true => bots.sessions_of_all(&by, bot).await?,
+        false => Vec::new(),
+    };
+    Ok(Json(OfBots {
+        may_use,
+        has_bots: bots.has_some(&by).await?,
+        sessions,
+    }))
 }
 
 /// Why some may still be missing after a restore.
@@ -90,13 +176,27 @@ pub struct Opened {
     session: Shown,
     /// Why the last file that the person sent from their phone isn't here, if it isn't.
     phone_file: Option<String>,
+    /// If it is one of their bot's. Then others read what they write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot: Option<About>,
 }
 
 pub async fn show(
     State(app): State<App>,
-    by: SignedIn,
+    uses: Uses,
     Ids(id): Ids<Uuid>,
 ) -> Result<Json<Opened>, Problem> {
+    let by = match uses {
+        Uses::Own(by) => by,
+        Uses::OfBot(_, owned) => {
+            let session = app.sessions.get(&owned.user, id).await?;
+            return Ok(Json(Opened {
+                session: session.ok_or(Problem::NOT_FOUND)?,
+                phone_file: None,
+                bot: Some(owned.about),
+            }));
+        }
+    };
     let session = app.sessions.get(&by, id).await?;
     let session = session.ok_or(Problem::NOT_FOUND)?;
     let phones = app.phones.as_ref();
@@ -104,6 +204,7 @@ pub async fn show(
     Ok(Json(Opened {
         session,
         phone_file,
+        bot: None,
     }))
 }
 
@@ -277,10 +378,32 @@ pub struct Prompt {
 pub async fn prompt(
     State(sessions): State<Sessions>,
     State(files): State<PromptFiles>,
-    by: SignedIn,
+    State(bots): State<Bots>,
+    uses: Uses,
+    device: Option<Extension<FromDevice>>,
     Ids(id): Ids<Uuid>,
     Body(prompt): Body<Prompt>,
 ) -> Result<StatusCode, Problem> {
+    let by = match uses {
+        Uses::Own(by) => by,
+        // Only the person themselves, because it shows as theirs.
+        Uses::OfBot(..) if prompt.by_agent => return Err(Problem::NOT_FOUND),
+        Uses::OfBot(by, owned) => {
+            files.keep_shorter(&by, &prompt.files).await?;
+            if !prompt.files.is_empty() {
+                return Err(Problem::mistake(
+                    "The thread couldn't see these files. Send them there instead.",
+                ));
+            }
+            let from = match device {
+                Some(_) => WrittenFrom::OpenCode,
+                None => WrittenFrom::Browser,
+            };
+            let text = checked(prompt.text)?;
+            bots.write(&owned, prompt.id, &text, from).await??;
+            return Ok(StatusCode::NO_CONTENT);
+        }
+    };
     let prompt = NewPrompt {
         id: prompt.id,
         text: checked(prompt.text)?,
@@ -310,10 +433,18 @@ pub struct Arrived {
 /// where it is in the conversation.
 pub async fn arrived(
     State(sessions): State<Sessions>,
+    State(devices): State<Devices>,
+    State(bots): State<Bots>,
     by: SignedIn,
+    phone: Option<Extension<PhonesOf>>,
     Ids(prompt): Ids<Uuid>,
 ) -> Result<Json<Arrived>, Problem> {
-    let arrived = sessions.arrived(&by, prompt).await?;
+    let arrived = match sessions.arrived(&by, prompt).await? {
+        None if phone.is_none() && devices.may_use_bots(&by).await? => {
+            bots.arrived(&by, prompt).await?
+        }
+        arrived => arrived,
+    };
     let (session_id, entry_id) = arrived.ok_or(Problem::NOT_FOUND)?;
     Ok(Json(Arrived {
         session_id,
@@ -341,7 +472,8 @@ pub struct NewAnswer {
 
 pub async fn answer(
     State(sessions): State<Sessions>,
-    by: SignedIn,
+    State(bots): State<Bots>,
+    uses: Uses,
     Ids((id, question)): Ids<(Uuid, String)>,
     Body(new): Body<NewAnswer>,
 ) -> Result<StatusCode, Problem> {
@@ -355,8 +487,16 @@ pub async fn answer(
     if reason.chars().count() > LONGEST_REASON || reason.contains('\0') {
         return Err(Problem::mistake("That reason is too long."));
     }
-    let answered = sessions.answer(&by, id, &question, new.answer, reason);
-    answered.await??;
+    match uses {
+        Uses::Own(by) => {
+            let answered = sessions.answer(&by, id, &question, new.answer, reason);
+            answered.await??;
+        }
+        Uses::OfBot(_, owned) => {
+            let answered = bots.answer_for(&owned, &question, new.answer, reason);
+            answered.await??;
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -419,11 +559,20 @@ pub struct Stop {
 
 pub async fn stop(
     State(sessions): State<Sessions>,
-    by: SignedIn,
+    State(bots): State<Bots>,
+    uses: Uses,
     Ids(id): Ids<Uuid>,
     stop: Option<Body<Stop>>,
 ) -> Result<Json<Value>, Problem> {
     let stop = stop.map(|Body(stop)| stop).unwrap_or_default();
+    let by = match uses {
+        Uses::Own(by) => by,
+        Uses::OfBot(..) if stop.by_agent => return Err(Problem::NOT_FOUND),
+        Uses::OfBot(_, owned) => {
+            let ends = bots.stop_as_owner(&owned, stop.last_prompt).await??;
+            return Ok(Json(json!({ "ends": ends })));
+        }
+    };
     let who = match stop.by_agent {
         true => StoppedBy::Agent,
         false => StoppedBy::Owner,
@@ -476,14 +625,32 @@ pub struct Position {
 pub async fn follow(
     State(sessions): State<Sessions>,
     State(lasting): State<Lasting>,
-    by: SignedIn,
+    State(bots): State<Bots>,
+    uses: Uses,
     Ids(id): Ids<Uuid>,
     Query(position): Query<Position>,
 ) -> Result<Response, Problem> {
-    let lines = sessions.follow(&by, id, position.after).await?;
+    let (by, lines, is_own) = match uses {
+        Uses::Own(by) => {
+            let lines = sessions.follow(&by, id, position.after).await?;
+            (by, lines, true)
+        }
+        Uses::OfBot(by, owned) => {
+            let lines = sessions.follow(&owned.user, id, position.after).await?;
+            (by, lines, false)
+        }
+    };
     let lines = lines.ok_or(Problem::NOT_FOUND)?;
-    Ok(as_they_happen(until_lost(lines, async {
-        lasting.signed_out(by).await;
+    let ends = async move {
+        if is_own {
+            lasting.signed_out(by).await;
+        } else {
+            tokio::select! {
+                () = lasting.signed_out(by.clone()) => {}
+                () = bots.session_lost(by.clone(), id) => {}
+            }
+        }
         None
-    })))
+    };
+    Ok(as_they_happen(until_lost(lines, ends)))
 }

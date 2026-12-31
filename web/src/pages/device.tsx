@@ -16,7 +16,7 @@ type Asked = {
 }
 
 /** The version of what a person agrees to here. `PAGE` in `devices.rs` says when it goes up. */
-const PAGE = 10
+const PAGE = 11
 
 /** Where someone lets OpenCode on their computer sign in, using the code it shows. */
 export function ConnectDevice() {
@@ -143,6 +143,10 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
           <List size="sm" mt={4}>
             <List.Item>See the machines you can use, and whether they're online</List.Item>
             <List.Item>Read all your sessions, including what agents did and wrote</List.Item>
+            <List.Item>
+              Read and write in the sessions of your bots, answer what they ask, and stop them. Everyone in the thread sees
+              what you write there {since(11)}
+            </List.Item>
             <List.Item>See which MCP servers all your devices share with your agents</List.Item>
             <List.Item>Start agents on those machines and tell them what to do</List.Item>
             <List.Item>
