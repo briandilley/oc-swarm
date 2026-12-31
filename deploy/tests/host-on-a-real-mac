@@ -117,7 +117,8 @@ says "The worker from before runs again, and this host is online."
 is_at 1.2.4
 
 step "removal"
-version 1.2.4 good
+# With the files of the version that runs.
+now=1.2.4
 echo remove | host --remove || wrong "it failed"
 [ ! -e $program ] && [ ! -e "$unit" ] && [ ! -e $lib ] && ! launchctl print system/swarm-worker > /dev/null 2>&1 || wrong "something is still there"
 echo "All of it works."
