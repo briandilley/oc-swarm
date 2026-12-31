@@ -3,7 +3,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -132,6 +135,8 @@ pub enum Part {
         kind: String,
     },
     Text(Bytes),
+    /// Why there is no answer, or no more of it, in the words of its protocol.
+    Why(Bytes),
     /// It ends here in the middle, and nobody should take it for a whole one.
     Broken,
     /// This was all of it. Without this, something is missing too.
@@ -144,12 +149,48 @@ struct Answer {
     protocol: Protocol,
     /// Whether it began, and then whether it comes as a stream.
     began: Option<bool>,
+    lost: Arc<AtomicBool>,
+}
+
+/// Where someone gets the parts of their answer.
+pub struct Parts {
+    from: mpsc::Receiver<Part>,
+    lost: Arc<AtomicBool>,
+}
+
+impl Parts {
+    pub async fn next(&mut self) -> Option<Part> {
+        loop {
+            match self.from.recv().await {
+                // Once they lost the model, only the reason counts.
+                Some(Part::Text(_)) if self.lost.load(Ordering::Acquire) => {}
+                part => return part,
+            }
+        }
+    }
 }
 
 /// Nobody takes the answer any more.
 struct Left;
 
 impl Answer {
+    fn new(protocol: Protocol) -> (Self, Parts) {
+        let (to, from) = mpsc::channel(1);
+        let lost = Arc::new(AtomicBool::new(false));
+        let answer = Self {
+            to,
+            protocol,
+            began: None,
+            lost: lost.clone(),
+        };
+        (answer, Parts { from, lost })
+    }
+
+    /// Ends it, because they may not use the model any more, or took nothing for too long.
+    fn lose(&self) {
+        self.lost.store(true, Ordering::Release);
+    }
+
     async fn send(&self, part: Part) -> Result<(), Left> {
         let sent = timeout(TAKES_NOTHING, self.to.send(part)).await;
         sent.map_err(|_| Left)?.map_err(|_| Left)
@@ -157,9 +198,20 @@ impl Answer {
 
     async fn start(&mut self, status: u16, kind: &str) -> Result<(), Left> {
         let streams = ["text/event-stream", "application/x-ndjson"];
-        self.began = Some(streams.iter().any(|stream| kind.starts_with(stream)));
+        let streams = streams.iter().any(|stream| kind.starts_with(stream));
         let kind = kind.to_owned();
-        self.send(Part::Start { status, kind }).await
+        self.send(Part::Start { status, kind }).await?;
+        // Only now, because this can end while it waits.
+        self.began = Some(streams);
+        Ok(())
+    }
+
+    /// Waits until the last part is on its way. Until then, access to the model still counts.
+    async fn is_taken(&self) -> Result<(), Left> {
+        match timeout(TAKES_NOTHING, self.to.reserve()).await {
+            Ok(Ok(_)) => Ok(()),
+            _ => Err(Left),
+        }
     }
 
     /// Says why there is no answer, or no more of it.
@@ -168,12 +220,12 @@ impl Answer {
             None => {
                 let body = why.body(self.protocol);
                 self.start(why.status, "application/json").await?;
-                self.send(Part::Text(body.to_string().into())).await
+                self.send(Part::Why(body.to_string().into())).await
             }
             // Model servers say it like this too when something happens in the middle.
             Some(true) => {
                 let text = why.in_the_middle(self.protocol);
-                self.send(Part::Text(text.into())).await
+                self.send(Part::Why(text.into())).await
             }
             Some(false) => self.send(Part::Broken).await,
         }
@@ -258,24 +310,22 @@ const CHOSEN: &str =
 impl Models {
     /// Asks a model for someone. The answer ends when nobody takes it any more, or when they may
     /// not use the model any more.
-    pub fn ask(&self, by: By, request: Request) -> mpsc::Receiver<Part> {
-        let (to, from) = mpsc::channel(1);
+    pub fn ask(&self, by: By, request: Request) -> Parts {
+        let (mut answer, parts) = Answer::new(request.protocol);
         let models = self.clone();
         tokio::spawn(async move {
-            let left = to.clone();
-            let mut answer = Answer {
-                to,
-                protocol: request.protocol,
-                began: None,
-            };
+            let left = answer.to.clone();
             let work = async {
                 let done = match models.pass(&by, request, &mut answer).await {
                     Ok(()) => Ok(()),
                     Err(End::Why(why)) => answer.refuse(&why).await,
                     Err(End::Left) => Err(Left),
                 };
-                if done.is_ok() {
-                    let _ = answer.send(Part::End).await;
+                match done {
+                    Ok(()) => {
+                        let _ = answer.send(Part::End).await;
+                    }
+                    Err(Left) => answer.lose(),
                 }
             };
             tokio::select! {
@@ -284,7 +334,7 @@ impl Models {
                 () = work => {}
             }
         });
-        from
+        parts
     }
 
     async fn pass(&self, by: &By, request: Request, answer: &mut Answer) -> Result<(), End> {
@@ -332,12 +382,22 @@ impl Models {
         };
         let place = self.turns.join(model.server_id, asker, model.most());
         let place = place.ok_or_else(|| Refusal::new(429, TOO_MANY))?;
+        let work = async {
+            // Without its place at the model, once that is done.
+            let done = self.answer(&model, body, place, shown.as_ref(), answer);
+            let done = done.await;
+            if !matches!(done, Err(End::Left)) {
+                answer.is_taken().await?;
+            }
+            done
+        };
         let why = tokio::select! {
             biased;
             why = self.ended(&by.through, model.id) => why,
             why = self.lost(by.person, model.id) => why,
-            done = self.answer(&model, body, place, shown.as_ref(), answer) => return done,
+            done = work => return done,
         };
+        answer.lose();
         Err(why.into())
     }
 
@@ -549,6 +609,60 @@ async fn read_start(mut given: Response) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `pass` calls `lose` for each way to lose a model.
+    #[tokio::test]
+    async fn an_answer_ends_with_the_reason_once_its_model_is_lost() {
+        for lost in [true, false] {
+            let (mut answer, mut parts) = Answer::new(Protocol::ChatCompletions);
+            let says = async {
+                answer.start(200, "text/event-stream").await?;
+                answer.send(Part::Text("one".into())).await?;
+                // Waits until someone takes it.
+                answer.send(Part::Text("two".into())).await?;
+                if lost {
+                    answer.lose();
+                }
+                answer.refuse(&Refusal::new(403, NOT_CHOSEN)).await?;
+                answer.send(Part::End).await
+            };
+            let hears = async {
+                assert!(matches!(parts.next().await, Some(Part::Start { .. })));
+                let first = parts.next().await;
+                assert!(matches!(first, Some(Part::Text(text)) if text == "one"));
+                sleep(Duration::from_millis(20)).await;
+                if !lost {
+                    // Such as when the model server stops.
+                    let next = parts.next().await;
+                    assert!(matches!(next, Some(Part::Text(text)) if text == "two"));
+                }
+                let Some(Part::Why(why)) = parts.next().await else {
+                    panic!("it goes on")
+                };
+                assert!(String::from_utf8_lossy(&why).contains(NOT_CHOSEN));
+                assert!(matches!(parts.next().await, Some(Part::End)));
+            };
+            let (said, ()) = tokio::join!(says, hears);
+            assert!(said.is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_last_part_counts_until_someone_takes_it() {
+        let (mut answer, mut parts) = Answer::new(Protocol::ChatCompletions);
+        let start = answer.start(200, "text/event-stream").await;
+        assert!(start.is_ok());
+        let soon = Duration::from_millis(50);
+        assert!(timeout(soon, answer.is_taken()).await.is_err());
+        assert!(matches!(parts.next().await, Some(Part::Start { .. })));
+        let taken = timeout(soon, answer.is_taken()).await;
+        assert!(matches!(taken, Ok(Ok(()))));
+        // Whoever comes back too late hears that it broke off.
+        assert!(answer.send(Part::Text("late".into())).await.is_ok());
+        answer.lose();
+        drop(answer);
+        assert!(parts.next().await.is_none());
+    }
 
     #[test]
     fn nobody_takes_all_of_the_room() {

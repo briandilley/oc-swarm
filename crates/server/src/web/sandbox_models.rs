@@ -19,7 +19,7 @@ use hyper_util::{
 use serde_json::{Value, json};
 use std::time::Duration;
 use swarm_protocol::streams::Stream;
-use tokio::{sync::mpsc, task::JoinSet, time::sleep};
+use tokio::{task::JoinSet, time::sleep};
 use url::Url;
 use uuid::Uuid;
 
@@ -31,7 +31,7 @@ use crate::{
     git::GitConnections,
     model_request::Refusal,
     model_server::{MARK, Protocol},
-    model_use::{self, By, NOT_RUNNING, Part, Through},
+    model_use::{self, By, NOT_RUNNING, Part, Parts, Through},
     models::{Models, UsableModel},
     sandboxes::Sandboxes,
 };
@@ -167,10 +167,10 @@ impl From {
     }
 
     /// As the model server gave it. Programs expect nothing before that, so they just wait.
-    async fn plain(&self, mut from: mpsc::Receiver<Part>) -> Response {
+    async fn plain(&self, mut from: Parts) -> Response {
         let mut using = None;
         let (status, kind) = loop {
-            match from.recv().await {
+            match from.next().await {
                 Some(Part::Waiting(_)) => {
                     using.get_or_insert_with(|| self.uses());
                 }

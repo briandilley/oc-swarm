@@ -13,17 +13,14 @@ use axum::{
 use futures_util::{StreamExt, stream};
 use hyper::body::Body as _;
 use serde_json::json;
-use tokio::{
-    sync::mpsc,
-    time::{Instant, timeout, timeout_at},
-};
+use tokio::time::{Instant, timeout, timeout_at};
 use uuid::Uuid;
 
 use super::{App, Problem, models, prompt_files::let_finish};
 use crate::{
     identity::{Identity, SignedIn},
     model_server::Protocol,
-    model_use::{self, By, LARGEST, Part, Text, Through},
+    model_use::{self, By, LARGEST, Part, Parts, Text, Through},
     models::Models,
 };
 
@@ -133,7 +130,7 @@ pub async fn receive(models: &Models, person: Uuid, request: Request) -> Result<
 /// Begins at once, so that nothing on the way gives up while someone waits for their turn: with a
 /// line of JSON for each change and now and then, then one with the status, then the answer itself
 /// as it is.
-pub fn framed(from: mpsc::Receiver<Part>) -> Response {
+pub fn framed(from: Parts) -> Response {
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream"),
         // Asks proxies such as nginx to pass each part on at once.
@@ -143,13 +140,13 @@ pub fn framed(from: mpsc::Receiver<Part>) -> Response {
 }
 
 /// Breaks off if the answer does.
-pub fn body(from: mpsc::Receiver<Part>) -> Body {
+pub fn body(from: Parts) -> Body {
     let parts = stream::unfold(Some(from), async |from| {
         let mut from = from?;
-        let part = match from.recv().await {
+        let part = match from.next().await {
             Some(Part::Waiting(at)) => line(at.add_to(json!({}), "waiting")),
             Some(Part::Start { status, kind }) => line(json!({ "status": status, "type": kind })),
-            Some(Part::Text(text)) => text,
+            Some(Part::Text(text) | Part::Why(text)) => text,
             Some(Part::End) => return None,
             Some(Part::Broken) | None => {
                 let error = io::Error::other("the answer ends in the middle");
