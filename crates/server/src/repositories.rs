@@ -475,6 +475,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_script_waits_for_the_port_of_our_helper() {
+        let port = format!(":{:04X} ", swarm_protocol::MODELS_PORT);
+        assert!(SCRIPT.contains(&port), "{port}");
+    }
+
+    #[test]
     fn only_public_https_addresses_are_accepted() {
         for (text, address) in [
             (

@@ -35,6 +35,14 @@ else
   : >"$started" || exit
 fi
 
+# Our helper listens at that address. It may have just started again, such as after the host's worker did, and then
+# needs a moment. This is its port in the kernel's list of what listens. After ten seconds, Git says what is wrong.
+tries=0
+while [ -n "$4" ] && [ $tries -lt 100 ] && ! grep -q ": 0100007F:0C39 [0-9A-F:]* 0A " /proc/net/tcp 2>/dev/null; do
+  tries=$((tries + 1))
+  sleep 0.1
+done
+
 # No file may be larger than 2 GB, in blocks of 512 bytes.
 ulimit -f 4194304 2>/dev/null
 # Nothing here may run programs, ask for passwords or get anything from elsewhere. Only our own
