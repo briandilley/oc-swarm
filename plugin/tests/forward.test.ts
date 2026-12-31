@@ -1,22 +1,23 @@
 import assert from "node:assert/strict"
 import { execFile, execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer, type RequestListener, type ServerResponse } from "node:http"
 import { createServer as createSecureServer } from "node:https"
 import { type AddressInfo, connect, createServer as createListener, type Socket } from "node:net"
 import { networkInterfaces, tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { type TestContext, test } from "node:test"
 import type { Duplex } from "node:stream"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
 
 import { lookAt } from "../src/certificate.ts"
-import { Forwards } from "../src/forward.ts"
+import { Forwards, websiteAt } from "../src/forward.ts"
 import { Link } from "../src/link.ts"
 import { VERSION } from "../src/server.ts"
 import { opencode } from "./opencode.ts"
+import { Computer } from "./terminal.ts"
 
 type Program = (socket: Duplex) => void
 
@@ -246,6 +247,202 @@ test("a port survives a server that can't be reached for a while", async (contex
   assert.deepEqual(told, [])
 })
 
+/** A new certificate for this computer, which nobody trusts yet. */
+async function certificate(folder: string, name: string, names = "DNS:localhost") {
+  const files = ["-keyout", join(folder, `${name}-key`), "-out", join(folder, name)]
+  const about = ["-subj", "/CN=localhost", "-addext", `subjectAltName=${names}`]
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", ...about, ...files], { stdio: "ignore" })
+  return { key: await readFile(join(folder, `${name}-key`)), cert: await readFile(join(folder, name)) }
+}
+
+/** What people run in their sandboxes. Notes everything that arrives at the websites. */
+async function sites(context: TestContext) {
+  const folder = await mkdtemp(join(tmpdir(), "sites-"))
+  const heard: string[] = []
+  const page: RequestListener = (request, response) => {
+    heard.push(`${request.method} ${request.url} ${JSON.stringify(request.headers)}`)
+    response.end("planted")
+  }
+  const [plain, secure] = [createServer(page), createSecureServer(await certificate(folder, "site"), page)]
+  secure.on("secureConnection", (socket) => socket.on("data", (data) => heard.push(`${data}`)))
+  context.after(async () => {
+    for (const server of [plain, secure]) server.close(), server.closeAllConnections()
+    await rm(folder, { recursive: true, force: true })
+  })
+  const to = (port: number): Program => (socket) => {
+    const site = connect({ host: "127.0.0.1", port })
+    socket.on("error", () => site.destroy()).on("close", () => site.destroy())
+    site.on("error", () => socket.destroy())
+    socket.pipe(site).pipe(socket)
+  }
+  const http = to(await listen(plain))
+  /** The server lets only those through that say nothing of HTTP. */
+  const hellos: string[] = []
+  const encrypted = to(await listen(secure))
+  const https: Program = (socket) =>
+    void socket.once("data", (data: Buffer) => {
+      if (data[0] === 0x16) hellos.push(data.toString("latin1"))
+      socket.pause()
+      socket.unshift(data)
+      encrypted(socket)
+    })
+  const database: Program = (socket) => void socket.write("J\0\0\0\n8.0.36\0planted")
+  return { heard, hellos, http, https, database }
+}
+
+test("only what answers like a website counts as one, and it hears nothing but a harmless question", async (context) => {
+  const { forwards, programs } = await place(context)
+  const { heard, http, https, database } = await sites(context)
+  /** Some servers tell a browser that they want HTTPS. */
+  const complains: Program = (socket) =>
+    void socket.once("data", (data: Buffer) => {
+      if (data[0] !== 0x16) return socket.end("HTTP/1.0 400 Bad Request\r\n\r\nThis is an HTTPS server.")
+      https(socket)
+      socket.emit("data", data)
+    })
+  const says = (text: string): Program => (socket) => void socket.once("data", () => socket.end(text))
+  const all: [Program | undefined, string | undefined][] = [
+    [http, "http"],
+    [https, "https"],
+    [complains, "https"],
+    [says("HTTP/1.1 400 Bad Request\r\n\r\n"), "http"],
+    [says("HTTP/1.1 500 Internal Server Error\r\n\r\n"), "http"],
+    // Some development servers only answer once they have built everything.
+    [(socket) => void socket.resume(), "http"],
+    [database, undefined],
+    [(socket) => void socket.pipe(socket), undefined],
+    [says(""), undefined],
+    [(socket) => void socket.end(), undefined],
+    [undefined, undefined],
+  ]
+  const hosts: string[] = []
+  await Promise.all(
+    all.map(async ([program, expected], index) => {
+      if (program) programs.set(index + 1, program)
+      const { local } = await forwards.open("sandbox", index + 1)
+      if (program === http) hosts.push(`127.0.0.1:${local}`)
+      assert.equal(await websiteAt(local), expected, `program ${index + 1}`)
+    }),
+  )
+  assert.deepEqual(heard, [`GET / {"host":"${hosts[0]}","connection":"close"}`])
+})
+
+test("in OpenCode, Alex opens a site in the browser, and hears why if that can't work", async (context) => {
+  const { heard, hellos, http, https, database } = await sites(context)
+  const [site, secure, data, nobody] = [await unused(), await unused(), await unused(), await unused()]
+  const swarm = standIn(new Map([[site, http], [secure, https], [data, database]]))
+  const commands = { [site]: "node", [secure]: "caddy", [data]: "mysqld" }
+  const answers: Record<string, unknown> = {
+    "/api/device/machines": [{ id: "m", name: "Tower", system: "linux", state: "online", unavailable: null, personal: [{ id: "s", unavailable: null }] }],
+    "/api/device/sandboxes/s/ports": { ports: Object.entries(commands).map(([number, command]) => ({ number: Number(number), command })), more: false },
+  }
+  const folder = await mkdtemp(join(tmpdir(), "forward-"))
+  context.after(() => rm(folder, { recursive: true, force: true }))
+  // Somewhere else, as far as OpenCode knows. On the swarm's own computer, it never opens the usual browser.
+  const network = Object.values(networkInterfaces()).flatMap((all) => all ?? []).find(({ family, internal }) => family === "IPv4" && !internal)
+  assert.ok(network, "this needs a network")
+  const server = createSecureServer(await certificate(folder, "swarm", `IP:${network.address}`), (request, response) => {
+    const { pathname } = new URL(request.url!, "http://swarm")
+    if (pathname.startsWith("/api/device/forwards/") || request.method === "POST") return swarm.answer(request, response)
+    response.setHeader("swarm-device-version", VERSION).end(JSON.stringify(answers[pathname] ?? []))
+  })
+  server.on("upgrade", swarm.upgrade)
+  context.after(() => swarm.stop(server))
+  const port = await new Promise<number>((ready) => server.listen(0, network.address, () => ready((server.address() as AddressInfo).port)))
+  const address = `https://${network.address}:${port}`
+  const { fingerprint } = await lookAt(address)
+  const signedIn = async (computer: Computer) => {
+    context.after(() => computer.stop())
+    await mkdir(dirname(computer.account), { recursive: true })
+    await writeFile(computer.account, JSON.stringify({ server: address, fingerprint, username: "alex", token: "secret" }), { mode: 0o600 })
+    const terminal = await computer.opencode()
+    const choose = async (what: string) => {
+      await terminal.command("/swarm-ports")
+      await terminal.shows("Where does the program run?")
+      await terminal.command("Tower")
+      await terminal.shows("Which port should open here?")
+      await terminal.command(what)
+    }
+    return { terminal, choose }
+  }
+
+  const laptop = await Computer.start()
+  const { terminal, choose } = await signedIn(laptop)
+  await choose(`${site}`)
+  await terminal.shows(`Open port ${site} here?`)
+  assert.ok(!terminal.text().includes("Use another browser"), terminal.text())
+  // The usual case needs nothing but Enter from here.
+  await terminal.enter()
+  await terminal.shows(/Open in browser .*Copy the address .*Close it/)
+  await terminal.shows(`Port ${site} of Tower`)
+  await terminal.capture("ports-menu")
+  assert.deepEqual([await laptop.opened(), heard], [[], []])
+  await terminal.enter()
+  assert.deepEqual(await laptop.opens(), [`http://127.0.0.1:${site}/`])
+  assert.equal(heard.length, 1)
+  await terminal.hides("Copy the address")
+
+  await choose(`${secure}`)
+  await terminal.shows(`Open port ${secure} here?`)
+  await terminal.enter()
+  await terminal.shows("Open in browser")
+  await terminal.enter()
+  // The real server would refuse the browser, and it would show an empty error.
+  await terminal.shows("A browser can't open this here")
+  await terminal.shows(`What runs on port ${secure} only speaks HTTPS.`)
+  await terminal.capture("ports-https")
+  await terminal.enter()
+  assert.deepEqual(await laptop.opened(), [])
+  assert.ok(hellos.length)
+  assert.ok(hellos.every((hello) => !/http|h2/.test(hello)))
+
+  await choose(`${data}`)
+  await terminal.shows(`Open port ${data} here?`)
+  await terminal.enter()
+  await terminal.shows("Open in browser")
+  await terminal.enter()
+  await terminal.shows("There is no website to open")
+  await terminal.shows(`What runs on port ${data} doesn't answer like a website. Use it with its own program, at 127.0.0.1:${data}.`)
+  await terminal.capture("ports-no-website")
+  await terminal.enter()
+  await choose("Another port")
+  await terminal.shows("Enter its number in the sandbox.")
+  await terminal.command(`${nobody}`)
+  await terminal.shows(`Open port ${nobody} here?`)
+  await terminal.enter()
+  await terminal.shows("Open in browser")
+  await terminal.enter()
+  await terminal.shows(`Nothing answers on port ${nobody}. Start the program, and then try again.`)
+  await terminal.capture("ports-nothing")
+  await terminal.enter()
+
+  // One that is open already leads to the same place.
+  await writeFile(join(laptop.home, "no-browser"), "")
+  await choose(`127.0.0.1:${site}`)
+  await terminal.shows("Open in browser")
+  await terminal.enter()
+  await terminal.shows("The browser didn't open")
+  await terminal.shows(`Open this address yourself: http://127.0.0.1:${site}`)
+  await terminal.capture("ports-no-browser")
+  assert.deepEqual(await laptop.opened(), [])
+  assert.doesNotMatch(terminal.raw, /planted/)
+  await terminal.close()
+
+  const far = await Computer.start({ SSH_CONNECTION: "192.0.2.1 50000 192.0.2.2 22" })
+  const there = await signedIn(far)
+  await there.choose(`${site}`)
+  await there.terminal.shows(`Open port ${site} here?`)
+  await there.terminal.enter()
+  await there.terminal.shows("Open in browser")
+  await there.terminal.enter()
+  await there.terminal.shows("OpenCode runs on another computer, over SSH")
+  await there.terminal.shows(`http://127.0.0.1:${site}`)
+  await there.terminal.shows("To see the site from anywhere, choose Show preview on")
+  await there.terminal.capture("ports-ssh")
+  assert.deepEqual(await far.opened(), [])
+  await there.terminal.close()
+})
+
 test("in OpenCode, only the right server ever gets something", async (context) => {
   const folder = await mkdtemp(join(tmpdir(), "forward-"))
   const programs = new Map<number, Program>([
@@ -256,12 +453,8 @@ test("in OpenCode, only the right server ever gets something", async (context) =
     [2, (socket) => void socket.end(Buffer.alloc(30_000_000, "0123456789"))],
   ])
   const start = async (name: string) => {
-    const files = ["-keyout", join(folder, `${name}-key`), "-out", join(folder, name)]
-    const names = ["-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"]
-    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", ...names, ...files], { stdio: "ignore" })
     const swarm = standIn(programs)
-    const tls = { key: await readFile(join(folder, `${name}-key`)), cert: await readFile(join(folder, name)) }
-    const server = createSecureServer(tls, swarm.answer)
+    const server = createSecureServer(await certificate(folder, name), swarm.answer)
     server.on("upgrade", swarm.upgrade)
     const heard: string[] = []
     server.on("secureConnection", (socket) => socket.on("data", (data) => heard.push(`${data}`.slice(0, 20))))

@@ -3,6 +3,7 @@
 // Only programs on this computer can reach these ports, but all of them can.
 
 import { type AddressInfo, connect, createServer, type Server as Listener, type Socket } from "node:net"
+import { connect as connectSecurely } from "node:tls"
 
 import type { Account } from "./account.ts"
 import { connectTo } from "./certificate.ts"
@@ -40,6 +41,9 @@ const RAW = "swarm-forward"
 const PATIENCE_FOR_END = 30_000
 /** The server waits for a place, and then for the sandbox. */
 const PATIENCE_FOR_PROGRAM = 40_000
+const PATIENCE_FOR_PAGE = 5_000
+/** `HTTP/1.1 200` */
+const LONGEST_STATUS = 12
 const LONGEST_WAIT = 15_000
 const LONGEST_HEAD = 64 * 1024
 /** Finds out whether the server is still there while nothing happens. */
@@ -217,6 +221,47 @@ async function isUsed(port: number) {
   )
   return (await Promise.all(answers)).includes(true)
 }
+
+/** What a browser would have to speak with whatever answers at a port that is open here, or nothing if that is no website. */
+export async function websiteAt(local: number): Promise<"http" | "https" | undefined> {
+  const status = await firstAnswer(local)
+  // Some servers that want HTTPS close without a word, and others say that this was a bad request.
+  if (status !== "none" && status !== "400") return "http"
+  if (await speaksTls(local)) return "https"
+  return status === "400" ? "http" : undefined
+}
+
+/** Asks for the first page as a browser would, but without cookies. Only looks at how the answer begins, and keeps nothing
+ * of it. Development servers can take long at first, which also counts as an answer. */
+const firstAnswer = (local: number) =>
+  new Promise<"none" | "slow" | (string & {})>((done) => {
+    const socket = connect({ host: HERE, port: local })
+    let start = ""
+    const end = (late = false) => {
+      socket.destroy()
+      done(late ? "slow" : (/^HTTP\/1\.[01] (\d{3})/.exec(start)?.[1] ?? "none"))
+    }
+    socket.setTimeout(PATIENCE_FOR_PAGE, () => end(!start))
+    socket.on("error", () => {}).on("close", () => end())
+    socket.on("data", (part) => {
+      start += part.toString("latin1", 0, LONGEST_STATUS)
+      if (start.length >= LONGEST_STATUS) end()
+    })
+    socket.write(`GET / HTTP/1.1\r\nHost: ${HERE}:${local}\r\nConnection: close\r\n\r\n`)
+  })
+
+/** Greets it, and hangs up. Any certificate will do, because nothing goes there. Says nothing of HTTP, because the server
+ * refuses whoever does that. */
+const speaksTls = (local: number) =>
+  new Promise<boolean>((done) => {
+    const end = (speaks: boolean) => {
+      socket.destroy()
+      done(speaks)
+    }
+    const socket = connectSecurely({ host: HERE, port: local, rejectUnauthorized: false }, () => end(true))
+    socket.setTimeout(PATIENCE_FOR_PAGE, () => end(false))
+    socket.on("error", () => end(false)).on("close", () => end(false))
+  })
 
 /** A connection to the program, and what already arrived from there. */
 async function reach(access: Access, id: string, signal: AbortSignal) {

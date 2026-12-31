@@ -2770,9 +2770,9 @@ test("after an update that lets devices do more, OpenCode says why Alex has to a
 })
 
 /** Has a program in Alex's sandbox repeat what arrives at a port. */
-async function repeatAt(sandbox: string, port: number) {
+async function repeatAt(sandbox: string, port: number, program = "cat") {
   while ((await alex("GET", `/sandboxes/${sandbox}`)).state !== "running") await sleep(200)
-  const command = `setsid nc -lk -s 127.0.0.1 -p ${port} -e cat </dev/null >/dev/null 2>&1 &`
+  const command = `setsid nc -lk -s 127.0.0.1 -p ${port} -e ${program} </dev/null >/dev/null 2>&1 &`
   await (await alex.send("POST", `/sandboxes/${sandbox}/commands`, { command })).text()
   const listens = async () => (await alex("GET", `/sandboxes/${sandbox}/ports`)).ports.some(({ number }: { number: number }) => number === port)
   while (!(await listens())) await sleep(200)
@@ -2825,8 +2825,11 @@ test("Alex uses ports of a sandbox on the laptop, and only until they close", as
   await terminal.shows("It is in Linux containers.")
   await terminal.enter()
   const [, port] = await terminal.shows(/Port 4000 is at 127\.0\.0\.1:(\d+)/)
+  await terminal.shows(/Open in another browser .*Copy the address .*Close it/)
   await terminal.capture("ports-opened")
   assert.equal(await repeated(port!), "penguins")
+  await terminal.escape()
+  await terminal.hides("Copy the address")
 
   // In a remote session, it is about that session's sandbox, and the agent never gets it as a prompt.
   await openSession(terminal, "Ports here")
@@ -2845,6 +2848,9 @@ test("Alex uses ports of a sandbox on the laptop, and only until they close", as
   await terminal.enter()
   const [, later] = await terminal.shows(/Port 4001 is at 127\.0\.0\.1:(\d+)/)
   assert.equal(await repeated(later!), "")
+  await terminal.shows("Copy the address")
+  await terminal.escape()
+  await terminal.hides("Copy the address")
   await terminal.command("/swarm-ports")
   await terminal.shows("Nothing answers on port 4001.")
   await terminal.capture("ports-open")
@@ -2858,7 +2864,7 @@ test("Alex uses ports of a sandbox on the laptop, and only until they close", as
   await terminal.shows("Copy the address")
   await terminal.shows("Port 4000 of Linux containers")
   await terminal.capture("ports-choose")
-  await terminal.enter()
+  await terminal.command("Copy the address")
   // Not every terminal can copy.
   const [, by] = await terminal.shows(new RegExp(`(Copied|Copy it yourself:) 127\\.0\\.0\\.1:${port}`))
   if (by !== "Copied") await terminal.escape()
@@ -2870,6 +2876,29 @@ test("Alex uses ports of a sandbox on the laptop, and only until they close", as
   await terminal.shows(`127.0.0.1:${port} is closed.`)
   assert.equal(await repeated(port!), "")
   assert.equal(await repeated(later!), "penguins")
+
+  // The usual browser has the sign-in to a swarm on this computer, so a site never opens there by itself.
+  await laptop.opened()
+  await repeatAt(sandboxId, 4002, `sh -c 'while read -r a && [ \${#a} -gt 1 ]; do :; done; printf "HTTP/1.1 200 OK\\r\\n\\r\\n"'`)
+  await terminal.command("/swarm-ports")
+  await terminal.shows(/4002 nc -lk/)
+  await terminal.command("4002")
+  await terminal.shows("Open port 4002 here?")
+  await terminal.enter()
+  const [, site] = await terminal.shows(/Port 4002 is at 127\.0\.0\.1:(\d+)/)
+  await terminal.shows("Open in another browser")
+  await terminal.enter()
+  await terminal.shows("Open it in another browser")
+  await terminal.shows("its page could replace your sign-in to the swarm.")
+  await terminal.shows(`http://127.0.0.1:${site}`)
+  await terminal.capture("ports-other-browser")
+  await terminal.enter()
+  assert.deepEqual(await laptop.opened(), [])
+  await terminal.command("/swarm-ports")
+  await terminal.shows("Open on this computer")
+  await terminal.command(`127.0.0.1:${site}`)
+  await terminal.command("Close it")
+  await terminal.shows(`127.0.0.1:${site} is closed.`)
 
   // Signing the laptop out in the browser closes the other one, and OpenCode says so.
   for (const { id } of await devices()) await alex("DELETE", `/sign-ins/${id}`)

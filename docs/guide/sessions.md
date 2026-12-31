@@ -156,8 +156,11 @@ Chromium, and nobody has tried it in Safari yet, so other browsers may only show
 You see previews of one sandbox at a time. Opening one of another sandbox closes the first, and the page tells you before. The page
 of a sandbox lists all its programs that wait for connections under **Ports**, and **Open preview** there opens a tab.
 
-If the swarm has a domain, an administrator has to [set up previews](domain.md#previews-with-a-domain) first. To use a port on your own computer
-instead, run [`/swarm-ports` in OpenCode](opencode.md#use-ports-of-a-sandbox).
+If the swarm has a domain, an administrator has to [set up previews](domain.md#previews-with-a-domain) first.
+
+**In OpenCode already?** Run [`/swarm-ports`](opencode.md#use-ports-of-a-sandbox) there, choose the port and then **Open in browser**. The site
+opens at an address of your own computer. That also works without previews, and for databases. Use the preview here to see the
+site next to the conversation, on your phone, or to share it.
 
 ### Share a preview
 

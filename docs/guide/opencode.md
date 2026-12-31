@@ -264,12 +264,23 @@ stays on the laptop, and ends when you stop sharing or sign out of the swarm.
 
 To use a development server or a database of your sandbox on your own computer, run `/swarm-ports`. In
 a remote session it shows that sandbox's ports, and otherwise it asks for the machine first. Choose a
-program, or enter another port. OpenCode then shows an address such as `127.0.0.1:3000`. It works
+program, or enter another port. OpenCode asks once, and then the port has an address such as `127.0.0.1:3000`. It works
 for every program and every person on your computer while OpenCode is open, but not for others in your
-network. Run `/swarm-ports` again to copy an address or close a port.
+network. Then choose:
 
-On the swarm's own computer, use another browser for these ports, or open the swarm by its network address, because a hostile page could
-otherwise replace your sign-in to the swarm.
+- **Open in browser** shows the site. OpenCode first looks whether a website answers there, and says so if not. A development server that
+  only speaks HTTPS doesn't work this way, so have it use HTTP. Over SSH, OpenCode shows the address instead.
+- **Copy the address**, for a database client or another program.
+- **Close it** cuts everything that uses the port.
+
+Run `/swarm-ports` again to get back to a port that is open.
+
+On the swarm's own computer, OpenCode doesn't open your browser, but shows the address. Use another browser for these ports, or open the
+swarm by its network address, because a hostile page could otherwise replace your sign-in to the swarm.
+
+**Or the preview on the page of a session?** `/swarm-ports` is the shorter way while you are in OpenCode, and the only one for databases
+and other programs that aren't websites. [The preview](sessions.md#see-a-development-server) shows a site next to the conversation, also
+on your phone, and you can share it.
 
 ## Shared models in local sessions
 

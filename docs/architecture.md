@@ -784,7 +784,8 @@ flowchart LR
   helper <--> program["Database<br/>localhost:5432"]
 ```
 
-1. Riley runs `/swarm-ports` and picks a port of their sandbox. OpenCode then listens at `127.0.0.1`.
+1. Riley runs `/swarm-ports` and picks a port of their sandbox. OpenCode then listens at `127.0.0.1`. **Open in browser** first
+   asks that port for its first page, and tries TLS if no website answers, but reads only how the answer begins.
 2. For each connection, OpenCode checks the server's certificate, sends its token and asks for the
    port. After that, both sides only pass on bytes.
 3. The server ends a connection in which a browser sends its sign-in to the swarm.

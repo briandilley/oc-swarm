@@ -3,7 +3,8 @@
 
 import type { Context, DialogSelectOption } from "@opencode/plugin/tui/context"
 
-import { type Forwarded, Forwards, HERE, listening } from "./forward.ts"
+import { openInBrowser } from "./browser.ts"
+import { type Forwarded, Forwards, HERE, listening, websiteAt } from "./forward.ts"
 import { type Access, isThisComputer, type Machine, machines, Problem } from "./server.ts"
 import { inLine } from "./text.ts"
 
@@ -139,8 +140,7 @@ export class Ports {
   }
 
   private async open(sandbox: string, port: number) {
-    const { context, load, patiently } = this.around
-    const server = (await load())?.server ?? ""
+    const { context, patiently } = this.around
     const sure = await context.ui.dialog.confirm({
       title: `Open port ${port} here?`,
       message: [
@@ -148,35 +148,37 @@ export class Ports {
         `While OpenCode is open, every program and every person on this computer can reach whatever listens there, at ${HERE}. ` +
           "Others in your network can't.",
         "It all goes through the swarm's server, so whoever runs that could read along.",
-        ...(isThisComputer(server)
-          ? ["The swarm runs on this computer too. Use another browser for this port, because its page could replace your sign-in to the swarm."]
-          : []),
+        ...((await this.isSwarmHere()) ? [`The swarm runs on this computer too. ${OTHER_BROWSER}`] : []),
       ].join("\n\n"),
       label: { confirm: "Open port", cancel: "Cancel" },
     })
     if (!sure) return
+    let open: Forwarded
     try {
-      const { address, local } = await patiently(this.forwards.open(sandbox, port))
-      const other = local === port ? "" : `Something here uses ${port} already, so it got another number. `
-      context.ui.toast.show({
-        title: `Port ${port} is at ${address}`,
-        message: `${other}Run /swarm-ports to copy the address or close it.`,
-        variant: "success",
-        duration: 8_000,
-      })
+      open = await patiently(this.forwards.open(sandbox, port))
     } catch (error) {
       if (!(error instanceof Problem) || error.status === 401) throw error
-      await this.tell(`Port ${port} didn't open`, error.message)
+      return this.tell(`Port ${port} didn't open`, error.message)
     }
+    const other = open.local === port ? "" : `Something here uses ${port} already, so it got another number. `
+    context.ui.toast.show({
+      title: `Port ${port} is at ${open.address}`,
+      message: `${other}Run /swarm-ports to get back to it.`,
+      variant: "success",
+      duration: 8_000,
+    })
+    await this.manage(open)
   }
 
-  private async manage({ id, address, port, sandbox }: Forwarded) {
+  private async manage(open: Forwarded) {
+    const { id, address, port, sandbox } = open
     const { renderer, ui } = this.around.context
     const { dialog, toast } = ui
     const category = `Port ${port} of ${this.nameOf(sandbox)}`
     const what = await dialog.select({
       title: address,
       options: [
+        { title: (await this.isSwarmHere()) ? "Open in another browser" : "Open in browser", value: "browser", category },
         { title: "Copy the address", value: "copy", category },
         { title: "Close it", value: "close", description: "Cuts everything that uses it", category },
       ],
@@ -184,11 +186,43 @@ export class Ports {
     if (what === "close") {
       this.forwards.close(id)
       toast.show({ message: `${address} is closed.`, variant: "success" })
+    } else if (what === "browser") {
+      await this.browse(open)
     } else if (what === "copy") {
       if (renderer.copyToClipboardOSC52(address)) toast.show({ message: `Copied ${address}`, variant: "success" })
       else await this.tell("Your terminal can't copy this", `Copy it yourself:\n\n${address}`)
     }
   }
+
+  /** Only ever opens the address that we listen at, and nothing that the sandbox says. */
+  private async browse({ id, address, local, port }: Forwarded) {
+    const speaks = await this.around.patiently(websiteAt(local))
+    if (!speaks) {
+      const problem = this.forwards.now().find((one) => one.id === id)?.problem
+      return this.tell(
+        "There is no website to open",
+        problem ? `${problem} Start the program, and then try again.` : `What runs on port ${port} doesn't answer like a website. Use it with its own program, at ${address}.`,
+      )
+    }
+    if (speaks === "https")
+      return this.tell(
+        "A browser can't open this here",
+        `What runs on port ${port} only speaks HTTPS. The swarm's server lets no browser do that through a port, because it couldn't keep ` +
+          "your sign-in to the swarm out of there. Have the program use HTTP, and then try again.",
+      )
+    const page = `http://${address}`
+    if (await this.isSwarmHere()) return this.tell("Open it in another browser", `The swarm runs on this computer too. ${OTHER_BROWSER}\n\n${page}`)
+    if (process.env.SSH_CONNECTION)
+      return this.tell(
+        "Open it yourself",
+        `OpenCode runs on another computer, over SSH, and this address works there:\n\n${page}\n\n` +
+          "To see the site from anywhere, choose Show preview on the session's page.",
+      )
+    if (!(await openInBrowser(page))) await this.tell("The browser didn't open", `Open this address yourself:\n\n${page}`)
+  }
+
+  /** Then the usual browser has the sign-in to the swarm for every port of this computer. */
+  private isSwarmHere = async () => isThisComputer((await this.around.load())?.server ?? "")
 
   private openAt = (sandbox: string, port: number) =>
     this.forwards.now().find((one) => one.sandbox === sandbox && one.port === port)
@@ -199,6 +233,8 @@ export class Ports {
     await this.around.context.ui.dialog.alert({ title, message })
   }
 }
+
+const OTHER_BROWSER = "Use another browser for this port, because its page could replace your sign-in to the swarm."
 
 /** Someone with more than one sandbox on a machine needs to tell them apart. */
 const placesOn = (machine: Machine) =>

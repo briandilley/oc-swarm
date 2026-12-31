@@ -66,7 +66,8 @@ among 16 open ports, and OpenCode hasn't asked about them for a minute.
 
 ## Consequences
 
-- Development servers with HTTPS of their own can't be opened in a browser this way.
+- Development servers with HTTPS of their own can't be opened in a browser this way. **Open in browser** in `/swarm-ports` notices that
+  and says so, because the browser would only show an empty error.
 - Whatever a program sends on a line that starts with `Cookie: sign-in=` ends its connection.
 - A reverse proxy in front of the server has to pass on connections that change their protocol
   (`Upgrade`), as for the worker. Tests do that with Caddy and nginx, see
