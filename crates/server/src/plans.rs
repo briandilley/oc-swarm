@@ -522,8 +522,8 @@ impl Plans {
     }
 }
 
-/// Locks two of the person's own plans that they want to put together. A plan has only one login on
-/// each host.
+/// Locks two of the person's own plans that they want to put together, like [`lock_own`]. A plan has
+/// only one login on each host.
 async fn lock_both(
     change: &mut PgConnection,
     by: &SignedIn,
@@ -533,7 +533,7 @@ async fn lock_both(
 ) -> sqlx::Result<Result<(), Denied>> {
     let found = sqlx::query(
         "SELECT 1 FROM ai_connections WHERE id IN ($1, $2) AND owner_id = $3 AND provider = $4
-         ORDER BY id FOR UPDATE",
+         ORDER BY id FOR NO KEY UPDATE",
     )
     .bind(one)
     .bind(other)
