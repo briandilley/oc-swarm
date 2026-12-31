@@ -4,7 +4,7 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { openInBrowser } from "./browser.ts"
-import { computersOf, inList, leaving, loginOn, type PlanOf, plansOf } from "./computers.ts"
+import { computersOf, inList, leaving, loginOn, pageOf, type PlanOf, plansOf } from "./computers.ts"
 import { addClaude, type ClaudePlan, claudePlans, forgetClaude, machines, Problem, removeClaude, startClaude } from "./server.ts"
 import { chooseComputer, chooseSpot, type Helpers, nameIt, namesOf, type Place, type Spot, spotsOf, whereabouts } from "./where.ts"
 
@@ -20,13 +20,6 @@ const SIGNED_IN = "Signed in to Claude"
 
 /** What someone signs in to: a plan, on this computer, and then on the others. */
 type Plan = { id: string; name: string; first: Place; others: Place[] }
-
-/** The page where people sign in to a plan on the computer of a machine. With others, it goes on with those after
- * that. Older servers ignore the machines. */
-export function pageOf(id: string, machine: string, others: string[] = []) {
-  const all = others.length ? [machine, ...others].map((one) => ["also", one]) : []
-  return `/ai/claude/${encodeURIComponent(id)}?${new URLSearchParams([["machine", machine], ...all])}`
-}
 
 export async function openClaudePlans(helpers: Helpers) {
   const { context, ask, patiently, tell } = helpers

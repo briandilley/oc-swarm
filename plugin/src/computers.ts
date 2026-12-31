@@ -57,3 +57,10 @@ export const leaving = (login: boolean) =>
   login
     ? "Your login is still on that computer. It is deleted as soon as the computer is online and has room to do that."
     : "It goes away as soon as the computer is online and has room to check that no login is left there."
+
+/** The page where people sign in to a Claude plan on the computer of a machine. With others, it goes on with those after
+ * that. Older servers ignore the machines. */
+export function pageOf(id: string, machine: string, others: string[] = []) {
+  const all = others.length ? [machine, ...others].map((one) => ["also", one]) : []
+  return `/ai/claude/${encodeURIComponent(id)}?${new URLSearchParams([["machine", machine], ...all])}`
+}

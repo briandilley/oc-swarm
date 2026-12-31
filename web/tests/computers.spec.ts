@@ -1,6 +1,6 @@
 import { type Browser, expect, type Page, test } from "@playwright/test"
 
-import { pageOf } from "../../plugin/src/claude.ts"
+import { pageOf } from "../../plugin/src/computers.ts"
 import { Swarm } from "./swarm"
 
 /** What the hosts are called. Only administrators may ever read that. */
