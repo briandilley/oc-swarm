@@ -87,8 +87,10 @@ pub async fn note_old(pool: &PgPool, session: Uuid) -> sqlx::Result<()> {
         "UPDATE bot_threads SET quiet = false, parts = 0, posted = greatest(posted, coalesce(
              (SELECT min(number) - 1 FROM session_entries e
                   JOIN prompt_ids p ON p.session_id = e.session_id AND p.entry_id = entry->>'id'
-                  JOIN bot_messages m ON m.prompt_id = p.id
-                  WHERE e.session_id = $1 AND entry->>'type' = 'prompt'),
+                  WHERE e.session_id = $1 AND entry->>'type' = 'prompt'
+                      AND (EXISTS (SELECT 1 FROM bot_messages m WHERE m.prompt_id = p.id)
+                          OR EXISTS (SELECT 1 FROM bot_written w
+                              WHERE w.session_id = $1 AND w.prompt_id = p.id))),
              (SELECT max(number) FROM session_entries WHERE session_id = $1), 0))
          WHERE session_id = $1 AND quiet",
     )
@@ -148,14 +150,14 @@ impl Bots {
         tracing::error!("a thread of a bot never heard what became of a button");
     }
 
-    /// Posts a part of an answer. If that can't be, the thread reads why where it says how the work ended.
-    async fn post_part(
+    /// Posts a part of something in Markdown. Says why if the service didn't take it, or never said whether it did.
+    pub(super) async fn post_formed(
         &self,
         bot: &Bot,
         place: &Place,
         part: Part,
         model: Option<String>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Result<(), String>> {
         let mut posted = Ok(String::new());
         for plain in [false, true] {
             let content = Content::Answer {
@@ -167,15 +169,28 @@ impl Bots {
             // Without its form, the service may take it. That is worth a try, unless it is there already.
             match &posted {
                 Err(failure @ Failure::Refused(why)) if why != NO_WORD => {
-                    note(failure, "post an answer");
+                    note(failure, "post something in Markdown");
                 }
                 _ => break,
             }
         }
-        let why = match posted {
-            Ok(_) => return Ok(()),
-            Err(Failure::Refused(why)) => why,
-            Err(unclear) => return Err(unclear.into()),
+        match posted {
+            Ok(_) => Ok(Ok(())),
+            Err(Failure::Refused(why)) => Ok(Err(why)),
+            Err(unclear) => Err(unclear.into()),
+        }
+    }
+
+    /// Posts a part of an answer. If that can't be, the thread reads why where it says how the work ended.
+    async fn post_part(
+        &self,
+        bot: &Bot,
+        place: &Place,
+        part: Part,
+        model: Option<String>,
+    ) -> anyhow::Result<()> {
+        let Err(why) = self.post_formed(bot, place, part, model).await? else {
+            return Ok(());
         };
         let service = self.of(bot).name();
         let words = if why == NO_WORD {
@@ -228,6 +243,8 @@ impl Bots {
             "SELECT bot, channel, thread FROM bot_threads t WHERE status IS NOT NULL
                  OR NOT quiet AND EXISTS (SELECT 1 FROM session_entries e
                      WHERE e.session_id = t.session_id AND number > posted)
+                 OR EXISTS (SELECT 1 FROM bot_written w
+                     WHERE w.session_id = t.session_id AND NOT posted)
                  OR EXISTS (SELECT 1 FROM bot_questions q WHERE q.bot = t.bot
                      AND q.channel = t.channel AND q.thread = t.thread)",
         )
@@ -331,8 +348,14 @@ impl Bots {
         let mut problem = None;
         let mut said_parts = usize::try_from(row.parts).unwrap_or_default();
         let mut turn: Vec<&Value> = Vec::new();
+        let id = session.session().id();
         for (number, entry) in &entries {
             turn.push(entry);
+            // Before the answer to it, and after those to what came before.
+            if entry["type"] == "prompt" && row.closed.is_none() {
+                let entry = entry["id"].as_str().unwrap_or_default();
+                self.show_written(bot, place, id, Some(entry)).await?;
+            }
             if entry["type"] != "ended" {
                 continue;
             }
@@ -350,6 +373,9 @@ impl Bots {
             said_parts = 0;
             self.note_posted(place, *number).await?;
             turn.clear();
+        }
+        if row.closed.is_none() {
+            self.show_written(bot, place, id, None).await?;
         }
         let why = match session.session().progress() {
             Progress::Works(problem) => {
@@ -566,6 +592,8 @@ impl Bots {
             let content = Content::status(words);
             self.change_message(bot, place, message, &content).await?;
         }
+        // What was said there is over. If the agent goes on, that needs a new message at once.
+        self.said().remove(place);
         sqlx::query(
             "UPDATE bot_threads SET status = NULL, note = NULL
              WHERE bot = $1 AND channel = $2 AND thread = $3",

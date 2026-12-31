@@ -112,6 +112,13 @@ pub enum Author {
     LocalAgent,
     /// Another agent of the same plan.
     Agent(Sender),
+    /// The owner of the bot that the session belongs to.
+    OwnerOfBot {
+        /// Who they are in the bot's service.
+        account: String,
+        /// What the bot's thread sees of it.
+        shown: String,
+    },
 }
 
 pub struct Sender {
@@ -214,6 +221,17 @@ impl Sessions {
         let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(of.user_id)
             .bind(MOST_LISTED)
+            .fetch_all(&self.pool)
+            .await?;
+        let describe = |row: Row| row.describe(&self.sandboxes.hosts, &self.agents);
+        Ok(rows.into_iter().map(describe).collect())
+    }
+
+    /// Those with these IDs, the latest first, for whoever has looked that the person may see them.
+    pub async fn these(&self, ids: &[Uuid]) -> sqlx::Result<Vec<Session>> {
+        let query = format!("{SESSION} WHERE s.id = ANY($1) ORDER BY active_at DESC");
+        let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(ids)
             .fetch_all(&self.pool)
             .await?;
         let describe = |row: Row| row.describe(&self.sandboxes.hosts, &self.agents);
@@ -626,7 +644,7 @@ impl Sessions {
             return Ok(Denied::unavailable(APPROVE_FOR_SANDBOX));
         }
         let counted = match author {
-            Author::Owner => Counted::Free,
+            Author::Owner | Author::OwnerOfBot { .. } => Counted::Free,
             Author::LocalAgent => delegations::count_message(&mut change, id).await?,
             Author::Agent(from) => {
                 delegations::count_message_from(&mut change, from.session, id).await?
@@ -1535,13 +1553,15 @@ async fn add_prompt(
     .execute(&mut *change)
     .await?;
     match new.author {
-        Author::Owner => long_work::begin_anew(change, session).await?,
+        Author::Owner | Author::OwnerOfBot { .. } => {
+            long_work::begin_anew(change, session).await?;
+        }
         // They may not know yet how long it has worked.
         Author::LocalAgent | Author::Agent(_) => {}
     }
     let sender = match &new.author {
         Author::Agent(from) => Some(&from.title),
-        Author::Owner | Author::LocalAgent => None,
+        Author::Owner | Author::LocalAgent | Author::OwnerOfBot { .. } => None,
     };
     sqlx::query(
         "INSERT INTO session_prompts (id, session_id, text, sender) VALUES ($1, $2, $3, $4)",
@@ -1552,6 +1572,23 @@ async fn add_prompt(
     .bind(sender)
     .execute(&mut *change)
     .await?;
+    if let (Author::OwnerOfBot { account, shown }, Some(id)) = (&new.author, new.id) {
+        // As if they had written in the thread. This decides whether the work may go on, also after whoever asked
+        // for it before may not have it any more.
+        sqlx::query(
+            "UPDATE bot_threads SET let_in_by = 'owner', let_in_id = $2 WHERE session_id = $1",
+        )
+        .bind(session)
+        .bind(account)
+        .execute(&mut *change)
+        .await?;
+        sqlx::query("INSERT INTO bot_written (session_id, prompt_id, text) VALUES ($1, $2, $3)")
+            .bind(session)
+            .bind(id)
+            .bind(shown)
+            .execute(&mut *change)
+            .await?;
+    }
     let claimed = prompt_files::claim(change, by.user_id, &message, &new.files).await?;
     Ok(match claimed {
         Ok(()) => Added::New,

@@ -330,7 +330,7 @@ pub async fn only_owner_continues(
     author: &Author,
 ) -> sqlx::Result<bool> {
     let its_own = match author {
-        Author::Owner => return Ok(false),
+        Author::Owner | Author::OwnerOfBot { .. } => return Ok(false),
         Author::LocalAgent => Some(StoppedBy::Agent),
         Author::Agent(_) => None,
     };

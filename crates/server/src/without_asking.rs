@@ -90,6 +90,8 @@ pub enum By {
     Owner(Uuid),
     /// They want that for all their new sessions.
     AsUsual,
+    /// They want that for all sessions of their bot.
+    OwnerOfBot,
     /// They approved it with the plan that it belongs to.
     Plan,
     Swarm(Because),
@@ -299,7 +301,7 @@ async fn begin_in_plan(change: &mut PgConnection, session: Uuid, task: Uuid) -> 
 
 async fn begin_of_bot(change: &mut PgConnection, session: Uuid) -> sqlx::Result<()> {
     if let Some(true) = of_bot(change, session).await? {
-        begin_if_possible(change, session, By::AsUsual).await?;
+        begin_if_possible(change, session, By::OwnerOfBot).await?;
     }
     Ok(())
 }
@@ -332,10 +334,10 @@ pub async fn follow_bot(change: &mut PgConnection, session: Uuid) -> sqlx::Resul
         return Ok(None);
     };
     if !wants {
-        return set(change, session, false, By::AsUsual).await;
+        return set(change, session, false, By::OwnerOfBot).await;
     }
     match why_not(change, session).await? {
-        None => set(change, session, true, By::AsUsual).await,
+        None => set(change, session, true, By::OwnerOfBot).await,
         Some(because) => set(change, session, false, By::Swarm(because)).await,
     }
 }
@@ -653,7 +655,7 @@ pub async fn set(
         }
     }
     let because = match by {
-        By::Owner(_) | By::AsUsual | By::Plan => None,
+        By::Owner(_) | By::AsUsual | By::OwnerOfBot | By::Plan => None,
         By::Swarm(because) => Some(because),
     };
     let was: bool = sqlx::query_scalar(
@@ -676,6 +678,7 @@ pub async fn set(
     match by {
         By::Swarm(because) => entry["by"] = json!(because),
         By::AsUsual => entry["by"] = "default".into(),
+        By::OwnerOfBot => entry["by"] = "bot".into(),
         By::Plan => entry["by"] = "plan".into(),
         By::Owner(sign_in) => {
             entry["by"] = "owner".into();

@@ -1,0 +1,401 @@
+//! Owners who read and write in the sessions of their bots, and everyone else, who can't.
+
+use reqwest::Method;
+
+use super::{
+    bots::Bot,
+    shared::Laptop,
+    support::{
+        keeper::Keeper,
+        slack::{DIRECT, GENERAL, RILEY},
+    },
+    *,
+};
+
+const FROM_BROWSER: &str = "**Riley wrote on the swarm's web page:**\n\n";
+const FROM_OPENCODE: &str = "**Riley wrote from OpenCode:**\n\n";
+const OWNER_READS: &str = "My owner can read this conversation, and write in it.";
+
+/// What an owner can do, with what follows the path of a session.
+const OPEN: &[(&str, &str, &str)] = &[
+    ("GET", "", ""),
+    ("GET", "/entries", ""),
+    ("POST", "/prompts", r#"{"text":"say: Never"}"#),
+    ("POST", "/questions/none", r#"{"answer":"once"}"#),
+    ("POST", "/stop", "{}"),
+];
+/// What nobody can, because the bot's page is there for that, or the thread.
+const CLOSED: &[(&str, &str, &str)] = &[
+    ("DELETE", "", ""),
+    ("GET", "/told", ""),
+    ("POST", "/changes", "{}"),
+    ("POST", "/clone", "{}"),
+    (
+        "POST",
+        "/ai-connection",
+        r#"{"aiConnectionId":"3b6ff0d2-5d3c-4b9e-9f0e-0c9c56e8a111","model":"mine"}"#,
+    ),
+    ("POST", "/without-asking", r#"{"withoutAsking":true}"#),
+];
+
+impl Bot {
+    /// Riley is who they are in Slack, by name.
+    async fn is_known(&self) {
+        self.is_rileys().await;
+        let name = "UPDATE bots SET owner_account_name = 'Riley'";
+        self.place.home.database.run(name).await;
+    }
+
+    /// The path of the only session.
+    async fn session(&self) -> String {
+        let all = self.riley().json("/bots/sessions").await;
+        let all = all["sessions"].as_array().unwrap().clone();
+        assert_eq!(all.len(), 1, "{all:?}");
+        format!("/sessions/{}", all[0]["id"].as_str().unwrap())
+    }
+
+    async fn writes(&self, session: &str, text: &str) {
+        let prompt = json!({ "text": text });
+        done(
+            self.riley()
+                .post(&format!("{session}/prompts"), prompt)
+                .await,
+        )
+        .await;
+    }
+
+    /// What someone gets for each of these.
+    async fn all_missing(&self, by: &Browser, session: &str, routes: &[(&str, &str, &str)]) {
+        for (method, below, body) in routes {
+            let body = serde_json::from_str(body).unwrap_or(Value::Null);
+            let method: Method = method.parse().unwrap();
+            let path = format!("{session}{below}");
+            let status = by.send(method.clone(), &path, body).await.status();
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {below}");
+        }
+    }
+}
+
+/// A device whose person has read that it can do this.
+async fn approved(bot: &Bot) -> Laptop {
+    let laptop = Laptop::new(&bot.place, bot.riley(), "laptop").await;
+    let read = "UPDATE sign_ins SET agreed_to = 11 WHERE device = 'laptop'";
+    bot.place.home.database.run(read).await;
+    laptop
+}
+
+#[tokio::test]
+async fn an_owner_writes_in_a_thread_from_the_swarm() {
+    let bot = Bot::new().await;
+    bot.is_known().await;
+    let thread = bot.asks("shell: echo kept > notes.txt\nsay: Hello");
+    bot.is_done(&thread).await;
+    let (riley, alex) = (bot.riley(), &bot.place.home.alex);
+    let session = bot.session().await;
+    // Apart from their own, so that nothing older takes them for those.
+    assert_eq!(riley.json("/sessions").await, json!([]));
+    let listed = riley.json("/bots/sessions").await;
+    let about = json!({ "id": bot.id(), "name": "Fern", "service": "Slack", "direct": false });
+    assert_eq!(listed["sessions"][0]["bot"], about);
+    let of_one = format!("/bots/sessions?bot={}", bot.id());
+    assert_eq!(riley.json(&of_one).await["sessions"], listed["sessions"]);
+    let of_another = format!("/bots/sessions?bot={}", Uuid::new_v4());
+    assert_eq!(riley.json(&of_another).await["sessions"], json!([]));
+    assert_eq!(alex.json(&of_one).await["sessions"], json!([]));
+    assert_eq!(riley.json(&session).await["bot"], about);
+
+    let prompt = json!({
+        "id": Uuid::new_v4(), "text": "shell: cat notes.txt\nsay: Again *there*",
+    });
+    let path = format!("{session}/prompts");
+    // The answer may get lost, so it can come twice.
+    for _ in 0..2 {
+        done(riley.post(&path, prompt.clone()).await).await;
+    }
+    let all = bot.answers(&thread, 3).await;
+    let text = prompt["text"].as_str().unwrap();
+    let expected = [
+        "Hello".to_owned(),
+        format!("{FROM_BROWSER}{text}"),
+        "Again *there*".into(),
+    ];
+    assert_eq!(all, expected);
+    bot.is_done(&thread).await;
+    let question = bot.place.last_question();
+    assert!(question.contains("[Riley wrote]") && question.contains("kept"));
+
+    // One that was approved before knows nothing of them.
+    let old = Laptop::new(&bot.place, riley, "old").await;
+    let hidden = json!({ "mayUse": false, "hasBots": true, "sessions": [] });
+    assert_eq!(old.json("/bots/sessions").await, hidden);
+    let said = json!({ "text": "say: Never" });
+    let answer = old.post(&path, said.clone()).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let laptop = approved(&bot).await;
+    let listed = laptop.json("/bots/sessions").await;
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+    // Only the person, and nothing that the thread can't see.
+    let by_agent = json!({ "text": "say: Never", "byAgent": true });
+    let answer = laptop.post(&path, by_agent).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let stop = format!("{session}/stop");
+    let answer = laptop.post(&stop, json!({ "byAgent": true })).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let with_file = json!({ "text": "say: Never", "files": [Uuid::new_v4()] });
+    let answer = laptop.post(&path, with_file).await;
+    let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(reason.contains("Send them there"), "{reason}");
+    let long = json!({ "text": "x".repeat(10_001) });
+    let reason = refused(laptop.post(&path, long).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("too long for the thread"), "{reason}");
+    let prompt = json!({ "id": Uuid::new_v4(), "text": "say: Third" });
+    done(laptop.post(&path, prompt.clone()).await).await;
+    let all = bot.answers(&thread, 5).await;
+    let expected = [format!("{FROM_OPENCODE}say: Third"), "Third".into()];
+    assert_eq!(all[3..], expected);
+    bot.is_done(&thread).await;
+    let asks = format!("/prompts/{}", prompt["id"].as_str().unwrap());
+    let arrived = laptop.json(&asks).await;
+    assert_eq!(arrived["sessionId"], super::id(&session));
+
+    // The thread goes on as before.
+    bot.slack
+        .write(RILEY, GENERAL, Some(&thread), "say: Fourth");
+    assert_eq!(bot.answers(&thread, 6).await[5], "Fourth");
+    bot.is_done(&thread).await;
+    assert_eq!(bot.sessions().await, "1");
+
+    // Nobody else, also no administrator. And nobody has the rest.
+    bot.all_missing(alex, &session, OPEN).await;
+    bot.all_missing(alex, &session, CLOSED).await;
+    bot.all_missing(riley, &session, CLOSED).await;
+    let nothing = json!({ "mayUse": true, "hasBots": false, "sessions": [] });
+    assert_eq!(alex.json("/bots/sessions").await, nothing);
+    let of_alex = Laptop::new(&bot.place, alex, "laptop of alex").await;
+    let read = "UPDATE sign_ins SET agreed_to = 11 WHERE device IS NOT NULL";
+    bot.place.home.database.run(read).await;
+    let answer = of_alex.post(&path, said.clone()).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let answer = of_alex.get(&asks).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let kept = "SELECT coalesce(string_agg(text, ''), '') FROM bot_written";
+    assert_eq!(bot.place.home.database.text(kept).await, "");
+
+    // Its limit counts here too.
+    bot.change(json!({ "dailyTokens": 1 })).await;
+    let reason = refused(riley.post(&path, said).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("used up its tokens for today"), "{reason}");
+    assert!(!bot.slack.has("Never"));
+}
+
+#[tokio::test]
+async fn a_refused_text_of_an_owner_leaves_the_work_with_whoever_asked_for_it() {
+    let mut bot = Bot::new().await;
+    bot.is_known().await;
+    let thread = bot.asks("say: Hello");
+    bot.is_done(&thread).await;
+    let session = bot.session().await;
+    let guest = "UPDATE bot_threads SET let_in_by = 'person', let_in_id = 'UGUEST'";
+    bot.place.home.database.run(guest).await;
+    let home = &mut bot.place.home;
+    home.kill_worker().await;
+    home.alex.wait_until_online(&home.host, false).await;
+    let said = json!({ "text": "say: Never" });
+    let answer = home.riley.post(&format!("{session}/prompts"), said).await;
+    let reason = refused(answer, StatusCode::CONFLICT).await;
+    assert!(reason.contains("offline"), "{reason}");
+    let still = "bot_threads WHERE let_in_by = 'person' AND let_in_id = 'UGUEST'";
+    assert_eq!(home.database.count(still).await, "1");
+    assert!(!bot.slack.has("Never"));
+}
+
+#[tokio::test]
+async fn phones_of_an_owner_have_nothing_of_their_bots() {
+    let keeper = Keeper::start();
+    let socket = keeper.socket();
+    let server = [("SWARM_PHONES", &*socket)];
+    let bot = Bot::with(&[], &server).await.set_up().await;
+    bot.is_known().await;
+    let thread = bot.asks("say: Hello");
+    bot.is_done(&thread).await;
+    let session = bot.session().await;
+    let prompt = json!({ "id": Uuid::new_v4(), "text": "say: Again" });
+    let path = format!("{session}/prompts");
+    done(bot.riley().post(&path, prompt.clone()).await).await;
+    bot.answers(&thread, 3).await;
+
+    Phone::added(&bot.place.home.server, bot.riley()).await;
+    let riley = person(&bot.place.home.alex, "riley").await;
+    let riley: Uuid = id(&riley).parse().unwrap();
+    let (status, _) = keeper.ask_server(riley, "GET", "/sessions").await;
+    assert_eq!(status, 200);
+    let arrived = format!("/prompts/{}", prompt["id"].as_str().unwrap());
+    let opened = OPEN.iter().map(|(method, below, body)| {
+        let body = serde_json::from_str(body).unwrap_or(Value::Null);
+        (*method, format!("{session}{below}"), body)
+    });
+    let others = ["/bots/sessions".to_owned(), arrived];
+    let others = others.map(|path| ("GET", path, Value::Null));
+    for (method, path, body) in opened.chain(others) {
+        let (status, answer) = keeper.send_server(riley, method, &path, &body).await;
+        assert_eq!(status, 404, "{method} {path}: {answer}");
+    }
+    assert!(!bot.slack.has("Never"));
+}
+
+#[tokio::test]
+async fn an_owner_answers_and_stops_like_someone_in_the_thread() {
+    let bot = Bot::new().await;
+    bot.is_known().await;
+    bot.change(json!({ "commands": "always" })).await;
+    let thread = bot.asks("shell: echo one\nsay: One");
+    let asked = async |count: usize| {
+        // The thread has it too, and only then a session for sure.
+        bot.slack
+            .wait_for("a question", |slack| {
+                let posts = slack.posts(GENERAL, &thread).into_iter();
+                let with = posts.filter(|one| one["blocks"].to_string().contains("Refuse"));
+                (with.count() == 1).then_some(())
+            })
+            .await;
+        let session = bot.session().await;
+        let enough = |entries: &[Value]| of(entries, "asks").len() == count;
+        let entries = until_by(&bot.place, bot.riley(), &session, 0, enough).await;
+        let question = of(&entries, "asks")[count - 1].clone();
+        (session.clone(), path(&session, &question))
+    };
+    let (session, question) = asked(1).await;
+    let answer = json!({ "answer": "once" });
+    done(bot.riley().post(&question, answer.clone()).await).await;
+    // Only the first one counts.
+    let answer = bot.riley().post(&question, answer).await;
+    let reason = refused(answer, StatusCode::CONFLICT).await;
+    assert!(reason.contains("already answered"), "{reason}");
+    assert_eq!(bot.answers(&thread, 1).await, ["One"]);
+    bot.is_done_after_questions(&thread, 1).await;
+    let says = |text: &str| {
+        let text = text.to_owned();
+        move |slack: &support::slack::Slack| slack.has(&text).then_some(())
+    };
+    bot.slack
+        .wait_for("who allowed it", says("Allowed once by <@URILEY>."))
+        .await;
+
+    bot.writes(&session, "shell: echo two\nsay: Two").await;
+    let (_, question) = asked(2).await;
+    let refuse = json!({ "answer": "refuse", "reason": "Not now" });
+    done(bot.riley().post(&question, refuse).await).await;
+    bot.slack
+        .wait_for("who refused it", says("Refused by <@URILEY>."))
+        .await;
+    bot.is_done_after_questions(&thread, 2).await;
+    assert!(bot.place.last_question().contains("Not now"));
+
+    bot.change(json!({ "commands": "never" })).await;
+    bot.writes(&session, "shell: sleep 600\nsay: Never").await;
+    bot.slack.wait_for_state(GENERAL, &thread, "1 step").await;
+    let stop = format!("{session}/stop");
+    done(bot.riley().post(&stop, json!({})).await).await;
+    let stopped = "Stopped by <@URILEY>. Write here to go on.";
+    bot.slack.wait_for_state(GENERAL, &thread, stopped).await;
+    // It isn't about what comes later.
+    done(bot.riley().post(&stop, json!({})).await).await;
+    bot.writes(&session, "say: Back").await;
+    bot.slack
+        .wait_for("the answer", |slack| {
+            let all = slack.answers(GENERAL, &thread);
+            (all.last()? == "Back").then_some(())
+        })
+        .await;
+    bot.is_done_after_questions(&thread, 3).await;
+}
+
+#[tokio::test]
+async fn an_owner_loses_the_sessions_along_with_the_bot() {
+    let bot = Bot::new().await;
+    bot.is_known().await;
+    let thread = bot.asks("say: Hello");
+    bot.is_done(&thread).await;
+    let session = bot.session().await;
+    let (riley, home) = (bot.riley(), &bot.place.home);
+    let alex = &home.alex;
+    let none = json!({ "mayUse": true, "hasBots": true, "sessions": [] });
+    let rileys = person(alex, "riley").await;
+    let stopped = format!("/all-bots/{}/stopped", bot.id());
+    let stop = async |on: bool| {
+        let on = json!({ "stopped": on });
+        done(alex.send(Method::PUT, &stopped, on).await).await;
+    };
+    for what in ["an administrator", "the permission", "the machine"] {
+        // An open page ends too, much sooner than the server looks by itself.
+        let page = riley.get(&format!("{session}/entries")).await;
+        assert_eq!(page.status(), StatusCode::OK, "{what}");
+        let change = async |has: bool| match what {
+            "an administrator" => stop(!has).await,
+            "the permission" => bot.may_have_bots(has).await,
+            _ => set_access(alex, &home.settings, &rileys, has).await,
+        };
+        change(false).await;
+        let ends = timeout(Duration::from_secs(5), page.text()).await;
+        assert!(ends.is_ok(), "{what}: the page goes on");
+        bot.all_missing(riley, &session, OPEN).await;
+        assert_eq!(riley.json("/bots/sessions").await, none, "{what}");
+        change(true).await;
+        assert_eq!(riley.get(&session).await.status(), StatusCode::OK);
+    }
+    // Not without knowing who they are in Slack, because nobody could say whose text it is.
+    bot.is_owned_by("NULL").await;
+    let prompt = json!({ "text": "say: Never" });
+    let answer = riley.post(&format!("{session}/prompts"), prompt).await;
+    let reason = refused(answer, StatusCode::CONFLICT).await;
+    assert!(reason.contains("who you are in Slack"), "{reason}");
+    done(riley.delete(&bot.path("")).await).await;
+    bot.all_missing(riley, &session, OPEN).await;
+    let gone = json!({ "mayUse": true, "hasBots": false, "sessions": [] });
+    assert_eq!(riley.json("/bots/sessions").await, gone);
+    assert_eq!(home.database.count("bot_written").await, "0");
+}
+
+#[tokio::test]
+async fn someone_in_a_direct_message_hears_first_that_the_owner_reads_along() {
+    let bot = Bot::new().await;
+    // The owner is someone else than who writes there.
+    let slack = &bot.slack;
+    bot.guest("person", RILEY, json!({})).await;
+    let name = "UPDATE bots SET owner_account_name = 'Ash'";
+    bot.place.home.database.run(name).await;
+    let first = slack.write(RILEY, DIRECT, None, "say: Hello");
+    slack.wait_for_state(DIRECT, &first, "Done.").await;
+    let posts = slack.posts(DIRECT, &first);
+    assert_eq!(posts[0]["text"], OWNER_READS);
+    // Once is enough.
+    let second = slack.write(RILEY, DIRECT, None, "say: Bye");
+    slack.wait_for_state(DIRECT, &second, "Done.").await;
+    let told = |thread: &str| {
+        let states = slack.states(DIRECT, thread).into_iter();
+        states.filter(|one| one == OWNER_READS).count()
+    };
+    assert_eq!((told(&first), told(&second)), (1, 0));
+
+    let all = bot.riley().json("/bots/sessions").await;
+    let all = all["sessions"].as_array().unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0]["bot"]["direct"], true);
+    let session = format!("/sessions/{}", all[0]["id"].as_str().unwrap());
+    bot.writes(&session, "say: From the owner").await;
+    slack
+        .wait_for("the answer", |slack| {
+            let all = slack.answers(DIRECT, &second);
+            let owners = "**Ash wrote on the swarm's web page:**\n\nsay: From the owner";
+            (all == ["Bye", owners, "From the owner"]).then_some(())
+        })
+        .await;
+
+    // Nobody has to tell the owner themselves.
+    let other = "DELETE FROM bot_told_of_owner";
+    bot.place.home.database.run(other).await;
+    bot.is_known().await;
+    let own = slack.write(RILEY, DIRECT, None, "say: Mine");
+    slack.wait_for_state(DIRECT, &own, "Done.").await;
+    assert_eq!(told(&own), 0);
+}

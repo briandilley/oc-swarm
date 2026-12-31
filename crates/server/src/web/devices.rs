@@ -91,6 +91,7 @@ async fn check_version(request: Request, next: Next) -> Response {
 pub fn device_router() -> Router<App> {
     let sessions = Router::new()
         .route("/sessions", get(sessions::list).post(sessions::create))
+        .route("/bots/sessions", get(sessions::of_bots))
         .route("/sessions/{id}", get(sessions::show))
         .route("/sessions/{id}/prompts", post(sessions::prompt))
         .route("/prompts/{id}", get(sessions::arrived))

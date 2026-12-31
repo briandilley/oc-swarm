@@ -204,11 +204,14 @@ impl Two {
             set_access(&home.alex, &machine, who, true).await;
             own.push(id(&machine).to_owned());
         }
-        let (alex, riley) = tokio::join!(
+        let (mut alex, mut riley) = tokio::join!(
             Work::new(&place, &github, &models, &home.alex, ALEX, &own[0]),
             Work::new(&place, &github, &models, &home.riley, RILEY, &own[1]),
         );
         usage_is_counted(&place).await;
+        for work in [&mut alex, &mut riley] {
+            work.has_thread_of_bot(&place).await;
+        }
         Self {
             place,
             alex,
@@ -525,6 +528,40 @@ impl Work {
         work
     }
 
+    /// Has a thread of their bot, which no agent works in. It comes from Slack, and only the rows matter here.
+    async fn has_thread_of_bot(&mut self, place: &Place) {
+        let [session, prompt] = [0; 2].map(|_| Uuid::new_v4().to_string());
+        let (word, bot, machine) = (self.word, &self.ids["bot"], id(&place.home.machine));
+        let rows = format!(
+            "INSERT INTO sessions (id, owner_id, machine_id, machine_name, model, title)
+                 VALUES ('{session}', '{bot}', '{machine}', '{word}', 'test-model', '{word}');
+             INSERT INTO session_questions (session_id, id) VALUES ('{session}', '{word}-asks');
+             INSERT INTO prompt_ids (id, owner_id, session_id, entry_id)
+                 VALUES ('{prompt}', '{bot}', '{session}', '{word}-entry');
+             INSERT INTO bot_threads (bot, channel, thread, direct, let_in_by, let_in_id, session_id)
+                 VALUES ('{bot}', '{word}', '{word}', false, 'owner', '{word}', '{session}');
+             INSERT INTO bot_written (session_id, prompt_id, text, posted)
+                 VALUES ('{session}', '{prompt}', '{word}', true);
+             -- The server would soon change a session that could work without asking.
+             UPDATE bots SET commands = 'always' WHERE id = '{bot}';
+             -- Their person has read that it can use these.
+             UPDATE sign_ins SET agreed_to = 11 WHERE device IS NOT NULL"
+        );
+        place.home.database.run(&rows).await;
+        self.ids.insert("botsession", session);
+        self.ids.insert("botprompt", prompt);
+        self.ids.insert("botquestion", format!("{word}-asks"));
+        // Or the rows would show nothing.
+        for route in [
+            "GET /api/sessions/{botsession}",
+            "GET /api/device/sessions/{botsession}",
+            "GET /api/device/prompts/{botprompt}",
+        ] {
+            let status = self.ask(route, "", &self.ids).await.status();
+            assert_eq!(status, StatusCode::OK, "{route}");
+        }
+    }
+
     /// Leaves plans of their bot behind, with an agent daemon that has them. It then sleeps.
     async fn gives_bot_plans(&self, place: &Place) {
         let (by, word, bot) = (&self.browser, self.word, &self.ids["bot"]);
@@ -791,7 +828,7 @@ async fn try_all(
             };
             let theirs = ids(&|name| other.ids[name].clone());
             let nobodys = ids(&|name| match name {
-                "question" => "nothing-like-that".into(),
+                "question" | "botquestion" => "nothing-like-that".into(),
                 _ => Uuid::new_v4().to_string(),
             });
             let expected = tried(by, route, body, &nobodys).await;
@@ -1051,6 +1088,17 @@ const HELD: &str = "SELECT 1 FROM sandboxes WHERE owner_id = <owner> FOR UPDATE;
 
 /// These say the same about the person's own, so only what they do afterwards tells.
 const ALIKE: &[&str] = &[
+    // The page of a bot does these for all of its sessions, or its thread has them.
+    "DELETE /api/sessions/{botsession}",
+    "GET /api/sessions/{botsession}/told",
+    "POST /api/sessions/{botsession}/ai-connection",
+    "POST /api/sessions/{botsession}/changes",
+    "POST /api/sessions/{botsession}/clone",
+    "POST /api/sessions/{botsession}/without-asking",
+    "POST /api/device/sessions/{botsession}/ai-connection",
+    "POST /api/device/sessions/{botsession}/changes",
+    "POST /api/device/sessions/{botsession}/clone",
+    "POST /api/device/sessions/{botsession}/without-asking",
     // Only the plan itself has a page, so these are IDs of nothing.
     "GET /api/delegations/{task}",
     "GET /api/delegations/{version}",

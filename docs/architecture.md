@@ -832,11 +832,14 @@ flowchart LR
 - `merging.rs` asks a thread before each merge, and merges after the click. `bot_merges` has what waits, each for one commit, and the last answer.
 - `limits.rs` has the daily limits. The view `bot_today` says what each bot and channel used. `bot_spent` keeps the tokens of deleted sessions and which warnings a thread heard.
 - `plans.rs` keeps an owner's own Claude or ChatGPT plan away from everyone else.
+- `owned.rs` lets owners use the sessions of their bots, from OpenCode or a browser. `bot_written` keeps what they wrote until the thread shows it, and `bot_told_of_owner` who heard that they can read along.
 - `files.rs` fetches what people attach, and gives it to the next prompt like any [file of a prompt](adr/0032-files-of-a-prompt-wait-on-the-server.md).
 - `watch.rs` ends work that may not go on any more. That asks nothing of any service, so it goes on while one is slow. Another loop there deletes sandboxes that nobody used for 7 days.
 - `settings.rs` is what the owner sees and changes, and `administrators.rs` the little that administrators do.
 
 On the web, everything about a bot is below `/bots/{bot}`. Those routes ask for a `Mine`, which only `Bots::mine` makes, and only for the owner.
+A few routes below `/sessions/{session}` are also for sessions of bots: reading, writing, answering and stopping. They ask for `Uses`, which says whether it is the person's own session or one of their bot's. `Bots::session_of` decides that.
+All others only find the person's own sessions.
 
 All loops read the tables again every few seconds. So a restart loses nothing, and what the loops tell each other in memory only makes them faster. On a server without bots, they wait in `presence.rs` until there is one.
 Whoever handles or shows a thread holds its lock in memory, because there is one server. Stopping an agent doesn't wait for it. None works while the server is closed after a restore.

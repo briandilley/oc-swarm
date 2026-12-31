@@ -51,6 +51,7 @@ pub const OWN: &[&str] = &[
     "GET /api/ai-connections",
     "POST /api/ai-connections",
     "GET /api/bots",
+    "GET /api/bots/sessions",
     "POST /api/bots",
     "GET /api/chatgpt-plans",
     "GET /api/chatgpt-sign-outs",
@@ -107,6 +108,7 @@ pub const OWN: &[&str] = &[
     "GET /api/usage/shown?days=30",
     "GET /api/ways-to-sign-in",
     "GET /api/device/ai-connections",
+    "GET /api/device/bots/sessions",
     "GET /api/device/chatgpt-plans",
     "GET /api/device/claude-plans",
     "GET /api/device/delegations",
@@ -212,6 +214,7 @@ const SIZE: &str = r#"{"size":{"columns":80,"rows":24}}"#;
 const SHOW: &str = r#"{"size":{"columns":80,"rows":24},"page":"mine","again":false}"#;
 const PORT: &str = r#"{"port":3000}"#;
 const PROMPT: &str = r#"{"text":"say: Mine","files":["{file}"]}"#;
+const WRITE: &str = r#"{"text":"say: Mine"}"#;
 const SESSION: &str = r#"{"machineId":"{machine}","sandboxId":"{sandbox}",
     "aiConnectionId":"{ai}","model":"test-model","text":"say: Mine","files":["{file}"]}"#;
 const CLONE: &str = r#"{"machineId":"{machine}","gitConnectionId":"{git}","aiConnectionId":"{ai}",
@@ -260,6 +263,8 @@ pub const THEIRS: &[(&str, &str)] = &[
     ),
     ("POST /api/device/delegations", PLAN),
     ("POST /api/device/delegations", PLAN_SHARED),
+    ("GET /api/bots/sessions?bot={bot}", ""),
+    ("GET /api/device/bots/sessions?bot={bot}", ""),
     ("GET /api/bots/{bot}", ""),
     ("PATCH /api/bots/{bot}", r#"{"instructions":"Mine"}"#),
     ("PATCH /api/bots/{bot}", ON_MACHINE),
@@ -586,6 +591,21 @@ pub const THEIRS: &[(&str, &str)] = &[
     ),
     ("POST /api/sessions/{session}/stop", ""),
     ("POST /api/sessions/{session}/without-asking", ALONE),
+    // One of a thread of their bot.
+    ("GET /api/sessions/{botsession}", ""),
+    ("DELETE /api/sessions/{botsession}", ""),
+    ("POST /api/sessions/{botsession}/ai-connection", CHOOSE),
+    ("POST /api/sessions/{botsession}/changes", ""),
+    ("POST /api/sessions/{botsession}/clone", ""),
+    ("GET /api/sessions/{botsession}/entries", ""),
+    ("GET /api/sessions/{botsession}/told", ""),
+    ("POST /api/sessions/{botsession}/prompts", WRITE),
+    (
+        "POST /api/sessions/{botsession}/questions/{botquestion}",
+        r#"{"answer":"once"}"#,
+    ),
+    ("POST /api/sessions/{botsession}/stop", ""),
+    ("POST /api/sessions/{botsession}/without-asking", ALONE),
     // It would also end what this one left in the background.
     ("POST /api/sessions/{commands}/stop", ""),
     ("GET /api/shared-tools/calls?before={call}", ""),
@@ -649,6 +669,25 @@ pub const THEIRS: &[(&str, &str)] = &[
     ),
     ("POST /api/device/sessions/{session}/stop", ""),
     ("POST /api/device/sessions/{session}/without-asking", ALONE),
+    ("GET /api/device/prompts/{botprompt}", ""),
+    ("GET /api/device/sessions/{botsession}", ""),
+    (
+        "POST /api/device/sessions/{botsession}/ai-connection",
+        CHOOSE,
+    ),
+    ("POST /api/device/sessions/{botsession}/changes", ""),
+    ("POST /api/device/sessions/{botsession}/clone", ""),
+    ("GET /api/device/sessions/{botsession}/entries", ""),
+    ("POST /api/device/sessions/{botsession}/prompts", WRITE),
+    (
+        "POST /api/device/sessions/{botsession}/questions/{botquestion}",
+        r#"{"answer":"once"}"#,
+    ),
+    ("POST /api/device/sessions/{botsession}/stop", ""),
+    (
+        "POST /api/device/sessions/{botsession}/without-asking",
+        ALONE,
+    ),
     (
         "POST /api/device/sharing",
         r#"{"window":"{window}","servers":[]}"#,
@@ -771,6 +810,8 @@ const IDS: &[&str] = &[
     "bots ChosenModel.ai_connection_id",
     // Of the path.
     "bots OfBot.bot",
+    "sessions OfSession.id",
+    "sessions OfWhich.bot",
     "bots OfConnection.id",
     "chatgpt New.machine_id",
     "chatgpt Start.machine_id",

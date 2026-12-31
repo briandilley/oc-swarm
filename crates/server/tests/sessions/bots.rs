@@ -70,7 +70,7 @@ impl Bot {
     }
 
     /// With more settings for the worker, and for the server.
-    async fn with(worker: &[(&str, &str)], server: &[(&str, &str)]) -> Self {
+    pub(super) async fn with(worker: &[(&str, &str)], server: &[(&str, &str)]) -> Self {
         let mut bot = Self::without(worker, server).await;
         bot.id = add_bot(&bot.place, bot.riley(), "riley", "Fern").await;
         bot
@@ -902,7 +902,7 @@ impl Bot {
     }
 
     /// What became of a question is below the message about the work then.
-    async fn is_done_after_questions(&self, thread: &str, turns: usize) {
+    pub(super) async fn is_done_after_questions(&self, thread: &str, turns: usize) {
         self.slack
             .wait_for(DONE, |slack| {
                 let states = slack.states(GENERAL, thread);

@@ -25,8 +25,8 @@ const MOST_WAITING: i64 = 1000;
 ///
 /// Everything until 8 came before there was a number. 9 lets a device change how new sessions work. 10 lets it
 /// connect and disconnect accounts at GitHub, and use them: in sandboxes that have their login, and for private
-/// repositories.
-pub const PAGE: i32 = 10;
+/// repositories. 11 lets it use the sessions of its owner's bots.
+pub const PAGE: i32 = 11;
 const PAGE_WITHOUT_NUMBER: i32 = 8;
 /// From this page on, a device can have all new sessions work without asking.
 const MAY_CHANGE_NEW_SESSIONS: i32 = 9;
@@ -36,6 +36,8 @@ const MAY_USE_GITHUB: i32 = 10;
 pub const APPROVE_FOR_SANDBOX: &str = "This sandbox has your GitHub login, and you haven't allowed this device to use that yet. In \
      OpenCode, run /swarm-github, approve the device again, and then try again. If it doesn't know that command, update the \
      plugin first. A phone has to be signed out and added again. It also works on the web page.";
+/// From this page on, a device can read and write in the sessions of its owner's bots. Phones never can.
+const MAY_USE_BOTS: i32 = 11;
 /// In ten minutes, for each person.
 const MOST_WRONG_CODES: i32 = 10;
 
@@ -226,6 +228,11 @@ impl Devices {
     /// Whether its owner agreed that this device changes how their new sessions work.
     pub async fn may_change_new_sessions(&self, device: &SignedIn) -> sqlx::Result<bool> {
         self.agreed(device, MAY_CHANGE_NEW_SESSIONS).await
+    }
+
+    /// The same for using the sessions of their bots.
+    pub async fn may_use_bots(&self, device: &SignedIn) -> sqlx::Result<bool> {
+        self.agreed(device, MAY_USE_BOTS).await
     }
 
     /// The same as the function below.

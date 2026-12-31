@@ -51,6 +51,14 @@ bot's agent daemon ([ADR 0023](0023-claude-plans-stay-in-the-agent-daemon.md)). 
 
 **Sandboxes of a bot are deleted after 7 days without use.** Otherwise, quiet threads would hold their owner's places. A later message starts a new session, which reads the thread again.
 
+**The owner can use the sessions of their bots, and nobody else can.** They read them, write there, answer what agents ask, and stop them. `Bots::session_of` alone decides that, from `runners`,
+so it ends along with the bot's own access to a machine. Everything else about such a session stays closed, also for them: its files, terminals, previews and changes, and deleting it. The model and what happens before commands are chosen on the bot's page, for all of its sessions.
+
+- **The thread sees what they write,** with their name and where they wrote it, and then the answer. Otherwise people there would read an answer to nothing. The server saves both in one step, so the agent never gets something that the
+  thread can't show later. It counts like a message of theirs in the thread, also for the daily limit.
+- **They know that before they write.** So devices that were approved before have to be approved again, and phones can't use these sessions, because the app has no place to say it. A local agent can't write there either, only a person.
+- **Whoever writes to the bot directly hears once that its owner can read along,** before anything else. In a channel, everyone can read along anyway.
+
 ## What we didn't do
 
 - **One bot for the swarm.** See above. It would also have needed settings for each channel.
