@@ -799,7 +799,7 @@ sequenceDiagram
   V->>S: posts "Getting ready…"
   V->>A: a new session, or a prompt for the thread's session
   A->>V: entries of the history, and questions
-  V->>A: allows each command once
+  V->>A: allows each command once, or first asks the thread
   V->>S: changes the message, every 5 seconds at most
   V->>S: posts the answer, then "Done."
 ```
@@ -811,12 +811,13 @@ the tables:
 - `socket.rs` keeps the connection, and saves what arrives.
 - `messages.rs` takes what waits. Messages in a thread go one after the other, and threads don't wait for each other.
 - `threads.rs` follows the history and posts answers.
-- `watch.rs` ends work in channels that are off or have a guest, and allows commands. That asks nothing of Slack, so it goes on while Slack is slow.
+- `questions.rs` decides which commands someone has to allow, asks the thread, and answers with the first click. `slack_questions` has the messages of what waits.
+- `watch.rs` ends work in channels that are off or have a guest, and allows what needs nobody. That asks nothing of Slack, so it goes on while Slack is slow.
   Another loop there looks who is in a channel after someone joined, and deletes sandboxes that nobody used for 7 days.
 
 All of them read the tables again every few seconds. So a restart loses nothing, and what the loops tell each other in memory only makes them faster.
 Whoever handles or shows a thread holds its lock in memory, because there is one server. Stopping an agent doesn't wait for it. None works while the server is closed after a restore.
-See [ADR 0079](adr/0079-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md).
+See [ADR 0079](adr/0079-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md) and, for the questions, [ADR 0080](adr/0080-people-in-slack-answer-what-its-agents-ask.md).
 
 ## How a preview travels
 
@@ -1140,6 +1141,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Hosts bring back sessions that are newer than a backup](adr/0044-hosts-bring-back-newer-sessions.md)
 - [Unused personal sandboxes sleep](adr/0045-unused-sandboxes-sleep.md)
 - [A bot in Slack is a user that nobody signs in as](adr/0079-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md)
+- [People in Slack answer what its agents ask](adr/0080-people-in-slack-answer-what-its-agents-ask.md)
 - [Hosts fetch the agent daemon from the server](adr/0055-hosts-fetch-the-agent-daemon-from-the-server.md)
 - [An agent daemon changes when nobody's work is lost](adr/0059-an-agent-daemon-changes-when-nobodys-work-is-lost.md)
 - [Other OpenCode versions are built beside the server, without a network](adr/0062-other-opencode-versions-are-built-beside-the-server.md)

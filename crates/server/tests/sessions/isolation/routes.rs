@@ -206,8 +206,11 @@ pub const ADMINISTRATORS: &[&str] = &[
     "GET /api/slack-bot/channels",
     "PUT /api/slack-bot/channels/{channel}",
     "DELETE /api/slack-bot/channels/{channel}",
+    "PUT /api/slack-bot/commands",
     "PUT /api/slack-bot/machine",
     "PUT /api/slack-bot/model",
+    "GET /api/slack-bot/people",
+    "PUT /api/slack-bot/people",
 ];
 
 const TITLE: &str = r#"{"name":"Mine now"}"#;

@@ -460,7 +460,7 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
             // Asks a model server.
             | ["model-servers", _, "found"]
             // Asks Slack.
-            | ["slack-bot", "channels"]
+            | ["slack-bot", "channels" | "people"]
         );
     }
     match parts[..] {
@@ -485,6 +485,8 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         // One that was unlinked since the backup is linked again.
         // A channel where it was turned off since is on again. Slack hears nothing of this.
         ["linked-account"] | ["slack-bot", "channels", _] => method == Method::DELETE,
+        // Agents may ask before fewer commands again than since the backup.
+        ["slack-bot", "commands"] => true,
         _ => false,
     }
 }
