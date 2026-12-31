@@ -2676,12 +2676,13 @@ test("Riley lets agents work without asking", async () => {
   await riley.screenshot({ path: "test-results/new-session-without-asking.png", fullPage: true })
 
   // Alex turns it off for the machine, which counts for everyone at once.
+  const before = alex.url()
   await alex.goto("/hosts")
   await alex.getByRole("link", { name: "Home server", exact: true }).click()
   await alex.getByRole("link", { name: "Linux containers", exact: true }).click()
   const allowed = alex.getByRole("switch", { name: "Let agents work without asking" })
   await expect(allowed).toBeChecked()
-  await allowed.click()
+  await turn(allowed)
   await expect(allowed).not.toBeChecked()
   await riley.goto(pathname)
   const off = "An administrator turned off working without asking on this machine."
@@ -2696,12 +2697,13 @@ test("Riley lets agents work without asking", async () => {
   await expect(usual("Ask first")).toBeChecked()
 
   // Allowed again, it still asks until Riley says otherwise.
-  await allowed.click()
+  await turn(allowed)
   await expect(allowed).toBeChecked()
   await riley.goto(pathname)
   await expect(how).toHaveText("Asks first")
 
   // Later tests start as before.
+  await alex.goto(before)
   await riley.goto("/new-sessions")
   await usual("Ask first").click()
   await expect(usual("Ask first")).toBeChecked()
