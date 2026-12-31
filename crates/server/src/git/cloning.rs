@@ -4,10 +4,13 @@
 //! it. Git there asks the server instead, at an address that only counts for one attempt, and the server adds the
 //! login. It only passes on the two requests that read this one repository.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::{
+    io,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+};
 
 use axum::body::Bytes;
-use futures_util::{Stream, stream};
+use futures_util::{Stream, StreamExt, stream};
 use swarm_protocol::{ACCOUNTS, MODELS_PORT};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
@@ -16,7 +19,7 @@ use super::{
     choosing::{Found, NoAnswer},
     *,
 };
-use crate::github::Reading;
+use crate::{github::Reading, lasting::until_lost};
 
 /// For everyone together, and for one person. All bytes go through the server, which has other things to do.
 const MOST_AT_ONCE: usize = 8;
@@ -302,7 +305,7 @@ impl GitConnections {
         sandbox: Uuid,
         attempt: &str,
         reading: Reading,
-    ) -> anyhow::Result<Option<impl Stream<Item = std::io::Result<Bytes>> + use<>>> {
+    ) -> anyhow::Result<Option<impl Stream<Item = io::Result<Bytes>> + use<>>> {
         let Some(cloning) = self.0.what_clones(sandbox, attempt) else {
             return Ok(None);
         };
@@ -322,28 +325,40 @@ impl GitConnections {
             Err(Failure::Refused) => return Ok(None),
             Err(Failure::Unclear) => anyhow::bail!("GitHub isn't answering"),
         };
-        // One part after the other, and only as fast as the sandbox takes them.
-        Ok(Some(stream::unfold(Some(answer), move |answer| {
-            let passing = passing.clone();
-            async move {
-                let mut answer = answer?;
-                let stopped = |why: &str| Some((Err(std::io::Error::other(why.to_owned())), None));
-                let part = tokio::select! {
-                    part = answer.chunk() => part,
-                    () = passing.ended.cancelled() => return stopped("it is over"),
-                };
-                match part {
-                    Ok(Some(part)) if passing.takes(part.len()) => Some((Ok(part), Some(answer))),
-                    Ok(Some(_)) => stopped("too large"),
-                    Ok(None) => None,
-                    Err(_) => stopped("GitHub stopped"),
-                }
-            }
-        })))
+        let parts = stream::unfold(answer, async |mut answer| {
+            let part = answer.chunk().await.transpose()?;
+            Some((part, answer))
+        });
+        Ok(Some(passing.pass_on(parts)))
     }
 }
 
 impl Passing {
+    /// One part after the other, and only as fast as the sandbox takes them, until the attempt is over.
+    fn pass_on<E>(
+        self: Arc<Self>,
+        parts: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
+    ) -> impl Stream<Item = io::Result<Bytes>> + Send {
+        let ended = self.ended.clone();
+        let over = async move {
+            ended.cancelled().await;
+            Some(Err(io::Error::other("it is over")))
+        };
+        let parts = stream::unfold(Some(Box::pin(parts)), move |parts| {
+            let passing = self.clone();
+            async move {
+                let mut parts = parts?;
+                let stopped = |why: &str| Some((Err(io::Error::other(why.to_owned())), None));
+                match parts.next().await? {
+                    Ok(part) if passing.takes(part.len()) => Some((Ok(part), Some(parts))),
+                    Ok(_) => stopped("too large"),
+                    Err(_) => stopped("GitHub stopped"),
+                }
+            }
+        });
+        until_lost(parts, over)
+    }
+
     fn takes(&self, length: usize) -> bool {
         let less = |left: u64| left.checked_sub(length as u64);
         let fits = self.left.fetch_update(Relaxed, Relaxed, less).is_ok();
@@ -376,14 +391,53 @@ mod tests {
         assert!(soon(alex).await.is_some());
     }
 
-    #[test]
-    fn a_repository_can_only_have_so_many_bytes() {
-        let passing = Passing {
+    fn passing(left: u64) -> Passing {
+        Passing {
             name: "alex/shop".into(),
-            left: AtomicU64::new(10),
+            left: AtomicU64::new(left),
             too_large: AtomicBool::new(false),
             ended: CancellationToken::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_attempt_that_is_over_ends_what_it_reads() {
+        let passing = Arc::new(passing(1000));
+        let (kept, gone) = tokio::sync::oneshot::channel::<()>();
+        let endless = stream::unfold(kept, async |kept| {
+            Some((Ok::<_, io::Error>(Bytes::from_static(b"part")), kept))
+        });
+        let mut all = std::pin::pin!(passing.clone().pass_on(endless));
+        assert_eq!(all.next().await.unwrap().unwrap(), "part");
+        sleep(Duration::from_millis(50)).await;
+        passing.ended.cancel();
+        // Also while Git takes nothing.
+        let source = timeout(Duration::from_secs(5), gone).await;
+        assert!(source.expect("GitHub is still asked").is_err());
+        assert!(all.next().await.unwrap().is_err());
+        assert!(all.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn what_git_reads_is_complete_or_ends_with_an_error() {
+        let read = async |left, last: Option<Result<Bytes, io::Error>>| {
+            let parts = [
+                Ok(Bytes::from_static(b"12345")),
+                Ok(Bytes::from_static(b"67890")),
+            ];
+            let parts = stream::iter(parts.into_iter().chain(last));
+            let all: Vec<_> = Arc::new(passing(left)).pass_on(parts).collect().await;
+            all.iter().map(Result::is_ok).collect::<Vec<_>>()
         };
+        assert_eq!(read(10, None).await, [true, true]);
+        assert_eq!(read(9, None).await, [true, false]);
+        let stops = Some(Err(io::ErrorKind::ConnectionReset.into()));
+        assert_eq!(read(10, stops).await, [true, true, false]);
+    }
+
+    #[test]
+    fn a_repository_can_only_have_so_many_bytes() {
+        let passing = passing(10);
         assert!(passing.takes(6) && passing.takes(4));
         assert!(!passing.too_large.load(Relaxed));
         assert!(!passing.takes(1));
