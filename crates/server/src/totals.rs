@@ -59,6 +59,8 @@ pub struct Used {
 pub struct PersonTotal {
     id: Uuid,
     username: String,
+    /// Whether it is the bot in Slack, which has no page like a person.
+    bot: bool,
     #[serde(flatten)]
     used: Used,
 }
@@ -113,17 +115,22 @@ pub async fn of(pool: &PgPool, person: Uuid, days: i32) -> sqlx::Result<Totals> 
 
 /// What administrators see about everyone, also about those who used nothing.
 pub async fn of_everyone(pool: &PgPool, days: i32) -> sqlx::Result<Vec<PersonTotal>> {
-    let people: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT id, username FROM users ORDER BY username")
+    let people: Vec<(Uuid, String, bool)> =
+        sqlx::query_as("SELECT id, username, bot FROM users ORDER BY username")
             .fetch_all(pool)
             .await?;
     let all = read(pool, None, days).await?;
-    let sum = |(id, username): (Uuid, String)| {
+    let sum = |(id, username, bot): (Uuid, String, bool)| {
         let mut used = Used::default();
         for day in all.iter().filter(|day| day.user_id == id) {
             used.add(&day.used);
         }
-        PersonTotal { id, username, used }
+        PersonTotal {
+            id,
+            username,
+            bot,
+            used,
+        }
     };
     Ok(people.into_iter().map(sum).collect())
 }

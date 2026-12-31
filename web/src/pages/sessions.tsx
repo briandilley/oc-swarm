@@ -644,9 +644,9 @@ function ConnectionFields(props: {
 }
 
 /** Suggests what the service offers. Any other name can be typed, except for shared models. */
-function ModelField(props: { connection: string; shared: boolean; value: string; change: (model: string) => void }) {
+export function ModelField(props: { path?: string; connection: string; shared: boolean; value: string; change: (model: string) => void }) {
   const models = useQuery<Model[], Error>({
-    queryKey: [`/ai-connections/${props.connection}/models`],
+    queryKey: [`${props.path ?? "/ai-connections"}/${props.connection}/models`],
     staleTime: 10 * 60 * 1000,
     retry: false,
   })

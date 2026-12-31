@@ -126,7 +126,7 @@ If something ends this, such as a power cut, run the same command again.
 
 If you lost the encryption key, `oc-swarm restore --without-key /path/to/file.backup` brings back
 everything else. People enter their AI keys again, you enter the client secret of your sign-in
-provider, and every host has to join again. The settings in the backup aren't used, and are in
+provider and the tokens of the [Slack bot](slack.md), and every host has to join again. The settings in the backup aren't used, and are in
 `.env.from-backup`, beside [the server's keys](server.md#start-it).
 
 **Only do this if nobody else could write to the place where the backup was kept.** Without the key,
@@ -137,8 +137,8 @@ now. In a terminal, `restore` asks you to confirm this. Elsewhere, `--without-ke
 ## If you lose the encryption key
 
 A running server goes on until it restarts, and won't start with another key. This deletes all
-saved AI and Git connections, the keys of model servers and the sign-in provider's client secret, and
-drops prompts that still wait with files, so that it can use a new one. People then enter their keys
+saved AI and Git connections, the keys of model servers, the sign-in provider's client secret and the
+Slack bot's tokens, and drops prompts that still wait with files, so that it can use a new one. People then enter their keys
 again and connect Git again. Nothing else is lost:
 
 ```sh

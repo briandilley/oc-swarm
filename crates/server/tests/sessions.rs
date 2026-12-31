@@ -43,6 +43,8 @@ mod removals;
 mod shared;
 #[path = "sessions/shared_models.rs"]
 mod shared_models;
+#[path = "sessions/slack.rs"]
+mod slack;
 #[path = "sessions/sleeping.rs"]
 mod sleeping;
 mod support;

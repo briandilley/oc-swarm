@@ -300,6 +300,8 @@ impl Work {
         });
         let connection = done(by.post("/ai-connections", connection).await).await;
         ids.insert("ai", text(&connection["id"]));
+        // Of nobody, because only administrators know those of the bot in Slack.
+        ids.insert("channel", "C0123456789".into());
         // The stand-in has no certificate.
         let change = "UPDATE ai_connections SET address = 'http://model.test/v1'
              WHERE address IS NOT NULL";
