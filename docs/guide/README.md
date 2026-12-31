@@ -8,7 +8,7 @@ New here? **[Set up a swarm, step by step](setup.md)** goes from an empty comput
 - [Sandboxes and the web page](sessions.md): your sandboxes, sessions in the browser, files, terminals, previews and private repositories
 - [AI connections](ai.md): API keys, your Claude and ChatGPT plans, and shared local models
 - [OpenCode Mobile](phone.md): the swarm in the phone app
-- [Bots](bots.md): people mention yours in Slack, and one of its agents answers or opens a pull request
+- [Bots](bots.md): people mention yours in Slack or Discord, and one of its agents answers or opens a pull request
 - [How it works](how-it-works.md): what happens with a prompt, and what is kept apart
 - [What works today](status.md): what was tried for real, and what comes later
 - [Compared with others](compared.md): T3 Code, Claude Code in the cloud, Coder and others, and when they fit better

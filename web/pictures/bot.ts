@@ -13,7 +13,10 @@ const bot: Bot = {
   serviceName: "Slack",
   homeName: "Greenhouse team",
   hasSecrets: true,
-  secretFields: [],
+  secretFields: [
+    { name: "app", label: "App-level token", begins: "xapp-" },
+    { name: "bot", label: "Bot token", begins: "xoxb-" },
+  ],
   setup: null,
   ownerAccount: "U1",
   ownerAccountName: "riley",
@@ -50,6 +53,25 @@ const bot: Bot = {
   turnedOff: null,
 }
 
+/** Another one, with a role. */
+export const IN_DISCORD = id(304)
+const inDiscord: Bot = {
+  ...bot,
+  id: IN_DISCORD,
+  service: "discord",
+  serviceName: "Discord",
+  homeName: "Greenhouse friends",
+  secretFields: [{ name: "bot", label: "Bot token", begins: "" }],
+  guests: [
+    { ...NOBODY, kind: "person", id: "1", name: "Alex", mayAllow: true },
+    { ...NOBODY, kind: "channel", id: "2", name: "help", tokens: 410_000, dailyTokens: 1_000_000 },
+    { ...NOBODY, kind: "role", id: "3", name: "Growers" },
+  ],
+  ownerAccountName: "Riley",
+  github: null,
+  repositories: [],
+}
+
 const signedIn = status("riley", false)
 
 /** Riley, who has a bot. */
@@ -57,6 +79,10 @@ export const answers: Record<string, unknown> = {
   ...riley,
   "GET /status": { ...signedIn, user: { ...signedIn.user, bots: true } },
   [`GET /bots/${BOT}`]: bot,
+  [`GET /bots/${IN_DISCORD}`]: inDiscord,
+  [`GET /bots/${IN_DISCORD}/ai-connections`]: { own: [], shared: null, notForBot: [] },
+  [`GET /bots/${IN_DISCORD}/claude-plans`]: [],
+  [`GET /bots/${IN_DISCORD}/chatgpt-plans`]: [],
   // Below the end of the picture.
   [`GET /bots/${BOT}/ai-connections`]: { own: [], shared: null, notForBot: [] },
   [`GET /bots/${BOT}/claude-plans`]: [],

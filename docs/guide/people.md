@@ -25,7 +25,7 @@ room, prompts wait for their turn.
 
 ## Let someone have bots
 
-With a [bot](bots.md), people in Slack who have no account here can have agents work on someone's machines, if that person lets them. So nobody can have one at first.
+With a [bot](bots.md), people in Slack or Discord who have no account here can have agents work on someone's machines, if that person lets them. So nobody can have one at first.
 Open someone's page under **People**, and press **Give** next to "Bots". That also goes for yourself. **Take away** stops all bots of that person at once. They keep their settings, and
 can work again later.
 

@@ -788,7 +788,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-  participant S as Slack, or another service
+  participant S as Slack or Discord
   participant V as Server
   participant A as The bot's agent daemon
   V->>S: opens a WebSocket for each bot
@@ -812,7 +812,7 @@ When an owner changes one of these, `say_closed` ends running work, and also wha
 
 ```mermaid
 flowchart LR
-  slack["bots/slack/<br/>one module for each service"] -->|"what happened"| ears["ears.rs<br/>saves it"]
+  slack["bots/slack/ and bots/discord/,<br/>one module for each service"] -->|"what happened"| ears["ears.rs<br/>saves it"]
   ears --> messages["messages.rs<br/>gives it to agents"]
   messages --> sessions["Sessions, like<br/>those of people"]
   sessions --> threads["threads.rs<br/>posts answers"]
@@ -820,9 +820,11 @@ flowchart LR
   guests["guests.rs<br/>who may talk"] --> messages
 ```
 
-- `service.rs` is the interface to a service such as Slack. Nothing outside of `slack.rs` and `slack/` knows how Slack works.
+- `service.rs` is the interface to a service. Nothing outside of `slack.rs` and `slack/` knows how Slack works, and the same goes for `discord.rs` and `discord/`.
 - `ears.rs` keeps one connection for each bot, and saves what arrives. A code from the bot's page goes to `owner.rs`.
 - `guests.rs` decides who may talk to a bot, for each message and each click.
+- `roles.rs` looks each minute whether those who are only let in by a role or a channel still are. Only for services with roles, which is Discord.
+- `conversations.rs` starts another conversation in a direct message, for services without threads there.
 - `messages.rs` takes what waits. Messages in a thread go one after the other, and threads don't wait for each other.
 - `threads.rs` follows the history and posts answers.
 - `questions.rs` asks the thread about commands, and answers with the first click. `bot_questions` has the messages of what waits. If nobody has to be asked, sessions of a bot [work without
@@ -873,7 +875,32 @@ sequenceDiagram
 
 The way of `git` is the one of [shared models](#how-models-are-shared), so every worker that knows those also passes this on. With an older one, `open_repository` says that it is too old. The worker says which sandbox asks, and a host can only do that for its own.
 
-See [ADR 0079](adr/0079-a-bot-belongs-to-a-person.md), for the questions [ADR 0080](adr/0080-threads-answer-what-the-agents-of-a-bot-ask.md), for repositories
+### The connection to Discord
+
+```mermaid
+stateDiagram-v2
+  [*] --> Look: asks about the app
+  Look --> Refused: token refused
+  Look --> Waits: something is missing
+  Look --> Resumes: a session is saved
+  Look --> Begins: none is saved
+  Resumes --> Connected: Discord sends what was missed
+  Resumes --> Begins: too long ago
+  Begins --> CatchesUp
+  CatchesUp --> Connected: read what was written since
+  Connected --> Resumes: connection lost
+  Connected --> Look: something is missing now
+  Connected --> Refused: token refused
+  Waits --> Look: each minute
+  Refused --> Look: the owner enters a token
+```
+
+- `gateway.rs` holds the connection. One part reads and answers signs of life and clicks, and the other saves everything else in its order. `bots.got_to` has up to where that is.
+- `client.rs` asks Discord for things, within its limits, and remembers refused tokens. `rights.rs` works out who may do what in a channel. `server.rs` has channels, roles and people.
+- `talk.rs` posts and reads messages and files, `form.rs` gives them their form, and `text.rs` reads what people wrote.
+- IDs of messages and threads are saved with zeros in front, so that they sort by time as text. The channel of a direct message begins with `@`.
+
+See [ADR 0079](adr/0079-a-bot-belongs-to-a-person.md), for Discord [ADR 0086](adr/0086-bots-in-discord.md), for the questions [ADR 0080](adr/0080-threads-answer-what-the-agents-of-a-bot-ask.md), for repositories
 [ADR 0081](adr/0081-the-server-passes-on-git-for-bots.md), for limits [ADR 0082](adr/0082-usage-limits-bots.md), and for merging [ADR 0083](adr/0083-the-server-merges-for-bots.md).
 
 ## How a preview travels

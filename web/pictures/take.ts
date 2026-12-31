@@ -117,6 +117,13 @@ const PICTURES: Record<string, Picture> = {
   "usage-people": { as: { ...alex, ...usage.answers }, path: "/people/usage", shows: "riley" },
   // Down to who may talk to it.
   bot: { as: bot.answers, path: `/bots/${bot.BOT}`, shows: "Merge too", height: 836 },
+  "bot-discord": {
+    ...SMALL,
+    as: bot.answers,
+    path: `/bots/${bot.IN_DISCORD}`,
+    shows: "Add role",
+    only: section("Who may talk to it"),
+  },
   "phone-session": { as: riley, path: `/sessions/${SESSION}`, shows: "Allow for this session", phone: true },
   "phone-sessions": { as: riley, path: "/sessions", shows: "Fix the flaky readings test", phone: true },
 

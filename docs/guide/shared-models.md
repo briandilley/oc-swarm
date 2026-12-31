@@ -35,7 +35,7 @@ network, so only choose people you trust with that.
 ## Let bots use a model
 
 A [bot](bots.md) can't use a shared model at first, also if its owner can. On the model's page, turn on **Also for bots of these people** to change that. Then everyone who may give work
-to such a bot uses the model through it, such as a whole channel in Slack. Turning it off counts at once. Your own bots can use the models of your own model servers without it.
+to such a bot uses the model through it, such as a whole channel in Slack or Discord. Turning it off counts at once. Your own bots can use the models of your own model servers without it.
 
 ## Share models that run on a host
 
