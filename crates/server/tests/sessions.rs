@@ -203,7 +203,11 @@ async fn answer(
     let step = if sums_up {
         "say: ## Objective"
     } else if question["tools"].is_array() {
-        let mut steps = text.lines().filter(|line| line.contains(": "));
+        // What people write in Slack has a sign before each line.
+        let lines = text
+            .lines()
+            .map(|line| line.strip_prefix("> ").unwrap_or(line));
+        let mut steps = lines.filter(|line| line.contains(": "));
         steps.nth(done).unwrap_or("say: Nothing left")
     } else {
         "say: A fitting title"

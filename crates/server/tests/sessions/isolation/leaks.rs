@@ -22,7 +22,6 @@ async fn readable(place: &Place, by: &Work, except: &[&str]) -> Vec<(String, Str
         "GET /api/people",
         "GET /api/people/usage?days=30",
         "GET /api/slack-bot",
-        "GET /api/slack-bot/ai-connections",
     ];
     for route in own.chain(&of_administrators) {
         // One isn't for reading, one says nothing without a cookie, see `accounts.rs`, and one needs the secret

@@ -71,8 +71,9 @@ async fn a_channel_stops_when_it_used_its_tokens_for_the_day() {
     bot.limit(Some(used + 100)).await;
     let steps = "shell: echo first\nshell: sleep 20\nsay: Never";
     let working = bot.asks(steps);
+    // The thread may also get a warning after that.
     let says = "Stopped, because this channel has used its tokens for today";
-    bot.slack.wait_for_state(GENERAL, &working, says).await;
+    bot.hears(&working, says).await;
     let refused = bot.asks("say: Neither");
     let says = "I can't work on this, because this channel has used its tokens for today";
     bot.slack.wait_for_state(GENERAL, &refused, says).await;

@@ -217,7 +217,7 @@ impl Live {
     pub fn tell(&self, session: Uuid, added: impl IntoIterator<Item = Update>) {
         for update in added {
             if let Some(happened) = Happened::of(&update.entry) {
-                // Nobody listens without phones.
+                // Nobody listens without phones and a bot in Slack.
                 _ = self.everything.send((session, happened));
             }
             self.tell_one(session, update);

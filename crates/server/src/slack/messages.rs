@@ -1,7 +1,11 @@
 //! What Slack says that happened, and what becomes of each message for the bot. A message is saved
 //! before Slack hears that it arrived, so nothing is lost if the server stops right then.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
 
 use serde_json::Value;
 use sqlx::types::Json;
@@ -28,6 +32,18 @@ use crate::{
 
 /// Also how soon a message is tried again that Slack kept us from handling.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
+
+/// The same after it failed for the second, third and fourth time, and so on. In seconds.
+const TRY_AGAIN_AFTER: [u64; 5] = [5, 10, 20, 40, 60];
+/// After that, the thread hears that nobody works on it.
+const TRY_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// When to try again with what waits in a thread.
+pub(super) struct Later {
+    tried: usize,
+    since: Instant,
+    next: Instant,
+}
 
 #[derive(sqlx::FromRow)]
 struct Waiting {
@@ -149,6 +165,7 @@ impl SlackBot {
     /// Gives messages to agents, for as long as the server runs.
     pub async fn handle_always(self) {
         loop {
+            self.presence.begins().await;
             if let Err(error) = self.handle_all().await {
                 warn(&error, "can't handle messages from Slack");
             }
@@ -166,10 +183,18 @@ impl SlackBot {
         if self.slack.holds_off(&bot.token) {
             return Ok(());
         }
-        // Nobody waits for an answer to these any more.
-        sqlx::query("DELETE FROM slack_messages WHERE received_at < now() - interval '2 days'")
-            .execute(&self.pool)
-            .await?;
+        // Nobody waits for an answer to these any more. They only get this old if Slack was away all the time, or
+        // didn't take the bot's token, so nobody could tell the threads.
+        let old: Vec<bool> = sqlx::query_scalar(
+            "DELETE FROM slack_messages WHERE received_at < now() - interval '2 days'
+             RETURNING handled",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let lost = old.iter().filter(|handled| !**handled).count();
+        if lost > 0 {
+            tracing::error!(lost, "gave up on messages from Slack after two days");
+        }
         let places: Vec<Place> = sqlx::query_as(
             "SELECT channel, thread FROM slack_messages WHERE NOT handled
              -- So that some that can't go on never hold up all others.
@@ -179,7 +204,15 @@ impl SlackBot {
         .await?;
         // Threads don't wait for each other.
         let bot = Arc::new(bot);
+        self.later().retain(|place, _| places.contains(place));
         for place in places {
+            if self
+                .later()
+                .get(&place)
+                .is_some_and(|one| one.next > Instant::now())
+            {
+                continue;
+            }
             // Whoever has it says when they are done.
             let Ok(turn) = self.turn_of(&place).try_lock_owned() else {
                 continue;
@@ -189,10 +222,17 @@ impl SlackBot {
             };
             let (this, bot) = (self.clone(), bot.clone());
             tokio::spawn(async move {
-                let handled = this.handle(&bot, &place).await;
+                let mut handled = this.handle(&bot, &place).await;
+                if let Err(error) = &handled
+                    && this.is_hopeless(&place, error)
+                {
+                    warn(error, "gave up on a message from Slack");
+                    handled = this.give_up(&bot, &place, error).await;
+                }
                 drop((turn, room));
                 match handled {
                     Ok(()) => {
+                        this.later().remove(&place);
                         this.happened.notify_one();
                         // Others may have waited for this.
                         this.arrived.notify_one();
@@ -201,6 +241,61 @@ impl SlackBot {
                 }
             });
         }
+        Ok(())
+    }
+
+    fn later(&self) -> MutexGuard<'_, HashMap<Place, Later>> {
+        self.later.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that the messages of a thread can't be handled yet. Returns whether that went on for so long that
+    /// the thread has to hear it.
+    fn is_hopeless(&self, place: &Place, error: &anyhow::Error) -> bool {
+        let failure = error.downcast_ref();
+        if matches!(failure, Some(Failure::Token(_))) {
+            // Everything goes on once an administrator entered another one.
+            return false;
+        }
+        let now = Instant::now();
+        let mut later = self.later();
+        let one = later.entry(place.clone()).or_insert(Later {
+            tried: 0,
+            since: now,
+            next: now,
+        });
+        let last = TRY_AGAIN_AFTER.len() - 1;
+        one.next = now + Duration::from_secs(TRY_AGAIN_AFTER[one.tried.min(last)]);
+        one.tried += 1;
+        // While Slack is away, nobody can say anything there. It goes on when that ends.
+        !matches!(failure, Some(Failure::Away)) && one.since.elapsed() >= try_for()
+    }
+
+    /// Tells a thread that nobody works on what waits there. If that fails too, it all comes again.
+    async fn give_up(&self, bot: &Bot, place: &Place, error: &anyhow::Error) -> anyhow::Result<()> {
+        let last: Option<String> = sqlx::query_scalar(
+            "SELECT max(message) FROM slack_messages
+             WHERE channel = $1 AND thread = $2 AND NOT handled",
+        )
+        .bind(&place.0)
+        .bind(&place.1)
+        .fetch_one(&self.pool)
+        .await?;
+        let why = match error.downcast_ref() {
+            Some(Failure::Refused(_) | Failure::Unclear) => "Slack isn't answering me as expected",
+            _ => "my server has a problem with it",
+        };
+        let why =
+            format!("I can't work on this, because {why}. Write here again to try once more.");
+        self.refuse(bot, place, &why).await?;
+        sqlx::query(
+            "UPDATE slack_messages SET handled = true, text = '', files = '[]'
+             WHERE channel = $1 AND thread = $2 AND message <= $3",
+        )
+        .bind(&place.0)
+        .bind(&place.1)
+        .bind(last)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -308,8 +403,10 @@ impl SlackBot {
         }
         let session = self.session_of(bot, place).await?;
         if !self.begin(bot, place).await? {
-            // Nobody could read there what an agent does.
-            return Ok(Handled::Ignored);
+            // Nobody could read there what an agent does. Slack may still take this.
+            return refused(
+                "I can't work on this, because Slack doesn't let me write here as usual.",
+            );
         }
         let given = match session {
             Some(session) if self.can_go_on(bot, session, machine).await? => {
@@ -368,6 +465,7 @@ impl SlackBot {
             Ok(session) => {
                 sqlx::query(
                     "UPDATE slack_threads SET note = NULL, warned_at = NULL, used_at = now(),
+                         quiet = quiet AND session_id = $3,
                          posted = CASE WHEN session_id = $3 THEN posted ELSE 0 END,
                          parts = CASE WHEN session_id = $3 THEN parts ELSE 0 END, session_id = $3
                      WHERE channel = $1 AND thread = $2",
@@ -561,4 +659,17 @@ fn prompt(id: Uuid, text: String, files: Vec<Uuid>) -> NewPrompt {
         files,
         author: Author::Owner,
     }
+}
+
+/// Tests don't wait that long.
+#[cfg(debug_assertions)]
+fn try_for() -> Duration {
+    let seconds = std::env::var("SWARM_TEST_SLACK_PATIENCE").ok();
+    let seconds = seconds.and_then(|seconds| seconds.parse().ok());
+    seconds.map_or(TRY_FOR, Duration::from_secs)
+}
+
+#[cfg(not(debug_assertions))]
+fn try_for() -> Duration {
+    TRY_FOR
 }

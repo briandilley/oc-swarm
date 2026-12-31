@@ -3,19 +3,21 @@
 
 use std::{
     collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
 use serde_json::Value;
+use sqlx::PgPool;
 use tokio::{
     sync::broadcast::{Receiver, error::RecvError},
-    time::timeout,
+    time::{sleep, timeout},
 };
 use uuid::Uuid;
 
 use super::{
-    Bot, Place, SlackBot,
+    Bot, Place, SlackBot, cant_use_machine,
     client::Failure,
     note,
     text::{self, escape, status},
@@ -35,6 +37,17 @@ const BEGINS: &str = "Getting ready…";
 const DONE: &str = "Done.";
 const ASKS: &str = "Waiting until someone answers below.";
 
+/// How often something is posted again while Slack doesn't say whether it did that. Each time could show it twice.
+const MOST_UNCLEAR: u32 = 3;
+/// How many of those the server remembers.
+const MOST_REMEMBERED: usize = 1_000;
+/// What a refusal says then.
+const NO_WORD: &str = "it never said whether it posted this";
+const NOT_TAKEN: &str = "Slack didn't take my answer, or not all of it. Ask me for a shorter one.";
+const MAYBE_TAKEN: &str = "Slack didn't say whether it took my answer. If you don't see all of it here, ask me for it again.";
+/// When to say something once more that everyone in a thread has to hear.
+const SAY_AGAIN_AFTER: [u64; 4] = [5, 30, 2 * 60, 10 * 60];
+
 /// Whatever a loop misses here is found when it looks the next time.
 pub(super) async fn news(happens: &mut Receiver<(Uuid, Happened)>) {
     loop {
@@ -51,21 +64,130 @@ pub(super) fn warn(error: &anyhow::Error, what: &str) {
     tracing::warn!(error, "{what}");
 }
 
+/// Notes that a thread heard everything that its session has from before a restore, once the server knows all
+/// of that. What the agent was asked since then is new. Messages from before are gone, so those that are there
+/// say what that is.
+pub async fn note_old(pool: &PgPool, session: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE slack_threads SET quiet = false, parts = 0, posted = greatest(posted, coalesce(
+             (SELECT min(number) - 1 FROM session_entries e
+                  JOIN prompt_ids p ON p.session_id = e.session_id AND p.entry_id = entry->>'id'
+                  JOIN slack_messages m ON m.prompt_id = p.id
+                  WHERE e.session_id = $1 AND entry->>'type' = 'prompt'),
+             (SELECT max(number) FROM session_entries WHERE session_id = $1), 0))
+         WHERE session_id = $1 AND quiet",
+    )
+    .bind(session)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 impl SlackBot {
+    /// Posts something in a thread, and returns its ID. If Slack doesn't say whether it did, whoever calls this
+    /// tries again. After some times, that counts as refused, or a thread could fill up with the same message.
+    pub(super) async fn post(
+        &self,
+        bot: &Bot,
+        place: &Place,
+        text: &str,
+        blocks: &Value,
+    ) -> Result<String, Failure> {
+        let (channel, thread) = place;
+        let posted = self.slack.post(&bot.token, channel, thread, text, blocks);
+        let posted = posted.await;
+        let mut hasher = DefaultHasher::new();
+        (place, text, blocks.to_string()).hash(&mut hasher);
+        let what = hasher.finish();
+        let mut unclear = self.unclear.lock().unwrap_or_else(PoisonError::into_inner);
+        match posted {
+            Err(Failure::Unclear) => {
+                // Some are never tried again.
+                if unclear.len() > MOST_REMEMBERED {
+                    unclear.clear();
+                }
+                let times = unclear.entry(what).or_default();
+                *times += 1;
+                if *times < MOST_UNCLEAR {
+                    return posted;
+                }
+                unclear.remove(&what);
+                Err(Failure::Refused(NO_WORD.into()))
+            }
+            Err(Failure::Away) => posted,
+            _ => {
+                unclear.remove(&what);
+                posted
+            }
+        }
+    }
+
+    /// Posts something that everyone in a thread has to hear, also if that takes a while.
+    pub(super) async fn insist(&self, bot: &Bot, place: &Place, text: &str) {
+        let blocks = status(text, None);
+        for wait in SAY_AGAIN_AFTER {
+            match self.post(bot, place, text, &blocks).await {
+                Ok(_) => return,
+                Err(failure @ Failure::Refused(_)) => return note(&failure, "say something"),
+                Err(_) => sleep(Duration::from_secs(wait)).await,
+            }
+        }
+        tracing::error!("a thread in Slack never heard what became of a button");
+    }
+
+    /// Posts a part of an answer. If that can't be, the thread reads why where it says how the work ended.
+    async fn post_part(
+        &self,
+        bot: &Bot,
+        place: &Place,
+        text: &str,
+        blocks: &Value,
+    ) -> anyhow::Result<()> {
+        let mut posted = self.post(bot, place, text, blocks).await;
+        // Without its form, Slack may take it. That is worth a try, unless it is there already.
+        if let Err(Failure::Refused(why)) = &posted
+            && why != NO_WORD
+            && let Some((text, plain)) = text::plainly(blocks)
+        {
+            note(&Failure::Refused(why.clone()), "post an answer");
+            posted = self.post(bot, place, &text, &plain).await;
+        }
+        let failure = match posted {
+            Ok(_) => return Ok(()),
+            Err(failure @ Failure::Refused(_)) => failure,
+            Err(unclear) => return Err(unclear.into()),
+        };
+        note(&failure, "post an answer without its form");
+        let is_unsure = matches!(&failure, Failure::Refused(why) if why == NO_WORD);
+        sqlx::query(
+            "UPDATE slack_threads SET note = coalesce(note, $3)
+             WHERE channel = $1 AND thread = $2",
+        )
+        .bind(&place.0)
+        .bind(&place.1)
+        .bind(if is_unsure { MAYBE_TAKEN } else { NOT_TAKEN })
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Shows in Slack what agents do, for as long as the server runs.
     pub async fn show_always(self) {
-        let mut happens = self.sessions.agents.live().everything();
         loop {
-            if let Err(error) = self.show_all().await {
-                warn(&error, "can't show in Slack what agents do");
-            }
-            let any = async {
-                tokio::select! {
-                    () = news(&mut happens) => {}
-                    () = self.happened.notified() => {}
+            self.presence.begins().await;
+            let mut happens = self.sessions.agents.live().everything();
+            while self.presence.is_there() {
+                if let Err(error) = self.show_all().await {
+                    warn(&error, "can't show in Slack what agents do");
                 }
-            };
-            let _ = timeout(LOOK_EVERY, any).await;
+                let any = async {
+                    tokio::select! {
+                        () = news(&mut happens) => {}
+                        () = self.happened.notified() => {}
+                    }
+                };
+                let _ = timeout(LOOK_EVERY, any).await;
+            }
         }
     }
 
@@ -81,7 +203,7 @@ impl SlackBot {
         }
         let places: Vec<Place> = sqlx::query_as(
             "SELECT channel, thread FROM slack_threads t WHERE status IS NOT NULL
-                 OR EXISTS (SELECT 1 FROM session_entries e
+                 OR NOT quiet AND EXISTS (SELECT 1 FROM session_entries e
                      WHERE e.session_id = t.session_id AND number > posted)
                  OR EXISTS (SELECT 1 FROM slack_questions q
                      WHERE q.channel = t.channel AND q.thread = t.thread)",
@@ -136,12 +258,13 @@ impl SlackBot {
             posted: i64,
             parts: i32,
             note: Option<String>,
+            quiet: bool,
             waits: bool,
             /// Why nothing more may be said there.
             closed: Option<String>,
         }
         let row: Option<Row> = sqlx::query_as(
-            "SELECT session_id, status, posted, parts, note, EXISTS (SELECT 1 FROM slack_messages m
+            "SELECT session_id, status, posted, parts, note, quiet, EXISTS (SELECT 1 FROM slack_messages m
                      WHERE m.channel = t.channel AND m.thread = t.thread AND NOT handled) AS waits,
                  (SELECT why FROM closed_slack_threads c
                      WHERE c.channel = t.channel AND c.thread = t.thread) AS closed
@@ -170,10 +293,13 @@ impl SlackBot {
         // this counts as at work.
         let entries: Vec<(i64, Value)> = sqlx::query_as(
             "SELECT number, entry FROM session_entries WHERE session_id = $1 AND number > $2
+                 -- It isn't known yet which of them the thread heard before a restore.
+                 AND NOT $3
              ORDER BY number",
         )
         .bind(session.session().id())
         .bind(row.posted)
+        .bind(row.quiet)
         .fetch_all(&self.pool)
         .await?;
         let model = session.session().model_name();
@@ -190,13 +316,7 @@ impl SlackBot {
                 let answer = text::answer(&last_words(&turn), model);
                 // Without those that it has, if Slack took only some of them before.
                 for (text, blocks) in answer.into_iter().skip(said_parts) {
-                    let posted = self.slack.post(&bot.token, channel, thread, &text, &blocks);
-                    match posted.await {
-                        Ok(_) => {}
-                        // The channel may be gone. Trying again wouldn't help.
-                        Err(failure @ Failure::Refused(_)) => note(&failure, "post an answer"),
-                        Err(unclear) => return Err(unclear.into()),
-                    }
+                    self.post_part(bot, place, &text, &blocks).await?;
                     self.note_part(place).await?;
                 }
             }
@@ -249,7 +369,18 @@ impl SlackBot {
                 .bind(thread)
                 .fetch_optional(&self.pool)
                 .await?;
-        let text = match (note.flatten().or(row.closed), problem.or(why)) {
+        let note = note.flatten().or(row.closed);
+        let its_machine = session
+            .session()
+            .machine()
+            .filter(|_| note.is_none() && why.is_some());
+        let trouble = match its_machine {
+            Some(machine) => self.why_not_at(bot.user.user_id, machine).await?,
+            None => None,
+        };
+        let note =
+            note.or(trouble.map(|why| format!("Stopped. {}", escape(&cant_use_machine(why)))));
+        let text = match (note, problem.or(why)) {
             (Some(note), _) => note,
             (None, Some(problem)) => {
                 // Written for someone who has a session in front of them.
@@ -291,7 +422,8 @@ impl SlackBot {
 
     /// Makes sure that a thread has a message about the work in it. Returns whether it has one,
     /// because Slack may not let the bot write there at all.
-    pub(super) async fn begin(&self, bot: &Bot, (channel, thread): &Place) -> anyhow::Result<bool> {
+    pub(super) async fn begin(&self, bot: &Bot, place: &Place) -> anyhow::Result<bool> {
+        let (channel, thread) = place;
         let shown: Option<Option<String>> = sqlx::query_scalar(
             "SELECT status FROM slack_threads WHERE channel = $1 AND thread = $2",
         )
@@ -303,11 +435,7 @@ impl SlackBot {
             return Ok(true);
         }
         let blocks = status(BEGINS, None);
-        let posted = self
-            .slack
-            .post(&bot.token, channel, thread, BEGINS, &blocks)
-            .await;
-        let posted = match posted {
+        let posted = match self.post(bot, place, BEGINS, &blocks).await {
             Ok(posted) => posted,
             Err(failure @ Failure::Refused(_)) => {
                 note(&failure, "begin in a thread");
@@ -316,7 +444,7 @@ impl SlackBot {
             Err(unclear) => return Err(unclear.into()),
         };
         // That was about another message.
-        self.said().remove(&(channel.clone(), thread.clone()));
+        self.said().remove(place);
         // Not if an administrator just removed the bot.
         sqlx::query(
             "INSERT INTO slack_threads (channel, thread, status) SELECT $1, $2, $3 FROM slack_bot
@@ -380,8 +508,7 @@ impl SlackBot {
             return self.end(bot, place, Some(&message), &why).await;
         }
         let blocks = status(&why, None);
-        let posted = self.slack.post(&bot.token, channel, thread, &why, &blocks);
-        match posted.await {
+        match self.post(bot, place, &why, &blocks).await {
             Ok(_) => Ok(()),
             Err(failure @ Failure::Refused(_)) => {
                 note(&failure, "say why not");
@@ -418,8 +545,11 @@ impl SlackBot {
             };
             // Someone may have written there since.
             if let Some((session, is_warned)) = self.unused(&place).await? {
-                self.clean_up_thread(&bot, &place, session, is_warned)
-                    .await?;
+                let done = self.clean_up_thread(&bot, &place, session, is_warned);
+                // The others don't wait for this one.
+                if let Err(error) = done.await {
+                    warn(&error, "can't clean up a thread in Slack yet");
+                }
             }
         }
         // No thread has these, for example because a host brought them back after a restore.
@@ -468,10 +598,11 @@ impl SlackBot {
     async fn clean_up_thread(
         &self,
         bot: &Bot,
-        (channel, thread): &Place,
+        place: &Place,
         session: Uuid,
         is_warned: bool,
     ) -> anyhow::Result<()> {
+        let (channel, thread) = place;
         if is_warned {
             self.sessions.delete(&bot.user, session).await?;
             return Ok(());
@@ -482,10 +613,9 @@ impl SlackBot {
         // Not where an administrator turned it off.
         if self.is_on_in(channel).await? {
             let blocks = status(text, None);
-            let posted = self.slack.post(&bot.token, channel, thread, text, &blocks);
-            match posted.await {
-                Err(unclear @ (Failure::Unclear | Failure::Token(_))) => return Err(unclear.into()),
-                Err(failure) => note(&failure, "warn a thread"),
+            match self.post(bot, place, text, &blocks).await {
+                Err(failure @ Failure::Refused(_)) => note(&failure, "warn a thread"),
+                Err(unclear) => return Err(unclear.into()),
                 Ok(_) => {}
             }
         }

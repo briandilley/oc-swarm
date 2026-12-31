@@ -5,13 +5,13 @@ use support::TestDatabase;
 
 impl Place {
     /// Stops the server for a copy of what it has.
-    async fn back_up(&mut self) -> TestDatabase {
+    pub(super) async fn back_up(&mut self) -> TestDatabase {
         self.home.server.process.kill().await.unwrap();
         self.home.database.back_up().await
     }
 
     /// Leaves the server closed.
-    async fn restore(&mut self, backup: TestDatabase) {
+    pub(super) async fn restore(&mut self, backup: TestDatabase) {
         self.home.server.process.kill().await.unwrap();
         self.home.database.restore(backup).await;
         self.home.start_server_again().await;
@@ -28,7 +28,7 @@ impl Place {
     }
 
     /// Waits until the server needs nothing more from any daemon because of the restore.
-    async fn all_is_back(&self) {
+    pub(super) async fn all_is_back(&self) {
         let waiting = "SELECT count(*)::text FROM agents WHERE after_restore IS NOT NULL
              OR id IN (SELECT agent_id FROM sessions WHERE stopping)";
         let back = async {
