@@ -567,6 +567,10 @@ impl Bots {
             .await?;
         change.commit().await?;
         self.state(id, |state| state.trouble = None);
+        if new.commands.is_some() {
+            // Someone who wants to be asked can rely on that from now on.
+            self.sessions.follow_bots().await?;
+        }
         // What waits may not need anyone any more, and what works may have to stop.
         self.closed.notify_one();
         Ok(Saved::Done)

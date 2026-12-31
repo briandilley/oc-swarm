@@ -193,6 +193,8 @@ pub struct Unanswered {
     pub entry: Option<sqlx::types::Json<serde_json::Value>>,
     /// Whether it waits for a day already.
     pub is_old: bool,
+    /// Whether its machine lets agents run anything without a person who allowed it.
+    pub may_run_alone: bool,
 }
 
 impl Sessions {
@@ -316,7 +318,9 @@ impl Sessions {
         sqlx::query_as(
             "SELECT q.session_id AS session, q.id, entry,
                  device IS NOT NULL OR entry IS NULL OR entry->>'kind' IS NOT NULL AS is_special,
-                 asked_at < now() - interval '1 day' AS is_old
+                 asked_at < now() - interval '1 day' AS is_old,
+                 coalesce((SELECT may_work_without_asking FROM machines m
+                     WHERE m.id = machine_id), false) AS may_run_alone
              FROM session_questions q JOIN sessions s ON s.id = q.session_id
                  LEFT JOIN LATERAL (SELECT entry FROM session_entries e
                      WHERE e.session_id = q.session_id AND entry->>'type' = 'asks'
@@ -877,6 +881,32 @@ impl Sessions {
         self.agents.live().tell(id, added);
         self.look(&row).await?;
         Ok(Ok(Vec::new()))
+    }
+
+    /// Has sessions of bots work without asking, or ask first, as their owners and administrators want it by now.
+    pub async fn follow_bots(&self) -> sqlx::Result<()> {
+        let all: Vec<(Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+            "SELECT s.id, s.machine_id, m.host_id FROM bots b JOIN sessions s ON s.owner_id = b.id
+                 LEFT JOIN machines m ON m.id = s.machine_id
+             WHERE without_asking <> (commands = 'never' AND coalesce(may_work_without_asking, false))",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for (id, machine, host) in all {
+            let mut change = self.pool.begin().await?;
+            without_asking::hold_machine(&mut change, machine).await?;
+            if !lock_session(&mut change, id).await? {
+                continue;
+            }
+            let added = without_asking::follow_bot(&mut change, id).await?;
+            usage::wait(&mut change, id).await?;
+            change.commit().await?;
+            self.agents.live().tell(id, added);
+            if let Some(host) = host {
+                self.agents.look(host).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Ends what the agent does in one of the person's own sessions, and takes back the

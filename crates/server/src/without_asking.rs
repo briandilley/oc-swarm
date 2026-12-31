@@ -135,6 +135,8 @@ pub enum How {
     WithoutAsking(Vec<Read>),
     /// As they approved it for this task.
     InPlan(Uuid),
+    /// As the owner of a bot chose it for all that it does. Its page says what that means.
+    OfBot,
 }
 
 /// How someone wants their new sessions to work, and what they have read about that.
@@ -253,6 +255,7 @@ pub async fn begin(
     let who = match how {
         How::AsksFirst => return Ok(Ok(())),
         How::InPlan(task) => return Ok(Ok(begin_in_plan(change, session, *task).await?)),
+        How::OfBot => return Ok(Ok(begin_of_bot(change, session).await?)),
         How::AsUsual => By::AsUsual,
         How::WithoutAsking(read) => {
             remember(change, by.user_id, read).await?;
@@ -288,16 +291,53 @@ async fn begin_in_plan(change: &mut PgConnection, session: Uuid, task: Uuid) -> 
     .bind(task)
     .fetch_one(&mut *change)
     .await?;
-    if !chosen {
-        return Ok(());
+    if chosen {
+        begin_if_possible(change, session, By::Plan).await?;
     }
+    Ok(())
+}
+
+async fn begin_of_bot(change: &mut PgConnection, session: Uuid) -> sqlx::Result<()> {
+    if let Some(true) = of_bot(change, session).await? {
+        begin_if_possible(change, session, By::AsUsual).await?;
+    }
+    Ok(())
+}
+
+async fn begin_if_possible(change: &mut PgConnection, session: Uuid, by: By) -> sqlx::Result<()> {
     match why_not(change, session).await? {
         None => {
-            set(change, session, true, By::Plan).await?;
+            set(change, session, true, by).await?;
         }
         Some(because) => asks(change, session, because).await?,
     }
     Ok(())
+}
+
+/// Whether the owner of a bot wants that its agents work without asking. Nothing if a session isn't of a bot.
+async fn of_bot(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Option<bool>> {
+    sqlx::query_scalar(
+        // Bots only work where nothing else has to be read, and otherwise they ask.
+        "UPDATE sessions s SET read_parts = '{general}' FROM bots b
+         WHERE s.id = $1 AND b.id = s.owner_id RETURNING commands = 'never'",
+    )
+    .bind(session)
+    .fetch_optional(change)
+    .await
+}
+
+/// Has a session of a bot that is locked work as its owner and administrators want it by now.
+pub async fn follow_bot(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Option<Update>> {
+    let Some(wants) = of_bot(change, session).await? else {
+        return Ok(None);
+    };
+    if !wants {
+        return set(change, session, false, By::AsUsual).await;
+    }
+    match why_not(change, session).await? {
+        None => set(change, session, true, By::AsUsual).await,
+        Some(because) => set(change, session, false, By::Swarm(because)).await,
+    }
 }
 
 /// Says why a new session asks first, although its owner chose something else.
