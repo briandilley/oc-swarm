@@ -88,6 +88,8 @@ impl Home {
         let (host, worker_files, worker) = running_host(&server, &alex, "Tower", settings).await;
         let settings = add_machine(&alex, &host, "Linux containers", "linux").await;
         set_access(&alex, &settings, &riley_path, true).await;
+        // By itself, that depends on how new the Docker here is.
+        database.run("UPDATE machines SET root = 'on'").await;
         let machine = format!("/machines/{}", id(&settings));
         Self {
             database,

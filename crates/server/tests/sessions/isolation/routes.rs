@@ -116,6 +116,9 @@ pub const MODEL_ADDERS: &[&str] = &[
 ];
 
 pub const ADMINISTRATORS: &[&str] = &[
+    "GET /api/agent-text",
+    "PUT /api/agent-text",
+    "POST /api/agent-text/preview",
     "GET /api/audit",
     "GET /api/groups",
     "POST /api/groups",
@@ -137,6 +140,10 @@ pub const ADMINISTRATORS: &[&str] = &[
     "GET /api/hosts/{host}/machines/{settings}",
     "PATCH /api/hosts/{host}/machines/{settings}",
     "DELETE /api/hosts/{host}/machines/{settings}",
+    "GET /api/hosts/{host}/machines/{settings}/agent-text",
+    "PUT /api/hosts/{host}/machines/{settings}/agent-text",
+    "POST /api/hosts/{host}/machines/{settings}/setup",
+    "POST /api/hosts/{host}/machines/{settings}/setup/keep",
     "PUT /api/hosts/{host}/machines/{settings}/access/{holder}",
     "DELETE /api/hosts/{host}/machines/{settings}/access/{holder}",
     "PUT /api/hosts/{host}/machines/{settings}/exceptions/{person}",
@@ -369,6 +376,7 @@ pub const THEIRS: &[(&str, &str)] = &[
     ("POST /api/sessions/{session}/changes", ""),
     ("POST /api/sessions/{session}/clone", ""),
     ("GET /api/sessions/{session}/entries", ""),
+    ("GET /api/sessions/{session}/told", ""),
     ("POST /api/sessions/{session}/prompts", PROMPT),
     (
         "POST /api/sessions/{session}/questions/{question}",
@@ -533,6 +541,8 @@ fn plain(route: &str) -> String {
 
 /// The fields that take an ID in the body or the query of a request, by their file and type.
 const IDS: &[&str] = &[
+    // Only for administrators, and all machines are theirs.
+    "agent_text Tried.machine_id",
     "chatgpt New.machine_id",
     "chatgpt Start.machine_id",
     "claude New.machine_id",

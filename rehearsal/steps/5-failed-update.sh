@@ -11,7 +11,7 @@ like_a() {
   # The images of a version say which one they are.
   set -- "$1" "$2" --builder "$name" --provenance=false --sbom=false --label "org.opencontainers.image.version=$1" \
     --label "org.opencontainers.image.revision=$(commit_of "$1")"
-  for part in server builder phones tools; do
+  for part in server builder phones; do
     sum=$(sed -n "s/^download $part $arch \(sha256:[0-9a-f]*\) .*/\1/p" "$state/releases/$A/oc-swarm-downloads.txt")
     echo "FROM 127.0.0.1:$(cat "$state/registry")/briandilley/oc-swarm/$part@$sum" > "$parts/Dockerfile"
     case $part-$2 in
@@ -116,7 +116,7 @@ ask shed GET "/hosts/$shed"
 containers=$(field '.machines[0].id')
 ask shed PUT "/hosts/$shed/machines/$containers/access/person-$owner"
 wait_for "the host offers Docker" 'try_to_ask shed PATCH "/hosts/$shed/machines/$containers" "{\"network\":{\"network\":\"normal\"},
-  \"sandboxes\":{\"backend\":\"docker\",\"image\":\"swarm-tools\",\"cpuMillis\":500,\"memoryMb\":256}}"'
+  \"sandboxes\":{\"backend\":\"docker\",\"image\":\"node:24-alpine\",\"cpuMillis\":500,\"memoryMb\":256}}"'
 ask shed POST "/machines/$containers/sandboxes" '{"name":"Bench"}'
 bench=$(field .id)
 wait_for "the sandbox runs" 'try_to_ask shed GET "/sandboxes/$bench" && [ "$(field .state)" = running ]'

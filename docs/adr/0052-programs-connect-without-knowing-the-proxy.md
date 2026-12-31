@@ -35,30 +35,35 @@ worker starts another container with that right for about half a second. It has 
 helper, and joins only the network of this one sandbox, which leads nowhere. It makes the device, hands
 it to the helper inside, and is gone.
 
-The helper that holds the device runs as a user of its own, `64998`. Linux then keeps programs in the
-sandbox away from it, and root in there too, because that has no rights either. We attacked both sides:
+The helper that holds the device runs as a user of its own, `64998`. Linux then keeps ordinary programs in the
+sandbox away from it.
 
-| Attack | What happens |
-| --- | --- |
-| End the helper, read its memory or take its files | Refused |
-| Change the device or its routes, or make another | Refused |
-| Wait in the helper's place to get the device | The short container only hands it to user `64998` |
-| Give the helper a device of one's own | It only takes one from root outside of the container |
-| Take the place first, so that nobody gets a device | Works, and only harms that sandbox. It goes on with the proxy |
+**This doesn't hold for root.** An earlier version of this page said that root has no rights in there either. Since
+[ADR 0071](0071-agents-are-root-in-their-containers.md), it has the right to become any user in its container, so also `64998`. Where agents
+are root, they can end the helper and use the device themselves. That opens no other site, because the
+worker decides each connection outside of the container. We attacked both sides:
 
-All of this passed as the sandbox's user and as root. Devices also work in a Docker with user
+| Attack | As user 1000 | As root |
+| --- | --- | --- |
+| End the helper, read its memory or take its files | Refused | Works, and only harms that sandbox |
+| Change the device's routes, or make another | Refused | Refused |
+| Wait in the helper's place to get the device | The short container only hands it to user `64998` | Works. The worker still decides each connection |
+| Give the helper a device of one's own | It only takes one from root outside of the container | The same, but root can replace the helper |
+| Take the place first, so that nobody gets a device | Works, and only harms that sandbox. It goes on with the proxy | The same |
+
+Devices also work in a Docker with user
 namespaces, and in Docker Desktop on a Mac with an Intel processor. We haven't tried Docker Desktop on
 Apple silicon, Docker without root, SELinux, or hosts with an ARM processor.
 
 **What gets weaker:** what programs send now passes through the network code of the host's Linux, and
-the helper can put packets of any kind into it. A mistake there would be easier to reach from a container
-than before. Virtual machines have their own Linux and don't have this problem. There is no switch to turn
+the helper can put packets of any kind into it. So can agents themselves where they are root. A mistake there
+would be easier to reach from a container than before. Virtual machines have their own Linux and don't have this problem. There is no switch to turn
 the device off. The page says next to the choice that virtual machines protect the host better.
 
 ## If there is no device
 
 The sandbox goes on with only the proxy, the host's page says so and what to do, and the worker
-tries again every minute. Virtual machines try again at their next start.
+tries again after a pause of 1 to 60 seconds. Virtual machines try again at their next start.
 
 ## What we didn't choose
 

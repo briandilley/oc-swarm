@@ -46,7 +46,7 @@ async function until<T>(what: string, look: () => Promise<T | undefined | false>
 
 /** OpenCode's API, as the person's own clients use it. */
 async function api(method: string, path: string, body?: object) {
-  const [url] = laptop.run("service", "status").match(/http:\/\/\S+/)!
+  const url = await laptop.address()
   const login = Buffer.from(`opencode:${laptop.run("service", "get", "password").trim()}`).toString("base64")
   await sleep(20)
   const response = await fetch(`${url}/api${path}`, {

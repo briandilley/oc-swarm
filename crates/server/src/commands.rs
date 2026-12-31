@@ -73,6 +73,7 @@ impl Sandboxes {
             environment: HashMap::new(),
             input: false,
             group: String::new(),
+            finds_own_programs: true,
         };
         let started = self.hosts.run(host, id, by.user_id, run).await;
         Ok(started.map_err(Denied::Unavailable))

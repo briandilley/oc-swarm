@@ -136,6 +136,7 @@ async fn explains_bad_settings_without_showing_secrets() {
         ("SWARM_LISTEN", "nowhere", "--listen"),
         ("SWARM_URL", "http://swarm.example", "use https://"),
         ("SWARM_URL", "https://swarm.example/path", "leave out"),
+        ("SWARM_WAITING_FILES", "/dev/null", "can't write to"),
     ] {
         let output = timeout(PATIENCE, command(GOOD).env(name, value).output())
             .await

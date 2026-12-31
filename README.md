@@ -124,7 +124,7 @@ curl -fsSL https://ocswarm.com/install.sh | sh
 oc-swarm server
 ```
 
-The first line installs the program `oc-swarm`. The second one starts the server. The first time, it downloads about 215 MB. It then prints the server's address and a link. Open the link to create the first
+The first line installs the program `oc-swarm`. The second one starts the server. The first time, it downloads about 350 MB. It then prints the server's address and a link. Open the link to create the first
 account. Your browser warns once, because the server made its own certificate.
 
 **2. Add a host.** That's a computer that runs agents, and it can be the same one. In the web page, open **Hosts**, press
@@ -137,8 +137,8 @@ oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
 
 It needs Docker, and nothing else has to be installed. For a Mac, see [Use a Mac as a host](docs/guide/mac.md).
 
-**3. Offer a machine on it.** On the host's page, press **Add machine**. Then choose how its sandboxes are made (Docker, with the image
-`swarm-tools`), what they can connect to, and who may use it. Don't forget yourself.
+**3. Offer a machine on it.** On the host's page, press **Add machine**. Then choose how its sandboxes are made (Docker, with the
+standard setup), what they can connect to, and who may use it. Don't forget yourself.
 
 **4. Invite people** under **People**. Each gets a private link and chooses how they sign in.
 

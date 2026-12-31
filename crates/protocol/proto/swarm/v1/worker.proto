@@ -27,6 +27,7 @@ message WorkerMessage {
     Backends backends = 5;
     ClaudeCode claude_code = 6;
     HostPrograms programs = 7;
+    HostSetups setups = 8;
   }
 }
 
@@ -96,6 +97,11 @@ message Backend {
   // `problem` is then only about sandboxes. Older workers give one answer for both and leave this out.
   // Then neither may run there.
   optional string agents_problem = 16;
+  // Why agents can't be root in its containers, in words that tell an administrator what to do.
+  string root_problem = 17;
+  // Why agents only are root in its containers if an administrator chose that for this machine, such
+  // as known holes in this Docker. In words for that administrator.
+  string root_warning = 18;
 }
 
 enum NetworkKind {
@@ -191,6 +197,37 @@ message Sandboxes {
   // Missing if the server has nothing to say about them, such as while it is closed after a
   // restore. The worker then fetches none and deletes none.
   WantedPrograms programs = 6;
+  // Missing for the same reason. The worker then prepares none and deletes none.
+  WantedSetups setups = 7;
+}
+
+// What this host should have ready for new sandboxes. The worker prepares each once, whatever the
+// number of machines that use it, and one after the other. It deletes the results of others, except
+// those that a container was made from.
+message WantedSetups {
+  repeated Setup setups = 1;
+}
+
+// An image, and what an administrator wants done with it before sandboxes are made from it.
+message Setup {
+  // Of the backend, the image and the script, with a zero byte after each of the first two. This is
+  // also its name.
+  bytes sha256 = 1;
+  string backend = 2;
+  string image = 3;
+  // Runs once as root in a container of its own, which has the rights of a sandbox with root and
+  // nothing from the host. What it leaves behind is the image for sandboxes. Empty if they use the
+  // image as it is. The worker then only makes sure that the image is there.
+  string script = 4;
+  // How that container connects. With the proxy, it may reach the whole internet, but never the host
+  // or private networks. It is the proxy as soon as one of the machines that use this has it.
+  NetworkKind network = 5;
+  // Rises each time an administrator wants it done again, with the newest image and packages, and is 0
+  // before that. A result from an earlier `asked` stays until the worker has the new one.
+  int64 asked = 6;
+  // A machine only falls back to it. So the worker keeps the result if there is one, but doesn't
+  // prepare it.
+  bool only_keep = 7;
 }
 
 // The programs for agent daemons that this host should have ready. The worker fetches those that
@@ -218,6 +255,9 @@ message Machine {
   Limits limits = 3;
   // Of everyone who has a sandbox there.
   repeated Share shares = 4;
+  // The last setup that worked for this machine, in case the one of a new sandbox failed. Missing if
+  // there is none. It is on the list of setups too.
+  optional bytes earlier_setup = 5;
 }
 
 // What one person's sandboxes on a machine may take together. The machine's own limits
@@ -276,6 +316,16 @@ message Sandbox {
   bool replaces = 12;
   // Another number each time `wanted` changes, for the report about it. Agent daemons have none.
   optional int64 wanted_number = 13;
+  // Programs in it run as root, with only the rights that package managers need. Only counts when it
+  // is made, and only for containers with project code. Older workers make it without root.
+  bool root = 14;
+  // An administrator chose that, also for a Docker with known holes. Otherwise, the worker looks once
+  // more whether it has any, because someone may have replaced Docker since the server decided.
+  bool root_anyway = 15;
+  // The setup that it is made from. It waits until that is ready, and only counts when it is made.
+  // Missing if it uses `image` as it is, and for agent daemons. Older workers skip this and use
+  // `image`, so the server never lets them make such a sandbox.
+  optional bytes setup = 16;
 }
 
 message Author {
@@ -345,6 +395,52 @@ message ProgramState {
   int64 asked = 5;
 }
 
+// The state of every setup on the server's list. Sent after each Welcome and after each change.
+message HostSetups {
+  repeated SetupState states = 1;
+  // What all results take on this host's disk, also those that only a container still uses.
+  uint64 disk_bytes = 2;
+}
+
+message SetupState {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // For others to finish, or for room.
+    STATE_WAITING = 1;
+    // Getting the image.
+    STATE_DOWNLOADING = 2;
+    STATE_RUNNING = 3;
+    STATE_SAVING = 4;
+    STATE_READY = 5;
+    // A script that failed is only tried again if `asked` changes, or after the worker started again. After
+    // other trouble, such as a download that failed, the worker tries again by itself after a while.
+    STATE_FAILED = 6;
+  }
+  bytes sha256 = 1;
+  State state = 2;
+  // The `asked` that this answers.
+  int64 asked = 3;
+  // Why it failed or waits, in words to show administrators.
+  string problem = 4;
+  // The end of what a failed script said, at most 16 KiB. Nobody can trust it, and it may repeat
+  // secrets that somebody wrote into the script. So only administrators see it, as plain text.
+  string output = 5;
+  // What new sandboxes can be made from right now. It can be from an older `asked`.
+  SetupResult result = 6;
+}
+
+message SetupResult {
+  int64 asked = 1;
+  // In seconds since 1970.
+  int64 made_at = 2;
+  // How long it took, with the download.
+  uint32 seconds = 3;
+  // Of the whole image.
+  uint64 size_bytes = 4;
+  // What sessions need and this image doesn't have, such as "git" or "ca-certificates".
+  repeated string missing = 5;
+}
+
 // The state of every sandbox on the server's list. Sent whenever it changes and
 // in answer to each list.
 message SandboxReports {
@@ -396,6 +492,13 @@ message SandboxReport {
   // Only for agent daemons. Missing until the worker knows it, and from older workers, whose
   // daemons always run the program that came with them.
   DaemonProgram program = 11;
+  // Whether programs in it run as root, which never changes while it exists. Missing if there is no
+  // such sandbox yet, and from older workers.
+  optional bool root = 12;
+  // Why they don't, although the server asked for that, in words for its owner.
+  string root_problem = 13;
+  // Its own setup had failed when it was made, so it was made from the machine's earlier one.
+  bool earlier_setup = 14;
 }
 
 message DaemonProgram {

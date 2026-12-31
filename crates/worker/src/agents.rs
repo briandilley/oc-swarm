@@ -415,6 +415,7 @@ async fn run_daemon(
         environment,
         input: false,
         group: GROUP.into(),
+        finds_own_programs: false,
     };
     let mut stream = ask(links, id, helper_request::Body::Run(run)).await?;
     tracing::info!(agent = id, "started an agent daemon");

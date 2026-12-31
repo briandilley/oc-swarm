@@ -47,7 +47,7 @@ type WithFiles = Place & { id: string; files: PromptFile[] }
 
 /** The same as in OpenCode. It fits what the services take, also with many pictures. */
 const LIMITS = { autoResize: true, maxWidth: 2000, maxHeight: 2000, maxBase64Bytes: 5 * 1024 * 1024 }
-/** The server doesn't take more for a prompt. */
+/** Of a picture. Files can have more, but they stay in the sandbox. */
 const LARGEST = 20 * 1024 * 1024
 /** How long they stay here for a prompt that may not come again. */
 const KEPT_FOR = 5 * 60_000
@@ -124,8 +124,10 @@ export class Files {
   /** Returns nothing for anything but pictures. */
   private async look(
     place: Place,
-    { path }: PromptFile,
+    { path, bytes: length }: PromptFile,
   ): Promise<{ mime: string; data: string } | { not: keyof typeof NOT_SHOWN } | undefined> {
+    // A recording would be read up to there for nothing.
+    if (length > LARGEST) return undefined
     const bytes = await readFile(place, path, LARGEST)
     if (!bytes) return undefined
     const size = sizeOf(bytes)

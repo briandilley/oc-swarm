@@ -127,7 +127,9 @@ async fn it_takes_over_the_server_with_everything_that_it_has() {
     let env = place.read("deploy/.env");
     place.write(
         "deploy/.env",
-        &format!("{env}SWARM_BACKUP_FOLDER=backups\nSWARM_TIME_ZONE=Asia/Tokyo\n"),
+        &format!(
+            "{env}SWARM_BACKUP_FOLDER=backups\nSWARM_TIME_ZONE=Asia/Tokyo\nSWARM_PHONES=off\n"
+        ),
     );
     let keys = home.keys();
     // Somebody has chosen something for the program already.
@@ -142,12 +144,18 @@ async fn it_takes_over_the_server_with_everything_that_it_has() {
         said.contains("Careful before you delete that copy: SWARM_BACKUP_FOLDER is still in there"),
         "{said}"
     );
+    // Someone turned phones off, and nobody hears of them again.
+    assert!(!said.contains("hone"), "{said}");
     home.is_adopted(&alex, &keys).await;
     assert_eq!(place.names_of_hosts(&alex).await, ["Tower"]);
     // The backup went where they always go.
     assert_eq!(place.backups().len(), 1);
     let settings = fs::read_to_string(place.kept(".env")).unwrap();
-    for line in ["SWARM_TIME_ZONE=Asia/Tokyo", "SWARM_BACKUPS_TO_KEEP=5"] {
+    for line in [
+        "SWARM_TIME_ZONE=Asia/Tokyo",
+        "SWARM_BACKUPS_TO_KEEP=5",
+        "SWARM_PHONES=off",
+    ] {
         assert!(
             settings.lines().any(|one| one == line),
             "{line}: {settings}"

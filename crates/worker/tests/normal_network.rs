@@ -4,7 +4,6 @@ mod support;
 
 use std::{
     collections::HashMap,
-    future::pending,
     process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
@@ -12,7 +11,11 @@ use std::{
 
 #[cfg(target_os = "linux")]
 use support::tools;
-use support::{CARDS, Helper, IMAGE, PROXY, TestDocker, helpers, no_agents, spec};
+use support::{
+    CARDS, Helper, IMAGE, PROXY, TestDocker, helpers, no_agents,
+    odd_docker::{OddDocker, Then},
+    spec,
+};
 use swarm_protocol::v1::{
     Agent, Machine, Network, NetworkKind, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted,
     sandbox_report::Status,
@@ -23,10 +26,8 @@ use swarm_worker::{
     keeper::Keeper,
     network,
 };
-use tempfile::TempDir;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
+    io::AsyncWriteExt,
     process::Command,
     sync::watch,
     task::JoinSet,
@@ -74,8 +75,24 @@ async fn listen(docker: &TestDocker, id: &str) {
 
 #[tokio::test]
 async fn containers_with_the_normal_network_stay_apart() {
+    stay_apart([normal(), normal(), spec(IMAGE)]).await;
+}
+
+#[tokio::test]
+async fn root_in_containers_with_the_normal_network_stays_apart() {
+    stay_apart([normal(), normal(), spec(IMAGE)].map(with_root)).await;
+}
+
+fn with_root(sandbox: Spec) -> Spec {
+    Spec {
+        root: true,
+        root_anyway: true,
+        ..sandbox
+    }
+}
+
+async fn stay_apart([first, second, closed]: [Spec; 3]) {
     let docker = TestDocker::new();
-    let (first, second, closed) = (normal(), normal(), spec(IMAGE));
     for sandbox in [&first, &second, &closed] {
         docker.backend.create(sandbox).await.unwrap();
     }
@@ -116,17 +133,21 @@ async fn containers_with_the_normal_network_stay_apart() {
 #[tokio::test]
 async fn not_even_root_can_disturb_the_shared_network() {
     let docker = TestDocker::new();
-    let sandbox = normal();
-    docker.backend.create(&sandbox).await.unwrap();
-    let name = format!("swarm-{}", sandbox.id);
-    let rights = "grep -E 'Cap(Prm|Eff|Bnd|Amb)' /proc/self/status | cut -f2 | sort -u";
-    for user in ["1000", "0"] {
+    let rights = "grep -E 'Cap(Eff|Bnd)' /proc/self/status | cut -f2 | sort -u";
+    // Neither NET_RAW nor NET_ADMIN. `root.rs` says which ones those with root have.
+    let (none, some) = ("0000000000000000", "00000000800000fb");
+    for (sandbox, user, expected) in [
+        (normal(), "1000", none),
+        (normal(), "0", none),
+        (with_root(normal()), "0", some),
+    ] {
+        docker.backend.create(&sandbox).await.unwrap();
+        let name = format!("swarm-{}", sandbox.id);
         let inside = async |script: &str| {
             let run = ["exec", "-u", user, &name, "sh", "-c", script];
             self::docker(&run).await
         };
-        // Neither NET_RAW nor NET_ADMIN, nor any other.
-        assert_eq!(inside(rights).await, "0000000000000000", "user {user}");
+        assert_eq!(inside(rights).await, expected, "user {user}");
         let raw = "arping -c 1 -w 1 -I eth0 10.0.0.1 2>&1; ip link set eth0 down 2>&1; \
              ip addr add 10.9.9.9/32 dev eth0 2>&1";
         let refused = inside(raw).await;
@@ -212,8 +233,10 @@ async fn an_older_container_can_get_the_normal_network() {
 #[tokio::test]
 async fn containers_reach_the_host_but_not_what_only_it_should_reach() {
     let docker = TestDocker::new();
-    let sandbox = normal();
-    docker.backend.create(&sandbox).await.unwrap();
+    let sandboxes = [normal(), with_root(normal())];
+    for sandbox in &sandboxes {
+        docker.backend.create(sandbox).await.unwrap();
+    }
     let format = "{{range .IPAM.Config}}{{.Gateway}}{{end}}";
     let name = format!("swarm-{}", docker.host);
     let gateway = self::docker(&["network", "inspect", "-f", format, &name]).await;
@@ -230,8 +253,10 @@ async fn containers_reach_the_host_but_not_what_only_it_should_reach() {
     };
     let (shared, own) = (open(&gateway).await, open("127.0.0.1").await);
     let ask = |port: u16| format!("nc -w 2 {gateway} {port} < /dev/null");
-    assert_eq!(docker.inside(&sandbox.id, &ask(shared)).await, "reached");
-    assert_eq!(docker.inside(&sandbox.id, &ask(own)).await, "");
+    for sandbox in &sandboxes {
+        assert_eq!(docker.inside(&sandbox.id, &ask(shared)).await, "reached");
+        assert_eq!(docker.inside(&sandbox.id, &ask(own)).await, "");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -330,102 +355,6 @@ fn list(wanted: Wanted, network: NetworkKind, all: &[(&Spec, Option<Agent>)]) ->
             ..Default::default()
         }],
         ..Default::default()
-    }
-}
-
-/// Between a worker and Docker.
-struct OddDocker {
-    folder: TempDir,
-    rule: Arc<Mutex<Rule>>,
-    _work: JoinSet<()>,
-}
-
-/// What happens with a request, by its first line.
-type Rule = Box<dyn FnMut(&str) -> Then + Send>;
-
-enum Then {
-    PassOn,
-    NeverAnswer,
-    Refuse,
-}
-
-impl OddDocker {
-    /// Passes everything on at first.
-    fn new() -> Self {
-        let folder = TempDir::new().unwrap();
-        let server = UnixListener::bind(folder.path().join("docker")).unwrap();
-        let rule: Arc<Mutex<Rule>> = Arc::new(Mutex::new(Box::new(|_| Then::PassOn)));
-        let current = rule.clone();
-        let mut work = JoinSet::new();
-        work.spawn(async move {
-            let mut connections = JoinSet::new();
-            loop {
-                let (worker, _) = server.accept().await.unwrap();
-                connections.spawn(Self::pass_on(worker, current.clone()));
-            }
-        });
-        Self {
-            folder,
-            rule,
-            _work: work,
-        }
-    }
-
-    async fn pass_on(mut worker: UnixStream, rule: Arc<Mutex<Rule>>) {
-        // What Docker says if it couldn't kill a container within ten seconds.
-        let problem = r#"{"message":"tried to kill container, but did not receive an exit event"}"#;
-        let refusal = format!(
-            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\n\r\n{problem}",
-            problem.len()
-        );
-        let mut docker = UnixStream::connect("/var/run/docker.sock").await.unwrap();
-        let (mut request, mut answer) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
-        let mut asks = true;
-        // Over once Docker closes it, which ends some of its answers.
-        loop {
-            tokio::select! {
-                read = worker.read(&mut request), if asks => {
-                    let Ok(count @ 1..) = read else {
-                        asks = false;
-                        let _ = docker.shutdown().await;
-                        continue;
-                    };
-                    let request = &request[..count];
-                    let line = request.split(|&byte| byte == b'\r').next().unwrap();
-                    let line = String::from_utf8_lossy(line);
-                    let then = if line.contains(" HTTP/1.1") {
-                        rule.lock().unwrap()(&line)
-                    } else {
-                        Then::PassOn
-                    };
-                    let done = match then {
-                        Then::PassOn => docker.write_all(request).await,
-                        Then::NeverAnswer => pending().await,
-                        Then::Refuse => worker.write_all(refusal.as_bytes()).await,
-                    };
-                    if done.is_err() {
-                        break;
-                    }
-                }
-                read = docker.read(&mut answer) => {
-                    let Ok(count @ 1..) = read else { break };
-                    if worker.write_all(&answer[..count]).await.is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    fn follow(&self, rule: impl FnMut(&str) -> Then + Send + 'static) {
-        *self.rule.lock().unwrap() = Box::new(rule);
-    }
-
-    fn api(&self) -> bollard::Docker {
-        let socket = self.folder.path().join("docker");
-        // This also finds out which version of Docker it is, like the worker does.
-        bollard::Docker::connect_with_host(&format!("unix://{}", socket.display())).unwrap()
     }
 }
 

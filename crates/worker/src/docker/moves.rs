@@ -23,7 +23,7 @@ use swarm_protocol::v1::NetworkKind;
 use tokio::time::Duration;
 
 use super::{DAEMON, Docker, MACHINE, OWNER, USER, body, explain};
-use crate::backend::{Failure, HOME, Spec};
+use crate::backend::{Failure, HOME, MadeFrom, Spec};
 
 /// A tar archive consists of these.
 const BLOCK: usize = 512;
@@ -54,6 +54,9 @@ impl Docker {
             memory_mb: u32::try_from(limits.memory.unwrap_or_default() / (1024 * 1024))?,
             network: NetworkKind::Proxy,
             daemon: true,
+            root: false,
+            root_anyway: false,
+            made_from: MadeFrom::Image,
         };
         let options = CreateContainerOptions {
             name: Some(format!("swarm-{id}-new")),

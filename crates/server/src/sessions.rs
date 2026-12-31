@@ -144,6 +144,12 @@ pub struct Shown {
     answered: Vec<Answered>,
 }
 
+impl Shown {
+    pub fn machine(&self) -> &str {
+        &self.session.machine_name
+    }
+}
+
 impl Sessions {
     pub fn new(pool: PgPool, sandboxes: Sandboxes, agents: Agents, clones: Clones) -> Self {
         Self {

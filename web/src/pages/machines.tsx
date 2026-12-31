@@ -70,7 +70,7 @@ export function Machines({ administrator }: { administrator: boolean }) {
                     <OwnShareText share={machine.share} />
                   </Table.Td>
                   <Table.Td>
-                    {machine.personal.length > 0 ? "Already set up" : machine.unavailable ? "Can't be set up now" : <SetUp machine={machine} />}
+                    {machine.personal.length > 0 ? "Already set up" : machine.unavailable ? <NotNow why={machine.unavailable} /> : <SetUp machine={machine} />}
                   </Table.Td>
                 </Table.Tr>
               ))}
@@ -83,6 +83,15 @@ export function Machines({ administrator }: { administrator: boolean }) {
     </Page>
   )
 }
+
+const NotNow = ({ why }: { why: string }) => (
+  <>
+    Can't be set up now
+    <Text size="sm" c="dimmed">
+      {why}
+    </Text>
+  </>
+)
 
 export function SetUp({ machine }: { machine: Machine }) {
   const setUp = useChange(() => request("POST", `/machines/${machine.id}/set-up`))

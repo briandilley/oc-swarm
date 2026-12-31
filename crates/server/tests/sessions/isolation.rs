@@ -176,6 +176,7 @@ impl Two {
             Work::new(&place, &github, &models, &home.alex, ALEX, &own[0]),
             Work::new(&place, &github, &models, &home.riley, RILEY, &own[1]),
         );
+        usage_is_counted(&place).await;
         Self {
             place,
             alex,
@@ -183,6 +184,60 @@ impl Two {
             _models: models,
             github,
         }
+    }
+}
+
+/// Prints the last event of each session that has the server count what it used, as `watch` in
+/// `agent/src/usage.ts` does.
+const LAST_USED: &str = r"
+    const { DatabaseSync } = require('node:sqlite')
+    const data = new DatabaseSync('/home/agent/.swarm-daemon/opencode.db', { readOnly: true })
+    const used = /^session\.(usage\.recorded|step\.(ended|failed)|execution\.(succeeded|failed|interrupted))\./
+    const last = {}
+    for (const { aggregate_id, seq, type } of data.prepare('SELECT * FROM event ORDER BY seq').all())
+      if (used.test(type)) last[aggregate_id] = seq
+    console.log(JSON.stringify(last))";
+
+/// Waits until the server has counted all that agents used. On a busy computer, it does that some
+/// seconds after their turns. Whoever looks before that would take it for something that the other
+/// person did.
+async fn usage_is_counted(place: &Place) {
+    let database = &place.home.database;
+    let missing = async || {
+        let mut last = serde_json::Map::new();
+        for daemon in place.daemon().await.lines() {
+            let said = docker(&["exec", daemon, "node", "-e", LAST_USED]).await;
+            let said: serde_json::Map<String, Value> = serde_json::from_str(&said).unwrap();
+            last.extend(said);
+        }
+        // Or this would wait for nothing once OpenCode calls its events something else.
+        let sessions = database.count("sessions").await;
+        assert_eq!(last.len().to_string(), sessions, "{last:?}");
+        let counted =
+            "SELECT coalesce(json_object_agg(log, number), '{}')::text FROM usage_counted";
+        let counted: Value = serde_json::from_str(&database.text(counted).await).unwrap();
+        last.retain(|log, number| counted[log].as_i64() < number.as_i64());
+        last
+    };
+    let all = async {
+        while !missing().await.is_empty() {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    if timeout(Duration::from_secs(60), all).await.is_err() {
+        panic!(
+            "not counted: {:?}\n{}",
+            missing().await,
+            place.home.server.log()
+        );
+    }
+    // Something that is wrong from the start changes nothing later.
+    for table in ["usage", "usage_activity"] {
+        let others = format!(
+            "SELECT count(*)::text FROM {table} u JOIN sessions s ON s.id = u.session_id
+             WHERE u.user_id <> s.owner_id"
+        );
+        assert_eq!(database.text(&others).await, "0", "{table} of someone else");
     }
 }
 
@@ -569,7 +624,9 @@ fn masked(text: &str) -> String {
 async fn tried(by: &Work, route: &str, body: &str, ids: &Ids) -> (StatusCode, HeaderMap, String) {
     let answer = async { told(by.ask(route, body, ids).await).await };
     if !route.ends_with("/sharing/next") {
-        return answer.await;
+        // Someone else's conversation would go on for ever.
+        let on = (StatusCode::OK, HeaderMap::new(), "goes on".to_owned());
+        return timeout(Duration::from_secs(30), answer).await.unwrap_or(on);
     }
     let nothing = (StatusCode::REQUEST_TIMEOUT, HeaderMap::new(), String::new());
     timeout(Duration::from_secs(3), answer)
@@ -960,6 +1017,14 @@ fn has_the_same_id(row: &str, by: &Work, other: &Work) -> bool {
         && !others.any(|(_, id)| row.contains(id.as_str()))
 }
 
+/// Whoever got at someone else's work may have ended it. Then what comes next fails, and the test
+/// never gets to the list of all.
+fn show(wrong: &[String]) {
+    for one in wrong {
+        eprintln!("wrong: {one}");
+    }
+}
+
 fn changes(before: &[String], after: &[String]) -> Vec<String> {
     let lost = before.iter().filter(|row| !after.contains(row));
     let lost = lost.map(|row| format!("was changed: {row}"));
@@ -1007,6 +1072,7 @@ async fn nobody_reaches_anything_with_someone_elses_ids() {
     let mut last = kept(place, &two.alex).await;
     last.retain(|row| !has_the_same_id(row, &two.riley, &two.alex));
     wrong.extend(changes(&after, &last));
+    show(&wrong);
     still_works(&mut two.alex).await;
     wrong.extend(try_a_call(place, &two.riley, &mut two.alex).await);
 
@@ -1021,6 +1087,7 @@ async fn nobody_reaches_anything_with_someone_elses_ids() {
     let mut last = kept(place, &two.riley).await;
     last.retain(|row| !has_the_same_id(row, &two.alex, &two.riley));
     wrong.extend(changes(&after, &last));
+    show(&wrong);
     still_works(&mut two.riley).await;
     wrong.extend(try_a_call(place, &two.alex, &mut two.riley).await);
 

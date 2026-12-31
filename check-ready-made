@@ -87,12 +87,23 @@ done
 lines=$folder/files/v9.9.9/oc-swarm-downloads.txt
 SWARM_PLAIN_REGISTRY=yes deploy/ready-made/push "$folder/built" "$registry" > "$lines" 2> "$folder/said" || wrong "it can't be pushed"
 cat "$lines"
-[ "$(wc -l < "$lines")" = 5 ] || wrong "there have to be five downloads"
+[ "$(wc -l < "$lines")" = 4 ] || wrong "there have to be four downloads"
 cp "$folder"/built/oc-swarm-worker-*.tar.gz "$folder/files/v9.9.9/"
 rm -r "$folder/built"
 deploy/ready-made/name 9.9.9 "$lines" "$registry" > "$folder/said" 2>&1 || wrong "the images can't get their names"
 curl -fsS -o /dev/null -H 'accept: application/vnd.oci.image.index.v1+json' "http://$registry" 2>/dev/null ||
   curl -fsS "http://127.0.0.1:$port/v2/alex/oc-swarm/server/tags/list" | grep -q '"9.9.9"' || wrong "the server has no name"
+# What GitHub proves is for exactly the images of the version.
+deploy/ready-made/named 9.9.9 "$lines" "$registry" > "$folder/said" 2>&1 || wrong "a name has other images"
+# The registry says itself which checksum each name has.
+for one in server builder phones; do
+  curl -fsSI -H 'accept: application/vnd.oci.image.index.v1+json' -H 'accept: application/vnd.oci.image.manifest.v1+json' \
+    "http://127.0.0.1:$port/v2/alex/oc-swarm/$one/manifests/9.9.9" | tr -d '\r' |
+    awk -v name="$one-9.9.9" 'tolower($1) == "docker-content-digest:" { print substr($2, 8) "  " name }'
+done | cmp -s - "$folder/said" || wrong "the names have other checksums"
+sed 's/^\(download server [a-z0-9]* sha256:\)..../\10000/' "$lines" > "$folder/other"
+! deploy/ready-made/named 9.9.9 "$folder/other" "$registry" > "$folder/said" 2>&1 || wrong "a name with another image counts"
+grep -qF "The name server:9.9.9 has other images than the version." "$folder/said" || wrong "it doesn't say which name is wrong"
 # It keeps almost 10 GB of what it built, and everything after this only downloads.
 unset BUILDX_BUILDER
 docker buildx rm "$name" >/dev/null
@@ -111,7 +122,7 @@ until docker info >/dev/null 2>&1; do
   [ "$tries" -lt 60 ] || { here logs --tail 20 "$name-docker" >&2; wrong "the second Docker doesn't start"; }
   sleep 1
 done
-[ -z "$(docker images -q)" ] || wrong "that isn't a new Docker"
+[ -z "$(docker images -aq)" ] || wrong "that isn't a new Docker"
 registry=127.0.0.1:5000/alex/oc-swarm
 
 # Files like GitHub's. One of them always ends in the middle.
@@ -168,6 +179,16 @@ here exec "$name" sh -c "printf x | dd of=$layer bs=1 seek=20 conv=notrunc" 2>/d
 ! try 'with_new get_whole_server' || wrong "it took a changed image"
 says "Stop: The part for phones isn't what was built for version 9.9.9"
 none_is_new
+# If nobody chose phones, the rest comes without that part.
+goes_on() {
+  SWARM_PHONES='' try 'with_new get_whole_server' || wrong "a problem with phones stops the server"
+  says "$1"
+  says "Going on without the part for phones."
+  has "$name:new" && has "$name-builder:new" || wrong "a part of the server is missing"
+  ! has "$name-phones:new" || wrong "it took the part for phones"
+  docker image rm "$name:new" "$name-builder:new" >/dev/null
+}
+goes_on "Stop: The part for phones isn't what was built for version 9.9.9"
 # The registry still says how long it was, so for Docker the connection ends in the middle. It tries again for a minute.
 here exec "$name" sh -c "head -c 1000 /tmp/layer > $layer"
 ! try 'with_new get_whole_server' || wrong "it took part of an image"
@@ -179,6 +200,11 @@ sed "s/^\(download phones [a-z0-9]* \).*/\1$(awk '$2 == "builder" { print $4, $5
 version_with "$folder/other"
 ! try 'with_new get_whole_server' || wrong "it took an image that isn't there"
 none_is_new
+goes_on "The part for phones can't be downloaded."
+# Such as a version from before phones.
+sed '/^download phones /d' "$lines" > "$folder/other"
+version_with "$folder/other"
+goes_on "Version 9.9.9 has no part for phones"
 version_with "$lines"
 worker='choose_source worker; download_file worker "$PWD/../../worker"'
 archive=$(echo "$folder"/files/v9.9.9/oc-swarm-worker-*.tar.gz)
@@ -225,31 +251,15 @@ came() {
   # Its license doesn't let us pass it on.
   ! docker run --rm --entrypoint sh "$name-builder:new" -c 'find / -xdev -path /proc -prune -o -type f -print | xargs grep -l "^// (c) Anthropic PBC"' |
     grep . || wrong "the builder has something from Anthropic"
-  [ -z "$(docker images -q "127.0.0.1:5000/*/*")" ] || wrong "Docker keeps the images under a second name"
+  # Without -a, newer ones leave out those that only have a checksum.
+  [ -z "$(docker images -aq "127.0.0.1:5000/*/*/*")" ] || wrong "Docker keeps the images under a second name"
   docker image rm "$name:new" "$name-builder:new" "$name-phones:new" >/dev/null
 }
 try 'with_new get_whole_server' || wrong "the server can't be downloaded"
 says "Downloading the server, version 9.9.9."
 came
-try 'choose_source tools; download_images tools' || wrong "swarm-tools can't be downloaded"
-in_licenses swarm-tools '^git .*snapshot'
-docker run --rm --network none swarm-tools gh --version
-# A host replaces it later only if it is exactly the one that its version has, whatever it says about itself.
-whose() {
-  try 'choose_source tools; look_whose_tools; echo "It is $whose."' || wrong "nobody can say whose image it is"
-  says "It is $1."
-}
-whose ours
-one=$(docker create swarm-tools none)
-docker commit "$one" swarm-tools >/dev/null
-docker rm "$one" >/dev/null
-whose theirs
-docker build -q -t swarm-tools --label org.opencontainers.image.version=9.9.7 - >/dev/null <<'END'
-FROM scratch
-LABEL nothing=else
-END
-whose unknown
-docker image rm swarm-tools >/dev/null
+SWARM_PHONES='' try 'with_new get_whole_server' || wrong "the server can't be downloaded if nobody chose phones"
+came
 
 echo "With the program oc-swarm, and without any source."
 # The same person in the network of the second Docker, because its ports are there and not here. They have what people
@@ -265,7 +275,7 @@ person() {
   here run --rm --network "container:$name" --user "$(id -u):$(id -g)" -e HOME="$folder/home" \
     -v "$folder/docker:$folder/docker" -v "$folder/home:$folder/home" -v "$folder/oc-swarm:/usr/local/bin/oc-swarm:ro" \
     -w "$folder/home" -e DOCKER_HOST="$DOCKER_HOST" -e DOCKER_CONFIG="$folder/home/.docker" -e SWARM_IMAGES_FROM -e SWARM_IMAGE -e SWARM_PROJECT \
-    -e SWARM_FILES_FROM="http://127.0.0.1:$(cat "$folder/home/port")" -e SWARM_OPEN_TO=computer \
+    -e SWARM_FILES_FROM="http://127.0.0.1:$(cat "$folder/home/port")" -e SWARM_OPEN_TO="${open_to:-computer}" \
     --entrypoint env "$name-person" "$@" > "$folder/said" 2>&1
 }
 build_program() {
@@ -296,6 +306,25 @@ says "Server: runs, version 9.9.9"
 person oc-swarm settings SWARM_TIME_ZONE=Asia/Tokyo && person oc-swarm server || wrong "it doesn't start with a setting"
 docker inspect "$(docker ps -q --filter "label=com.docker.compose.service=server")" | grep -q SWARM_TIME_ZONE=Asia/Tokyo ||
   wrong "Compose doesn't read the settings"
+[ -z "$(docker ps -aq --filter "label=com.docker.compose.service=phones")" ] || wrong "phones run, but only this computer can open the server"
+# Once others can open it, phones can connect, although nobody chose that.
+open_to=network person oc-swarm server || wrong "the server doesn't start for a network"
+cat "$folder/said"
+says "Downloading the part for phones, version 9.9.9."
+says "New: phones can connect now at port 28088."
+at=$(sed -n 's|.*open https://\([0-9.]*\):8080/phones/add.*|\1|p' "$folder/said")
+[ -n "$at" ] || wrong "it doesn't say where people add a phone"
+[ -n "$(docker ps -q --filter "label=com.docker.compose.service=phones" --filter status=running)" ] || wrong "the container for phones doesn't run"
+# As a phone does: it gets the certificate, trusts it, and then connects. Without a code, there is nothing for it yet.
+person curl -fsS "http://$at:28088/" || wrong "phones find nothing at their port"
+says "Certificate Trust Settings"
+person curl -fsS -o phone.crt "http://$at:28088/opencode-swarm.crt" || wrong "phones get no certificate"
+{ echo "-----BEGIN CERTIFICATE-----"; base64 "$folder/home/phone.crt"; echo "-----END CERTIFICATE-----"; } > "$folder/home/phone.pem"
+person curl -sS --cacert phone.pem -o /dev/null -w '%{http_code}\n' "https://$at:28088/live" || wrong "a phone that trusts the certificate can't connect"
+says 404
+open_to=network person oc-swarm server || wrong "the server doesn't start again with phones"
+! grep -q "New:" "$folder/said" || wrong "it says each time that phones are new"
+says "To use it from OpenCode Mobile, open https://$at:8080/phones/add"
 person oc-swarm backup || wrong "there is no backup"
 says "Backup made: $folder/home/.local/share/oc-swarm/backups/oc-swarm-"
 key=$(cat "$folder/home/.local/share/oc-swarm/secrets/encryption-key")
@@ -317,7 +346,6 @@ says "Taking the server from deploy/downloads/9.9.9-"
 came
 rm "$folder/worker"
 SWARM_FILES_FROM=http://127.0.0.1:1 try "$worker" || wrong "the carried worker doesn't work"
-! has swarm-tools || wrong "a server gets swarm-tools, which only hosts need"
 printf x | dd of="$(echo "$folder"/copy/deploy/downloads/*/images.tar)" bs=1 seek=5000 conv=notrunc 2>/dev/null
 ! try 'with_new get_whole_server' || wrong "it took damaged files"
 says "are damaged. Copy that folder again"
