@@ -5,6 +5,7 @@ import assert from "node:assert/strict"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { after, beforeEach, test } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
 
 import { openAccounts, signInThere } from "../src/accounts.ts"
 import { openClaudePlans, pageOf } from "../src/claude.ts"
@@ -30,6 +31,8 @@ let rows: Row[]
 let asked: string[]
 /** What it says to each sign-in, one after the other. */
 let answers: Told[]
+/** How a sign-in to Claude looks that has just begun. */
+let waiting: object
 const FITS: Told = { hint: "r…@example.com", same: null, alike: [], unsure: false }
 
 const link = (port: number | undefined, isNew: boolean) => {
@@ -70,12 +73,14 @@ const server: Server = createServer(async (request, response) => {
   const row = rows.find((one) => one.id === id && one.on.includes(machine))
   const how = url.searchParams.get("ifUnused") ? "forget" : what || "add"
   asked.push([how, id, machine, given.name].filter(Boolean).join(" "))
+  const begun = path.startsWith("/claude-plans") ? { more: waiting } : {}
   if (!id) {
-    rows.push({ id: "new", name: given.name, on: there, signedIn: false })
+    rows.push({ id: "new", name: given.name, on: there, signedIn: false, ...begun })
     return say({ id: "new" })
   }
   if (what === "start") {
-    if (!row) rows.push({ id, name: rows.find((one) => one.id === id)!.name, on: there, signedIn: false })
+    if (row) Object.assign(row, begun)
+    else rows.push({ id, name: rows.find((one) => one.id === id)!.name, on: there, signedIn: false, ...begun })
     return say(null)
   }
   assert.ok(row, `there is no login for ${path}`)
@@ -103,13 +108,18 @@ beforeEach(() => {
   rows = [{ id: "work", name: "Work", on: ["tower", "box"], signedIn: true }]
   asked = []
   answers = []
+  waiting = { signingIn: true }
 })
 
-/** Answers the dialogs one after the other, each with the start of its title. Returns what they said. */
-function person(script: [title: string, answer: string | boolean | undefined][]) {
+/** Answers the dialogs one after the other, each with the start of its title. Returns what they said. Those that only
+ * wait stay open, except the ones that `closes` begins like. */
+function person(script: [title: string, answer: string | boolean | undefined][], closes?: string) {
   const seen: string[] = []
+  /** Also what only waits, which nobody has to answer. */
+  const all: string[] = []
   const next = (title: string, text = "") => {
     seen.push(`${title}\n${text}`)
+    all.push(seen.at(-1)!)
     const [expected, answer] = script.shift() ?? []
     assert.ok(expected && title.startsWith(expected), `"${title}" came instead of "${expected}": ${text}`)
     return answer
@@ -129,9 +139,12 @@ function person(script: [title: string, answer: string | boolean | undefined][])
     },
     confirm: async ({ title, message }: { title: string; message: string }) => next(title, message),
     prompt: async ({ title }: { title: string }) => (title === "Sign in to ChatGPT" ? (next(title) === false ? undefined : address) : next(title)),
-    alert: () => new Promise(() => {}),
+    alert: ({ title, message }: { title: string; message: string }) => {
+      all.push(`${title}\n${message}`)
+      return closes && title.startsWith(closes) ? Promise.resolve() : new Promise(() => {})
+    },
   }
-  const toast = { show: ({ title, message }: { title: string; message: string }) => void seen.push(`${title}\n${message}`) }
+  const toast = { show: ({ title, message }: { title: string; message: string }) => void [seen, all].forEach((one) => one.push(`${title}\n${message}`)) }
   const access: Access = { server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, token: "mine" }
   const helpers = {
     context: { ui: { dialog, toast }, renderer: { copyToClipboardOSC52: () => false } },
@@ -142,7 +155,7 @@ function person(script: [title: string, answer: string | boolean | undefined][])
     privacy: () => `${access.server}/privacy/chatgpt`,
     signal: new AbortController().signal,
   } as unknown as Helpers
-  return { helpers, seen, left: script }
+  return { helpers, seen, all, left: script }
 }
 
 test("a plan is there once, with the computers where it has a login and those without", () => {
@@ -259,6 +272,138 @@ test("signing out of a Claude plan names the computer, and its page too", async 
   assert.match(seen[3]!, /Agents that use this plan on Mac mini stop/)
   assert.deepEqual(asked, ["remove work mini"])
   assert.equal(pageOf("a/b", "m&n"), "/ai/claude/a%2Fb?machine=m%26n")
+})
+
+/** What people do on the page meanwhile, which starts, signs in to and leaves computers by itself. */
+const onPage = {
+  begins: (on: string[], id = "new") => void rows.push({ id, name: "Mine", on, signedIn: false, more: { signingIn: true } }),
+  signsIn: (machine: string) => void Object.assign(rows.find(({ on }) => on.includes(machine))!, { signedIn: true, more: {} }),
+  leaves: (machine: string) => void (rows = rows.filter(({ on }) => !on.includes(machine))),
+}
+const says = async (seen: string[], what: string) => {
+  for (const until = Date.now() + 15_000; !seen.some((one) => one.includes(what)); await sleep(50))
+    assert.ok(Date.now() < until, `never said "${what}", but: ${seen.join("\n---\n")}`)
+}
+/** The address that they are told to open. */
+const addressIn = (seen: string[]) => new URL(seen.find((one) => one.startsWith("Sign in to "))!.match(/http\S+/)![0])
+const ADD: [string, string | boolean][] = [
+  ["Where do you want to sign in first?", "Mac mini"],
+  ["What should this plan be called?", "Mine"],
+  ["Sign in to Mine", true],
+]
+
+test("the page leads through all computers for a new Claude plan, and OpenCode says how far it is", async () => {
+  rows = []
+  const { helpers, seen, all, left } = person([...ADD, ["Signed in to Claude", undefined]])
+  const over = openClaudePlans(helpers)
+  await says(all, "Waiting for you to sign in to Mine")
+  // First the one that they chose, then the others. The one that is offline can't be used now.
+  const address = addressIn(seen)
+  assert.equal(address.pathname, "/ai/claude/new")
+  assert.deepEqual([...address.searchParams], [["machine", "mini"], ["also", "mini"], ["also", "tower"]])
+  assert.match(seen[2]!, /You sign in once on each computer\. The page then goes on with Linux tower and Build box, and you can stop at any point\./)
+  onPage.begins(["tower", "box"])
+  onPage.signsIn("mini")
+  await says(all, "Your agents on Mac mini can use Mine now. The page goes on with Linux tower and Build box.")
+  onPage.signsIn("tower")
+  await over
+  assert.deepEqual(left, [])
+  assert.match(seen.at(-1)!, /^Signed in to Claude\nYour agents on Mac mini, and Linux tower and Build box can use Mine now\.$/)
+  // Everything else begins on the page.
+  assert.deepEqual(asked, ["add mini Mine"])
+})
+
+test("OpenCode notices who skips a computer or finishes later, also if nobody looks at it", async () => {
+  rows = []
+  const skips = person([...ADD, ["Signed in to Claude", undefined]])
+  const skipped = openClaudePlans(skips.helpers)
+  await says(skips.all, "Waiting for you")
+  onPage.begins(["tower", "box"])
+  onPage.leaves("mini")
+  await sleep(2_500)
+  onPage.signsIn("tower")
+  await skipped
+  assert.match(skips.seen.at(-1)!, /Your agents on Linux tower and Build box can use Mine now\. It isn't signed in on Mac mini yet\. Run \/swarm-claude to sign in there at any time\./)
+
+  rows = []
+  const { helpers, seen, left } = person(ADD, "Waiting for you")
+  await openClaudePlans(helpers)
+  onPage.begins(["tower", "box"])
+  onPage.signsIn("mini")
+  await says(seen, "The page goes on with")
+  onPage.leaves("tower")
+  await says(seen, "It isn't signed in on Linux tower and Build box yet.")
+  assert.deepEqual(left, [])
+  assert.deepEqual(rows.map(({ on }) => on), [["mini"]])
+})
+
+test("Alex signs in again to a Claude plan that isn't signed in any more, and reads first what that means", async () => {
+  rows = [
+    { id: "work", name: "Work", on: ["tower", "box"], signedIn: true },
+    { id: "work", name: "Work", on: ["mini"], signedIn: false, more: { login: true, canSignIn: false } },
+  ]
+  const { helpers, all, left } = person([
+    ["Your Claude plans", "Work"],
+    ["Work", "Sign in on Mac mini"],
+    ["You aren't signed in to Work", "Sign in"],
+    ["Sign in to Work", true],
+    ["Signed in to Claude", undefined],
+  ])
+  const over = openClaudePlans(helpers)
+  await says(all, "Waiting for you to sign in to Work")
+  // Nothing opens a browser here, as over SSH, so the address is there for any device. It is only for this computer.
+  const before = all.find((one) => one.startsWith("Sign in to Work"))!
+  const page = `${helpers.page()}/claude/work?machine=mini`
+  assert.ok(before.includes(`You sign in on this page of your swarm, on any device:\n\n${page}\n\n`), before)
+  for (const sentence of [
+    "The plan has to be your own, and only you may use it.",
+    "Everything that an agent reads for its work goes to Anthropic.",
+    "The first time on a computer, Claude Code is downloaded, which takes a few minutes.",
+  ])
+    assert.ok(before.includes(sentence), before)
+  onPage.signsIn("mini")
+  await over
+  assert.deepEqual(left, [])
+  assert.match(all.at(-1)!, /Your agents on Mac mini can use Work now\./)
+  assert.deepEqual(asked, ["start work mini"])
+})
+
+test("a sign-in to Claude that fails or takes too long says so, and Alex can try again", async () => {
+  const mini = { id: "work", name: "Work", on: ["mini"], signedIn: false, more: { canSignIn: false } }
+  rows = [mini]
+  const { helpers, all, left } = person([
+    ["Your Claude plans", "Work"],
+    // This server doesn't have their other computers, so nothing asks which one.
+    ["You aren't signed in to Work", "Sign in"],
+    ["Sign in to Work", true],
+    ["You aren't signed in to Work", true],
+    ["Sign in to Work", true],
+    ["You aren't signed in to Work", true],
+    ["Sign in to Work", true],
+    ["Signed in to Claude", undefined],
+  ])
+  machines = [MINI]
+  const waits = async (times: number) => {
+    for (const until = Date.now() + 15_000; all.filter((one) => one.startsWith("Waiting for you")).length < times; await sleep(50))
+      assert.ok(Date.now() < until, all.join("\n---\n"))
+  }
+  waiting = { signingIn: true, canSignIn: false, preparing: 10 }
+  const over = openClaudePlans(helpers)
+  await waits(1)
+  await sleep(100)
+  waiting = { signingIn: true }
+  Object.assign(rows[0]!, { more: { canSignIn: false, problem: "Claude Code couldn't be downloaded." } })
+  await waits(2)
+  assert.ok(all.some((one) => one.startsWith("You aren't signed in to Work\nClaude Code couldn't be downloaded.")), all.join("\n"))
+  // The server only waits for so long.
+  await sleep(100)
+  Object.assign(rows[0]!, { more: { canSignIn: false } })
+  await waits(3)
+  assert.ok(all.some((one) => one.startsWith("You aren't signed in to Work\nThis sign-in took too long, or you cancelled it.")), all.join("\n"))
+  onPage.signsIn("mini")
+  await over
+  assert.deepEqual(left, [])
+  assert.deepEqual(asked, ["start work mini", "start work mini", "start work mini"])
 })
 
 test("an agent hears where the person has to sign in first, but can't do that", () => {

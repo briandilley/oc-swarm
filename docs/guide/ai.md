@@ -107,8 +107,10 @@ A plan has one name, and you sign in to it once on each computer where you want 
 machines there, such as "Linux tower and Build box". Your logins are never copied from one to another.
 
 **For ChatGPT, `/swarm-chatgpt` leads you through all of them,** one after the other, with **Go on with …** in between. Press **Finish later**
-at any time. What is done stays, and you can choose the account again later to sign in on another one. For Claude, the page that
-`/swarm-claude` opens does the same.
+at any time. What is done stays, and you can choose the account again later to sign in on another one.
+
+**For Claude, the page that `/swarm-claude` opens does the same** when you add a plan. OpenCode says which computer is done and which one comes
+next, and at the end where you aren't signed in yet.
 
 **On the web page,** choose the computers under **Where do you want to use it?** A list at the top then shows which are done. If one can't be
 used right now, press **Skip this computer**. **AI connections** has a line for each computer, with **Sign in** or **Sign out**.

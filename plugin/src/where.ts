@@ -76,8 +76,9 @@ export async function chooseSpot<One extends Login>(
   }
 }
 
-/** Only asks if there are several, because people sign in once for each computer. */
-export async function chooseComputer({ context, ask, patiently, tell }: Helpers, title: string): Promise<Place | undefined> {
+/** Only asks if there are several, because people sign in once for each computer. Also says which others they
+ * can sign in on. */
+export async function chooseComputer({ context, ask, patiently, tell }: Helpers, title: string): Promise<(Place & { others: Place[] }) | undefined> {
   const computers = computersOf(await patiently(ask(machines)))
   if (!computers.length) {
     await tell("No machines yet", "You can't use any machine yet. Ask an administrator to add you to one.")
@@ -98,11 +99,18 @@ export async function chooseComputer({ context, ask, patiently, tell }: Helpers,
           })
     if (!chosen) return
     const machine = leadsTo(chosen)
-    if (machine) return { name: chosen.name, machine }
+    if (machine) return { name: chosen.name, machine, others: othersThan(chosen, computers) }
     await tell(`You can't sign in on ${chosen.name} now`, whyNot(chosen.machines[0]!)!)
     if (computers.length === 1) return
   }
 }
+
+/** Older servers take only one login for each plan. They also don't say which machines share a computer. */
+const othersThan = (chosen: Computer<Machine>, computers: Computer<Machine>[]): Place[] =>
+  computers.flatMap((one) => {
+    const machine = one === chosen || !one.machines.every(({ computer }) => computer) ? undefined : leadsTo(one)
+    return machine ? [{ name: one.name, machine }] : []
+  })
 
 /** Has the person name a plan, until the server takes that name. Returns nothing if they changed
  * their mind. */

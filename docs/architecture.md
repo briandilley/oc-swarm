@@ -495,7 +495,8 @@ flowchart LR
 ```
 
 1. Riley chooses a name for the plan, and a computer if their machines are on several. `POST /api/claude-plans` adds it,
-   from the web page or for `/swarm-claude`, which then opens the page of that plan and waits. Riley's
+   from the web page or for `/swarm-claude`, which then opens the page of that plan and waits. The address names a
+   machine on each computer, so the page leads through all of them, and OpenCode only looks how far it is. Riley's
    daemon starts. If the host doesn't have them yet, its worker downloads fixed versions of Claude Code
    and Anthropic's package for it, and checks both. It copies them into the daemons of people
    who use a plan there. `GET /api/claude-plans` says how much has arrived, what went wrong, and

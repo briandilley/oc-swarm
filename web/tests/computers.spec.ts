@@ -1,5 +1,6 @@
 import { type Browser, expect, type Page, test } from "@playwright/test"
 
+import { pageOf } from "../../plugin/src/claude.ts"
 import { Swarm } from "./swarm"
 
 /** What the hosts are called. Only administrators may ever read that. */
@@ -190,7 +191,7 @@ test("Riley uses the same ChatGPT account on two computers", async ({ browser })
 
 test("Riley uses the same Claude plan on two computers", async ({ browser }) => {
   test.setTimeout(300_000)
-  const { swarm, riley } = await twoComputers(browser, "computers_claude")
+  const { swarm, riley, send } = await twoComputers(browser, "computers_claude")
   try {
     const plans = riley.getByRole("region", { name: "Your Claude plans" })
     const done = riley.getByRole("status", { name: "Signed in" })
@@ -207,8 +208,14 @@ test("Riley uses the same Claude plan on two computers", async ({ browser }) => 
     await expect(riley.getByRole("button", { name: "Sign in with your plan" })).toBeVisible({ timeout: 120_000 })
     await press(riley, "Cancel")
     await expect(plans).toContainText("You aren't signed in to Claude anywhere.", { timeout: 60_000 })
-    await riley.goto("/ai/claude")
-    await press(riley, "Continue")
+    // As `/swarm-claude` does it. The page then leads through all computers.
+    const machines: { id: string; name: string }[] = await send("GET", "/machines")
+    const machine = (name: string) => machines.find((one) => one.name === name)!.id
+    const { id } = await send("POST", "/claude-plans", { machineId: machine("Build box"), name: "Your Claude plan" })
+    await riley.goto(pageOf(id, machine("Build box"), [machine("Mac mini")]))
+    const steps = riley.getByRole("listitem")
+    await expect(steps.filter({ hasText: "Build box and Linux tower: Now" })).toBeVisible()
+    await expect(steps.filter({ hasText: "Mac mini: Not signed in" })).toBeVisible()
     await signIn("right-riley")
     await expect(done).toContainText("Your agents on Build box and Linux tower can use Your Claude plan now.", { timeout: 60_000 })
     await press(riley, "Go on with Mac mini")
