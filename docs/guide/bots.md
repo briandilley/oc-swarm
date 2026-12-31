@@ -99,7 +99,8 @@ happened in its thread. `/swarm-list` has them too. If `/swarm` says **Approve t
   because the thread already asks.
 - **Someone who writes to your bot directly** hears once, before anything else: "My owner can read this conversation, and write in it."
 - **If its agent has worked for hours** since anyone last wrote there, the lists in your browser say so, and so does the session. The hours are those that you
-  [chose for your own sessions](sessions.md#agents-that-work-for-long). OpenCode and your phone don't tell you, so set a [daily limit](#limit-what-it-uses).
+  [chose for your own sessions](sessions.md#agents-that-work-for-long). OpenCode [tells you too](opencode.md#agents-that-work-for-long),
+  and leads you to the session. OpenCode Mobile doesn't, because it doesn't have these sessions.
 - **It counts like a message of yours in the thread,** also for the [daily limit](#limit-what-it-uses). Write at most 10,000 characters. Files can only be added in Slack, because the thread couldn't see them.
 - **The model, and when agents ask,** are the same for all sessions of a bot. You choose them on its page.
 - **Its files, changes, terminals and previews don't open.** Ask the agent to show something in the thread.

@@ -191,6 +191,30 @@ test("Alex answers and stops an agent of their bot in OpenCode, and the thread s
   await terminal.close()
 })
 
+test("Alex hears that an agent of their bot has worked for hours, and gets to its session from there", async () => {
+  swarm.finishReply = () => {}
+  const before = swarm.finishReply
+  const at = slack.write("U1", "<@UBOT> Half ... of it", { channel: "C1" })
+  await until("it began", () => swarm.finishReply !== before)
+  const id = swarm.database(`SELECT session_id FROM bot_threads WHERE thread = '${at}'`)
+  const terminal = await laptop.opencode()
+  // OpenCode only notifies people who look at something else.
+  await terminal.leave()
+  swarm.hasWorked(4, id)
+  await terminal.shows(/An agent has worked for 4 hours: Fern: .* on Linux containers ctrl\+y to see it/, 90_000)
+  await terminal.capture("bots-long-work")
+  const about = () => terminal.notifications().filter((text) => text.includes("worked for"))
+  await until("the notification", () => about().length > 0)
+  assert.match(about().join(), /^Fern: .* has worked for 4 hours$/)
+  await terminal.control("y")
+  await terminal.shows(READS)
+  await terminal.hides("An agent has worked")
+  await terminal.shows("Has worked for 4 hours.")
+  swarm.finishReply()
+  await thread(at, "Done.")
+  await terminal.close()
+})
+
 test("a local agent doesn't get into the sessions of a bot", async () => {
   const [{ id }] = (await alex("GET", "/bots/sessions")).sessions
   const terminal = await laptop.opencode()

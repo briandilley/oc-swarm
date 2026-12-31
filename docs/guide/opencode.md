@@ -207,6 +207,8 @@ The agent goes on meanwhile. To end it, press Esc twice or run `/swarm-stop`.
   for a place on its machine, for a shared model, or at a limit of its AI service. So your last prompt can be longer ago than the hours that
   you read. Only a subagent at such a limit still counts.
 - **You hear of it again** after 4 more hours.
+- **You also hear of your [bots](bots.md#follow-its-work-from-opencode).** The name of the bot is before the title of the session. There, a message of anyone in the thread starts the
+  time anew. If you connected this computer before it could use those sessions, it stays quiet about them until you approve it again.
 
 To choose other hours or **Never**, open **How your sessions work** on the web page, in the menu with your name. The line above the prompt
 has its address. Your [phone](phone.md#notifications) can tell you too.

@@ -425,10 +425,27 @@ async fn an_owner_sees_for_how_many_hours_a_bot_has_worked() {
     riley.wait_for(&session, hours(json!(5))).await;
     let listed = riley.json("/bots/sessions").await;
     assert_eq!(listed["sessions"][0]["workedHours"], 5);
-    // OpenCode only tells people about their own sessions.
+    // Their devices hear of it too, if they may use these sessions and know what those are.
+    let with_bots = "/long-work?bots=true";
+    let old = Laptop::new(place, riley, "old").await;
+    let github = "UPDATE sign_ins SET agreed_to = 10 WHERE device = 'old'";
+    place.home.database.run(github).await;
+    assert_eq!(old.json(with_bots).await, json!([]));
     let laptop = approved(&bot).await;
     assert_eq!(laptop.json("/long-work").await, json!([]));
+    let all = laptop.json(with_bots).await;
+    assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+    assert_eq!(all[0]["sessionId"], super::id(&session));
+    assert_eq!(all[0]["hours"], 5);
+    let about = json!({ "id": bot.id(), "name": "Fern", "service": "Slack", "direct": false });
+    assert_eq!(all[0]["bot"], about);
+    // Nobody else does, also no administrator.
+    let alexs = Laptop::new(place, &place.home.alex, "laptop of alex").await;
+    let read = "UPDATE sign_ins SET agreed_to = 11 WHERE device = 'laptop of alex'";
+    place.home.database.run(read).await;
+    assert_eq!(alexs.json(with_bots).await, json!([]));
     choose(Value::Null).await;
+    assert_eq!(laptop.json(with_bots).await, json!([]));
     assert_eq!(riley.json(&session).await["workedHours"], Value::Null);
 
     // Whoever writes in the thread starts it anew.
@@ -436,5 +453,39 @@ async fn an_owner_sees_for_how_many_hours_a_bot_has_worked() {
     riley.wait_for(&session, hours(json!(5))).await;
     bot.slack.write(RILEY, GENERAL, Some(&thread), "say: More");
     riley.wait_for(&session, hours(Value::Null)).await;
+    place.asked.hold(false);
+}
+
+/// OpenCode tries again there. As with sessions of people, only what the agent writes says that it goes on.
+#[tokio::test]
+async fn an_agent_of_a_bot_that_waits_at_a_limit_counts_nothing() {
+    let server = [(super::long_work::SETTING, "1")];
+    let bot = Bot::with(&[], &server).await.set_up().await;
+    bot.is_known().await;
+    let (place, riley) = (&bot.place, bot.riley());
+    let laptop = approved(&bot).await;
+    place.asked.hold(true);
+    place.asked.3.lock().unwrap().push(AT_LIMIT.into());
+    bot.asks("limited: Half |way");
+    let begins = |all: &Value| all["sessions"][0].is_object();
+    riley.wait_for("/bots/sessions", begins).await;
+    let session = bot.session().await;
+    let is_limited = |all: &[Value]| !of(all, "retry").is_empty();
+    until(place, &session, 0, is_limited).await;
+    place.home.rests(&session, "a bot at a limit").await;
+    // Also if its owner heard of it before.
+    let told = "UPDATE session_work SET seconds = 14400, told = 14400, told_at = now()";
+    place.home.database.run(told).await;
+    let with_bots = "/long-work?bots=true";
+    assert_eq!(laptop.json(with_bots).await, json!([]));
+
+    place.asked.3.lock().unwrap().clear();
+    being_written(place, &session, "Half ").await;
+    place
+        .home
+        .counts(&session, "a bot's agent that goes on")
+        .await;
+    let all = laptop.json(with_bots).await;
+    assert_eq!(all[0]["sessionId"], super::id(&session), "{all}");
     place.asked.hold(false);
 }
