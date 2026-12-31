@@ -388,7 +388,22 @@ impl Bots {
             .bind(Json(&how))
             .execute(&self.pool)
             .await?;
-        self.say_merge(bot, &place, id, question.message, how).await
+        let message = match question.message {
+            Some(message) => Some(message),
+            None => self.message_of(&place, id).await?,
+        };
+        self.say_merge(bot, &place, id, message, how).await
+    }
+
+    /// The message of a question that someone answered before the server had noted which one it is. Whoever asks holds
+    /// the thread until then.
+    async fn message_of(&self, place: &Place, id: Uuid) -> sqlx::Result<Option<String>> {
+        let _turn = self.turn_of(place).lock_owned().await;
+        let message = sqlx::query_scalar("SELECT message FROM bot_merges WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(message.flatten())
     }
 
     /// Notes what a thread hears of a merge if nothing else is noted later.

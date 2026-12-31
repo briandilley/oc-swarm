@@ -653,6 +653,33 @@ async fn a_yes_merges_if_github_and_the_owner_still_allow_it() {
 }
 
 #[tokio::test]
+async fn a_question_that_someone_answers_at_once_loses_its_buttons() {
+    let (bot, github, shop, _) = with_github().await;
+    github.install(true);
+    let thread = with_pull_request(&bot, shop).await;
+    bot.code("merge").await;
+    // The thread has the question for a while before the server notes which message that is.
+    let slow = "CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN PERFORM pg_sleep(3); RETURN NEW; END $$;
+        CREATE TRIGGER slow BEFORE UPDATE OF message ON bot_merges FOR EACH ROW
+        WHEN (NEW.message IS NOT NULL) EXECUTE FUNCTION slow()";
+    bot.place.home.database.run(slow).await;
+    bot.slack.write(
+        ALEX,
+        GENERAL,
+        Some(&thread),
+        &format!("{MERGE}\nsay: Asked"),
+    );
+    let question = bot.slack.wait_for_state(GENERAL, &thread, "Merge <").await;
+    bot.slack.choose(ALEX, GENERAL, &question, "Don't merge");
+    let state = "Not merged. <@UALEX> decided that.";
+    let state = bot.slack.wait_for_state(GENERAL, &thread, state).await;
+    assert_eq!(state["ts"], question["ts"], "{state}");
+    assert_eq!(state["blocks"].as_array().unwrap().len(), 1);
+    assert!(!bot.slack.has("Merge <"));
+}
+
+#[tokio::test]
 async fn whoever_may_not_merge_any_more_does_not_and_a_thread_always_hears_of_a_merge() {
     let (mut bot, github, shop, _) = with_github().await;
     github.install(true);
