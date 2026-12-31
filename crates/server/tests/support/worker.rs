@@ -358,7 +358,7 @@ impl FakeWorker {
                         };
                         match ServerMessage::decode(bytes).unwrap().body {
                             Some(server_message::Body::Tunnel(bytes)) => {
-                                let _ = tunnel.arrived.send(bytes.into());
+                                tunnel.arrived.send(bytes.into());
                                 continue;
                             }
                             Some(server_message::Body::Sandboxes(all)) => reports(&all.sandboxes),

@@ -8,6 +8,7 @@ use std::time::Duration;
 use reqwest::{Client, Response, StatusCode, redirect::Policy};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sqlx::{Connection, Executor, PgConnection};
 use support::{
     browser::{Browser, PASSWORD, done, person, refused, set_access},
     home::Home,
@@ -46,6 +47,10 @@ case $all in
       "Set-Cookie: preview=planted; Path=/" "Set-Cookie:  PREVIEW =planted" \
       "Cache-Control: max-age=31536000, immutable" "Alt-Svc: h3=\"evil.test:443\"" \
       "Service-Worker-Allowed: /" "Connection: X-Secret" "X-Secret: 1" "" ok ;;
+  "GET /framed "*)
+    say "HTTP/1.1 200 OK" "Content-Length: 2" "X-Frame-Options: DENY" \
+      "Content-Security-Policy: img-src *; frame-ancestors 'none'" \
+      "Set-Cookie: preview-inside=planted; Path=/" "" ok ;;
   "GET /away "*) say "HTTP/1.1 302 Found" "Location: http://localhost:3000/next?a=b" "Content-Length: 0" "" ;;
   "GET /trick "*) say "HTTP/1.1 302 Found" "Location: http://localhost:3000//evil.test/" "Content-Length: 0" "" ;;
   "GET /nonsense "*) echo nonsense ;;
@@ -99,11 +104,18 @@ struct Preview {
 }
 
 async fn ask(by: &Browser, sandbox: &str, port: u16) -> (String, String) {
+    ask_for(by, sandbox, json!({ "port": port })).await
+}
+
+async fn ask_for(by: &Browser, sandbox: &str, what: Value) -> (String, String) {
     let path = format!("{sandbox}/previews");
-    let answer = done(by.post(&path, json!({ "port": port })).await).await;
+    let answer = done(by.post(&path, what).await).await;
     let text = |name: &str| answer[name].as_str().unwrap().to_owned();
     (text("id"), text("url"))
 }
+
+/// What browsers say when a page shows another one inside it.
+const INSIDE: [(&str, &str); 2] = [("sec-fetch-mode", "navigate"), ("sec-fetch-dest", "iframe")];
 
 impl Preview {
     async fn open(by: &Browser, sandbox: &str, port: u16) -> Self {
@@ -129,6 +141,38 @@ impl Preview {
             origin: origin.into(),
             id,
             cookie: cookie.split(';').next().unwrap().into(),
+        }
+    }
+
+    /// Inside the swarm's page, next to a session.
+    async fn open_inside(by: &Browser, sandbox: &str, port: u16) -> Self {
+        let (id, url) = ask_for(by, sandbox, json!({ "port": port, "embedded": true })).await;
+        let client = Client::builder().redirect(Policy::none());
+        let client = client.build().unwrap();
+        let (origin, _) = url.split_once("/.swarm-preview/").unwrap();
+        let get = async |url: &str, site: &str| {
+            let request = client.get(url).header("sec-fetch-site", site);
+            let request = INSIDE
+                .iter()
+                .fold(request, |all, (name, value)| all.header(*name, *value));
+            request.send().await.unwrap()
+        };
+        let first = get(&url, "cross-site").await;
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(ancestors(&first), format!("'self' {}", by.url));
+        let next = first.headers()["refresh"].to_str().unwrap();
+        let next = next.strip_prefix("0; url=").unwrap();
+        let next = get(&format!("{origin}{next}"), "same-origin").await;
+        assert_eq!(next.status(), StatusCode::SEE_OTHER);
+        let cookie = next.headers()["set-cookie"].to_str().unwrap();
+        for part in ["HttpOnly", "Secure", "SameSite=None", "Partitioned"] {
+            assert!(cookie.split("; ").any(|one| one == part), "{cookie}");
+        }
+        Self {
+            origin: origin.into(),
+            id,
+            cookie: cookie.split(';').next().unwrap().into(),
+            client,
         }
     }
 
@@ -183,6 +227,18 @@ impl Preview {
         assert_eq!(answer.status(), StatusCode::FORBIDDEN);
         assert!(answer.text().await.unwrap().contains("preview is closed"));
     }
+}
+
+/// Which pages a browser lets show this answer inside them.
+fn ancestors(answer: &Response) -> String {
+    let policies = answer.headers().get_all("content-security-policy");
+    let rules = policies
+        .iter()
+        .flat_map(|one| one.to_str().unwrap().split(';'));
+    let mut all = rules.filter_map(|rule| rule.trim().strip_prefix("frame-ancestors "));
+    let only = all.next().expect("anyone may show this inside").to_owned();
+    assert_eq!(all.next(), None);
+    only
 }
 
 async fn end((mut quiet, mut endless): (TcpStream, Response)) {
@@ -442,6 +498,160 @@ async fn a_hostile_preview_stays_alone() {
 }
 
 #[tokio::test]
+async fn only_the_swarms_page_shows_a_preview_inside() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    let swarm = format!("'self' {}", riley.url);
+    let page = reqwest::get(&riley.url).await.unwrap();
+    let policy = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
+
+    let inside = Preview::open_inside(riley, &sandbox, 3000).await;
+    let port = inside.origin.rsplit(':').next().unwrap();
+    assert!(policy.contains(&format!("http://*:{port}")), "{policy}");
+    let is_embedded = async || {
+        let now = riley.json("/previews").await;
+        let open = &now["open"][0];
+        assert_eq!(open["id"], *inside.id);
+        (open["embedded"] == true, open["arrived"] == true)
+    };
+    // The browser may have refused the cookie, or stopped at the certificate.
+    assert_eq!(is_embedded().await, (false, false));
+
+    let own = |site: &'static str| [("sec-fetch-site", site), INSIDE[0], INSIDE[1]];
+    let answer = inside.get("/", &own("same-origin")).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(ancestors(&answer), swarm);
+    let seen = answer.text().await.unwrap();
+    let secret = inside.cookie.split_once('=').unwrap().1;
+    assert!(!seen.contains(secret), "{seen}");
+    assert_eq!(is_embedded().await, (true, false));
+    inside.echoing().await;
+
+    // The program is meant for elsewhere later, and may want nobody to show it inside there.
+    let answer = inside.get("/framed", &own("same-origin")).await;
+    assert_eq!(ancestors(&answer), swarm);
+    let headers = answer.headers();
+    assert!(!headers.contains_key("set-cookie"));
+    let mut policies = headers.get_all("content-security-policy").iter();
+    assert_eq!(policies.next().unwrap(), "img-src *");
+
+    // Browsers may send this cookie from any site, so nothing from elsewhere gets anywhere. Not
+    // even a page that shows this inside, or a click.
+    let fetch = [("sec-fetch-mode", "cors"), ("sec-fetch-dest", "empty")];
+    let picture = [("sec-fetch-mode", "no-cors"), ("sec-fetch-dest", "image")];
+    let click = [
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+    ];
+    for site in ["cross-site", "same-site", "none"] {
+        for how in [fetch, picture, INSIDE, click] {
+            let from = [("sec-fetch-site", site), how[0], how[1]];
+            let answer = inside.get("/", &from).await;
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{from:?}");
+            assert_eq!(ancestors(&answer), "'none'");
+        }
+    }
+    // Nor does a browser that doesn't say where it comes from.
+    let answer = inside.get("/", &[]).await;
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    for origin in ["http://evil.test", "null", &riley.url] {
+        let (_, status) = inside.web_socket(origin).await;
+        assert!(status.contains("403"), "{origin}: {status}");
+        let answer = inside.get("/", &[("origin", origin)]).await;
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    }
+
+    // A tab has its own cookie, which opens nothing inside a page, and the other way round.
+    let tab = Preview::open(riley, &sandbox, 3000).await;
+    assert_eq!((&tab.id, &tab.origin), (&inside.id, &inside.origin));
+    let name = |preview: &Preview| preview.cookie.split_once('=').unwrap().0.to_owned();
+    assert_ne!(name(&tab), name(&inside));
+    assert_eq!(is_embedded().await, (true, true));
+    let answer = tab.get("/", &own("cross-site")).await;
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    let answer = tab.get("/framed", &[]).await;
+    let policies = answer.headers().get_all("content-security-policy");
+    let policies: Vec<_> = policies.iter().collect();
+    // What the program says counts there. The browser keeps to both.
+    assert_eq!(
+        policies,
+        [
+            "img-src *; frame-ancestors 'none'",
+            "frame-ancestors 'self'"
+        ]
+    );
+
+    // Each link only works where it is for, and is still good after that.
+    let what = json!({ "port": 3000, "embedded": true });
+    let (_, link) = ask_for(riley, &sandbox, what).await;
+    assert_eq!(is_embedded().await, (false, true));
+    let refused = tab.client.get(&link).send().await.unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(ancestors(&refused), swarm);
+    assert!(refused.text().await.unwrap().contains("Open in tab"));
+    let enter = link.replace("/open/", "/enter/");
+    let answer = tab.client.get(&enter).send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::GONE);
+    let request = tab.client.get(&link).header("sec-fetch-dest", "iframe");
+    let answer = request.header("cookie", &inside.cookie).send().await;
+    let answer = answer.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    // It showed this sandbox there already, so it keeps what that stored.
+    assert!(!answer.headers().contains_key("clear-site-data"));
+    // A link for a tab leaves the other one as it is.
+    let (_, tabs) = ask(riley, &sandbox, 3000).await;
+    let answer = tab.client.get(&link).header("sec-fetch-dest", "iframe");
+    assert_eq!(answer.send().await.unwrap().status(), StatusCode::OK);
+    let request = tab.client.get(&tabs).header("sec-fetch-dest", "iframe");
+    let refused = request.send().await.unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(ancestors(&refused), "'self'");
+
+    // Closing it there leaves a tab alone, also one that hasn't got there yet. Without one, it ends.
+    let close = format!("/previews/{}/inside", inside.id);
+    let still_open = async || {
+        let now = riley.json("/previews").await;
+        let mut open = now["open"].as_array().unwrap().iter();
+        open.any(|one| one["id"] == *inside.id)
+    };
+    done(riley.delete(&close).await).await;
+    assert!(still_open().await);
+    assert_eq!(tab.get("/", &[]).await.status(), StatusCode::OK);
+    let answer = home.alex.delete(&close).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let alone = Preview::open_inside(riley, &sandbox, 9000).await;
+    let (id, _) = ask(riley, &sandbox, 9000).await;
+    assert_eq!(id, alone.id);
+    let close = format!("/previews/{}/inside", alone.id);
+    done(riley.delete(&close).await).await;
+    let before = riley.json("/previews").await.to_string();
+    assert!(before.contains(&alone.id), "{before}");
+    done(riley.delete(&format!("/previews/{}", alone.id)).await).await;
+    let alone = Preview::open_inside(riley, &sandbox, 9000).await;
+    let close = format!("/previews/{}/inside", alone.id);
+    done(riley.delete(&close).await).await;
+    let after = riley.json("/previews").await.to_string();
+    assert!(!after.contains(&alone.id), "{after}");
+
+    // A browser that showed another sandbox only in a tab still has to forget what is inside the page.
+    let other = ready(&home, "Other").await;
+    let next = Preview::open(riley, &other, 3000).await;
+    let answer = inside.get("/", &own("same-origin")).await;
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    let what = json!({ "port": 3000, "embedded": true });
+    let (_, link) = ask_for(riley, &other, what).await;
+    assert!(link.starts_with(&next.origin));
+    let request = next.client.get(&link).header("sec-fetch-dest", "iframe");
+    let request = request.header("cookie", format!("{}; {}", next.cookie, inside.cookie));
+    let answer = request.send().await.unwrap();
+    assert_eq!(
+        answer.headers()["clear-site-data"],
+        r#""cookies", "storage", "cache""#
+    );
+}
+
+#[tokio::test]
 async fn only_the_owner_opens_previews() {
     let (home, sandbox) = place().await;
     let path = format!("{sandbox}/previews");
@@ -546,6 +756,297 @@ async fn losing_the_sandbox_cuts_previews_at_once() {
     preview.is_closed().await;
 }
 
+/// Returns the end of the link, which is its secret.
+async fn share(by: &Browser, sandbox: &str, port: u16) -> String {
+    let path = format!("{sandbox}/shared-previews");
+    let answer = done(by.post(&path, json!({ "port": port })).await).await;
+    let link = answer["link"].as_str().unwrap();
+    let (_, secret) = link.split_once("/shared-previews/").unwrap();
+    secret.to_owned()
+}
+
+/// Opens what someone else shared.
+async fn visit(by: &Browser, secret: &str) -> Preview {
+    let link = format!("/preview-links/{secret}");
+    let answer = done(by.post(&link, Value::Null).await).await;
+    let id = answer["id"].as_str().unwrap().to_owned();
+    Preview::follow(id, answer["url"].as_str().unwrap()).await
+}
+
+async fn leads_nowhere(by: &Browser, secret: &str) {
+    let link = format!("/preview-links/{secret}");
+    for answer in [by.get(&link).await, by.post(&link, Value::Null).await] {
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn only_people_with_the_link_open_a_shared_port() {
+    let (home, sandbox) = place().await;
+    let (riley, alex) = (&home.riley, &home.alex);
+    let shares = format!("{sandbox}/shared-previews");
+    let port = json!({ "port": 3000 });
+    // Not theirs to share, not even for an administrator.
+    let answer = alex.post(&shares, port.clone()).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let own = riley.post(&shares, json!({ "port": 3129 })).await;
+    refused(own, StatusCode::CONFLICT).await;
+
+    let secret = share(riley, &sandbox, 3000).await;
+    let link = format!("/preview-links/{secret}");
+    let stranger = Browser::new(&home.server, "");
+    for answer in [
+        stranger.get(&link).await,
+        stranger.post(&link, Value::Null).await,
+    ] {
+        assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+    }
+    leads_nowhere(alex, "guessed").await;
+    let list = riley.json("/shared-previews").await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert!(!list.to_string().contains(&secret));
+    let id = list[0]["id"].as_str().unwrap();
+    // Knowing its ID is not enough.
+    leads_nowhere(alex, id).await;
+    assert_eq!(alex.json("/shared-previews").await, json!([]));
+    let answer = alex.delete(&format!("/shared-previews/{id}")).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let again = riley.post(&shares, port.clone()).await;
+    let problem = refused(again, StatusCode::CONFLICT).await;
+    assert!(problem.contains("shared already"), "{problem}");
+
+    let invitation = alex.json(&link).await;
+    let expected = [
+        ("by", json!("riley")),
+        ("own", json!(false)),
+        ("ready", json!(true)),
+    ];
+    for (name, value) in expected {
+        assert_eq!(invitation[name], value, "{invitation}");
+    }
+    // Looking opens nothing.
+    assert_eq!(alex.json("/previews").await["open"], json!([]));
+    let visit = visit(alex, &secret).await;
+    assert_eq!(visit.get("/", &[]).await.status(), StatusCode::OK);
+    // Nothing else of the sandbox comes with it.
+    for path in ["", "/ports", "/files?path=/", "/terminals"] {
+        let answer = alex.get(&format!("{sandbox}{path}")).await;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    listen(&home, &sandbox, 9000).await;
+    let own = format!("{sandbox}/previews");
+    let other = alex.post(&own, json!({ "port": 9000 })).await;
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+
+    // Using it for longer than the server waits before it notes that isn't use of the sandbox.
+    let busy = visit.busy().await;
+    sleep(Duration::from_secs(12)).await;
+    let noted = "SELECT count(*)::text FROM sandboxes WHERE previewed_at IS NOT NULL";
+    assert_eq!(home.database.text(noted).await, "0");
+
+    // Everyone has a pass of their own, and the owner's preview goes on.
+    let own = Preview::open(riley, &sandbox, 3000).await;
+    assert_ne!(own.cookie, visit.cookie);
+    let through_link = self::visit(riley, &secret).await;
+    assert_eq!(through_link.id, own.id);
+    done(riley.delete(&format!("/shared-previews/{id}")).await).await;
+    cut(busy).await;
+    visit.is_closed().await;
+    leads_nowhere(alex, &secret).await;
+    assert_eq!(through_link.get("/", &[]).await.status(), StatusCode::OK);
+
+    // A new link is for a new share. The old one stays dead, and nobody told administrators.
+    let new = share(riley, &sandbox, 3000).await;
+    leads_nowhere(alex, &secret).await;
+    self::visit(alex, &new).await;
+    let log = alex.json("/audit").await.to_string();
+    assert!(
+        log.contains("riley") && !log.to_lowercase().contains("preview"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn a_shared_port_ends_with_what_it_depends_on() {
+    let (home, sandbox) = place().await;
+    let (riley, alex) = (&home.riley, &home.alex);
+    let secret = share(riley, &sandbox, 3000).await;
+    let link = format!("/preview-links/{secret}");
+
+    // Whoever visits signs out, and only they are cut off.
+    let phone = Browser::new(&home.server, "phone");
+    done(phone.sign_in("alex", PASSWORD).await).await;
+    let on_phone = visit(&phone, &secret).await;
+    let visiting = visit(alex, &secret).await;
+    let busy = on_phone.busy().await;
+    done(phone.post("/sign-out", Value::Null).await).await;
+    cut(busy).await;
+    on_phone.is_closed().await;
+    assert_eq!(visiting.get("/", &[]).await.status(), StatusCode::OK);
+
+    // It works again with the sandbox, but nobody who visits can start that.
+    let busy = visiting.busy().await;
+    done(riley.patch(&sandbox, json!({ "running": false })).await).await;
+    cut(busy).await;
+    home.wait_until(&sandbox, "stopped").await;
+    assert_eq!(alex.json(&link).await["ready"], false);
+    let answer = alex.post(&link, Value::Null).await;
+    let problem = refused(answer, StatusCode::CONFLICT).await;
+    assert!(problem.contains("right now"), "{problem}");
+    assert_eq!(riley.json(&sandbox).await["state"], "stopped");
+    let start = async || {
+        done(riley.patch(&sandbox, json!({ "running": true })).await).await;
+        home.wait_until(&sandbox, "running").await;
+        listen(&home, &sandbox, 3000).await;
+    };
+    start().await;
+    let visiting = visit(alex, &secret).await;
+
+    // Losing the machine ends it for good.
+    let busy = visiting.busy().await;
+    let account = person(alex, "riley").await;
+    set_access(alex, &home.settings, &account, false).await;
+    cut(busy).await;
+    leads_nowhere(alex, &secret).await;
+    set_access(alex, &home.settings, &account, true).await;
+    home.wait_until(&sandbox, "stopped").await;
+    start().await;
+    leads_nowhere(alex, &secret).await;
+    assert_eq!(riley.json("/shared-previews").await, json!([]));
+
+    // So does its time.
+    let secret = share(riley, &sandbox, 3000).await;
+    let days =
+        "SELECT round(extract(epoch FROM ends_at - now()) / 86400)::text FROM shared_previews";
+    assert_eq!(home.database.text(days).await, "7");
+    let visiting = visit(alex, &secret).await;
+    let busy = visiting.busy().await;
+    home.database
+        .run("UPDATE shared_previews SET ends_at = now()")
+        .await;
+    timeout(PATIENCE, end(busy)).await.unwrap();
+    leads_nowhere(alex, &secret).await;
+    assert_eq!(riley.json("/shared-previews").await, json!([]));
+
+    // And its sandbox.
+    let secret = share(riley, &sandbox, 3000).await;
+    let visiting = visit(alex, &secret).await;
+    let busy = visiting.busy().await;
+    done(riley.delete(&sandbox).await).await;
+    cut(busy).await;
+    leads_nowhere(alex, &secret).await;
+}
+
+/// Until a connection to the database is like this, such as one that waits for another.
+async fn until(home: &Home, activity: &str) {
+    let count = format!(
+        "SELECT count(*)::text FROM pg_stat_activity
+         WHERE datname = current_database() AND pid <> pg_backend_pid() AND {activity}"
+    );
+    let comes = async {
+        while home.database.text(&count).await == "0" {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, comes).await.expect(activity);
+}
+
+#[tokio::test]
+async fn whoever_loses_access_meanwhile_shares_nothing() {
+    let (home, sandbox) = place().await;
+    let (riley, alex) = (&home.riley, &home.alex);
+    let account = person(alex, "riley").await;
+
+    // Riley is first. This holds their change until the one that takes the machine away waits for it, or for ten
+    // seconds if that one doesn't wait.
+    let hold = "CREATE FUNCTION hold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            FOR i IN 1..100 LOOP
+                PERFORM pg_sleep(0.1), pg_stat_clear_snapshot();
+                EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock'
+                        AND query LIKE 'DELETE FROM runner_grants%');
+            END LOOP;
+            RETURN NULL;
+        END $$;
+        CREATE TRIGGER hold AFTER INSERT ON shared_previews FOR EACH ROW EXECUTE FUNCTION hold()";
+    home.database.run(hold).await;
+    let (secret, ()) = tokio::join!(share(riley, &sandbox, 3000), async {
+        until(&home, "wait_event = 'PgSleep'").await;
+        set_access(alex, &home.settings, &account, false).await;
+    });
+    home.database.run("DROP FUNCTION hold CASCADE").await;
+    set_access(alex, &home.settings, &account, true).await;
+    leads_nowhere(alex, &secret).await;
+    assert_eq!(riley.json("/shared-previews").await, json!([]));
+
+    // Alex is first.
+    home.wait_until(&sandbox, "stopped").await;
+    done(riley.patch(&sandbox, json!({ "running": true })).await).await;
+    home.wait_until(&sandbox, "running").await;
+    let mut database = PgConnection::connect(&home.database.url()).await.unwrap();
+    let mut taken = database.begin().await.unwrap();
+    taken
+        .execute(
+            "DELETE FROM runner_grants WHERE user_id = (SELECT id FROM users WHERE username = 'riley')",
+        )
+        .await
+        .unwrap();
+    let shares = format!("{sandbox}/shared-previews");
+    let (answer, ()) = tokio::join!(riley.post(&shares, json!({ "port": 3000 })), async {
+        until(&home, "wait_event_type = 'Lock'").await;
+        taken.commit().await.unwrap();
+    });
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let shared = "SELECT count(*)::text FROM shared_previews";
+    assert_eq!(home.database.text(shared).await, "0");
+}
+
+#[tokio::test]
+async fn a_reset_ends_sharing() {
+    let home = Home::with_both(&[], PORTS).await;
+    home.use_image("alpine:3.20").await;
+    let (riley, alex) = (&home.riley, &home.alex);
+    let set_up = format!("{}/set-up", home.machine);
+    let id = |made: &Value| format!("/sandboxes/{}", made["id"].as_str().unwrap());
+    let sandbox = id(&done(riley.post(&set_up, Value::Null).await).await);
+    home.wait_until(&sandbox, "running").await;
+    listen(&home, &sandbox, 3000).await;
+    let secret = share(riley, &sandbox, 3000).await;
+    let visiting = visit(alex, &secret).await;
+    let busy = visiting.busy().await;
+
+    let reset = format!("{sandbox}/reset");
+    let new = id(&done(riley.post(&reset, json!({ "sessions": [] })).await).await);
+    cut(busy).await;
+    visiting.is_closed().await;
+    // Not even with the same port in the new sandbox.
+    home.wait_until(&new, "running").await;
+    listen(&home, &new, 3000).await;
+    leads_nowhere(alex, &secret).await;
+    assert_eq!(riley.json("/shared-previews").await, json!([]));
+}
+
+#[tokio::test]
+async fn visitors_leave_room_for_the_owner() {
+    let (home, sandbox) = place().await;
+    let secret = share(&home.riley, &sandbox, 3000).await;
+    let visiting = visit(&home.alex, &secret).await;
+    let mut all = Vec::new();
+    for _ in 0..32 {
+        all.push(visiting.echoing().await);
+    }
+    let own = Preview::open(&home.riley, &sandbox, 3000).await;
+    let (theirs, own) = tokio::join!(visiting.get("/", &[]), async {
+        let since = Instant::now();
+        (own.get("/", &[]).await.status(), since.elapsed())
+    });
+    assert_eq!(theirs.status(), StatusCode::BAD_GATEWAY);
+    let text = theirs.text().await.unwrap();
+    assert!(text.contains("Too many people"), "{text}");
+    assert_eq!(own.0, StatusCode::OK);
+    assert!(own.1 < Duration::from_secs(5), "{own:?}");
+}
+
 #[tokio::test]
 async fn a_page_with_many_connections_leaves_room_for_the_rest() {
     let (home, sandbox) = place().await;
@@ -580,6 +1081,7 @@ async fn a_restored_server_shows_nothing_until_it_is_open() {
     let before = Preview::open(&home.riley, &sandbox, 3000).await;
     let (_, link) = ask(&home.riley, &sandbox, 5173).await;
     let (_, link) = link.split_once("/.swarm-preview/").unwrap();
+    let secret = share(&home.riley, &sandbox, 3000).await;
     let busy = before.busy().await;
     home.server.process.kill().await.unwrap();
     cut(busy).await;
@@ -625,6 +1127,8 @@ async fn a_restored_server_shows_nothing_until_it_is_open() {
     listen(&home, &sandbox, 3000).await;
     let preview = Preview::open(&home.riley, &sandbox, 3000).await;
     assert_eq!(preview.get("/", &[]).await.status(), StatusCode::OK);
+    // Riley may have stopped sharing it after the backup.
+    leads_nowhere(&home.alex, &secret).await;
 }
 
 #[tokio::test]

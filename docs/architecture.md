@@ -286,6 +286,9 @@ flowchart LR
 - In a virtual machine, our helper takes what programs send, and opens a stream to the worker
   for each connection. The worker makes the real one and trusts nothing that arrives.
   It refuses addresses of containers on the host, which Docker keeps from other containers too.
+- Everything between the server and a host goes through the worker's one connection. If the host takes
+  its answers more slowly than it asks, the server pauses reading from it. A worker never pauses, or
+  both could wait for each other.
 - If a worker is gone, a small process stops its containers with the normal network after the
   outage limit. Virtual machines and sandboxes directly on a host end with their worker.
 - A sandbox directly on a host always has the host's own network, without a device or a filter of ours.
@@ -364,6 +367,9 @@ the server keeps them encrypted. See
   because a command in the background can wake an agent.
 - If the daemon no longer has a session, that ends. The server's copy stays readable, and
   says that its end may be missing if the agent was working.
+- `live.rs` tells open pages what is new. A large entry waits there only as its number, and
+  `follower.rs` gets it from the database when its turn comes. So a page that reads late takes little
+  memory, and still gets everything once and in order.
 - The daemon takes out the AI keys it holds. The server does it again with all keys that the
   owner saved or just disconnected, because it doesn't trust daemons. It holds back the end
   of an unfinished text while that could be the start of a key.
@@ -768,7 +774,7 @@ the tables:
 
 All of them read the tables again every few seconds. So a restart loses nothing, and what the loops tell each other in memory only makes them faster.
 Whoever handles or shows a thread holds its lock in memory, because there is one server. Stopping an agent doesn't wait for it. None works while the server is closed after a restore.
-See [ADR 0077](adr/0077-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md) and, for the questions, [ADR 0079](adr/0079-people-in-slack-answer-what-its-agents-ask.md).
+See [ADR 0081](adr/0081-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md) and, for the questions, [ADR 0079](adr/0079-people-in-slack-answer-what-its-agents-ask.md).
 
 ## How a preview travels
 
@@ -784,7 +790,11 @@ flowchart LR
 2. Riley opens one. The server remembers which browser may see it, and gives a link that works once.
 3. The preview has another host than the swarm, so browsers keep the two apart. The server changes
    what each side says about its address, and keeps its own cookie to itself.
-4. As soon as Riley closes it, signs out or loses the sandbox, every connection breaks.
+4. The page of a session can show it next to the conversation, in a frame. No other website can. That preview has a cookie of
+   its own, which only works there. See [ADR 0076](adr/0076-only-the-swarms-page-shows-a-preview-inside-it.md).
+5. As soon as Riley closes it, signs out or loses the sandbox, every connection breaks.
+6. Riley can share one port with others who have an account. They get a preview of their own through a link that Riley sends
+   them, and nothing else of the sandbox. See [ADR 0077](adr/0077-people-share-a-preview-with-a-link.md).
 
 If the swarm has a domain, previews are at a name under another one, `SWARM_PREVIEW_NAME`. The server refuses names
 that browsers count as the same site, and each browser confirms that before a preview opens. Behind a proxy, all
@@ -1012,6 +1022,8 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Terminals stay in the sandbox helper](adr/0027-terminals-stay-in-the-sandbox-helper.md)
 - [Previews have an address of their own](adr/0038-previews-have-an-address-of-their-own.md)
 - [Previews with a domain need a second one](adr/0047-previews-with-a-domain-need-a-second-one.md)
+- [Only the swarm's page shows a preview inside it](adr/0076-only-the-swarms-page-shows-a-preview-inside-it.md)
+- [People share a preview with a link](adr/0077-people-share-a-preview-with-a-link.md)
 - [Each Claude plan has a folder of its own](adr/0049-each-claude-plan-has-a-folder-of-its-own.md)
 - [Devices forward ports as raw bytes](adr/0046-devices-forward-ports-as-raw-bytes.md)
 - [Phones only reach a list of an OpenCode's routes](adr/0056-phones-only-reach-a-list-of-an-opencodes-routes.md)
@@ -1040,7 +1052,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [The server starts the agents of a plan, after one approval](adr/0051-the-server-starts-the-agents-of-a-plan.md)
 - [Hosts bring back sessions that are newer than a backup](adr/0044-hosts-bring-back-newer-sessions.md)
 - [Unused personal sandboxes sleep](adr/0045-unused-sandboxes-sleep.md)
-- [A bot in Slack is a user that nobody signs in as](adr/0077-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md)
+- [A bot in Slack is a user that nobody signs in as](adr/0081-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md)
 - [People in Slack answer what its agents ask](adr/0079-people-in-slack-answer-what-its-agents-ask.md)
 - [Hosts fetch the agent daemon from the server](adr/0055-hosts-fetch-the-agent-daemon-from-the-server.md)
 - [An agent daemon changes when nobody's work is lost](adr/0059-an-agent-daemon-changes-when-nobodys-work-is-lost.md)

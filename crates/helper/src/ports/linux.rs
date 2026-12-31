@@ -172,7 +172,11 @@ pub fn sockets_of(process: Pid) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
+    use std::{
+        net::TcpListener,
+        thread::sleep,
+        time::{Duration, Instant},
+    };
 
     use rustix::process::geteuid;
 
@@ -223,6 +227,18 @@ mod tests {
             assert_eq!(asked, listed);
             asked.map(|(.., user, number)| (user, number != NOBODYS))
         };
+        // A program that another test starts has copies of our sockets for a moment, which keep them open.
+        let ends = |own: SocketAddr, other: Option<SocketAddr>| {
+            let is_open = || {
+                let mut listed = sockets().unwrap().into_iter();
+                ask(own, other).unwrap().is_some() || listed.any(|one| one.is_at(own, other))
+            };
+            let end = Instant::now() + Duration::from_secs(5);
+            while is_open() {
+                assert!(Instant::now() < end, "{own} is still open");
+                sleep(Duration::from_millis(5));
+            }
+        };
         let us = geteuid().as_raw();
         for (listens_at, reached_at) in [
             ("127.0.0.1", "127.0.0.1"),
@@ -248,9 +264,9 @@ mod tests {
             assert_eq!(same(place, Some(from)), Some((us, true)));
 
             drop(taken);
-            assert_eq!(same(place, Some(from)), None);
+            ends(place, Some(from));
             drop(server);
-            assert_eq!(same(place, None), None);
+            ends(place, None);
         }
     }
 }

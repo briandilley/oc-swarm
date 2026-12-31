@@ -75,6 +75,10 @@ pub const OWN: &[&str] = &[
     "DELETE /api/password",
     "GET /api/previews",
     "GET /api/previews/web-socket",
+    "GET /api/shared-previews",
+    // Meant for other people, whoever has the secret of a link. `previews.rs` tries what they get.
+    "GET /api/preview-links/{link}",
+    "POST /api/preview-links/{link}",
     "GET /api/sandboxes",
     "GET /api/sessions",
     "GET /api/sessions/missing",
@@ -325,6 +329,8 @@ pub const THEIRS: &[(&str, &str)] = &[
     ("PATCH /api/passkeys/{passkey}", TITLE),
     ("DELETE /api/passkeys/{passkey}", ""),
     ("DELETE /api/previews/{preview}", ""),
+    ("DELETE /api/previews/{preview}/inside", ""),
+    ("DELETE /api/shared-previews/{share}", ""),
     ("GET /api/sandboxes/{sandbox}", ""),
     ("PATCH /api/sandboxes/{sandbox}", r#"{"running":false}"#),
     (
@@ -360,6 +366,7 @@ pub const THEIRS: &[(&str, &str)] = &[
     ("POST /api/sandboxes/{sandbox}/logins/npm", SIZE),
     ("GET /api/sandboxes/{sandbox}/ports", ""),
     ("POST /api/sandboxes/{sandbox}/previews", PORT),
+    ("POST /api/sandboxes/{sandbox}/shared-previews", PORT),
     (
         "POST /api/sandboxes/{sandbox}/reset",
         r#"{"sessions":["{session}"]}"#,

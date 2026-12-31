@@ -18,6 +18,40 @@ pub struct Access {
     hosts: Hosts,
 }
 
+/// Holds on to a person's access to the machine of a sandbox, so that nobody takes it away before `change` is done.
+/// Returns false if they have none. Needs [`crate::people::lock_owner`] first.
+///
+/// For what has to end together with that access. Whoever takes it away deletes one of these rows before they look
+/// for what ends, so they either wait and find it, or this waits and finds no access. The rows are in the order in
+/// which removing a machine or a group deletes them, so that none wait for each other.
+pub async fn hold_access(
+    change: &mut PgConnection,
+    user: Uuid,
+    sandbox: Uuid,
+) -> sqlx::Result<bool> {
+    let machine: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM machines
+         WHERE id = (SELECT machine_id FROM sandboxes WHERE id = $1) FOR KEY SHARE",
+    )
+    .bind(sandbox)
+    .fetch_optional(&mut *change)
+    .await?;
+    sqlx::query("SELECT 1 FROM group_members WHERE user_id = $1 ORDER BY group_id FOR SHARE")
+        .bind(user)
+        .execute(&mut *change)
+        .await?;
+    let grants = sqlx::query(
+        "SELECT 1 FROM runner_grants WHERE machine_id = $1 AND (user_id = $2
+             OR group_id IN (SELECT group_id FROM group_members WHERE user_id = $2))
+         FOR SHARE",
+    )
+    .bind(machine)
+    .bind(user)
+    .execute(change)
+    .await?;
+    Ok(grants.rows_affected() > 0)
+}
+
 /// Someone who can be given the Runner role.
 #[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
 #[serde(try_from = "String", into = "String")]
@@ -97,6 +131,8 @@ pub async fn usable_machine(
 pub struct PersonOn {
     pub id: Uuid,
     username: String,
+    /// The one in Slack has no page like a person's.
+    bot: bool,
     /// They may have lost it, and still have sandboxes there.
     access: bool,
 }
@@ -125,7 +161,7 @@ impl Access {
     /// Everyone who can use a machine, has sandboxes there or isn't treated like the others.
     pub async fn people_on(&self, machine: Uuid) -> sqlx::Result<Vec<PersonOn>> {
         sqlx::query_as(
-            "SELECT id, username, id IN (SELECT user_id FROM runners WHERE machine_id = $1) AS access
+            "SELECT id, username, bot, id IN (SELECT user_id FROM runners WHERE machine_id = $1) AS access
              FROM users WHERE id IN (
                  SELECT user_id FROM runners WHERE machine_id = $1
                  UNION SELECT user_id FROM machine_exceptions WHERE machine_id = $1

@@ -226,8 +226,22 @@ test("agents hear where they work, and what the workspace tells them", async () 
     const folder = join(riley.folders.workspace, session)
     mkdirSync(folder)
     writeFileSync(join(folder, "AGENTS.md"), "Always count the penguins.")
-    const entries = await riley.turn(session, "claude: TOLD", [], { model: "opus", plan: true, told: "You work on the machine Workshop." })
-    assert.match(JSON.stringify(entries), /You work on the machine Workshop\..*Always count the penguins\./)
+    const ask = async (text, more) => {
+      const entries = await riley.turn(session, text, [], { model: "opus", plan: true, ...more })
+      return entries.filter(({ type }) => type === "text").map(({ text }) => text).join("\n")
+    }
+    const said = await ask("claude: TOLD", { told: "You work on the machine Workshop." })
+    assert.match(said, /You work on the machine Workshop\.[^]*Always count the penguins\./)
+
+    // After a summary, OpenCode begins a new conversation with Claude Code, which has to hear it again.
+    await ask("claude: FULL")
+    // This prompt arrives as a part of the summary.
+    assert.match(await ask("Go on"), /In short/)
+    assert.equal(await ask("claude: TOLD"), said)
+    const projects = join(riley.home, ".swarm-daemon", "claude", "config", "projects")
+    const files = readdirSync(projects, { recursive: true }).filter((path) => path.endsWith(".jsonl"))
+    const conversations = files.map((path) => readFileSync(join(projects, path), "utf8"))
+    assert.deepEqual(conversations.map((text) => text.includes("In short")).sort(), [false, true])
   } finally {
     await riley.close()
   }
