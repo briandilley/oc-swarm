@@ -1344,8 +1344,12 @@ const BEFORE_SHARES: &str = "
 
 /// The same for the ones about commands in the background. They need the one that lets sandboxes
 /// sleep. The next ones to run replace both views, so these only have to be there. What keeps a daemon
-/// from changing also looks at these commands, so the ones about programs for hosts go first.
+/// from changing also looks at these commands, so the ones about programs for hosts go first. So does the
+/// one that counts long work.
 const BEFORE_COMMANDS: &str = "
+    DROP VIEW sessions_at_work;
+    DROP TABLE phones_to_tell, session_work;
+    ALTER TABLE users DROP COLUMN long_work_hours;
     DROP VIEW ways_back, host_targets, agent_ties, held_agents;
     ALTER TABLE hosts DROP COLUMN goes_back, DROP COLUMN program_before,
         DROP COLUMN wanted_program, DROP COLUMN own_program_sum;
@@ -1361,7 +1365,7 @@ const BEFORE_COMMANDS: &str = "
     DROP VIEW unfinished_sessions, kept_commands, awaited_commands, last_uses;
     DROP TABLE session_commands;
     ALTER TABLE sessions DROP COLUMN ended_commands, DROP COLUMN ended_by;
-    DELETE FROM _sqlx_migrations WHERE version IN (59, 68, 71, 75, 77, 79)";
+    DELETE FROM _sqlx_migrations WHERE version IN (59, 68, 71, 75, 77, 79, 97)";
 
 /// The same for the one that lets sandboxes sleep. It also changes why sessions stop, and never
 /// comes before the one for shares.
