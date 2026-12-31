@@ -8,22 +8,27 @@ import { type ReactNode, type RefObject, useRef, useState } from "react"
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
 
 import { type Computer, computersOf, inList, type Login, loginOn, type PlanOf, plansOf } from "../../../plugin/src/computers"
-import { CHATGPT_PLANS, CLAUDE_PLANS, client, type Machine, Problem, request, useApi, useChange } from "../api"
+import { type Bot, CHATGPT_PLANS, CLAUDE_PLANS, client, type Machine, Problem, request, useApi, useChange } from "../api"
 import { Empty, Loaded, NameForm, openForm, Page } from "../parts"
 
 /** Where the person came from, and goes back to. In the address, so that a reload keeps it. */
 export function useWayBack() {
   const [address] = useSearchParams()
+  const { bot } = useParams()
+  if (bot) return { to: `/bots/${bot}`, label: "Your bot", also: "" }
   return address.get("from") === "set-up"
     ? { to: "/set-up", label: "Set up your machines", also: "?from=set-up" }
     : { to: "/ai", label: "AI connections", also: "" }
 }
 
 export type Service = {
+  is: "claude" | "chatgpt"
+  /** Whose bot has these plans, if they aren't the person's own. */
+  bot?: string
   title: string
   about: string
   /** Where the server has these plans, and where it lists them. */
-  path: "/claude-plans" | "/chatgpt-plans"
+  path: string
   list: string
   /** The page of one of them, without its ID. */
   page: string
@@ -31,9 +36,12 @@ export type Service = {
   firstName: string
   /** What the name is for. */
   aboutName: string
+  /** Who can use them. */
+  agents: string
 }
 
 export const CLAUDE: Service = {
+  is: "claude",
   title: "Sign in to Claude",
   about: "So that your agents can use your own Claude plan.",
   path: "/claude-plans",
@@ -41,9 +49,11 @@ export const CLAUDE: Service = {
   page: "/ai/claude",
   firstName: "Your Claude plan",
   aboutName: "To tell your plans apart. Only you see it.",
+  agents: "Your agents",
 }
 
 export const CHATGPT: Service = {
+  is: "chatgpt",
   title: "Sign in to ChatGPT",
   about: "So that your agents can use your own ChatGPT plan.",
   path: "/chatgpt-plans",
@@ -51,6 +61,24 @@ export const CHATGPT: Service = {
   page: "/ai/chatgpt",
   firstName: "ChatGPT",
   aboutName: "To tell your accounts apart. Only you see it.",
+  agents: "Your agents",
+}
+
+/** The same for a bot. Its owner signs in once more, because only its own agent daemon has that login. */
+export const ofBot = (service: Service, bot: string): Service => ({
+  ...service,
+  bot,
+  about: `So that your bot can use your own ${service.is === "claude" ? "Claude" : "ChatGPT"} plan, while only you may talk to it.`,
+  path: `/bots/${bot}${service.path}`,
+  list: `/bots/${bot}${service.list}`,
+  page: service.page.replace("/ai", `/bots/${bot}`),
+  agents: "The agents of your bot",
+})
+
+/** Whose plans a page is about. The address says it. */
+export function useWhose(service: Service) {
+  const { bot } = useParams()
+  return bot ? ofBot(service, bot) : service
 }
 
 /** The page for signing in to a plan on the computer of one of the person's machines. `all` names one on each
@@ -64,9 +92,15 @@ export const signInAt = ({ page }: Pick<Service, "page">, plan: string, machine:
 export function ChooseComputers({ service }: { service: Service }) {
   const machines = useApi<Machine[]>("/machines")
   const plans = useApi<Login[]>(service.list)
+  const bot = useApi<Bot>(service.bot && `/bots/${service.bot}`)
+  // A bot only works on the one that it has.
+  const fits = ({ id }: Machine) => !service.bot || id === bot.data?.machineId
+  const choose = (machines: Machine[], plans: Login[]) => <Choose machines={machines.filter(fits)} plans={plans} service={service} />
   return (
     <Loaded query={machines}>
-      {(machines) => <Loaded query={plans}>{(plans) => <Choose machines={machines} plans={plans} service={service} />}</Loaded>}
+      {(machines) => (
+        <Loaded query={plans}>{(plans) => (service.bot ? <Loaded query={bot}>{() => choose(machines, plans)}</Loaded> : choose(machines, plans))}</Loaded>
+      )}
     </Loaded>
   )
 }
@@ -99,7 +133,7 @@ function Choose({ service, machines, plans }: { service: Service; machines: Mach
     done: ({ id }) => navigate(signInAt(service, id, chosen[0], chosen.length > 1 ? chosen : [], parameters.get("from")), { replace: true, state: { isNew: true } }),
   })
   const [first, ...others] = computers
-  if (!first) return <Empty>You don't have access to any machines yet.</Empty>
+  if (!first) return <Empty>{service.bot ? "Choose a machine for the bot first." : "You don't have access to any machines yet."}</Empty>
   return (
     <Stack
       align="flex-start"
@@ -128,8 +162,9 @@ function Choose({ service, machines, plans }: { service: Service; machines: Mach
         </Alert>
       ) : (
         <Text style={{ overflowWrap: "anywhere" }}>
-          {first.machines.length > 1 ? "This counts for all your machines on this computer: " : "This counts for "}
-          <b>{first.name}</b>. Also for every sandbox there, and for those that you make later.{first.has && ` You already have ${first.has} there.`}
+          {service.bot ? "Your bot works on " : first.machines.length > 1 ? "This counts for all your machines on this computer: " : "This counts for "}
+          <b>{first.name}</b>.{!service.bot && " Also for every sandbox there, and for those that you make later."}
+          {first.has && ` ${service.bot ? "It" : "You"} already ${service.bot ? "has" : "have"} ${first.has} there.`}
         </Text>
       )}
       <TextInput
@@ -213,8 +248,9 @@ export function SignInPage<One extends Login>({ service, children }: { service: 
               machine: wanted,
               others: signedIn.length ? { where: inList(signedIn.map(({ name }) => name)), offline: signedIn.every((one) => !leadsTo(one)) } : undefined,
               next: firstOf(chosen),
-              offer: chosen.length ? undefined : firstOf(computers),
-              summary: !plan || computers.length < 2 ? "" : summaryOf(plan.name, computers.length, left.map(({ name }) => name)),
+              // A bot only needs it where it works.
+              offer: chosen.length || service.bot ? undefined : firstOf(computers),
+              summary: !plan || computers.length < 2 || service.bot ? "" : summaryOf(plan.name, computers.length, left.map(({ name }) => name)),
             }
             return (
               <Page title={service.title} up={[back]} about={title || service.about}>

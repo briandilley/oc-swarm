@@ -9,24 +9,25 @@ import { type ChatgptPlan, request, useChange } from "../api"
 import { Page } from "../parts"
 import { BeforeChatgpt, USAGE } from "./ai"
 import { COPYING, type Device, thisDevice } from "./copying"
-import { type Answer, CHATGPT, ChooseComputers, Done, forget, Instead, IsItTheSame, on, Over, SameAsThere, SignInPage, type Step, useGoOn, useKept, useWayBack } from "./plan-sign-in"
+import { type Answer, CHATGPT, ChooseComputers, Done, forget, Instead, IsItTheSame, on, Over, SameAsThere, SignInPage, type Step, useGoOn, useKept, useWayBack, useWhose } from "./plan-sign-in"
 
 export function NewChatgptSignIn() {
+  const service = useWhose(CHATGPT)
   return (
-    <Page title={CHATGPT.title} up={[useWayBack()]} about={CHATGPT.about}>
+    <Page title={service.title} up={[useWayBack()]} about={service.about}>
       <BeforeChatgpt />
-      <ChooseComputers service={CHATGPT} />
+      <ChooseComputers service={service} />
     </Page>
   )
 }
 
 /** One account's sign-in, on one computer after the other. */
 export function ChatgptSignInPage() {
-  return <SignInPage<ChatgptPlan> service={CHATGPT}>{(step) => <OnComputer key={`${step.id} ${step.machine}`} step={step} />}</SignInPage>
+  return <SignInPage<ChatgptPlan> service={useWhose(CHATGPT)}>{(step) => <OnComputer key={`${step.id} ${step.machine}`} step={step} />}</SignInPage>
 }
 
 function OnComputer({ step }: { step: Step<ChatgptPlan> }) {
-  const { plan, where } = step
+  const { service, plan, where } = step
   /** Only shown once. If they already had this account, the plan of this page is gone then. */
   const [finished, setFinished] = useState<{ name: string; result: Finished }>()
   /** As it was when they pasted the address, because it can be gone before the answer is here. */
@@ -44,7 +45,7 @@ function OnComputer({ step }: { step: Step<ChatgptPlan> }) {
   const own = typeof answer === "object" ? answer.name : undefined
   if (own || finished || (login?.signedIn && !login.signingOut)) {
     const text =
-      finished && !own ? afterSignIn(finished.name, finished.result, where) : `Your agents on ${where} can use ${own ?? login?.name} now.`
+      finished && !own ? afterSignIn(finished.name, finished.result, where) : `${service.agents} on ${where} can use ${own ?? login?.name} now.`
     return (
       <Done step={own ? { ...step, offer: undefined, summary: "" } : step} text={`${text} What they do counts toward your ChatGPT plan.`}>
         <Button variant="default" component="a" href={USAGE} target="_blank" rel="noreferrer">
@@ -53,7 +54,7 @@ function OnComputer({ step }: { step: Step<ChatgptPlan> }) {
       </Done>
     )
   }
-  if (!plan && !finishing) return <Over service={CHATGPT} />
+  if (!plan && !finishing) return <Over service={service} />
   return (
     <SignIn
       step={step}
@@ -70,7 +71,7 @@ function OnComputer({ step }: { step: Step<ChatgptPlan> }) {
 type Steps = { finishing: (is: boolean) => void; done: (result: Finished) => void }
 
 function SignIn({ step, login: now, ...steps }: { step: Step<ChatgptPlan>; login: ChatgptPlan | undefined } & Steps) {
-  const { id, machine } = step
+  const { service, id, machine } = step
   const { isNew, problem } = useKept()
   const start = useGoOn(step)
   // The list can show it before the request that starts it has ended. Only then the page knows whether it's new.
@@ -81,7 +82,7 @@ function SignIn({ step, login: now, ...steps }: { step: Step<ChatgptPlan>; login
     if (signingIn) setWasOpen(true)
   }, [signingIn])
   const cancel = async () => {
-    if (isNew && login) await forget(CHATGPT, id, machine)
+    if (isNew && login) await forget(service, id, machine)
   }
   const stop = <Instead step={step} cancel={cancel} wait={start.isPending} />
   const same = (
@@ -95,7 +96,7 @@ function SignIn({ step, login: now, ...steps }: { step: Step<ChatgptPlan>; login
 
   if (login?.signingOut)
     return <Text>{leaving(login.login)} You can sign in again once that is done.</Text>
-  if (login?.canSignIn) return <AtOpenAI at={{ id, machine }} same={same} stop={stop} {...steps} />
+  if (login?.canSignIn) return <AtOpenAI at={{ path: `${service.path}/${id}`, machine }} same={same} stop={stop} {...steps} />
   if (login?.preparing)
     return (
       <Stack align="flex-start">
@@ -128,8 +129,8 @@ function SignIn({ step, login: now, ...steps }: { step: Step<ChatgptPlan>; login
 
 /** Leads to OpenAI's page, and takes the address where that ends. The browser can't open that one,
  * because it is for a program on the same device. */
-function AtOpenAI({ at, finishing, done, same, stop }: { at: { id: string; machine: string | undefined }; same: ReactNode; stop: ReactNode } & Steps) {
-  const path = `/chatgpt-plans/${at.id}`
+function AtOpenAI({ at, finishing, done, same, stop }: { at: { path: string; machine: string | undefined }; same: ReactNode; stop: ReactNode } & Steps) {
+  const { path } = at
   // Those from before still work for a while, such as in a tab that is open already.
   const { mutate: getLink, ...link } = useMutation<{ address: string }, Error>({
     mutationFn: () => request("POST", `${path}/link${on(at.machine)}`, {}),

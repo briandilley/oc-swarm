@@ -24,6 +24,7 @@ use super::{
 use crate::{
     audit::{self, Event},
     backup::{self, CLOSED},
+    bots::Bots,
     database::Database,
     hosts::Hosts,
     identity::{
@@ -102,6 +103,8 @@ struct User {
     username: String,
     administrator: bool,
     may_add_models: bool,
+    /// Whether they may have bots, or have one.
+    bots: bool,
 }
 
 async fn status(
@@ -110,11 +113,21 @@ async fn status(
     State(database): State<Database>,
     State(provider): State<SignInProvider>,
     State(phones): State<Option<Phones>>,
+    State(bots): State<Bots>,
     signed_in: Result<SignedIn, Problem>,
 ) -> Result<Json<Status>, Problem> {
     let closed_for = backup::closed_for(&database.pool).await?;
     let administrator = signed_in.as_ref().is_ok_and(|by| by.administrator);
     let version = signed_in.is_ok().then_some(VERSION);
+    let user = match signed_in {
+        Ok(signed_in) => Some(User {
+            bots: bots.shows_bots_to(&signed_in).await?,
+            username: signed_in.username,
+            administrator: signed_in.administrator,
+            may_add_models: signed_in.may_add_models,
+        }),
+        Err(_) => None,
+    };
     Ok(Json(Status {
         phones: phones.is_some(),
         closed: closed_for.is_some(),
@@ -127,11 +140,7 @@ async fn status(
             name,
             at: provider.at(),
         }),
-        user: signed_in.ok().map(|signed_in| User {
-            username: signed_in.username,
-            administrator: signed_in.administrator,
-            may_add_models: signed_in.may_add_models,
-        }),
+        user,
     }))
 }
 

@@ -27,6 +27,7 @@ import {
   IconLogout,
   IconMessages,
   IconPlugConnected,
+  IconRobot,
   IconServer,
   IconStack2,
   IconUsers,
@@ -41,6 +42,7 @@ import { useWantedPage } from "./provider"
 import { MachineTextPage, SwarmTextPage } from "./pages/agent-text"
 import { AiConnections } from "./pages/ai"
 import { AuditLog } from "./pages/audit"
+import { BotPage, Bots } from "./pages/bots"
 import { ChatgptSignInPage, NewChatgptSignIn } from "./pages/chatgpt"
 import { ClaudeSignInPage, NewClaudeSignIn } from "./pages/claude"
 import { ConnectDevice } from "./pages/device"
@@ -116,6 +118,12 @@ export function App() {
         <Route path="/ai/claude/:id" element={<ClaudeSignInPage />} />
         <Route path="/ai/chatgpt" element={<NewChatgptSignIn />} />
         <Route path="/ai/chatgpt/:id" element={<ChatgptSignInPage />} />
+        <Route path="/bots" element={<Bots />} />
+        <Route path="/bots/:id" element={<BotPage />} />
+        <Route path="/bots/:bot/claude" element={<NewClaudeSignIn />} />
+        <Route path="/bots/:bot/claude/:id" element={<ClaudeSignInPage />} />
+        <Route path="/bots/:bot/chatgpt" element={<NewChatgptSignIn />} />
+        <Route path="/bots/:bot/chatgpt/:id" element={<ChatgptSignInPage />} />
         <Route path="/git" element={<GitConnections />} />
         <Route path="/shared-previews/:link" element={<SharedPreviewPage />} />
         <Route path="/shared-tools" element={<SharedTools />} />
@@ -157,6 +165,7 @@ export function App() {
 const LINKS = [
   { to: "/", label: "Machines", icon: IconStack2 },
   { to: "/sessions", label: "Sessions", icon: IconMessages },
+  { to: "/bots", label: "Bots", icon: IconRobot, bots: true },
   { to: "/usage", label: "Usage", icon: IconChartBar },
   { to: "/hosts", label: "Hosts", icon: IconServer, administrator: true },
   { to: "/shared-models", label: "Shared models", icon: IconCpu, addsModels: true },
@@ -295,7 +304,7 @@ function Shell({ user, version, children }: { user: NonNullable<Status["user"]>;
       </AppShell.Header>
       <AppShell.Navbar p="sm">
         {LINKS.filter(
-          (link) => (!link.administrator || user.administrator) && (!link.addsModels || user.mayAddModels),
+          (link) => (!link.administrator || user.administrator) && (!link.addsModels || user.mayAddModels) && (!link.bots || user.bots),
         ).map(({ to, label, icon: Icon }) => (
           <NavLink
             key={to}
