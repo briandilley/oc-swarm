@@ -2,7 +2,8 @@
 # it by hand for develop. Then main can move to that commit, and its version comes out without checking again.
 #
 # GitHub's computers have 4 processors, 16 GB and KVM. ./check says which parts there are, and each gets one of its own.
-# All of them use the same programs, which are only built once.
+# All of them use the same programs, which are only built once. A Mac also builds the worker that people with a Mac
+# download, because no other computer can. Otherwise only publishing would show that this fails.
 name: Complete check
 
 on:
@@ -104,10 +105,26 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # As build.yml does it, but nobody gets this one, so nothing keeps it. The script checks what it built.
+  mac-worker:
+    name: mac-worker
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      # Some of them are only there on a Mac, such as that no agent gets an account on one.
+      - run: cargo test --locked -p swarm-accounts --lib
+      - run: deploy/ready-made/macworker 9.9.9 "$RUNNER_TEMP/worker"
+
   # ./release looks for this name, so that a commit that has passed isn't checked again.
   passed:
     name: Everything passed
-    needs: [quick, build, part]
+    needs: [quick, build, part, mac-worker]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

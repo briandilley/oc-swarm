@@ -13,9 +13,18 @@ this computer is a host too, it comes last. If everything is up to date, nothing
 
 It changes a copy of the database, so it needs room for that. If anything fails, the old version goes on with everything it had. The server is
 away for some seconds, or longer with a large database. A new version can need more ports. If another program has one, the update says so before
-it starts. A new version that ends again each time is given up after some seconds, and one that runs but never gets ready
-after a minute. Then the old one comes back. Agents go on as long as all of that is shorter than the outage limit of their host, which is 60
-seconds unless you change it.
+it starts. Only a problem with [phones](phone.md) never stops an update, unless you chose `SWARM_PHONES=on`. A new version that ends again
+each time is given up after some seconds, and one that runs but never gets ready after a minute. Then the old one comes back. Agents go on
+as long as all of that is shorter than the outage limit of their host, which is 60 seconds unless you change it.
+
+**Phones can connect without a setting now,** and in older versions they couldn't. If you never chose `SWARM_PHONES`, the
+first update from one of those also downloads their part, about 135 MB, and opens port 28088 if you have no domain. It says so once.
+To turn that off, see [OpenCode Mobile](phone.md#turn-it-off). If you turned it off before, it stays off.
+
+**Agents can install system packages now,** in containers. From `0.1.0-beta.12` or before, sandboxes stay as they are, and **the next time
+someone resets theirs, agents are root in it,** if the host has Docker 29.10.1 or newer, which is in Docker Desktop since 4.101.0. The same goes for each new one. That is weaker than before: if you rely
+on containers to keep people apart who don't trust each other, set **System packages** to **Off** on each machine's page right after the update, before anyone
+resets a sandbox or sets up a new one, or use virtual machines. With an older Docker, nothing changes until you update it or choose **On**. [Let agents install system packages](hosts.md#let-agents-install-system-packages) says more.
 
 If something ends it, such as a power cut, run it again, or run `oc-swarm server`. Both bring back a server with all data.
 
@@ -74,13 +83,18 @@ back to the one from before. It stays the same host, with all sandboxes and thei
 - Agents at work stop, and wait for their owner's next prompt.
 - Virtual machines, and sandboxes [directly on the host](directly-on-a-host.md), start again. What ran in them ends.
 
-**The image `swarm-tools`** gets newer too, if it is exactly the one that came with an earlier version. New sandboxes start from the new one, and
-those that are here keep theirs. An image of your own [stays as it is](hosts.md#the-image-with-tools).
+Machines keep [their image and script](hosts.md#the-image-and-its-script), and so do their sandboxes. If the new version has another standard script,
+the machine's page says so.
+
+**From `0.1.0-beta.12` or before:** machines with the image `swarm-tools` go on with it, but nothing updates it any more. For the new setup, with Node, Python and
+much more, press **Use the standard setup** on the machine's page. If the machine uses the proxy, also add these three sites to its list. New machines have them:
+
+- `nodejs.org`, `mise-versions.jdx.dev` and `tuf-repo-cdn.sigstore.dev`, with which `mise` gets other versions of Node
 
 To let work finish first, press **Start draining** on the host's page, and **Stop draining** after the update.
 
-This doesn't update the program for sandboxes directly on the host. [Sandboxes directly on a host](directly-on-a-host.md) says how to do
-that. It doesn't change images for virtual machines either. To make a newer one, run the command in
+On Linux, this doesn't update the program for sandboxes directly on the host. [Sandboxes directly on a host](directly-on-a-host.md) says how to
+do that. On a Mac, it does. It doesn't change images for virtual machines either. To make a newer one, run the command in
 [Virtual machines](virtual-machines.md) again.
 
 ## The plugin

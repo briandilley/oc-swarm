@@ -9,6 +9,17 @@ log=$state/worker.log
 see_log="tail $log"
 keeper=macOS
 docker_guide=https://docs.docker.com/desktop/setup/install/mac-install/
+# For sandboxes directly on this Mac: the program that makes their accounts, see crates/accounts/README.md. It runs as root, so
+# it is where only root can change something. /usr/local belongs to somebody on some Macs.
+accounts_unit=/Library/LaunchDaemons/swarm-accounts.plist
+accounts_program=/Library/PrivilegedHelperTools/swarm-accounts
+accounts_settings=/etc/swarm-accounts.conf
+accounts_log=/Library/Logs/swarm-accounts.log
+# With its real name, because the program follows no link, and /var is one.
+accounts_folder=/private/var/swarm-sandboxes
+no_answer="
+macOS can also keep an app out of your network. If you didn't type this in Terminal, but in another app such as iTerm, open System
+Settings, \"Privacy & Security\", \"Local Network\", and turn on that app."
 # Before commands of the worker that people type. With it, the worker couldn't read what they save.
 sudo=''
 
@@ -240,9 +251,158 @@ remove_service() {
   as_root rm "$unit"
 }
 
-# How many sandboxes run here without Docker. There are none on a Mac yet.
+# How many sandboxes run here without Docker. Each has an account with such a number.
 other_sandboxes() {
-  echo 0
+  if has_accounts; then
+    ps -axo uid= | awk '$1 >= 70000 && $1 <= 99998 && !seen[$1]++ { all++ } END { print all + 0 }'
+  else
+    echo 0
+  fi
+}
+
+# Whether somebody asked for sandboxes directly on this Mac before.
+has_accounts() {
+  [ -f "$accounts_unit" ] && grep -q '<!-- ./deploy/host makes this file' "$accounts_unit"
+}
+
+# Whoever has them gets a new version of their program with each update. Everyone else only if they ask.
+check_accounts() {
+  asked_for_accounts=$macos_sandboxes
+  if has_accounts; then macos_sandboxes=yes; fi
+  [ -n "$asked_for_accounts" ] || return 0
+  if [ -e "$accounts_unit" ] && ! has_accounts; then
+    fail "Somebody has set up $accounts_unit by hand. Nothing was changed.
+To have this script look after it instead, put it away, and run the same command again:
+  sudo launchctl bootout system/swarm-accounts
+  sudo mv $accounts_unit $accounts_unit.before"
+  fi
+  other=$(sed -n 's/^ *worker *= *//p' "$accounts_settings" 2>/dev/null) || other=
+  [ -z "$other" ] || [ "$other" = "$(id -u)" ] ||
+    fail "$accounts_settings is for a worker of the user with the number $other, and the one here is $user, with $(id -u). Nothing was
+changed. Correct that line, and run the same command again."
+}
+
+# Half of what this Mac has. Docker's memory is taken away before that, because Docker may use all of it at the same time.
+# It shares the cores, so those are only halved.
+write_accounts_settings() {
+  all=$(($(sysctl -n hw.memsize) / 1048576)) cores=$(sysctl -n hw.ncpu)
+  dockers=$(docker info --format '{{.MemTotal}}' 2>/dev/null) || dockers=
+  case $dockers in "" | *[!0-9]*) dockers=0 ;; esac
+  dockers=$((dockers / 1048576)) memory=$(((all - dockers) / 2))
+  [ "$memory" -ge 1024 ] || memory=1024
+  cat > "$out/accounts.conf" <<END
+# For sandboxes directly on this Mac. ./deploy/host has made this file once, and never changes it again. What you change here
+# counts at once.
+
+# The number of the user that runs the worker.
+worker = $(id -u)
+# Where the sandboxes' folders are. Has to be short, and without links.
+folder = $accounts_folder
+# How many accounts there can be.
+most-accounts = 20
+# What all of these sandboxes may use together: memory in MB, programs, and cores in percent of one. The swarm starts no
+# more of them than fit, but macOS doesn't stop one that uses more.
+all-memory = $memory
+all-processes = $(($(sysctl -n kern.maxproc) / 2))
+all-processors = $((cores * 50))
+END
+  as_root install -m 644 -o root -g wheel "$out/accounts.conf" "$accounts_settings.new" &&
+    as_root mv -f "$accounts_settings.new" "$accounts_settings" && write_out "$accounts_settings" "${accounts_settings%/*}" || return 1
+  echo "
+There can be 20 sandboxes directly on this Mac. Together, those that run get $((memory / 1024)) GB of memory and $((cores / 2)) cores. That is
+half of the $((all / 1024)) GB here without the $((dockers / 1024)) GB that Docker may use, and half of the $cores cores. The swarm starts no
+more than fit, but macOS doesn't stop one that uses more. To change it: sudo nano $accounts_settings"
+}
+
+# The service's file comes last, so whatever ends this before that, someone can ask for it again.
+install_accounts() {
+  [ -n "$macos_sandboxes" ] || return 0
+  again_with="To try only this again: $do_host --macos-sandboxes"
+  sed -e "s|<integer>501</integer>|<integer>$(id -u)</integer>|" -e 's|^<plist .*|&\
+<!-- ./deploy/host makes this file, and writes it again with an update. -->|' "$place/$now/swarm-accounts.plist" > "$out/accounts.plist" &&
+    plutil -lint -s "$out/accounts.plist" || fail "The worker runs, but this version has nothing for sandboxes directly on this Mac."
+  runs=
+  ! launchctl print system/swarm-accounts >/dev/null 2>&1 || runs=yes
+  # Exists while the service has to start anew, so that an update makes up for what ended in the middle.
+  accounts_start=$place/accounts-start
+  same= starts=
+  if cmp -s "$place/$now/swarm-accounts" "$accounts_program" && cmp -s "$out/accounts.plist" "$accounts_unit"; then same=yes; fi
+  # launchd starts the program for each connection, so a new one needs nothing. Only the service's file is read once.
+  # If somebody has turned it off, it stays off, unless they ask for it now.
+  if [ -e "$accounts_start" ]; then
+    starts=yes
+  elif [ -n "$runs" ]; then
+    cmp -s "$out/accounts.plist" "$accounts_unit" || starts=yes
+  elif [ -n "$asked_for_accounts" ]; then
+    starts=yes
+  fi
+  [ -z "$starts" ] || as_root touch "$accounts_start" || fail "The worker runs, but nothing can be written into $place. $again_with"
+  if [ ! -f "$accounts_settings" ]; then
+    write_accounts_settings || fail "The worker runs, but the settings for its sandboxes can't be written, as it says above. $again_with"
+  elif [ -n "$asked_for_accounts" ]; then
+    echo "
+The settings for sandboxes directly on this Mac stay as they are: $accounts_settings"
+  fi
+  if [ -z "$same" ]; then
+    helpers=${accounts_program%/*}
+    # As macOS makes it, because programs of others use it too.
+    { [ -d "$helpers" ] || as_root install -d -m 1755 -o root -g wheel "$helpers"; } &&
+      as_root install -m 755 -o root -g wheel "$place/$now/swarm-accounts" "$accounts_program.new" &&
+      as_root mv -f "$accounts_program.new" "$accounts_program" && write_out "$accounts_program" "$helpers" &&
+      as_root install -m 644 -o root -g wheel "$out/accounts.plist" "$accounts_unit.new" && write_out "$accounts_unit.new" &&
+      as_root mv -f "$accounts_unit.new" "$accounts_unit" && write_out "${accounts_unit%/*}" ||
+      fail "The worker runs, but the program for its sandboxes can't be installed, as it says above. $again_with"
+    [ -n "$asked_for_accounts" ] || echo "The program for sandboxes directly on this Mac has the worker's version now."
+  fi
+  if [ -n "$starts" ]; then
+    stop_accounts && as_root launchctl enable system/swarm-accounts && as_root launchctl bootstrap system "$accounts_unit" &&
+      as_root rm "$accounts_start" ||
+      fail "The worker runs, but macOS doesn't start the program for its sandboxes, as it says above. $again_with"
+  elif [ -z "$runs" ]; then
+    echo "The program for sandboxes directly on this Mac is turned off, and stays off. To turn it on: $do_host --macos-sandboxes"
+  fi
+  [ -z "$asked_for_accounts" ] || echo "This Mac can have sandboxes directly on it now. To allow that, open the host's page, and press \"Turn on\" at
+\"Sandboxes directly on this host\"."
+}
+
+stop_accounts() {
+  launchctl print system/swarm-accounts >/dev/null 2>&1 || return 0
+  as_root launchctl bootout system/swarm-accounts || [ $? = 36 ] || return 1
+  tries=0
+  while launchctl print system/swarm-accounts >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 30 ] || return 1
+    sleep 1
+  done
+}
+
+# After the worker. The program itself has to end what runs in the sandboxes, so it only goes once that is done.
+remove_accounts() {
+  # Somebody has set it up by hand.
+  if [ -e "$accounts_unit" ] && ! has_accounts; then return 0; fi
+  tries=0
+  while [ "$(other_sandboxes)" != 0 ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 40 ] || fail "Something still runs in $(other_sandboxes) sandboxes directly on this Mac. The worker is gone, but everything else
+stays, because it is needed to end that. Wait a minute, and run this again."
+    sleep 1
+  done
+  stop_accounts || fail "The program for sandboxes directly on this Mac doesn't stop, as it says above."
+  for file in "$accounts_unit" "$accounts_program" "$accounts_log"; do
+    [ ! -e "$file" ] || as_root rm "$file"
+  done
+}
+
+say_what_accounts_stay() {
+  if [ -f "$accounts_settings" ]; then
+    echo "- The settings for sandboxes directly on this Mac: $accounts_settings
+    sudo rm $accounts_settings"
+  fi
+  made=$(dscl . -list /Users 2>/dev/null | grep -cE '^swarm-[0-9]{5}$' || :)
+  [ "$made" != 0 ] || return 0
+  echo "- Accounts of such sandboxes, because macOS lets no program delete them: $made. Their folders are in $accounts_folder,
+  and the list of them is in /var/lib/swarm-accounts. More about that:
+  https://github.com/briandilley/oc-swarm/blob/main/docs/guide/mac.md"
 }
 
 say_at_the_end() {

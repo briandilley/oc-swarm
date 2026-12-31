@@ -14,7 +14,7 @@ cd "$(dirname "$0")/../.."
 # Containers on a Mac have Linux, and sandboxes directly on it have macOS.
 ./crates/helper/build aarch64 >&2
 ./crates/helper/build aarch64 macos >&2
-# This one makes accounts for sandboxes directly on the Mac. Nothing installs it by itself.
+# This one makes accounts for sandboxes directly on the Mac. Only ./deploy/host --macos-sandboxes installs it.
 cargo build --locked -p swarm-accounts --profile helper >&2
 # Rust signs programs, also after it took out what only debuggers need. Without that, Apple silicon doesn't start them.
 SWARM_VERSION=$version CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p swarm-worker >&2

@@ -84,6 +84,8 @@ pub struct Network {
 }
 
 struct Sandbox {
+    /// Whether it is a script of an administrator, which the server's lists don't name.
+    is_setup: bool,
     policy: watch::Sender<Arc<Policy>>,
     refused: Vec<Refused>,
     lookups: Arc<Semaphore>,
@@ -92,6 +94,7 @@ struct Sandbox {
 impl Default for Sandbox {
     fn default() -> Self {
         Self {
+            is_setup: false,
             policy: watch::Sender::default(),
             refused: Vec::new(),
             lookups: Arc::new(Semaphore::new(MOST_LOOKUPS_EACH)),
@@ -141,6 +144,18 @@ fn is_named(host: &str, name: &str) -> bool {
             .strip_suffix(parent)
             .is_some_and(|rest| rest.len() > 1 && rest.ends_with('.')),
         None => host == name,
+    }
+}
+
+/// See [`Network::allow_setup`].
+pub struct Allowed {
+    id: String,
+    network: Arc<Network>,
+}
+
+impl Drop for Allowed {
+    fn drop(&mut self) {
+        self.network.lock().remove(&self.id);
     }
 }
 
@@ -222,7 +237,28 @@ impl Network {
             known.policy.send_replace(policy.unwrap_or_default());
             (sandbox.id.clone(), known)
         });
-        *sandboxes = new.collect();
+        let mut new: HashMap<_, _> = new.collect();
+        new.extend(old.into_iter().filter(|(_, one)| one.is_setup));
+        *sandboxes = new;
+    }
+
+    /// Lets a script that sets up an image reach the whole internet until this is dropped, but like
+    /// sandboxes never this computer or its networks.
+    pub fn allow_setup(self: &Arc<Self>, id: &str) -> Allowed {
+        let anywhere = Policy {
+            public: true,
+            destinations: Vec::new(),
+        };
+        let setup = Sandbox {
+            is_setup: true,
+            policy: watch::Sender::new(Arc::new(anywhere)),
+            ..Default::default()
+        };
+        self.lock().insert(id.into(), setup);
+        Allowed {
+            id: id.into(),
+            network: self.clone(),
+        }
     }
 
     pub fn refused(&self, sandbox: &str) -> Vec<Refused> {

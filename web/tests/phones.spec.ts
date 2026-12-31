@@ -34,7 +34,7 @@ test("Alex adds a phone, and refuses one that isn't theirs", async ({ browser })
     await button("Create administrator").click()
     await expect(page.getByRole("heading", { name: "Your machines" })).toBeVisible()
 
-    // Most installations have nothing for phones, and then no page says anything about them.
+    // Without anything for phones, no page says anything about them.
     await page.goto("/sign-ins")
     await expect(page.getByRole("link", { name: "Connect a device" })).toBeVisible()
     await expect(page.getByRole("link", { name: "Add a phone" })).toHaveCount(0)
@@ -53,6 +53,9 @@ test("Alex adds a phone, and refuses one that isn't theirs", async ({ browser })
     await page.screenshot({ path: "test-results/phone-add.png", fullPage: true })
     await button("Show a QR code").click()
     await expect(page.getByRole("img", { name: "QR code for OpenCode Mobile" })).toBeVisible()
+    await expect(page.getByText("tap Scan Code, or Scan Pairing Code")).toBeVisible()
+    // With a domain, the app may never need the network at home.
+    await expect(page.getByText("Local Network")).toHaveCount(0)
     await page.getByRole("textbox", { name: "What you call this phone" }).fill("Alex's phone")
     await page.screenshot({ path: "test-results/phone-code.png", fullPage: true })
     await page.emulateMedia({ colorScheme: "dark" })

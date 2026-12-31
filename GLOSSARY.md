@@ -96,10 +96,16 @@ _Avoid_: Quota
 
 **Sandbox backend**: An operator-configured way for a **Host worker** to create, run, and stop **Sandboxes**.
 
-**Directly on the host**: How **Sandboxes** of a **Machine** can run without a container or virtual machine. Each has an account of the computer that is made only for it, and shares Linux and the network with everything there. It protects least, so an **Administrator** has to confirm it for each **Host**.
+**Directly on the host**: How **Sandboxes** of a **Machine** can run without a container or virtual machine. Each has an account of the computer to itself, and shares Linux or macOS and the network with everything there. It protects least, so an **Administrator** has to confirm it for each **Host**.
 _Avoid_: Native, bare metal, local
 
 **Image**: The files a new **Sandbox** starts with, such as a Linux system with tools. Containers download theirs. For virtual machines, an **Administrator** prepares them on the **Host**.
+
+**Script**: What an **Administrator** has done with a **Machine**'s **Image** before **Sandboxes** are made from it, such as installing tools. Each **Host** runs it once, and keeps the result as an **Image** of its own. Only containers have one.
+_Avoid_: Dockerfile, build
+
+**Standard setup**: The **Image** and the **Script** that new **Machines** start with.
+_Avoid_: Default image, `swarm-tools`
 
 **Draining**: A **Machine** or **Host** state that blocks new **Tasks** while allowing running **Tasks** to finish.
 
@@ -165,6 +171,8 @@ _Avoid_: Paused, suspended, hibernated
 **Repository**: The Git repository that a **Session** can start from. The **Sandbox** clones it into the **Session folder** before the **Agent** begins.
 
 **Repository guidance**: The `AGENTS.md` and skills in a **Session**'s **Starting point**. They tell its **Agent** how to work, but can't run anything or change its permissions.
+
+**Agent text**: What each new **Agent** is told about where it works, before the **Repository guidance**. The swarm has one, and a **Machine** can have its own instead. It only informs, and can't change what an **Agent** may do. Pages call it "What agents are told".
 
 **Starting point**: How the files in a **Session**'s workspace were before its **Agent** did anything, such as a fresh clone of a **Repository** or an empty folder. The changes that a person reviews are the differences from it.
 

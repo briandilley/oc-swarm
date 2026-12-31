@@ -126,9 +126,6 @@ pub fn run(
         ask_for_root()?;
         return update(computer, release, &GitHub::of(computer)?, arguments);
     }
-    if !only_reads && !is("--remove") {
-        prepare_tools(computer, release);
-    }
     let scripts = Scripts::own(computer, release)?;
     let error = system::become_command(scripts.command(computer, "host").args(arguments));
     Err(anyhow::Error::from(error).context("The scripts of this version can't be started"))
@@ -141,7 +138,8 @@ fn are_known(arguments: &[OsString]) -> bool {
     let mut rest = arguments.iter().map(|one| one.to_string_lossy());
     while let Some(one) = rest.next() {
         match &*one {
-            "--no-tools" => {}
+            // Commands from before still have the first one.
+            "--no-tools" | "--macos-sandboxes" => {}
             "--fingerprint" | "--ca-file" => {
                 needs_server = true;
                 if rest.next().is_none() {
@@ -189,20 +187,6 @@ pub fn of_version(
     Ok(())
 }
 
-fn has_tools() -> bool {
-    answer(Command::new("docker").args(["image", "inspect", "swarm-tools"])).is_some()
-}
-
-/// Where the worker stays, no script gets the image either, and new sandboxes couldn't start.
-fn say_if_tools_are_missing() {
-    if !has_tools() {
-        println!(
-            "The image swarm-tools is missing here, and sandboxes may need it. If you gave it another name, such as \
-             swarm-tools:before, this gives it back: docker tag swarm-tools:before swarm-tools"
-        );
-    }
-}
-
 /// Brings the worker to the version of its server. The arguments are those of `oc-swarm host`.
 pub fn update(
     computer: &Computer,
@@ -223,18 +207,15 @@ pub fn update(
                 "Somebody built the server from source, as version {wanted}, so nothing fits it that this could download. The \
                  host stays at version {here}. In a copy of the same source, ./deploy/host updates it."
             );
-            say_if_tools_are_missing();
             return Ok(());
         }
-        // The script of that version also gets the image swarm-tools if that is missing.
-        Some(wanted) if wanted == here && has_tools() && arguments.is_empty() => {
+        Some(wanted) if wanted == here && arguments.is_empty() => {
             // The worker may not have heard yet that the server is newer.
             println!("The host already has the version that its server said last: {here}");
             return Ok(());
         }
         Some(wanted) => return update_with(computer, github, &here, &wanted, arguments),
     }
-    prepare_tools(computer, release);
     let scripts = Scripts::own(computer, release)?;
     let mut script = scripts.command(computer, "host");
     // Whoever calls this has asked for them.
@@ -259,7 +240,6 @@ fn update_with(
             "The host has version {here}, and its server has {wanted}, which doesn't have all of that. So the host stays as it \
              is. Update the server, and then run this again."
         );
-        say_if_tools_are_missing();
         return Ok(());
     }
     println!(
@@ -274,30 +254,20 @@ fn update_with(
     Ok(())
 }
 
-/// The script replaces the image swarm-tools only if it is exactly the one of an earlier version, whose tag says which that
-/// is. This program only has the lines of its own version. Without an answer, the image stays, and the script says so.
-fn prepare_tools(computer: &Computer, release: &Release) {
-    let format = "{{index .Config.Labels \"org.opencontainers.image.version\"}}";
-    let label =
-        answer(Command::new("docker").args(["image", "inspect", "-f", format, "swarm-tools"]));
-    let Some(label) = label.filter(|label| is_version(label.trim())) else {
-        return;
-    };
-    let label = label.trim();
-    let tags = computer.folder.join("tags");
-    if label == release.version() || tags.join(label).exists() {
-        return;
-    }
-    let keep = || -> anyhow::Result<()> {
-        let version = GitHub::of(computer)?.version(label)?;
-        system::make_private(&tags)?;
-        let new = tags.join(format!(".new-{}", std::process::id()));
-        let _ = fs::remove_file(&new);
-        system::write_new(&new, version.message.as_bytes(), false)?;
-        fs::rename(new, tags.join(label))?;
-        Ok(())
-    };
-    if let Err(error) = keep() {
-        println!("Where the image swarm-tools is from can't be looked up: {error:#}");
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever isn't known here goes to the script, which then says that this computer is a host already.
+    #[test]
+    fn a_host_can_get_sandboxes_directly_on_a_mac_later() {
+        let known = |words: &[&str]| {
+            let words: Vec<_> = words.iter().map(OsString::from).collect();
+            are_known(&words)
+        };
+        assert!(known(&[]) && known(&["--macos-sandboxes"]));
+        assert!(known(&["https://192.168.1.20:8080", "--macos-sandboxes"]));
+        assert!(!known(&["--macos-sandboxes", "right"]));
+        assert!(!known(&["--macos-sandboxes=yes"]));
     }
 }

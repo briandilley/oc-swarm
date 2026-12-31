@@ -90,8 +90,9 @@ export class Models {
     const kind = path === "/api/chat" ? "application/x-ndjson" : "text/event-stream"
     response.writeHead(200, { "content-type": kind })
     const { model, tools } = JSON.parse(body) as { model: string; tools?: object[] }
-    // Only titles come without any.
-    if (!tools?.length) return void response.end(answer.done.join(""))
+    // Only titles come without any. They say something else, or a test that waits for the answer could see the title and go on
+    // too early.
+    if (!tools?.length) return void response.end(answer.done.join("").replaceAll("All ", "A title when "))
     const wish = body.match(/use a tool|take long|only answer/g)?.at(-1)
     // Up to the first word, so that OpenCode shows something of it already.
     const half = answer.done.findIndex((part) => part.includes("All ")) + 1

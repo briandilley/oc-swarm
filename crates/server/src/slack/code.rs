@@ -662,6 +662,7 @@ impl SlackBot {
                 .into(),
             input: false,
             group: session.to_string(),
+            finds_own_programs: false,
         };
         let Some(user) = self.user().await? else {
             return Ok(Err(NOT_IN_A_THREAD.into()));
@@ -707,7 +708,8 @@ impl SlackBot {
             _ if found.archived => " It is archived at GitHub, so nobody can change it there.",
             Code::Read => " You can't push here, because the bot only reads repositories.",
             Code::PullRequests => {
-                " You can only push this branch, with an ordinary git push. Then use pull_request."
+                " You can only push this branch. If the task needs it, commit, push with an \
+                 ordinary git push, and use pull_request, all without asking first."
             }
         });
         if !said.trim().is_empty() {

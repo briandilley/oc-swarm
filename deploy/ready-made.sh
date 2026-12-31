@@ -135,7 +135,6 @@ name_of() {
     server) echo "The server" ;;
     builder) echo "The part that tries other versions of OpenCode" ;;
     phones) echo "The part for phones" ;;
-    tools) echo "The image swarm-tools" ;;
     worker | macworker) echo "The worker" ;;
   esac
 }
@@ -149,9 +148,26 @@ downloaded() {
   fi
 }
 
+# Everyone may have our images. But Docker sends the login that someone has saved for the same registry, and if that one is
+# refused, such as an old token, there is no image either. So this asks again without it, and nobody's settings change.
+# $1 is the image, and $2 an option for docker pull. If it fails, $problem says why.
+get_image() {
+  { problem=$(docker pull ${2:+"$2"} "$1" 2>&1 >&3); } 3>&1 && return
+  case $problem in *denied* | *nauthorized*) ;; *) return 1 ;; esac
+  # Settings without logins don't say either which Docker to use.
+  uses=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || :)}
+  no_logins=$(mktemp -d) && got=yes || return 1
+  { DOCKER_CONFIG=$no_logins DOCKER_HOST=$uses docker pull ${2:+"$2"} "$1" 2>/dev/null >&3; } 3>&1 || got=
+  rm -rf "$no_logins"
+  [ -n "$got" ] || return 1
+  [ -n "${said_login-}" ] || echo "${1%%/*} refused the login that Docker has saved for it, so this went without one.
+If you don't need that login any more: docker logout ${1%%/*}"
+  said_login=yes
+}
+
 # Docker itself compares each part of an image with its checksum. $2 is an option for it.
 pull() {
-  { problem=$(docker pull ${2:+"$2"} "$(downloaded "$1")" 2>&1 >&3); } 3>&1 && return
+  ! get_image "$(downloaded "$1")" "${2-}" || return 0
   echo "$problem" >&2
   case $problem in
     *"verification failed"* | *"unexpected commit"* | *"size validation"*) changed_download "$(name_of "$1")" ;;
@@ -178,28 +194,9 @@ Tell the maintainers.$(either " To build from source instead, add --build." "")"
   for each; do
     docker tag "$(downloaded "$each")" "$(image_of "$each")" || fail "Docker can't name the image of version $SWARM_VERSION."
   done
-  if [ -n "$carried" ]; then set -- server builder phones tools; fi
+  if [ -n "$carried" ]; then set -- server builder phones; fi
   # Otherwise, Docker would keep each version under this name.
   for each; do docker image rm "$(downloaded "$each")" >/dev/null 2>&1 || :; done
-}
-
-# The image swarm-tools can be someone's own, and then nothing here may replace it. What it says about itself isn't enough,
-# because one that somebody made from ours says the same. So this compares it with what its version really has, and Docker
-# only gets a few KB for that if it is ours. After this, $whose is `ours`, `theirs`, or `unknown`.
-look_whose_tools() {
-  whose=theirs was=$(label_of version swarm-tools)
-  case $was in "" | *[!0-9a-z.-]*) return 0 ;; esac
-  sum=$(downloads_of "$was" | sed -nE "s/^download tools $arch sha256:([0-9a-f]{64}) [0-9]{1,12}\$/\1/p")
-  # A build of someone's own, or no answer from GitHub.
-  [ ${#sum} = 64 ] || { whose=unknown; return 0; }
-  there=$images_from/tools@sha256:$sum
-  docker pull -q "$there" >/dev/null 2>&1 || { whose=unknown; return 0; }
-  [ "$(image_id "$there")" != "$(image_id swarm-tools)" ] || whose=ours
-  docker image rm "$there" >/dev/null 2>&1 || :
-}
-
-image_id() {
-  docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || echo "no $1"
 }
 
 # With the names that with_new gives them.
@@ -208,7 +205,6 @@ image_of() {
     server) echo "${SWARM_IMAGE:-$image}" ;;
     builder) echo "$SWARM_BUILDER_IMAGE" ;;
     phones) echo "$SWARM_PHONES_IMAGE" ;;
-    tools) echo swarm-tools ;;
   esac
 }
 
@@ -230,18 +226,50 @@ fetch() {
   esac
 }
 
-# Gets these parts of the server, however that is.
+# Gets these parts of the server, however that is. If nobody chose phones, the others do without theirs.
 get_server() {
+  extra=
+  if [ -n "$phones_optional" ]; then
+    for each; do
+      shift
+      if [ "$each" = phones ]; then extra=phones; else set -- "$@" "$each"; fi
+    done
+  fi
   choose_source "$@"
-  say_source "the server" "$@"
+  if [ -n "$extra" ] && [ -z "$why" ] && [ "$(echo "$downloads" | grep -c '^phones ')" != 1 ]; then
+    echo "Version $SWARM_VERSION has no part for phones for this computer." >&2
+    go_without_phones
+    extra=
+  elif [ -n "$extra" ] && [ -n "$carried" ]; then
+    # What was carried here has all of them in one file.
+    set -- "$@" phones
+    extra=
+  fi
+  [ "$#$extra" != 0 ] || return 1
+  name="the server" Name="The server"
+  case "$*" in "" | phones) name="the part for phones" Name="The part for phones" ;; esac
+  say_source "$name" "$@" $extra
   if [ -n "$why" ]; then
-    compose ${phones:+-f phones.yaml} build "$@" || fail "The server can't be built."
+    # Without its file if it comes by itself, because a mistake in there would stop the others.
+    with=
+    case " $* " in *" phones "*) with="-f phones.yaml" ;; esac
+    # shellcheck disable=SC2086 # Two words on purpose.
+    [ $# = 0 ] || compose $with build "$@" || fail "The server can't be built."
+    [ -z "$extra" ] || compose -f phones.yaml build phones || go_without_phones
   else
-    [ -n "$carried" ] || fetch oc-swarm-downloads.txt /dev/null "The server" -sS
-    download_images "$@"
+    [ -n "$carried" ] || fetch oc-swarm-downloads.txt /dev/null "$Name" -sS
+    [ $# = 0 ] || download_images "$@"
+    [ -z "$extra" ] || (download_images phones) || go_without_phones
   fi
 }
+go_without_phones() {
+  # One from an upgrade that failed would be of another version.
+  docker image rm "$SWARM_PHONES_IMAGE" >/dev/null 2>&1 || :
+  echo "Going on without the part for phones. Everything else works without it." >&2
+}
 get_whole_server() {
+  # One from an upgrade that failed would get the server's name together with these.
+  [ -n "$phones" ] || docker image rm "$SWARM_PHONES_IMAGE" >/dev/null 2>&1 || :
   get_server server builder ${phones:+phones}
 }
 
@@ -249,11 +277,22 @@ has_image() {
   docker image inspect "$1" >/dev/null 2>&1
 }
 
+# Whether the part for phones is here, and from the same version as the server, which refuses any other. One can keep the
+# server's name after an upgrade that failed. Whoever chose phones only gets another one if it would fit.
+phones_fit() {
+  has_image "$SWARM_PHONES_IMAGE" || return 1
+  theirs=$(label_of revision "$SWARM_PHONES_IMAGE")
+  servers=$(label_of revision "$(image_of server)")
+  [ -z "$theirs" ] || [ -z "$servers" ] || [ "$theirs" = "$servers" ] ||
+    { [ -z "$phones_optional" ] && [ "$servers" != "$SWARM_COMMIT" ]; }
+}
+
 # Those that aren't there yet.
 missing_parts() {
-  for each in server builder ${phones:+phones}; do
+  for each in server builder; do
     has_image "$(image_of "$each")" || echo "$each"
   done
+  [ -z "$phones" ] || phones_fit || echo phones
 }
 
 # Gets a file of the release into $2, and only leaves it there if it is the right one.

@@ -16,7 +16,7 @@ use swarm_protocol::{
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use crate::hosts::Hosts;
+use crate::{commands::short, hosts::Hosts};
 
 /// Some have hundreds of thousands of files.
 const TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
@@ -125,7 +125,7 @@ impl Inner {
             .context("it took too long")??;
         match answer.body {
             Some(helper_reply::Body::Done(_)) => Ok(()),
-            Some(helper_reply::Body::Problem(problem)) => bail!(problem),
+            Some(helper_reply::Body::Problem(problem)) => bail!(short(&problem)),
             _ => Err(anyhow!("the helper answered something else")),
         }
     }

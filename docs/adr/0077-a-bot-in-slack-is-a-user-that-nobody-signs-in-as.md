@@ -10,7 +10,7 @@ models for it. The pages for people leave it out, and nobody can make a sign-in 
 **Sessions of the bot belong to everyone in the thread's channel, but only through Slack.** This differs from
 [ADR 0005](0005-copy-session-history-to-the-server.md), where only the owner sees a session. Nobody sees them on the web page, also no administrator.
 
-**Its agents don't ask before they run commands** (since [ADR 0072](0072-people-in-slack-answer-what-its-agents-ask.md), an administrator can change that), unlike in [ADR 0016](0016-agents-ask-before-they-run-commands.md). The server answers for the bot, once for
+**Its agents don't ask before they run commands** (since [ADR 0079](0079-people-in-slack-answer-what-its-agents-ask.md), an administrator can change that), unlike in [ADR 0016](0016-agents-ask-before-they-run-commands.md). The server answers for the bot, once for
 each question. It refuses what isn't about the sandbox, such as a tool on a device, and whatever it doesn't know. In return:
 
 - Its machine has to use the proxy, and must not run sandboxes directly on the host. The server checks that again for each message, because an

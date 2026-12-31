@@ -116,6 +116,37 @@ test("a summary has no picture that the service refused, and counts for the mode
   assert.deepEqual([...new Set(body.used.map(({ model }) => model))], ["small"])
 })
 
+test("what agents are told about where they work comes first, and stays", async () => {
+  const { session, folder } = begin()
+  writeFileSync(join(folder, "AGENTS.md"), "Always count the penguins.")
+  const count = riley.asked.length
+  let used = 10
+  riley.answer = (body) => {
+    const isSummary = JSON.stringify(body.messages.at(-1)).includes("MUST summarize the conversation")
+    return isSummary ? { text: "## Important Context\n- In short" } : { ...says(body), used }
+  }
+  const told = "You work on the machine Workshop."
+  await riley.turn(session, "Hello", [], { told })
+  // Only a session's first prompt brings it.
+  await riley.turn(session, "Again", [], { told: "You work on the moon." })
+  used = TOO_MUCH
+  const network = "The network has changed. You only reach approved sites."
+  await riley.turn(session, "Too much", [], { network })
+  used = 10
+  await riley.turn(session, "After the summary")
+  const requests = askedSince(count)
+  const summary = requests.findIndex(({ body }) => JSON.stringify(body.messages).includes("In short"))
+  assert.ok(summary > 0, "OpenCode didn't sum up the conversation")
+
+  const start = ({ body }) => JSON.stringify(body.messages[0])
+  assert.match(start(requests[0]), /repository's own instructions count more.*machine Workshop\..*count the penguins\./)
+  // Otherwise the AI service would have to read everything anew.
+  for (const request of requests.filter(({ body }) => !JSON.stringify(body.messages.at(-1)).includes("MUST summarize")))
+    assert.equal(start(request), start(requests[0]))
+  const said = requests.map(({ text }) => text.split(network).length - 1)
+  assert.deepEqual(said.slice(0, 3), [0, 0, 1])
+})
+
 // The last one, because the daemon starts again in it.
 test("what the end of the daemon interrupted doesn't go on by itself", async () => {
   const { session } = begin()

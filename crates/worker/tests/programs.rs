@@ -598,11 +598,13 @@ async fn nobody_in_a_container_can_take_or_change_its_device() {
     let make = [&make[..], &["--device=/dev/net/tun", "-v", &folder]].concat();
     let make = [&make[..], &[support::IMAGE, &ours, "make-network"]].concat();
     let ours = "/.swarm/helper";
-    for (user, place) in [("1000", "first"), ("0", "second")] {
+    // Root would become our helper's user, which it has no right for here.
+    let (other, nobody) = ("someone else took", "refused");
+    for (user, place, why) in [("1000", "first", other), ("0", "second", nobody)] {
         docker_says(&["exec", "-d", "-u", user, name, ours, "network", place]).await;
         sleep(Duration::from_millis(500)).await;
         let said = docker_says(&[&make[..], &[place]].concat()).await;
-        assert!(said.contains("someone else took"), "{user}: {said}");
+        assert!(said.contains(why), "{user}: {said}");
     }
     // Our helper takes nothing from anyone in there either.
     let waits = [

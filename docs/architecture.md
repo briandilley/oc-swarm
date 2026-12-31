@@ -83,7 +83,7 @@ flowchart LR
   end
 ```
 
-Each sandbox has an account of the computer that is made only for it. An administrator installs the
+On Linux, each sandbox has an account of the computer that is made only for it. An administrator installs the
 small program once, and it takes requests only from the worker. As with virtual machines, everything in
 a sandbox ends when its connection closes. The files stay.
 
@@ -92,6 +92,10 @@ shares Linux and the network with the whole computer. It reaches everything ther
 `127.0.0.1`, and everything there reaches it. So the page of the host asks an administrator to confirm that
 first. [ADR 0054](adr/0054-sandboxes-directly-on-a-host-have-an-account-each.md) says what is kept apart
 and what isn't.
+
+On a Mac, launchd starts the program for each connection. An account there is only ever used again for the same
+person, because macOS lets no program delete it, and nothing limits its memory or processors.
+[ADR 0067](adr/0067-accounts-on-a-mac-stay-with-one-person.md) says more.
 
 Agents work the same way with all three kinds of sandboxes, and so do the pages and OpenCode. The agent
 daemon itself always runs in a container next to them, so a host needs Docker for agents. All sandboxes
@@ -116,6 +120,40 @@ An administrator sets for each host how much CPU and memory every agent daemon t
 runs out of memory, the worker tells the next daemon, which tells the server, and the sessions
 that lost their work say why.
 See [ADR 0036](adr/0036-give-each-person-a-share-of-a-machine.md).
+
+## How a host sets up images
+
+```mermaid
+sequenceDiagram
+  participant S as Server
+  participant W as Host worker
+  participant C as Container of its own
+  S->>W: Image, script, network and asked, under one checksum
+  W->>C: Starts the image, and runs the script as root through the helper
+  W->>S: Waiting, downloading, running, saving
+  W->>W: Saves the container as an image with that checksum in its tag
+  W->>S: Ready, with time, size and what is missing
+  Note over S,W: Sandboxes name the checksum and wait until it is there
+```
+
+- **The server sends `WantedSetups` with each list of sandboxes,** and the worker answers with `HostSetups`. The server keeps the last answer in `host_setups`, and the
+  machine's page shows it. The output of a script that failed only goes to that page.
+- **The checksum is over the backend, the image and the script.** Each new sandbox names it in `Sandbox.setup`. One without a script has none, and its container is made
+  from the image as it is. The worker still looks whether that image has Git and `ca-certificates`.
+- **`asked` is a time that rises when somebody presses Run again.** A result has the `asked` that it answers in its label. If that is older, the worker makes another one, and
+  uses the one it has until then.
+- **`Machine.earlier_setup` names the last one that worked.** The server keeps it until the new one is ready. If that fails, the worker makes new
+  sandboxes from the earlier one and says so in `SandboxReport.earlier_setup`.
+- **Results are named `swarm-setup-<host>:<checksum>-<asked>-<made at>`,** because several hosts can share one Docker. While Docker saves one, its tag begins with `unfinished-`. So
+  one that Docker never finished doesn't count, and the worker deletes it. The worker deletes those that neither the server's list nor a container
+  needs, and only those with its own label.
+- **Workers before protocol 47 don't know scripts.** They would make a sandbox from the image alone, so the server gives them no new one on a machine with a script, and says that
+  the host needs an update.
+
+`crates/worker/src/setups.rs` decides what comes next, and `crates/worker/src/docker/setup.rs` does it.
+
+**Commands find programs in the home folder only if somebody asked for the command.** `Run.finds_own_programs` says so. It is set for commands of agents and people, and
+terminals have the same. Everything that the server and the worker run themselves, such as cloning, leaves it out.
 
 ## How the program looks after a computer
 
@@ -157,10 +195,11 @@ to an address of a container. Hosts open no ports.
 
 `SWARM_OPEN_TO=computer` limits all this to the server's own computer, which is also how it
 starts on a computer with a public address. Eight more ports only show [previews](#how-a-preview-travels).
-With `SWARM_PHONES`, one more port is only for phones. It has a certificate of its own, from an authority that people
+Unless `SWARM_PHONES=off`, one more port is only for phones. It has a certificate of its own, from an authority that people
 install and whose key the server deleted. See
 [ADR 0061](adr/0061-phones-trust-an-authority-that-can-sign-nothing-more.md). An administrator can also allow phones
-without encryption there. Their sign-ins work nowhere else.
+without encryption there. Their sign-ins work nowhere else. The certificate is for all addresses of the server. A phone only gets some
+of them, in `SWARM_PHONES_ADDRESSES`, because the app tries all at once and keeps any.
 With `SWARM_URL`, a proxy or your own certificate
 takes the place of ours, and nobody needs a fingerprint. Previews then need
 [a second domain](adr/0047-previews-with-a-domain-need-a-second-one.md).
@@ -192,6 +231,9 @@ flowchart TB
   everything it asks. The daemon finds a session's commands by the session's ID, so it never
   ends those of another.
 - Folders don't protect anything. Everything in a sandbox runs as the same user.
+- In containers, that user is root, unless an administrator turned that off for the machine, the host's Docker is too old or
+  the sandbox is. It has eight rights, which are enough to install packages. The worker says what its Docker allows, the
+  server decides with that what a new sandbox gets, and the container has it as a label, which the worker reports back. See [ADR 0071](adr/0071-agents-are-root-in-their-containers.md).
 - The workspace is `/workspace` in containers and virtual machines. The host's worker says where it
   is, and the sandbox helper tells the daemon that and where the home folder is. Work that runs
   directly on a host can't have its folders at such places, because everybody there shares them.
@@ -230,8 +272,8 @@ flowchart LR
 - Programs don't have to know the proxy. Each sandbox has a network device whose other end is our
   helper, which asks the worker by name. The worker decides the same way for both. In a virtual
   machine, the first process makes the device. For a container, another one of ours does, which
-  lives for about half a second. See
-  [ADR 0052](adr/0052-programs-connect-without-knowing-the-proxy.md).
+  lives for about half a second. Root in a container can take the device from our helper, which opens no
+  other site to it. See [ADR 0052](adr/0052-programs-connect-without-knowing-the-proxy.md).
 - Agent daemons always use the proxy, whatever their owner's machine has, and get no device. For one directly on a Mac, which no
   Mac offers yet, the helper opens a port instead of the socket, and has macOS close everything else.
 - Every start sets the network anew. The worker compares what each sandbox has with what its
@@ -273,6 +315,9 @@ sequenceDiagram
   way, without the first step.
 - The server never saves or logs contents or names. It reads the next part only once the browser
   took the last one.
+- Only a folder's listing, a file that is shown and the changes of a session are in memory as a
+  whole. Each has a limit, and `places.rs` limits how many of them each person gets at the same
+  time. The next one waits for its turn.
 - Whatever watches a person's access, in `lasting.rs`, also ends their downloads and uploads.
 - The page shows text as text and only certain pictures. Nothing from a sandbox opens as a page on
   the server's address. See [ADR 0029](adr/0029-files-pass-through-the-server.md).
@@ -412,6 +457,21 @@ them. Only the host's administrator could read that.
    the agent. Its owner can try again.
 5. The daemon copies the files before the first prompt. From that copy it gives OpenCode
    the `AGENTS.md` and the skills, only as text.
+
+## What agents are told about where they work
+
+Administrators have one text for the swarm, and may have another one for a machine. The server fills it in for each session, right before
+the first prompt:
+
+1. It runs a small script in the sandbox, for at most 5 seconds, to find out the system, whether programs are root, and which tools
+   there are. The answer counts as untrusted, so only a short name and yes or no get into the text. What is missing isn't mentioned.
+2. It saves the text with the session, for its owner to read, and sends it with the first prompt.
+3. The daemon keeps it beside the copy of `AGENTS.md`, and has OpenCode put both before every request, the text first.
+   Only the request for a summary of a long conversation goes without them.
+
+After that, nothing changes the text for this session, see
+[ADR 0073](adr/0073-a-session-keeps-what-its-agent-was-told.md). If the network of the sandbox changes, the next prompt brings one line about it.
+Daemons before protocol 47 don't know the text, so they get none, and the session's page says so.
 
 ## How an agent uses a Claude plan
 
@@ -733,8 +793,8 @@ sequenceDiagram
 
 The way of `git` is the one of [shared models](#how-models-are-shared), so workers needed no change. The worker says which sandbox asks, and a host can only do that for its own.
 
-See [ADR 0071](adr/0071-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md), for the questions [ADR 0072](adr/0072-people-in-slack-answer-what-its-agents-ask.md), and
-for repositories [ADR 0073](adr/0073-the-server-passes-on-git-for-the-bot-in-slack.md).
+See [ADR 0077](adr/0077-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md), for the questions [ADR 0079](adr/0079-people-in-slack-answer-what-its-agents-ask.md), and
+for repositories [ADR 0080](adr/0080-the-server-passes-on-git-for-the-bot-in-slack.md).
 
 ## How a preview travels
 
@@ -796,9 +856,10 @@ offline can't slow OpenCode down.
 Devices use `/api/device/` and send their token with each request. The server only
 answers what is listed there. Web pages use the rest of `/api/` with a cookie.
 
-With `SWARM_PHONES`, people can also add phones with OpenCode Mobile. The app takes the swarm for a
+People can also add phones with OpenCode Mobile, unless an administrator turned that off with `SWARM_PHONES=off`. The app takes the swarm for a
 computer with OpenCode. The server passes a list of its requests on to an OpenCode that runs for that
-person in a container, and refuses all others. `crates/server/src/phones/rules.rs` has the list. See
+person in a container, and refuses all others. `crates/server/src/phones/rules.rs` has the list. Files that the app
+sends never get there, because the server keeps them for their prompt itself. See
 [ADR 0056](adr/0056-phones-only-reach-a-list-of-an-opencodes-routes.md).
 
 The server also sends notifications to those phones, through a service of the app's maker that can't read them. See
@@ -966,10 +1027,11 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Changes are compared with a copy in the daemon](adr/0018-compare-changes-with-a-copy-in-the-daemon.md)
 - [Virtual machines are small and have one connection](adr/0019-small-virtual-machines-with-one-connection.md)
 - [Sandboxes directly on a host have an account each](adr/0054-sandboxes-directly-on-a-host-have-an-account-each.md)
-- [Accounts on a Mac stay with one person](adr/0067-accounts-on-a-mac-stay-with-one-person.md), which no Mac offers yet
-- [An agent on a Mac runs under a profile of macOS](adr/0068-an-agent-on-a-mac-runs-under-a-profile-of-macos.md), the same
+- [Accounts on a Mac stay with one person](adr/0067-accounts-on-a-mac-stay-with-one-person.md)
+- [An agent on a Mac runs under a profile of macOS](adr/0068-an-agent-on-a-mac-runs-under-a-profile-of-macos.md), which no Mac offers yet
 - [The plugin comes from npm too](adr/0070-the-plugin-comes-from-npm-too.md), published by the same workflow as everything else
 - [Repositories only give agents text](adr/0020-repositories-only-give-agents-text.md)
+- [A session keeps what its agent was told](adr/0073-a-session-keeps-what-its-agent-was-told.md), so that AI services don't read everything anew
 - [Interrupted work waits for its owner](adr/0021-interrupted-work-waits-for-its-owner.md)
 - [The server makes its own certificate](adr/0022-the-server-makes-its-own-certificate.md)
 - [Claude plans stay in the agent daemon](adr/0023-claude-plans-stay-in-the-agent-daemon.md)
@@ -997,15 +1059,16 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Versions are tags, and channels are branches](adr/0064-versions-are-tags-and-channels-are-branches.md)
 - [develop publishes betas, and main stable versions](adr/0065-develop-publishes-betas-and-main-stable-versions.md)
 - [A version's tag says what its downloads are](adr/0066-a-versions-tag-says-what-its-downloads-are.md)
+- [Each host sets up the image for its sandboxes](adr/0072-each-host-sets-up-the-image-for-its-sandboxes.md)
 - [One program carries the scripts of its version](adr/0069-one-program-carries-the-scripts-of-its-version.md)
 - [Each person has a share of a machine](adr/0036-give-each-person-a-share-of-a-machine.md)
 - [Only Claude's sign-in runs next to a daemon](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md)
 - [The server starts the agents of a plan, after one approval](adr/0051-the-server-starts-the-agents-of-a-plan.md)
 - [Hosts bring back sessions that are newer than a backup](adr/0044-hosts-bring-back-newer-sessions.md)
 - [Unused personal sandboxes sleep](adr/0045-unused-sandboxes-sleep.md)
-- [A bot in Slack is a user that nobody signs in as](adr/0071-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md)
-- [People in Slack answer what its agents ask](adr/0072-people-in-slack-answer-what-its-agents-ask.md)
-- [The server passes on Git for the bot in Slack](adr/0073-the-server-passes-on-git-for-the-bot-in-slack.md)
+- [A bot in Slack is a user that nobody signs in as](adr/0077-a-bot-in-slack-is-a-user-that-nobody-signs-in-as.md)
+- [People in Slack answer what its agents ask](adr/0079-people-in-slack-answer-what-its-agents-ask.md)
+- [The server passes on Git for the bot in Slack](adr/0080-the-server-passes-on-git-for-the-bot-in-slack.md)
 - [Hosts fetch the agent daemon from the server](adr/0055-hosts-fetch-the-agent-daemon-from-the-server.md)
 - [An agent daemon changes when nobody's work is lost](adr/0059-an-agent-daemon-changes-when-nobodys-work-is-lost.md)
 - [Other OpenCode versions are built beside the server, without a network](adr/0062-other-opencode-versions-are-built-beside-the-server.md)

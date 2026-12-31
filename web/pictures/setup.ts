@@ -2,8 +2,10 @@
 // Codes, links and fingerprints look like real ones, and belong to nothing.
 
 import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
 
 import type { FoundModels, Group, HostDetails, MachineSettings, ModelServer, Person, PhonesState, Status, UsageTotals } from "../src/api.ts"
+import { agentText } from "./agent-text.ts"
 import { ago, host, id, machineOn, model, server, status } from "./data.ts"
 
 const URL = "https://192.168.1.20:8080"
@@ -52,6 +54,8 @@ const joined: HostDetails = {
       normalNetworkWarning: "",
       proxyOnlyImages: [],
       deviceProblem: "",
+      rootProblem: "",
+      rootWarning: "",
     },
   ],
   unowned: { count: 0, diskBytes: 0, mark: "" },
@@ -65,6 +69,7 @@ const added: HostDetails = {
   lastSeenAt: null,
   tellsNetworks: null,
   reachesModels: null,
+  tellsRoot: null,
   backends: [],
   online: false,
   usage: null,
@@ -75,17 +80,20 @@ const DESTINATIONS = [
   ...["github.com", "api.github.com", "codeload.github.com", "*.githubusercontent.com"],
   ...["gitlab.com", "bitbucket.org", "codeberg.org"],
   ...["github.com:22", "gitlab.com:22", "bitbucket.org:22", "codeberg.org:22"],
-  ...["registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "files.pythonhosted.org"],
+  ...["registry.npmjs.org", "registry.yarnpkg.com", "nodejs.org", "mise-versions.jdx.dev", "tuf-repo-cdn.sigstore.dev"],
+  ...["pypi.org", "files.pythonhosted.org"],
   ...["crates.io", "index.crates.io", "static.crates.io", "proxy.golang.org", "sum.golang.org"],
   ...["rubygems.org", "index.rubygems.org", "repo.maven.apache.org", "repo1.maven.org"],
   ...["deb.debian.org", "security.debian.org", "archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com"],
   "dl-cdn.alpinelinux.org",
 ]
+const SCRIPT = readFileSync(`${import.meta.dirname}/../../crates/server/src/setups/standard.sh`, "utf8")
 /** Nobody has chosen anything for it yet. */
 const machine: MachineSettings = {
   ...machineOn(HOST, MACHINE, "Linux containers", "docker"),
   backend: null,
   image: "",
+  setup: { script: "", standard: { image: "debian:13", script: SCRIPT }, standardChanged: false, progress: null, usesEarlier: false, needsUpdate: false },
   network: null,
   publicInternet: false,
   destinations: DESTINATIONS,
@@ -135,6 +143,7 @@ export const alex: Record<string, unknown> = {
   [`GET /hosts/${HOST}/model-addresses`]: [],
   [`POST /hosts/${HOST}/code`]: { code: secret("code for a host"), install: "curl -fsSL https://ocswarm.com/install.sh | sh -s -- 0.1.0", command: `oc-swarm host ${join}`, fromSource: `./deploy/host ${join}`, byHand: `swarm-worker join ${join}` },
   [`GET /hosts/${HOST}/machines/${MACHINE}`]: machine,
+  [`GET /hosts/${HOST}/machines/${MACHINE}/agent-text`]: agentText,
   "GET /people": people,
   "GET /groups": groups,
   [`GET /people/${RILEY}`]: people[1],
