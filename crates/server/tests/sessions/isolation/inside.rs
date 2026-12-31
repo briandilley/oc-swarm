@@ -136,7 +136,7 @@ fn answers(said: &str) -> Vec<&str> {
         .collect()
 }
 
-async fn in_sandbox(work: &Work, script: &str) -> String {
+pub async fn in_sandbox(work: &Work, script: &str) -> String {
     let command = Running::start(&work.browser, &work.sandbox, script).await;
     let (output, errors, code) = command.ended().await;
     assert_eq!(code, 0, "{script}: {output} {errors}");
@@ -476,7 +476,7 @@ async fn the_same_port_leads_to_different_programs() {
 }
 
 /// What a forwarded port says.
-async fn through(work: &Work) -> String {
+pub async fn through(work: &Work) -> String {
     let route = "GET /api/device/forwards/{forward}/connection";
     let answer = work.ask(route, "", &work.ids).await;
     assert_eq!(answer.status(), StatusCode::SWITCHING_PROTOCOLS);

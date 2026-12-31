@@ -3,6 +3,8 @@
 
 #[path = "isolation/accounts.rs"]
 mod accounts;
+#[path = "isolation/helper.rs"]
+mod helper;
 #[path = "isolation/inside.rs"]
 mod inside;
 #[path = "isolation/leaks.rs"]
@@ -40,6 +42,16 @@ use routes::{ADMINISTRATORS, CHOSEN, THEIRS, fill, parts, signed_in};
 
 /// Sends a request in the way that belongs to its path, with whatever proves who it is.
 async fn send(by: &Browser, token: Option<&str>, route: &str, body: &str) -> Response {
+    try_send(by, token, route, body).await.unwrap()
+}
+
+/// Fails if the answer isn't one that a browser would take.
+async fn try_send(
+    by: &Browser,
+    token: Option<&str>,
+    route: &str,
+    body: &str,
+) -> reqwest::Result<Response> {
     let (method, path) = parts(route);
     let request = by.client.request(method, format!("{}{path}", by.url));
     let request = request.header("sec-fetch-site", "same-origin");
@@ -56,7 +68,7 @@ async fn send(by: &Browser, token: Option<&str>, route: &str, body: &str) -> Res
     } else {
         request
     };
-    request.body(body.to_owned()).send().await.unwrap()
+    request.body(body.to_owned()).send().await
 }
 
 #[tokio::test]
@@ -563,6 +575,10 @@ impl Work {
 
     /// Sends a request with these in the place of the names in it.
     async fn ask(&self, route: &str, body: &str, ids: &Ids) -> Response {
+        self.try_ask(route, body, ids).await.unwrap()
+    }
+
+    async fn try_ask(&self, route: &str, body: &str, ids: &Ids) -> reqwest::Result<Response> {
         let put = |name: &str| self.id_in(ids, name);
         let token = match route {
             // The one that shares its tools.
@@ -570,7 +586,7 @@ impl Work {
             _ if route.contains(" /api/device/") => Some(&*self.device),
             _ => None,
         };
-        send(&self.browser, token, &fill(route, put), &fill(body, put)).await
+        try_send(&self.browser, token, &fill(route, put), &fill(body, put)).await
     }
 
     /// Downloads a file as their page does, which then asks what became of that attempt.

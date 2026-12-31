@@ -11,10 +11,11 @@ use std::{
 
 use support::{Helper, IMAGE, OWN, PROXY, TestDocker, What, helpers, no_agents, reply, spec};
 use swarm_protocol::{
-    streams,
+    PROGRAM_CONNECTIONS,
+    streams::{self, End},
     v1::{
-        FilePart, Machine, Network as Policy, NetworkKind, Sandbox, Sandboxes, Upload, WriteFile,
-        helper_reply::Body, helper_request::Body as Request, sandbox::Wanted,
+        Dial, Dialed, FilePart, Machine, Network as Policy, NetworkKind, Sandbox, Sandboxes,
+        Upload, WriteFile, helper_reply::Body, helper_request::Body as Request, sandbox::Wanted,
     },
 };
 use swarm_worker::{
@@ -24,7 +25,7 @@ use swarm_worker::{
     network::Network,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, join},
     net::TcpListener,
     process::Command,
     sync::watch,
@@ -433,6 +434,132 @@ async fn with_the_proxy_root_only_reaches_what_is_approved_even_with_the_device(
         /.swarm/real make-network other >/dev/null 2>&1 && echo MADE
         echo tried";
     assert_eq!(home.shell(change).await, "tried\n");
+}
+
+/// It can also say anything to the worker itself, in place of what holds the device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_lies_about_the_device_only_harms_its_own_sandbox() {
+    const MEETS: &str = "4712";
+    let test = TestDocker::new();
+    let other = root(IMAGE);
+    test.backend.create(&other).await.unwrap();
+    let replace = |says: &str| {
+        format!(
+            "cp /.swarm/helper /.swarm/real && cat > /.swarm/new <<'END'
+#!/bin/sh
+[ \"$1\" = network ] || exec /.swarm/real \"$@\"
+{says}
+END
+chmod 755 /.swarm/new && mv /.swarm/new /.swarm/helper && echo done"
+        )
+    };
+    let ready = "echo waiting; echo ready";
+    for says in [
+        "exec cat /dev/zero",
+        "exec sleep 1000",
+        "echo waiting; exec sleep 1000",
+        &format!("{ready}; exec cat /dev/zero"),
+    ] {
+        let sandbox = root(IMAGE);
+        let id = &sandbox.id;
+        test.backend.create(&sandbox).await.unwrap();
+        assert_eq!(test.inside(id, &replace(says)).await, "done");
+        let since = Instant::now();
+        let both = async {
+            let next = async {
+                sleep(Duration::from_millis(500)).await;
+                test.backend.connections(&other.id).await.unwrap()
+            };
+            tokio::join!(test.backend.connections(id), next)
+        };
+        let (lies, honest) = timeout(Duration::from_secs(20), both).await.expect(says);
+        println!("{says}: {:?}", since.elapsed());
+        let look = "cut -f1 /proc/net/route | grep net0";
+        assert_eq!(test.inside(&other.id, look).await, "net0", "{says}");
+        assert!(honest.is_some());
+        drop(lies.unwrap());
+        test.backend.delete(id).await.unwrap();
+    }
+
+    // One that speaks as ours does. The worker still decides where each connection leads.
+    let home = Home::new(&test, root(IMAGE));
+    let id = home.sandbox.id.clone();
+    let _source = serve(OWN.0, HashMap::new()).await;
+    let container = format!("swarm-{id}");
+    let says = format!("{ready}; exec nc 127.0.0.1 {MEETS}");
+    assert_eq!(home.shell(&replace(&says)).await, "done\n");
+    let mut meets = Command::new("docker")
+        .args(["exec", "-i", &container, "nc", "-l", "-p", MEETS])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let io = join(meets.stdout.take().unwrap(), meets.stdin.take().unwrap());
+    let end = End::Far(0, 4 * PROGRAM_CONNECTIONS);
+    let (opener, connection) = streams::connect(io, end, streams::refuse);
+    let mut work = JoinSet::new();
+    work.spawn(connection);
+    let kill = "kill -9 $(pgrep -f '^/.swarm/helper networ[k]') && echo ended";
+    assert_eq!(home.shell(kill).await, "ended\n");
+    let dial = async |dial: Dial| {
+        let mut stream = opener.open().await.unwrap();
+        streams::write(&mut stream, &dial).await.unwrap();
+        let answer = timeout(Duration::from_secs(20), streams::read(&mut stream));
+        let answer: Dialed = answer.await.unwrap().unwrap();
+        answer.connected
+    };
+    let named = |name: &str, port| Dial {
+        name: name.into(),
+        port,
+        ..Default::default()
+    };
+    let address = |address: Ipv4Addr, port| Dial {
+        address: address.into(),
+        port,
+        ..Default::default()
+    };
+    assert!(dial(named("source.test", 7080)).await);
+    for refused in [
+        named("other.test", 7080),
+        named("source.test", 7999),
+        named("source.test", u32::MAX),
+        named(&format!("{}.sandbox", other.id), 80),
+        named(&"x".repeat(500_000), 80),
+        address(Ipv4Addr::LOCALHOST, 7080),
+        address(Ipv4Addr::new(169, 254, 169, 254), 80),
+        Dial {
+            datagrams: true,
+            ..address(Ipv4Addr::new(192, 168, 1, 1), 53)
+        },
+        Dial::default(),
+    ] {
+        assert!(!dial(refused.clone()).await, "{refused:?}");
+    }
+    // What makes no sense, and more than any helper has.
+    for bytes in [
+        vec![0xff; 1000],
+        vec![0; 1000],
+        100_u32.to_be_bytes().into(),
+    ] {
+        let mut stream = opener.open().await.unwrap();
+        stream.write_all(&bytes).await.unwrap();
+        stream.flush().await.unwrap();
+    }
+    let mut held = Vec::new();
+    let hold = async {
+        for _ in 0..3 * PROGRAM_CONNECTIONS {
+            let mut stream = opener.open().await.unwrap();
+            stream.write_all(&[0]).await.unwrap();
+            stream.flush().await.unwrap();
+            held.push(stream);
+        }
+    };
+    // It may have to wait for places, which come back once the worker is tired of waiting.
+    let _ = timeout(Duration::from_secs(5), hold).await;
+    assert!(held.len() > 200, "{}", held.len());
+    assert_eq!(home.shell("echo still").await, "still\n");
+    assert_eq!(home.told_root().await, Some(true));
 }
 
 /// Everything that would lead out of the container, from inside.
