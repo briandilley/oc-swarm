@@ -236,6 +236,10 @@ async fn git_and_gh_work_on_a_new_machine() {
     let sandbox = place.personal(&place.home.machine).await;
     let connection = place.github.connect(riley, true).await;
 
+    // Riley's name for commits arrives a moment after the login.
+    let named = "for _ in $(seq 200); do git config user.email && exit; sleep 0.1; done; exit 1";
+    place.home.inside(&sandbox, named).await;
+
     // `git` works with any image that has it, and `gh` says what is missing.
     let push = format!(
         "git clone -q https://github.com/{HIDDEN} try 2>&1 && cd try && git switch -qc paint &&

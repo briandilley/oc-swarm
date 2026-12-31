@@ -212,9 +212,16 @@ async fn signing_out_on_one_computer_changes_nothing_on_the_other() {
 
     // Its daemon tells late what Riley used there, as if nobody had asked before.
     let database = &home.database;
-    database
-        .run("DELETE FROM usage; DELETE FROM usage_counted")
-        .await;
+    // In the order of the server, which may be about to save something there. Otherwise both could
+    // wait for each other.
+    let forget = "
+        BEGIN;
+        LOCK TABLE usage_counted IN EXCLUSIVE MODE;
+        LOCK TABLE usage IN EXCLUSIVE MODE;
+        DELETE FROM usage_counted;
+        DELETE FROM usage;
+        COMMIT";
+    database.run(forget).await;
     place.prompt(riley, &here, "Go on").await;
     place.hears(riley, &here, "riley-home heard: Go on").await;
     let session = id(&here);
